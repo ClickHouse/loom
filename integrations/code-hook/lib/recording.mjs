@@ -20,7 +20,46 @@
 // "unknown", and unknown sends the turns.
 
 import os from "node:os";
+import { redactHead, redactSecrets } from "./loom-client.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
+
+// Same fields as server/knowledge/domain/data_uris.py. No field can consume
+// the next colon, even in a long line of unfinished headers.
+const INLINE_DATA =
+  /(?<![a-z0-9+.-])(data:(?:[a-z0-9!$&^_.+%~-]+\/[a-z0-9!$&^_.+%~-]+)?(?:;[a-z0-9!$&^_.+%~-]+=[a-z0-9!$&^_.+%~-]+)*;base64,)[a-z0-9+/]+={0,2}/gi;
+
+/** Whether the underscores in `tail` close Markdown emphasis that `before` opened. */
+function closesEmphasis(before, tail) {
+  const close = /^(_{1,3})[.,:;!?)\]*~]*(?=\s|$)/.exec(tail);
+  const open = close && /(?:^|[^a-z0-9_])(_{1,3})(?:[^\s_][^_\n]*)?$/i.exec(before);
+  return Boolean(open) && open[1] === close[1];
+}
+
+/** Redact before removing payloads and before the caller cuts the turn.
+ *  Text after a large image can now fall inside that cut. */
+export function recordingHead(text, max, token) {
+  const value = String(text ?? "");
+  if (!/;base64,/i.test(value)) return redactHead(value, max, token);
+  const redacted = redactSecrets(value, token);
+  let ambiguous = false;
+  const result = redacted.replace(INLINE_DATA, (match, header, at) => {
+    // A number or a credential can look like media, or continue past the
+    // base64 alphabet. The server cannot check what the hook removes.
+    const payload = match.slice(header.length);
+    const tail = redacted.slice(at + match.length, at + match.length + 16);
+    if (
+      /\d{15}|\bAIza[A-Za-z0-9]{35}/.test(payload) ||
+      (/\d{3,4}$/.test(payload) && /^[ -]\d/.test(tail)) ||
+      (/^(?:[-_@]|[:=]\S)/.test(tail) &&
+        !payload.endsWith("=") &&
+        !closesEmphasis(redacted.slice(Math.max(0, at - 200), at), tail))
+    ) {
+      ambiguous = true;
+    }
+    return header + "[elided]";
+  });
+  return ambiguous ? "[redacted]" : result;
+}
 
 export const RECORDING_TTL_MS = 10 * 60 * 1000;
 

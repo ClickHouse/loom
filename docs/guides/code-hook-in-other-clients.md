@@ -30,7 +30,9 @@ Name one or more of `cursor`, `copilot`, `gemini` and `opencode`. The command:
    server attributes the client's MCP calls to it;
 2. copies the code hook bundle the `loom` package ships to `~/.loom/code-hook/<version>/`;
 3. writes the server URL and token to `~/.loom/config.json` (mode 0600), where the hook
-   reads them;
+   reads them. With no token, on a
+   [local server without sign-in](../features/integrations/mcp-clients.md#install-without-a-token),
+   it writes the URL alone, and the hook looks nothing up until a token is saved;
 4. adds the hook to the client's configuration, as the table below lists.
 
 | Client              | Hook configuration                                                                                    | MCP entry                          |

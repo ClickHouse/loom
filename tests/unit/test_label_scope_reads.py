@@ -192,12 +192,27 @@ _JUDGED_VERSIONS = (
     "rule after it judges by each version's or head's label columns: a past change read's "
     "heads, the upstream ladder (`upstream_reads.ladder_versions`)"
 )
+_OWN_ROWS_REMOVALS = (
+    "reads a namespace's own rows by its name alone, never its shadow's, for a pass an "
+    "admin asks of that namespace (`memory.sweep_expired`, `memory.reindex`): under the "
+    "caller's scope it takes the removal term (`removals_and`), which leaves out of those "
+    "rows what `namespaces_sql` leaves out; the expiry worker passes no scope and reads "
+    "every row"
+)
 _SPELLINGS = (
     "the entity spellings a search's filter adds: a spelling only a row the request may not "
     "read holds matches no row the search serves"
 )
 
 LABEL_SCOPE_EXEMPT: dict[str, str] = {
+    **dict.fromkeys(
+        (
+            "server.memory.store.sweeps:_escaped_documents",
+            "server.memory.store.sweeps:_memories_to_reindex",
+            "server.memory.store.sweeps:find_expired_candidates",
+        ),
+        _OWN_ROWS_REMOVALS,
+    ),
     **dict.fromkeys(
         (
             "server.identity.store.skills:held_namespace_acts",
@@ -377,8 +392,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.session_briefs:held_current",
             "server.memory.store.shared:newest_shared_vector_version",
             "server.memory.store.shared:reindex_copies",
-            "server.memory.store.sweeps:_escaped_documents",
-            "server.memory.store.sweeps:_memories_to_reindex",
             "server.memory.store.sweeps:_with_versions",
         ),
         _WRITE,
@@ -501,6 +514,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.retrieval.side_legs:_pool_page",
             "server.memory.app.retrieval.side_legs:at_cut",
             "server.memory.app.retrieval.side_legs:at_keys",
+            "server.memory.app.search.evidence_support:_key_support_sql",
+            "server.memory.app.search.evidence_support:_served_sql",
             "server.memory.app.search.evidence_support:_support_sql",
             "server.memory.app.search.named_memories:links_of",
             "server.memory.app.search.named_memories:memories_sql",
@@ -723,7 +738,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.sweeps:_orphan_heads",
             "server.memory.store.sweeps:_stub_rows",
             "server.memory.store.sweeps:find_embedding_stubs",
-            "server.memory.store.sweeps:find_expired_candidates",
             "server.memory.store.sweeps:find_memories_without_embedding_rows",
             "server.memory.store.sweeps:find_orphans_in_slice",
             "server.memory.store.sweeps:memory_mirror_rows_for_keys",
@@ -905,6 +919,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.reextract:_fact_classes",
             "server.memory.app.sensitivity_sweep:high_with_embedding_count",
             "server.memory.store.embeddings:divergent_namespaces",
+            "server.memory.store.integrity:dangling_links",
             "server.memory.store.integrity:dim0_with_vector_rows",
             "server.memory.store.integrity:drift_sample",
             "server.memory.store.pg_memory:held_in",
@@ -1235,6 +1250,16 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "locates the addresses at the hashes its caller names and serves none of them: "
         "`document_state.stored_at` reads each one's head again under the condition "
         "(`documents.admitted_heads`), so a hidden document answers as one not stored"
+    ),
+    "server.knowledge.store.documents:live_versions_on_replicas": (
+        "a failed store's settle (`writes.RowSent.unlanded`: a text write's, an edit's, a "
+        "retag's or a move's copy), under the write's source claim: it reads each replica's "
+        "live version at the write's own addresses and serves none of them; the settle "
+        "compares each with the version the write itself sent, so it learns only whether that "
+        "row landed, which decides whether the write takes back what it wrote (its own chunks "
+        "and held rows, an edit's carried tables, a move's copy), and whether it gives back "
+        "the derived_from edges it ended (`_hidden_lineage_ended`), and the write answers its "
+        "own error whatever the read finds"
     ),
     **dict.fromkeys(
         (

@@ -448,6 +448,7 @@ class _Conn:
         self.warehouses = set(warehouses)
         self.loads = loads or {}
         self.inserted: list[tuple[Any, ...]] = []
+        self.drawn = 0
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         if "WHERE warehouse = $1" in sql:
@@ -465,9 +466,12 @@ class _Conn:
     async def fetchval(self, sql: str, *args: Any) -> Any:
         if "FROM loom.content_warehouses" in sql:
             return args[0] in self.warehouses or None
-        if "INSERT INTO loom.content_shards" in sql:
-            self.inserted.append(args)
-            return 100 + len(self.inserted)
+        if "FROM loom.content_shards WHERE shard = $1" in sql:
+            return any(s.shard == args[0] for s in self.shards) or None
+        if "nextval('loom.content_shard_ids')" in sql:
+            # The cell's number above the sequence's next value.
+            self.drawn += 1
+            return [(args[0] << content_directory.ID_BITS) | (100 + self.drawn)]
         if "INSERT INTO loom.cache_generations" in sql or "cache_generations" in sql:
             return 1
         raise AssertionError(sql)
@@ -737,7 +741,38 @@ async def test_register_shard_writes_a_dedicated_row_with_its_org_and_a_pooled_w
     w = content_directory.Writing(conn)
     assert await content_directory.register_shard(w, "dedicated", "acme", "w2", "db9", 5) == 101
     assert await content_directory.register_shard(w, "pooled", "", "w1", "db8", 5) == 102
-    assert conn.inserted == [("acme", "dedicated", "w2", "db9", 5), ("", "pooled", "w1", "db8", 5)]
+    assert conn.inserted == [
+        ("acme", 101, "dedicated", "w2", "db9", 5),
+        ("", 102, "pooled", "w1", "db8", 5),
+    ]
+
+
+async def test_a_new_shard_id_carries_the_cells_number_and_another_cells_id_is_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cell's new shard id has its number above the sequence, as an org's id does, so no
+    two cells give one id to two shards; a shard another cell registered keeps that cell's
+    id here. An id this registry holds already is refused, a drawn one too, and so is one
+    with this cell's number, which its own sequence draws."""
+    monkeypatch.setattr(settings, "cell_number", 3)
+    conn = _Conn(SHARDS, warehouses=("w1",))
+    w = content_directory.Writing(conn)
+    assert (
+        await content_directory.register_shard(w, "pooled", "", "w1", "db8", 5) == (3 << 48) | 101
+    )
+    theirs = (5 << 48) | 7
+    kept = await content_directory.register_shard(w, "pooled", "", "w1", "db9", 5, shard_id=theirs)
+    assert kept == theirs and conn.drawn == 1
+    with pytest.raises(ShardRefused, match="registered here already"):
+        await content_directory.register_shard(w, "pooled", "", "w1", "db7", 5, shard_id=1)
+    mine = (3 << 48) | 200
+    with pytest.raises(ShardRefused, match="carries this cell's number"):
+        await content_directory.register_shard(w, "pooled", "", "w1", "db7", 5, shard_id=mine)
+    # A sequence rewound by a restore draws an id it gave before.
+    conn.shards.append(_shard((3 << 48) | 102))
+    with pytest.raises(ShardRefused, match="registered here already"):
+        await content_directory.register_shard(w, "pooled", "", "w1", "db7", 5)
+    assert conn.drawn == 2 and len(conn.inserted) == 2
 
 
 WRITER = "writer.internal:8443"
@@ -1239,7 +1274,7 @@ def test_only_the_directory_module_writes_the_directory_tables() -> None:
 # every search statement. A new caller fails `test_each_caller_resolves_its_pinned_role`
 # until it is pinned here with the role its statements need.
 CALLER_ROLES = {
-    ("server/core/content_directory.py", "_refuse_held"): "writer",
+    ("server/core/content_directory.py", "writer_on"): "writer",
     ("server/core/content_directory.py", "writer_client"): "writer",
     ("server/core/content_directory.py", "search_client"): "search",
     ("server/core/content_placement.py", "insert_placement"): "writer",
@@ -1330,7 +1365,7 @@ _RESOLVERS = {
 _RAW = {"content_shard_client", "ContentShardClient", "apply_at"}
 RAW_CLIENTS = {
     ("server/core/ch.py", "content_shard_client"),
-    ("server/core/content_directory.py", "_refuse_held"),
+    ("server/core/content_directory.py", "writer_on"),
     ("server/core/content_directory.py", "writer_client"),
     ("server/core/content_directory.py", "search_client"),
     # A warehouse's writer service, before a restore names a shard on it.

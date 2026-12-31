@@ -2200,7 +2200,9 @@ holds; `scope_sentence`, the fixed words of the requester's view and that copies
 it are not exported; and `user_erasure_sentence`, what a user erasure erases besides. The
 sentences are the same bytes whatever the person holds. The person's Loom user ids are
 their emails a Loom principal holds, each as the user id its rows are written under (an
-account's login handle where a verified email ties one). For an org-wide export, an
+account's login handle where a verified email ties one). An address held only through
+`user:<address>` grants or end-user tokens is not a Loom principal and is no Loom user id
+there. For an org-wide export, an
 account, a grant or a request row anywhere in the org holds an email, and a check that
 finds none reads the org's whole ledger. A namespace admin's export asks what an
 administrator of the exported namespaces can tell: an account, or a grant or a request row

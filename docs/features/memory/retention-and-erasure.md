@@ -9,7 +9,8 @@ seo:
 Loom deletes no memory unless its writer, the namespace owner or the operator asks. Memory
 has no default lifetime. Data leaves in three ways: a writer's expiry or delete, retention
 an owner or operator configured, and an erasure that removes a scope everywhere Loom keeps
-it.
+it. How a code change flags a memory without deleting it, and how a review fits before
+that, is in [memory lifecycle](./lifecycle.md).
 
 ## What is kept, and for how long
 
@@ -218,7 +219,9 @@ row's `on_expire` and `expire_reason` with it, and so does a `memory.restore` of
 memory. With `memory_keys`, an agent's touch leaves each
 [protected memory](conflicts-and-refusal.md#protected-memories) it would end sooner, and
 lists it in `skipped_protected`. `memory.sweep_expired` (admin) runs one sweep for a
-namespace on demand, with `dry_run`. An edit to other fields keeps a live expiry.
+namespace on demand, with `dry_run`, over the namespace's rows its caller is served: a row
+a removal entry hides from the caller waits for the `memory_expiry_sweep` worker, and the
+answer neither counts nor names it. An edit to other fields keeps a live expiry.
 
 `memory.apply` previews an expiry of every row a filter selects, up to `limit`, and then
 expires the previewed rows. Its dry run marks each row that is pinned, verified or carries
@@ -685,7 +688,10 @@ deletes every cached model response of the org that lists no key (an empty `wind
 [which calls store one](../../architecture/llm-architecture.md#response-cache)): such a
 row names no user, so the step that deletes the cached answers by key deletes them after
 those, and the step that deletes the user's memory rows does so again. The census counts
-the ones stored up to the second the erasure was requested in.
+the ones stored up to the second the erasure was requested in. A replay of the erasure
+after a ClickHouse restore runs the step that deletes the cached answers by key whatever
+the restored checkpoint names ([restoring one
+store](../../operations/backup-and-recovery.md#restoring-one-store)).
 
 A `namespace` erasure deletes the `memory.ask` precedents asked in the namespace and those
 that list a row of it or of its derived namespace (a memory row of their window, or a

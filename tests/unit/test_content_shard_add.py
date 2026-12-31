@@ -125,9 +125,9 @@ async def test_a_new_warehouse_is_registered_then_the_tables_made_then_the_shard
         done.append(("tables", host, port, database))
         return []
 
-    async def register_shard(w: str, *args: Any) -> int:
-        done.append(("shard", *args))
-        return 9
+    async def register_shard(w: str, *args: Any, shard_id: int) -> int:
+        done.append(("shard", *args, shard_id))
+        return shard_id or 9
 
     monkeypatch.setattr(content_directory, "writing", writing)
     monkeypatch.setattr(content_directory, "register_warehouse", register_warehouse)
@@ -144,7 +144,7 @@ async def test_a_new_warehouse_is_registered_then_the_tables_made_then_the_shard
     assert done == [
         ("warehouse", "globex-1", "g:9440", "g:9440", ""),
         ("tables", "g", 9440, "globex_a"),
-        ("shard", "dedicated", "globex", "globex-1", "globex_a", 50),
+        ("shard", "dedicated", "globex", "globex-1", "globex_a", 50, 0),
     ]
     assert added.as_dict() == {
         "warehouse": "globex-1",
@@ -157,7 +157,40 @@ async def test_a_new_warehouse_is_registered_then_the_tables_made_then_the_shard
         "search": "g:9440",
         "cloud_service": "",
         "shard": 9,
+        "shard_id": 0,
     }
+
+
+async def test_a_shard_another_cell_registered_keeps_its_id_here(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`--shard` registers the shard under the id another cell gave it; a shard registered
+    here under another id, an id this registry holds and one with this cell's number are
+    refused."""
+    registered: list[int] = []
+
+    async def register_shard(w: Any, *args: Any, shard_id: int) -> int:
+        registered.append(shard_id)
+        return shard_id
+
+    @asynccontextmanager
+    async def writing() -> AsyncIterator[str]:
+        yield "w"
+
+    monkeypatch.setattr(content_directory, "writing", writing)
+    monkeypatch.setattr(content_directory, "register_shard", register_shard)
+    monkeypatch.setattr(content_migrate, "apply_at", AsyncMock(return_value=[]))
+    monkeypatch.setattr(settings, "cell_number", 2)
+    theirs = (4 << 48) | 3
+    run = await content_shard_add.plan("pool", "pool_b", shard_id=theirs)
+    assert (await content_shard_add.add(run)).shard == theirs
+    assert registered == [theirs]
+    with pytest.raises(ShardRefused, match="registered here as shard 1"):
+        await content_shard_add.plan("pool", "pool_a", shard_id=theirs)
+    with pytest.raises(ShardRefused, match="shard 2 is registered here already"):
+        await content_shard_add.plan("pool", "pool_b", shard_id=2)
+    with pytest.raises(ShardRefused, match="carries this cell's number"):
+        await content_shard_add.plan("pool", "pool_b", shard_id=(2 << 48) | 5)
 
 
 def _args(*argv: str) -> argparse.Namespace:
@@ -174,6 +207,7 @@ def _args(*argv: str) -> argparse.Namespace:
         (("--search", "s:1"), "describe the warehouse --writer registers"),
         (("--cloud-service", "svc"), "describe the warehouse --writer registers"),
         (("--target-bytes", "-1"), "a size in bytes"),
+        (("--shard", "-1"), "the id another cell gave the shard"),
     ],
 )
 def test_the_command_refuses_arguments_that_do_not_go_together(

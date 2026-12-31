@@ -1646,7 +1646,7 @@ maintainer. A member you already asked for shows "requested". The members you ca
 are counted, never named.
 
 **New group** opens a dialog with a name, an optional description and every branch you
-read. A group holds 2 to 16 branches, and you must maintain each one: **Create group**
+read. A group holds 2 to 64 branches, and you must maintain each one: **Create group**
 stays unavailable while a chosen branch is one you do not maintain, and **Ask to maintain**
 beside that branch requests the maintainer role through the join dialog. When a group you
 cannot see already has the name, the dialog says so on the name field; choose another.

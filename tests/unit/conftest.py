@@ -121,6 +121,24 @@ def no_key_versions(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def no_cell_move_content(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An org's move between cells finds no content: its content leg, which
+    `test_cell_move_content.py` tests, stops nothing and writes nothing."""
+    from server.cli import cell_move_content
+
+    async def none(*_a: Any) -> list[Any]:
+        return []
+
+    async def no_rows(*_a: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(cell_move_content, "blockers", none)
+    monkeypatch.setattr(cell_move_content, "writers", none)
+    monkeypatch.setattr(cell_move_content, "take_over", no_rows)
+    monkeypatch.setattr(cell_move_content, "leave", no_rows)
+
+
+@pytest.fixture
 def every_row_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """An evidence export's caller reads every row its chunks and links name: the reads of
     the rows it hides (`hidden_keys`, `withheld_writer_keys`) answer none, and no live row

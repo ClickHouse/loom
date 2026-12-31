@@ -35,35 +35,42 @@ curl -si "$LOOM_BASE_URL/v1/memory.search" -H "Authorization: Bearer $LOOM_API_K
 ```
 
 Database counts are available to a request that can read the whole namespace and is not
-[marked](../architecture/live-broker.md#marked-requests). Loom omits the database details
-if the request finds a live mirror for [per-item decisions](../architecture/decision-lineage.md#per-item-decisions)
-outside a private check or a lookup such as `memory.get_by_id` clears the row's namespace to
-report a missing ID. Loom also omits them for `audit.list` when the filters allow
-`memory.sensitive_read`, even if the page is empty, for `memory.list` with
-`instruction_state` and for `memory.instructions_sync`, whose statements depend on
-instruction-file refs of memories the caller is not served, for
-`memory.instructions_plan`, whose statements depend on rules the caller is not served,
-for `memory.delete_version` when the key moved on after the caller's read, its recovery
-reads the key's head or the key holds no head the caller is served, for a delete of one
-version of a key of a searchable type (`memory.delete_version`, and the deletes
-`memory.apply` and `memory.set_from_messages` make at the version they read), whose
-put-back of the chunks that version shares reads rows the caller may not be served, for
-a blacklist sweep (`blacklist.sweep`, or `blacklist.add` with `sweep`), which also
-removes matches its caller cannot read, and for `cost.summary` with `compute` among its
-`measures`, as a second guard behind the private work its compute read runs as, should a
-statement of that read count on the request: what it leaves out is the figures of the
-summary's ledger reads in the caller's scope, and its row makes a later compute read leave
-the summary out. They are omitted too for a read by key, id or working-memory block, at a
-past time too, and for the read of the document `knowledge.get` serves at an address (in
-`knowledge.get`, `knowledge.outline`, `knowledge.synthesize`, `knowledge.bulk_add` or
-`knowledge.citations.check`, among others), under a label scope that can leave a row there
-out, for a list, a count, a search or a namespace snapshot that scans a namespace under a
-label scope that can leave a row out, and, in an org that may hold a labelled row, for
-every such read and scan, a write's read of a key's head or versions and a change
-request's settling included, or a knowledge write by address: a namespace's rows share
-storage granules with the rows of the names sorted beside it, a labelled shadow's among
-them ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)). A missing
-run in a named namespace can still show counts.
+[marked](../architecture/live-broker.md#marked-requests). Loom omits the database details if
+the request finds a live mirror for [per-item
+decisions](../architecture/decision-lineage.md#per-item-decisions) outside a private check
+or a lookup such as `memory.get_by_id` clears the row's namespace to report a missing ID.
+Loom also omits them for `audit.list` when the filters allow `memory.sensitive_read`, even
+if the page is empty, for `memory.list` with `instruction_state` and for
+`memory.instructions_sync`, whose statements depend on instruction-file refs of memories the
+caller is not served, for `memory.instructions_plan`, whose statements depend on rules the
+caller is not served, for `memory.delete_version` when the key moved on after the caller's
+read, its recovery reads the key's head or the key holds no head the caller is served, for a
+delete of one version of a key of a searchable type (`memory.delete_version`, and the
+deletes `memory.apply` and `memory.set_from_messages` make at the version they read), whose
+put-back of the chunks that version shares reads rows the caller may not be served, for a
+blacklist sweep (`blacklist.sweep`, or `blacklist.add` with `sweep`), which also removes
+matches its caller cannot read, and for `cost.summary` with `compute` among its `measures`,
+as a second guard behind the private work its compute read runs as, should a statement of
+that read count on the request: what it leaves out is the figures of the summary's ledger
+reads in the caller's scope, and its row makes a later compute read leave the summary out.
+They are omitted too for a read by key, id or working-memory block, at a past time too, and
+for the read of the document `knowledge.get` serves at an address (in `knowledge.get`,
+`knowledge.outline`, `knowledge.synthesize`, `knowledge.bulk_add` or
+`knowledge.citations.check`, among others) or of documents or their heads at addresses whose
+labels are judged after the read (in `stewardship.assign`, `stewardship.review`,
+`knowledge.schema_checks.run`, `knowledge.source.held`, `knowledge.dataset_get`,
+`knowledge.query`, `knowledge.source.inspect` or `knowledge.source.locate`, among others),
+under a label scope that can leave a row there out, for a list, a count, a search, a
+namespace snapshot, or a report or pass that scans a namespace (`memory.inspect`,
+`memory.outline`, `namespace.audit`, `namespace.validate`, `memory.sweep_expired` and
+`memory.reindex`) under a label scope that can leave a row out, and, in an org that may hold
+a labelled row, for every such read and scan, a write's read of a key's head or versions or
+of the documents it cites, a change request's settling, a dictionary facet's read of live
+versions, a links read's head read and a native withhold's check of an address included, a
+knowledge write by address or `governance.declassify`'s selection: a namespace's rows share
+storage granules with the rows of the names sorted beside it, a labelled shadow's among them
+([reading labelled rows](../architecture/labels.md#reading-labelled-rows)). A missing run in
+a named namespace can still show counts.
 
 `Server-Timing` often answers "why was it slow". A large `ch` duration or byte count points
 at the query. A large `pg` duration or statement count points at the Postgres statements: a
