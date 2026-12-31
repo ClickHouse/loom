@@ -369,7 +369,13 @@ async def test_a_record_version_of_a_decision_stored_in_the_shadow_is_its_namesp
     op.held[MID] = shadow
     op.world.heads[MID] = op.head.model_copy(update={"namespace": shadow})
     monkeypatch.setattr(decision_trust, "active_decision_records", dr.active_decision_records)
-    read = await decision_trust._records_round("o", [op.head], with_addresses=False, timeout_s=None)
+    read = await decision_trust._records_round(
+        "o",
+        [op.head],
+        served=decision_trust._shared_read("o", [op.head], None),
+        with_addresses=False,
+        timeout_s=None,
+    )
     stamp = decision_trust.review_record_stamp(read.held[MID])
     taken = held_leases(monkeypatch)
     assert (await _review(BEN, if_record_version=stamp)).changed
