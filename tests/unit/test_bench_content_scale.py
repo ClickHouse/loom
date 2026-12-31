@@ -108,6 +108,13 @@ def test_a_hosted_rung_is_refused_before_anything_is_created(
     assert not out.exists()
 
 
+def _texts(tmp_path: Any) -> str:
+    """A real corpus of one document, with the path the directory layout deals it by."""
+    path = tmp_path / "c.jsonl"
+    path.write_text(json.dumps({"text": "a b", "path": "repo/a.md"}) + "\n")
+    return str(path)
+
+
 def test_h2_with_every_argument_is_refused_until_the_build_has_its_needs(
     tmp_path, capsys, monkeypatch
 ) -> None:
@@ -125,7 +132,7 @@ def test_h2_with_every_argument_is_refused_until_the_build_has_its_needs(
     argv = [
         *("run", "--rung", "H2", "--out", str(out), "--writer", "w:1", "--search", "s:1"),
         *("--approve-spend", "--cloud-org", "o", "--service", "s", "--hourly-usd", "9"),
-        *("--texts", "c.jsonl", "--model", str(model), "--peak-rate", "300"),
+        *("--texts", _texts(tmp_path), "--model", str(model), "--peak-rate", "300"),
     ]
 
     assert cli.main(argv) == 2
@@ -453,7 +460,7 @@ def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(
     argv = [
         *("run", "--rung", "H1", "--out", str(out), "--writer", "w:1", "--search", "s:1"),
         *("--approve-spend", "--cloud-org", "o", "--service", "s", "--hourly-usd", "9"),
-        *("--texts", "c.jsonl", "--model", str(model)),
+        *("--texts", _texts(tmp_path), "--model", str(model)),
     ]
 
     assert cli.main(argv) == 0

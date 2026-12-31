@@ -14,15 +14,18 @@ ladder's own rows, so the slice still reaches a full shard, and the neighbours' 
 beside them: at the default, the eight neighbours' copies of the first namespace add about
 2% of a full shard to its shard.
 
-The corpus is real text (`--texts`, a JSONL file of `{"text": ...}` documents), chunked as a
-write chunks it and embedded by the content embedder the settings name, the self-hosted one;
-or, at H1 alone and on the growth leg alone, the generator at the spec the rig calibrated
-(`--rig`), as load whether its check passed or not, for its slope and its bytes a row
-against the real corpus's: H2 runs on real vectors. Its first `--queries` documents are held
-out as the queries: each one's first chunk, its vector and its first words. The documents
-are dealt over the ladder's namespaces as at rung L (`load.namespace_of`), one in 2,000 of
-them namespace-wide; the last namespace deals the others into groups in proportion to its
-size (`corpus.proportional_layout`), the rest into the corpus's fixed count.
+The corpus is real text (`--texts`, a JSONL file of `{"text": ..., "path": ...}` documents),
+chunked as a write chunks it and embedded by the content embedder the settings name, the
+self-hosted one; or, at H1 alone and on the growth leg alone, the generator at the spec the
+rig calibrated (`--rig`), as load whether its check passed or not, for its slope and its
+bytes a row against the real corpus's: H2 runs on real vectors. Its first `--queries`
+documents are held out as the queries: each one's first chunk, its vector and its first
+words. The documents are dealt over the ladder's namespaces as at rung L
+(`load.namespace_of`), one in 2,000 of them namespace-wide; the last namespace deals the
+others into groups in proportion to its size (`corpus.proportional_layout`), the one before
+it into as many groups by each document's directory (`corpus.directory_layout`): its path's
+parent for a real text, its topic for the generator's. The rest deal them into the corpus's
+fixed count.
 
 The load writes `--in-flight` batches at once, each batch's namespaces at once, and draws
 and embeds the next batches while those write (`load_corpus`).
@@ -37,12 +40,12 @@ The legs (`--leg`, every one of the rung's by default):
   compressed bytes. The load runs with `content_exhaustive_rows` at 0, so a slice below the
   exhaustive threshold has lists to measure. The records are the run's points, saved as
   each is measured, which `content_scale.py growth` fits with the rig's.
-- filtered: on the first namespace (groups at a fixed count) and the last (in proportion),
-  each trained on its rows once the load is in, at each share of `gates.FILTERED_SHARES`,
-  readers granted groups beside the namespace-wide documents until their rows are within 5%
-  of f, as many draws as the share needs (rung L's count at the narrowest, from the model
-  file); each draw's readable share as the server counts it, and the rows its IVF records
-  scan for recall 0.95.
+- filtered: on the first namespace (groups at a fixed count), the last (in proportion) and
+  the one before it (by directory), each trained on its rows once the load is in, at each
+  share of `gates.FILTERED_SHARES`, readers granted groups beside the namespace-wide
+  documents until their rows are within 5% of f, as many draws as the share needs (rung L's
+  count at the narrowest, from the model file); each draw's readable share as the server
+  counts it, and the rows its IVF records scan for recall 0.95.
 - latency, at H1: whole-org searches at each thread count of `gates.HOSTED_THREADS`; each
   keyed round's GETs and times with the shards' caches dropped and warm, read from every
   replica's query log by the tables each statement reads, the postings ranges from searches
@@ -72,7 +75,9 @@ The legs (`--leg`, every one of the rung's by default):
   `--neighbour-concurrency` whole-org searches running over a share of the held-out
   queries of its own (`share`), for K = 0 and each of `gates.NEIGHBOUR_COUNTS`.
 A search's reader reads every group of the fixed layout, so all of each namespace in it,
-and the narrowest share the design serves of the proportional one (`Run.caller`).
+and in the two namespaces it reads through grants alone, dealt in proportion and by
+directory, the groups of the same numbers, at least the narrowest share the design serves
+of their groups (`Run.caller`).
 
 The results are saved after the load, each checkpoint and each leg, so a run that fails
 keeps what it measured. On the way out, whether the run ended or failed, it logs its spend,
@@ -95,6 +100,7 @@ import json
 import math
 import multiprocessing
 import os
+import posixpath
 import sys
 import time
 import uuid
@@ -133,11 +139,13 @@ from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 # check reads only the sizes both sources were measured at.
 CHECKPOINTS = {"H1": (10**5, 10**6, 10**7, 10**8), "H2": (10**6, 10**7, 10**8, 10**9)}
 SHARDS = {"H1": 1, "H2": len(load.NAMESPACES)}  # H2: a shard a namespace
-FIXED, PROPORTIONAL = load.NAMESPACES[0], load.NAMESPACES[-1]
-FILTERED = {"fixed": FIXED, "proportional": PROPORTIONAL}
+FIXED, DIRECTORY, PROPORTIONAL = load.NAMESPACES[0], load.NAMESPACES[-2], load.NAMESPACES[-1]
+FILTERED = {"fixed": FIXED, "proportional": PROPORTIONAL, "directory": DIRECTORY}
 REPLICAS_POLL_S = 5.0
-# The namespaces whose groups are at the fixed count: the reader reads each one whole.
-WHOLE_READ = tuple(ns for ns in load.NAMESPACES if ns != PROPORTIONAL)
+# The namespaces a reader reads through its grants alone, and those whose groups are at the
+# fixed count, which it reads whole.
+GRANTED = (DIRECTORY, PROPORTIONAL)
+WHOLE_READ = tuple(ns for ns in load.NAMESPACES if ns not in GRANTED)
 FAILED_PAUSE_S = 1.0  # a neighbour's wait after a failed search
 NEIGHBOUR_POLL_S = 0.5  # how often the victim checks its neighbours have started
 PROGRESS_S = 60.0
@@ -194,8 +202,15 @@ def refusal(args: argparse.Namespace) -> str | None:
         return why
     if not args.hourly_usd:
         return "its spend is logged at the services' price: --hourly-usd"
-    if args.corpus == "real" and not args.texts:
-        return "a real corpus is read from --texts"
+    if args.corpus == "real":
+        if not args.texts:
+            return "a real corpus is read from --texts"
+        # Every leg reads the directory layout, the filtered leg's draws and the other
+        # legs' reader alike, so every real run needs its documents' paths.
+        try:
+            next(texts(Path(args.texts)), None)
+        except (OSError, ValueError) as e:
+            return str(e)
     if args.corpus == "generator":
         if not args.rig:
             return "the generator runs at the spec the rig calibrated: --rig"
@@ -285,13 +300,19 @@ def generator_source(spec: corpus.Spec, total: int, count: int, batch: int) -> S
     return Source(fits.GENERATOR, corpus.queries(spec, count), batches, spec)
 
 
-def texts(path: Path) -> Iterator[tuple[int, str]]:
-    """Each document of a JSONL file with its line's index, those with no text left out."""
+def texts(path: Path) -> Iterator[tuple[int, str, str]]:
+    """Each document of a JSONL file with its line's index and the directory of its path,
+    those with no text left out. ValueError at a document that names no path: the directory
+    layout deals it by that directory."""
     with path.open() as f:
         for i, line in enumerate(f):
-            text = str(json.loads(line).get("text") or "")
-            if text.strip():
-                yield i, text
+            row = json.loads(line)
+            text = str(row.get("text") or "")
+            if not text.strip():
+                continue
+            if not row.get("path"):
+                raise ValueError(f"{path}, line {i + 1}: a document names its path")
+            yield i, text, posixpath.dirname(str(row["path"]))
 
 
 def chunk_texts(text: str, counter: Any) -> list[str]:
@@ -319,7 +340,7 @@ async def real_source(
     lines = texts(path)
     queries: list[corpus.Query] = []
     seen: set[str] = set()
-    for i, text in lines:
+    for i, text, _ in lines:
         first = next(iter(chunk_texts(text, embedder)), "")
         words = " ".join(first.split()[: corpus.QUERY_WORDS])
         if not words or words in seen:
@@ -332,12 +353,15 @@ async def real_source(
     if len(queries) < count:
         raise SystemExit(f"{path} holds {len(queries)} documents to hold out, {count} needed")
 
-    async def documents(taken: list[tuple[int, list[str]]]) -> list[corpus.Document]:
+    async def documents(
+        taken: list[tuple[int, list[str]]], directories: dict[int, str]
+    ) -> list[corpus.Document]:
         flat = [c for _, chunks in taken for c in chunks]
         vectors = await embedded(embedder, flat, concurrency)
         docs, at = [], 0
         for i, chunks in taken:
-            docs.append(corpus.Document(i, -1, vectors[at : at + len(chunks)], tuple(chunks)))
+            found = vectors[at : at + len(chunks)]
+            docs.append(corpus.Document(i, -1, found, tuple(chunks), directory=directories[i]))
             at += len(chunks)
         return docs
 
@@ -348,13 +372,14 @@ async def real_source(
             if not read:
                 raise SystemExit(f"{path} ran out with {left:,} documents to load")
             left -= len(read)
-            if taken := [(i, chunk_texts(t, embedder)) for i, t in read if wanted(i)]:
-                yield Batch(taken, functools.partial(documents, taken))
+            if taken := [(i, chunk_texts(t, embedder)) for i, t, _ in read if wanted(i)]:
+                directories = {i: d for i, _, d in read}
+                yield Batch(taken, functools.partial(documents, taken, directories))
 
     return Source(fits.SELF_HOSTED, queries, batches)
 
 
-def _take(lines: Iterator[tuple[int, str]], n: int) -> list[tuple[int, str]]:
+def _take(lines: Iterator[tuple[int, str, str]], n: int) -> list[tuple[int, str, str]]:
     return [line for _, line in zip(range(n), lines, strict=False)]
 
 
@@ -394,12 +419,12 @@ class Run:
     @functools.cached_property
     def caller(self) -> frozenset[bytes]:
         """The latency and org legs' reader: every group of the fixed layout, so all of a
-        namespace in it, and in the proportional namespace as many of its groups as hold
-        `gates.NARROWEST` of it, beside its namespace-wide documents: the narrowest share
-        the design serves. All of that namespace's groups would be a principal a group, ten
-        million at H2."""
-        proportional = math.ceil(self.layouts[PROPORTIONAL].groups * gates.NARROWEST)
-        return load.reader(range(max(self.layouts[FIXED].groups, proportional)))
+        namespace in it, and in each namespace read through grants the groups of the same
+        numbers, at least `gates.NARROWEST` of its groups, beside its namespace-wide
+        documents: the narrowest share the design serves. All of such a namespace's groups
+        would be a principal a group, ten million at H2."""
+        narrow = max(math.ceil(self.layouts[ns].groups * gates.NARROWEST) for ns in GRANTED)
+        return load.reader(range(max(self.layouts[FIXED].groups, narrow)))
 
     @property
     def vectors(self) -> np.ndarray:
@@ -428,13 +453,13 @@ def dealt(documents: int) -> Counter[str]:
 
 
 def layouts(documents: int) -> dict[str, corpus.Layout]:
-    """Each namespace's groups: the corpus's fixed count, and in the last namespace one a
-    `corpus.PER_GROUP` of its documents."""
+    """Each namespace's groups: the corpus's fixed count, and in the last two namespaces one
+    a `corpus.PER_GROUP` of its documents, dealt by index in the last and by directory in
+    the one before it. The deal gives both a tenth of the documents, so they hold like
+    corpora."""
     fixed = corpus.Layout(documents)
-    return {
-        ns: corpus.proportional_layout(n) if ns == PROPORTIONAL else fixed
-        for ns, n in dealt(documents).items()
-    }
+    by = {PROPORTIONAL: corpus.proportional_layout, DIRECTORY: corpus.directory_layout}
+    return {ns: by[ns](n) if ns in by else fixed for ns, n in dealt(documents).items()}
 
 
 @contextlib.contextmanager
@@ -645,7 +670,7 @@ async def load_corpus(
             done.add(got)
             run.rows[ns] += got.chunks
             for d in written:
-                g = run.layouts[ns].group_of(d.index)
+                g = run.layouts[ns].group_of(d.index, d.directory)
                 if g is None:
                     run.wide_rows[ns] += len(d.texts)
                 else:

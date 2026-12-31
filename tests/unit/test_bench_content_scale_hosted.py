@@ -16,7 +16,9 @@ dropped later. At H2: a shard a namespace, none loaded past a full shard's rows,
 neighbour orgs' copies, the whole-org searches at each checkpoint, the searches at the
 peak's rate and the victim beside its neighbours, each query drawn from every held-out one
 and each neighbour's from a share of its own, each giving the section its gate line reads.
-Fakes stand in for the services: no server and no spend."""
+The directory namespace's documents dealt by directory, a generated one's topic and a real
+one's path's parent, and a real corpus refused without its paths. Fakes stand in for the
+services: no server and no spend."""
 
 from __future__ import annotations
 
@@ -108,12 +110,19 @@ def _file(tmp_path: Any, name: str, content: dict[str, Any]) -> str:
     return str(path)
 
 
+def _texts(tmp_path: Any, *rows: dict[str, str], name: str = "c.jsonl") -> str:
+    """A real corpus's JSONL file of `rows`."""
+    path = tmp_path / name
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return str(path)
+
+
 @pytest.mark.usefixtures("cloud_key")
 def test_a_run_is_refused_until_its_drop_its_price_its_corpus_and_its_model_are_named(
     tmp_path, monkeypatch
 ) -> None:
     model = _file(tmp_path, "model.json", {"narrowest_draws": 40})
-    ready = [*READY, "--texts", "c.jsonl"]
+    ready = [*READY, "--texts", _texts(tmp_path, {"text": "a b", "path": "repo/a.md"})]
     assert hosted.refusal(_args(*ready)) == (
         "the filtered leg draws rung L's count at f = 0.001 from the model file: --model"
     )
@@ -149,6 +158,13 @@ def test_a_run_is_refused_until_its_drop_its_price_its_corpus_and_its_model_are_
         )
 
     assert "--hourly-usd" in hosted.refusal(_args(*READY[:-2], "--texts", "c.jsonl"))
+    # Every leg reads the directory layout, so a real corpus names each document's path.
+    pathless = _texts(tmp_path, {"text": ""}, {"text": "a b"}, name="pathless.jsonl")
+    for chosen in ([], ["--leg", "growth", "--leg", "latency"]):
+        found = hosted.refusal(_args(*READY, "--texts", pathless, "--model", model, *chosen))
+        assert found == f"{pathless}, line 2: a document names its path"
+    missing = str(tmp_path / "missing.jsonl")
+    assert missing in hosted.refusal(_args(*READY, "--texts", missing, "--model", model))
     assert "--cloud-org and --service" in hosted.refusal(_args("--hourly-usd", "9"))
     monkeypatch.delenv(hosted.CLOUD_KEY[1])
     assert hosted.CLOUD_KEY[1] in hosted.refusal(_args(*ready))
@@ -167,7 +183,8 @@ def test_h2_is_refused_on_the_generator_without_the_peaks_rate_and_for_h1s_legs(
     tmp_path,
 ) -> None:
     model = _file(tmp_path, "model.json", {"narrowest_draws": 40, "peak_rate": 90.0})
-    ready = [*READY, "--texts", "c.jsonl", "--model", model]
+    texts = _texts(tmp_path, {"text": "a b", "path": "a.md"})
+    ready = [*READY, "--texts", texts, "--model", model]
 
     assert hosted.refusal(_args(*ready, "--peak-rate", "90", rung="H2")) is None
     assert hosted.refusal(_args(*ready, "--peak-rate", "120", rung="H2")) is None
@@ -176,7 +193,7 @@ def test_h2_is_refused_on_the_generator_without_the_peaks_rate_and_for_h1s_legs(
     # below the model's peak, its gate line could only fail once the load is done
     assert hosted.refusal(_args(*ready, "--peak-rate", "80", rung="H2")) == peak
     no_peak = _file(tmp_path, "no_peak.json", {"narrowest_draws": 40})
-    no_line = [*READY, "--texts", "c.jsonl", "--model", no_peak, "--peak-rate", "90"]
+    no_line = [*READY, "--texts", texts, "--model", no_peak, "--peak-rate", "90"]
     assert "--model with peak_rate" in hosted.refusal(_args(*no_line, rung="H2"))
     few = [*ready, "--peak-rate", "90", "--queries", "7"]
     assert hosted.refusal(_args(*few, rung="H2")) == (
@@ -357,9 +374,20 @@ def test_each_namespace_holds_the_documents_the_deal_gives_it(documents) -> None
 
     assert dealt == Counter(load.namespace_of(d) for d in range(documents))
     found = hosted.layouts(documents)
-    n = dealt[hosted.PROPORTIONAL]
+    n, m = dealt[hosted.PROPORTIONAL], dealt[hosted.DIRECTORY]
     assert found[hosted.PROPORTIONAL] == corpus.Layout(n, fixed_groups=-(-n // corpus.PER_GROUP))
-    assert {found[ns] for ns in load.NAMESPACES[:-1]} == {corpus.Layout(documents)}
+    assert found[hosted.DIRECTORY] == corpus.Layout(
+        m, fixed_groups=-(-m // corpus.PER_GROUP), by_directory=True
+    )
+    assert {found[ns] for ns in hosted.WHOLE_READ} == {corpus.Layout(documents)}
+    # The filtered leg reads the three layouts, the two of one a ten documents side by side.
+    assert hosted.FILTERED == {
+        "fixed": hosted.FIXED,
+        "proportional": load.NAMESPACES[-1],
+        "directory": load.NAMESPACES[-2],
+    }
+    assert list(hosted.FILTERED) == list(gates.GROUP_LAYOUTS)
+    assert abs(n - m) <= 1
 
 
 def test_the_first_namespace_holds_three_documents_in_ten() -> None:
@@ -367,6 +395,41 @@ def test_the_first_namespace_holds_three_documents_in_ten() -> None:
 
     assert dealt[hosted.FIXED] == 240
     assert hosted.layouts(800)[hosted.PROPORTIONAL].groups == 8
+
+
+async def test_the_directory_namespace_deals_a_generated_document_by_its_topic(
+    monkeypatch,
+) -> None:
+    written: dict[str, list[corpus.Document]] = {}
+
+    async def write_batch(entry, docs, layout):
+        assert layout == run.layouts[entry.namespace]
+        written.setdefault(entry.namespace, []).extend(docs)
+        return load.Loaded(documents=len(docs), chunks=sum(len(d.texts) for d in docs))
+
+    async def at_mark(n: int) -> None:
+        raise AssertionError(n)
+
+    monkeypatch.setattr(load, "write_batch", write_batch)
+    run = _run()
+    run.source = hosted.generator_source(SPEC, 400, 3, 50)
+    run.layouts = hosted.layouts(400)
+
+    await hosted.load_corpus(run, (), at_mark)
+
+    docs = written[hosted.DIRECTORY]
+    layout = run.layouts[hosted.DIRECTORY]
+    assert docs and all(d.directory == str(d.topic) for d in docs)
+    by_topic: dict[int, set[int | None]] = {}
+    rows: Counter[int] = Counter()
+    for d in docs:
+        g = layout.group_of(d.index, d.directory)
+        by_topic.setdefault(d.topic, set()).add(g)
+        if g is not None:
+            rows[g] += len(d.texts)
+    assert len(by_topic) > 1 and all(len(found - {None}) == 1 for found in by_topic.values())
+    # The filtered leg's draws grant the groups the rows were counted in.
+    assert run.group_rows[hosted.DIRECTORY] == rows
 
 
 async def test_the_real_corpus_holds_out_documents_of_distinct_first_words(
@@ -385,7 +448,11 @@ async def test_the_real_corpus_holds_out_documents_of_distinct_first_words(
         "third loaded document",
     ]
     path = tmp_path / "corpus.jsonl"
-    path.write_text("".join(json.dumps({"text": t}) + "\n" for t in texts))
+    path.write_text(
+        "".join(
+            json.dumps({"text": t, "path": f"repo/d{i}/f.md"}) + "\n" for i, t in enumerate(texts)
+        )
+    )
 
     source = await hosted.real_source(path, "m", total=3, count=2, batch=2, concurrency=2)
 
@@ -406,6 +473,8 @@ async def test_the_real_corpus_holds_out_documents_of_distinct_first_words(
     assert len(embedder.calls) == calls
     docs = await batches[0].documents()
     assert [d.index for d in docs] == [4, 6]
+    # Each document's directory is its path's parent, which the directory layout deals by.
+    assert [d.directory for d in docs] == ["repo/d4", "repo/d6"]
     first = docs[0]
     assert first.texts == ("first loaded document",)
     assert first.vectors.shape == (1, 8)
@@ -417,6 +486,11 @@ async def test_the_real_corpus_holds_out_documents_of_distinct_first_words(
         list(source.batches(lambda i: True))
     with pytest.raises(SystemExit, match="holds 5 documents to hold out, 6 needed"):
         await hosted.real_source(path, "m", total=1, count=6, batch=1, concurrency=1)
+    # A document past the first that names no path stops the load.
+    path.write_text(path.read_text() + json.dumps({"text": "no path"}) + "\n")
+    source = await hosted.real_source(path, "m", total=5, count=2, batch=2, concurrency=1)
+    with pytest.raises(ValueError, match="line 9: a document names its path"):
+        list(source.batches(lambda i: True))
 
 
 async def test_the_real_corpus_embeds_only_the_documents_the_load_wants(
@@ -434,7 +508,7 @@ async def test_the_real_corpus_embeds_only_the_documents_the_load_wants(
     monkeypatch.setattr(content_embedding, "content_embedder", lambda model: embedder)
     texts = ["held out query", "first document", "second document", "third document"]
     path = tmp_path / "corpus.jsonl"
-    path.write_text("".join(json.dumps({"text": t}) + "\n" for t in texts))
+    path.write_text("".join(json.dumps({"text": t, "path": "a.md"}) + "\n" for t in texts))
     source = await hosted.real_source(path, "m", total=3, count=1, batch=2, concurrency=1)
     asked.clear()
 
@@ -517,7 +591,7 @@ async def test_filtered_draws_take_each_shares_count_and_read_the_servers_share(
 ) -> None:
     run = _run(seed=0)
     held = 50  # namespace-wide rows every reader reads, under the narrowest share
-    for ns in (hosted.FIXED, hosted.PROPORTIONAL):
+    for ns in hosted.FILTERED.values():
         run.group_rows[ns] = Counter({g: 10 for g in range(10_000)})
         run.wide_rows[ns] = held
     total = 10 * 10_000 + held
@@ -566,8 +640,8 @@ async def test_filtered_draws_take_each_shares_count_and_read_the_servers_share(
     found = await hosted.filtered(run, np.random.default_rng(0))
 
     # One ranking and one probe order a layout, for every draw of every share.
-    assert depths == [slices.depth_for(gates.NARROWEST)] * 2
-    assert len(probe_orders) == 2
+    assert depths == [slices.depth_for(gates.NARROWEST)] * 3
+    assert len(probe_orders) == 3
     assert [(r["layout"], r["share"]) for r in found] == [
         (layout, share) for layout in gates.GROUP_LAYOUTS for share in gates.FILTERED_SHARES
     ]
@@ -1560,11 +1634,12 @@ def test_a_search_with_no_shard_answering_has_no_cpu_a_shard() -> None:
     assert out == {"ms": [900.0, 80.0], "cpu_s": [None, None], "complete": 1, "shards": 8}
 
 
-def test_the_reader_reads_a_fixed_namespace_whole_and_the_narrowest_share_of_the_other() -> None:
+def test_the_reader_reads_a_fixed_namespace_whole_and_the_narrowest_share_of_the_others() -> None:
     run = _h2_run()
     run.layouts = hosted.layouts(gates.RUNGS["H2"].documents)
     groups = run.layouts[hosted.PROPORTIONAL].groups
     assert groups == 10**7  # one a ten of its 10^8 documents
+    assert run.layouts[hosted.DIRECTORY].groups == groups
 
     assert run.caller == load.reader(range(10_000))
     # every fixed group, and with the namespace-wide documents the narrowest share
@@ -1581,7 +1656,8 @@ def test_a_one_or_five_namespace_search_draws_from_the_namespaces_read_whole() -
     drawn = [ns for _ in range(400) for cls in ("one", "five") for ns in hosted.drawn(cls, rng)]
 
     assert set(drawn) == set(hosted.WHOLE_READ)
-    assert hosted.PROPORTIONAL not in hosted.WHOLE_READ
+    # A reader reads the namespaces dealt in proportion and by directory through grants.
+    assert set(hosted.WHOLE_READ) == set(load.NAMESPACES) - {hosted.PROPORTIONAL, hosted.DIRECTORY}
     assert hosted.drawn("org", rng) == list(load.NAMESPACES)
 
 

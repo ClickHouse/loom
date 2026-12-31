@@ -714,7 +714,9 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--out", required=True)
     h = s.add_argument_group("a hosted rung (content_scale_hosted)")
     h.add_argument("--corpus", choices=("real", "generator"), default="real")
-    h.add_argument("--texts", help='the real corpus: a JSONL file of {"text": ...} documents')
+    h.add_argument(
+        "--texts", help='the real corpus: a JSONL file of {"text": ..., "path": ...} documents'
+    )
     h.add_argument("--growth", help="H3: H1's growth file, whose generator section it rests on")
     h.add_argument(
         "--leg",
