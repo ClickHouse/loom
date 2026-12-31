@@ -409,6 +409,19 @@ async def _withheld_count(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _count_carriers(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.store import label_removals
+
+    await label_removals.count_carriers(ORG, NS, ["team#0:everyone"])
+    await label_removals.distinct_carried(ORG, NS)
+
+
+async def _carried_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.store import label_sets
+
+    await label_sets.carried_removals()
+
+
 async def _list_watermark(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The part of a list's change watermark read in its namespace's shadow: the newest
     version among the rows of the sets a scope reads there, less those a removal entry the
@@ -474,6 +487,12 @@ def cases() -> list[Case]:
     )
     out.append(Case("label.requested", "server.memory.store.reads", _requested, {}, _REQUEST_ROWS))
     out.append(Case("label.withheld_count", "server.knowledge.app.search", _withheld_count, {}))
+    out.append(
+        Case("label.count_carriers", "server.memory.store.label_removals", _count_carriers, {})
+    )
+    out.append(
+        Case("label.carried_removals", "server.memory.store.label_sets", _carried_removals, {})
+    )
     out.append(Case("label.list_watermark", "server.memory.store.reads", _list_watermark, {}))
     for name in _OWN_BASES:
         base = by_name[name]

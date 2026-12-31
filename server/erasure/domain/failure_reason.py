@@ -86,6 +86,21 @@ def shown_reason(reason: str) -> str:
     return caller_reason(reason) or (UNSHOWN_REASON if reason else "")
 
 
+def uncounted_reason(reason: str) -> str:
+    """`reason` without the counts a residue failure writes after its kind, alone or as an
+    abandoned saga's last reason: `<step>: ErasureResidueError`. Any other reason is
+    returned as it is."""
+    if reason.startswith(ABANDONED_REASON_PREFIX):
+        head, sep, last = reason.partition(LAST_REASON_SEP)
+        return f"{head}{sep}{_uncounted_one(last)}"
+    return _uncounted_one(reason)
+
+
+def _uncounted_one(reason: str) -> str:
+    step, _, rest = reason.partition(": ")
+    return f"{step}: {_RESIDUE_KIND}" if rest.startswith(f"{_RESIDUE_KIND}: ") else reason
+
+
 # The subject field of each audit event that carries an erasure's failure reason. A
 # build before the error-kind rule wrote the driver's text there.
 _REASON_FIELDS = {"erasure.failed": "error", "erasure.abandoned": "last_error"}
@@ -255,4 +270,5 @@ __all__ = [
     "caller_reason",
     "kept_as_stored",
     "shown_reason",
+    "uncounted_reason",
 ]
