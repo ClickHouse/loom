@@ -507,17 +507,25 @@ def test_a_retry_takes_the_address_the_first_release_cleared_off_the_router_inde
     env: Any, monkeypatch: pytest.MonkeyPatch, cell: bool
 ) -> None:
     # A release cut off after its row was rewritten is finished by a retry, which reads
-    # the rewritten row: its contact is blank, and the address the first pass cleared is
-    # kept in released_aliases beside the login handle. With no router nothing is posted.
+    # the rewritten row: its contact is blank, and the addresses the first pass cleared
+    # are kept in released_aliases beside the login handle, an older alias's too. One
+    # that a live email grant still holds comes back invited. With no router nothing is
+    # posted.
     from server.auth import identity_index, sso_links
 
-    removed: list[tuple[str, str]] = []
+    posted: list[tuple[str, str]] = []
 
     async def named(org: str, email: str) -> bool:
         return False  # no other active account names it
 
+    async def granted(org: str, email: str) -> bool:
+        return email == "inv@acme.io"
+
     async def remove(email: str, org: str) -> None:
-        removed.append((email, org))
+        posted.append(("remove", email))
+
+    async def invited(email: str, org: str) -> None:
+        posted.append(("invited", email))
 
     async def away(*a: Any, **k: Any) -> None:
         raise RuntimeError("ClickHouse away")
@@ -525,19 +533,22 @@ def test_a_retry_takes_the_address_the_first_release_cleared_off_the_router_inde
     forget_account = sso_links.forget_account
     monkeypatch.setattr(identity_index, "on", lambda: cell)
     monkeypatch.setattr(identity_index, "named", named)
+    monkeypatch.setattr(identity_index, "granted", granted)
     monkeypatch.setattr(identity_index, "removed", remove)
+    monkeypatch.setattr(identity_index, "invited", invited)
     monkeypatch.setattr(sso_links, "forget_account", away)
-    ch = _CH(_ROW)
+    ch = _CH({**_ROW, "released_aliases": ["inv@acme.io"]})
     with pytest.raises(RuntimeError):
         asyncio.run(_release(ch))
     (released,) = ch.inserts["loom.namespaces"]
     assert released["owner_email"] == released["contact_email"] == ""
-    assert released["released_aliases"] == ["alice", "alice@acme.io"]
-    assert removed == []
+    assert released["released_aliases"] == ["alice", "alice@acme.io", "inv@acme.io"]
+    assert posted == []
 
     monkeypatch.setattr(sso_links, "forget_account", forget_account)
     assert asyncio.run(_release(_CH(released))) is not None
-    assert removed == ([("alice@acme.io", "acme")] if cell else [])
+    retried = [("remove", "alice@acme.io"), ("remove", "inv@acme.io"), ("invited", "inv@acme.io")]
+    assert posted == (retried if cell else [])
 
 
 @pytest.mark.parametrize(
@@ -554,6 +565,17 @@ def test_a_retry_takes_the_address_the_first_release_cleared_off_the_router_inde
                 "released_aliases": ["ann@x.com", "ann"],
             },
             ["ann@x.com"],
+        ),
+        # A released row registered again under another owner, with no email: a first
+        # release, and the addresses the earlier one kept were never this owner's.
+        (
+            {
+                **_ROW,
+                "owner_email": "bob",
+                "contact_email": "",
+                "released_aliases": ["ann", "ann@x.com"],
+            },
+            [],
         ),
         # An account that never had an address hands the index nothing.
         ({**_ROW, "contact_email": ""}, []),

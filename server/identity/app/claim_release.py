@@ -39,7 +39,7 @@ from server.identity.app import account_admin, namespace_kinds
 from server.identity.app.namespace_classification import may_administer
 from server.identity.app.registration import namespace_row
 from server.identity.app.restricted_access import note_restricted_access
-from server.identity.domain.account_ties import kept_aliases
+from server.identity.domain.account_ties import cleared_addresses, kept_aliases
 from server.identity.store import grants as grants_repo
 
 log = logging.getLogger(__name__)
@@ -175,11 +175,7 @@ async def _release(
         return None
 
     previous_owner = existing.get("owner_email", "") or ""
-    # A retry of a release cut off after its rewrite reads that row, whose contact is
-    # blank: the addresses the first pass cleared are kept in released_aliases.
-    contact = str(existing.get("contact_email") or "")
-    kept = existing.get("released_aliases") or []
-    emails = [contact] if contact else [a for a in kept if "@" in a]
+    emails = cleared_addresses(existing)
 
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
 

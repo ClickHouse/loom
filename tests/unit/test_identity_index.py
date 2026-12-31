@@ -59,6 +59,7 @@ async def test_off_a_cell_with_a_router_nothing_is_posted(monkeypatch: pytest.Mo
     await identity_index.invited("a@x.com", "acme")
     await identity_index.removed("a@x.com", "acme")
     await identity_index.account_gone("a@x.com", "acme")
+    await identity_index.grant_gone("a@x.com", "acme")
     async with identity_index.bounded():  # adds no bound either
         pass
 
@@ -148,10 +149,12 @@ async def test_an_account_gone_keeps_the_row_another_account_still_names(
         return named["still"]
 
     monkeypatch.setattr(identity_index, "named", still)
+    monkeypatch.setattr(identity_index, "granted", AsyncMock(side_effect=AssertionError))
     await identity_index.account_gone("a@x.com", "acme")
     await shielded.drain()
     assert router == []
     named["still"] = False
+    monkeypatch.setattr(identity_index, "granted", AsyncMock(return_value=False))
     await identity_index.account_gone("a@x.com", "acme")
     await shielded.drain()
     assert router == [("remove", {"email": "a@x.com", "org": "acme"})]
@@ -164,10 +167,79 @@ async def test_an_account_gone_removes_a_personal_orgs_owner_row(
     address is not admitted to the org that still holds the owner's data."""
     monkeypatch.setattr(settings, "oidc_jit_org_mode", "personal")
     monkeypatch.setattr(identity_index, "named", AsyncMock(return_value=False))
+    monkeypatch.setattr(identity_index, "granted", AsyncMock(return_value=False))
     monkeypatch.setattr(identity_index, "admissions", AsyncMock(return_value=["owner"]))
     await identity_index.account_gone("a@x.com", "u-abcdefghijkl")
     await shielded.drain()
     assert router == [("remove", {"email": "a@x.com", "org": "u-abcdefghijkl"})]
+
+
+async def test_an_account_gone_lowers_the_row_a_live_email_grant_holds_to_invited(
+    monkeypatch: pytest.MonkeyPatch, router: list[tuple[str, dict[str, Any]]]
+) -> None:
+    """The row goes and comes back invited, as the reconcile writes it: an owner or a
+    member row of an address no account holds admits nobody, and an add never lowers."""
+    monkeypatch.setattr(settings, "oidc_jit_org_mode", "personal")  # posts in order
+    monkeypatch.setattr(identity_index, "named", AsyncMock(return_value=False))
+    monkeypatch.setattr(identity_index, "granted", AsyncMock(return_value=True))
+    await identity_index.account_gone("Inv@x.com", "acme")
+    row = {"email": "inv@x.com", "org": "acme", "role": "invited", "verified": False}
+    assert router == [("remove", {"email": "inv@x.com", "org": "acme"}), ("add", {"rows": [row]})]
+
+
+@pytest.mark.parametrize(
+    ("held", "named", "posted"),
+    [
+        (True, False, []),  # another grant still holds the address
+        (False, True, []),  # an active account names it
+        (False, False, [("remove", {"email": "inv@x.com", "org": "acme"})]),
+    ],
+)
+async def test_a_grant_gone_keeps_the_row_another_grant_or_an_account_holds(
+    monkeypatch: pytest.MonkeyPatch,
+    router: list[tuple[str, dict[str, Any]]],
+    held: bool,
+    named: bool,
+    posted: list[tuple[str, dict[str, Any]]],
+) -> None:
+    monkeypatch.setattr(identity_index, "granted", AsyncMock(return_value=held))
+    monkeypatch.setattr(identity_index, "named", AsyncMock(return_value=named))
+    await identity_index.grant_gone("inv@x.com", "acme")
+    await shielded.drain()
+    assert router == posted
+
+
+async def test_an_unreadable_holder_leaves_the_row_to_the_reconcile(
+    monkeypatch: pytest.MonkeyPatch, router: list[tuple[str, dict[str, Any]]]
+) -> None:
+    skipped = []
+    monkeypatch.setattr(metrics, "record_identity_index_skip", lambda: skipped.append(1))
+    monkeypatch.setattr(identity_index, "named", AsyncMock(return_value=False))
+    monkeypatch.setattr(identity_index, "granted", AsyncMock(side_effect=RuntimeError("away")))
+    await identity_index.account_gone("inv@x.com", "acme")
+    await identity_index.grant_gone("inv@x.com", "acme")
+    await shielded.drain()
+    assert router == [] and skipped == [1, 1]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_live_email_grant_is_read_from_clickhouse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    grants = (
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, granted_by,"
+        " revoked_at, version, status, expires_at) VALUES"
+        " ('acme', 'docs', 'Inv@x.com', 'viewer', 'op', NULL, 1, 'active', NULL),"
+        " ('acme', 'docs', 'gone@x.com', 'viewer', 'op', now(), 1, 'active', NULL),"
+        " ('acme', 'docs', 'old@x.com', 'viewer', 'op', NULL, 1, 'active', now() - 60),"
+        " ('acme', 'docs', 'asked@x.com', 'viewer', 'op', NULL, 1, 'pending', NULL)"
+    )
+    client = LocalCH(ddl("namespace_grants"), grants)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    assert await identity_index.granted("acme", " inv@X.com ")
+    assert not await identity_index.granted("other", "inv@x.com")
+    for ended in ("gone@x.com", "old@x.com", "asked@x.com"):
+        assert not await identity_index.granted("acme", ended)
 
 
 async def test_a_reactivated_account_posts_a_member_row_verified_when_linked(
