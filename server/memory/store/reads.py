@@ -43,7 +43,7 @@ from server.identity.domain.read_scope import (
 )
 from server.memory.domain import fact_scope, memory_stage, record_kinds
 from server.memory.domain.capture_review import SIBLING_SUFFIX
-from server.memory.domain.decision_filters import DecisionFilter, filter_sql
+from server.memory.domain.decision_filters import DecisionFilter, filter_sql, people_tag_where
 from server.memory.domain.delete_marks import (
     DELETE_VERSION_TRACE,
     TRACE_BODY_SQL,
@@ -1040,6 +1040,7 @@ async def heads_by_ids(
     ch: _CHClient | None = None,
     strong: bool = False,
     shared: bool = False,
+    live_first: bool = False,
 ) -> dict[str, MemoryRow]:
     """`heads_by_ids_for_write` under the request's label scope of the namespace: the heads
     of the namespace and of each derived shadow the scope reads (the names
@@ -1049,12 +1050,21 @@ async def heads_by_ids(
     named, so an id held only there reads as absent. With `shared`, a person's kept version
     (`label_scope.holds_kept`), which keeps the id beside the shared version and is its
     person's own, is left out: the id answers with its newest shared head the scope
-    admits. Each head served is noted for the request's audit rows that name it
-    (`audit_label.note`). The read holds the request's store figures back by its scope
-    (`_heads_by_ids_in`)."""
+    admits. With `live_first`, an id held under two keys answers with its newest head that
+    is neither rejected nor redacted while the scope admits one, as `id_liveness` finds an
+    id live through any such head. Each head served is noted for the request's audit rows
+    that name it (`audit_label.note`). The read holds the request's store figures back by
+    its scope (`_heads_by_ids_in`)."""
     label = await label_scope.scope(org, [namespace])
     return await _heads_by_ids_in(
-        org, namespace, memory_ids, label, ch=ch, strong=strong, shared=shared
+        org,
+        namespace,
+        memory_ids,
+        label,
+        ch=ch,
+        strong=strong,
+        shared=shared,
+        live_first=live_first,
     )
 
 
@@ -1123,22 +1133,29 @@ async def _heads_by_ids_in(
     ch: _CHClient | None,
     strong: bool,
     shared: bool = False,
+    live_first: bool = False,
 ) -> dict[str, MemoryRow]:
     """The newest head of each of `memory_ids` that `label` admits under the names it
-    reads, with `shared` of the shared ones alone, keyed by each spelling given, each
-    noted (`audit_label.note`). The keys' versions `label` leaves out are read too, so the
-    read holds the request's store figures back by `label`
+    reads, with `shared` of the shared ones alone and, with `live_first`, of those neither
+    rejected nor redacted while it admits one, keyed by each spelling given, each noted
+    (`audit_label.note`). The keys' versions `label` leaves out are read too, so the read
+    holds the request's store figures back by `label`
     (`request_work.withhold_store_parts_under`)."""
     label = label_scope.without_requested(label)
     await request_work.withhold_store_parts_under(org, label)
     canonical = _canonical_ids(memory_ids)
     rows = await _rows_by_ids(org, namespace, canonical, label, ch=ch, strong=strong)
-    heads = _newest_by_id(
+    admitted = [
         row
         for row in rows
         if label_scope.admits(row, label, table="loom.memory")
         and not (shared and label_scope.holds_kept(row.input_namespaces))
-    )
+    ]
+    heads = _newest_by_id(admitted)
+    if live_first:
+        heads |= _newest_by_id(
+            row for row in admitted if row.status != "rejected" and row.redacted_at is None
+        )
     served = {given: heads[mid] for given, mid in canonical.items() if mid in heads}
     for head in served.values():
         audit_label.note(head)
@@ -3736,7 +3753,9 @@ def _content_where(
     `where` and `params`, so a page and its count match the same rows. `pinned_only` reads
     the statement's `org` parameter and the names of `label`, and its statement ends with
     `INDEX_SET_CAP`. A decision filter's people and origin read the people tags and the
-    edges of the names of `label` (`decision_filters.filter_sql`)."""
+    edges of the names of `label` (`decision_filters.filter_sql`). A person filter, and a
+    tag filter that names a people tag, keep no `high` row: a list serves it without its
+    people tags (`decision_filters.people_tag_where`)."""
     if memory_type is not None:
         where.append("memory_type = {mt:String}")
         params["mt"] = memory_type
@@ -3766,6 +3785,7 @@ def _content_where(
         params["st"] = source_trace
     if tag_filter is not None:
         where.append(tag_where(tag_filter, params))
+        where.extend(people_tag_where(tag_filter))
     if contains:
         where.append(CONTAINS_PREDICATE)
         params["contains"] = contains
@@ -3830,12 +3850,12 @@ async def list_by_namespace(
       - key_prefix:  startsWith(memory_key, prefix) — for hierarchical key spaces
       - tag_filter:  its tags matched as its `match` says: any one or every one, in
                      any case or exactly as memory.search matches, and none of its
-                     excluded tags
+                     excluded tags; one that names a people tag keeps no 'high' row
       - contains:    case-insensitive substring of the value or the key — the
                      keyword filter a browse page's search box applies; a
                      'high' row matches by its key only
       - decision_filter: a decision read's people, origin and said-time filter
-                     (`decision_filters.filter_sql`); None = no such filter
+                     (`filter_sql`; a person filter keeps no 'high' row); None = no such filter
       - ref_states, id_prefix, applies, ended_lineages, merged, private_tag, kept_sets:
                      memory.list's id filters (`memory_id_where`)
       - include_lapsed: False leaves out a row past its `expires_at` or its

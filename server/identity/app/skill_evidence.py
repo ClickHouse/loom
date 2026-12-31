@@ -3,8 +3,10 @@
 An entry is a kind, a namespace and an id: no text, title or author of the row it names
 is read or copied. A save checks that its caller can read every entry
 (`unreadable_positions`); a publish checks that every entry still exists (`available`),
-with the server's own reach. A read that asks for a revision's evidence answers the
-entries its caller may read (`shown`), each with its current state (`states`).
+with no grant on the entry's namespace, under the reviewer's label scope less the
+versions an open publication request lets in. A read that asks for a revision's evidence
+answers the entries its caller may read (`shown`), each with its current state
+(`states`).
 """
 
 from __future__ import annotations

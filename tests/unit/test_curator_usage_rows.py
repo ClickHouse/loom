@@ -19,9 +19,10 @@ import pytest
 from server.core import label_scope, request_work
 from server.core.label_scope import LabelScope
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
+from server.memory.api.models_curator import CuratorStatusInput
 from server.memory.app import curator_status
 from server.memory.domain import curator as codes
-from server.memory.store import curator
+from server.memory.store import curator, reads
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.test_search_requested_versions import (
     HOLDER,
@@ -200,6 +201,72 @@ async def test_two_pins_of_one_id_are_measured_and_lifted_apart(
     # Over a budget of 5, the less used pin, the shared row's with one label, is lifted,
     # which leaves the kept version's 2 tokens.
     assert [(f.memory_id, f.code, f.count) for f in unpin.listed] == [(X, codes.OVER_BUDGET_PIN, 1)]
+
+
+async def _unpin_report(
+    monkeypatch: pytest.MonkeyPatch, *rows: str
+) -> tuple[list[tuple[str, str, int, bool]], int]:
+    """The `unpin` section `curator.status` answers over `rows`, with every pin over a
+    budget of 0 tokens, as (memory_key, code, count, whether it names a write) for each
+    item, and the count a scheduled pass stores of the same section. The revisions the
+    answer cites are read by the report's own read (`finding_evidence.revisions_for`)."""
+    ch = LocalCH(*TABLES, *rows)
+    monkeypatch.setattr(curator, "_default_client", lambda: ch)
+    monkeypatch.setattr(reads, "_default_client", lambda: ch)
+    monkeypatch.setattr(codes, "PINNED_BUDGET_TOKENS", 0)
+
+    async def running(org: str, ns: str) -> curator_status._Running:
+        return curator_status._Running("off", "off", None, None, [], False)
+
+    monkeypatch.setattr(curator_status, "_running", running)
+    out = await curator_status.handle_curator_status(
+        CuratorStatusInput(org=ORG, namespace=NS, sections=["unpin"])
+    )
+    assert out.unpin is not None and out.unpin.unavailable == ""
+    items = [(i.memory_key, i.code, i.count, i.apply is not None) for i in out.unpin.items]
+    stored, _ = (await curator_status.count_sections(ORG, NS, ["unpin"], 20))["unpin"]
+    return items, stored
+
+
+async def test_each_copy_the_person_reads_is_its_own_pin_to_lift(
+    person: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The person's two pins of the id, the shared row's and their kept version, are two
+    items of the answer, as they are two of the count a scheduled pass stores. Neither
+    names a write: `memory.unpin` addresses the key, which both copies hold. Fails when
+    the report keeps one revision an id: the copy it cites is listed alone, and the pass
+    stores 1."""
+    items, stored = await _unpin_report(monkeypatch, SHARED, KEPT_COPY, *USED)
+    assert sorted(items) == [
+        ("k", codes.OVER_BUDGET_PIN, 1, False),
+        ("k", codes.OVER_BUDGET_PIN, 4, False),
+    ]
+    assert stored == len(items)
+
+
+async def test_a_restored_copy_at_another_key_is_its_own_pin_to_lift(
+    reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restored copy keeps the id at another key: each pinned copy is an item, under its
+    own key. Fails when the report keeps one revision an id: the copy it cites is listed
+    alone, and the pass stores 1."""
+    restored = _memory_row(NS, "-", X, 0, "c" * 64, "restored", key="k9", pinned=1)
+    items, stored = await _unpin_report(monkeypatch, SHARED, restored, *USED)
+    assert sorted(items) == [
+        ("k", codes.OVER_BUDGET_PIN, 1, False),
+        ("k9", codes.OVER_BUDGET_PIN, 1, False),
+    ]
+    assert stored == len(items)
+
+
+async def test_a_copy_the_reader_does_not_read_neither_lists_nor_withholds_a_write(
+    reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The kept version the reader does not read is no pin of theirs: the shared row is
+    listed alone, counted once, and names its write, as it does with no kept version."""
+    with_kept = await _unpin_report(monkeypatch, SHARED, KEPT_COPY, *USED)
+    alone = await _unpin_report(monkeypatch, SHARED, *USED)
+    assert with_kept == alone == ([("k", codes.OVER_BUDGET_PIN, 1, True)], 1)
 
 
 # A removal the reader does not hold, on a row of the namespace itself.
