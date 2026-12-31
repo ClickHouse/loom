@@ -357,9 +357,10 @@ async def namespace_hits(nested: SearchContext, ns: str) -> NamespaceHits:
         for h in leg_hits
     ]
     threshold = effective_abstain_threshold(settings.memory_search_abstain_threshold, calibration)
+    top_hit, second_hit = verdict._select_gate_hits(hits)
     judged = calibrate_retrieval(
-        top_similarity=verdict._gate_top_sim(hits) or 0.0,
-        second_similarity=1.0 - hits[1].distance if len(hits) > 1 else 0.0,
+        top_similarity=1.0 - float(top_hit.distance) if top_hit is not None else 0.0,
+        second_similarity=1.0 - float(second_hit.distance) if second_hit is not None else 0.0,
         result_count=len(hits),
         abstain_threshold=threshold,
     )

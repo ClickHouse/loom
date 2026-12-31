@@ -28,7 +28,7 @@ import pytest
 
 from server.auth import grant_claims, identity_index, machines, revocation
 from server.core import ch, leases, pg, pg_registry, request_work
-from server.identity.app import account_admin, grants
+from server.identity.app import account_admin
 from server.observability.event_args import request_work_columns
 from server.transport.http import server_timing_header
 from tests.unit.claims_fake import MemoryClaims
@@ -269,7 +269,7 @@ async def _account_gone() -> Any:
 async def _invitation_gone() -> Any:
     """A namespace admin's revoke of a grant stored under an email no account or grant of
     the org holds: the router's row goes."""
-    await grants._invitation_gone(ORG, "inv@example.com")
+    await identity_index.grant_gone("inv@example.com", ORG)
 
 
 @pytest.mark.parametrize(

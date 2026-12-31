@@ -1497,35 +1497,55 @@ def test_the_run_names_the_subject_the_idle_sweep_counts(ledger: _Ledger) -> Non
     asyncio.run(_run())
 
 
-def test_the_detached_begin_counts_against_the_callers_quota(ledger: _Ledger, monkeypatch) -> None:
+def test_the_detached_begin_and_check_count_against_the_callers_keys(
+    ledger: _Ledger, monkeypatch
+) -> None:
+    """The begin and the check run in tasks with none of the call's context but its keys:
+    their statements count against the caller's quota and, in the pools' tenant reserve,
+    under the org of the call that started each. Fails when they count under `-`: the runs
+    of every org would then share the slots the tenant reserve leaves one key."""
     import server.tasks.app.run as h
+    from server.core import tenant_pool
     from server.core.ch import current_query_tag, quota_key_var, set_quota_key
 
-    seen: list[tuple[str, str]] = []
+    seen: list[tuple[str, str, str]] = []
 
     async def begin(inp: Any, *, started_at: Any) -> None:
-        seen.append((quota_key_var.get(), current_query_tag()))
+        seen.append((quota_key_var.get(), tenant_pool.current_key(), current_query_tag()))
+
+    async def active_runs(org: str, run_id: str) -> list[dict[str, Any]]:
+        seen.append((quota_key_var.get(), tenant_pool.current_key(), current_query_tag()))
+        return []
 
     monkeypatch.setattr(h, "begin_session_run", begin)
+    monkeypatch.setattr(h, "active_session_runs", active_runs)
 
     async def _run() -> None:
         set_quota_key("tenant-a")
+        tenant_pool.set_key("clickhouse")
         await mcp_runs.ensure("s", DEFAULTS, CALLER, now=0.0)
+        await mcp_runs.drain_ledger_writes()
+        # A check carries the keys of the call that starts it, not the first call's.
+        set_quota_key("tenant-b")
+        await mcp_runs.ensure("s", DEFAULTS, CALLER, now=mcp_runs.CHECK_INTERVAL_S)
         await mcp_runs.drain_ledger_writes()
 
     asyncio.run(_run())
-    assert seen == [("tenant-a", "mcp.session_run")]
+    first, check = ("tenant-a", "clickhouse"), ("tenant-b", "clickhouse")
+    tag = ("mcp.session_run",)
+    assert seen == [first + tag] * 2 + [check + tag] * 2
 
 
-def test_a_delete_closes_against_the_callers_quota(ledger: _Ledger, monkeypatch) -> None:
+def test_a_delete_closes_against_the_callers_keys(ledger: _Ledger, monkeypatch) -> None:
     import server.tasks.app.run as h
+    from server.core import tenant_pool
     from server.core.ch import quota_key_var, set_quota_key
 
-    seen: list[str] = []
+    seen: list[tuple[str, str]] = []
     complete = ledger.complete
 
     async def counted(ch: Any, inp: Any, existing: Any, **options: Any) -> None:
-        seen.append(quota_key_var.get())
+        seen.append((quota_key_var.get(), tenant_pool.current_key()))
         await complete(ch, inp, existing, **options)
 
     monkeypatch.setattr(h, "_complete", counted)
@@ -1533,11 +1553,54 @@ def test_a_delete_closes_against_the_callers_quota(ledger: _Ledger, monkeypatch)
     async def _run() -> None:
         await mcp_runs.ensure("s", DEFAULTS, CALLER, now=0.0)
         await mcp_runs.drain_ledger_writes()
-        set_quota_key("tenant-a")  # as the DELETE route sets it from the token
+        # as the DELETE route sets them from the token
+        set_quota_key("tenant-a")
+        tenant_pool.set_key("clickhouse")
         assert await mcp_runs.close_session("s", "clickhouse", "-", "") is True
 
     asyncio.run(_run())
-    assert seen == ["tenant-a"]
+    assert seen == [("tenant-a", "clickhouse")]
+
+
+def test_the_delete_route_counts_under_the_tokens_org(monkeypatch) -> None:
+    """The route holds no tenant slot: it takes its token's org as its tenant key, so its
+    close counts against that org in the pools' tenant reserve. Fails when it counts under
+    `-`."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from server.auth.jwt import AuthInfo
+    from server.core import tenant_pool
+    from server.core.ch import quota_key_var
+    from server.core.ratelimit import get_limiter
+    from server.settings import settings
+    from server.transport import mcp as mcp_mod
+
+    monkeypatch.setattr(settings, "web_workers", 1)
+    monkeypatch.setattr(settings, "ratelimit_shared", "off")
+    auth = AuthInfo(subject="alice", org="acme", namespaces=(), roles=(), is_service_account=False)
+
+    async def verified(request: Any) -> AuthInfo:
+        return auth
+
+    seen: list[tuple[str, str]] = []
+
+    async def close_session(session_id: Any, org: str, subject: str, pinned_user: str) -> bool:
+        seen.append((tenant_pool.current_key(), quota_key_var.get()))
+        return True
+
+    monkeypatch.setattr(mcp_mod, "_verify_bearer", verified)
+    monkeypatch.setattr(mcp_runs, "close_session", close_session)
+    limiter = get_limiter()
+    limiter.reset_all()
+    app = FastAPI()
+    mcp_mod.attach(app)
+    try:
+        r = TestClient(app).delete("/mcp", headers={"Mcp-Session-Id": "a"})
+        assert r.status_code == 200 and r.json()["run_closed"] is True
+    finally:
+        limiter.reset_all()
+    assert seen == [("acme", "acme:alice")]
 
 
 def test_the_idle_window_is_no_shorter_than_a_processs_check() -> None:

@@ -4021,6 +4021,9 @@ fn default_cross_repo_block_epistemic() -> CrossRepoBlockEpistemic {
 fn default_cross_repo_block_keys() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_cross_repo_block_unread_members() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_cross_repo_block_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -24073,6 +24076,12 @@ fn default_org_embedding_endpoint_output_fallback_to_deployment() -> bool {
 fn default_org_embedding_endpoint_output_concurrency() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_org_embedding_endpoint_output_model() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_embedding_endpoint_output_dims() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_verified_space_verified_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -26182,6 +26191,9 @@ fn default_skill_decide_output_operations() -> Vec<SkillOperation> {
 fn default_skill_decide_output_self_published() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_skill_decide_output_restored() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_skill_decide_output_dry_run() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -26357,6 +26369,9 @@ fn default_skill_get_output_forked_from() -> Option<SkillForkedFrom> {
 fn default_skill_get_output_evidence_count() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_skill_evidence_entry_state() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_skill_get_output_evidence() -> Vec<SkillEvidenceEntry> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -26368,6 +26383,12 @@ fn default_skill_history_entry_actor() -> String {
 }
 fn default_skill_history_entry_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_skill_history_entry_restored() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_skill_history_entry_replaced_revision() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_skill_get_output_history() -> Vec<SkillHistoryEntry> {
     serde_json::from_str("[]").expect("schema default")
@@ -26438,6 +26459,9 @@ fn default_skill_list_output_coverage() -> Option<Coverage> {
 fn default_skill_list_output_namespaces_not_listed() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_skill_review_output_restored() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_skill_save_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -26505,6 +26529,12 @@ fn default_skill_usage_fetches() -> Vec<SkillFetches> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_skill_usage_stale() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_skill_usage_published_evidence_changed_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_skill_usage_published_evidence_changed_positions() -> Vec<Integer> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_skill_usage_statement() -> String {

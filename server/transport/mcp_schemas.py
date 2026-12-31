@@ -429,7 +429,7 @@ def _first_sentence(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
     cut = text[:limit]
-    kept = cut.rstrip() + "…"
+    kept = cut.rstrip(" .") + "…"  # no full stop before the ellipsis
     for sep in (". ", "; ", " — ", ", "):
         i = cut.rfind(sep)
         if i >= limit // 2:
@@ -437,8 +437,8 @@ def _first_sentence(text: str, limit: int) -> str:
             break
     if kept.count("`") % 2 and not text.count("`") % 2:
         # The cut falls inside a code span, and half a span names half an identifier:
-        # end before the span and the bracket around it.
-        kept = kept[: kept.rfind("`")].rstrip(",;:—-/([ ") + "…"
+        # end before the span, the bracket around it and a full stop before them.
+        kept = kept[: kept.rfind("`")].rstrip(".,;:—-/([ ") + "…"
     return kept
 
 

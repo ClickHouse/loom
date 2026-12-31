@@ -13,8 +13,10 @@ import { canCallOwnConnections } from "../lib/ownConnections";
 import { coveredWords } from "../lib/sourceCovering";
 import { goToAliasProof } from "../lib/aliasProof";
 import { ApiError } from "../lib/errors";
+import { SIGN_IN_SESSION_LINES } from "../lib/errorWords";
 import { NotAppliedError } from "../lib/notApplied";
 import { goToConnectionConsent } from "../lib/navigation";
+import { KEY_TOKEN } from "../lib/sessionKeys";
 import { navigationHref, pathnameView, useStore } from "../lib/state";
 import { renderAsRoles } from "../test/renderAsRoles";
 import { ConnectedAccounts } from "./ConnectedAccounts";
@@ -95,6 +97,11 @@ function pending<T>() {
   return { promise, resolve, reject };
 }
 
+/** Store the page's token with these claims: a sign-in session's token carries `sid`. */
+function storeToken(claims: Record<string, unknown>) {
+  localStorage.setItem(KEY_TOKEN, `h.${btoa(JSON.stringify(claims)).replace(/=+$/, "")}.s`);
+}
+
 function account(subject = "reader", org = "acme") {
   useStore.setState({
     authed: true,
@@ -123,6 +130,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   authOff.value = false;
+  localStorage.removeItem(KEY_TOKEN);
   useStore.setState({ whoami: null, identity: null, authed: false });
 });
 
@@ -405,6 +413,35 @@ describe("Connected accounts", () => {
     } finally {
       delete window.__LOOM_SSO;
     }
+  });
+
+  // Fails if the page sends a read the server refuses for every token without a sign-in
+  // session (a minted token, one opened from a link, a password token issued without a
+  // session), or says so only after the refusal.
+  it("a token with no sign-in session reads no connection, bot or alias list and says to sign out and sign in again", async () => {
+    storeToken({ sub: "reader", org: "acme", roles: ["writer"] });
+    useStore.setState({ whoami: { authenticated: true, subject: "reader", org: "acme", roles: ["writer"] } });
+    const { container } = render(<ConnectedAccounts />);
+    expect(screen.getByText(SIGN_IN_SESSION_LINES.signIn)).toHaveAttribute("role", "status");
+    await act(async () => {});
+    expect(api.listConnections).not.toHaveBeenCalled();
+    expect(delegationApi.listDelegations).not.toHaveBeenCalled();
+    // The alias list answers such a token empty, which would say the person has none.
+    expect(aliasApi.listMyAliases).not.toHaveBeenCalled();
+    expect(screen.queryByRole("region", { name: "Your email aliases" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Bots that read as you" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("reads the list once, with the org, for a sign-in session's token", async () => {
+    storeToken({ sub: "reader", org: "acme", roles: ["viewer"], sid: "s1" });
+    render(<ConnectedAccounts />);
+    await screen.findByText("reader@example.com");
+    expect(api.listConnections).toHaveBeenCalledTimes(1);
+    expect(api.listConnections).toHaveBeenCalledWith("acme", { signal: expect.any(AbortSignal) });
   });
 
   it("keeps keyboard focus on Refresh and ignores another press while its read is pending", async () => {
@@ -1181,6 +1218,21 @@ describe("Present to", () => {
       }),
     );
     await waitFor(() => expect(toast).toHaveBeenCalledWith("You present to team-wiki", "ok"));
+  });
+
+  // Fails if the page offers a present the server refuses to every token without a
+  // sign-in session.
+  it("offers no Present to a token with no sign-in session", async () => {
+    storeToken({ sub: "reader", org: "acme", roles: ["viewer"] });
+    vi.mocked(presenterApi.listPresentable).mockResolvedValue({ presentable: [wiki()], notice: NOTICE });
+    render(<ConnectedAccounts />);
+    expect(screen.getByText(SIGN_IN_SESSION_LINES.signIn)).toHaveAttribute("role", "status");
+    await act(async () => {});
+    expect(screen.queryByRole("region", { name: "Present to" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /team-wiki/ })).toBeNull();
+    expect(presenterApi.listPresentable).not.toHaveBeenCalled();
+    expect(aliasApi.listMyAliases).not.toHaveBeenCalled();
+    expect(screen.queryByRole("region", { name: "Your email aliases" })).toBeNull();
   });
 
   it("reads the person's connections once for the page", async () => {

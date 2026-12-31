@@ -464,8 +464,9 @@ Then it writes from each build and reads from the other, and checks:
 - a chat source whose private channels' copies their members read answers
   `knowledge.source.list` and `inspect` to the namespace's admin on N-1 within what N
   answers the same caller, channel by channel and field by field, while N shows that admin
-  the channel by name, and neither build shows a viewer the channel or
-  its id (skipped where N-1 reads no private channel);
+  the channel by name. Neither build shows a viewer the channel or its id. Both builds
+  refuse both reads to a platform admin without a namespace role (skipped where N-1
+  reads no private channel);
 - a preview of an assignment sent to an N-1 that does not serve it answers 404
   and neither build then lists a source of the name;
 - a revoke dry run sent to each build is refused with a 422 `UNKNOWN_ARGUMENT` or
@@ -8233,12 +8234,9 @@ class Scenario:
 
     def private_channels_across(self) -> None:
         """A chat source whose private channels' copies their members read, with one
-        channel and no copy, as `knowledge.source.list` and `inspect` answer it. N-1's
-        answer to the namespace's admin is within N's to the same caller, channel by
-        channel and field by field, and item by item; N shows the admin
-        the channel by name, so the comparison is not empty; and neither build shows a
-        viewer the channel or its id: a fleet mid-upgrade never shows a caller more of a
-        private channel than N does (skipped where N-1 reads no private channel)."""
+        channel and no copy. A namespace admin sees the channel on N, and at most
+        the same fields on N-1. A viewer sees no channel id. Both builds refuse
+        list and inspect to a platform operator without a namespace grant."""
         from server.core.naming import new_mirror_name
         from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
         from server.knowledge.store import mirrors as mirrors_store
@@ -8265,6 +8263,7 @@ class Scenario:
         mirror, rows = new_mirror_name(), StoreRows(self.ch_port)
         entry = {"name": "gate-plans", "status": "ok", "private": "1"}
         tokens = {
+            "platform admin": mint(self.org, "*", role="platform_admin"),
             "namespace admin": mint(self.org, scope["namespace"], subject="sa:mixed-admin"),
             "viewer": mint(self.org, scope["namespace"], "viewer", "sa:mixed-viewer"),
         }
@@ -8301,7 +8300,8 @@ class Scenario:
                     ch=rows,
                 )
             )
-            old, new = shown("N-1", "namespace admin"), shown("N", "namespace admin")
+            old = shown("N-1", "namespace admin")
+            new = shown("N", "namespace admin")
             self.check(
                 all(within(o, n) for o, n in zip(old, new, strict=True)),
                 "N-1 shows the namespace admin no more of a private channel than N does",
@@ -8315,6 +8315,15 @@ class Scenario:
                     channel not in json.dumps(shown(label, "viewer")),
                     f"{label} shows a viewer no private channel and no id of one",
                 )
+                for op, body in (
+                    ("knowledge.source.list", scope),
+                    ("knowledge.source.inspect", {**scope, "name": name}),
+                ):
+                    status, answer = self.post_as(label, op, body, tokens["platform admin"])
+                    self.check(
+                        status == 403 and channel not in json.dumps(answer),
+                        f"{label} refuses {op} to a platform admin with no namespace role",
+                    )
         except AssertionError as e:
             print(f"  {e}")
             self.check(False, "each build answers list and inspect of a source of private channels")
