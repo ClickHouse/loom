@@ -48,9 +48,12 @@ def ranked_entries(rows: list[Row], callers: list[Row]) -> list[str]:
     ]
     if entries:
         return entries
-    from server.code.domain.package_tour import production
+    from server.code.domain.package_tour import eligible_entry
 
-    return list(dict.fromkeys(p for p in paths if production(p)))[:24]
+    eligible = list(dict.fromkeys(p for p in paths if eligible_entry(p)))
+    return [p for p in eligible if p.endswith(".py")][:24] + [
+        p for p in eligible if p.endswith(".go")
+    ][:24]
 
 
 def roots(

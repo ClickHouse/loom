@@ -8,7 +8,13 @@ from collections import Counter
 from typing import Any, NamedTuple
 
 from server.code.domain.draft_doc import code
-from server.code.domain.extract import bounded_parse, lang_python, py_layouts
+from server.code.domain.extract import (
+    bounded_parse,
+    edges_treesitter,
+    lang_go,
+    lang_python,
+    py_layouts,
+)
 from server.code.domain.index.package_entries import is_ci_or_docs_path
 from server.code.domain.index.test_conventions import is_test_unit_path
 from server.code.domain.index.test_gate import is_test_named, is_test_path
@@ -25,9 +31,15 @@ _SUPPORT = re.compile(
 )
 
 
+def _go_ignored(path: str) -> bool:
+    return any(part == "testdata" or part.startswith(("_", ".")) for part in path.split("/"))
+
+
 def production(path: str) -> bool:
     return (
-        path.endswith(".py")
+        path.endswith((".py", ".go"))
+        and not path.endswith((".pb.go", "_test.go"))
+        and not (path.endswith(".go") and _go_ignored(path))
         and path.isprintable()
         and not is_test_path(path)
         and not is_ci_or_docs_path(path)
@@ -35,6 +47,83 @@ def production(path: str) -> bool:
         and not _SUPPORT.search(path)
         and path.rsplit("/", 1)[-1] != "setup.py"
     )
+
+
+def manifest_texts(names: list[str], sources: Excerpts) -> dict[str, str]:
+    """A gap in the numbered source could move an entry into a different section."""
+    return {
+        p: "\n".join(lines[i] for i in sorted(lines))
+        for p, lines in sources.items()
+        if p in names and lines and min(lines) == 1 and max(lines) == len(lines)
+    }
+
+
+def go_roots_pattern(manifests: dict[str, str]) -> str:
+    """Narrow a saturated global listing to the module roots."""
+    roots = dict.fromkeys(
+        f"{directory}/" if directory else "" for _, directory in lang_go.go_module_index(manifests)
+    )
+    if not roots:
+        return ""
+    return "^(?:" + "|".join(re.escape(r) for r in roots if len(r) <= 512) + r")[^/]+\.go$"
+
+
+def eligible_entry(path: str) -> bool:
+    return production(path) and not (path.endswith(".go") and "internal" in path.split("/"))
+
+
+def go_paths(manifests: dict[str, str], paths: list[str]) -> list[str]:
+    """Start with commands and module roots, including modules in a workspace."""
+    index = lang_go.go_module_index(manifests)
+    roots = {directory for _, directory in index}
+    files = [
+        p
+        for p in paths
+        if p.endswith(".go")
+        and eligible_entry(p)
+        and any(not root or p.startswith(root + "/") for root in roots)
+    ]
+    leads, unresolved = lang_go.go_resolve_imports_indexed(
+        [module for module, _ in index], index, set(files)
+    )
+    preferred = set(leads)
+    preferred.update(lang_go.go_package_file(files, directory) for _, directory in unresolved)
+    return sorted(
+        files,
+        key=lambda p: (
+            p.rsplit("/", 1)[-1] != "main.go",
+            p not in preferred,
+            p.rpartition("/")[0] not in roots,
+            p.count("/"),
+            p,
+        ),
+    )[:48]
+
+
+def _go_command(row: Row) -> bool:
+    return bool(row["qualified_name"] == f"{lang_go.go_scope(row['path'], 'main')}::main")
+
+
+def _go_entry(row: Row) -> bool:
+    if _go_command(row):
+        return True
+    scope, *parts = row["qualified_name"].split("::")
+    return (
+        scope != lang_go.go_scope(row["path"], "main")
+        and bool(parts)
+        and all(part[:1].isupper() for part in parts)
+    )
+
+
+def _test_function(row: Row) -> bool:
+    if row["path"].endswith("_test.go"):
+        return bool(
+            not _go_ignored(row["path"])
+            and row["name"].startswith("Test")
+            and not row["name"][4:5].islower()
+            and row["qualified_name"].count("::") == 1
+        )
+    return bool(row["path"].endswith(".py") and row["name"].startswith("test"))
 
 
 class Command(NamedTuple):
@@ -278,6 +367,10 @@ def entry_symbols(
         for row in outlines.get(path, []):
             if row["tier"] != "treesitter" or row["path"] != path:
                 continue
+            if path.endswith(".go"):
+                if _go_entry(row):
+                    entries.append({**row, "manifest": None})
+                continue
             name = row["name"]
             declared = scripts.get(path, {}).get(row["qualified_name"])
             if declared or (not name.startswith("_") and row["qualified_name"].count("::") <= 2):
@@ -300,6 +393,8 @@ class Route(NamedTuple):
     target: Row
     test: Row
     use: Row
+    other_uses: tuple[Row, ...] = ()
+    other_sites: tuple[Row, ...] = ()
 
 
 def _inside(site: Row, symbol: Row) -> bool:
@@ -319,7 +414,7 @@ def routes(
     tests: dict[str, Row],
 ) -> list[Route]:
     """A test must call one end of this exact edge. Neither a name nor a directory is a link."""
-    tested: dict[str, tuple[Row, Row]] = {}
+    tested: dict[str, list[tuple[Row, Row]]] = {}
     for use in uses:
         test = tests.get(use["from_symbol_id"])
         if (
@@ -329,26 +424,33 @@ def routes(
             and is_test_named(test["path"])
             and is_test_unit_path(test["path"])
             and test["path"].isprintable()
-            and test["path"].endswith(".py")
-            and test["name"].startswith("test")
+            and _test_function(test)
         ):
-            tested.setdefault(use["to_symbol_id"], (test, use))
+            tested.setdefault(use["to_symbol_id"], []).append((test, use))
     by_id = unique_spans(entries)
-    found: list[Route] = []
+    by_edge: dict[tuple[str, str], list[Row]] = {}
     for site in sites:
         src, dst = site["from_symbol_id"], site["to_symbol_id"]
-        caller, target = by_id.get(src), targets.get(dst)
+        if (entry := by_id.get(src)) and _inside(site, entry):
+            by_edge.setdefault((src, dst), []).append(site)
+    found: list[Route] = []
+    for (src, dst), linked in by_edge.items():
+        caller, target = by_id[src], targets.get(dst)
         example = tested.get(src) or tested.get(dst)
         if (
-            caller
-            and target
+            target
             and src != dst
             and example
             and target["kind"] in ("function", "method")
+            and caller["path"].endswith(".go") == target["path"].endswith(".go")
+            and caller["path"].endswith(".go") == example[0][0]["path"].endswith(".go")
             and production(target["path"])
-            and _inside(site, caller)
         ):
-            found.append(Route(caller, site, target, *example))
+            test, use = example[0]
+            # A callback can precede a direct call on either side of the example.
+            linked.sort(key=lambda site: site["line"])
+            other = tuple(u for t, u in example[1:8] if t is test)
+            found.append(Route(caller, linked[0], target, test, use, other, tuple(linked[1:12])))
     found.sort(
         key=lambda r: (
             not r.entry["manifest"],
@@ -361,11 +463,22 @@ def routes(
             r.site["line"],
         )
     )
+    # A long list of matches in one language must not hide the other
+    # language in a mixed repository.
+    if found:
+        first_go = found[0].entry["path"].endswith(".go")
+        for i, route in enumerate(found):
+            if route.entry["path"].endswith(".go") != first_go:
+                found.insert(1, found.pop(i))
+                break
     return found
 
 
 def _loc(row: Row) -> str:
-    return f"{row['path']}:{row['start_line']} {row['name']}"
+    name = row["name"]
+    if row["path"].endswith(".go"):
+        name = row["qualified_name"].partition("::")[2].replace("::", ".")
+    return f"{row['path']}:{row['start_line']} {name}"
 
 
 def _quote(source: Excerpts, path: str, number: int) -> str:
@@ -375,18 +488,151 @@ def _quote(source: Excerpts, path: str, number: int) -> str:
     return f"{number} {line}"
 
 
+def _go_test_signature(decl: Any) -> bool:
+    """A TestMain that receives *testing.M is suite setup, not a test."""
+    if decl.type != "function_declaration" or decl.child_by_field_name("result") is not None:
+        return False
+    params = decl.child_by_field_name("parameters")
+    if params is None or len(params.named_children) != 1:
+        return False
+    arg = params.named_children[0]
+    typ = arg.child_by_field_name("type")
+    return bool(
+        typ is not None
+        and len(arg.children_by_field_name("name")) <= 1
+        and re.fullmatch(r"\*\s*(?:\w+\s*\.\s*)?T", typ.text.decode())
+    )
+
+
+def _go_bindings(node: Any) -> tuple[bytes, ...]:
+    """A local binding makes a spelling match insufficient evidence for a package call."""
+    if node.type in (
+        "parameter_declaration",
+        "variadic_parameter_declaration",
+        "type_parameter_declaration",
+        "var_spec",
+        "const_spec",
+        "type_spec",
+        "type_alias",
+    ):
+        return tuple(key.text for key in node.children_by_field_name("name"))
+    if node.type == "type_elem" and node.parent.type == "type_arguments":
+        # A generic method receiver declares implicit type parameters.
+        return tuple(key.text for key in node.named_children if key.type == "type_identifier")
+    if node.type in (
+        "short_var_declaration",
+        "range_clause",
+        "receive_statement",
+        "type_switch_statement",
+    ):
+        left = node.child_by_field_name("alias" if node.type == "type_switch_statement" else "left")
+        if left is not None:
+            return tuple(key.text for key in left.named_children if key.type == "identifier")
+    return ()
+
+
+def _go_package_reference(node: Any, data: bytes) -> bytes:
+    """Return the name a local variable could shadow in F() or pkg.F()."""
+    if node.type == "type_conversion_expression":
+        alias, name = edges_treesitter._go_generic_conversion_name(node, data)
+        return (alias or name).encode()
+    fn = node.child_by_field_name("function")
+    if fn is None:
+        return b""
+    if fn.type == "index_expression":
+        fn = fn.child_by_field_name("operand") or fn
+    fn = edges_treesitter._unwrapped_callee(fn)
+    if fn.type == "selector_expression":
+        fn = fn.child_by_field_name("operand") or fn
+    return fn.text if fn.type == "identifier" else b""
+
+
+def _go_body(
+    symbol: Row, source: Excerpts, *, sites: tuple[Row, ...] = (), callee: Row | None = None
+) -> Row | None:
+    """Check the indexed span for a body and, when requested, a direct call.
+
+    The index can give calls inside callbacks to the enclosing declaration.
+    Check only the bounded spans selected for display, never an entire module.
+    """
+    start, end = symbol["start_line"], symbol["end_line"]
+    if symbol["kind"] != "function" or not 0 <= end - start <= 512:
+        return None
+    lines = source.get(symbol["path"], {})
+    try:
+        text = "\n".join(lines[n] for n in range(start, end + 1))
+    except KeyError:
+        return None
+    if len(text) > 64_000:
+        return None
+    data = ("package tour\n" + text + "\n").encode()
+    try:
+        root = lang_go.parse_go(symbol["path"], data).tree.root_node
+    except bounded_parse.ParseTimeout:
+        return None
+    if root.has_error:
+        return None
+    for decl in root.named_children:
+        if decl.type not in ("function_declaration", "method_declaration"):
+            continue
+        name = decl.child_by_field_name("name")
+        body = decl.child_by_field_name("body")
+        if body is None or name is None or name.text != symbol["name"].encode():
+            continue
+        if symbol["path"].endswith("_test.go") and not _go_test_signature(decl):
+            continue
+        if callee is None:
+            return symbol
+        # The index stores line numbers. Reject a matching name on a line
+        # shared by a direct call and a call inside a function literal.
+        direct: set[int] = set()
+        nested: set[int] = set()
+        package_function = callee["qualified_name"].count("::") == 1
+        local: set[bytes] = set()
+        references: set[bytes] = set()
+        pending = [(decl, False)]
+        while pending:
+            node, inside = pending.pop()
+            inside = inside or node.type == "func_literal"
+            if not inside and package_function:
+                local.update(_go_bindings(node))
+            if (
+                edges_treesitter._is_call(node, "call_expression", "go")
+                and edges_treesitter._call_name(node, data) == callee["name"]
+            ):
+                if not inside and package_function:
+                    references.add(_go_package_reference(node, data))
+                # The synthetic package clause occupies row zero.
+                (nested if inside else direct).add(start + node.start_point.row - 1)
+            pending.extend((child, inside) for child in node.named_children)
+        if b"" in references or local & references:
+            return None
+        allowed = direct - nested
+        return next((site for site in sites if site["line"] in allowed), None)
+    return None
+
+
 def _lines(
     route: Route, source: Excerpts, compact: bool, token_budget: int
 ) -> tuple[str, list[str], str] | None:
-    entry, site, target, test, use = route
+    entry, site, target, test, use, other, other_sites = route
     called = entry if use["to_symbol_id"] == entry["symbol_id"] else target
-    call = _quote(source, entry["path"], site["line"])
-    usage = _quote(source, test["path"], use["line"])
     # The symbol store also holds overload declarations. A missing or
     # ellipsis-only ending cannot establish an implementation.
     end = source.get(target["path"], {}).get(target["end_line"], "").strip()
-    if not end or end.startswith("#") or re.search(r"\.\.\.[ \t;]*(?:#.*)?$", end):
+    if target["path"].endswith(".go"):
+        confirmed = _go_body(entry, source, sites=(site, *other_sites), callee=target)
+        if confirmed is None:
+            return None
+        site = confirmed
+        verified = _go_body(test, source, sites=(use, *other), callee=called)
+        if verified is None or not _go_body(target, source):
+            return None
+        use = verified
+    elif not end or end.startswith("#") or re.search(r"\.\.\.[ \t;]*(?:#.*)?$", end):
         return None
+    call = _quote(source, entry["path"], site["line"])
+    usage = _quote(source, test["path"], use["line"])
     definition = _quote(source, target["path"], target["start_line"])
     if (
         not call
@@ -418,6 +664,8 @@ def _lines(
     nearby = []
     for row, key in ((entry, site["line"]), (target, target["start_line"])):
         label = "implementation" if row is target else "entry candidate"
+        if row is entry and row["path"].endswith(".go") and _go_command(row):
+            label = "Go command"
         if row is entry and entry["manifest"]:
             label = f"command declared at {code(entry['manifest'])}"
         nearby.append(f"- {code(_loc(row))} ({label})")
