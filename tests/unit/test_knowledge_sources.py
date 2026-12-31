@@ -584,8 +584,7 @@ def _narrowed() -> contextlib.AbstractContextManager[None]:
 
 def _gate_answers_admin(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
     """`row_in_scope` passing every role, as it passes a namespace admin's request, and
-    the log of what it was asked. It takes keywords: `_WorkerViewer._role` passes
-    `hides_answer`, and reads a stub that raises on it as a refusal."""
+    the log of what it was asked, keywords included."""
     asked: list[tuple[Any, ...]] = []
 
     async def admin(*args: Any, **kwargs: Any) -> bool:
@@ -608,7 +607,7 @@ def test_a_source_read_narrowed_to_an_audience_is_no_administrator_s(
         assert asyncio.run(viewer.admin_in(ORG, NS)) is False
     assert asked == []
     assert asyncio.run(viewer.admin_in(ORG, NS)) is True
-    assert asked == [(ORG, NS, Role.ADMIN, {"hides_answer": False})]
+    assert asked == [(ORG, NS, Role.ADMIN, {})]
 
 
 @pytest.mark.parametrize("verdict", [True, False, None])
@@ -663,6 +662,48 @@ def test_list_shows_an_admin_s_fields_on_a_verified_grant_alone_and_marks_an_unv
     fake.revocations.clear()
     empty, marked = asyncio.run(listed("empty"))
     assert (empty.sources, empty.revoked_sources, marked) == ([], [], verdict is None)
+
+
+@pytest.mark.parametrize("verdict", [True, False, None])
+def test_inspect_shows_an_admin_s_fields_on_a_verified_grant_alone_and_marks_an_unverified_one(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, verdict: bool | None
+) -> None:
+    """Fails when knowledge.source.inspect shows a field only a namespace admin is shown to
+    a caller whose admin grant is refused or could not be verified, or when it does not
+    count an unverified grant as the server's failure, as the list does, or counts a
+    refused one so. A source with no purge is counted the same way, a request narrowed to
+    an audience asks no grant and is not marked, and a missing source answers 404
+    unmarked: its grant is read once the source is found."""
+    src = _purged_source(fake)
+
+    async def row_reach(org: str, ns: str, role: Role = Role.VIEWER) -> bool | None:
+        return verdict if role is Role.ADMIN else True
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+
+    async def inspected(name: str = src.name) -> tuple[Any, bool]:
+        request_work.begin()
+        try:
+            out: Any = await app.handle_knowledge_source_inspect(
+                KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=name)
+            )
+        except NotFoundError as e:
+            out = e
+        return out, fail_closed.answered_unverified()
+
+    out, marked = asyncio.run(inspected())
+    assert out.sync.revocation.hold_ids == (["H-3"] if verdict else None)
+    # A verdict the grants could not decide is the server's failure, not the caller's.
+    assert marked is (verdict is None)
+    with _narrowed():
+        narrowed, marked = asyncio.run(inspected())
+    assert narrowed.sync.revocation.hold_ids is None and not marked
+    # Whatever the source holds: here no purge asks for the grant.
+    fake.revocations.clear()
+    plain, marked = asyncio.run(inspected())
+    assert (plain.sync.revocation, marked) == (None, verdict is None)
+    missing, marked = asyncio.run(inspected("no-such-source"))
+    assert isinstance(missing, NotFoundError) and not marked
 
 
 def test_list_and_inspect_narrowed_to_an_audience_answer_a_revocation_purge_as_to_a_reader(
