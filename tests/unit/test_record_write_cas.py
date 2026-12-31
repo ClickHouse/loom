@@ -135,7 +135,6 @@ async def test_a_capped_shadow_serves_the_active_record_its_request_holds(
     monkeypatch.setattr(namespace_labels, "sets_by_id", sets_by_id)
     pair = await labels.record_pair("acme", "notes", "contact", "k", ch=_CH())
     assert pair.served is not None and pair.served.input_namespaces == (held,)
-    # The user the record is filed under, whose records alone a write's fold keeps values of.
     assert pair.served.user_id == "ana"
     stored["input_namespaces"] = [held, "other#1"]
     stored["label_set_id"] = label_scope.label_identity([held, "other#1"], 0)
@@ -609,36 +608,46 @@ UNION ALL SELECT concat(prior_value, incoming_value) FROM loom.memory_record_con
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
-@pytest.mark.parametrize("writer", ["ana", "bo"])
+@pytest.mark.parametrize(
+    ("writer", "sent", "stored", "conflicts"),
+    [
+        # Its own user's record: the empty name keeps "Ada".
+        ("ana", "", "Ada", 0),
+        # Another user's record: the empty name stays empty.
+        ("bo", "", "", 0),
+        # Another user's record: "Grace" replaces "Ada", and the conflict row quotes both.
+        ("bo", "Grace", "Grace", 1),
+    ],
+)
 async def test_a_record_keeps_no_value_of_another_users_record(
-    table: _Records, writer: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    table: _Records, writer: str, sent: str, stored: str, conflicts: int, tmp_path: Path
 ) -> None:
     """Fails when a record write keeps a value of the record it folds onto that another
     user wrote: the value is stored under the new record's user, so the first user's
     erasure (`delete_records_by_user`, run on the rows the writes stored), which finds
     records by their user, leaves it in the new record, its version and its field rows. A
-    write over its own user's record still keeps the value its writer left empty."""
-    from server.erasure.store import mutations as erasure_mutations
+    write over its own user's record still keeps the value its writer left empty. A
+    conflict row that quotes the first user's value goes with their record, the prior one
+    it names."""
     from server.erasure.store import steps_graph
 
     await records.write_record(_input(user_id="ana", fields={"name": {"value": "Ada"}}))
-    out = await records.write_record(_input(user_id=writer, fields={"name": {"value": ""}}))
+    out = await records.write_record(_input(user_id=writer, fields={"name": {"value": sent}}))
     (active,) = table.active_records()
     assert active["record_id"] == out.record_id
     tables = ("records", "record_versions", "record_fields", "record_conflicts")
-    kept = KeptCH(
-        tmp_path, *(ddl(f"memory_{t}") for t in tables), view("memory_record_versions_mv")
-    )
-    monkeypatch.setattr(erasure_mutations, "_default_client", lambda: kept)
-    await kept.insert("loom.memory_records", table.rows)
-    await kept.insert("loom.memory_record_fields", table.fields)
-    await kept.insert("loom.memory_record_conflicts", table.conflicts)
-    assert [r["v"] for r in await kept.query_all(_LEFT) if "Ada" in r["v"]]
-    await steps_graph.delete_records_by_user("acme", "ana", ch=kept)  # type: ignore[arg-type]
-    assert [r["v"] for r in await kept.query_all(_LEFT) if "Ada" in r["v"]] == []
-    kept_prior = writer == "ana"
-    assert out.fold["filled_from_prior"] == (["name"] if kept_prior else [])
-    assert json.loads(active["record_json"]) == {"name": "Ada" if kept_prior else ""}
+    ch = KeptCH(tmp_path, *(ddl(f"memory_{t}") for t in tables), view("memory_record_versions_mv"))
+    await ch.insert("loom.memory_records", table.rows)
+    await ch.insert("loom.memory_record_fields", table.fields)
+    await ch.insert("loom.memory_record_conflicts", table.conflicts)
+    assert [r["v"] for r in await ch.query_all(_LEFT) if "Ada" in r["v"]]
+    await steps_graph.delete_records_by_user("acme", "ana", ch=ch)  # type: ignore[arg-type]
+    assert [r["v"] for r in await ch.query_all(_LEFT) if "Ada" in r["v"]] == []
+    kept = writer == "ana"
+    assert out.fold["filled_from_prior"] == (["name"] if kept else [])
+    assert json.loads(active["record_json"]) == {"name": stored}
+    assert (out.conflicts, len(table.conflicts)) == (conflicts, conflicts)
+    assert [c["prior_value"] for c in table.conflicts] == ['"Ada"'] * conflicts
 
 
 async def test_a_record_written_with_removals_records_no_conflict(table: _Records) -> None:

@@ -266,14 +266,14 @@ class MemoryRecordWriteOutput(LabelReply, AudienceEcho):
     memory_key: str = ""
     # Where `memory_key` came from: the caller, the identity fields, or none.
     key_source: Literal["caller", "identity", "anonymous"] = "anonymous"
-    # What the write changed against the record it folded onto, field by field
-    # over a record of the same user and whole over another user's or for a
-    # kind's record: {agreed, filled_from_prior, added, unioned,
-    # changed:[{field, prior, incoming}]}; empty when there was none.
-    # `filled_from_prior` names the fields the write left empty that the stored
-    # record kept, and `unioned` the lists it joined; a write stored whole (a
-    # decision, requirement, hypothesis or experiment record, or one over
-    # another user's record) names neither. `changed` are the real
+    # What the write changed against the record it folded onto: {agreed,
+    # filled_from_prior, added, unioned, changed:[{field, prior, incoming}]};
+    # empty when there was none. The write folds field by field over a record
+    # of the same user and is stored whole over another user's or for a kind's
+    # record. `filled_from_prior` names the fields the write left empty that
+    # the stored record kept, and `unioned` the lists it joined; a write stored
+    # whole (a decision, requirement, hypothesis or experiment record, or one
+    # over another user's record) names neither. `changed` are the real
     # disagreements, also written to loom.memory_record_conflicts
     # (memory.record.conflicts lists them).
     fold: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
