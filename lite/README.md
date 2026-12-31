@@ -9,9 +9,9 @@ Docker, no database to run, and no API key needed to start.
 
 ## Run it
 
-`clickhouse-loom-lite` is not on PyPI yet, and `@clickhouse/loom-lite` is not on npm yet.
-A final Loom release publishes both once the Pillow release Lite pins is on PyPI.
-Use the installer in the [repository README](../README.md#try-it).
+From a checkout, `loom lite` starts one process once chdb-core is at or above the release
+`server.core.chdb.MIN_CHDB_CORE` names. The package command is `clickhouse-loom-lite`.
+The engine is chDB and starts its own Keeper. Data stays in `~/.loom/lite`.
 
 Once both packages are published, these commands install the embedded engine (`chdb-core`)
 automatically.
@@ -123,7 +123,8 @@ start downloads it.
 For a solo coding agent that needs Loom across sessions, install the user service
 on Windows x86_64, macOS or Linux with `systemd --user`. Stop any foreground Lite
 on the same directory first. Run the commands as your own user. On Windows,
-use a normal PowerShell window.
+use a normal PowerShell window. The commands below use the package launchers once
+both packages are published.
 
 ```bash
 npx @clickhouse/loom-lite service install

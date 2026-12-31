@@ -14,12 +14,16 @@ item it governs from admits the reader now (`decision_mirror.admitted_items`), a
 under the collection, at its address there, with `access: per_item`; its links are still
 read at its stored address. It carries that item (`DecisionEnd.item`), which an answer
 that serves it notes as a read of the item (`item_links_read.ServedRow`): a links read
-resolves the ends of rows its owner check then drops, so what its resolution notes stays
-out of the request (`item_links_read._resolve`). Any other decision of a mirror resolves
+resolves the owners of its rows before its owner check drops some of them, and the ends of
+rows it keeps, which an answer need not serve, so what its resolution notes stays out of
+the request (`item_links_read._held_ends`). Any other decision of a mirror resolves
 nothing: a link that names it is left out with no count. Each read is a decision
 statement: what it answers decides which links are served. When the decisions cannot be
 read, none resolves: a links read drops their links, still answers and names
-`knowledge: decisions_unread` in `degraded`."""
+`knowledge: decisions_unread` in `degraded`. It reads no decision at the end of a row its
+owner check drops but a version of the decision that asserts the row, which that
+decision's own check reads with it (`item_links_read._read_first`), so no other such note
+or log line follows that row."""
 
 from __future__ import annotations
 

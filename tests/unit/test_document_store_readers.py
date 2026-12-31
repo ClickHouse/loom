@@ -403,6 +403,7 @@ APPLIES = frozenset(
         "knowledge.app.source_corpus.load",
         "knowledge.app.source_locate._served",
         "knowledge.app.source_profile._readable",
+        "knowledge.app.source_profile._sampled",
         "knowledge.app.source_profile.preview",
         "knowledge.app.sources._served_documents",
         "knowledge.app.tune._chunking",
@@ -593,7 +594,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
         "knowledge.app.item_links_read._resolve",
         "knowledge.app.link_audits._readable",
         "knowledge.app.link_filters._holding_among",
-        "knowledge.app.source_profile._readable",
+        "knowledge.app.source_profile._sampled",
         "knowledge.app.source_profile.preview",
     ),
     # a leak probe checks the canary copy its turn put, read only in the source's mirror

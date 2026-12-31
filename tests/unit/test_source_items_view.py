@@ -395,6 +395,35 @@ async def test_an_update_of_a_mirrored_source_narrowed_to_an_audience_marks_its_
     assert narrowed.shows_follow_names is False
 
 
+def test_refusal_channels_names_the_sent_ids_alone_on_a_request_narrowed_to_an_audience() -> None:
+    """Fails when the `channels` of a refusal of an update narrowed to an audience hold
+    more than each channel the call sent by its id, with the `reason` its entry has, or
+    when the caller alone, or an audience that names the person read as, is not answered
+    the channels the source reads beside the call's and then the call's, each as given. An
+    audience that names another person narrows the request too, and so does one that names
+    the person a call by attribution acts for."""
+    kept = [{"id": SECRET, "name": "seeded-private", "status": "ok"}]
+    sent = [
+        {"id": WAITING, "name": "seeded-waiting", "status": PENDING},
+        {"id": QUIET, "name": "seeded-quiet", "reason": "archived"},
+    ]
+    assert source_items_view.refusal_channels(sent, beside=kept) == [*kept, *sent]
+    assert source_items_view.refusal_channels(sent) == sent
+    person = reach.Audience("user", name="u1", sent="user:u1")
+    with reach.bound(reach.Reach(org=ORG, person="u1", audience=person)):
+        assert source_items_view.refusal_channels(sent, beside=kept) == [*kept, *sent]
+    other = reach.Audience("user", name="u2", sent="user:u2")
+    by_id = [{"id": WAITING}, {"id": QUIET, "reason": "archived"}]
+    for narrowed in (
+        reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g")),
+        reach.Reach(org=ORG, person="u1", audience=other),
+        reach.Reach(org=ORG, mode="attribution", person="u1", audience=person),
+    ):
+        with reach.bound(narrowed):
+            assert source_items_view.refusal_channels(sent, beside=kept) == by_id
+            assert source_items_view.refusal_channels([], beside=kept) == []
+
+
 async def test_a_mirrored_count_read_keeps_the_answer_s_query_tag(world) -> None:
     """Fails when the statements an answer runs after judging a member's access lists
     are tagged as the mirror check's rather than the answer's own op."""

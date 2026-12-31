@@ -300,6 +300,80 @@ def test_a_later_entry_starts_with_none_of_the_memory_keys_an_earlier_entry_publ
     assert seen == [()]
 
 
+# The question of each switch and the reply the model gives it: a count whose list holds
+# three items that qualify under an answer of two, and a suggestion.
+_SWITCH_ASKS = {
+    "recount": (
+        "what is the total number of antiques I own",
+        "ITEMS:\n- vase [m0] — qualifies\n- clock [m0] — qualifies\n- lamp [m0] — qualifies\n"
+        "ANSWER: 2 antiques [m0]",
+    ),
+    "personalize": ("can you suggest a restaurant for dinner", "Try the noodle bar [m0]."),
+}
+
+
+@pytest.mark.parametrize("switch", sorted(_SWITCH_ASKS))
+def test_a_later_entrys_ask_with_a_time_field_reads_the_recount_and_personalize_of_its_own_request(
+    monkeypatch: pytest.MonkeyPatch, switch: str
+) -> None:
+    """A batch's later entry that is a `memory.ask` with a time field and names neither
+    `recount` nor `personalize` reads both as on, after an entry whose ask sent both as
+    `false`: the server recounts its count answer, and its recommendation question gets
+    the instruction to answer from the user's recorded preferences first. An ask that
+    names a switch itself is a case of `tests/unit/test_memory_ask.py`."""
+    from server.memory.api.models_ask import MemoryAskInput
+    from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.app.ask import handler, past_time, state
+
+    question, reply = _SWITCH_ASKS[switch]
+    hit = _MemorySearchHit(
+        memory_key="m0",
+        memory_type="semantic",
+        content_excerpt="a vase, a clock and a lamp",
+        distance=0.2,
+        similarity=0.8,
+    )
+    # The instructions the model was sent, and the first line of the ask's answer.
+    instructions: list[str] = []
+    answered: list[str] = []
+
+    class _Model:
+        provider, model = "fake", "fake-llm"
+
+        async def complete(self, system: str, user: str, **_k: Any) -> Any:
+            instructions.append(system)
+            return SimpleNamespace(text=reply)
+
+    async def search_at(*_a: Any, **_k: Any) -> Any:
+        return SimpleNamespace(results=[hit], abstain_reason="", coverage=None)
+
+    async def clients(*_a: Any, **_k: Any) -> tuple[Any, ...]:
+        return _Model(), None, None, None, False, 0.0
+
+    monkeypatch.setattr(past_time, "search_at", search_at)
+    monkeypatch.setattr(handler, "_ask_clients", clients)
+
+    async def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
+        if req["id"] == 1:
+            # What a served `memory.ask` that sent `recount: false` and
+            # `personalize: false` leaves on the task.
+            state._set_request_overrides(False, False)
+        else:
+            asked = MemoryAskInput(
+                org="o", namespace="ns", query=question, known_as_of="2026-01-01T00:00:00Z"
+            )
+            answered.append((await handler.handle_memory_ask(asked)).answer.splitlines()[0])
+        return {"jsonrpc": "2.0", "id": req["id"], "result": {}}
+
+    ask = {"name": "loom_memory_ask", "arguments": {"query": question}}
+    entries = [{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": ask} for i in (1, 2)]
+    asyncio.run(mcp._dispatch_batch(entries, dispatch))
+    if switch == "recount":
+        assert answered == ["3 antiques [m0] (recounted from the listed items)"]
+    else:
+        assert "RECOMMENDATION question" in instructions[0]
+
+
 class _Addressed(BaseModel):
     org: str
     namespace: str

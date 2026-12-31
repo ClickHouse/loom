@@ -1566,13 +1566,17 @@ The sweep of an `org` or `global` pattern puts them last whatever their namespac
 `memory_protection` says. Once protected rows fill its page, it does not reach a row a
 person stands behind in a namespace whose rule is `off`: add the pattern to that namespace
 with `sweep` to remove it. `loom.memory_drops` counts the rows a sweep removed by
-namespace, so `loom drops` shows what it removed. The sweep runs in ClickHouse
-with RE2, the engine the write path uses, and judges each row's current text once more
-before it tombstones it: a row rewritten in between stays when the pattern no longer
-matches it. `tombstoned`, the `memory.tombstoned` events and the drop rows count the rows
-the sweep deleted and no other. A match the caller cannot read, such as a labelled row it
-does not hold, is tombstoned too, with no count, event or drop row, and a sweep's
-`Server-Timing` and ledger row carry no statement figures
+namespace, so `loom drops` shows what it removed. Under the ClickHouse authority the
+sweep matches in ClickHouse with RE2, the engine the write path uses. Under the Postgres
+authority it matches the authority's live heads with the write path's own matcher, so a
+row ClickHouse does not hold yet, or still holds deleted after a restore of Postgres
+alone, is matched too ([storage authority](../../architecture/storage-authority.md)).
+Either way it judges each row's current text once more before it tombstones it: a row
+rewritten in between stays when the pattern no longer matches it. `tombstoned`, the
+`memory.tombstoned` events and the drop rows count the rows the sweep deleted and no
+other. A match the caller cannot read, such as a labelled row it does not hold, is
+tombstoned too, with no count, event or drop row, and a sweep's `Server-Timing` and
+ledger row carry no statement figures
 ([labels](../../architecture/labels.md#one-current-version-per-key)), so neither says
 whether there were such matches. A row that changes under each of its tries stays, and
 `error` says so: call `blacklist.sweep(pattern_id)` again. A `memory.set` or
