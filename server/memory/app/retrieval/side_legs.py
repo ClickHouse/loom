@@ -248,10 +248,11 @@ async def _search_memory_records(
     lexical route over structured rows, not a replacement for vector facts.
     If a request uses a hard filter that records cannot currently honor
     (tags, exclude_tags, category, run_id, memory_type or memory_types, or shared scope),
-    skip records rather than leaking mismatched results. A record its writer's memory row
-    hides is no hit and takes no place among the leg's `limit` (`_readable_records`,
-    `record_query.read_on`): the check runs before any hit reaches fusion, a model or a
-    pack, and a failing one drops the leg.
+    skip records rather than leaking mismatched results.
+
+    A record its writer's memory row hides is no hit and takes no place among the leg's
+    `limit` (`_readable_records`, `record_query.read_on`): the check runs before any hit
+    reaches fusion, a model or a pack, and a failing one drops the leg.
     """
 
     if (
