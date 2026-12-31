@@ -5093,8 +5093,10 @@ counts as the server's failure in the request's ledger row (the deployment's eve
 whatever [private work](live-broker.md#private-work) runs the plan's check. A plan that
 serves a mirrored copy marks the request as a mirror's, which the SLOs leave out; one
 prepared only to count the copies a per-item scope leaves out, or only to check the items
-of the request's own rows (`PerItemScope.checks_rows`), does not, so where nothing else
-marks the request the failure counts in the SLOs too.
+of the request's own rows (`PerItemScope.checks_rows`, set while a read checks its rows'
+items without serving a document, as a memory read's label scope does for a request that
+serves only its own per-item rows), does not, so where nothing else marks the request the
+failure counts in the SLOs too.
 `knowledge.source.inspect` lists the targets Loom knows as persons in
 `reads_as_person` and those it could not look up in `reads_as_unchecked`, and the
 source's details in the dashboard mark both.
