@@ -34771,13 +34771,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       those in its mirror. With auth off, for the caller alone, N serves the counts and holds
       in each. While both builds serve, N-1 still serves the stored row whole to every caller
       and writes it into a snapshot's audit tail, its list and inspect still give a namespace
-      admin the counts and holds and any other reader the counts of a source whose access is
-      not mirrored, and its hold answers still count the mirror's deferred records. A
-      dashboard N-1 served words a receipt N cut as 0 copies deleted for good and a
-      revocation N answered without counts as purged with nothing deferred, as an older
-      `loom` CLI prints it; one N served words what N-1 answers with its counts. An SDK
-      built before this change reads a count left out as its default, 0 or unset. A rollback
-      needs no step. `tests/unit/test_revocation_purge.py`,
+      admin the counts and holds and any other reader the counts of a listed source whose
+      access is not mirrored (zeros in a `revoked_sources` entry), and its hold answers
+      still count the mirror's deferred records. A dashboard N-1 served words a receipt N cut
+      as 0 copies deleted for good and a revocation N answered without counts as purged with
+      nothing deferred, as an older `loom` CLI prints it; one N served words what N-1 answers
+      with its counts. An SDK built before this change reads a count left out as its default,
+      0 or unset. A rollback needs no step. `tests/unit/test_revocation_purge.py`,
       `tests/unit/test_source_revocation.py`, `tests/unit/test_knowledge_sources.py` and
       `tests/unit/test_hold_conflicts.py` check N's side; the mixed-version gate does not
       check this rule.

@@ -632,6 +632,13 @@ def test_list_shows_an_admin_s_fields_on_a_verified_grant_alone_and_marks_an_unv
 
     monkeypatch.setattr(authz, "row_reach", row_reach)
 
+    async def held_counts(org: str, ns: str, names: list[str], **_: Any) -> dict[str, int]:
+        return dict.fromkeys(names, 3)
+
+    scope = LabelScope(targets=(NS,))
+    monkeypatch.setattr(app.documents_repo, "judged_scope", AsyncMock(return_value=scope))
+    monkeypatch.setattr(app.held_store, "held_counts", held_counts)
+
     async def listed(namespace: str = NS) -> tuple[Any, bool]:
         request_work.begin()
         out = await app.handle_knowledge_source_list(
@@ -643,6 +650,10 @@ def test_list_shows_an_admin_s_fields_on_a_verified_grant_alone_and_marks_an_unv
     # The holds go to a request that reads every copy, here auth off, whatever its grant.
     assert out.sources[0].sync.revocation.hold_ids == ["H-3"]
     assert [r.name for r in out.revoked_sources] == (["old-drive"] if verdict else [])
+    assert (out.sources[0].access, out.sources[0].sync.held_now) == (
+        "namespace",
+        3 if verdict else None,
+    )
     # A verdict the grants could not decide is the server's failure, not the caller's.
     assert marked is (verdict is None)
     with _narrowed():
