@@ -352,8 +352,20 @@ async def _grounded_answer(
         result.abstain = True
         result.abstain_reason = "synthesis_refused"
         result.source = "abstained"
+    locations_only = (
+        bool(token_budget)
+        and fill_cards
+        and not history
+        and not memory.items
+        and all(u.elided and not u.body.strip() and not u.signature.strip() for u in units)
+    )
+    if locations_only and not result.abstain:
+        _disclose_locations(result, question)
+    # A location may answer a navigation question. A similar question with
+    # the same identifiers can ask about behavior instead.
     result.memoize = (
-        not result.partial
+        not locations_only
+        and not result.partial
         and result.coverage != "none"
         # a history of numbered items is read under this caller's grant on the tracker,
         # records or none, and the cache is served to every reader of the code namespace
@@ -361,6 +373,39 @@ async def _grounded_answer(
         and await _memory_context_cacheable(org, memory)
     )
     return result
+
+
+def _asks_about_behavior(question: str) -> bool:
+    """A request for behavior can follow setup prose or a location question."""
+    if re.search(r"\b(?:why|what\s+(?:happens|if|values?)|in\s+what\s+order)\b", question, re.I):
+        return True
+    for clause in re.split(r"[?;\n]", question):
+        request = re.search(
+            r"\b(?:(?:how|when)\s+(?:does|do|did|is|are|will|would)|what\s+(?:does|do))\b",
+            clause,
+            re.I,
+        )
+        if request and not re.search(
+            r"\b(?:find|locate|locations?|(?:define|declare|export)s?|defined|declared|"
+            r"callers?|references?)\b(?!\s*\()",
+            clause[request.end() :],
+            re.I,
+        ):
+            return True
+    return False
+
+
+def _disclose_locations(result: AskResult, question: str) -> None:
+    """The model can locate code by name. An explanation needs source."""
+    note = "The model saw only names and locations."
+    if _asks_about_behavior(question):
+        _mark_incomplete(
+            result,
+            "only code locations fit the context budget",
+            note + " Check the source to confirm behavior.",
+        )
+    else:
+        result.note = f"{result.note} {note}".strip()
 
 
 def _synthesis_unavailable(

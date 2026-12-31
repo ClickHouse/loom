@@ -30729,6 +30729,262 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_targets.py` check N's side; the mixed-version gate does not
       check this rule.
 
+1172. **A source profile preview's sample and its checks count in no request's work** (no
+      migration, no setting, no wire field; no stored row changes shape;
+      `source_profile._readable`, `source_profile._sampled`). Inside an HTTP request, a
+      dry run of a source whose items live in its namespace on N takes the caller's link
+      scope and reads what a read of the source's home withholds
+      (`copy_freshness.withheld`, its stamps included) whether or not the source holds an
+      item, then runs as private work (`item_links_read.uncounted`) the sample of the
+      source's stored items, the tags reads of a native withhold, the head read and the
+      visibility check, whose reach checks and withheld-copies reads follow items the
+      caller may not read: those statements count in no `ch` or `pg` part of
+      `Server-Timing` and in none of the ledger row's statement figures, and carry no
+      request id in `log_comment`, so `cost.summary`'s compute CPU leaves them out. N-1
+      counts them in the request. The withhold state is read in a shared read of its own
+      (`NamespaceReads`), which counts in no request on either build; N-1 reads it only
+      when the sample holds an address, the stamps only when it holds a copy address, and
+      takes the link scope only when a read of the namespace serves an item of the sample.
+      So on N-1 alone an item the caller may not read moves those figures, the mark of a
+      request whose plan binds a mirror (the reply's `mirrored` flag, which also leaves
+      the `ch` and `pg` parts out of `Server-Timing`) and the reply's `degraded` entries
+      the scope and the withhold state note (`mirror_unread`, `extractor_links_lead`,
+      `copy_stamps_unread`, `source_withhold_unread`): on N a dry run with an empty sample
+      can carry the flag and those entries where N-1 sent none. The tags reads'
+      `source_withhold_unread` entry follows the sample on N-1, and the draw and the
+      slices checked on N. While both serve, a dry run's figures, compute CPU, mark and
+      those entries follow the build that served it; its answer and its read receipts are
+      the same on both, but for the items the checks read on to and an observed source's
+      copies (rule 1173). A rollback needs no step. `tests/unit/test_source_profile.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
+1173. **A source profile preview's sample holds the first items the caller reads in its
+      draw, and an observed source's preview takes the copies its listing selects** (no
+      migration, no setting, no wire field; no stored row changes shape;
+      `source_profile._readable`, `source_profile._sampled`). A dry run of a source whose
+      items live in its namespace on N draws in one statement the first 2,000 addresses
+      the caller's label scope admits in hash order, where N-1 draws 400, and checks them
+      400 at a time until it keeps 400 items the caller reads or the draw ends
+      (`PREVIEW_DRAW_SLICES`); N-1 keeps those of its 400 the checks admit. So where
+      copies a read of the source's home withholds hash ahead of the items the caller
+      reads, N samples, lists, counts and receipts items N-1 does not, and its range check
+      reads the highest number among more items; with no such copy, both keep the same
+      items. N's draw reads the source's live rows once, as N-1's does, and its checks run
+      as private work (rule 1172), adding to the request's time alone. A dry run of an
+      observed source on N takes the copies the caller's listing of that source selects
+      first, as one of a mirrored source does on both (`source_profile._listed`), and
+      retains one proof over them; N-1 draws them from the mirror by hash and keeps none,
+      since the visibility check admits each as a copy and the draw keeps only ordinary
+      items. So N lists, counts and receipts an observed source's copies where N-1 lists
+      none. N-1 runs that draw over the mirror as counted work: the draw, the
+      withheld-copies read and, where a read of the mirror serves a copy of the draw, the
+      link scope, the head read and the plan's check and confirm of each copy. N reads the
+      caller's plan as counted work and runs the selection as private work, as for a
+      mirrored source; N-1 sets the mark of a request whose plan binds a mirror (the
+      reply's `mirrored` flag) only where it takes the link scope. So while both serve, an
+      observed source's dry run's answer and read receipts, the `ch` and `pg` parts of its
+      `Server-Timing`, its ledger row's statement figures, `cost.summary`'s compute CPU
+      and that mark follow the build that served it; of any other source, a dry run's
+      answer and read receipts do. A rollback needs no step.
+      `tests/unit/test_source_profile.py` checks N's side; the mixed-version gate does not
+      check this rule.
+
+1174. **A read of memory at keys or ids that can take a row its caller is not served holds
+      the request's store figures back** (no migration, no setting, no stored form, no wire
+      field; `request_work.withhold_store_parts_under`,
+      `request_work.withhold_store_parts_in`). N holds back the statement count, rows and
+      bytes read of a request whose `reads.get_by_key`, `get_by_id`, `get_many_by_keys`,
+      `head_versions_by_keys`, `label_heads_by_keys`, `statuses_by_ids`, `versions_by_ids`,
+      `heads_by_ids` or `live_heads` over named namespaces reads under a scope whose
+      condition reads a label column; and, in an org that may hold a labelled row, of a
+      request where one of them reads under any other scope (the plain filter of its target,
+      whose merged granule at the edge of the namespace's rows can hold rows of a derived
+      shadow sorted beside it, or a shadow's own name), or that reads with a write's
+      own-writer clause or reads a key's or an id's heads whatever its caller reads
+      (`get_by_key_for_write`, `heads_by_ids_for_write`, `kind_heads_for_write`,
+      `live_heads_of_key`, `label_heads_by_identity_keys`, `records.active_records_of_key`,
+      a Postgres keyed `memory.record.write`): `memory.get`, `memory.get_by_id`,
+      `memory.bulk_get`, `memory.statuses`, `memory.dedup_resolve`, `memory.set`,
+      `memory.pin`, `memory.update_by_id`, `memory.unpin`, `memory.delete`,
+      `memory.bulk_set` and `memory.record.write` among them. Its `Server-Timing` carries no
+      `ch` or `pg` part and its ledger row no `out_ch_*`, `out_pg_statements`,
+      `out_pg_elapsed_ms` or `out_pg_wait_ms`. N runs the lookup of the namespaces that hold
+      an id (`reads.live_heads` with no namespace, `past_time.namespaces_of_id`) and each
+      holder's reach check (`id_namespace._holders_verdicts`) apart from the request:
+      uncounted, on copies of its memos, and what the label scopes the lookup builds note
+      stays in the lookup. So an op addressed by id (`memory.get_by_id`,
+      `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` among them)
+      reports other statements, rows and bytes than N-1 does: fewer for the lookup's own,
+      which `cost.summary` charges to no call, and more where N-1 took a gate check, an item
+      load, a collection's limits or the publication requests from a scope the lookup built.
+      N also leaves out what such a scope noted, which N-1 keeps: a shadow it let in on the
+      run's record of reads, a failed count in the `include_per_item` entry, a platform
+      grant's `namespace.platform_access` audit row, a handler check on the stored answer,
+      an audience cut, a mirror mark and a degraded read. N reads the publication requests
+      naming the caller before the lookup where the request's label scopes read the rows
+      those requests let in (a per-item scope that serves admitted items and rows, as the
+      transports bind an op of no census class, a write by id among them): a caller named in
+      no open request reads none, and one named in some reads them once a request whatever
+      the id's holders, one statement and, for each request, the check of its place, whose
+      writer check notes a handler check and, under a platform grant, a
+      `namespace.platform_access` row, where N-1 read them only when a scope the lookup
+      built or a later read did. So a failed read marks the answer the server's on N where
+      N-1 may answer it whole. A gate or item check that a scope the lookup built could not
+      verify marks no answer on N, whichever holder's scope it was, where N-1 marks the
+      answer the server's, a hidden holder's scope included: on N a miss whose head such a
+      check left out in a namespace the caller reaches answers as a plain miss, which N-1
+      marks. N reads no head of an id that is no UUID.
+      While both builds serve, what N-1 reports and records for such a request still
+      follows a version at the key or a holder of the id that the caller is not served. A
+      rollback needs no step.
+      `tests/unit/test_keyed_read_store_figures.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1175. **The other reads at keys, ids or a block's identity that can take a row their caller
+      is not served hold the request's store figures back too** (no migration, no setting,
+      no stored form, no wire field; `request_work.withhold_store_parts_under`,
+      `request_work.withhold_store_parts_in`). N holds back the statement count, rows and
+      bytes read of a request whose `reads.kind_heads`, `heads_at_keys`, `actors_by_key`,
+      `served_heads_holding`, `key_holds_established_fact`, `whole_rows`, `rows_at_keys`,
+      `guidance_heads`, `row_dates`, `fetch_holds`, `high_memory_ids`, `evidence_marks`,
+      history read (`history.list_history`, `versions_by_hashes`, `key_versions`), past-time
+      statement (`past_time.scope_filled`, `holders_at`, `key_of_id`), upstream read
+      (`upstream_reads.version_states`, `holds_state_rows` and `keys_of_ids`, which
+      `scope_filled` builds, `upstream_reads._ladder` and `pg_head_versions`), decision row,
+      record or run record read (`records.key_row_facts`, `decision_rows_in_scope`,
+      `active_decision_records`, `records._run_records`) or working-memory render reads
+      under a scope whose condition reads a label column; and, in an org that may hold a
+      labelled row, of a request where one of them reads under any other scope (the plain
+      filter or a derived shadow's own name; an org that holds no labelled row holds no
+      shadow row, so such a request keeps its figures there), or that reads the rows at a
+      key whatever its caller reads (`served_key_rows`,
+      `pending_heads_by_keys`, `fact_ids_by_keys`, `key_heads_across_sessions`, `_judged`,
+      `judged_heads`, `procedure_fields`, `working_memory._block_rows` and `_pg_write`,
+      `source_claims.document_pair`, and a copy rule's, a user correction's or a move's read
+      of every row at a key): `memory.search`, `memory.get` and `memory.get_by_id` at a past
+      time or with their `upstream_changes`, `memory.history`, `memory.chain`,
+      `memory.delete`, `memory.backlinks`, `memory.provenance`, `memory.export_evidence`,
+      `memory.proposal_decide`, `memory.copy_rule.run`, `memory.user_corrections.accept`,
+      `memory.move`, `decision.pr_block`, `run.get`, the linked runs' decisions of
+      `code.why`, `code.catch_up` and `code.review_brief`, the decision parts of knowledge
+      reads but the org-wide lookup of a bare key's namespace hints
+      (`records.namespaces_holding`), the `working_memory.*` ops and the knowledge writes by
+      address among them. Its
+      `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
+      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so
+      while both builds serve, the figures N-1 reports for such a request still grow with a
+      row at the key that the caller is not served. Both builds answer the same body and
+      write the same rows. A rollback needs no step.
+      `tests/unit/test_reads_at_keys_store_figures.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1176. **A namespace snapshot holds the request's store figures back where its caller may
+      not be served a row, and pages its Postgres heads by key** (no migration, no setting,
+      no stored form, no wire field; `request_work.withhold_store_parts_under`,
+      `pg_memory.served_heads_page`, `ch.uncounted_in_request`). N holds back the statement
+      count, rows and bytes read of a `namespace.snapshot` whose scope's condition reads a
+      label column, and, in an org that may hold a labelled row, of one under any other
+      scope, under either memory authority: its `Server-Timing` carries no `ch` or `pg`
+      part and its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
+      `out_pg_wait_ms`. Under the Postgres memory authority N takes each page of 1,000 heads
+      by key and tests the caller's label condition on that page alone, where N-1 judges a
+      page of every head after the read. N counts the shadow's kept rows, which
+      `kept_left_out` reports, apart from the request under either authority, where N-1
+      counts that statement, or under Postgres counts them from its pages. N-1 counts the
+      figures, so while both builds serve, the figures N-1 reports for a snapshot still
+      grow with a row the caller is not served. Both builds answer the same body and write
+      the same rows. A rollback needs no step. `tests/unit/test_snapshot_hidden_heads.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
+1177. **A decision count of a removal or a restore leaves out a decision its caller is
+      not served** (no migration, no setting, no stored form, no wire field;
+      `decision_lineage.removal_effects`, `decision_lineage.restorable_counts`,
+      `decision_lineage.restore_for_document`, `decision_lineage._admitted_heads`,
+      `document_state.admitted_head_facts`). On N, `knowledge.inspect` `decisions_of`,
+      the source and legal hold previews that count decisions, and `knowledge.list`
+      `deleted_only`'s `decisions_retired`, `decisions_restorable`,
+      `decisions_restorable_until` and `decisions_restorable_ids` count and name a
+      decision only when the caller's label scope of its target admits its row, and
+      judge the other documents that keep a decision live by the same condition: a row
+      or a document that carries a removal entry the caller does not hold counts as one
+      with no row, and no read after the heads asks for it. `knowledge.restore` on N
+      counts such a decision `replaced` without reading its writer record or asking
+      memory.restore for it. N holds back the store figures of each of these calls that
+      reads decision heads (`Server-Timing` has no `ch` and no `pg` part, and the ledger
+      row carries no statement count, rows or bytes read) where the caller's scope reads
+      a label column or the org may hold a labelled row; a preview whose addresses lead
+      to no decision in a namespace the caller reads, and a restore with no retired
+      decision, keep theirs. N-1 judges the namespace alone: it counts such a decision,
+      names its id, lets a document the caller's labels hide keep a decision live, and
+      asks memory.restore for the decision, which restores none of it and answers
+      `replaced` too. N-1 sends the figures of the previews and the deleted list, and of
+      a restore that asks memory.restore for no decision; memory.restore's own head read
+      holds them by its scope. While both serve, one preview can count differently by
+      the replica that answers it. Both builds restore the same decisions and write the
+      same rows, so a rollback needs no step, and no operator step is needed.
+      `tests/unit/test_decision_lineage_labels.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1178. **`namespace.rollback` judges the namespace's own keys as it judges the shadow's
+      when a removal hides rows of the namespace from its caller, and under Postgres waits
+      only for the revisions its caller reads** (no migration, no setting, no wire field;
+      no stored row changes shape). On N, when the caller's label scope leaves out rows of
+      the namespace itself (a lapsed removal entry it does not hold, or removals it could
+      not read; `namespace_rollback.leaves_out`), the plan of the namespace holds the keys
+      the caller sees change, as for the shadow: `reinstate`, `remove`, the `skipped_*`
+      counts, `sample`, `truncated`, `held`, `held_total`, the `as_of` refusals and the
+      audit row leave out what such a removal hides, the oldest version that bounds
+      `as_of` is the oldest the caller reads of the namespace, and a key of the namespace
+      whose head the caller reads and whose version then such a removal hides counts under
+      `remove` and is tombstoned by the call under its head's label, as a key created
+      since is. In such a name, and in the shadow, N's call writes each key, to reinstate
+      as to remove, only over the head its plan read: a head written since, under the
+      Postgres authority a revision ClickHouse had not published when the plan read it
+      included, is left and counted under `skipped_already_gone`, and the checks before
+      any write and the suite hold leave it out; on ClickHouse N's write checks those
+      heads again under its fences, so a head written after the apply read it answers 503
+      `ADMISSION_CONTENDED`, but for one protected since, or deleted under a live version
+      written back, which has the batch written again and the key left, as under
+      Postgres. N's suite hold compares a row of the shadow with the namespace's head of
+      its key only when the caller reads that head, and holds the key otherwise. N-1
+      reinstates over such a head, judges it in its suite hold, compares a row of the
+      shadow with a namespace head the caller does not read, and on ClickHouse writes over
+      a head written after its read. The task after the answer writes the namespace's keys
+      whose head the caller does not read before the shadow's. An applied call of such a
+      caller marks its ledger row as one that touched a labelled row. Under the Postgres
+      authority N's call waits for a name the caller reads whole at its barrier and, of
+      the other names, for the revisions whose journal row its scope admits or is not
+      found, read in one statement of at most 1,000 rows, owed deliveries and delivery
+      markers together (503 `PROJECTION_BEHIND` past it), and on self-managed replicas
+      confirms only the delivery markers of those revisions, in a confirm of its own; both
+      waits share one `LOOM_PG_PROJECTION_WAIT_MS`, which the statement's own time does
+      not count toward. A direct write's marker in a name whose rows the caller may not
+      read whole holds no rollback; in a name the caller reads whole it is confirmed at
+      the barrier, as on N-1, so a captured chunk there can still hold the call or make it
+      answer 503. N's task waits up to a minute for every revision of the names it writes
+      before its first read, and a task that stops before it counts a key, whatever
+      stopped it, ends logged, with an audit row of every count 0 and `completed: false`
+      that no reader is served, and one whose only counted keys turned protected since its
+      read audits them under the labels of the rows it kept; N-1 writes neither row. N-1
+      counts, names and checks every key of the namespace whatever removals its rows
+      carry, refuses the whole rollback 409 `CHECKS_REQUIRED` or 422 for one of them,
+      writes them in the caller's batches, the version then of such a key back over its
+      head too, bounds `as_of` by the namespace's oldest version read by its name alone,
+      and waits for both names whole and for every marker of them, so its 503
+      `PROJECTION_BEHIND` can follow a write to a row the caller does not read. While both
+      builds serve, the same rollback can answer other counts, refusals and 503s by the
+      replica that served it. Both builds take the same lease and mark, so their tasks of
+      a namespace are ordered by the mark as two tasks of one build are, and an N-1 call
+      writes in its batches keys of the namespace that the task of an earlier N call
+      leaves as written since that call. Both builds write every other key by its own
+      history, so those rows are alike, and each reads what the other wrote, the audit row
+      of an N task that stopped before it counted a key too, which N-1 serves to no reader
+      either: its one label entry is one no label scope admits. No operator step is needed
+      and a rollback needs none. `tests/unit/test_rollback_removal_totals.py` checks N's
+      side, and the `integration-postgres` job runs N's statements
+      (`tests/integration/test_pg_delivery_barrier.py`); the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

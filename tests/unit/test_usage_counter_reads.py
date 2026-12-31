@@ -167,6 +167,29 @@ async def test_the_folded_join_takes_the_writers_rows_of_its_own_memories(
     }
 
 
+@pytest.mark.parametrize("whole_scope", [True, False])
+async def test_totals_have_a_nullable_recall_time(kept: KeptCH, whole_scope: bool) -> None:
+    """Evidence alone records the epoch. A recall carries its actual time."""
+    await kept.execute(
+        "INSERT INTO loom.memory_usage_totals "
+        "(org, namespace, memory_id, evidence_count, last_recalled_at) VALUES "
+        f"('{ORG}', '{NS}', '{UNUSED}', 1, toDateTime(0))"
+    )
+    if whole_scope:
+        rows = await kept.query_all(usage_counters.SCOPE_TOTALS, {"org": ORG, "ns": NS})
+        key = "memory_id"
+    else:
+        rows = await kept.query_all(
+            usage_counters.TOTALS_BY_NAME, {"org": ORG, "nss": [NS], "ids": [USED, SEEDED, UNUSED]}
+        )
+        key = "mid"
+    assert {str(r[key]): r["last_recalled_at"] for r in rows} == {
+        USED: RECALLED,
+        SEEDED: RECALLED,
+        UNUSED: None,
+    }
+
+
 async def test_a_python_read_raises_the_counters_as_the_statement_does(kept: KeptCH) -> None:
     """`memory.get`, `memory.list` and the bulk get serve the counters the statements do."""
     from server.memory.store import reads

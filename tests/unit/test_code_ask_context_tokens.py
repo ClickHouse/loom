@@ -291,6 +291,10 @@ def test_only_a_finite_budget_changes_the_cache_scope() -> None:
     assert uncapped.scope == '{"path_prefix":"lib/"}'
     assert finite.scope != uncapped.scope
     assert finite.budget_bucket == 1000
+    assert (
+        finite.scope
+        == '{"budget_basis":"rendered","cache_locations_only":false,"path_prefix":"lib/"}'
+    )
 
 
 def _overflow() -> CodeUnit:
@@ -589,3 +593,86 @@ async def test_a_wrapper_cannot_hide_a_method_on_a_different_owner(
         monkeypatch, cards, budget=80, pool=pool, question="How does Table.load() work?"
     )
     assert prompt.endswith("\n\n".join(map(_text, cards)))
+
+
+def _location() -> CodeUnit:
+    return _unit("load", "").model_copy(
+        update={"granularity": "card", "elided": True, "signature": ""}
+    )
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What happens if load() fails?",
+        "How does load handle missing files?",
+        "Why is the default empty?",
+        "How does find() choose an index?",
+        "Both modules define load. What happens when I register both?",
+        "Where is load() defined, and what happens when it fails?",
+        "What does the file export? How does load() recover from failure?",
+        "In what order are callbacks invoked?",
+    ],
+)
+async def test_names_alone_cannot_establish_behavior(
+    monkeypatch: pytest.MonkeyPatch, question: str
+) -> None:
+    result, prompt = await _run(monkeypatch, [_location()], question=question, budget=80)
+    assert "[load.py:1-2] load" in prompt
+    assert result.answer == "An answer." and not result.abstain
+    assert result.coverage == "partial" and result.partial and not result.memoize
+    assert "only names and locations" in result.note
+    assert result.context_tokens > 0
+    assert [c["unit_id"] for c in result.citations] == ["load"]
+    check = AsyncMock(return_value=False)
+    monkeypatch.setattr("server.code.app.answers_cache._answer_may_be_gone", check)
+    ctx: Any = SimpleNamespace(index_head="head")
+    await answers_cache._remember(ctx, result, None)
+    check.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where is load() defined?",
+        "Which file defines load?",
+        "What does this module export?",
+        "What does this file define?",
+        "How do I find the definition of load?",
+        "load",
+    ],
+)
+async def test_a_location_answer_is_not_reused_as_an_explanation(
+    monkeypatch: pytest.MonkeyPatch, question: str
+) -> None:
+    result, _ = await _run(monkeypatch, [_location()], question=question, budget=80)
+    assert result.coverage == "full" and not result.partial
+    assert result.note == "The model saw only names and locations."
+    assert not result.memoize
+
+
+async def test_location_check_uses_only_the_final_automatic_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loc = _location()
+    variants: list[dict[str, Any]] = [
+        {"budget": 0},
+        {"budget": 80, "bodies": "none"},
+        {"budget": 80, "history": {"prs": [{"pr_number": 1234, "title": "fix"}]}},
+        {"budget": 80, "extra": [_unit("helper", "return 9")]},
+        {
+            "budget": 80,
+            "memory": answers.MemoryContext(
+                "org", "notes", (answers.MemoryExcerpt("decision", "why", "included"),)
+            ),
+        },
+    ]
+    for kw in variants:
+        result, _ = await _run(monkeypatch, [loc], **kw)
+        assert result.coverage == "full" and not result.partial and result.memoize
+    signature = loc.model_copy(update={"signature": "(path)"})
+    result, _ = await _run(monkeypatch, [loc, signature], budget=80)
+    assert result.coverage == "full" and result.memoize
+    result, _ = await _run(monkeypatch, [loc], budget=80, stop="content_filter")
+    assert result.abstain and result.coverage == "none"
+    assert "only names and locations" not in result.note
