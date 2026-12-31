@@ -33522,8 +33522,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1275. **A removal request's link and a legal hold's document targets are read under the
       caller's label scope** (no migration, no setting, no wire field; no stored row
       changes shape; `removal_requests._removal_target`, `legal_holds._validated`,
-      `legal_holds._of_hold`, `legal_holds.coverage`,
-      `source_governance.hold_conflicts`). N resolves the link of
+      `legal_holds._of_hold`, `legal_holds._change`). N resolves the link of
       `knowledge.reports.request_removal` under the caller's label scope, its store
       figures held back: a message link whose thread carries a removal entry the caller
       does not hold names its channel-day, so the request is filed about the day where
@@ -33531,24 +33530,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       takes a hold's document target in `place` and `update` as every address it may
       name a document by (the value as typed, then its other forms), so one link writes
       several document targets where N-1 writes the one address it resolves to, and a
-      value that names no document is held where N-1 refuses it with
-      `unknown_document`; adding a value the hold names adds its other forms on N and
-      nothing on N-1. Both builds remove a value the hold names as that target alone, so
-      on a hold N wrote, removing a link's text on either build keeps its other forms.
-      For a value the hold does not name, N removes each of its forms the hold names
-      that no kept target's forms give, where N-1 removes the one address it resolves
-      to, so a dry run on one build and its confirm on the other can answer
-      `preview_stale`. N answers a document target's title and coverage in `place`,
-      `update` and a `release` that releases from the heads the admin is served, and
-      every hold answer's `conflicts`, `get` and `list` included, from those heads,
-      where N-1 answers them from every head. So while both serve, the same call can be
-      answered on N and refused on N-1, hold or let go other targets on each, or file a
-      request about another document. A hold N wrote is read by both builds: each
-      document target is an address, which N-1 keeps as any other, and a form that
-      holds nothing yet keeps nothing until a copy is stored there. A caller whose
-      labels hide no row of the namespace gets the same answer from both, but for an
-      update whose hold another admin wrote between its two passes. A rollback
-      needs no step. `tests/unit/test_removal_requests.py`,
+      value that names no document is held where N-1 refuses it with `unknown_document`;
+      adding a value the hold names adds its other forms on N and nothing on N-1. Both
+      builds remove a value the hold names as that target alone, so on a hold N wrote,
+      removing a link's text on either build keeps its other forms. For a value the hold
+      does not name, N removes each of its forms the hold names that no kept target's
+      forms give, where N-1 removes the one address it resolves to, so a dry run on one
+      build and its confirm on the other can answer `preview_stale`. While both
+      serve, the same call can be answered on N and refused on N-1, hold or let go other
+      targets on each, or file a request about another document. A hold N wrote is read
+      by both builds: each document target is an address, which N-1 keeps as any other,
+      and a form that holds nothing yet keeps nothing until a copy is stored there. A
+      caller whose labels hide no row of the namespace gets the same answer from both,
+      but for an update whose hold another admin wrote between its two passes. A
+      rollback needs no step. `tests/unit/test_removal_requests.py`,
       `tests/unit/test_legal_hold_ops.py` and `tests/unit/test_document_address.py`
       check N's side; the mixed-version gate does not check this rule.
 
