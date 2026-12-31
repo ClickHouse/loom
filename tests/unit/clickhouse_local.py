@@ -217,8 +217,7 @@ def _output(
 def bytes_read(setup: list[str], sql: str, params: dict[str, Any] | None = None) -> int:
     """The bytes ClickHouse read to answer `sql` after the `setup` statements, subqueries
     and lazily read columns included."""
-    lines = _output(setup, sql, params, path=None, fmt="JSONEachRowWithProgress")
-    return int([line for line in lines if "progress" in line][-1]["progress"]["read_bytes"])
+    return summarized(setup, sql, params)[1]["read_bytes"]
 
 
 def rows_read(

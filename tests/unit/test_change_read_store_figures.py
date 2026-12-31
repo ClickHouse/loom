@@ -3,8 +3,10 @@ out after the granules are read: the change read (`past_time.changed_keys` and
 `change_counts`, which `memory.changes` reads for its pages and counts and
 `namespace.history_coverage` for a period's counts), where the documents a namespace stores
 start (`knowledge.store.past_time.retained_from`, which a document read at a past time and
-`namespace.history_coverage` report) and the starts `namespace.history_coverage` reads at an
-instant or a period (`namespace_history_coverage._history_starts`). The rows and bytes they
+`namespace.history_coverage` report: a `knowledge.get` at a past time at a withheld copy's
+address reads no head, so it holds through this read alone) and where its skill acts start
+(`skills.first_acts`), which `namespace.history_coverage` reads at an instant or a period
+(`namespace_history_coverage._history_starts`). The rows and bytes they
 read grow with the rows the caller cannot read: another person's kept versions and the rows
 of a set the caller does not read in the derived shadow, and the rows that carry a removal
 the caller does not hold. So the request holds its store figures back by its scope before
@@ -42,6 +44,9 @@ from server.identity.app import past_reads
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.identity.store import namespace_guides as guides_repo
 from server.identity.store import skills as skills_repo
+from server.knowledge.api.models_knowledge import KnowledgeGetInput
+from server.knowledge.app import copy_freshness
+from server.knowledge.app import past_time as document_past
 from server.knowledge.store import past_time as document_store
 from server.memory.store import past_time
 from server.observability.event_args import request_work_columns
@@ -89,9 +94,30 @@ async def _instant(ch: Any) -> Any:
         return await history_coverage._history_starts(ORG, NS)
 
 
+async def _withheld_get(ch: Any) -> Any:
+    """A `knowledge.get` at a past time of an address whose copy is withheld, which answers
+    as an address that holds nothing and reads no head, with every statement of its
+    coverage sent to `ch`."""
+
+    async def withheld(*_: Any, **__: Any) -> bool:
+        return True
+
+    async def no_window(*_: Any) -> int:
+        return 0
+
+    asked = KnowledgeGetInput(org=ORG, namespace=NS, source_uri="doc://a", known_as_of=START)
+    with (
+        mock.patch.object(copy_freshness, "hidden", withheld),
+        mock.patch.object(document_past, "_retention_days", no_window),
+        mock.patch.object(document_store, "_default_client", lambda: ch),
+    ):
+        return await document_past._get_at(asked, document_past._Asked.at(START))
+
+
 # Each read: a page of the change read, which `memory.changes` reads, and the counts, which
 # it and a period of `namespace.history_coverage` read; where a namespace's documents
-# start; and the starts `namespace.history_coverage` reads at an instant.
+# start, alone and as a past-time `knowledge.get` at a withheld copy's address reads it; and
+# the starts `namespace.history_coverage` reads at an instant.
 READS: dict[str, Read] = {
     "changed_keys": lambda ch: past_time.changed_keys(
         QUERY, scope=WHOLE_NAMESPACE, kinds=(), after=None, limit=10, ch=ch
@@ -99,6 +125,7 @@ READS: dict[str, Read] = {
     "change_counts": lambda ch: past_time.change_counts(QUERY, scope=WHOLE_NAMESPACE, ch=ch),
     "documents retained_from": lambda ch: document_store.retained_from(ORG, NS, ch=ch),
     "history_coverage at an instant": _instant,
+    "knowledge.get at a withheld copy": _withheld_get,
 }
 
 
@@ -360,7 +387,7 @@ _TABLES = {
     "versions": [ddl(t) for t in ("memory_versions", "memory", "erasure_requests", "label_sets")],
     "starts": [
         "SET enable_quantized_codec = 1",
-        *(ddl(t) for t in ("skills", "chunks", "namespace_guides")),
+        *(ddl(t) for t in ("skills", "chunks", "namespace_guides", "documents")),
     ],
 }
 _KINDS = {
@@ -368,6 +395,7 @@ _KINDS = {
     "change_counts": "versions",
     "documents retained_from": "starts",
     "history_coverage at an instant": "starts",
+    "knowledge.get at a withheld copy": "starts",
 }
 _SCOPES = {"reads a set": READS_A_SET, "leaves removed rows out": LEAVES_REMOVED_OUT}
 
