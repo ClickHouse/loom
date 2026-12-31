@@ -442,12 +442,16 @@ async def test_every_call_stays_in_the_runs_org_and_its_two_namespaces(
         ("memory.get", CURATOR),
     ]
 
-    # A run labels its two reads in the team namespace and nothing else.
+    # The two reads and the close share a label so the reflection follows those reads.
     runs = {run["run_id"] for run in result["runs"].values()}
     labelled = [call for call in server.calls if call["run"]]
     assert {call["run"] for call in labelled} == runs
-    read = sorted((c["op"], c["body"].get("memory_key", "")) for c in labelled)
-    assert read == sorted([("memory.get", kf.PROCEDURE_KEY), ("memory.search", "")] * 2)
+    for run_id in runs:
+        calls = [c for c in labelled if c["run"] == run_id]
+        assert [c["op"] for c in calls] == ["memory.get", "memory.search", "run.complete"]
+        assert calls[0]["body"]["memory_key"] == kf.PROCEDURE_KEY
+        assert calls[1]["body"].get("memory_key", "") == ""
+        assert calls[2]["body"]["run_id"] == run_id
     assert all(call["body"]["namespace"] == TEAM for call in labelled)
 
 
