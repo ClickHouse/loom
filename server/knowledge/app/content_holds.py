@@ -441,8 +441,10 @@ async def _covered(org: str, owner: str) -> list[Entry]:
 
 # The namespaces this process ruled for a hold let go whose key it left in place, by hold,
 # each as its id, generation and shards: a pass that leaves the hold again does not rule
-# them again. A restore or another placement changes what is recorded and a restart forgets
-# it, so the namespace is then ruled once more.
+# them again. A restore and a move's flip each serve the namespace at a later generation, so
+# it is then ruled once more, a flipped one on both its copies (`apply_rule`), and so it is
+# after a restart, which forgets the record. A move that is aborted leaves the namespace as
+# recorded, on the copy that took the rule.
 _Placed = tuple[int, int, tuple[ShardRange, ...]]
 _ruled: dict[tuple[str, str, int], set[_Placed]] = {}
 
@@ -450,9 +452,11 @@ _ruled: dict[tuple[str, str, int], set[_Placed]] = {}
 async def _let_go(org: str, owner: str, hold_no: int, result: Released) -> None:
     """Apply the rule on each active content namespace the hold `hold_no` of `owner`
     covered, under its writer leases and once for the hold (`_ruled`), then delete the
-    hold's key and the source keys under it. A namespace being moved, restored or dropped
-    leaves the hold, with its key, for a later pass, counted `not_active`: no pass can
-    release it before the namespace is active, so it is not counted in `left`."""
+    hold's key and the source keys under it. A namespace being restored or dropped, or moved
+    and not flipped yet, leaves the hold, with its key, for a later pass, counted
+    `not_active`: no pass can release it before the namespace is active, so it is not
+    counted in `left`. A flipped move's namespace is active: the rule reaches its source
+    copy too (`apply_rule`)."""
     hold, waiting = (org, owner, hold_no), ""
     for entry in await _covered(org, owner):
         placed = (entry.ns_id, entry.generation, entry.shards)

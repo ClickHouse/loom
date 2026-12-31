@@ -418,6 +418,30 @@ async def test_a_namespace_restored_since_it_was_ruled_for_a_hold_is_ruled_again
     assert (result.erased, result.holds) == (2, 1) and let_go.keys == []
 
 
+@pytest.mark.parametrize("flipped", [False, True], ids=["aborted", "flipped"])
+async def test_a_namespace_moved_since_it_was_ruled_for_a_hold_is_ruled_again_once_flipped(
+    let_go: _LetGo, flipped: bool
+) -> None:
+    """Fails when a move of a namespace ruled for a hold left in place is not followed: a
+    flip serves the namespace from another shard a generation later, where it is ruled
+    again, and a move that is aborted leaves it on the copy that took the rule, which is
+    not ruled twice. While it moves, the hold is left for it and counted."""
+    let_go.keys = [("acme", "team", 1)]
+    mirror = Entry(**{**MIRROR.__dict__, "state": "moving"})
+    let_go.covered["acme"] = [mirror, TEAM]
+    await content_holds.release_holds(content_holds.Released(), FOREVER)
+    let_go.covered["acme"] = [mirror, Entry(**{**TEAM.__dict__, "state": "moving"})]
+    result = content_holds.Released()
+    await content_holds.release_holds(result, FOREVER)
+    assert let_go.leased == ["team"] and result.counts() == {**_NONE, "not_active": 1}
+    on_target = {"generation": TEAM.generation + 1, "shards": (ShardRange(0, 0, 5),)}
+    let_go.covered["acme"] = [MIRROR, Entry(**{**TEAM.__dict__, **(on_target if flipped else {})})]
+    result = content_holds.Released()
+    await content_holds.release_holds(result, FOREVER)
+    assert let_go.leased == ["team", MIRROR.namespace, *(["team"] if flipped else [])]
+    assert result.holds == 1 and let_go.keys == []
+
+
 async def test_a_short_page_with_a_hold_on_a_namespace_that_is_not_active_leaves_no_work(
     let_go: _LetGo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
