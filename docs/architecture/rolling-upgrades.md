@@ -29990,6 +29990,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needs no step. `tests/unit/test_report_reads_work.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1149. **A call addressed by a correction's id counts the correction's first read only
+      for an admin** (no migration, no setting, no stored form, no wire field;
+      `corrections._readable`). N reads the correction for `knowledge.corrections.get`,
+      `cancel`, `checkpoint` and `close` as private work for a caller who is no admin of
+      the namespace, which no `ch` or `pg` part of `Server-Timing` and no statement figure
+      of the ledger row counts. N-1 counts that read for every caller, so while both
+      builds serve, the figures N-1 reports for such a request still tell another
+      person's correction from no correction. On N an opener who is no admin also leaves
+      that one read out of the figures. Both builds ask the caller's role before the read,
+      answer the same body and write the same rows. A rollback needs no step.
+      `tests/unit/test_correction_reads_work.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
