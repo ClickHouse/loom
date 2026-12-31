@@ -17,8 +17,10 @@ A decision is one row in `loom.skills`: a `publish` or a `reject` of a revision,
    op transport (`reviewers.Reviewer.single_user`): no second person exists, so the
    part about saving none of it is waived and the audit row says `single_user`.
 4. A publish that would write reads the rows its revision names as evidence
-   (`_evidence_rule`), with the server's own reach: one that is gone refuses the
-   publish, and a read that fails refuses it too.
+   (`_evidence_rule`), with no grant on their namespaces, under the reviewer's label
+   scope less the versions an open publication request lets in: one that is gone, or
+   that the reviewer's labels do not read, refuses the publish, and a read that fails
+   refuses it too.
 5. The audit row is written and waited for. A decision without its record does not
    happen: when the row cannot be written the op refuses and nothing has changed.
 6. One insert writes the row.

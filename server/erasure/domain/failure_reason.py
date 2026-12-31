@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, Final
 
 from server.code.domain.audit_names import NAMING_OPS, scoped_audit_subject
 from server.core.audit_label import without_items, without_labels
@@ -109,6 +109,20 @@ _REASON_FIELDS = {"erasure.failed": "error", "erasure.abandoned": "last_error"}
 # The audit events whose subject carries a saga's counts: a completed one's steps' rows,
 # census and stores reached, a failed or abandoned one's residue.
 _COUNTED_EVENTS = frozenset({"erasure.completed", *_REASON_FIELDS})
+# The audit events whose subject `caller_audit_subject` may answer otherwise than as
+# stored, beside the labels and cited documents it takes off any subject: every other
+# event's subject is served byte for byte, so its stored length is what a reader is served
+# (`compliance.audit_estimate`).
+CUT_EVENTS: Final = frozenset(
+    {
+        *NAMING_OPS,
+        *SOURCE_NAMING_EVENTS,
+        LABEL_SETTINGS_EVENT,
+        *NAMING_EVENTS,
+        *HOLD_EVENTS,
+        *_COUNTED_EVENTS,
+    }
+)
 
 
 def caller_audit_subject(
@@ -185,6 +199,8 @@ def caller_audit_subject(
     subject = without_labels(subject)
     if withhold_items:
         subject = without_items(subject)
+    if event_type not in CUT_EVENTS:
+        return subject
     if event_type in NAMING_OPS:
         return scoped_audit_subject(event_type, subject, listed_namespaces)
     if event_type in SOURCE_NAMING_EVENTS:
@@ -195,8 +211,6 @@ def caller_audit_subject(
         return scoped_naming_subject(event_type, subject, readable_names, org)
     if event_type in HOLD_EVENTS:
         return _hold_subject(event_type, subject, hold_counts)
-    if event_type not in _COUNTED_EVENTS:
-        return subject
     try:
         parsed = json.loads(subject)
     except ValueError:
@@ -313,6 +327,7 @@ def _one_reason(reason: str) -> str:
 
 __all__ = [
     "ABANDONED_REASON_PREFIX",
+    "CUT_EVENTS",
     "LAST_REASON_SEP",
     "NONCURRENT_UNEXPIRED_REASON",
     "REPLAY_PENDING_REASON",

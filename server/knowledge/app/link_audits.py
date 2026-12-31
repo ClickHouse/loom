@@ -37,9 +37,9 @@ from functools import cached_property, partial
 from itertools import batched, islice
 from typing import Any, Final
 
-from server.auth.context import caller_in, current_auth, org_quota_key
-from server.core import ch_params, label_scope, tenant_pool
-from server.core.ch import query_tag, sequential_reads, set_quota_key
+from server.auth.context import caller_in, current_auth, set_org_keys
+from server.core import ch_params, label_scope
+from server.core.ch import query_tag, sequential_reads
 from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
 from server.core.field_classes import MASKED, Masking
 from server.core.single_flight import SingleFlight
@@ -287,8 +287,7 @@ async def _read_index(org: str) -> ServingIndex:
     it waits up to the statement timeout for a pooled Postgres connection, not the
     request's acquire wait. A failed read stores nothing: the callers waiting for it take
     its error, and a held index answers until its life ends."""
-    set_quota_key(org_quota_key(org))
-    tenant_pool.set_key(org)
+    set_org_keys(org)
     generation, began = _serving.generation, time.monotonic()
     with query_tag("knowledge.extractor_serving"):
         found = await sources_store.index_sources_of(org)

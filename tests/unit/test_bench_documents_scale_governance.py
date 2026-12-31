@@ -52,6 +52,7 @@ from server.observability import otel_probes
 from server.operations.arguments import CARRIED_KEYS
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import Settings
+from tests._inner_run import run_inner
 from tests.unit.clock_fake import ManualClock
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -3340,15 +3341,12 @@ def test_the_dry_run_prints_the_legs_and_their_preconditions_sending_nothing(
 
 
 def test_the_class_run_help_names_the_legs_and_their_flags() -> None:
-    done = subprocess.run(
+    done = run_inner(
         [sys.executable, "bench/documents_scale_class.py", "--help"],
         cwd=ROOT,
         env={"PYTHONPATH": str(ROOT), "PATH": "/usr/bin:/bin"},
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=True,
     )
+    assert done.returncode == 0, done.stdout + done.stderr
     for word in ("--shape-file", "--plan-rates", "--dry-run", "failover", "labelled", "governance"):
         assert word in done.stdout
     args = dsc.parser().parse_args(

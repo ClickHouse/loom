@@ -57,6 +57,7 @@ from server.core import ch_params, governance_journal, leases, pg
 from server.core.ch import get_client, query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import HoldsUnreadableError, LegalHoldError
+from server.core.label_scope import LabelScope
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput
 from server.knowledge.app import (
@@ -1326,7 +1327,11 @@ async def copies_at(item: queue.Retirement, uris: list[str]) -> list[str]:
 
 
 async def copies_whole(
-    src: KnowledgeSource, item: queue.Retirement, uris: Sequence[str]
+    src: KnowledgeSource,
+    item: queue.Retirement,
+    uris: Sequence[str],
+    *,
+    scope: LabelScope | None = None,
 ) -> list[str]:
     """`copies_at` of `uris`, addresses of the assigned source `src` where `item` retires
     its copies, with the live copies of the later parts of each email thread whose first
@@ -1335,19 +1340,36 @@ async def copies_whole(
     first part alone. The parts are those its first part's head counts
     (`email_thread.parts_of`), read in as few statements as one form field's bound allows
     (`ch_params.chunks`): a page of long threads names more addresses than one field
-    holds."""
-    held = set(await copies_at(item, list(uris)))
+    holds. With `scope`, a request's label scope of `item.home`, an address whose newest
+    row it leaves out (`documents.label_hidden`) answers as one with no copy and no head:
+    it is not answered, and no parts are read from it. Each read is sent for the addresses
+    named or counted, whatever they hold, so what is read follows only what the scope
+    keeps."""
+    hidden = await _label_hidden(item.org, item.home, uris, scope)
+    held = set(await copies_at(item, list(uris))) - hidden
     parts: list[str] = []
-    for head in (await document_state.head_facts(src.org, item.home, uris)).values():
+    for uri, head in (await document_state.head_facts(src.org, item.home, uris)).items():
         document_id = head.metadata.get(DOCUMENT_ID_KEY)
-        if isinstance(document_id, str):
+        if uri not in hidden and isinstance(document_id, str):
             parts.extend(
                 copy_uri(src, email_thread.part_id(document_id, n))
                 for n in range(1, email_thread.parts_of(head.metadata))
             )
     for chunk in ch_params.chunks(parts):
-        held.update(await copies_at(item, chunk))
+        parts_hidden = await _label_hidden(item.org, item.home, chunk, scope)
+        held.update(set(await copies_at(item, chunk)) - parts_hidden)
     return sorted(held)
+
+
+async def _label_hidden(
+    org: str, home: str, uris: Sequence[str], scope: LabelScope | None
+) -> set[str]:
+    """Those of `uris` at `home` whose newest row `scope` leaves out; none without a
+    scope."""
+    if scope is None:
+        return set()
+    with sequential_reads():  # a replica behind an upload would judge an older row
+        return await documents.label_hidden(org, home, list(uris), scope=scope)
 
 
 def _aged(item: queue.Retirement) -> bool:
