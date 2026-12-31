@@ -348,9 +348,10 @@ def update_team_items(
 def update_probe(src: KnowledgeSource, probe: KnowledgeSourceProbe) -> KnowledgeSourceProbe:
     """What the probe of an update of `src` found, as that update answers it: whole on a
     request that is not narrowed and for a source its namespace reads. An update
-    narrowed to an audience answers the probe of a mirrored source as it answers its
-    team items (`update_team_items`), as to a reader no copy admits: empty. It reads
-    nothing and marks no request."""
+    narrowed to an audience answers the probe of a mirrored source the tail of
+    `sources._update` serves, a tracker or a recording one, as it answers its team items
+    (`update_team_items`), as to a reader no copy admits: empty. It reads nothing and
+    marks no request."""
     if reach.narrowed() and mirror_synced(src):
         return KnowledgeSourceProbe()
     return probe
