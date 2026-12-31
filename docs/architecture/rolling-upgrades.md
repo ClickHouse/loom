@@ -29904,6 +29904,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_erasure_repo.py` and `tests/unit/test_erasure_step_order.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1146. **`knowledge.dataset_approve` answers a document its caller is not served as a missing
+      one, and holds the request's store figures back** (no migration, no setting, no stored
+      form, no wire field; `datasets._approve` and `datasets._switch`). On N an approval of a
+      document of the target that the caller's label scope leaves out (one that carries a
+      removal the caller does not hold, or any removal while the caller's removals cannot be
+      read), read first or under the source's claim, answers `found: false`. It reads no
+      dataset, judges no rule, refuses no stale snapshot or unknown column, and writes no
+      catalog row and no snapshot rows. N-1 reads the document under no label condition: it
+      approves or retypes the dataset and answers it, or refuses a stale snapshot (409) or an
+      unknown column (422) of it. N holds back the request's statement count, rows and bytes
+      read under a scope whose condition reads a label column, and under the plain filter
+      where the org may hold a labelled row, so its `Server-Timing` carries no `ch` or `pg`
+      part and its ledger row no `out_ch_*` or `out_pg_*` figures; N-1 counts them. N's audit
+      row of an approval of a document its caller is served carries that document's label
+      (`row_labels`); N-1's carries none, and every reader of the namespace is served it.
+      While both serve, one call can approve on N-1 and answer `found: false` on N, and a
+      catalog row N-1 wrote is served by both builds. Both builds read and write rows of the
+      same shapes, so a rollback needs no step, and no operator step is needed.
+      `tests/unit/test_knowledge_datasets.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

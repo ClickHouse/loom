@@ -1264,9 +1264,11 @@ correction's or a tracker item's document), `served_heads` (`knowledge.search` a
 `search.query` at a past time, `run.reliance`) with `served_document_heads`
 (`knowledge.citations.check`, a proposal's document source and the citation checks of
 `memory.proposals`, `memory.proposal_decide`, `curator.status`, the corrections and a
-`memory.set` that cites a document) and `served_documents` (`knowledge.bulk_add`, a
-decision's evidence windows). Each decides by the rule of the reads at keys
-(`request_work.withhold_store_parts_under`), before the read, whatever it finds: a scope
+`memory.set` that cites a document), `served_documents` (`knowledge.bulk_add`, a
+decision's evidence windows) and `knowledge.dataset_approve`, which reads the target's
+whole document (`documents.get_one`), first and again under the source's claim. Each
+decides by the rule of the reads at keys (`request_work.withhold_store_parts_under`),
+before the read, whatever it finds: a scope
 whose condition reads a label column, one that leaves out a target's row carrying a removal
 its caller does not hold among them, holds the request's store figures back, and so does
 the plain filter where the org may hold a labelled row. `loom.documents` sorts by namespace
@@ -5101,6 +5103,14 @@ tombstoned one included.
   answers a document the caller is not served, before the claim or under it, as missing; an
   edit of one stored in the shadow that names a document in `replaces` is refused 422, as a
   labelled write is, and an empty `replaces` there changes nothing.
+  `knowledge.dataset_approve` reads the target's document and judges it by the request's
+  scope of the target, before the claim and under it. It answers a document the caller is
+  not served as missing (`found: false`), before it reads the datasets, judges the
+  document's rules or refuses a stale snapshot or an unknown column, and writes nothing
+  of it. That read takes the document whatever label columns it carries, so the request
+  holds its store figures back by the scope and the org before its first statement
+  ([reading labelled rows](#reading-labelled-rows)). The approval notes the document it is
+  served at each read, so its audit row carries that document's label.
   `knowledge.dedup_resolve` retires the served document under the name it is stored under,
   leaves a live document the caller is not served as it is, and judges a deleted one the
   caller is not served as none. A head that a writer taking no claim stored at the address
