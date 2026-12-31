@@ -16,7 +16,7 @@ from server.core import org_registry
 from server.embedding.fake import FakeNGramEmbedder
 from server.identity.app import embedding_route_verify
 from server.identity.workers import embedding_route_recheck as worker
-from tests.unit.test_embedding_endpoint_ops import SPACE, URL, _set, _Table, _Verify
+from tests.unit.test_embedding_endpoint_ops import SPACE, URL, _read, _set, _Table, _Verify
 from tests.unit.test_embedding_endpoint_ops import org_admin as org_admin  # the fixtures
 from tests.unit.test_embedding_endpoint_ops import table as table
 from tests.unit.test_embedding_endpoint_ops import verify as verify
@@ -144,11 +144,49 @@ def test_a_cleared_route_leaves_no_check_behind(table: _Table, verify: _Verify, 
     assert worker._checked == {}
 
 
-def test_a_pass_clears_a_calls_last_error_and_keeps_the_generation(
+def test_a_pass_keeps_a_calls_failure_and_checks_the_route_with_the_full_batch(
+    table: _Table, verify: _Verify, org_admin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pass clears the failure a call stored, so the route reads verified
+    between passes while its calls keep failing, or checks such a route without the full
+    batch of long canaries."""
+    monkeypatch.setattr("server.embedding.embedder.served_space", lambda: SPACE)
+    _set()
+    table.rows["acme", "served"] = {**_row(table), "last_error": "answered HTTP 502"}
+    before = dict(_row(table))
+    verify.full.clear()
+    assert _pass() == 1
+    assert _row(table) == before
+    assert verify.full == [SPACE, "space-b"]
+    assert _read().state == "failing"
+
+
+def test_a_route_whose_batch_limit_dropped_fails_its_check_and_reads_failing(
+    table: _Table, verify: _Verify, org_admin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An endpoint that refuses a request the size of a routed call's (413) still answers
+    the short and long canaries. Fails when the check of a route whose calls fail sends no
+    full batch: the route passes and keeps serving the space its calls fail in."""
+    monkeypatch.setattr("server.embedding.embedder.served_space", lambda: SPACE)
+    _set()
+    verify.batch_why[SPACE] = "the endpoint answered HTTP 413"
+    assert _pass() == 1
+    assert _row(table)["generation"] == 1  # no call failed yet: the light check passes
+    table.rows["acme", "served"] = {**_row(table), "last_error": "answered HTTP 413"}
+    _age(3600)
+    assert _pass() == 1
+    failed = _row(table)
+    assert failed["generation"] == 2 and failed["spaces"] == "[]"
+    assert failed["last_error"] == "verification failed for fake-8: the endpoint answered HTTP 413"
+    assert _read().state == "failing"
+
+
+def test_a_pass_clears_a_checks_failure_and_keeps_the_generation(
     table: _Table, verify: _Verify, org_admin
 ) -> None:
     _set()
-    table.rows["acme", "served"] = {**_row(table), "last_error": "answered HTTP 502"}
+    failure = "verification failed for fake-8: the endpoint answered HTTP 502"
+    table.rows["acme", "served"] = {**_row(table), "last_error": failure}
     assert _pass() == 1
     assert (_row(table)["last_error"], _row(table)["generation"]) == ("", 1)
 

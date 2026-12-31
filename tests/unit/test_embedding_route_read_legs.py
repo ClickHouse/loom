@@ -1,0 +1,153 @@
+"""Reads that embed an org's stored text name where it is stored, so an org whose embedding
+route has its fallback off keeps them while the route serves: an instruction plan's
+close-match check and a capture's durable check go to the route, each call judged by the
+namespace its text is stored in, and text of a derived shadow goes to the deployment's
+embedder."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+
+import server.embedding as embedding
+from server.core import label_scope
+from server.core.label_scope import LabelScope
+from server.embedding import routed
+from server.embedding.fake import FakeNGramEmbedder
+from server.llm import embedding_route
+from server.llm.embedding_route import Route
+from server.memory.app import handlers, instructions_plan, pipeline
+from server.memory.app.pipeline_state import WorkflowState
+from server.observability import genai
+from tests.unit.instructions_world import ORG, RULE, World, mid, plan
+from tests.unit.instructions_world import world as world  # the fixture
+from tests.unit.switch_state import routes_read_now
+
+SPACE = "space-a"
+ROUTED = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+# The namespaces the route carries: the plans' namespace and the capture's.
+CARRIED = {"P", "docs"}
+
+
+class _Endpoint:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, list[str]]] = []
+
+    async def post(self, call: Any, texts: list[str]) -> tuple[list[list[float]], int]:
+        self.calls.append((call.org, texts))
+        return [list(ROUTED) for _ in texts], len(texts)
+
+
+@pytest.fixture
+def endpoint(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Endpoint]:
+    """The org's route, healthy, with its fallback off."""
+    fake = _Endpoint()
+    monkeypatch.setattr(routed.transport, "post", fake.post)
+
+    async def in_scope(org: str, namespace: str, host: str = "") -> bool:
+        return namespace in CARRIED
+
+    monkeypatch.setattr(embedding_route, "in_scope", in_scope)
+    route = Route(
+        org=ORG,
+        base_url="https://embed.acme.example/v1",
+        key="k",
+        key_lost=False,
+        fallback=False,
+        concurrency=4,
+        spaces=frozenset({SPACE}),
+        generation=1,
+        held=False,
+        admitted_host="",
+        admitted_private=False,
+        admitted_ranges=(),
+    )
+    routes_read_now({ORG: route})
+    embedding_route._breakers.clear()
+    genai.set_identity(org=ORG, namespace="P", operation="memory.instructions_plan")
+    yield fake
+    genai._identity.set(None)
+    embedding_route._breakers.clear()
+
+
+async def test_a_routed_orgs_close_match_check_goes_to_its_route(
+    world: World, endpoint: _Endpoint, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the check's embed names no namespace: the route holds it, and the plan
+    answers that the close-match check is unavailable."""
+    world.fake_embedder = False
+    monkeypatch.setattr(
+        instructions_plan, "get_embedder", lambda: FakeNGramEmbedder(dim=8, space=SPACE)
+    )
+    reworded = "Run the checks before you push code."
+    world.memory(1, reworded)
+    out = await plan({"AGENTS.md": f"- {RULE}\n"})
+    assert out.unavailable == []
+    assert [c.memory_id for c in out.close] == [mid(1)]  # the route's vectors are equal
+    assert endpoint.calls == [(ORG, [reworded, RULE])]
+
+
+async def test_a_plans_rules_of_a_derived_shadow_go_in_a_call_of_their_own(
+    world: World, endpoint: _Endpoint, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shadow's text is outside every route's scope. Fails when the plan embeds its
+    rules in one call with the namespace's, which the route then holds as text of mixed
+    scope."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={"P~derived": (1,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    world.fake_embedder = False
+    monkeypatch.setattr(
+        instructions_plan, "get_embedder", lambda: FakeNGramEmbedder(dim=8, space=SPACE)
+    )
+    world.memory(1, "Run the checks before you push code.")
+    world.memory(2, "Keep migrations additive.", ns="P~derived", label_set_id=1)
+    out = await plan({"AGENTS.md": f"- {RULE}\n"})
+    assert out.unavailable == []
+    assert endpoint.calls == [(ORG, ["Run the checks before you push code.", RULE])]
+
+
+async def _durable_check(monkeypatch: pytest.MonkeyPatch, state: WorkflowState) -> list[Any]:
+    """The vectors a capture's durable check compared stored rows with, of one fact."""
+    compared: list[Any] = []
+
+    async def nearest(identity: Any, text: str, k: int, **kw: Any) -> list[Any]:
+        compared.append(kw["query_vec"])
+        return []
+
+    async def policy(state: Any) -> str:
+        return "newest_wins"
+
+    monkeypatch.setattr(embedding, "get_embedder", lambda: FakeNGramEmbedder(dim=8, space=SPACE))
+    monkeypatch.setattr(handlers, "nearest_existing_rows", nearest)
+    monkeypatch.setattr(pipeline, "_conflict_policy", policy)
+    assert await pipeline._stored_neighbours(state, [{"key": "a", "value": "Run the tests."}]) == [
+        []
+    ]
+    return compared
+
+
+async def test_a_routed_orgs_durable_check_goes_to_its_route(
+    endpoint: _Endpoint, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the inline capture's embed of its facts names no namespace: the route
+    holds it, and the durable check is skipped."""
+    state = WorkflowState(org=ORG, namespace="docs", agent="a")
+    assert await _durable_check(monkeypatch, state) == [ROUTED]
+    assert endpoint.calls == [(ORG, ["Run the tests."])]
+
+
+async def test_an_attributed_captures_durable_check_is_its_derived_shadows_text(
+    endpoint: _Endpoint, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Per-item reads that attribute a capture store its facts in the namespace's derived
+    shadow, outside every route's scope. Fails when the check sends them to the route as
+    the namespace's text."""
+    state = WorkflowState(org=ORG, namespace="docs", agent="a", attributed=True)
+    compared = await _durable_check(monkeypatch, state)
+    assert endpoint.calls == []
+    assert len(compared) == 1 and compared != [ROUTED]  # the deployment's embedder's vector

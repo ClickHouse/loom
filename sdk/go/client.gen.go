@@ -17920,6 +17920,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.set_from_messages":               {{"source_class", ""}, {"per_item_outcome", ""}, {"audience", "audience"}},
 	"namespace.worklist":                     {{"upstream_key", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"ops.capabilities":                       {{"cursor", ""}},
+	"org.set_embedding_endpoint":             {{"expected_generation", "generation"}},
 	"procedure.match":                        {{"page", ""}, {"audience", "audience"}},
 	"question.ask":                           {{"per_item_outcome", ""}, {"audience", "audience"}},
 	"question.answer":                        {{"per_item_outcome", ""}, {"dry_run", "dry_run"}, {"audience", "audience"}},
