@@ -3341,16 +3341,18 @@ request, a pipeline's) or a restore (`memory.restore`, an Undo) of such a row st
 shadow (`labels.refuse_kind_row_in_shadow`), which names no namespace. The record is not
 filtered by its row's label alone either: a record read judges it by its writer's memory
 row at the key (`record_query.hidden_records`), so the reason is the pairing, which reads
-the namespace's versions. `memory.move`, the copies (`memory.copy_to`,
-`memory.cross_promote`, a copy rule's run) and the server's rewrites (a correction plan's
-`revise`, a curator's rewrite) set no flag and still store a kind's row in the shadow when
-their label is stored apart, until they refuse it too, and an in-process copy of a stored
-row (a touch, a tombstone) keeps it where it is. Such a row pairs with no
-record: a move's source records stay at the old key, retired when the move deletes the
-source, and paired with that key's versions under the target; a copy writes no record; and
-the destination key's records stay paired with its target versions, so a redaction of the
-target version a record was written with purges the record even while the row in the
-shadow states its text. A rename of a row of another type, or a
+the namespace's versions. A copy (`memory.copy_to`, `memory.cross_promote`, a copy rule's
+run) keeps its source's type and tags, and a copy of a kind's row whose own label is stored
+apart is refused the same way, naming the label's namespaces (`labels.label_for_copy`),
+judged by the source row the caller is served and the copy's label before the destination
+is read; a copy rule's run reports the row `refused` with `kind_row_apart`. `memory.move`,
+a correction plan's item, a disclosure's copy of a kept row and `namespace.restore` judge
+no kind's row and still store one in the shadow when its label is stored apart, and an
+in-process copy of a stored row (a touch, a tombstone) keeps it where it is. Such a row
+pairs with no record: a move's source records stay at the old key, retired when the move deletes the source, and paired with that key's versions
+under the target; and the destination key's records stay paired with its target versions,
+so a redaction of the target version a record was written with purges the record even
+while the row in the shadow states its text. A rename of a row of another type, or a
 labelled `memory.set` of another type over a kind's key, stores that row in the shadow,
 where it pairs with no record, and the target's records stay paired with the target's
 versions. So a record is paired with the key's versions under the target alone. One call
@@ -3430,26 +3432,30 @@ edges follow the records as the attestation does.
 A record names its decision by `memory_id` with the row's identity tuple, its `action`
 (`confirm`, `correct`, `reject`, `withdraw`, `cleared`, `process_checked`,
 `needs_evidence`), `via`, the case-folded `actor`, the content hashes before and after,
-the names of the fields a correction changed (never text), a reason and a note. A
-`confirm` or `correct` an agent made with a person's token names `as_agent` among its
-fields, which no read serves: `projection` puts the confirmations people made themselves
-before it, and the attestation it projects alone is marked `verified_via` `agent`. The
-person's own confirmation after it is no repeat. A `withdraw` names the record it
-undoes; one of a confirmation also undoes the earlier `as_agent` ones of the same actor
-and content. `server/memory/domain/review_state.py` holds every fold, with no I/O:
-`live_reviews`, `derive_confirmation`, `projection`, `repeat_of`, `adopted`,
-`standing_reject`, `expected_status`, `edge_moves`, `allowed_actions`.
+the version of the row it was made on (`reviewed_version`, by which a decision stored in
+a derived shadow folds its records: [labels](labels.md)), the names of the fields a
+correction changed (never text), a reason and a note. A `confirm` or `correct` an agent
+made with a person's token names `as_agent` among its fields, which no read serves:
+`projection` puts the confirmations people made themselves before it, and the attestation
+it projects alone is marked `verified_via` `agent`. The person's own confirmation after
+it is no repeat. A `withdraw` names the record it undoes; one of a confirmation also
+undoes the earlier `as_agent` ones of the same actor and content.
+`server/memory/domain/review_state.py` holds every fold, with no I/O: `live_reviews`,
+`derive_confirmation`, `projection`, `repeat_of`, `adopted`, `standing_reject`,
+`expected_status`, `edge_moves`, `allowed_actions`.
 `server/memory/store/decision_reviews.py` holds every statement, and
 `server/memory/app/decision_review.py` the writes.
 
 - **Writes.** `memory.verify` and `stewardship.review` of a decision take the decision's
   review lease (`decision_review:<org>:<memory_id>`, 15 seconds), read the records and
   the head, write the record, then the projected attestation. A repeat by an actor who
-  already stands at the current content writes no record: its `verified_at` moves to the
-  first whole second after the newest record, so an event that made the memory stale
-  reads fresh again. An agent's or a service account's call over a person's own
-  confirmation moves `confirmed_at` instead and leaves `verified_at`. A revoke decides
-  from the records, not from the column, whether anything stands.
+  already stands at the current content, among the records the answer folds (for a
+  decision stored in a derived shadow, those made on a version the caller reads:
+  [labels](labels.md)), writes no record: its `verified_at` moves to the first whole
+  second after the newest record, so an event that made the memory stale reads fresh
+  again. An agent's or a service account's call over a person's own confirmation moves
+  `confirmed_at` instead and leaves `verified_at`. A revoke decides from the records, not
+  from the column, whether anything stands.
 - **A person's review.** `decision.review` takes the same lease, reads the head, the
   records, the decision's edges, the cited meeting's facts, the caller's verified emails
   and their write and admin roles on the namespace side by side, and decides on the head
@@ -4166,20 +4172,21 @@ through `guidance_heads`, which reads Postgres heads there.
   list whose answer notes what the request's per-item scope leaves out or asks for (its
   `applied` entry and left-out count: under a scope that counts, or a recency list that
   folds in or asks for the per-item decisions) skips the probe and reads `loom.memory`,
-  which answers it the same with or without a hidden row's ref, and every list under
-  `instruction_state` leaves its statement count and bytes read out of `Server-Timing`. A
-  list that takes the probe reads the shadow's refs whatever the caller's labels serve, so
-  whether it reads `loom.memory` after it, and what its subquery reads, depend on a
-  labelled row's ref the caller does not read, and its ledger row and compute count those
-  statements: only `Server-Timing` leaves them out. A score-ordered list the probe answers
-  empty loads no label scope: it serves no row, so the run's record holds the listed
-  namespace alone, as a loaded scope would leave it, and its coverage reads the audience
-  the gate noted. A `known_version` poll under `instruction_state` is never answered
-  `unchanged`: a sync writes refs and no version of the namespace, so the namespace
-  version stands while the memories the filter matches change. `marker` lists the memory
-  whose id starts with the marker's 12 hex digits and reads `loom.memory` only, since a
-  marker in an open rules pull request has no ref yet. Both are refused beside a time
-  field: they read today's state.
+  which answers it the same with or without a hidden row's ref. A list that takes the
+  probe reads the shadow's refs whatever the caller's labels serve, so whether it reads
+  `loom.memory` after it, and what its subquery reads, depend on a labelled row's ref the
+  caller does not read. So every list under `instruction_state` leaves its statement
+  count and bytes read out of `Server-Timing` and of its ledger row, and its compute out
+  of `cost.summary` except for an org admin
+  ([held rows](../guides/debugging.md#1-capture-the-requests-ids)).
+  A score-ordered list the probe answers empty loads no label scope: it serves no row,
+  so the run's record holds the listed namespace alone, as a loaded scope would leave
+  it, and its coverage reads the audience the gate noted. A `known_version` poll under
+  `instruction_state` is never answered `unchanged`: a sync writes refs and no version
+  of the namespace, so the namespace version stands while the memories the filter
+  matches change. `marker` lists the memory whose id starts with the marker's 12 hex
+  digits and reads `loom.memory` only, since a marker in an open rules pull request has
+  no ref yet. Both are refused beside a time field: they read today's state.
 - **Authorization.** The op names a list of namespaces, so the transport only checks that
   the token reads somewhere in the org (`row_scoped`, role viewer); the handler records
   only in the namespaces where `row_reach` admits the caller at writer, failing closed,
