@@ -8,12 +8,13 @@ hypothesis or experiment, whose records are each writer's own. Each item is the 
 row chosen, never the record's current row; a decision version whose maker is the
 extractor serves an empty maker, as every decision read does.
 
-Under a label scope that leaves out rows of the namespace, the statement serves only the
-records the request reads now (`record_query._read_records`): a record whose current row
-the scope leaves out, or the key's active record when the request may not read its
-writer's memory row, since a version written before that row took a removal lacks it, is
-left out before the statement's LIMIT, so the page is that of a namespace that never held
-the record.
+Under a label scope whose condition reads a label column (`LabelScope.reads_labels`: one
+that leaves out a removal, or reads label sets of a derived shadow), the statement serves
+only the records the request reads now (`record_query._read_records`): a record whose
+current row the scope leaves out, or the key's active record when the request may not read
+its writer's memory row, since a version written before that row took a removal lacks it,
+is left out before the statement's LIMIT, so the page is that of a namespace that never
+held the record. A scope whose condition reads no label column leaves out no record.
 
 Two checks keep a removed record from coming back. An erasure deletes a record's version
 history, so a finished one leaves nothing to read; one still running, or finished since
@@ -23,7 +24,8 @@ of each record of the page: a record with no current row, or with one tombstoned
 the history's newest row is not (an erasure stamped it in place), is dropped and counted
 nowhere. A redaction of a decision deletes its record and that record's history, so
 nothing of it is read and no other record stands in. Where the record history starts,
-which the coverage reports, is read over the versions the request's label scope admits.
+which the coverage reports, is read over the versions the request's label scope admits, of
+the records it reads now.
 
 The read writes nothing.
 """
@@ -35,7 +37,7 @@ import time
 from contextlib import nullcontext
 from typing import Any
 
-from server.core import label_scope, pg, request_work
+from server.core import label_scope
 from server.core.ch import (
     caller_shaped,
     decision_reads,
@@ -62,6 +64,7 @@ from server.memory.api.models_records import (
 )
 from server.memory.app import past_time
 from server.memory.app.past_time import Fence, HistoryStart
+from server.memory.app.record_admission import admit_record_read
 from server.memory.domain.decision_people import served_record
 from server.memory.domain.provenance import fenced_class
 from server.memory.store.record_query import (
@@ -147,26 +150,6 @@ def _coverage(
     )
 
 
-async def admit_record_read(org: str, namespace: str, label: label_scope.LabelScope) -> None:
-    """What a read of `namespace`'s records under `label`, the request's label scope of it,
-    does before its first statement (memory.record.query, at present and at a past time,
-    and memory.record.conflicts). A scope that leaves out rows of the namespace
-    (`LabelScope.narrows`) has the statement judge the records in SQL, reading records and
-    writers' memory rows the request is not served, so the request's store figures are
-    held back (`request_work.withhold_store_parts`). A scope that judges records by their
-    writers' rows (`judges_writers`) reads ClickHouse's copy of those rows, which under the
-    Postgres authority trails their commits: the request first waits at the namespace's
-    delivery barrier until ClickHouse holds every memory row the namespace committed, and
-    answers 503 PROJECTION_BEHIND past the wait or while a delivery owing one is
-    parked."""
-    if label.narrows:
-        request_work.withhold_store_parts()
-    if pg.enabled() and judges_writers(label, namespace):
-        from server.memory.app.search import pg_validation
-
-        await pg_validation.admit_review_rows(org, [namespace])
-
-
 async def _history_start(
     org: str,
     namespace: str,
@@ -181,10 +164,10 @@ async def _history_start(
     a record: the time asked is then inside the history, and without the setting no
     statement is sent. Otherwise one statement, uncounted in a request
     (`uncounted_in_request`), reads the oldest version of the namespace's records that
-    `label` admits, the records of the fenced users left out. A fence over the whole
-    namespace answers as a history that holds nothing. The read waited at the delivery
-    barrier before its first statement where it judges the writers' rows
-    (`admit_record_read`)."""
+    `label` admits, of the records the request reads now, the records of the fenced users
+    left out. A fence over the whole namespace answers as a history that holds nothing.
+    The read waited at the delivery barrier before its first statement where it judges
+    the writers' rows (`admit_record_read`)."""
     dated = settings.past_time_retained_from
     if fence.whole or (held and not dated):
         return HistoryStart()
@@ -201,8 +184,8 @@ async def query_at(input: MemoryRecordQueryInput, instants: Instants) -> MemoryR
     started_s = int(time.time())
     org, namespace, schema = input.org, input.namespace, input.schema_name
     label = await label_scope.scope(org, [namespace])
-    await admit_record_read(org, namespace, label)
     sql, params = _build_record_query_at(input, instants.record_ns, instants.world, label)
+    await admit_record_read(org, namespace, label)
     deciding = decision_reads() if judges_writers(label, namespace) else nullcontext()
     # the caller's filters shape the statement: the caller-shaped ceilings apply
     with sequential_reads(), caller_shaped(), deciding:

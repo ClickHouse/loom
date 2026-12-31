@@ -925,11 +925,14 @@ writer's record of a key, so with `as_of` the record that applied is chosen in e
 writer's records of the key, one for each writer: a record the caller may not read, or
 one that serves nothing, leaves out that writer's record alone. A record written with no
 key is its own logical key. Filters and predicates select as they do with no time field.
-A record the caller may not read now, by the label of its current row or, while it is its
-key's active record, of its writer's memory row at the key, is returned at no time, and the
-read judges it before its `limit`:
-a page holds `limit` records the caller reads while more follow, and `truncated` says
-whether more do, as in a namespace that never held the record.
+For a caller whose label condition leaves out a removal or reads some of the label sets
+of the namespace's derived rows, a record the caller may not read now, by the label of its
+current row or, while it is its key's active record, of its writer's memory row at the
+key, is returned at no time. The read judges it before its `limit`, and where the record
+history starts counts none of its versions: a page holds `limit` records the caller reads
+while more follow, and `truncated` and the coverage answer as in a namespace that never
+held the record. Any other caller's condition names the namespace alone, and keeps none of
+its records from them.
 
 Each row is the version row chosen and carries `version`, `recorded_at`, `since`
 (`current`, `changed` or `deleted`) and `superseded_at`, and under `as_of` its

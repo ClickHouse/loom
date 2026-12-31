@@ -30449,24 +30449,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1162. **`memory.record.query` judges a record by its writer's memory row before its
       `LIMIT`** (no migration, setting, stored form or wire field;
-      `record_query._build_record_query`, `_build_record_query_at`). Under a label scope
-      that leaves out a removal of the namespace, N leaves out in the query's statement
-      each active record whose writer's memory row at the key carries a removal the
-      request does not hold, at present and at a past time, and at a past time, under any
-      scope that leaves out rows of the namespace, each record whose current row the scope
-      leaves out. N-1 drops those records after the statement's `LIMIT`. So, while both
-      serve, a page N-1 serves beside such a record holds fewer records than its `limit`
-      with `truncated` set, or none, where N serves a full page of the records the reader
-      reads; a past-time page N-1 leaves empty that way also asks where the record history
-      starts. N holds such a request's store figures back before the statement
-      (`request_work.withhold_store_parts`), so its `Server-Timing` carries no `ch` part
-      and its ledger row no `out_ch_*`, and under the Postgres authority a request whose
-      scope leaves out a removal waits at the namespace's delivery barrier for memory rows
-      before its first statement, at present too, and answers 503 `PROJECTION_BEHIND`
-      past it. N-1 holds the figures back only when it reads the writers' rows of a
-      record on its page in an org that may hold a labelled row
-      (`request_work.withhold_store_parts_in`), and waits only before a past-time read's
-      history start. Any other request sends the statement it sends on N-1. Both builds read the
+      `record_query._build_record_query`, `_build_record_query_at`,
+      `record_history_start`). Under a label scope that leaves out a removal of the
+      namespace, N leaves out in the query's statement each active record whose writer's
+      memory row at the key carries a removal the request does not hold, at present and at
+      a past time, and at a past time, under any scope whose condition reads a label column
+      (`LabelScope.reads_labels`: one that leaves out a removal, or reads label sets of the
+      derived shadow), each record whose current row the scope leaves out; where a
+      past-time read's record history starts, N counts only the versions of those records
+      the request reads now. N-1 drops those records after the statement's `LIMIT`, and
+      counts their versions where the history starts. So, while both serve, a page N-1
+      serves beside such a record holds fewer records than its `limit` with `truncated`
+      set, or none, where N serves a full page of the records the reader reads; a
+      past-time page N-1 leaves empty that way also asks where the record history starts,
+      and N-1 can answer an earlier `retained_from` and no `before_retained_history` gap
+      where N answers the history of the records the reader reads. N holds the request's
+      store figures back by its scope before the statement
+      (`request_work.withhold_store_parts_under`): always under a scope whose condition
+      reads a label column, and under any other in an org that may hold a labelled row, so
+      its `Server-Timing` carries no `ch` part and its ledger row no `out_ch_*`. N-1 holds
+      them back only when it reads the writers' rows of a record on its page in an org
+      that may hold a labelled row (`request_work.withhold_store_parts_in`). Under the
+      Postgres authority, N waits at the namespace's delivery barrier for memory rows
+      before its first statement for a request whose scope leaves out a removal, at
+      present too, once the query is checked, and answers 503 `PROJECTION_BEHIND` past it;
+      N-1 waits only before a past-time read's history start. A request whose condition
+      reads no label column sends the statements it sends on N-1. Both builds read the
       same rows and write nothing, so a rollback needs no step, and the upgrade needs no
       operator step. `tests/unit/test_record_query_page_label_scope.py` checks N's side;
       the mixed-version gate does not check this rule.

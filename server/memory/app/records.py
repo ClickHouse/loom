@@ -59,8 +59,9 @@ from server.memory.api.models_records import (
 )
 from server.memory.app import labels, record_publish
 from server.memory.app.decisions import parse_record_json
-from server.memory.app.past_time_records import admit_record_read, query_at
+from server.memory.app.past_time_records import query_at
 from server.memory.app.read_coverage import present_read_coverage
+from server.memory.app.record_admission import admit_conflicts_read, admit_record_read
 from server.memory.domain import decision_schema, record_constraints
 from server.memory.domain.decision_people import served_conflicts, served_record
 from server.memory.domain.labels import LabelSet, Pair, column, labelled, row_label
@@ -2152,7 +2153,6 @@ async def handle_memory_record_query(
     if reach.narrowed():
         return await _query_for_audience(input)
     label = await label_scope.scope(input.org, [input.namespace])
-    await admit_record_read(input.org, input.namespace, label)
     rows = await _matching(input, label)
     served = await _served_page(input, rows)
     return MemoryRecordQueryOutput(
@@ -2167,7 +2167,6 @@ async def _query_for_audience(input: MemoryRecordQueryInput) -> MemoryRecordQuer
     among the rows the page would have held (`_near_page`)."""
     with coverage_tally.collect() as tally:
         label = await label_scope.scope(input.org, [input.namespace])
-        await admit_record_read(input.org, input.namespace, label)
         rows, cost = await _beside_audience_cost(
             label,
             _matching(input, label, shared=True),
@@ -2191,8 +2190,11 @@ async def _matching(
 ) -> list[dict[str, Any]]:
     """The records the query matches under `label`, `input.limit` + 1 at most
     (`_build_record_query`): a decision statement while it judges the records by their
-    writers' memory rows (`record_query.judges_writers`)."""
+    writers' memory rows (`record_query.judges_writers`). The read is admitted
+    (`admit_record_read`) once the statement is built, so a malformed query answers its
+    400 before any wait."""
     sql, params = _build_record_query(input, label, shared=shared)
+    await admit_record_read(input.org, input.namespace, label)
     judged = record_query.judges_writers(label, input.namespace)
     # the caller's filters shape the statement: the caller-shaped ceilings apply
     with caller_shaped(), decision_reads() if judged else nullcontext():
@@ -2298,7 +2300,7 @@ async def handle_memory_record_conflicts(
     which under the Postgres authority trails their commits: the request first waits at
     the namespace's delivery barrier, as where a record history starts is read."""
     label = await label_scope.scope(input.org, [input.namespace])
-    await admit_record_read(input.org, input.namespace, label)
+    await admit_conflicts_read(input.org, input.namespace, label)
     rows = await record_query.record_conflicts(input, label, ch=get_client())
 
     def _val(raw: Any) -> Any:

@@ -299,6 +299,24 @@ async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
 _RECORD_ID = "00000000-0000-4000-8000-000000000002"
 
 
+async def _record_label_sets(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.record.query under a scope that reads a label set of the derived shadow and
+    leaves out no removal: with no time field, and at a past record time and about a world
+    time, whose statement serves only the records the request reads now, then, its page
+    empty, where the record history starts, counted over those records alone."""
+    from server.core.past_time import Instants
+    from server.memory.api.models_records import MemoryRecordQueryInput
+    from server.memory.app import past_time_records, records
+
+    label = await label_scope.scope(ORG, [NS])
+    query = MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name="vendor")
+    await records._matching(query, label)
+    record_ns = 1_700_000_000_000_000_000
+    await past_time_records.query_at(query, Instants("record", record_ns))
+    world = datetime(2026, 1, 1, tzinfo=UTC)
+    await past_time_records.query_at(query, Instants("world", record_ns, world=world))
+
+
 async def _record_audience(ch: RecordingCH, c: dict[str, Any]) -> None:
     """memory.record.query, with no predicate and with one, and memory.record.history for
     an audience that narrows the read, under a scope whose shadow holds a set the audience
@@ -469,6 +487,14 @@ def cases() -> list[Case]:
             _under_forms(_record_writers),
             {"label": FORMS},
             _RECORD_WRITERS,
+        )
+    )
+    out.append(
+        Case(
+            "label.kept.record_query",
+            "server.memory.app.past_time_records",
+            _under_forms(_record_label_sets),
+            {"label": ("kept",)},
         )
     )
     out.append(Case("label.requested", "server.memory.store.reads", _requested, {}, _REQUEST_ROWS))
