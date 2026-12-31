@@ -23,7 +23,9 @@ For a namespace it:
 6. verifies what the shard holds against what main holds, and records the namespace done.
 
 A namespace whose directory row a stopped copy made is copied again from the start: its
-rows on the shard are deleted first. A verified one is skipped.
+rows on the shard are deleted first. A verified one is skipped. A namespace that does not
+verify leaves the org's others to go on, and one `CutoverMismatch` after the last names
+every namespace that did not.
 """
 
 from __future__ import annotations
@@ -131,13 +133,22 @@ class _Groups:
 
 
 async def cutover_org(org: str) -> list[str]:
-    """Copy and verify each namespace of `org` not verified yet; the namespaces copied."""
+    """Copy and verify each namespace of `org` not verified yet; the namespaces copied. A
+    namespace that does not verify leaves the rest to go on, and one CutoverMismatch after
+    the last names each that did not. Any other failure ends the run at once."""
     ch.set_query_tag("content_cutover")
     synced = await pg_cursors.namespaces(SYNC_STATE_CONSUMER, org)
     copied = []
+    refused = []
     for namespace in sorted({*await store.namespaces(org), *synced}):
-        if await cutover_namespace(org, namespace):
-            copied.append(namespace)
+        try:
+            if await cutover_namespace(org, namespace):
+                copied.append(namespace)
+        except CutoverMismatch as e:
+            # Each text names its namespace, so one run names every namespace to fix.
+            refused.append(str(e))
+    if refused:
+        raise CutoverMismatch("; ".join(refused))
     return copied
 
 
@@ -157,7 +168,7 @@ async def _cutover_namespace(org: str, namespace: str) -> bool:
     [shard] = entry.shard_ids()
     c = await content_directory.writer_client(shard)
     if not fresh:
-        log.info("content cutover: copying %s of %s again from the start", namespace, org)
+        log.info("content cutover: copying %s again from the start", entry.quoted())
         await content_restores.delete_pairs(
             c,
             content_masking.DROPPED_TABLES,

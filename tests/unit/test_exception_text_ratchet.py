@@ -173,6 +173,10 @@ BASELINE = {
     # client's CloudApiError, which holds of an answer its HTTP status or the error's class:
     # Loom-written, for the boot and `loom doctor`.
     "server/knowledge/app/content_backups.py": 2,
+    # cutover_org joins the CutoverMismatch texts of the namespaces that did not verify:
+    # Loom-written, each names its namespace and addresses quoted, with counts and ids, for
+    # the operator who runs the cutover; no op answers it.
+    "server/knowledge/app/content_cutover.py": 1,
     # Why a replaced shard's database was not read or removed, why its placement table was
     # not read, and why a set-back did not read a move's source shard: a store's error text
     # in the report or the refusal `loom content restore` prints and in the finding `loom

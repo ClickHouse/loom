@@ -3,18 +3,26 @@
 head serves and each version's state, its segments cut from its text or rebuilt from its
 chunks with its hidden passages kept, its vector of record cut from the provider's vector,
 its head's plain columns and sealed metadata, main's content hash, and the verify's
-checksum."""
+checksum. Then an org's cutover (server/knowledge/app/content_cutover.py): every namespace
+tried and the refusals named in one error, and a copy started again logged by the quoted
+namespace."""
 
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 import uuid
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 import pytest
 
+from server.core import content_directory
+from server.core.content_directory import Entry
 from server.core.hashing import sha256_document_text
+from server.knowledge.app import content_cutover
 from server.knowledge.domain import content_cutover as cc
 from server.knowledge.domain import segments
 from server.knowledge.domain.content_seal import DIRECT
@@ -222,3 +230,89 @@ def test_the_checksum_sums_each_rows_digest() -> None:
     assert cc.checksum([row]) == one
     assert cc.checksum([row, row]) == (2 * one) % 2**64
     assert cc.checksum([]) == 0
+
+
+# -- an org's cutover ---------------------------------------------------------------------
+
+
+def _org_of_three(monkeypatch: pytest.MonkeyPatch, fails: Mapping[str, Exception]) -> list[str]:
+    """An org whose namespaces are 'a', 'b' and 'c', each copied but those `fails` names,
+    which raise what it holds; the namespaces `cutover_org` tries, in order."""
+    tried: list[str] = []
+
+    async def registered(_org: str) -> list[str]:
+        return ["a", "c"]
+
+    async def synced(_consumer: str, _org: str) -> list[str]:
+        return ["a", "b"]
+
+    async def cutover_namespace(_org: str, namespace: str) -> bool:
+        tried.append(namespace)
+        if namespace in fails:
+            raise fails[namespace]
+        return True
+
+    monkeypatch.setattr(content_cutover.store, "namespaces", registered)
+    monkeypatch.setattr(content_cutover.pg_cursors, "namespaces", synced)
+    monkeypatch.setattr(content_cutover, "cutover_namespace", cutover_namespace)
+    return tried
+
+
+async def test_an_orgs_cutover_tries_every_namespace_and_names_each_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the first namespace that does not verify ends the org's cutover: an org
+    with refusals in N namespaces would take N full-stop boots to find them all."""
+    first = content_cutover.CutoverMismatch("'acme/a' did not verify: (main, shard) {}")
+    last = content_cutover.CutoverMismatch("'acme/c': no sealing key for source x")
+    tried = _org_of_three(monkeypatch, {"a": first, "c": last})
+    with pytest.raises(content_cutover.CutoverMismatch) as refused:
+        await content_cutover.cutover_org("acme")
+    assert tried == ["a", "b", "c"]
+    assert str(refused.value) == f"{first}; {last}"
+
+
+async def test_an_orgs_cutover_stops_at_a_failure_that_is_no_mismatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failure that is no refusal, such as a shard that does not answer, ends the org's
+    cutover at once; the rest of its namespaces wait for the next run."""
+    tried = _org_of_three(monkeypatch, {"a": OSError("shard 3 does not answer")})
+    with pytest.raises(OSError, match="does not answer"):
+        await content_cutover.cutover_org("acme")
+    assert tried == ["a"]
+
+
+async def test_a_restarted_copy_logs_its_namespace_quoted(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the line of a copy started again from the start names the namespace and
+    org bare, where a quote mark or a line break in the name reads as other text."""
+    namespace = "it's\nteam"
+    entry = Entry("acme", namespace, 7, 11, content_directory.one_entry(3, 1), "active", 1, 1)
+
+    class Stop(Exception):
+        pass
+
+    async def not_done(_org: str, _namespace: str) -> bool:
+        return False
+
+    async def made_before(_org: str, _namespace: str) -> tuple[Entry, bool]:
+        return entry, False
+
+    async def writer_client(shard: int) -> object:
+        assert shard == 3
+        return object()
+
+    async def delete_pairs(*_: Any) -> None:
+        raise Stop
+
+    monkeypatch.setattr(content_cutover.store, "done", not_done)
+    monkeypatch.setattr(content_cutover, "_place", made_before)
+    monkeypatch.setattr(content_cutover.content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(content_cutover.content_restores, "delete_pairs", delete_pairs)
+    caplog.set_level(logging.INFO, logger=content_cutover.__name__)
+    with pytest.raises(Stop):
+        await content_cutover.cutover_namespace("acme", namespace)
+    lines = [r.getMessage() for r in caplog.records if r.name == content_cutover.__name__]
+    assert lines == ["content cutover: copying 'acme/it\\x27s\\nteam' again from the start"]
