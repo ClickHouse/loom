@@ -1666,6 +1666,34 @@ its statements in `system.query_log`, grow with the rows its checks drop at a po
 address, and neither the ledger row nor `cost.summary` charges the request for them. Only
 a search's link expansion runs within the op's budget.
 
+The document links read for `knowledge.inspect`, the pages built from a document, and for
+`decision.record`, `decision.outcome` and `memory.backlinks`, the documents that rest on a
+decision, run the same way, and their bounds count only rows the reader may read.
+`derived_into` reads `loom.document_links` through its reverse table, where a key of a
+page the reader may not read takes a place in a read and so decides whether the document
+reads on and which pages are checked and titled: every statement it sends, the titles read
+included, runs as private work. A read takes the first keys of each document from the
+reverse table, decided on that table's own newest versions, then the live edges at those
+keys from `loom.document_links`. A document reads on from the last key it took, twice as
+many keys each time up to 10,000, until it holds 101 readable live pages or its keys end,
+so no bound cuts what it lists or `derived_into_more`. A key whose edge
+`loom.document_links` no longer holds (an erasure between its two deletes, a scrubbed
+edge, the view's lag) still moves the next read past it. Each read returns at most the
+edges at the keys it takes of each document, which are decided before the next read runs,
+and its cursor is compared column by column. For a document with E live keys in the
+reverse table, the reads number at most 8 + ⌊(E − 12,827)/10,000⌋; each reads the rows of
+the key past the cursor, in whole granules of each part, every version and ended edge
+included, and the granules of `loom.document_links` that hold the keys it took. The
+documents that rest on a decision (`resting_documents`) are found by reads of
+`loom.document_link_targets` whose rows include documents the caller may not read. Those
+reads and the checks of what they found run as private work: 1,000 rows, then twice as
+many each time up to 10,000, each from the last document the one before took, until they
+hold 1,000 documents the caller may know of or the rows end, so a document it may not read
+takes no place among the 1,000 counted. For R documents resting on the keys, the reads
+number at most 5 + ⌊(R − 15,000)/10,000⌋; each reads the rows of the keys past the cursor,
+in whole granules of each part, every version and ended edge included. The heads and
+titles of the documents the caller may know of count as the caller's own work.
+
 ### Resolution and visibility
 
 The other end of each row resolves at read, so an item stored after the link that names

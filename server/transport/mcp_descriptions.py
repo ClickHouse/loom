@@ -1455,8 +1455,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "live and due without `revision`: the run is recorded and answers "
         "its `outcome` (`ran`, `waiting`, `refused`, `failed`) and `reason`. "
         "`source_counts: withheld` = the account does not read the source: "
-        '`from_namespace` is "", the counts over it and `reason` are null '
-        "and `rows` lists the proposals written alone."
+        '`from_namespace` is "", the counts over it and `reason` are null, '
+        "`failed` is 0, and `rows` and `applied` hold only the proposals written "
+        "that every reader of the destination reads: a labelled one is neither "
+        "listed nor counted."
     ),
     "memory.proposal_decide": (
         "Accept, reject or reopen pending proposals by key, only with a decision the "

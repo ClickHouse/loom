@@ -29804,27 +29804,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `knowledge.inspect` lists as built from a document, the documents resting on a
       decision and the replacers `links_read.serve` serves to a get, a search page or a
       list the same way, and counts those checks and withheld-copies reads in no part of
-      the request; N-1 counts them. N-1 checks a replacer as an address a page names, so a
-      withheld replacer leaves its namespace's audit pair, recorded check and audience
-      cut, and counts its gate and withheld-copies statements, on N-1 alone. A read that
-      checks addresses a caller or a stored link names, such as `knowledge.inspect`'s text
-      check or a confirm, notes every check that admits on both. The keys of an issue a
-      closure or a bisect reads the links at take, on N, the aliases of the item stored at
-      its address only when the caller may read that item live, and on N-1 those of
-      whatever item is stored there; so a readable `fixes` or `caused_by` link toward the
-      alias of an item the caller may not read, a deleted one included, adds a change to
-      the closure or names a cause on N-1 and not on N. N reads that item's aliases as the
-      request's own work, and only for an item the caller may read. Every read of links
-      takes the first two: `knowledge.get` with `links`, a search's link expansion and
-      link filters, the decision chain, a tracker's edges and item graph over Loom's
-      store, the mention reads of entity suggestions and address decisions, a source
-      profile's and an extractor audit's link reads, `code.bisect_candidates` and the
-      closing reads. While both serve, a request's answer, audit rows, recorded checks,
-      coverage and figures follow the build that served it. A rollback needs no step.
-      `tests/unit/test_item_links_labelled.py`, `tests/unit/test_links_read.py`,
-      `tests/unit/test_resting_documents.py`, `tests/unit/test_check_texts.py`,
-      `tests/unit/test_bisect_causes.py` and `tests/unit/test_code_closing.py` check N's
-      side; the mixed-version gate does not check this rule.
+      the request; N-1 counts them. N also counts in no part of the request the other
+      reads of the pages built from a document, the reverse reads of `loom.document_links`
+      and the pages' titles, and the reads of `loom.document_link_targets` that find the
+      documents resting on a decision; N-1 counts them. So while both serve, the figures
+      and compute CPU of `knowledge.inspect`, `decision.record`, `decision.outcome` and
+      `memory.backlinks` follow the build that served the request. N-1 checks a replacer
+      as an address a page names, so a withheld replacer leaves its namespace's audit
+      pair, recorded check and audience cut, and counts its gate and withheld-copies
+      statements, on N-1 alone. A read that checks addresses a caller or a stored link
+      names, such as `knowledge.inspect`'s text check or a confirm, notes every check that
+      admits on both. The keys of an issue a closure or a bisect reads the links at take,
+      on N, the aliases of the item stored at its address only when the caller may read
+      that item live, and on N-1 those of whatever item is stored there; so a readable
+      `fixes` or `caused_by` link toward the alias of an item the caller may not read, a
+      deleted one included, adds a change to the closure or names a cause on N-1 and not
+      on N. N reads that item's aliases as the request's own work, and only for an item
+      the caller may read. Every read of links takes the first two: `knowledge.get` with
+      `links`, a search's link expansion and link filters, the decision chain, a tracker's
+      edges and item graph over Loom's store, the mention reads of entity suggestions and
+      address decisions, a source profile's and an extractor audit's link reads,
+      `code.bisect_candidates` and the closing reads. While both serve, a request's
+      answer, audit rows, recorded checks, coverage and figures follow the build that
+      served it. A rollback needs no step. `tests/unit/test_item_links_labelled.py`,
+      `tests/unit/test_links_read.py`, `tests/unit/test_resting_documents.py`,
+      `tests/unit/test_check_texts.py`, `tests/unit/test_bisect_causes.py` and
+      `tests/unit/test_code_closing.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 1142. **The other reads at keys, ids or a block's identity that can take a row their caller
       is not served hold the request's store figures back too** (no migration, no setting,
@@ -31856,7 +31862,133 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_past_time_search.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1213. **A labelled write refuses an entry of an incarnation an erasure replaced, and a
+1213. **A namespace's out-of-date reads count only the refs of memories the caller's labels
+      admit** (no migration, no setting, no stored form, no wire field;
+      `event_refs._shown`). For a request whose label scope leaves out rows of the
+      namespace, N's reads of the namespace's event refs (`event_refs.cued_in_namespace`,
+      `has_cued_refs`, `code_namespaces_of`) leave out the refs of each memory whose head
+      the condition leaves out, before their limit. N-1 reads every ref of the namespace.
+      So while both serve, such a caller's startup `context.pack` can carry the gap line on
+      N-1 and none on N, `memory.health` can list a repository, or set
+      `event_flagged_lower_bound`, on N-1 alone, `namespace.validate` can skip
+      `event_stale` for another cause on N-1, and an instruction plan's out-of-date check
+      can stop at the 10,000-ref bound on N-1 alone, by a memory the caller cannot read.
+      N's reads for such a caller grow with the namespace's memories, so in a namespace near
+      10,000,000 memories, and sooner under load, N's startup slot can run past its 1.5 s
+      and be left out where N-1 serves it.
+      N also applies the request's read scope to the repositories `memory.health` lists and
+      `namespace.validate`'s skip cause reads, which N-1 takes from every user's refs. N
+      holds the request's store figures back for those reads under a scope that reads a
+      label column and, under the plain filter, in an org that may hold a labelled row, so
+      such a `memory.health`, `namespace.validate`, startup `context.pack` or instruction
+      plan carries no `ch` part in `Server-Timing` and no `out_ch_*` in its ledger row on N
+      where N-1 reports them. A scope that leaves out no row of the namespace sends the
+      same statements on both. Both builds read the same rows and write none, so a
+      rollback needs no step, and the upgrade needs no operator step.
+      `tests/unit/test_event_refs_store.py` and `tests/unit/test_event_ref_reads.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1214. **The pages built from a document and the documents resting on a decision are read
+      on until their bound holds rows the reader may read** (no migration, no setting, no
+      wire field; no stored row changes shape; `links_read.derived_into`,
+      `resting_documents._known_resting`, `document_links.reverse_keys`,
+      `document_links.edges_at` and the `after` of `document_links.resting_pages`). N's
+      `derived_into` takes a document's keys in the reverse table, then the live edges at
+      them, and reads on from the last key it took, the keys it takes doubling from 101 up
+      to 10,000 a read, until it holds 101 readable live pages or its keys end; a key
+      whose edge `loom.document_links` no longer holds moves the next read past it, and
+      its first read takes as many documents as fit in 10,000 keys. N-1 reads every
+      document left from the start, twice as many edges each time, and stops once such a
+      read would pass 10,000 edges, answering from the edges it read. N's
+      `resting_documents` reads the documents resting on a decision 1,000 rows, then twice
+      as many each time up to 10,000, until it holds 1,000 the caller may know of or the
+      rows end; N-1 reads the first 1,000 rows, documents the caller may not read among
+      them. So where such documents take places in those reads, N-1 can list fewer pages
+      built from a document, answer `derived_into_more: false`, or name and count fewer
+      resting documents (`resting_documents_total`, the `next` sentence,
+      `memory.backlinks`) than N. While both serve, those answers follow the build that
+      served the request. A rollback needs no step. `tests/unit/test_links_read.py`,
+      `tests/unit/test_derived_into_reads_sql.py` and
+      `tests/unit/test_resting_documents.py` check N's side; the mixed-version gate does
+      not check this rule.
+
+1215. **A narrowed caller's decision reads hold the request's store figures back** (no
+      migration, no setting, no stored form, no wire field; `decision_targets.resolve_refs`,
+      `decision_targets.reader_view`, `decision_targets.reader_states`). N holds back the
+      statement count, rows and bytes read of a request whose read scope is narrowed to a
+      user or a session and that resolves a document's `decisions:` entries in a namespace
+      it reads, whose read of the namespace takes every user's rows at the keys, or reads
+      the view or the state of a decision a document names, whose record reads take the
+      key's records whoever wrote them. Its `Server-Timing` carries no `ch` or `pg` part
+      and its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
+      `out_pg_wait_ms`, and `cost.summary` counts its compute only for an org admin. N-1
+      counts them, so while both builds serve, the figures and compute N-1 reports for such
+      a request still grow with another user's rows or records at a named key. Both builds
+      answer the same body and write the same rows. A rollback needs no step.
+      `tests/unit/test_decision_targets.py` checks N's side; the mixed-version gate does not
+      check this rule.
+
+1216. **A copy rule's run with nobody present reads its source as the rule's owner reads
+      it now** (no migration, no setting; no wire field added or removed; no stored row
+      changes shape). On N, a run with nobody present reads its candidates, and its write
+      reads each source again, in the owner's label scope
+      (`copy_rule_standing.owner_scope`): a row whose removal lapsed is a candidate only
+      where the gate admits the owner to the removed namespace, and no row that carries a
+      removal is one while the org's removals are past their bound. A run whose owner's
+      label scope cannot be checked, its removals unread or a gate check unverified, is
+      recorded `failed`, `standing_unverified`, and reads no row. A requested run reads in
+      the requester's label scope too, and under the Postgres memory authority a newer
+      head the scope leaves out is no candidate. The owner's standing takes the gate's
+      label step: it asks viewer on each namespace the source's or the destination's
+      default label names, refused `owner_lost_access` when the owner lacks one, and a
+      restricted one answers `restricted`. N's `audit.list`, namespace snapshot audit tail
+      and `erasure.export` answer a `memory.copy_rule.run` audit row's counts over the
+      source only to a reader of the source who holds every removal entry of it, and serve
+      every other reader of the destination the row without them. A match that carries no
+      removal entry takes its key and its place in the rule's bound before one that
+      carries a removal, and N writes the matches in that order: the place of a write it
+      refuses goes to the next deferred match in that order, a plain one before one that
+      carries a removal (`copy_rules._proposals`). A requester who does not read the
+      source is answered only the proposals every reader of the destination reads
+      (`rows`, `applied`), and its `failed` is zero. A requested run whose label scope or
+      label state is unverified, the requester's of the source or the destination's, is
+      recorded `failed`, `standing_unverified`. The run record's `failed` counts only the
+      failed writes of memories that carry no removal entry, and `memory.copy_rule.list`
+      answers it only to a reader of the source; `failed` is among the subject fields the
+      audit projection withholds. N records a run `waiting` when the rule held its bound
+      of undecided proposals as it started (`Evaluated.bound_full`), whether or not a
+      match was deferred. While both builds serve, N-1's standing takes no label step, so
+      a rule's last run can flip between `refused` and `ran` as the worker's leader or the
+      replica a request reaches changes build. The worker on an N-1 leader reads the
+      source in the plain filter, and a requested run on an N-1 replica reads it in the
+      requester's label scope alone and names that requester every proposal it wrote, so
+      a run N-1 makes can propose a row that N leaves out. N-1 takes keys and places in
+      the bound in candidate order alone, and writes the matches, and hands a refused
+      write's place to the next deferred match, in candidate order, so a plain match
+      written on N can be deferred on N-1 behind one that carries a removal. An N-1
+      replica serves a run row's counts over the source to every reader of the source,
+      whatever removal entries of the source it lacks. An N-1 replica answers a requester
+      who does not read the source the run's whole `failed`. It records a requested run
+      whose requester's label scope is unverified as `ran`, and one whose label state
+      went unread as `failed`, `error` or `usage_unavailable`, where N records `failed`,
+      `standing_unverified`. An N-1 run records `failed` over every failed write, and
+      `waiting` only when the bound had no room and a match was deferred
+      (`Evaluated.full`), so a run that starts with a full bound and finds no new match is
+      `ran` on N-1 and `waiting` on N. That row is served until the rule's next run; N-1's
+      list and audit projection serve `failed` to every viewer of the destination, from a
+      row either build wrote. A run's copy keeps each removal its source carries on both
+      builds (`labels.label_for_copy`), so the copy is served to no reader the removal
+      leaves out. Every run follows the rule once every process runs N. The release before
+      N holds copy rules and labels, so a rolling upgrade from it shares this window. No
+      operator step is needed. A rollback needs no step: no stored row changes shape, and
+      either build reads a run row the other wrote. `tests/unit/test_copy_rule_run.py`,
+      `tests/unit/test_copy_rule_unattended.py`, `tests/unit/test_copy_rule_standing.py`,
+      `tests/unit/test_copy_rule_preview.py`,
+      `tests/unit/test_copy_rule_audit_projection.py`,
+      `tests/unit/test_namespace_snapshot.py` and `tests/unit/test_label_scope.py` check
+      N's side; the mixed-version gate does not check this rule.
+
+1217. **A labelled write refuses an entry of an incarnation an erasure replaced, and a
       namespace erasure's census counts the reached rows a late write left** (no
       migration, no setting, no wire field; `labels._fenced`, `label_reach.residue`,
       `steps_labels.count_reached`, `steps_pg.count_pg_reached`, `census.REACHED_RESIDUE`).
