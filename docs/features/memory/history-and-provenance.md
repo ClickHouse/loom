@@ -1239,12 +1239,12 @@ live head of that time. The redacted version row stays as the marker. A record a
 its record op writes with it are stored in the namespace itself: a write of a decision's
 or another kind's row under a label apart from the namespace is refused
 (`label_too_wide`), and so is a copy of one (`memory.copy_to`, `memory.cross_promote`, a
-copy rule's run) whose label would store it apart. A `memory.move`, a correction plan's
-item, a disclosure's copy of a kept row or a `namespace.restore` can still store such a
-row in the derived shadow, where it pairs with no record. A record
-goes with the version it was written with among the key's versions under the target,
-found by its stamp and the text it states, once that version is redacted, by this call or
-an earlier one, and is not of the live head's run of copies. The record of a version no
+copy rule's run) whose label would store it apart. A correction plan's item, a
+disclosure's copy of a kept row or a `namespace.restore` can still store such a row in the
+derived shadow, where it pairs with no record. A record goes with the version it was
+written with among the key's versions under the target, found by its stamp and the text it
+states, once that version is redacted, by this call or an earlier one, and is not of the
+live head's run of copies. The record of a version no
 redaction scrubbed stays even when it states the redacted text. A record that could be
 either of two versions with its text, an earlier one and a later one, goes only once both
 are redacted. A record whose text no version under the target holds, written beside a

@@ -810,7 +810,8 @@ class _Planner:
         """The current version of each named, ranked and cited memory not read yet, deleted
         ones included; Postgres heads when that authority is on. The read is by key and
         holds no label condition, so each head is judged by the request's label scope
-        (`label_scope.admits`, inside the plan's per-item ceiling).
+        (`label_scope.admits`, inside the plan's per-item ceiling), which decides the
+        request's store figures too (`judged_under`).
 
         False when the scope leaves one out, which makes the pass void. Only a scope that
         reads a label column leaves a head out, and under one `forget_unreadable` judged
@@ -819,9 +820,11 @@ class _Planner:
         built on it is the one a plan gives without that memory."""
         wanted = [m for _, m in self.named] + self.pool + [c.memory for c in self.cited]
         keys = list(dict.fromkeys(m.identity for m in wanted if m.identity not in self.heads))
-        with traced("instructions.heads"):
-            found = await memory_rows_by_identity_keys(keys, include_tombstoned=True)
         label = await self._label()
+        with traced("instructions.heads"):
+            found = await memory_rows_by_identity_keys(
+                keys, include_tombstoned=True, judged_under=label
+            )
         if not all(label_scope.admits(head, label, table="loom.memory") for head in found.values()):
             return False
         self.heads |= found
@@ -838,7 +841,9 @@ class _Planner:
         nor is a set the request cannot read or this replica does not cache yet. Its label
         is read first, so no such version's text is read. A shadow with no live version
         leaves the memory deleted. Only a head deleted so is followed, so a plan whose
-        lines all stand reads nothing."""
+        lines all stand reads nothing. Both reads take the shadow's heads whatever the
+        scope admits, so the scope decides the request's store figures before them
+        (`request_work.withhold_store_parts_under`)."""
         moved = {
             (m.identity[0], shadow_of(m.namespace), *m.identity[2:]): m.identity
             for m in (c.memory for c in self.cited)
@@ -849,8 +854,9 @@ class _Planner:
         if not moved:
             return
         with traced("instructions.moved"):
-            stored = await label_heads_by_identity_keys(list(moved))
             label = await self._label()
+            await request_work.withhold_store_parts_under(self.org, label)
+            stored = await label_heads_by_identity_keys(list(moved))
             readable = [
                 key
                 for key, row in stored.items()

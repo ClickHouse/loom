@@ -147415,6 +147415,10 @@ pub struct OrgEmbeddingEndpointOutput {
     pub fallback_to_deployment: bool,
     #[serde(default = "default_org_embedding_endpoint_output_concurrency")]
     pub concurrency: Integer,
+    #[serde(default = "default_org_embedding_endpoint_output_model")]
+    pub model: String,
+    #[serde(default = "default_org_embedding_endpoint_output_dims")]
+    pub dims: Integer,
     #[serde(default = "default_org_embedding_endpoint_output_spaces")]
     pub spaces: Vec<VerifiedSpace>,
     #[serde(default = "default_org_embedding_endpoint_output_state")]
