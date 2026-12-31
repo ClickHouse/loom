@@ -28,8 +28,10 @@ counts summing to the namespace's and a search ranking as on one shard; a split 
 goes on while its kept buckets take writes, its originals go with the documents that name
 them, a narrowed document admits the same callers on the target, and once its drop was
 claimed a restore of the target does not set it back; each shard a split spans comes back
-from its backup with its buckets alone; and an erasure of a spread namespace reaches every
-shard it spans (docs/architecture/content-shards.md#a-namespace-larger-than-a-shard)."""
+from its backup with its buckets alone; an erasure of a spread namespace reaches every shard
+it spans; and a user erasure between a split's flip and its drop, and the release leg's run
+of its waits, decide each moved document on the target
+(docs/architecture/content-shards.md#a-namespace-larger-than-a-shard)."""
 
 from __future__ import annotations
 
@@ -74,13 +76,14 @@ from server.knowledge.domain.content_batch import Embedded, Entry, Op, StoredHea
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.legal_holds import Target
 from server.knowledge.domain.segments import Segment
+from server.knowledge.domain.sources import source_tag
 from server.knowledge.store import content_moves, content_postings, shard_writes
 from server.knowledge.store import content_restores as restore_store
 from server.settings import settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 from tests.integration._content_shards import Shards, refresh_term_stats, writer_shards
 from tests.integration._resources import unique_org
-from tests.integration.test_content_holds_pg import _place, _release
+from tests.integration.test_content_holds_pg import _finish, _place, _release
 from tests.integration.test_content_restore_pg import _backed_up as _backed_up_shard
 from tests.integration.test_content_restore_pg import _drop as _drop_shard
 from tests.integration.test_vector_leg_pg import _query, _values
@@ -1900,3 +1903,75 @@ async def test_an_erasure_of_a_spread_namespace_reaches_every_shard_it_spans(
         client = await content_directory.writer_client(shard)
         held = await restore_store.held_pairs(client, content_masking.DROPPED_TABLES)
         assert (split.org_id, split.ns_id) not in held, shard
+
+
+async def _waits(shard: int, entry: content_directory.Entry) -> dict[tuple[int, bytes], int]:
+    """Each `hold_waits` key of `entry` on `shard`, (hold, doc_key), and whether it is done."""
+    c = await content_directory.writer_client(shard)
+    rows = await c.query_all(
+        f"SELECT hold, hex(doc_key) AS doc_key_hex, done FROM hold_waits FINAL WHERE {_NS}",
+        {"org_id": entry.org_id, "ns_id": entry.ns_id},
+    )
+    return {(int(r["hold"]), bytes.fromhex(r["doc_key_hex"])): int(r["done"]) for r in rows}
+
+
+async def test_a_user_erasure_in_a_splits_window_decides_each_moved_document_on_the_target(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """From a split's flip to its drop the source copy keeps the moved bucket's rows as they
+    were at the flip. A user erasure decides each moved document by its heads and holds on
+    the target: a version another writer changed there since stays, and so does one a hold
+    names by a tag it took there, with a wait; the release leg leaves the source copy's
+    waits of the moved bucket to the target, where a hold still names the document."""
+    org = unique_org("cm-split-erase")
+    source, target = shards.pooled
+    await directory_cases.place(org, "docs", source)
+    await cw.change_buckets(org, "docs", 2)
+    entry = await _now(org, "docs")
+    retaken, retagged, ended, waited = _in_bucket(1, 2, "moved", 4)
+    drive, legal = source_tag("drive"), source_tag("legal")
+    writes = [_write(entry, u, f"bob's {u}", "bob") for u in (retaken, retagged, ended)]
+    carls = _write(entry, waited, "carl's notes", "carl")
+    writes.append(replace(carls, head={**carls.head, "tags": [drive]}))
+    assert await cw.submit(entry, writes) == [None] * 4
+    # Carl's erasure before the split leaves a wait on the source under the drive hold.
+    await _place(org, 1, Target("source", "drive"))
+    assert await content_erasure.erase_user(org, "carl", ["carl"], saga=str(uuid.uuid4())) == 0
+    assert await _waits(source, entry) == {(1, doc_address(waited)): 0}
+
+    async def pending(_run: Any, _backup: str) -> str:
+        return "a complete backup of the target shard that started after the flip"
+
+    monkeypatch.setattr(content_move, "_backed_up", pending)
+    assert (await content_move.move(org, "docs", target, buckets=(1, 1))).step == "flipped"
+    split = await _now(org, "docs")
+    assert split.shard_of(doc_address(waited)) == target
+
+    async def change(uri: str, **head: Any) -> None:
+        current = await _current(target, split, uri)
+        over = cb.Read(current.content_version, current.head_version)
+        meta = Entry(uri, Op.METADATA, over=over, content_version=over.content_version, head=head)
+        assert await cw.submit(split, [meta]) == [None]
+
+    # On the target alone: ann's head on one of bob's versions, a legal tag on another and
+    # on carl's, which a legal hold then names, and the drive hold let go.
+    await change(retaken, user_id="ann")
+    await change(retagged, tags=[legal])
+    await change(waited, tags=[drive, legal])
+    await _place(org, 2, Target("source", "legal"))
+    await _release(org, 1)
+
+    assert await content_erasure.erase_user(org, "bob", ["bob"], saga=str(uuid.uuid4())) == 1
+    states = {u: await _newest_state(target, split, u) for u in (retaken, retagged, ended)}
+    assert states == {retaken: "live", retagged: "live", ended: "erased"}
+    # The writer puts the erasure's head on the source copy too.
+    assert await _newest_state(source, split, ended) == "erased"
+    assert await _waits(target, split) == {
+        (1, doc_address(waited)): 0,
+        (2, doc_address(retagged)): 0,
+    }
+    # The source copy's wait of carl's document, whose tags there no active hold names, runs
+    # on the target alone, where the legal hold names it.
+    assert await _finish() == 0
+    assert await _newest_state(target, split, waited) == "live"
+    assert await _waits(source, split) == {(1, doc_address(waited)): 0}

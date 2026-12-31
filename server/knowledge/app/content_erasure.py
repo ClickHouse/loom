@@ -113,6 +113,11 @@ async def _erase_user_on(
 ) -> int:
     by_id = {e.ns_id: e for e in entries}
     shard = await content_directory.writer_client(shard_id)
+    # Between a split's flip and its drop the source copy still holds the moved buckets'
+    # rows, which take no write but an erasure's from the flip on: only the shard that owns
+    # a document decides by its heads, and the writer copies the step's heads to the source
+    # (`content_writer._send_to_source_copies`).
+    owned = content_directory.owned_keys(entries, shard_id)
     holds: dict[int, content_holds.Holds] = {}
     written = 0
     after = shard_erasure.START
@@ -127,6 +132,7 @@ async def _erase_user_on(
             limit,
             after=after,
             doc_keys=doc_keys,
+            owned=owned,
         )
         by_ns: dict[int, list[shard_erasure.Naming]] = defaultdict(list)
         for v in page:
@@ -300,10 +306,13 @@ async def _finish_on(
         waits = await shard_holds.waiting(
             c, entry.org_id, entry.ns_id, page, after=after, upto=upto
         )
+        # A move's source copy keeps the moved buckets' waits until its drop: the target,
+        # which holds their newest heads and a copy of the waits, runs them.
+        mine = [w for w in waits if entry.shard_of(w.doc_key) == shard_id]
         still = await shard_holds.named(
-            c, entry.org_id, entry.ns_id, holds.shard, {w.doc_key for w in waits}
+            c, entry.org_id, entry.ns_id, holds.shard, {w.doc_key for w in mine}
         )
-        free = [w for w in waits if w.doc_key not in still]
+        free = [w for w in mine if w.doc_key not in still]
         by_run: dict[tuple[UUID, str], set[bytes]] = defaultdict(set)
         for w in free:
             by_run[(w.erasure, w.user_id)].add(w.doc_key)

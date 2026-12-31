@@ -729,6 +729,38 @@ async def test_a_user_step_skips_a_held_document_with_a_wait_per_hold_through_it
     assert [[e.op for e in part] for part in sent] == [[cb.Op.CARRY]]
 
 
+async def test_a_user_step_reads_on_each_shard_the_documents_its_buckets_there_hold(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a shard's read takes every row it holds: from a split's flip to its drop
+    the source copy keeps the moved buckets' rows, whose heads only the target changes. A
+    namespace on one shard keeps every key there."""
+    spread = Directory(
+        **{
+            **TEAM.__dict__,
+            "namespace": "spread",
+            "ns_id": 21,
+            "writer_buckets": 4,
+            "shards": (ShardRange(0, 1, 1), ShardRange(2, 3, 2)),
+        }
+    )
+    fakes.entries = [TEAM, spread]
+    asked: dict[str, tuple[list[int], Any]] = {}
+
+    async def naming(
+        c: Any, org_id: int, ns_ids: Any, user_id: str, names: Any, limit: int, **kw: Any
+    ) -> list[shard_erasure.Naming]:
+        asked[c] = (sorted(ns_ids), kw["owned"])
+        return []
+
+    monkeypatch.setattr(shard_erasure, "naming", naming)
+    assert await ce.erase_user("acme", "ann", ["ann"]) == 0
+    assert asked == {
+        "shard1": ([11, 21], {21: content_directory.bucket_keys(0, 1, 4)}),
+        "shard2": ([21], {21: content_directory.bucket_keys(2, 3, 4)}),
+    }
+
+
 async def test_a_user_step_waits_out_a_restore_of_any_namespace_of_the_org(
     fakes: _Fakes,
 ) -> None:
@@ -838,6 +870,22 @@ def waits(fakes: _Fakes, monkeypatch: pytest.MonkeyPatch) -> _Waits:
     async def serving_shards() -> list[int]:
         return sorted({0, *w.shards.values()})
 
+    async def org_entries(_org: str, names: Any = None) -> list[Directory]:
+        """Each namespace on the shard its waits are on, unless a case spreads it."""
+        return [
+            e
+            if len(e.shards) > 1
+            else Directory(
+                **{
+                    **e.__dict__,
+                    "shards": content_directory.one_entry(
+                        w.shards.get(e.ns_id, 0), e.writer_buckets
+                    ),
+                }
+            )
+            for e in fakes.entries
+        ]
+
     async def waiting_namespaces(c: Any, salt: int) -> list[shard_holds.WaitingNamespace]:
         found = []
         for ns_id in sorted(w.rows):
@@ -874,6 +922,7 @@ def waits(fakes: _Fakes, monkeypatch: pytest.MonkeyPatch) -> _Waits:
         return [user_id]
 
     monkeypatch.setattr(content_directory, "serving_shards", serving_shards)
+    monkeypatch.setattr(content_directory, "org_entries", org_entries)
     monkeypatch.setattr(shard_holds, "waiting_namespaces", waiting_namespaces)
     monkeypatch.setattr(shard_holds, "waiting", waiting)
     monkeypatch.setattr(shard_holds, "named", named)
@@ -974,6 +1023,56 @@ async def test_a_shard_that_cannot_be_read_leaves_the_others_to_run(
     assert waits.erased == [(11, [b"A"]), (21, [b"C"])]
     assert waits.done == [(11, b"A"), (21, b"C")]
     assert (again.waits, again.failed) == (1, []) and noted == ["content hold waits shard"]
+
+
+async def test_a_moved_documents_waits_run_on_the_shard_that_owns_its_bucket_alone(
+    waits: _Waits, fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a shard runs every wait it holds: from a split's flip to its drop the
+    source copy keeps the moved bucket's waits and its stale heads, which no hold names, so
+    it would end the moved document that a hold names on the target. The target runs that
+    wait, and the source the kept bucket's."""
+    kept, moved = bytes(16), b"\xff" * 16
+    fakes.entries = [
+        Directory(**{**TEAM.__dict__, "shards": (ShardRange(0, 0, 0), ShardRange(1, 1, 1))})
+    ]
+    on = {"shard0": [_wait(1, kept), _wait(1, moved)], "shard1": [_wait(1, moved)]}
+    held_on = {"shard0": set(), "shard1": {moved}}
+    asked: list[tuple[str, set[bytes]]] = []
+    erased: list[tuple[int, list[bytes]]] = []
+    done: list[tuple[str, bytes]] = []
+
+    async def serving_shards() -> list[int]:
+        return [0, 1]
+
+    async def waiting_namespaces(c: Any, salt: int) -> list[shard_holds.WaitingNamespace]:
+        return [shard_holds.WaitingNamespace(7, 11, "acme", len(on[c]), _key(on[c][0]))]
+
+    async def waiting(c: Any, *_a: Any, **_kw: Any) -> list[shard_holds.Waiting]:
+        return on[c]
+
+    async def named(c: Any, org_id: int, ns_id: int, holds: Any, keys: Any) -> dict[bytes, Any]:
+        asked.append((c, set(keys)))
+        return {k: (1,) for k in keys if k in held_on[c]}
+
+    async def erase_on(shard_id: int, _e: Any, _u: str, _n: Any, _x: Any, keys: Any) -> int:
+        erased.append((shard_id, list(keys)))
+        return len(keys)
+
+    async def insert_waits(c: Any, rows: Any) -> None:
+        done.extend((c, r["doc_key"]) for r in rows)
+
+    monkeypatch.setattr(content_directory, "serving_shards", serving_shards)
+    monkeypatch.setattr(shard_holds, "waiting_namespaces", waiting_namespaces)
+    monkeypatch.setattr(shard_holds, "waiting", waiting)
+    monkeypatch.setattr(shard_holds, "named", named)
+    monkeypatch.setattr(ce, "_erase_user_on", erase_on)
+    monkeypatch.setattr(shard_holds, "insert_waits", insert_waits)
+    result = content_holds.Released()
+    await ce.finish_waits(result, FOREVER)
+    assert asked == [("shard0", {kept}), ("shard1", {moved})]
+    assert erased == [(0, [kept])] and done == [("shard0", kept)]
+    assert (result.waits, result.failed) == (1, [])
 
 
 async def test_a_waits_run_past_its_deadline_is_left_for_a_later_pass(waits: _Waits) -> None:

@@ -3190,8 +3190,12 @@ flip the source copy of the moved buckets serves no read while it waits for its 
 
 A document erasure runs on its document's shard, a namespace erasure on every shard of the
 namespace, a restore on each shard as on any, and the residue census reads every shard the
-directory row names. A target lost before the split's drop is claimed sets the moved
-buckets back on the source (`content_restore.set_back`), which stays `active` for the rest.
+directory row names. A user erasure, and the hold release leg's run of its waits, read on
+each shard only the documents of its buckets there, so from the flip they read the moved
+documents' heads and holds on the target alone, and the writer copies the step's heads to
+the source copy (`content_writer._send_to_source_copies`). A target lost before the split's
+drop is claimed sets the moved buckets back on the source (`content_restore.set_back`),
+which stays `active` for the rest.
 
 Between the flip and the source's drop and recount:
 
