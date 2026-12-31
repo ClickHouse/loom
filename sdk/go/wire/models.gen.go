@@ -25465,10 +25465,11 @@ type OrgCreateOutput = OrgClaimed
 
 // OrgDeleteInput is the request to org.delete.
 type OrgDeleteInput struct {
-	Name           string  `json:"name"`
-	Immediate      *bool   `json:"immediate,omitempty"`
-	Reason         *string `json:"reason,omitempty"`
-	ReissueReceipt *bool   `json:"reissue_receipt,omitempty"`
+	Name           string          `json:"name"`
+	Immediate      *bool           `json:"immediate,omitempty"`
+	Reason         *string         `json:"reason,omitempty"`
+	ReissueReceipt *bool           `json:"reissue_receipt,omitempty"`
+	Version        Optional[int64] `json:"version,omitempty"`
 }
 
 // OrgDeleteOutput is the response from org.delete.

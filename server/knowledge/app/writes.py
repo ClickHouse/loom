@@ -1942,8 +1942,10 @@ def _hidden_count(marks: hidden_text.HiddenMarks | None, prior: DocumentRow | No
 @dataclass(frozen=True)
 class DraftPublish:
     """A person's publish of an agent's draft: who publishes it, the draft and the version
-    of it the write holds, the client it was decided through, and what the draft's dry run
-    anchored each code namespace at and closed."""
+    of it the write holds, the client it was decided through, what the draft's dry run
+    anchored each code namespace at and closed, and what its author's write decided about
+    the address (`DraftRow.unserved_version`, `DraftRow.beside_version`), which the publish
+    decides over in the place of a label scope (`_publish_under_claim`)."""
 
     published_by: str
     draft_id: str
@@ -1951,6 +1953,25 @@ class DraftPublish:
     channel: str
     anchor_at: Mapping[str, str]
     draft_clears: frozenset[tuple[str, str]]
+    unserved_version: int
+    beside_version: int
+
+
+def _publish_over_none(publish: DraftPublish | None, row: DocumentRow | None) -> bool:
+    """Whether a draft's publish decides over `row`, the address's row under the name it
+    lands in, as over none: its author's write left a deleted row there over a row its
+    author was not served (`unserved_version`), and `row` is deleted and no newer than
+    that one: that row, or an older version an erasure of a later writer left as the
+    newest. A live row there outdates the draft (`drafts.effective_state`), and a row
+    newer than the recorded one, a tombstone written since the draft, is decided over as
+    stored."""
+    return (
+        publish is not None
+        and publish.unserved_version > 0
+        and row is not None
+        and not _live_id(row)
+        and row.version <= publish.unserved_version
+    )
 
 
 @dataclass(frozen=True)
@@ -2099,15 +2120,19 @@ async def prepare_text(
         read = await documents_repo.get_one(
             body.org, body.namespace, body.source_uri, include_superseded=True
         )
-    prior = await _seen(read, scope)
+    over_none = _publish_over_none(publish, read)
+    prior = None if over_none else await _seen(read, scope)
     review_route = review_route or route
     dropped = screened is not None and screened.drop_original
     fresh = _fresh_original(body, None if dropped else stored_original)
     verdict = await _verdict(review_route, body, stamp, prior, publish, links, fresh)
     plan = _plan(prior, body, stamp, fresh, writer_kind, keep_kind=keep_kind, past=read)
     # Before the claim, so a refused write spends no embedding; again under it. A hold
-    # covers the document as stored, whoever the caller reads.
-    await _holds_kept(body, read, prior)
+    # covers the document as stored, whoever the caller reads. A draft's publish reads the
+    # target's holds whatever the address holds, as a labelled write does (`_labelled`).
+    target = naming.target_of(body.namespace)
+    held = None if publish is None else await _target_holds(body.org, target)
+    await _holds_kept(body, read, prior, held=held)
     if settled := settle_text(body, prior, stamp, fresh, kind=writer_kind):
         return settled
     if verdict == "draft":
@@ -2450,6 +2475,39 @@ async def _claim_rows(
     return rows if found is None else [*rows, found]
 
 
+async def _publish_under_claim(
+    body: KnowledgeAddInput, head: DocumentRow | None, publish: DraftPublish
+) -> tuple[HeldSet, _UnderClaim]:
+    """The target's holds and what the publish of a draft decides over under its claim,
+    from what its author's write recorded about the address on the draft and not from the
+    label scope of the person who publishes it, so every person's publish of the draft
+    does alike: `head`, the address's row under the name it lands in, as none when it is
+    a deleted row no newer than the one the author's write left (`_publish_over_none`),
+    and the live document under the other name that the author's write would have removed
+    with its row (`beside_version`), removed before the row lands while that version is
+    still the live one there (`_head_after_removing_unserved`): unannounced, 422
+    `row_key_held` under a hold, 409 for one moved since. A version stored there since the
+    draft was written stays, as reads resolve the two names by the served one. Every
+    publish reads the holds again, whatever the address holds, as a labelled write does
+    (`_holds_under_claim`), and a hold on a source tag the publish drops refuses it as for
+    `_seen_under_claim` (`_holds_kept`). The other name's row is read as private work,
+    under the op's name (`ch.op_named`): a publish whose draft recorded none sends no such
+    read."""
+    target, shadow = naming.key_names(body.namespace)
+    other = target if body.namespace == shadow else shadow
+    held = await _holds_under_claim(body.org, target)
+    found = None
+    if publish.beside_version:
+        # not served: the version the author's write would have removed with its row
+        with private_work(logs_after=True), op_named():
+            found = await documents_repo.get_one(body.org, other, body.source_uri, own_write=True)
+    seen = None if _publish_over_none(publish, head) else head
+    await _holds_kept(body, head, seen, held=held)
+    if found is None or not _live_id(found) or found.version != publish.beside_version:
+        return held, _UnderClaim(seen)
+    return held, _UnderClaim(seen, (found,))
+
+
 async def _head_after_removing_unserved(
     org: str,
     ns: str,
@@ -2591,7 +2649,9 @@ async def commit_text(
     other stores the chunks and the document row over that head, so the write lands
     above it with the next revision number. A guarded write whose Postgres commit is
     refused (HeadMoved) is a `conflict`. A draft's publish (`p.publish`) records the
-    person as its publisher and anchors and closes as the draft's dry run did. Once the
+    person as its publisher and anchors and closes as the draft's dry run did; with no
+    label scope, it decides over the address from what its author's write recorded on the
+    draft (`_publish_under_claim`), so whoever publishes it does alike. Once the
     row is in, `turn_map` is written at the revision it landed as; without one, a write
     of a turn-mapped head's own text carries the head's map: the one `prepare_text` read
     for the prior when the head is the prior, else the head's, read again here
@@ -2635,17 +2695,12 @@ async def commit_text(
     (`PublicationPending.unapplied`), which its caller raises in the refusal's place."""
     body = p.body
     org, ns, uri = body.org, body.namespace, body.source_uri
-    heads = await source_claims.heads_under_claim(
-        org, ns, {uri: p.prior}, unserved=() if await _seen(p.prior, p.scope) is p.prior else (uri,)
-    )
+    heads = await _heads_under_claim(p)
     # `head` is the address's row, which the version goes above; `seen` the one the
     # write decides over (`_seen_under_claim`).
     head = heads.rows[uri]
-    # A hold placed since the write's read refuses it here: a write the label scope decides
-    # reads the holds again whatever the address holds, and the removals decide from them.
-    # Without a scope none is read, and the write finds no document to remove.
-    holds = EMPTY if p.scope is None else await _holds_under_claim(org, naming.target_of(ns))
-    seen, unserved, served = await _seen_under_claim(body, head, p.scope, held=holds)
+    holds, decided = await _decided_under_claim(p, head)
+    seen, unserved, served = decided
     over = documents_repo.version_of(head)
     if read_version is not None and over != read_version:
         raise HeadMoved(uri)
@@ -2664,7 +2719,7 @@ async def commit_text(
             )
     if verdict == "draft":
         return await _draft_under_claim(
-            p, head, seen, unserved, holds, source_class=plan.author["source_class"]
+            p, head, decided, holds, source_class=plan.author["source_class"]
         )
     if p.text is None or p.admission is None:
         raise _rules_changed(ns)
@@ -2750,19 +2805,47 @@ async def commit_text(
     return answered(result, unfinished)
 
 
+async def _heads_under_claim(p: PreparedText) -> source_claims.Heads:
+    """The write's address read under its claim (`source_claims.heads_under_claim`), its
+    head's whole row read again as private work when the write decided over the row it read
+    as over none: one the request's label scope does not admit (`_seen`), or a deleted one
+    a draft's publish decides over so (`_publish_over_none`)."""
+    body = p.body
+    seen = None if _publish_over_none(p.publish, p.prior) else await _seen(p.prior, p.scope)
+    unserved = () if seen is p.prior else (body.source_uri,)
+    return await source_claims.heads_under_claim(
+        body.org, body.namespace, {body.source_uri: p.prior}, unserved=unserved
+    )
+
+
+async def _decided_under_claim(
+    p: PreparedText, head: DocumentRow | None
+) -> tuple[HeldSet, _UnderClaim]:
+    """The target's holds and what a text write decides over under its claim, over `head`,
+    the address's row there. A hold placed since the write's read refuses it here: a write
+    the label scope decides, and a draft's publish, read the holds again whatever the
+    address holds, and the removals decide from them (`_seen_under_claim`,
+    `_publish_under_claim`). Any other write without a scope reads none and finds no
+    document to remove."""
+    if p.publish is not None:
+        return await _publish_under_claim(p.body, head, p.publish)
+    org, ns = p.body.org, p.body.namespace
+    holds = EMPTY if p.scope is None else await _holds_under_claim(org, naming.target_of(ns))
+    return holds, await _seen_under_claim(p.body, head, p.scope, held=holds)
+
+
 async def _draft_under_claim(
     p: PreparedText,
     head: DocumentRow | None,
-    seen: DocumentRow | None,
-    unserved: Sequence[DocumentRow],
+    over: _UnderClaim,
     holds: HeldSet,
     *,
     source_class: str,
 ) -> write_outcome.Settled | drafts.DraftStored:
-    """A text write judged a draft, held for a person under its claim over `seen`, the
-    head it decides over (`drafts.DraftBatch`). Over a head the request is not served,
+    """A text write judged a draft, held for a person under its claim over `over.seen`,
+    the head it decides over (`drafts.DraftBatch`). Over a head the request is not served,
     live or deleted before, the draft is decided as at an address that holds nothing
-    (`hidden`): no other author's draft there is stored outdated, and the dry run reads no
+    (`unserved`): no other author's draft there is stored outdated, and the dry run reads no
     parse record or open mark there. While an unfinished erasure holds back a document
     write of the target, a draft over no head the request is served, whether the address
     holds a hidden one or nothing, is refused before anything is decided when the
@@ -2776,26 +2859,35 @@ async def _draft_under_claim(
     reader, and no publish could land it. A refused removal writes no draft, and a draft
     refused (a limit, a conflict) removes nothing. A draft insert that fails after the
     removal leaves the document removed, and the retry stores the draft as over a deleted
-    head. A document under the other name stays, since a draft stores no row beside it."""
+    head. A document under the other name stays, since a draft stores no row beside it.
+    A new draft version records what its publish decides over in the author's place
+    (`_publish_under_claim`): the deleted row left at the address over a head the request
+    is not served, the removal's or the one deleted before, and the version of the live
+    document under the other name that the request is not served and that goes with the
+    row (`over.unserved`). A served one is not recorded, and the publish leaves it live
+    beside its row: the write's read before its claim refuses a draft over such a
+    document 403 (`_labelled`), so only one stored there since that read reaches here."""
     body = p.body
     org, ns, uri = body.org, body.namespace, body.source_uri
-    if seen is None:
+    if over.seen is None:
         await _refuse_draft_held(org, ns, p.scope)
     batch = drafts.DraftBatch(org, ns, [uri], stamp=p.stamp, at=naive_utc_now_ms())
     stored = await batch.store(
         uri,
-        seen,
+        over.seen,
         proposal_of(body, p.screened, kind=p.writer_kind, source_class=source_class),
-        hidden=seen is None and head is not None,
+        unserved=head if over.seen is None else None,
+        beside=next((d.version for d in over.unserved if d is not head), 0),
     )
     drafted = isinstance(stored, drafts.DraftStored) and stored.outcome == "draft"
-    if drafted and head is not None and any(d is head for d in unserved):
+    if drafted and head is not None and any(d is head for d in over.unserved):
         try:
-            await _head_after_removing_unserved(org, ns, head, [head], holds, scope=p.scope)
+            now = await _head_after_removing_unserved(org, ns, head, [head], holds, scope=p.scope)
         except HeadMoved:  # no draft written: answered as a write that stores its row
             if body.expected_revision is None:
                 raise
             return await _settled_after_head_moved(org, ns, uri, scope=p.scope)
+        batch.over_removed({uri: now})
     await batch.flush()
     return stored
 
@@ -5681,15 +5773,15 @@ async def _decide_drafts(
     entries: list[_KnowledgeBulkEntry],
     heads: Mapping[str, DocumentRow | None],
     *,
-    hidden: Collection[str],
+    unserved: Mapping[str, DocumentRow],
 ) -> drafts.DraftBatch:
     """Under the claims: each of `entries` decided as its author's draft over its head (or
     `unchanged`, when the head holds it and it sends no links a draft carries), the drafts
     limits counted over the batch, its outcome kept in `b.outcomes`; an entry past the
-    limits is `refused` DRAFT_LIMIT. An entry at an address of `hidden`, whose row the
-    call is not served, is decided as at an address that holds nothing
-    (`DraftBatch.store`'s `hidden`). Nothing is written: the batch's `flush` writes every
-    draft version in one insert."""
+    limits is `refused` DRAFT_LIMIT. An entry at an address of `unserved`, whose row there
+    the call is not served, is decided as at an address that holds nothing, and its draft
+    records that row (`DraftBatch.store`'s `unserved`). Nothing is written: the batch's
+    `flush` writes every draft version in one insert."""
     batch = drafts.DraftBatch(
         b.input.org,
         b.input.namespace,
@@ -5706,7 +5798,7 @@ async def _decide_drafts(
                 kind=b.writer_kind,
                 source_class=_stored_class(head, e, b.stamp),
             )
-            d = await batch.store(uri, head, proposal, hidden=uri in hidden)
+            d = await batch.store(uri, head, proposal, unserved=unserved.get(uri))
         except DraftLimitError as no:
             why = _KnowledgeEntryRefusal(code=no.code, reason=str(no.extra.get("reason") or ""))
             b.outcomes[uri] = _entry_outcome(
@@ -6001,16 +6093,16 @@ async def _store_bulk_under_claim(
     seen = await _seen_all(org, heads.rows, b.scope)
     # A hold placed since the check before the claims: a call whose scope may hide a head
     # reads the holds again whatever its entries are over, and the removal decides from them.
-    unserved: dict[str, _KnowledgeBulkEntryOutcome] = {}
+    held_out: dict[str, _KnowledgeBulkEntryOutcome] = {}
     if b.hides_heads:
-        unserved = _unserved_held(every, heads.rows, seen, await _holds_under_claim(org, ns))
+        held_out = _unserved_held(every, heads.rows, seen, await _holds_under_claim(org, ns))
     # The refusal counts every entry of the batch, so a refused one changes no word of it.
     await _entries_holds_kept(org, ns, every, heads.rows, seen, named=len(b.input.entries))
-    if unserved:
-        b.outcomes.update(unserved)
-        writing = [(e, text) for e, text in writing if e.source_uri not in unserved]
-        rebuilding = [e for e in rebuilding if e.source_uri not in unserved]
-        held = [e for e in held if e.source_uri not in unserved]
+    if held_out:
+        b.outcomes.update(held_out)
+        writing = [(e, text) for e, text in writing if e.source_uri not in held_out]
+        rebuilding = [e for e in rebuilding if e.source_uri not in held_out]
+        held = [e for e in held if e.source_uri not in held_out]
         every = [e for e, _ in writing] + rebuilding + held
     judged = await _judged(b.input, every, seen, b.stamp["actor"], b.links, route=b.route)
     b.outcomes.update(judged.refused)
@@ -6034,17 +6126,20 @@ async def _store_bulk_under_claim(
     drafting = [e for e in every if _drafts_entry(b, judged, e.source_uri)]
     if any(e.source_uri not in seen for e in drafting):  # over no head the call is served
         await _refuse_draft_held(org, ns, b.scope)
-    # An address whose row the call is not served, live or deleted before.
-    hidden = {
-        e.source_uri
-        for e in drafting
-        if e.source_uri not in seen and heads.rows[e.source_uri] is not None
+    # The row at an address that the call is not served, live or deleted before.
+    unserved = {
+        uri: head
+        for uri, head in ((e.source_uri, heads.rows[e.source_uri]) for e in drafting)
+        if uri not in seen and head is not None
     }
-    batch = await _decide_drafts(b, drafting, seen, hidden=hidden)
+    batch = await _decide_drafts(b, drafting, seen, unserved=unserved)
     drafted = [e for e in drafting if b.outcomes[e.source_uri].outcome == "draft"]
     over = await _over_unserved(b, [entry for entry, _ in storing] + drafted, heads.rows, seen)
     storing = [(entry, text) for entry, text in storing if entry.source_uri not in b.outcomes]
     batch.withdraw({e.source_uri for e in drafted if b.outcomes[e.source_uri].outcome != "draft"})
+    # A draft over a live row the call is not served records the deleted row its removal
+    # left there in that row's place.
+    batch.over_removed({u: over[u] for u in unserved if u in over})
     await batch.flush()
     for e in held:
         if e.source_uri not in b.outcomes:  # held before the claims, would publish now
