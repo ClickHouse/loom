@@ -20,9 +20,9 @@ and never serves. The statements that read audit rows count, or let the handler 
 only the rows the request is served (`audit_label.served_labels`). A usage credit counts
 only on a row of its id the request is served (`_HARMED_SQL`), and the failed-run keys
 and the served days count only a key or an id a live row the request is served holds.
-Every read of memory the findings make (`flagged`, `stale`, `pin`, `primer`, `unpin`), and
-the read of the served-read log by id, holds the request's store figures back where a row
-it reads can be one the request is not served (`_held_scope`)."""
+Every read of memory or its history here, and the read of the served-read log by id,
+holds the request's store figures back where a row it reads can be one the request is not
+served (`_held_scope`)."""
 
 from __future__ import annotations
 
@@ -341,21 +341,22 @@ async def proposal_queue(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> dict[str, int]:
     """The namespace's pending proposals: how many (`pending`) and the whole days the
-    oldest has waited (`oldest_days`, 0 when none)."""
+    oldest has waited (`oldest_days`, 0 when none). The request's store figures are held
+    back (`_held_scope`)."""
     params: dict[str, Any] = {"org": org}
-    sql = await label_scope.filled(
-        _PENDING_SQL, params, org=org, targets=[namespace], table="loom.memory", requested=False
-    )
+    scope = await _held_scope(org, namespace)
+    sql = label_scope.fill(_PENDING_SQL, scope, params, table="loom.memory")
     row = await (ch or _default_client()).query_one(sql, params=params)
     return {k: int((row or {}).get(k) or 0) for k in ("pending", "oldest_days")}
 
 
 async def proposals_filed(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
-    """Facts first written as a proposal in the last 7 days, decided since or not."""
+    """Facts first written as a proposal in the last 7 days, decided since or not. The
+    history judges each version on its own row, so its rows grow with versions the caller
+    is not served too: the request's store figures are held back (`_held_scope`)."""
     params: dict[str, Any] = {"org": org}
-    sql = await label_scope.filled(
-        _FILED_SQL, params, org=org, targets=[namespace], table="loom.memory_versions"
-    )
+    scope = await _held_scope(org, namespace)
+    sql = label_scope.fill(_FILED_SQL, scope, params, table="loom.memory_versions")
     row = await (ch or _default_client()).query_one(sql, params=params)
     return int((row or {}).get("filed") or 0)
 
@@ -918,13 +919,13 @@ async def chosen_rows(
     `memory_key`, live `version`, the stored `content_sha256` as text, whether it is
     marked `high` and whether it is `scoped`, filed under a user or a session. An id of
     a decided or deleted row, or of another namespace, answers nothing. No value is
-    read."""
+    read. The ids are the caller's, so the request's store figures are held back
+    (`_held_scope`) before an empty list too."""
+    scope = await _held_scope(org, namespace)
     if not ids:
         return []
     params: dict[str, Any] = {"org": org, "ids": list(ids), "lim": len(ids)}
-    sql = await label_scope.filled(
-        _CHOSEN_ROWS_SQL, params, org=org, targets=[namespace], table="loom.memory", requested=False
-    )
+    sql = label_scope.fill(_CHOSEN_ROWS_SQL, scope, params, table="loom.memory")
     rows = await (ch or _default_client()).query_all(sql, params=params)
     return [
         {
@@ -949,7 +950,9 @@ async def publication_keys(
     offset: int,
     ch: _CHClient | None = None,
 ) -> tuple[dict[str, int], int]:
-    """Return each first key's reservation in the page and the next group offset."""
+    """Return each first key's reservation in the page and the next group offset. The
+    request's store figures are held back (`_held_scope`); the scheduled pass, its one
+    caller, has none to hold."""
     params: dict[str, Any] = {
         "org": org,
         "prefix": prefix,
@@ -957,7 +960,8 @@ async def publication_keys(
         "lim": limit,
         "offset": offset,
     }
-    sql = await label_scope.filled(
+    scope = await _held_scope(org, namespace)
+    sql = label_scope.fill(
         """
         SELECT min(memory_key) AS first_key, count() AS members
         FROM loom.memory FINAL
@@ -971,11 +975,9 @@ async def publication_keys(
         ORDER BY max(created_at) DESC, first_key DESC, content_sha256
         LIMIT {lim:UInt32} + 1 OFFSET {offset:UInt64}
         """,
+        scope,
         params,
-        org=org,
-        targets=[namespace],
         table="loom.memory",
-        requested=False,
     )
     rows = await (ch or _default_client()).query_all(sql, params=params)
     page: dict[str, int] = {}
@@ -1000,14 +1002,14 @@ async def opinion_rows(
     """Up to `limit` of the namespace's pending proposals a model may be asked about,
     the newest first and, of those created in one second, the last written first: each
     with its `id`, `memory_key`, live `version` and the stored `content_sha256` as text.
-    With `ids`, only those among the ids named. No value is read."""
+    With `ids`, only those among the ids named. No value is read. The request's store
+    figures are held back (`_held_scope`)."""
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
     sql = _OPINION_ROWS_SQL
     if ids is not None:
         sql, params["ids"] = _OPINION_ROWS_BY_ID_SQL, list(ids)
-    sql = await label_scope.filled(
-        sql, params, org=org, targets=[namespace], table="loom.memory", requested=False
-    )
+    scope = await _held_scope(org, namespace)
+    sql = label_scope.fill(sql, scope, params, table="loom.memory")
     rows = await (ch or _default_client()).query_all(sql, params=params)
     return [
         {
@@ -1030,18 +1032,13 @@ async def opinion_texts(
 ) -> dict[str, str]:
     """The first `chars` characters of the value of each of `rows`, by id. `rows` name a
     version each (`id`, `version`), as `opinion_rows` lists them; a version the table no
-    longer holds, or one no model may be sent, has no entry."""
+    longer holds, or one no model may be sent, has no entry. The request's store figures
+    are held back (`_held_scope`) before an empty list too."""
+    scope = await _held_scope(org, namespace)
     pairs = sorted({(str(r["id"]), int(r["version"])) for r in rows})
     if not pairs:
         return {}
     params: dict[str, Any] = {"org": org, "pairs": pairs, "chars": int(chars), "lim": len(pairs)}
-    sql = await label_scope.filled(
-        _OPINION_TEXTS_SQL,
-        params,
-        org=org,
-        targets=[namespace],
-        table="loom.memory",
-        requested=False,
-    )
+    sql = label_scope.fill(_OPINION_TEXTS_SQL, scope, params, table="loom.memory")
     found = await query_all_sliced(ch or _default_client(), sql, params, "pairs")
     return {str(r["id"]): str(r["text"]) for r in found}

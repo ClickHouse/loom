@@ -11,9 +11,11 @@ rule's ladder and change reads (`upstream_reads._ladder`, `pg_head_versions`,
 curator's usage credits (`curator.harmed`, `usage_labelled`, `used_since`), which count a
 credit by the rows of its id the caller is served, and the curator's other reads of memory
 (`curator.rows_by_key`, `rows_by_identity`, `unpinned_ids`, `shown_chars`, `cited_evidence`,
-the capped `failed_keys`, `served_days` and `receipt_reads.broad_readers`, and the scans
-`rows_tagged`, `pinned_rows` and `citing_rows`) and of the served-read log by id
-(`curator.served_days_of`), each before an empty list too. The rows and bytes such a read
+the capped `failed_keys`, `served_days` and `receipt_reads.broad_readers`, the scans
+`rows_tagged`, `pinned_rows` and `citing_rows`, the proposal counts `proposal_queue` and
+`proposals_filed`, the opinions' `chosen_rows`, `opinion_rows` and `opinion_texts`, and
+the pass's `publication_keys`) and of the served-read log by id (`curator.served_days_of`),
+each before an empty list too. The rows and bytes such a read
 takes grow with a row under the names it reads (at its keys, for a keyed read) that its
 caller is not served, so a request whose label scope reads a label column holds its store
 figures back (`request_work.withhold_store_parts_under`). Under the plain filter the request
@@ -30,9 +32,10 @@ reads, in an org that may hold a labelled row; one that holds them back under th
 filter in an org that holds none; a `working_memory.get` whose `Server-Timing` tells a
 hidden block from no block; a `memory.history` whose `Server-Timing` tells a key whose
 every version is hidden from a key never written; a `decision.pr_block` whose
-`Server-Timing` tells runs whose every decision is hidden from runs that recorded none; and
-a `curator.status` `pin` section whose `Server-Timing` tells a hidden row at what it reads
-from none.
+`Server-Timing` tells runs whose every decision is hidden from runs that recorded none; a
+`curator.status` `pin` section whose `Server-Timing` tells a hidden row at what it reads
+from none; and a `proposals` section whose `Server-Timing` tells a hidden proposal from
+none.
 """
 
 from __future__ import annotations
@@ -54,7 +57,7 @@ from server.core.naming import shadow_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app import decision_mark_reads, source_claims
 from server.memory import store as memory_repo
-from server.memory.api.models_curator import CuratorStatusInput
+from server.memory.api.models_curator import CuratorOpinions, CuratorStatusInput
 from server.memory.api.models_working_memory import WorkingMemoryGetInput
 from server.memory.app import (
     copy_rules,
@@ -252,6 +255,19 @@ SERVED: dict[str, Read] = {
     ),
     "curator citing_rows": lambda ch: curator_store.citing_rows(
         ORG, NS, statuses=["active"], limit=5, ch=ch
+    ),
+    "curator proposal_queue": lambda ch: curator_store.proposal_queue(ORG, NS, ch=ch),
+    "curator proposals_filed": lambda ch: curator_store.proposals_filed(ORG, NS, ch=ch),
+    "curator chosen_rows": lambda ch: curator_store.chosen_rows(ORG, NS, [MID], ch=ch),
+    "curator opinion_rows": lambda ch: curator_store.opinion_rows(ORG, NS, limit=5, ch=ch),
+    "curator opinion_rows by id": lambda ch: curator_store.opinion_rows(
+        ORG, NS, limit=1, ids=[MID], ch=ch
+    ),
+    "curator opinion_texts": lambda ch: curator_store.opinion_texts(
+        ORG, NS, [{"id": MID, "version": 1}], chars=10, ch=ch
+    ),
+    "curator publication_keys": lambda ch: curator_store.publication_keys(
+        ORG, NS, prefix="", tags=[], limit=5, offset=0, ch=ch
     ),
 }
 
@@ -503,6 +519,8 @@ ASKED_FOR_NONE: dict[str, Read] = {
     "cited_evidence": lambda ch: curator_store.cited_evidence(ORG, NS, [], ch=ch),
     "served_days_of": lambda ch: curator_store.served_days_of(ORG, NS, [], window_days=7, ch=ch),
     "used_since": lambda ch: curator_store.used_since(ORG, NS, [], days=30, ch=ch),
+    "chosen_rows": lambda ch: curator_store.chosen_rows(ORG, NS, [], ch=ch),
+    "opinion_texts": lambda ch: curator_store.opinion_texts(ORG, NS, [], chars=10, ch=ch),
 }
 
 
@@ -884,6 +902,64 @@ async def test_a_pin_section_beside_a_hidden_row_tells_none(
     alone, beside = answers
     assert alone == beside
     assert alone is not None and not alone.items and not alone.unavailable
+    assert timing == ["app;dur=1", "app;dur=1"]
+
+
+class _QueueCH:
+    """A ClickHouse client over a namespace with no proposal the request is served. A read
+    of the memory or its history takes `hidden` rows its condition drops, and every read
+    answers no row. A statement reads 4 kB a row it reads, folded into the request as the
+    client folds a statement's summary."""
+
+    def __init__(self, hidden: int) -> None:
+        self.hidden = hidden
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        read = 1 + (self.hidden if "FROM loom.memory" in sql else 0)
+        request_work.note_ch_summary(
+            {"read_rows": read, "read_bytes": 4096 * read, "elapsed_ns": 1_000_000}
+        )
+        return []
+
+    async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
+        await self.query_all(sql, params)
+        return None
+
+
+@pytest.mark.parametrize(
+    "scope", [READS_A_SET, LEAVES_REMOVED_OUT], ids=["reads a set", "leaves removed rows out"]
+)
+async def test_a_proposals_section_beside_a_hidden_proposal_tells_none(
+    scope: LabelScope,
+    scope_of: Callable[[LabelScope], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `curator.status` call that asks for `proposals` counts the pending proposals and
+    those filed in the last 7 days over the namespace's rows and their history, a hidden
+    proposal's rows too: the answer and `Server-Timing` are the same with and without
+    it."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    scope_of(scope)
+
+    async def running(org: str, ns: str) -> Any:
+        return curator_status._Running("off", "off", None, None, [], False)
+
+    async def judged(org: str, ns: str, *, overridden: bool) -> Any:
+        return CuratorOpinions(), None
+
+    monkeypatch.setattr(curator_status, "_running", running)
+    monkeypatch.setattr(curator_status, "_judged", judged)
+    asked = CuratorStatusInput(org=ORG, namespace=NS, sections=["proposals"])
+    answers, timing = [], []
+    for hidden in (0, 1):
+        ch = _QueueCH(hidden)
+        monkeypatch.setattr(curator_store, "_default_client", lambda ch=ch: ch)
+        with _request():
+            answers.append((await curator_status._status(asked)).proposals)
+            timing.append(server_timing_header(1, narrowed=False))
+    alone, beside = answers
+    assert alone == beside
+    assert alone is not None and alone.pending == 0 and alone.filed_7d == 0
     assert timing == ["app;dur=1", "app;dur=1"]
 
 

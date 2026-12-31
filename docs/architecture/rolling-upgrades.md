@@ -30613,6 +30613,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_curator_status.py` check N's side; the mixed-version gate does not
       check this rule.
 
+1168. **The curator's proposal counts, its opinions and a request for opinions hold the
+      request's store figures back in their reads of memory** (no migration, no setting,
+      no wire field, no statement change; no stored row changes shape;
+      `curator.proposal_queue`, `curator.proposals_filed`, `curator.chosen_rows`,
+      `curator.opinion_rows`, `curator.opinion_texts`, `curator.publication_keys`). N
+      holds them back for each of these reads by the request's label scope, and where the
+      org may hold a labelled row, before the read looks at what it was asked for. So
+      under a label scope whose condition reads a label column, and under any scope in an
+      org that may hold a labelled row, a `curator.status` call that asks for
+      `proposals`, or for `opinions` in `assist` mode, and a `curator.opinions_request`
+      call carry no `ch` part in `Server-Timing` on N, and their ledger rows carry no
+      statement figures ([store figures](curator.md#store-figures)). N-1 carried them on
+      such a call unless another of its sections held them back. The answers are the same
+      on both, and a pass has no caller to hold figures back for. While both serve, the
+      same call can carry the part on one replica and not on the other. A rollback needs
+      no step. `tests/unit/test_reads_at_keys_store_figures.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
