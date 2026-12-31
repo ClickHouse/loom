@@ -26,6 +26,7 @@ from server.code.domain.index.state import (
     IndexState,
 )
 from server.core.datetimes import parse_iso_dt, to_naive_utc
+from server.core.errors import TIMEOUT_CODES, BackendTimeoutError
 from server.settings import settings
 
 STATE_PREFIX = "tier_health:"
@@ -350,10 +351,14 @@ _KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     # a hang-up alone: a refused unadvertised object prints it too, so after the pin test
     ("network", re.compile(r"the remote end hung up unexpectedly", re.IGNORECASE)),
+    # A Loom error is recorded with its code ahead of its message (`caller_text`,
+    # `error_text`), and the code is the stable part: the client's message for a statement
+    # cut at its deadline reads "exceeded 60 s", with a space before the unit.
     (
         "timeout",
         re.compile(
-            r"timed out after|exceeded \d+(?:\.\d+)?s|timeouterror|stopped by signal",
+            r"timed out after|exceeded \d+(?:\.\d+)?s|timeouterror|stopped by signal"
+            rf"|\b(?:{'|'.join(sorted(TIMEOUT_CODES))})\b",
             re.IGNORECASE,
         ),
     ),
@@ -642,6 +647,23 @@ def _egress_fix(text: str, at: str) -> str:
     )
 
 
+def _timeout_fix(text: str) -> str:
+    """The fix for a failure of kind `timeout`: a ClickHouse statement's class deadline
+    when the client cut one (its code is in the text), else the step's own limit."""
+    if BackendTimeoutError.code in text:
+        return (
+            "A ClickHouse statement of the step ran past its deadline; the error names the "
+            "statement's class, or the table of a mutation it waited for. The tier retries "
+            "every pass; if it keeps failing, check the cluster's load, or raise the class's "
+            "deadline: LOOM_CH_TIMEOUT_READ_S, LOOM_CH_TIMEOUT_WRITE_S or LOOM_CH_TIMEOUT_DDL_S."
+        )
+    return (
+        "The step exceeded its time limit; the error names the step. That step's "
+        "timeout setting raises it, or, for a run under entry-lock, the caller's own "
+        "time limit."
+    )
+
+
 def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
     """The one fix for a failure of `kind`, naming what the error names; with
     `name_where=False` the same fix without the host, repository or submodule."""
@@ -678,11 +700,7 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
     if kind == "network":
         return f"The host could not be reached{at}: check DNS, routes and the remote's status."
     if kind == "timeout":
-        return (
-            "The step exceeded its time limit; the error names the step. That step's "
-            "timeout setting raises it, or, for a run under entry-lock, the caller's own "
-            "time limit."
-        )
+        return _timeout_fix(text)
     if kind == "unknown" and "cannot read the free space" in text:
         return (
             "The tier could not read the free space of the path the error names: make it "

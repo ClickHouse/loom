@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
 from server.code.domain.index.repos import RepoConfig
+from server.core.errors import BackendTimeoutError
 
 # A script `node` runs, which no parser reads: no extension, a shebang naming no indexed
 # language, and bash does not parse it (`lang_detect.shell_by_content`).
@@ -44,6 +45,17 @@ def free_leases(monkeypatch: Any) -> None:
         yield None
 
     monkeypatch.setattr(leases, "cluster_lease", held)
+
+
+def deadline_error(cls: str) -> BackendTimeoutError:
+    """The error the ClickHouse client raises when a `cls` statement (read, write or ddl)
+    runs past its class deadline at the default bound (`CHClient._bounded`)."""
+    from server.settings import Settings
+
+    limit = float(Settings.model_fields[f"ch_timeout_{cls}_s"].default)
+    return BackendTimeoutError(
+        f"ClickHouse {cls} statement exceeded {limit:g} s", statement_class=cls, timeout_s=limit
+    )
 
 
 def repo_config(**overrides: Any) -> RepoConfig:
