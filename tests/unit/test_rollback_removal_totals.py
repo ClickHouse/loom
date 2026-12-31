@@ -350,8 +350,8 @@ async def test_a_version_hidden_under_a_readable_head_is_the_calls_in_both_names
 
 @pytest.mark.parametrize(
     ("scope", "apart", "left"),
-    [(_HIDES, False, True), (_HOLDS, False, False), (_HOLDS, True, True)],
-    ids=["unheld", "held", "held-in-the-pass"],
+    [(_HIDES, False, True), (_HOLDS, False, False), (_HIDES, True, True), (_HOLDS, True, True)],
+    ids=["unheld", "held", "unheld-in-the-pass", "held-in-the-pass"],
 )
 async def test_the_removes_of_the_namespace_leave_a_head_written_since_under_a_removal(
     monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope, apart: bool, left: bool
@@ -394,6 +394,180 @@ async def test_the_removes_of_the_namespace_leave_a_head_written_since_under_a_r
     )
     handler._count_applied(out, applied, seen_reinstate=0, applied_at=at)
     assert (out.remove, out.skipped_already_gone) == ((1, 1) if left else (2, 0))
+
+
+def _moved(monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope) -> tuple[Any, Any]:
+    """The apply of a plan of the namespace made at version 300: `back` and `kept_back` to
+    reinstate their version at 200, `out` and `kept_out` to remove. The heads of `back` and
+    `out` are now a version 301 that carries the removal the caller does not hold."""
+    world = _Applied(monkeypatch)
+    monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=scope))
+    plan = memory_rollback.svc.RollbackPlan()
+    for n, key in enumerate(("back", "kept_back", "out", "kept_out")):
+        moved = key in ("back", "out")
+        head = _row(_NS, key, 301 if moved else 300, f"{key} since" if moved else f"{key} now")
+        world.heads[key] = _carries(head) if moved else head
+        if key.endswith("back"):
+            then = _row(_NS, key, 200, f"{key} then")
+            world.versions[key, 200] = then.model_copy(update={"memory_id": f"{n:08d}-0000"})
+            action = memory_rollback.svc.RollbackAction("a", "-", "-", key, "reinstate", 300, 200)
+            plan.reinstate.append(action)
+        else:
+            plan.remove.append(
+                memory_rollback.svc.RollbackAction("a", "-", "-", key, "remove", 300, 0)
+            )
+    return world, plan
+
+
+async def _apply_and_count(world: Any, plan: Any) -> Any:
+    """The call's apply of `plan` and the counts it answers."""
+    from server.identity.api.models import NamespaceRollbackOutput
+
+    applied = memory_rollback.Applied(labels=[])
+    at = datetime(2026, 2, 1)
+    await memory_rollback.apply_rollback(
+        "o",
+        _NS,
+        plan,
+        applied_at=at,
+        ch=world.ch,
+        applied=applied,
+        checked=memory_rollback.Checked({}, 0),
+    )
+    out = NamespaceRollbackOutput(
+        dry_run=False,
+        as_of=datetime(2026, 1, 3),
+        version_at=0,
+        reinstate=len(plan.reinstate),
+        remove=len(plan.remove),
+    )
+    handler._count_applied(out, applied, seen_reinstate=0, applied_at=at)
+    return out
+
+
+@pytest.mark.parametrize("postgres", [False, True], ids=["written-since-the-plan", "unpublished"])
+@pytest.mark.parametrize(
+    ("scope", "exact"), [(_HIDES, True), (_HOLDS, False)], ids=["unheld", "held"]
+)
+async def test_the_calls_moves_of_the_namespace_leave_a_head_they_did_not_plan_from(
+    monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope, exact: bool, postgres: bool
+) -> None:
+    """`back` and `out` hold a head the plan did not read, carrying the removal the caller
+    does not hold: on ClickHouse written between the plan and the apply, or under Postgres a
+    revision ClickHouse did not publish before the call, which the apply reads from the
+    authority. Fails when the call of a caller who does not hold the removal writes over
+    either head, a reinstate as a remove, or does not count both as gone already; when its
+    writes do not check the heads again (`exact`); or when the call of a caller who holds the
+    removal, and so reads the namespace whole, leaves them."""
+    from server.memory.store import reads
+
+    world, plan = _moved(monkeypatch, scope)
+    if postgres:
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        monkeypatch.setattr(
+            store, "memory_rows_by_identity_keys", reads.memory_rows_by_identity_keys
+        )
+
+        async def _authority(keys: list, **_k: object) -> dict:
+            heads = {k: world.heads.get(k[-1]) for k in keys}
+            return {k: store.build_memory_version_row(h) for k, h in heads.items() if h}
+
+        async def _held(org: str, namespace: str, read: list) -> dict:
+            return {(str(h.memory_id), h.version): h for h in read}
+
+        monkeypatch.setattr(pg_memory, "heads_by_keys", _authority)
+        monkeypatch.setattr(pg_memory, "revisions_at", _held)
+    writes: list[tuple[list[tuple[str, int]], bool]] = []
+
+    async def _insert(
+        rows: list[dict[str, Any]],
+        read: list[Any],
+        *,
+        landed: Callable[[], Any] | None = None,
+        on_commit: Callable[[], None] | None = None,
+        exact: bool = False,
+        **_k: object,
+    ) -> int:
+        writes.append(
+            ([(r["memory_key"], h.version) for r, h in zip(rows, read, strict=True)], exact)
+        )
+        if on_commit is not None:
+            on_commit()
+        if landed is not None:
+            await landed()
+        return 0
+
+    monkeypatch.setattr(store, "insert_versions_over_heads", _insert)
+    out = await _apply_and_count(world, plan)
+    if exact:
+        assert writes == [([("kept_back", 300)], True), ([("kept_out", 300)], True)]
+        assert (out.reinstate, out.remove, out.skipped_already_gone) == (1, 1, 2)
+    else:
+        assert writes == [
+            ([("back", 301), ("kept_back", 300)], False),
+            ([("out", 301), ("kept_out", 300)], False),
+        ]
+        assert (out.reinstate, out.remove, out.skipped_already_gone) == (2, 2, 0)
+    assert out.skipped_no_head == 0
+
+
+@pytest.mark.parametrize(
+    ("scope", "exact"), [(_HIDES, True), (_HOLDS, False)], ids=["unheld", "held"]
+)
+async def test_a_head_written_after_the_apply_read_it_refuses_the_calls_exact_write(
+    monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope, exact: bool
+) -> None:
+    """On ClickHouse: `kept_out`'s head is the one the plan read when the apply reads it,
+    and a write carrying the removal lands before the call's tombstone. Fails when the
+    call of a caller who does not hold the removal writes the tombstone over that write,
+    which its fenced check of the heads refuses with 503 `ADMISSION_CONTENDED`, or when the
+    call of a caller who reads the namespace whole checks it."""
+    world, plan = _moved(monkeypatch, scope)
+    plan.reinstate.clear()
+    plan.remove[:] = [a for a in plan.remove if a.memory_key == "kept_out"]
+    read = store.memory_rows_by_identity_keys
+
+    async def _then_written(keys: list, **kw: object) -> dict:
+        heads = await read(keys, **kw)
+        world.heads["kept_out"] = _carries(_row(_NS, "kept_out", 301, "kept_out since"))
+        return heads
+
+    monkeypatch.setattr(store, "memory_rows_by_identity_keys", _then_written)
+    if exact:
+        with pytest.raises(pg_memory.AdmissionContendedError):
+            await _apply_and_count(world, plan)
+        assert world.inserted == []
+    else:
+        out = await _apply_and_count(world, plan)
+        assert (out.remove, [r["memory_key"] for r in world.inserted]) == (1, ["kept_out"])
+
+
+@pytest.mark.parametrize(
+    ("scope", "checked"),
+    [(_HIDES, ["kept_back"]), (_HOLDS, ["back", "kept_back"])],
+    ids=["unheld", "held"],
+)
+async def test_the_checks_before_writes_leave_out_a_key_the_apply_leaves(
+    monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope, checked: list[str]
+) -> None:
+    """`back`'s head is no longer the one the plan read and carries the removal the caller
+    does not hold. Fails when the checks before any write of a caller who does not hold the
+    removal check `back`'s row, which the apply leaves: a pattern that matches it would
+    refuse the rollback, counted and not named, where the same rollback without that head
+    names the key; or when those of a caller who reads the namespace whole leave it out."""
+    world, plan = _moved(monkeypatch, scope)
+    plan.remove.clear()
+    seen: list[str] = []
+
+    async def _enforce(rows: list[dict[str, Any]], **_k: object) -> None:
+        seen.extend(r["memory_key"] for r in rows)
+
+    monkeypatch.setattr(blacklist_guard, "enforce_rows", _enforce)
+    monkeypatch.setattr(blacklist_guard, "capture_policy", AsyncMock(return_value={}))
+    await memory_rollback.refuse_before_writes(
+        "o", [(_NS, plan)], applied_at=datetime(2026, 2, 1), ch=world.ch
+    )
+    assert seen == checked
 
 
 async def test_a_key_of_the_namespace_that_comes_into_the_callers_reads_is_counted_back(

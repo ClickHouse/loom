@@ -1418,8 +1418,8 @@ class NamespaceRollbackOutput(BaseModel):
     # Keys with history at as_of but no live row (hard-deleted): left alone.
     skipped_no_head: int = 0
     # Keys created after as_of that are already tombstoned; where the caller may not read
-    # every row, also a key whose head it reads is a delete over a version then it does not
-    # read, or one to remove whose head was written since the call read it.
+    # every row, also a key whose readable head deletes a version at as_of hidden from the
+    # caller, or whose head was written after the call read it.
     skipped_already_gone: int = 0
     # Keys left as they are: a person pinned or verified the memory, and the namespace's
     # `memory_protection` lets only a person's own call change one.

@@ -2572,12 +2572,13 @@ those keys and is counted within the bound as they are, the sample lists every n
 in key order, and the call tombstones its head under the head's label as it tombstones a
 key created since (`rollback.plan_rollback`), so its row, the `memory.revision` row that
 row commits under the Postgres authority, its webhook and what `memory.history` lists the
-caller are those of a key created since. A head written since the call read it, whatever
-its label, is left and counted under `skipped_already_gone`, for this key and a key
-created since alike (`namespace_rollback._remove`), so the call tombstones no head the
-caller does not read. The version then is not written back over that head. The key's head
-would then be one the caller does not read, and a hidden head drops its key from the
-caller's history, its reads at a past time and the change feed
+caller are those of a key created since. The call writes each key of such a name only over
+the head its plan read: a head written since, whatever its label, is left and counted
+under `skipped_already_gone`, for this key, a key created since and a key to reinstate
+alike (`namespace_rollback.apply_rollback`), so the call writes over no head the caller
+does not read. The version then is not written back over that head. The key's head would
+then be one the caller does not read, and a hidden head drops its key from the caller's
+history, its reads at a past time and the change feed
 ([reading labelled rows](#reading-labelled-rows)), where a key created since lists its
 delete; that version's `memory.revision` row, labelled as the version is, would be one the
 caller is not served where it is served the delete of a key created since. One head serves
@@ -2645,18 +2646,17 @@ its journal row, and the plan of what it reads misses none of the caller's commi
 writes. A revision the caller does not read that ClickHouse lacks is published before the
 pass reads it (below), so the counts of a key of which the caller reads one row follow
 what ClickHouse held when the plan read it, as they would had that write come after the
-call. Such a revision is not in the plan either: when it revised a key the caller sees
-change, the call writes over the head it read, and the commit of that batch refuses with
-503 `ADMISSION_CONTENDED` after the batches before it landed; the rollback sent again
-plans from the head ClickHouse then holds and finishes. The call does not leave such a key
-to the pass, since only a read of the revision it does not read would tell it which key
-that is. A second race remains under either authority: the call's reinstates in a name
-whose rows the caller may not read whole are not exact, as its removes there are
-(`namespace_rollback._remove`). A head written between the plan and the apply at a key the
-call reinstates, carrying a label or a removal the caller does not hold, is written over
-by the call, and whether that head is protected (counted under `skipped_protected`) or a
-blacklist sweep's tombstone (a 422 from `namespace_rollback._refuse_swept`) then decides
-what the call answers.
+call. Such a revision is not in the plan either, but the apply reads each head from the
+authority: at a key the call reinstates or removes in a name whose rows the caller may not
+read whole, that head is not the one the plan read, so the call leaves the key and counts
+it under `skipped_already_gone`, as it does a head written between the plan and the apply
+(`namespace_rollback.apply_rollback`). The checks before any write leave such a key out
+too (`namespace_rollback.refuse_before_writes`), so neither a refusal nor what it names
+follows that head. The write checks each head again, under its fences on ClickHouse as the
+Postgres commit does, so a head written after the apply read it refuses the batch with 503
+`ADMISSION_CONTENDED` after the batches before it landed, whatever its label; the rollback
+sent again plans from the new head. In a name the caller reads whole, whose rows it all
+reads, the call writes over the head it reads.
 
 The keys whose head the caller does not read, those that come into its reads among them,
 are written once the call has answered, by `namespace_rollback.roll_back_apart`: a task of

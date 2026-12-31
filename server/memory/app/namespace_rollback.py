@@ -18,12 +18,13 @@ their head and their version as of the instant (`change_rows`, `earliest_version
 bound of those whose rows it reads whole (`bounded`); the reads that judge the others run as
 private work (`_unseen`). The call writes every key whose head the caller reads: a key whose
 version then it does not read is tombstoned under its head's label, as a key created since
-is, and of such a name a key to remove whose head was written since the plan is left as one
-gone already, whatever label that head carries (`_remove`). The keys whose head the caller
-does not read are written after the answer, apart and as private work too, page by page to
-the last, and nothing the call answers, counts or audits for its caller depends on what is
-checked or found there (`roll_back_apart`). Under Postgres the call waits for the
-publication of what the caller reads alone, and the pass for the rest (`wait_published`)."""
+is. Of such a name the call writes each key only over the head its plan read, a reinstate as
+a remove: a head written since, whatever label it carries, is left as one gone already
+(`apply_rollback`). The keys whose head the caller does not read are written after the
+answer, apart and as private work too, page by page to the last, and nothing the call
+answers, counts or audits for its caller depends on what is checked or found there
+(`roll_back_apart`). Under Postgres the call waits for the publication of what the caller
+reads alone, and the pass for the rest (`wait_published`)."""
 
 from __future__ import annotations
 
@@ -102,10 +103,9 @@ async def wait_published(org: str, namespace: str, *, documents: bool) -> None:
     LOOM_PG_PROJECTION_WAIT_MS from before the waits, bounds both, and the read that finds
     the revisions the caller reads does not count toward it. The pass waits for the others
     before it reads them (`_wait_apart`). A revision the caller does not read that
-    ClickHouse lacks is not in the plan: when it revised a key the caller sees change, the
-    call writes over the head it read, and the commit of that batch refuses (503
-    ADMISSION_CONTENDED) after the batches before it landed; the rollback sent again plans
-    from the head ClickHouse then holds."""
+    ClickHouse lacks is not in the plan, but the apply reads each head from the authority:
+    at a key the call writes, that head is not the one the plan read, so the call leaves the
+    key as gone already (`apply_rollback`)."""
     from server.memory.app.search import pg_validation
 
     if not pg.enabled():
@@ -494,7 +494,10 @@ async def refuse_before_writes(
     blacklist entry or a forget refuses one: a refused row the caller may not read is
     counted and not named (`RefusedRows.unread`). Returns the policy it captured, which the
     apply pass commits under while it reads current heads afresh, with the regex work before
-    the check and those unread identities (`Checked`)."""
+    the check and those unread identities (`Checked`). Of a name whose rows the caller may
+    not read whole, a key whose head is no longer the one the plan read is not checked: the
+    apply leaves it (`apply_rollback`), so neither the refusal nor what it names depends on
+    that head."""
     from server.memory.app import blacklist_guard
 
     spent = blacklist_guard.regex_work_spent()
@@ -505,15 +508,16 @@ async def refuse_before_writes(
     blacklisted = blacklist_guard.Blacklisted(RefusedRows(unread=unread))
     forgotten = RefusedRows(unread=unread)
     for namespace, plan in plans:
-        scope = (
-            await label_scope.scope(org, [naming.target_of(namespace)])
-            if plan.reinstate and await leaves_out(org, namespace)
-            else None
-        )
+        exact = bool(plan.reinstate) and await leaves_out(org, namespace)
+        scope = await label_scope.scope(org, [naming.target_of(namespace)]) if exact else None
         for start in range(0, len(plan.reinstate), _INSERT_BATCH):
-            pairs = await _reinstated_in_plan_order(
-                org, namespace, plan.reinstate[start : start + _INSERT_BATCH], ch=ch
-            )
+            part = plan.reinstate[start : start + _INSERT_BATCH]
+            unmoved = _planned(org, namespace, part, exact=exact)
+            pairs = [
+                (h, head)
+                for h, head in await _reinstated_in_plan_order(org, namespace, part, ch=ch)
+                if unmoved(head)
+            ]
             if scope is not None:
                 unread |= {
                     store.identity_key(h) for h, head in pairs if not _admitted(scope, h, head)
@@ -546,24 +550,30 @@ async def apply_rollback(
     heads read just before it (`_write`), with a stub embedding row per touched key for the
     worker to drain. A row that is not embedded ('high', or a non-searchable type) gets no
     stub: its excerpt would carry the value into search. Counts in `applied` what landed,
-    batch by batch: a key erased since the plan is not reinstated, one deleted since is not
-    removed again but is reinstated, unless the deletion refuses the text, one of a name
-    whose rows the caller may not read whole whose head was written since is not removed
-    (`_remove`), and one protected since stays (`protection_gate.rejudged`). `checked` is
+    batch by batch: a key erased since the plan is not reinstated, one protected since stays
+    (`protection_gate.rejudged`), and in a name the caller reads whole, one deleted since is
+    not removed again but is reinstated, unless the deletion refuses the text. `checked` is
     what `refuse_before_writes` answered for a check of this plan beside the others of one
     rollback, so a refusal comes before any of them writes.
 
-    `apart`: the keys the caller is not told of (`roll_back_apart`). A key whose head is
-    no longer the one the plan read (`version_from`), compared with the head the batch
-    reads, is left, and a row written over a head a blacklist sweep deleted that a pattern
-    matches is left out without a hit or a refusal (`_unswept`). Nothing is logged here:
-    the handler logs the counts it answers, once."""
+    In the pass (`apart`, the keys the caller is not told of, `roll_back_apart`), and in
+    the call of a name whose rows the caller may not read whole (`leaves_out`), each move is
+    exact: a key whose head is no longer the one the plan read (`version_from`), compared
+    with the head the batch reads from the authority, is left, counted as one gone already
+    (`Applied.reinstate_moved`, the handler's count of removes), since that head may carry a
+    label or a removal the caller does not hold, which the row written over it would carry
+    too; and the write checks those heads again, under the fences on ClickHouse as the
+    Postgres commit does, a head written since its read refusing the batch with 503
+    ADMISSION_CONTENDED. In the pass, a row written over a head a blacklist sweep deleted
+    that a pattern matches is left out without a hit or a refusal (`_unswept`). Nothing is
+    logged here: the handler logs the counts it answers, once."""
     from server.embedding import get_embedder
     from server.memory.domain.excerpt import build_excerpt
     from server.memory.domain.memory_types import is_embedded
     from server.memory.domain.trust import attests
 
     embedder = get_embedder()
+    exact = apart or await leaves_out(org, namespace)
     # Empty: the insert gives it the width its coded column takes.
     stub_vector: list[float] = []
 
@@ -623,12 +633,9 @@ async def apply_rollback(
         leaves = await protection_gate.skipper(org, namespace, "text", ch=ch)
         batch: list[_Planned] = []
         # Without the keys erased since the plan: a rollback never brings one back.
-        unmoved = _planned(org, namespace, part, exact=apart)
-        found = [
-            (h, head)
-            for h, head in await _reinstated_in_plan_order(org, namespace, part, ch=ch)
-            if unmoved(head)
-        ]
+        unmoved = _planned(org, namespace, part, exact=exact)
+        pairs = await _reinstated_in_plan_order(org, namespace, part, ch=ch)
+        found = [(h, head) for h, head in pairs if unmoved(head)]
         reinstated: list[tuple[store.MemoryRow, store.MemoryRow]] = []
         kept: list[tuple[store.MemoryRow, store.MemoryRow]] = []
         for h, head in found:
@@ -670,8 +677,10 @@ async def apply_rollback(
             ch=ch,
             landed=_landed(applied, batch, applied.add_reinstated),
             policy=checked.policy,
+            exact=exact,
         )
         # Counted once the batch landed: a commit refused runs it again from its read.
+        applied.reinstate_moved += len(pairs) - len(found)
         applied.reinstate_protected += len(kept)
         applied.noted(*(row for pair in kept for row in pair))
         applied.leave(*((p.row, p.head) for p in swept))
@@ -690,7 +699,7 @@ async def apply_rollback(
                 applied_at=applied_at,
                 applied=applied,
                 stub=_stub,
-                apart=apart,
+                exact=exact,
                 ch=ch,
             )
         )
@@ -725,21 +734,20 @@ async def _remove(
     applied_at: datetime,
     applied: Applied,
     stub: Callable[..., dict[str, Any]],
-    apart: bool,
+    exact: bool,
     ch: Any,
 ) -> None:
     """Each key of `part` is tombstoned (`apply_rollback`), with its `stub` embedding row
     when it is embedded: a key born after `as_of`, and of a name whose rows the caller may
     not read whole (`leaves_out`) also one that goes out of the caller's reads or, in the
-    pass (`apart`), one whose version then is a delete the caller reads. In the pass, and of
-    such a name in the call, a head other than the one the plan read is left, as one gone
-    already: it may carry a label the caller does not read, which the tombstone would carry
-    too."""
+    pass, one whose version then is a delete the caller reads. With `exact`, a head other
+    than the one the plan read is left, as one gone already, and the write checks the heads
+    it read again."""
     from server.memory.domain.memory_types import is_embedded
 
     leaves = await protection_gate.skipper(org, namespace, "delete", ch=ch)
     # Their live heads now, read current as the reinstated ones are; one gone is left.
-    unmoved = _planned(org, namespace, part, exact=apart or await leaves_out(org, namespace))
+    unmoved = _planned(org, namespace, part, exact=exact)
     heads = {
         k: head
         for k, head in (
@@ -762,7 +770,7 @@ async def _remove(
         embedded = is_embedded(head.memory_type, head.sensitivity)
         tombstone = stub(head, version=new_version, tombstoned_at=applied_at) if embedded else None
         batch.append(_Planned(row, head, "memory.tombstoned", tombstone))
-    await _write(batch, ch=ch, landed=_landed(applied, batch, applied.add_removed))
+    await _write(batch, ch=ch, landed=_landed(applied, batch, applied.add_removed), exact=exact)
     applied.remove_protected += len(kept)
     applied.noted(*kept)
 
@@ -770,15 +778,18 @@ async def _remove(
 @dataclass
 class Applied:
     """The keys a rollback reinstated and removed so far, those of each part of the plan it
-    left because they turned protected since, and, of a pass (`roll_back_apart`), those a
-    check left as they were (`left`). With `labels`, also the label entry of each row
-    written, left or kept protected and of each head it was written over or left on, once
-    each (`audit_label.label_of`): those its audit row carries."""
+    left because they turned protected since, the keys to reinstate it left because
+    their head was written since the plan (`reinstate_moved`, with an exact apply), and,
+    of a pass (`roll_back_apart`), those a check left as they were (`left`). With
+    `labels`, also the label entry of each row written, left or kept protected and of
+    each head it was written over or left on, once each (`audit_label.label_of`): those
+    its audit row carries."""
 
     reinstated: int = 0
     removed: int = 0
     reinstate_protected: int = 0
     remove_protected: int = 0
+    reinstate_moved: int = 0
     left: int = 0
     labels: list[dict[str, Any]] | None = None
 
@@ -824,11 +835,14 @@ async def _write(
     ch: Any,
     landed: Callable[[int], None],
     policy: Mapping[tuple[str, str], int] | None = None,
+    exact: bool = False,
 ) -> None:
     """Commit the batch over its heads; `landed` counts and announces it, `_follow_ups`
     retires and fences (ClickHouse) and inserts its stubs; under Postgres the publish
     retires the vectors and sends the live keys' stubs, and `fenced_once_committed`
-    fences the batch's 'high' rows."""
+    fences the batch's 'high' rows. With `exact`, a ClickHouse insert checks each head again
+    under its fences, as the Postgres commit always does, and a moved one refuses the batch
+    with 503 ADMISSION_CONTENDED."""
     from server.memory.app.high_fence import fence_high, fenced_once_committed
 
     unembedded = [p.row for p in batch if p.stub is None]
@@ -875,6 +889,7 @@ async def _write(
             sources=[p.source for p in batch if p.source is not None],
             policy=policy,
             on_commit=answer.mark_committed,
+            exact=exact,
             # A hypothesis row brought back holds its old version's status tags.
             reinstates=True,
         )

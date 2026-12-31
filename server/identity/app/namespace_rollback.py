@@ -123,13 +123,20 @@ def _count_applied(
 ) -> None:
     """The answer's counts once applied: what landed, and the keys that come into the
     caller's reads (`seen_reinstate`), which the pass writes. A key erased, deleted or
-    protected since the plan was left as the plan leaves one, and so was a key to remove of
-    a name whose rows the caller may not read whole (`namespace_rollback.leaves_out`) whose
-    head was written since, whatever its label or removals: gone already."""
+    protected since the plan was left as the plan leaves one, and so was a key of a name
+    whose rows the caller may not read whole (`namespace_rollback.leaves_out`), to
+    reinstate or to remove, whose head was written since, whatever its label or removals:
+    gone already."""
     out.skipped_no_head += (
-        out.reinstate - seen_reinstate - applied.reinstated - applied.reinstate_protected
+        out.reinstate
+        - seen_reinstate
+        - applied.reinstated
+        - applied.reinstate_protected
+        - applied.reinstate_moved
     )
-    out.skipped_already_gone += out.remove - applied.removed - applied.remove_protected
+    out.skipped_already_gone += (
+        applied.reinstate_moved + out.remove - applied.removed - applied.remove_protected
+    )
     out.skipped_protected += applied.reinstate_protected + applied.remove_protected
     out.reinstate = applied.reinstated + seen_reinstate
     out.remove = applied.removed

@@ -1409,9 +1409,12 @@ version it was written over, and the rollback's audit row names who rolled back
   that version without the administrator role cannot run the rollback, and no other op
   writes that version back.
 - In the shadow, and in the namespace when the caller's reads of it leave rows out, the
-  call deletes a key created after `as_of`, or one that goes out of the caller's reads,
-  only over the live row it read: a live row written since, whatever its label, is left
-  and counts under `skipped_already_gone`.
+  call writes a key, to delete or to set back, only over the live row it read: a live row
+  written since, whatever its label, is left and counts under `skipped_already_gone`.
+  Under the Postgres authority that covers a write committed before the call that
+  ClickHouse did not hold yet when the call read the history. A live row written after the
+  call read it again stops the write with 503 `ADMISSION_CONTENDED` after its earlier
+  batches landed: send the same rollback again to finish it.
 - A key whose live row the caller reads is a delete over a version at `as_of` it does not
   read is gone already, as a key created after `as_of` and deleted since is: it counts
   under `skipped_already_gone`, takes no place in `max_keys` and is not written.
@@ -1468,11 +1471,9 @@ version it was written over, and the rollback's audit row names who rolled back
   namespace the caller reads whole is waited for whole: on self-managed replicas a
   captured chunk written there can still hold the call or make it answer 503. A write to a
   row the caller does not read that was committed before the call, at a key the caller
-  sees change, and that ClickHouse does not hold yet, can stop the apply with 503
-  `ADMISSION_CONTENDED` after its earlier batches landed: send the same rollback again to
-  finish it. The writes made after the call first wait, up to a minute, for every
-  committed write to the namespace or shadow they write, and write nothing when that wait
-  runs out.
+  sees change, and that ClickHouse does not hold yet, leaves that key as one gone already
+  (above). The writes made after the call first wait, up to a minute, for every committed
+  write to the namespace or shadow they write, and write nothing when that wait runs out.
 - An applied rollback's `Server-Timing` has no `ch` or `pg` part, and its ledger row no
   statement figures: the apply reads each live row again as it writes, whatever label a
   row written since the plan carries.
