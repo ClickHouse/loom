@@ -8,15 +8,14 @@ not served. Every statement on the link table runs on clickhouse-local."""
 
 from __future__ import annotations
 
-from typing import Any
-
 import pytest
 
 from server.core import label_scope
-from server.core.label_scope import LabelScope
-from server.memory.api.models_temporal import MemoryBacklinksInput
-from server.memory.app import curation
+from server.core.label_scope import LabelScope, RequestedRow
 from tests.unit.clickhouse_local import CLICKHOUSE, RecordedCH, ddl
+
+# The evidence count `memory.backlinks` answers for `home`, its key served.
+from tests.unit.test_source_links_latest_row import _backlinks as _count
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -27,6 +26,8 @@ SHADOW = "ns~derived"
 READ, UNREAD, KEPT = 7, 8, 9
 # A removal entry the caller does not hold.
 REMOVED = "finance#0:default_label"
+# The writer of alice's rows.
+ALICE_ACTOR = "human:alice@x.io"
 
 ALICE = "00000000-0000-0000-0000-0000000000a1"
 BOB = "00000000-0000-0000-0000-0000000000b1"
@@ -110,31 +111,6 @@ def _labels(monkeypatch: pytest.MonkeyPatch, scope: LabelScope | None = None) ->
     monkeypatch.setattr(label_scope, "_loader", loader)
 
 
-class _LinksOnly:
-    """A client that runs each statement on the link table on `ch` and answers every other
-    read of `memory.backlinks` with no rows."""
-
-    def __init__(self, ch: RecordedCH) -> None:
-        self.ch = ch
-
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
-        if "loom.memory_belief_sources" in sql:
-            return await self.ch.query_all(sql, params)
-        return []
-
-
-async def _count(monkeypatch: pytest.MonkeyPatch, ch: RecordedCH) -> int:
-    """The evidence count `memory.backlinks` answers for `home`, its key served."""
-
-    async def served(org: str, namespace: str, keys: Any) -> set[str]:
-        return set()
-
-    monkeypatch.setattr(curation, "unserved_ends", served)
-    monkeypatch.setattr("server.core.ch.get_client", lambda: _LinksOnly(ch))
-    asked = MemoryBacklinksInput(org="o", namespace=NS, agent="a", memory_key="home")
-    return (await curation.handle_memory_backlinks(asked)).evidence_count
-
-
 async def test_rows_of_the_key_the_caller_is_not_served_change_no_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -190,3 +166,71 @@ async def test_a_deleted_memory_counts_no_link(monkeypatch: pytest.MonkeyPatch) 
         _link(NS, BOB, 4),
     )
     assert await _count(monkeypatch, ch) == 1
+
+
+# Alice's labelled row of `home` in the shadow, under the set `READ`, linked to a turn there,
+# beside bob's row in the namespace, which every caller reads, linked to a turn of its own.
+LABELLED = (
+    _memory(SHADOW, "alice", ALICE, READ),
+    _link(SHADOW, ALICE, 3),
+    _memory(NS, "bob", BOB),
+    _link(NS, BOB, 4),
+)
+# An open publication request of alice's labelled row naming the caller, which a read of the
+# live heads lets in (`label_scope.REQUESTED_TABLES`) and no search or count serves.
+REQUEST = RequestedRow(ALICE, READ, "b" * 64, NS)
+# The caller's labels and what the key counts under them: the shadow's set read on any row,
+# read on the rows the caller wrote alone, read on the rows another writer wrote alone, an
+# open request alone, and no set of the shadow.
+FORMS = {
+    "reading": (LabelScope(targets=(NS,), shadows={SHADOW: (READ,)}), 2),
+    "own": (
+        LabelScope(targets=(NS,), own_only={SHADOW: frozenset({READ})}, own_actor=ALICE_ACTOR),
+        2,
+    ),
+    "others": (
+        LabelScope(targets=(NS,), own_only={SHADOW: frozenset({READ})}, own_actor="human:x@x.io"),
+        1,
+    ),
+    "requested": (LabelScope(targets=(NS,), requested={SHADOW: (REQUEST,)}), 1),
+    "none": (LabelScope(targets=(NS,)), 1),
+}
+
+
+@pytest.mark.parametrize("form", sorted(FORMS))
+async def test_a_labelled_memory_counts_for_a_caller_its_set_admits_alone(
+    monkeypatch: pytest.MonkeyPatch, form: str
+) -> None:
+    """Alice's labelled row counts its link for a caller whose labels read its set, on any
+    row or on the rows the caller wrote alone, as the search legs serve it, and for no
+    other caller, an open publication request naming the caller included. Fails under `own`
+    when the condition tells no row the caller wrote from another's, and under `requested`
+    when it lets in the version an open request names, which a read that groups versions
+    cannot name."""
+    scope, links = FORMS[form]
+    _labels(monkeypatch, scope)
+    assert await _count(monkeypatch, RecordedCH(*TABLES, *LABELLED)) == links
+
+
+@pytest.mark.parametrize("owner", [True, False])
+async def test_a_kept_version_counts_its_links_for_its_owner_alone(
+    monkeypatch: pytest.MonkeyPatch, owner: bool
+) -> None:
+    """Dave's kept version of his row is stored in the shadow under the row's identity and
+    id, under a kept set of his person, with a link of its own there; the shared version in
+    the namespace has its own link. Dave, who reads his kept set, counts both turns; another
+    caller counts the shared version's turn alone. Fails when the count reads the
+    namespace's links alone, which leaves out the kept version's turn for dave, or reads
+    the shadow's links by key, which counts it for everyone."""
+    _labels(
+        monkeypatch,
+        LabelScope(targets=(NS,), shadows={SHADOW: (KEPT,)} if owner else {}),
+    )
+    ch = RecordedCH(
+        *TABLES,
+        _memory(NS, "dave", DAVE),
+        _link(NS, DAVE, 8),
+        _memory(SHADOW, "dave", DAVE, KEPT, version=2),
+        _link(SHADOW, DAVE, 6),
+    )
+    assert await _count(monkeypatch, ch) == (2 if owner else 1)
