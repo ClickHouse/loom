@@ -309,11 +309,11 @@ CARRIED_OUTCOME_TEXT: Final = (
 # The reason of memory.move's refusal of a value its row's readers would not all read.
 RENAMED_READERS: Final = "renamed_readers"
 RENAMED_READERS_TEXT: Final = (
-    "This move was refused: with its value, the moved row would be read by other readers "
-    "than the row it renames, which the move retires: kept for one person or withheld for "
-    "its writer where that row is not, shared where that row is kept, or filed under "
-    "another user. Nothing was stored; save the value with memory.set, or move the row "
-    "without a value."
+    "This move was refused: with its value, tags or entities, the moved row would be read "
+    "by other readers than the row it renames, which the move retires: kept for one person "
+    "or withheld for its writer where that row is not, shared where that row is kept, or "
+    "filed under another user. Nothing was stored; save the content with memory.set, or "
+    "move the row without a value, tags or entities."
 )
 KEPT_BESIDE_SHARED_TEXT: Final = (
     "This write would be stored where another version of the key is kept apart from it: "
@@ -1790,9 +1790,23 @@ def refuse_renamed_readers(
     as a bot reading for them labels it, is stored in place of the row as memory.set over
     its key stores it. 422 `renamed_readers` (`RENAMED_READERS_TEXT`), as a move without a
     value is refused another outcome than its row's (`_carried_over`); nothing is stored."""
-    entries = label.entries if label is not None else ()
-    if user_id != renamed_user or _kept_entries(entries) != _kept_entries(renamed[0]):
+    if not same_readers(label, user_id, renamed, renamed_user):
         raise ValidationError(RENAMED_READERS_TEXT, reason=RENAMED_READERS)
+
+
+def same_readers(
+    label: LabelSet | None, user_id: str, renamed: RowLabel, renamed_user: str
+) -> bool:
+    """Whether a row stored with `label` under `user_id`, in place of the row labelled
+    `renamed` under `renamed_user` (a move's, a revision's), keeps that row's side: the
+    user it is filed under and its kept entries, a person's or a writer identity's, which
+    decide whether it is kept for someone or read as the shared version. The rest of
+    `label` is not compared: the namespace entries, the items and a person entry
+    (`user:<person>/<family>`) joined to it only narrow who among those readers is served
+    it, as any label does, and a person entry alone changes neither the user nor the kept
+    entries under that person's user (`refuse_renamed_readers`)."""
+    entries = label.entries if label is not None else ()
+    return user_id == renamed_user and _kept_entries(entries) == _kept_entries(renamed[0])
 
 
 def _kept_entries(entries: Iterable[str]) -> frozenset[str]:
@@ -1940,14 +1954,16 @@ def per_item_applied(labels: Iterable[LabelSet | None]) -> list[Applied] | None:
     return None
 
 
-async def person_user(ctx: WriteContext, label: LabelSet, requested: str) -> str:
+async def person_user(
+    ctx: WriteContext, label: LabelSet, requested: str, *, text: str = PERSON_ENTRY_USER_TEXT
+) -> str:
     """The user a write of `label` stores: the person of its person entry, by their login
     handle as the directory spells it, so a user erasure under that handle reaches the row;
-    '' when it holds none. Raises 422 `person_entry_user` when the request named another
-    concrete user, compared in any case; an address is read as the handle the directory
-    ties it to. Raises 503 when the directory cannot be read, or its read of the person's
-    handle ended at its bound with none (`_stored_handle`): the row is stored under no
-    other spelling."""
+    '' when it holds none. Raises 422 `person_entry_user` (`text`) when the request named
+    another concrete user, compared in any case; an address is read as the handle the
+    directory ties it to. Raises 503 when the directory cannot be read, or its read of the
+    person's handle ended at its bound with none (`_stored_handle`): the row is stored
+    under no other spelling."""
     person = label.person
     if not person:
         return ""
@@ -1958,7 +1974,7 @@ async def person_user(ctx: WriteContext, label: LabelSet, requested: str) -> str
         handle.lower()
     ):
         return handle
-    raise ValidationError(PERSON_ENTRY_USER_TEXT, reason="person_entry_user")
+    raise ValidationError(text, reason="person_entry_user")
 
 
 async def _stored_handle(ctx: WriteContext, person: str) -> str:
