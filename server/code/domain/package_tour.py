@@ -30,7 +30,13 @@ def production(path: str) -> bool:
     return (
         path.endswith((".py", ".go"))
         and not path.endswith((".pb.go", "_test.go"))
-        and "testdata" not in path.split("/")
+        and not (
+            path.endswith(".go")
+            and any(
+                segment == "testdata" or segment.startswith(("_", "."))
+                for segment in path.split("/")
+            )
+        )
         and path.isprintable()
         and not is_test_path(path)
         and not is_ci_or_docs_path(path)

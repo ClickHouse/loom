@@ -156,13 +156,15 @@ The map uses the indexed revision. Check local changes before editing.
 When there is no JavaScript or TypeScript entry, Loom looks for Python
 commands and library functions. It resolves command declarations in
 `pyproject.toml`, `setup.cfg` and `setup.py` against the package's source roots.
-Each path pairs a call to an implementation with a test that calls either
-function. The index must contain both calls and their definitions. The map
+For Go, Loom uses the module paths and local replacements in `go.mod` to
+find commands and exported library functions and methods. A mixed repository
+can show paths from both Python and Go. Each path pairs a call to an
+implementation with a test that calls either function. The index must contain both calls and their definitions. The map
 omits paths that lack numbered source or exceed the budget.
 
 A root map with file counts and no summary text can also show a short example.
 Loom looks for a ranked JavaScript or TypeScript entry and a test linked by
-an indexed import. For a ranked Python file it looks for the same pair of
+an indexed import. For a ranked Python or Go file it looks for the same pair of
 calls as in the full tour. If shorter count labels make room for the example,
 the map shows it and keeps the file order and counts. Check the
 arguments and assertions in the test before relying on its title.
