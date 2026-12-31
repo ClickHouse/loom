@@ -31770,9 +31770,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       turn that N-1 serves gets that answer, and N reads the record only for the turn
       whose claim wrote it, so a turn N-1 claimed gets it from N too. N's worker reads
       both answers: an entry answered `failed` for its own document is counted, and a call
-      that ends at one has the rest sent again, whole after the first stop and then
-      halving and doubling, as does an N-1 worker, which lists no word. While both builds
-      serve, such calls still cost up to about twice as many calls as refused entries. The
+      that stops at one has the rest sent again, whole after the first stop and then
+      halving and doubling, which costs up to about four times as many calls as refused
+      entries. An N-1 worker lists no word and sends the rest whole after every stop, a
+      call more for each refused entry, each carrying every entry left. The
       claim's `features` description is the only wire change. A rollback leaves the
       record in the sync state, which N-1 reads nowhere and keeps; it names a holder no
       later turn has, and N's next claim drops it.

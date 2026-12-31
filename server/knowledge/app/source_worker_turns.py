@@ -1129,7 +1129,7 @@ async def _qualify_noted(
     *,
     claimed_at: datetime,
     members: bool,
-    past: bool = False,
+    past: bool,
 ) -> None:
     """Record in the sync state the qualification `qualify` the new turn `claim`, claimed
     at `claimed_at`, runs when it names an access probe (`TURN_KEY`) or binds the

@@ -1770,9 +1770,10 @@ type's bytes after them, a document type extracted once no other writer holds it
 address and the source's cap admits its copy, or may once the keep-out read retires a
 copy of the batch (a `put` of the original checks both before its extraction), one read
 of the person erasures' keep-out entries, one screen of every text, and then, entry by
-entry, the address another writer holds, the source's cap (each new copy of the call
-that its label admits counted, the turn's access probe never, as for `put`), the
-`unchanged` rule and the entry's label. Each run of entries after a thread takes its own keep-out read and
+entry, the address another writer holds, the source's cap (each new copy
+of the call that its label admits counted, the turn's access probe never,
+as for `put`), the `unchanged` rule and the entry's label. Each run of
+entries after a thread takes its own keep-out read and
 screen. A copy a person erasure's keep-out holds is retired when the keep-out entries
 are read, as a `put` retires it before its screen, and stays retired when an earlier
 entry then ends the batch: its entry answers `not_attempted`, and `unchanged` when the
@@ -1833,8 +1834,9 @@ entry answered `BATCH_SPLIT`, is sent again in halves until the entry at fault g
 alone and is counted as its `put` would be. An entry answered `failed` with a code that
 names its own document is counted `failed`, as its `put` would be. Every claim lists
 `batch_past_refusals`, so a server that reads the word answers the rest of the call past
-such an entry, and one send of the queue costs one call however many it refuses. A
-server that ends the call there (an earlier build) gets the rest in the next call, whole
+such an entry, and one send of the queue costs one call however many it refuses
+before the bulk write's checks. A server that ends the call there (an earlier
+build) gets the rest in the next call, whole
 after the first such stop in one send of the queue. After a later one the next call
 takes half of what its call left, and each call answered whole lets the next take twice
 as many: such a server decides every entry of a call before it answers the first that

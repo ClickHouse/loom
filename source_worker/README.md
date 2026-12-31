@@ -1445,9 +1445,9 @@ after that wait, and a second wait in the same send, or one that would end after
 the turn stops reading, ends the turn as a rate limit does. No batch but a
 send's first goes after the turn stops reading, and none at all once a batch of
 the turn was answered after that: the next turn reads what was not sent. Against
-a server that answers the op 404, or a claim that does not list the word, the
-turn sends one `knowledge.source.worker.put` a document, none after the turn's
-deadline.
+a server that answers the op 404, or a claim answer whose `server_features` does
+not list `put_batch`, the turn sends one `knowledge.source.worker.put` a
+document, none after the turn's deadline.
 
 The process reads one settings file, named by the environment variable
 `LOOM_SOURCE_SYNC_CONFIG`. It is a JSON object; an unknown or repeated key

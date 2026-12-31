@@ -9,11 +9,13 @@ The entries are taken in order and the call stops at the first one that fails: t
 entry answers `failed` with the code a put of it alone would be refused with, every
 later entry answers `not_attempted`, and nothing of those is written. A turn whose
 claim listed `batch_past_refusals` (`turns.past_refusals`) goes on past an entry that
-the plan, the screen, the address, the copy cap check or the label refuses for its own
-document (`ALONE_CODES`, no wait): the entry answers its failure, as its put would be
-refused, nothing of it is written, it takes none of the source's room, and every other
-entry is planned, screened, labelled and written once, as in a call that held no such
-entry. A refusal of the bulk write's own checks still ends the call. An entry is
+its plan, the screen, its address check, its label or a thread's own write refuses for
+its own document (`ALONE_CODES`, no wait): the entry answers its failure, as its put
+would be refused, nothing of it is written, it takes none of the source's room, and
+every other entry is planned, screened, labelled and written once, as in a call that
+held no such entry, but for the text bound below: a text the plan read before it
+refused its entry still counts toward it. A refusal of the bulk write's own checks
+still ends the call. An entry is
 written whole or not at all, but for an email thread, whose parts are written in turn:
 one that stops at a part answers that part's status and keeps the parts before it, one
 the unfurl deadline defers at a later part answers `not_attempted` and keeps the parts
@@ -225,7 +227,7 @@ class _Lane:
         self.derived = derived
         # Whether the turn's claim listed `batch_past_refusals`: the call goes on past an
         # entry refused for its own document (`answered_alone`).
-        self.past = turns.past_refusals(turn)
+        self.answers_past_refusals = turns.past_refusals(turn)
         self.uris = [copy_uri(turn.src, e.document_id) for e in entries]
         # The copies read at once: at the entries' addresses, and at the listed id each
         # moved document names (`moved_from`), whose copy holds it for the first-run window.
@@ -344,7 +346,7 @@ class _Lane:
         `batch_past_refusals`: the entry then answers that failure, as a put of it alone
         is refused, and nothing of it is written. False for any other failure, and in any
         other turn, where `fail` ends the batch at the entry."""
-        if not self.past or not isinstance(failure, LoomServerError):
+        if not self.answers_past_refusals or not isinstance(failure, LoomServerError):
             return False
         result = _failed(failure)
         if result.error_code not in ALONE_CODES or result.retry_after_s:
@@ -455,6 +457,9 @@ async def _put_batch(lane: _Lane) -> None:
             lane.results[i], lane.stop = _split(), i
             break
         except Exception as failure:  # noqa: BLE001 — one entry's failure ends the batch with a status for every entry
+            # A text the plan read before it refused the entry still counts toward the
+            # call's text bound, so a later entry can answer BATCH_SPLIT where a resend
+            # without it would store it.
             if lane.answered_alone(i, failure):
                 continue
             lane.fail(i, failure)
@@ -781,7 +786,7 @@ async def _screened(
             src.namespace,
             [(p.uri, p.text, p.upload.title, "") for p in planned],
             await turns.screen_policy(turn),
-            stop=not lane.past,
+            stop=not lane.answers_past_refusals,
         )
     except Exception as failure:  # noqa: BLE001 — the screen's failure ends the batch at its first entry
         lane.fail(planned[0].place, failure)

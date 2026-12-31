@@ -1438,13 +1438,16 @@ def test_an_entry_that_drops_a_held_source_tag_ends_the_batch_alone(
 
 
 @pytest.mark.suite_gate
+@pytest.mark.parametrize("features", [[], [turns.PAST_REFUSALS_FEATURE]], ids=["stops", "past"])
 def test_an_entry_a_required_suite_holds_ends_the_batch_and_is_recorded(
-    world: ops._World, lane: ops._Library, suite: Any
+    world: ops._World, lane: ops._Library, suite: Any, features: list[str]
 ) -> None:
     """Fails when an entry a required suite holds refuses the whole batch, lets an entry
-    after it be written, or is not recorded in the source's state as its put records it."""
+    after it be written, or is not recorded in the source's state as its put records it.
+    The bulk write's own checks refuse it, so a turn whose claim listed
+    `batch_past_refusals` ends the batch there too."""
     src = world.assign()
-    claim = ops._claim().claim
+    claim = ops._claim(features=features).claim
     entries = _five()
     suite.passed = {ops._sha(e) for n, e in enumerate(entries) if n != 2}
     answer = _batch(claim, *entries)

@@ -241,7 +241,7 @@ async def test_a_run_of_entries_failed_for_themselves_is_not_sent_again_whole_fo
     decides every entry a call carries before it answers the first that fails, so each
     entry a call carries is one it plans. Fails when the rest go whole again after each
     failed entry, which plans n(n+1)/2 entries for n of them (820 here) where a few times
-    n do, or when an entry is not counted failed once."""
+    n do (163), or when an entry is not counted failed once."""
     n = 40
     upstream = _ids(n)
     server = _held(_batching(), upstream)
@@ -253,7 +253,7 @@ async def test_a_run_of_entries_failed_for_themselves_is_not_sent_again_whole_fo
     assert report.counts == {**_NO_COUNTS, "listed": n, "failed": n}
     assert report.failed_reasons == {"validation_failed": n}
     assert len(server.sent("put_batch")) == n
-    assert sum(len(batch) for batch in _batches(server)) <= 4 * n
+    assert sum(len(batch) for batch in _batches(server)) <= 5 * n
     assert _current(server, upstream) == []
 
 
@@ -264,10 +264,10 @@ _MIXED = frozenset(f"doc-{i:02d}" for i in (*range(2, 9), 11, 15, 22, 23))
 async def test_entries_failed_for_themselves_are_answered_as_each_put_answers_them() -> None:
     """Runs and single entries answered `failed` for themselves among stored ones by a
     server that ends a call at each: the rest go whole after the first, and after each
-    later one at half of what its call left, each call answered whole letting the next
-    take twice as many. Fails when an entry is counted other than its put would be, is
-    written twice, is not sent at all, when a call reuses a key, or when the calls do not
-    take those sizes."""
+    later one at half of what its call left, each call answered whole, one whose last
+    entry was refused among them, letting the next take twice as many. Fails when an entry
+    is counted other than its put would be, is written twice, is not sent at all, when a
+    call reuses a key, or when the calls do not take those sizes."""
     upstream = _ids(24)
     refused = set(_MIXED)
     server = _held(_batching(), upstream)
@@ -288,10 +288,10 @@ async def test_entries_failed_for_themselves_are_answered_as_each_put_answers_th
         10,
         4,
         1,
-        1,
-        1,
+        2,
         1,
         2,
+        4,
         1,
         2,
         4,
@@ -322,6 +322,30 @@ async def test_a_server_that_answers_past_refusals_takes_them_in_one_call() -> N
     assert _batches(server) == [sorted(upstream.documents)]
     assert _current(server, upstream) == sorted(set(upstream.documents) - _MIXED)
     assert set(server.writes.values()) == {1}
+
+
+async def test_calls_answered_whole_past_refusals_keep_the_size_that_fit() -> None:
+    """Twenty-four uploads, each refused for its own document by a server that answers
+    past such entries and refuses any call of more than six entries for its size. Fails
+    when a call answered whole whose last entry was refused counts as one the server
+    stopped at, so the calls after it shrink to one entry each where each takes the six
+    that fit, or when an entry is not counted failed once."""
+    upstream = _ids(24)
+    server = _held(_batching(), upstream)
+    server.answers_past = True
+    server.entry_result = _refusing(set(upstream.documents))
+
+    def cap(entries: list[dict[str, Any]]) -> Any:
+        return _refused("PAYLOAD_TOO_LARGE") if len(entries) > 6 else None
+
+    server.batch_refusal = cap
+
+    report = await _turn(server, upstream)
+
+    assert (report.outcome, report.listing, report.error) == ("done", "complete", "")
+    assert report.counts == {**_NO_COUNTS, "listed": 24, "failed": 24}
+    assert report.failed_reasons == {"validation_failed": 24}
+    assert [len(batch) for batch in _batches(server)] == [24, 12, 6, 6, 6, 6]
 
 
 @pytest.mark.parametrize(

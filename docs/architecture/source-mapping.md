@@ -1335,8 +1335,9 @@ A turn, in order:
    what was not sent. A client wait can still outlast the claim. The turn then ends
    `lost`, and the next turn finds in `stored` what was written. When the uploads reach
    the bound while a batch holds some of them, the batch is sent and the bound read
-   again, so a mirrored refresh spends none of it, as by `put`. The page that was cut is not committed, so
-   the next turn lists it again, and the turn ends with `listing: partial`. A reader
+   again, so a mirrored refresh spends none of it, as by `put`. The page that was cut is
+   not committed, so the next turn lists it again, and the turn ends with
+   `listing: partial`. A reader
    that stops at its own bound leaves `more` true on its last page. That page is
    committed, and the turn ends with `listing: partial` too, so the source is due again
    at once and the next turn goes on from the cursor. Time that ends once the listing's
