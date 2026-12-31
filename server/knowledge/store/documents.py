@@ -2618,58 +2618,81 @@ async def list_deleted(
 ) -> list[dict[str, Any]]:
     """The namespace's deleted documents deleted since `window_start`, newest deletion
     first (then address, descending), from past `before` (deleted_at, source_uri); a
-    mirrored copy is left out. `exclude` as `list_with_chunk_counts` takes it. Each row
-    carries `address_deleted_at`, the newest tombstone at its address among the rows the
-    read keeps, under the namespace or its derived shadow, on any page: one narrow read of
-    the addresses that hold a row under each name beside the page's. No text and no
-    preview is read."""
-    params: dict[str, Any] = {"org": org, "window_start": window_start, "lim": int(limit)}
+    mirrored copy is left out. `exclude` as `list_with_chunk_counts` takes it. No text and
+    no preview is read."""
+    params: dict[str, Any] = {"lim": int(limit)}
+    where = await _deleted_kept(params, org, namespace, window_start, uri_prefixes, exclude)
+    if before is not None:
+        params["c_at"], params["c_uri"] = before
+        where += " AND (superseded_at, source_uri) < ({c_at:DateTime}, {c_uri:String})"
+    return await (ch or _default_client()).query_all(
+        f"""SELECT namespace, source_uri, title, toString(source_class) AS source_class,
+               description, tags, ingested_at,
+               superseded_at AS deleted_at, toString(doc_id) AS doc_id,
+               blob_path != '' AS has_blob, blob_size,
+               toString(blob_content_type) AS blob_content_type, original_filename,
+               source_link, JSONExtractString(metadata, 'source_modified_at') AS source_modified_at,
+               JSONExtractString(metadata, 'source_item_type') AS source_item_type,
+               JSONExtractString(metadata, 'ingested_format') AS ingested_format,
+               JSONExtractString(metadata, 'source_kind') AS source_kind,
+               JSONExtractString(metadata, 'source_created_at') AS source_created_at
+        FROM loom.documents FINAL
+        WHERE {where}
+        ORDER BY superseded_at DESC, source_uri DESC
+        LIMIT {{lim:UInt32}}""",
+        params=params,
+    )
+
+
+async def addresses_deleted_at(
+    org: str,
+    namespace: str,
+    uris: Sequence[str],
+    *,
+    window_start: datetime,
+    uri_prefixes: Sequence[str] = (),
+    exclude: Callable[[dict[str, Any]], str] | None = None,
+    ch: _CHClient | None = None,
+) -> dict[str, datetime]:
+    """address -> the newest tombstone of the rows `list_deleted` keeps there with the same
+    arguments, under the namespace or its derived shadow, whichever page holds them: a
+    page's rows read the other row at their address without the cursor's bound. One
+    statement per chunk of `uris`, keyed by address."""
+    out: dict[str, datetime] = {}
+    for part in ch_params.chunks(sorted(set(uris))):
+        params: dict[str, Any] = {"uris": part, "lim": len(part)}
+        where = await _deleted_kept(params, org, namespace, window_start, uri_prefixes, exclude)
+        rows = await (ch or _default_client()).query_all(
+            f"""SELECT source_uri, max(superseded_at) AS deleted_at
+            FROM loom.documents FINAL
+            WHERE {where} AND source_uri IN {{uris:Array(String)}}
+            GROUP BY source_uri
+            LIMIT {{lim:UInt32}}""",
+            params=params,
+        )
+        out.update((str(r["source_uri"]), r["deleted_at"]) for r in rows)
+    return out
+
+
+async def _deleted_kept(
+    params: dict[str, Any],
+    org: str,
+    namespace: str,
+    window_start: datetime,
+    uri_prefixes: Sequence[str],
+    exclude: Callable[[dict[str, Any]], str] | None,
+) -> str:
+    """The condition of the deleted rows `list_deleted` keeps, its values set in `params`:
+    the request's label scope of the namespace, deleted since `window_start`, no mirrored
+    copy, the prefixes and `exclude`."""
+    params.update(org=org, window_start=window_start)
     names = await label_scope.where(params, org=org, targets=[namespace])
-    kept = (
+    return (
         f"org = {{org:String}} AND {names}"
         " AND superseded_at IS NOT NULL AND superseded_at >= {window_start:DateTime}"
         " AND NOT arrayExists(t -> startsWith(t, 'source-id:'), tags)"
         + prefixes_sql(params, uri_prefixes)
         + excluded_sql(params, exclude)
-    )
-    after = ""
-    if before is not None:
-        params["c_at"], params["c_uri"] = before
-        after = " AND (superseded_at, source_uri) < ({c_at:DateTime}, {c_uri:String})"
-    return await (ch or _default_client()).query_all(
-        f"""SELECT namespace, source_uri, title, source_class, description, tags, ingested_at,
-               deleted_at, doc_id, has_blob, blob_size, blob_content_type, original_filename,
-               source_link, source_modified_at, source_item_type, ingested_format,
-               source_kind, source_created_at,
-               ifNull(last_deleted_at, deleted_at) AS address_deleted_at
-        FROM (
-            SELECT namespace, source_uri, title, toString(source_class) AS source_class,
-                   description, tags, ingested_at,
-                   superseded_at AS deleted_at, toString(doc_id) AS doc_id,
-                   blob_path != '' AS has_blob, blob_size,
-                   toString(blob_content_type) AS blob_content_type, original_filename,
-                   source_link,
-                   JSONExtractString(metadata, 'source_modified_at') AS source_modified_at,
-                   JSONExtractString(metadata, 'source_item_type') AS source_item_type,
-                   JSONExtractString(metadata, 'ingested_format') AS ingested_format,
-                   JSONExtractString(metadata, 'source_kind') AS source_kind,
-                   JSONExtractString(metadata, 'source_created_at') AS source_created_at
-            FROM loom.documents FINAL
-            WHERE {kept}{after}
-            ORDER BY superseded_at DESC, source_uri DESC
-            LIMIT {{lim:UInt32}}
-        ) AS page
-        LEFT JOIN (
-            -- an address with a kept row under each name, read without the cursor's
-            -- bound: its newest tombstone, whichever page holds that row
-            SELECT source_uri, max(superseded_at) AS last_deleted_at
-            FROM loom.documents FINAL
-            WHERE {kept}
-            GROUP BY source_uri
-            HAVING count() > 1
-        ) AS paired USING (source_uri)
-        ORDER BY deleted_at DESC, source_uri DESC""",
-        params=params,
     )
 
 

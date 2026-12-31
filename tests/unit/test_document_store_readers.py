@@ -69,6 +69,7 @@ REASONS = {
 READS: dict[str, frozenset[str]] = {
     "knowledge.store.documents": frozenset(
         {
+            "addresses_deleted_at",
             "admitted_at",
             "admitted_heads",
             "committed_lists",

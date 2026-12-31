@@ -42,10 +42,10 @@ MOVE_ROW_SLACK: Final = timedelta(seconds=1)
 # under the same claims right after it: a later row may follow a move back and a delete
 MOVE_ROW_MAX: Final = timedelta(seconds=60)
 # not a setting: bounds the rows one key adds to a read of the audit log, and the docs
-# state it. A deleted row's candidate events are answered one row per label set they
-# carry; a row whose candidates carry more sets than this reads as one with none for
-# every caller, as whether the bound is passed names no label and moves with no label
-# scope
+# state it. A deleted row's candidate events, those inside its bound (`until`), are
+# answered one row per distinct label list they carry, the unlabelled list '' included;
+# a row whose candidates carry more lists than this reads as one with none. The count
+# takes every list, served or not; the bound follows the rows the caller is served.
 LABEL_SETS_MAX: Final = 8
 
 _REMOVAL_EVENTS: Final = (

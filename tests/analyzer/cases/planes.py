@@ -4198,10 +4198,10 @@ async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _deleted_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a page of deleted documents (`knowledge.list deleted_only`): the
-    page, with and without a cursor and prefixes, then the removal events of its rows
-    under the namespace and its derived shadow, one bounded by the other's later
-    tombstone, and the retirement rows of its sources; and the move row
-    `knowledge.restore` reads for one deleted address."""
+    page, with and without a cursor and prefixes, the newest tombstone at its addresses,
+    then the removal events of its rows under the namespace and its derived shadow, one
+    bounded by the other's later tombstone, and the retirement rows of its sources; and
+    the move row `knowledge.restore` reads for one deleted address."""
     from server.knowledge.store import deletions, documents
 
     since = _dt.datetime(2026, 1, 1)
@@ -4214,6 +4214,9 @@ async def _deleted_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
         uri_prefixes=["notes/", "specs/"],
         limit=51,
         ch=ch,
+    )
+    await documents.addresses_deleted_at(
+        ORG, NS, ["a.md", "b.md"], window_start=since, uri_prefixes=["notes/"], ch=ch
     )
     await deletions.removal_events(
         ORG,

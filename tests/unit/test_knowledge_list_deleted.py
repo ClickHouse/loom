@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from server.core import audit_label, label_scope
+from server.core import audit_label, label_scope, request_work
 from server.core.errors import CursorOrderChangedError, ValidationError
 from server.knowledge.api.models_knowledge import KnowledgeListInput
 from server.knowledge.app import (
@@ -91,15 +91,18 @@ class _World:
 
         async def list_deleted(org: str, ns: str, **kw: Any) -> list[dict[str, Any]]:
             self.page_calls.append(kw)
-            # the address's newest tombstone, before the cursor's bound, as the read has it
-            last = {
-                u: max(r["deleted_at"] for r in self.rows if r["source_uri"] == u)
-                for u in {r["source_uri"] for r in self.rows}
-            }
             rows = sorted(self.rows, key=lambda r: (r["deleted_at"], r["source_uri"]), reverse=True)
             if kw["before"] is not None:
                 rows = [r for r in rows if (r["deleted_at"], r["source_uri"]) < kw["before"]]
-            return [r | {"address_deleted_at": last[r["source_uri"]]} for r in rows[: kw["limit"]]]
+            return [dict(r) for r in rows[: kw["limit"]]]
+
+        async def addresses_deleted_at(org: str, ns: str, uris: Any, **kw: Any) -> Any:
+            # the address's newest tombstone, whichever page holds it, as the read has it
+            return {
+                u: max(r["deleted_at"] for r in self.rows if r["source_uri"] == u)
+                for u in uris
+                if any(r["source_uri"] == u for r in self.rows)
+            }
 
         async def records_of(org: str, ns: str, uris: Any) -> Any:
             return {u: self.records[u] for u in uris if u in self.records}
@@ -126,6 +129,7 @@ class _World:
         monkeypatch.setattr(deleted_documents, "readable_namespaces", readable)
         monkeypatch.setattr(copy_freshness, "withheld", withheld)
         monkeypatch.setattr(documents, "list_deleted", list_deleted)
+        monkeypatch.setattr(documents, "addresses_deleted_at", addresses_deleted_at)
         monkeypatch.setattr(document_removals, "removed_records_of", records_of)
         monkeypatch.setattr(decision_lineage, "restorable_counts", counts)
         monkeypatch.setattr(document_state, "removal_events", events)
@@ -666,6 +670,42 @@ async def test_a_row_whose_events_carry_more_label_sets_than_the_bound_reads_non
 
 
 @_SQL
+@pytest.mark.parametrize("per_item", [True, False], ids=["per-item set", "plain set"])
+async def test_a_shown_delete_row_of_a_per_item_set_marks_the_answer(
+    world: _World, monkeypatch: pytest.MonkeyPatch, per_item: bool
+) -> None:
+    """Fails when the deleted list shows who deleted a row from a delete row whose label
+    set the caller's scope reads through items and does not mark the answer as one that
+    read a mirror (`audit_label.answered`), as a reader that shows audit rows marks it:
+    the answer's `Server-Timing` then keeps its store parts. A plain set marks nothing."""
+
+    async def load(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=targets,
+            shadows={"eng~derived": (21,)},
+            per_item={"eng~derived": frozenset({21})} if per_item else {},
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    world.rows = [doc("a.md")]
+    _logged(
+        monkeypatch,
+        _audit(
+            AT,
+            "knowledge.delete",
+            "eng",
+            {"source_uri": "a.md", audit_label.FIELD: _LABELLED},
+            "human:bo",
+        ),
+    )
+    with request_work.bind(request_work.RequestWork()):
+        rows = (await world.page()).rows
+        marked = request_work.mirror_marked()
+    assert _why(rows) == {"eng": ("person", "human:bo", "", 0)}
+    assert marked is per_item
+
+
+@_SQL
 async def test_one_delete_of_both_rows_counts_for_both(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -702,13 +742,14 @@ def _stored(namespace: str, uri: str, deleted: datetime, label_set_id: int = 0) 
 
 @_SQL
 @pytest.mark.parametrize("served", [True, False], ids=["shadow served", "shadow not served"])
-async def test_each_page_row_carries_its_addresss_newest_tombstone_from_any_page(
+async def test_each_page_row_reads_its_addresss_newest_tombstone_from_any_page(
     monkeypatch: pytest.MonkeyPatch, served: bool
 ) -> None:
-    """Fails when `address_deleted_at` is taken after the cursor's bound, so the namespace's
-    row on a later page loses the shadow's later tombstone at its address, or over a row
-    the caller is not served, whose tombstone would then bound the namespace's row's
-    events."""
+    """Fails when the newest tombstone of a page row's address is read after the cursor's
+    bound, so the namespace's row on a later page loses the shadow's later tombstone at its
+    address, or over a row the caller is not served, whose tombstone would then bound the
+    namespace's row's events. Pages of one row through the page read, each with the
+    address read of its row."""
 
     async def load(org: str, targets: Any) -> label_scope.LabelScope:
         return label_scope.LabelScope(
@@ -723,17 +764,21 @@ async def test_each_page_row_carries_its_addresss_newest_tombstone_from_any_page
         _stored("eng~derived", "a.md", later, label_set_id=21),
         _stored("eng", "b.md", AT + timedelta(minutes=5)),
     )
+    since = AT - timedelta(days=1)
     seen: list[tuple[str, str, str, str]] = []
     before = None
     for _ in range(3):
         page = await documents.list_deleted(
-            "acme", "eng", window_start=AT - timedelta(days=1), before=before, limit=1, ch=local
+            "acme", "eng", window_start=since, before=before, limit=1, ch=local
         )
         if not page:
             break
         (r,) = page
+        last = await documents.addresses_deleted_at(
+            "acme", "eng", [r["source_uri"]], window_start=since, ch=local
+        )
         seen.append(
-            (r["namespace"], r["source_uri"], str(r["deleted_at"]), str(r["address_deleted_at"]))
+            (r["namespace"], r["source_uri"], str(r["deleted_at"]), str(last[r["source_uri"]]))
         )
         before = (datetime.fromisoformat(str(r["deleted_at"])), r["source_uri"])
     at, five, ten = (f"{t:%Y-%m-%d %H:%M:%S}" for t in (AT, AT + timedelta(minutes=5), later))

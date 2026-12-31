@@ -87,19 +87,30 @@ async def list_deleted(input: KnowledgeListInput) -> KnowledgeListOutput:
     (ns,) = await readable_namespaces(org, input.namespace, [])
     after = _position(input.cursor, org, ns, input.uri_prefix) if input.cursor else None
     withheld = await copy_freshness.withheld(org, [ns])
+    window_start = utc_now() - RESTORE_WINDOW
     with own_write_reads():  # a document deleted a call ago
         rows = await documents.list_deleted(
             org,
             ns,
-            window_start=utc_now() - RESTORE_WINDOW,
+            window_start=window_start,
             before=after,
             uri_prefixes=input.uri_prefix,
             exclude=withheld.sql,
             limit=input.limit + 1,
         )
-    page = rows[: input.limit]
+        page = rows[: input.limit]
+        # The other row at each address, whichever page holds it (`_until`).
+        last = await documents.addresses_deleted_at(
+            org,
+            ns,
+            [r["source_uri"] for r in page],
+            window_start=window_start,
+            uri_prefixes=input.uri_prefix,
+            exclude=withheld.sql,
+        )
     for r in page:
         r["deleted_at"] = as_aware_utc(r["deleted_at"])
+        r["address_deleted_at"] = as_aware_utc(last.get(r["source_uri"], r["deleted_at"]))
     records = await document_removals.removed_records_of(org, ns, [r["source_uri"] for r in page])
     # Deleted for good for privacy: that very document's record, never a deferred one.
     kept = [
@@ -141,10 +152,11 @@ def _key(row: Mapping[str, Any]) -> tuple[str, str]:
 
 def _until(row: Mapping[str, Any]) -> datetime | None:
     """The time from which no delete row counts for `row`: the tombstone of its address's
-    row under the other name, among the rows the page's read keeps, when it came more than
-    RETIREMENT_MATCH after `row`'s, as that row's own delete row is written after it.
-    None when the other row is older, missing, or deleted within RETIREMENT_MATCH of
-    `row`: one `knowledge.delete` removes both rows a moment apart and writes one row."""
+    row under the other name, among the rows the page's read keeps on any page
+    (`documents.addresses_deleted_at`), when it came more than RETIREMENT_MATCH after
+    `row`'s, as that row's own delete row is written after it. None when the other row is
+    older, missing, or deleted within RETIREMENT_MATCH of `row`: one `knowledge.delete`
+    removes both rows a moment apart and writes one row."""
     last = as_aware_utc(row["address_deleted_at"])
     return last if last > as_aware_utc(row["deleted_at"]) + RETIREMENT_MATCH else None
 

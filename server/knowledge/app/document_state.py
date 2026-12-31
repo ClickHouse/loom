@@ -5,6 +5,7 @@ condition keeps, and `removal_events` how a deleted row last left. No text is re
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
@@ -131,9 +132,10 @@ async def stored_at(org: str, namespace: str, address_sha256s: Iterable[str]) ->
 
 
 class RemovalEvent(NamedTuple):
-    """How an address last left its namespace, by its audit row: a `knowledge.delete`,
-    `knowledge.bulk_delete` or `knowledge.move`, who wrote it and when (UTC), and for a move
-    the namespace it went to ('' for a delete)."""
+    """How a deleted row left, by the audit row that counts for its tombstone
+    (`removal_events`): a `knowledge.delete`, `knowledge.bulk_delete` or `knowledge.move`,
+    who wrote it and when (UTC), and for a move the namespace it went to ('' for a
+    delete)."""
 
     event_type: str
     actor: str
@@ -154,33 +156,36 @@ async def removal_events(
     address under both names, each before the key's time in `until` when it has one, and
     each move's own row, written where the documents went, that names `name` as where they
     came from. Only an audit row whose labels the current request is served counts
-    (`audit_label.served_labels`); a row with none is absent, and so is one whose
-    candidates carry more than `deletions.LABEL_SETS_MAX` label sets, for every caller."""
+    (`audit_label.served_labels`), and the labels of the rows answered are noted on the
+    request as a reader that shows audit rows notes them (`audit_label.answered_labels`).
+    A row with none is absent, and so is one whose candidates carry more than
+    `deletions.LABEL_SETS_MAX` distinct label lists, the unlabelled one included, served or
+    not: those inside its time in `until`, which the caller takes from the rows it is
+    served."""
     from server.core import audit_label
     from server.knowledge.store import deletions
 
     found = await deletions.removal_events(org, namespace, deleted_at, until=until)
-    sets: dict[tuple[str, str], int] = {}
-    for r in found:
-        key = (str(r["doc_namespace"]), str(r["source_uri"]))
-        sets[key] = sets.get(key, 0) + 1
-    rows = [
-        r
-        for r in found
-        if sets[(str(r["doc_namespace"]), str(r["source_uri"]))] <= deletions.LABEL_SETS_MAX
-    ]
+    lists = Counter(_event_key(r) for r in found)
+    rows = [r for r in found if lists[_event_key(r)] <= deletions.LABEL_SETS_MAX]
     shown = await audit_label.served_labels(org, (str(r["labels"]) for r in rows))
-    out: dict[tuple[str, str], RemovalEvent] = {}
+    out: dict[tuple[str, str], tuple[RemovalEvent, str]] = {}
     for r in rows:
-        if str(r["labels"]) not in shown:
+        if (labels := str(r["labels"])) not in shown:
             continue  # as for no such row
-        key = (str(r["doc_namespace"]), str(r["source_uri"]))
         event = RemovalEvent(
             str(r["event_type"]), str(r["actor"]), as_aware_utc(r["ts"]), str(r["moved_to"])
         )
-        if (held := out.get(key)) is None or _rank(event) > _rank(held):
-            out[key] = event
-    return out
+        key = _event_key(r)
+        if (held := out.get(key)) is None or _rank(event) > _rank(held[0]):
+            out[key] = event, labels
+    await audit_label.answered_labels(org, (labels for _, labels in out.values()))
+    return {key: event for key, (event, _) in out.items()}
+
+
+def _event_key(row: Mapping[str, Any]) -> tuple[str, str]:
+    """The deleted row an events row is of: its name and address."""
+    return str(row["doc_namespace"]), str(row["source_uri"])
 
 
 def _rank(event: RemovalEvent) -> tuple[bool, datetime]:

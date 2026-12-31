@@ -12911,9 +12911,11 @@ deletion, when that came more than a minute after its own: one delete that remov
 counts for both. The shadow's row of a document a declassification moved into the
 namespace reads `moved`, with `moved_to` the namespace itself. A delete whose audit row
 `audit.list` would withhold from the caller, for the label of a document it removed,
-says nothing of any row: the row reads as if that delete had not happened. A row whose
-deletes and moves carry more than eight different labels reads as if none had happened,
-for every caller.
+says nothing of any row: the row reads as if that delete had not happened. A row also
+reads as if no delete or move had happened when those that could count for it, up to the
+other row's later deletion that the caller is served, carry more than eight distinct
+label lists between them, served to the caller or not; those with no label count as one
+list.
 
 `loom docs deleted [PREFIX]` prints the list, one line per document with why it was
 deleted and what a restore brings back, then the `loom call knowledge.restore` command

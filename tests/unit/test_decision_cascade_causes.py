@@ -6,19 +6,23 @@ and a move answered by the destination's audit row alone."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
+from server.core import audit_label
 from server.core.naming import shadow_of, target_of
 from server.knowledge.app.document_state import HeadFacts, RemovalEvent
 from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.knowledge.store import deletions
 from server.memory.app import decision_causes
 from server.memory.domain.lineage import REMOVAL_CAUSES, LineageEdge
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 ORG, NS = "acme", "eng"
 URI = "meetings/q3.md"
@@ -324,3 +328,42 @@ async def test_the_events_of_a_namespace_and_its_shadow_are_read_together(world:
     assert got[("decision:k1", shadow_of(NS), "labelled.md")] == ("store_retired", None)
     assert got[("decision:k1", NS, URI)] == ("moved", None)
     assert world.event_reads == [(NS, {shadow.address: T0, target.address: T0})]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize(
+    ("labelled", "want"), [(False, "deleted"), (True, "store_retired")], ids=["plain", "labelled"]
+)
+@pytest.mark.asyncio
+async def test_a_labelled_delete_row_decides_no_cause(
+    monkeypatch: pytest.MonkeyPatch, labelled: bool, want: str
+) -> None:
+    """Fails when the cascade, which runs with no caller, counts a delete row that carries
+    a label: a person's delete after a restore of a sync retirement then answers `deleted`
+    from a row a reader of the namespace outside that label is not served, where the
+    rules after the audit rows answer the cause of the retirement the restore undid. Read
+    through the server's events read and its statement on clickhouse-local; the same delete
+    with no label answers `deleted`."""
+    subject: dict[str, Any] = {"source_uri": URI}
+    if labelled:
+        subject[audit_label.FIELD] = [
+            {
+                "namespace": shadow_of(NS),
+                "label_set_id": 21,
+                "input_namespaces": ["hr"],
+                "reach_removed": [],
+            }
+        ]
+    ts = (T0 + timedelta(milliseconds=300)).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    local = LocalCH(
+        ddl("audit_log"),
+        "INSERT INTO loom.audit_log (ts, event_type, org, namespace, actor, subject) VALUES "
+        f"('{ts}', 'knowledge.delete', '{ORG}', '{NS}', 'human:ana', '{json.dumps(subject)}')",
+    )
+    monkeypatch.setattr(deletions, "_default_client", lambda: local)
+    monkeypatch.setattr(decision_causes.pg, "enabled", lambda: False)
+    monkeypatch.setattr(settings, "retention_documents_days", 0)
+    e = _edge()
+    undone = _record("restorable", "store_retired", at=T0 - timedelta(days=1))
+    got = await decision_causes.causes(ORG, [e], {e.address: _head()}, {e.address: [undone]})
+    assert got[("decision:k1", NS, URI)] == (want, None)
