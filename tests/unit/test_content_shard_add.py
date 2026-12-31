@@ -4,12 +4,13 @@ registering nothing, a new warehouse registered first, the shard's tables made o
 service before the shard is registered, the command's argument refusals, and the shard
 clients a command reached closed before its loop ends. And of every `loom content` command:
 its `--help` prints its help text, and the status help opens with a sentence the CLI
-reference prints whole.
+reference prints whole, with a word for each field a status prints.
 tests/integration/test_content_directory_pg.py registers a shard on Postgres and ClickHouse."""
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, cast
@@ -22,7 +23,7 @@ from server.cli import content as content_cli
 from server.core import ch, content_directory, pg
 from server.core.content_directory import Shard, ShardRefused, Warehouse
 from server.core.schema import content_migrate
-from server.knowledge.app import content_shard_add
+from server.knowledge.app import content_capacity, content_shard_add
 from server.settings import settings
 
 WRITER = "w-writer.internal:9440"
@@ -242,14 +243,30 @@ def test_each_command_prints_its_help_text_under_help(
     assert _unspaced(_HELPS[command]) in _unspaced(capsys.readouterr().out)
 
 
+# The words the first sentence of the status help has for each field a status prints
+# (`content_capacity.Status`).
+_SAID = {
+    "shards": "load",
+    "dedicated_chunks": "a tenth of a shard's chunks",
+    "due": "orgs",
+    "spread": "namespaces",
+    "pooled_full": "sets",
+    "full": "sets",
+    "stale": "stale",
+    "unread": "did not answer",
+}
+
+
 def test_the_status_help_opens_with_a_sentence_the_cli_reference_prints_whole() -> None:
     """Fails when the first sentence of the status help is longer than the summary the CLI
-    reference prints of a command (docs/reference/cli.md, `first_sentence`), or names fewer
-    than the five lists a status prints: the row then tells of some of them."""
+    reference prints of a command (docs/reference/cli.md, `first_sentence`), or has no word
+    for a field a status prints: the row then tells of some of its lists."""
     summary = first_sentence(_HELPS["content status"])
     assert not summary.endswith("…"), summary
-    for said in ("load", "orgs", "sets", "stale", "did not answer"):
-        assert said in summary, f"the summary names no {said!r}: {summary}"
+    printed = {field.name for field in dataclasses.fields(content_capacity.Status)}
+    assert printed == set(_SAID), "a status prints a field `_SAID` has no word for"
+    for field, said in _SAID.items():
+        assert said in summary, f"the summary has no {said!r} for `{field}`: {summary}"
 
 
 async def test_a_command_closes_the_shard_clients_it_reached(
