@@ -2625,7 +2625,12 @@ and covers every document the code ingest pass keeps for it in the namespace
 `unknown_repository`. A document target, an `if_removed` one and a removed one may also be
 a Google Drive or Slack link to a stored document: the hold stores and answers the
 document's address, and a link that names no live document, nor one deleted within the
-89-day restore window, is refused as `unknown_document`. While a hold covers a document, `knowledge.delete`,
+89-day restore window, is refused as `unknown_document`. A document target is read as you
+read it: when your labels may hide a document of the namespace, a link passes over a form
+they hide, and a value that names no document you read is held as given instead of
+refused, so a hidden copy named by its address is still held and answers as an empty
+address does ([who sees a hold](../../architecture/legal-holds.md#who-sees-a-hold)).
+While a hold covers a document, `knowledge.delete`,
 `knowledge.bulk_delete`, `knowledge.move` and `knowledge.source.exclude` answer 423
 `LEGAL_HOLD`, and so does a write that would drop its `source:<name>` tag. The document
 stays searchable. How it is built, and why a hold refuses a table TTL:

@@ -11,6 +11,7 @@ deferred record is also covered by the source it names.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -23,7 +24,7 @@ import pytest
 
 from server.auth import authz, machines
 from server.code.domain.index.repo_documents import rid_of
-from server.core import leases
+from server.core import label_scope, leases
 from server.knowledge.app import legal_holds
 from server.knowledge.app import sources as sources_app
 from server.knowledge.domain.legal_holds import Target, source_names_of, target_key
@@ -41,6 +42,7 @@ class Doc:
     tags: list[str]
     title: str = ""
     deleted: bool = False
+    reach_removed: list[str] = field(default_factory=list)  # its head's removal entries
 
 
 @dataclass
@@ -276,10 +278,24 @@ class HoldsWorld:
             if r["state"] == "active" and r["erased_at"] is None and r["placed_at"] <= cut
         ]
 
-    async def source_tags_of(self, org: str, ns: str, uris: list[str], **_: Any) -> dict[str, Any]:
+    def _served(self, ns: str, uri: str, admits: Any) -> bool:
+        """Whether a head is stored at `uri` that `admits`, a request's label condition of
+        one stored row, keeps (any stored head without one)."""
+        doc = self.docs.get((ORG, ns), {}).get(uri)
+        if doc is None or admits is None:
+            return doc is not None
+        return bool(admits({"namespace": ns, "reach_removed": doc.reach_removed}))
+
+    async def source_tags_of(
+        self, org: str, ns: str, uris: list[str], *, admits: Any = None, **_: Any
+    ) -> dict[str, Any]:
         self._check()
         docs = self.docs.get((ORG, ns), {})
-        return {u: (source_names_of(docs[u].tags), docs[u].title) for u in uris if u in docs}
+        return {
+            u: (source_names_of(docs[u].tags), docs[u].title)
+            for u in uris
+            if self._served(ns, u, admits)
+        }
 
     async def source_combos(self, org: str, ns: str, names: list[str]) -> dict[frozenset[str], int]:
         out: dict[frozenset[str], int] = {}
@@ -422,11 +438,16 @@ class HoldsWorld:
         return next((s for s in self.sources.get((org, ns), []) if s.name == name), None)
 
     async def document_addresses_in(
-        self, org: str, ns: str, values: Sequence[str]
+        self, org: str, ns: str, values: Sequence[str], *, scope: Any = None
     ) -> dict[str, str | None]:
-        """No link resolves unless `resolved` names it: a value no document holds stays
+        """A value resolves to the address `resolved` names for it while a document is
+        stored there that the label scope `scope`, where given, keeps; else it stays
         missing, as `sources.document_addresses_in` answers for it."""
-        return {v: self.resolved.get(v) for v in values}
+        admits = None if scope is None else functools.partial(label_scope.admits, scope=scope)
+        return {
+            v: a if (a := self.resolved.get(v)) and self._served(ns, a, admits) else None
+            for v in values
+        }
 
     async def removal_effects(
         self, org: str, ns: str, uris: Sequence[str]

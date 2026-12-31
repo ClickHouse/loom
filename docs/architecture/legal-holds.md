@@ -550,6 +550,20 @@ hold's namespace, by its title; elsewhere a titled document's `title` reads `mas
 the targets and in the document list, and every count, state and address is answered as
 to any admin.
 
+A namespace admin's labels can hide a document of the namespace: one whose head carries a
+removal entry the admin does not hold ([labels](labels.md#reading-a-shadow)). `place` and
+`update` read a document target as that admin reads it, the request's store figures held
+back first. A link in `targets`, `add_targets`, `remove_targets` or get's `if_removed`
+resolves past a form the admin's labels hide, as past a form with no row. For an admin
+whose labels may hide a row of the namespace, a document target that names no document
+the admin reads is held at its value as given, not refused: a hidden copy named by its
+address is held, a copy stored there later is held, and both answer as an address that
+holds nothing, with a null title, a coverage of 0 and no `conflicts` from that document.
+Only an admin whose labels hide no row of the namespace is refused such a target with
+`unknown_document`, the answer a mistyped address gets. A link that leads only to a form
+the admin cannot read holds the link's text, which no document is stored at; that admin
+holds such a copy by its address or by its source.
+
 `knowledge.legal_hold.list` with `namespaces: ["*"]` lists the holds of every namespace of
 the org that the caller may read. It needs an org admin signed in itself or a platform
 admin, reads the visible namespaces before its `LIMIT`, and answers `partial` when

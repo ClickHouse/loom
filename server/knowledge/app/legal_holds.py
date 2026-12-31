@@ -29,7 +29,7 @@ from server.auth import context as auth_context
 from server.auth.fail_closed import note_answered_unverified
 from server.auth.grant_claims import account_change
 from server.code.domain.index.repo_documents import rid_of
-from server.core import ch, label_scope, leases, pg
+from server.core import ch, label_scope, leases, pg, request_work
 from server.core.ch import decision_reads, sequential_reads
 from server.core.cursors import decode_bound_key, encode_bound_key, not_issued
 from server.core.datetimes import naive_utc_now_ms
@@ -216,6 +216,22 @@ async def held_set(org: str, namespace: str) -> HeldSet:
 def _admits(scope: LabelScope | None) -> Callable[[Mapping[str, Any]], bool] | None:
     """The label condition of one stored head under `scope`; None without a scope."""
     return None if scope is None else functools.partial(label_scope.admits, scope=scope)
+
+
+async def _op_scope(org: str, namespace: str) -> LabelScope:
+    """The caller's label scope of the namespace a hold op names, loaded before the op
+    reads a document or writes, with the request's store figures held back under it
+    (`request_work.scope_and_withhold`): the op reads the heads at its document targets'
+    addresses, which can hold a row the caller is not served, and its answer reads them
+    as the caller is served them (`_served`)."""
+    return await request_work.scope_and_withhold(org, [namespace])
+
+
+def _served(scope: LabelScope, namespace: str) -> Callable[[Mapping[str, Any]], bool] | None:
+    """The label condition of one stored head of `namespace` under the caller's `scope`
+    where it leaves rows of the namespace out (`LabelScope.leaves_out`); None where it
+    keeps every row, so the read selects no label column."""
+    return _admits(scope) if scope.leaves_out(namespace) else None
 
 
 async def _stored_heads(
@@ -673,15 +689,19 @@ def _coverage_of(
     )
 
 
-async def coverage(org: str, namespace: str, holds: Sequence[Hold]) -> dict[int, Coverage]:
+async def coverage(
+    org: str, namespace: str, holds: Sequence[Hold], scope: LabelScope
+) -> dict[int, Coverage]:
     """What holds of one namespace, stored or not, cover: one combination read over their
     source targets, one presence read over their document targets, one count over their
-    repository targets, one source list."""
+    repository targets, one source list. A document target's head that the caller's label
+    scope `scope` leaves out is read as none, so its title and its count are an empty
+    address's."""
     names = sorted({t.value for h in holds for t in h.targets if t.kind == "source"})
     docs = list(dict.fromkeys(t.value for h in holds for t in h.targets if t.kind == "document"))
     rids = sorted({t.value for h in holds for t in h.targets if t.kind == "repository"})
     combos = await store.source_combos(org, namespace, names)
-    presence = await store.source_tags_of(org, namespace, docs)
+    presence = await store.source_tags_of(org, namespace, docs, admits=_served(scope, namespace))
     repos = await store.repository_counts(org, namespace, rids)
     sources = _Sources.of(await sources_store.list_sources(org, namespace))
     return {h.hold_no: _coverage_of(h, combos, presence, repos, sources) for h in holds}
@@ -1000,13 +1020,19 @@ def _targets(raw: Sequence[HoldTargetInput]) -> tuple[Target, ...]:
     return normalized_targets([(t.kind, t.value) for t in raw])
 
 
-async def _addresses(org: str, namespace: str, values: Sequence[str]) -> dict[str, str | None]:
+async def _addresses(
+    org: str, namespace: str, values: Sequence[str], scope: LabelScope
+) -> dict[str, str | None]:
     """The address of the stored document each of `values` names (a Slack or Drive link,
-    another form of its address), or None (`sources.document_addresses_in`)."""
+    another form of its address), or None (`sources.document_addresses_in`): a form whose
+    newest row the caller's label scope `scope` leaves out holds nothing, so a link moves
+    on to its next form, as past a form with no row."""
     # in-body: sources imports this module
     from server.knowledge.app import sources
 
-    return await sources.document_addresses_in(org, namespace, values) if values else {}
+    if not values:
+        return {}
+    return await sources.document_addresses_in(org, namespace, values, scope=scope)
 
 
 def _readdressed(targets: Sequence[Target], found: Mapping[str, str | None]) -> tuple[Target, ...]:
@@ -1022,24 +1048,32 @@ def _readdressed(targets: Sequence[Target], found: Mapping[str, str | None]) -> 
 
 
 async def _of_hold(
-    org: str, namespace: str, hold: Hold, targets: Sequence[Target]
+    org: str, namespace: str, hold: Hold, targets: Sequence[Target], scope: LabelScope
 ) -> tuple[Target, ...]:
     """Targets to remove from `hold` (or asked what removing them lets go) with each
     document value the hold does not name taken as the address of the stored document it
-    names; one that names none stays as given, and is refused as no target of the hold."""
+    names under the caller's label scope `scope` (`_addresses`); one that names none stays
+    as given, and is refused as no target of the hold."""
     named = {t.value for t in hold.targets if t.kind == "document"}
     asked = [t.value for t in targets if t.kind == "document" and t.value not in named]
-    return _readdressed(targets, await _addresses(org, namespace, asked))
+    return _readdressed(targets, await _addresses(org, namespace, asked, scope))
 
 
 async def _validated(
-    org: str, namespace: str, targets: Sequence[Target], *, write: bool
+    org: str, namespace: str, targets: Sequence[Target], scope: LabelScope, *, write: bool
 ) -> tuple[Target, ...]:
     """`targets` with each source's id, once every source is one a hold may name, every
     repository has a document in the namespace, and every document names a stored one of
     the namespace: an address with a row, or a link or another form of a stored
     document's address, taken as that address. A `write` naming a mirrored source or a
-    repository waits until every server of the fleet keeps what such a hold covers."""
+    repository waits until every server of the fleet keeps what such a hold covers.
+
+    The documents are read under the caller's label scope `scope` (`_op_scope`). For a
+    caller whose scope leaves rows of the namespace out, a row it leaves out is none and a
+    document that names none is no refusal: it is held at its value as given, so a hidden
+    copy and an address that holds nothing answer alike and a copy stored there is held.
+    Only a caller who reads every row is refused an address with no row
+    (`unknown_document`), the one a mistyped address gets."""
     sources = {s.name: s for s in await sources_store.list_sources(org, namespace)}
     repos = await store.repository_counts(
         org, namespace, [t.value for t in targets if t.kind == "repository"]
@@ -1075,9 +1109,10 @@ async def _validated(
     docs = [t.value for t in out if t.kind == "document"]
     if not docs:
         return tuple(out)
-    present = await store.source_tags_of(org, namespace, docs)
-    found = await _addresses(org, namespace, [u for u in docs if u not in present])
-    if missing := [u for u in docs if u not in present and found.get(u) is None]:
+    present = await store.source_tags_of(org, namespace, docs, admits=_served(scope, namespace))
+    found = await _addresses(org, namespace, [u for u in docs if u not in present], scope)
+    missing = [u for u in docs if u not in present and found.get(u) is None]
+    if missing and not scope.leaves_out(namespace):
         raise BadConfigError(
             f"no document {quoted_name(missing[0])} in {quoted_name(namespace)}",
             reason="unknown_document",
@@ -1152,14 +1187,15 @@ async def handle_knowledge_legal_hold_place(
     targets = _targets(input.targets)
     if len(targets) > MAX_TARGETS:
         raise BadConfigError(_TARGET_LIMIT, reason="target_limit")
+    scope = await _op_scope(org, ns)
     await _refuse_table_ttl(org, ns)
-    targets = await _validated(org, ns, targets, write=not input.dry_run)
+    targets = await _validated(org, ns, targets, scope, write=not input.dry_run)
     if input.dry_run:
         if len(await _active_or_503(org, ns)) >= MAX_ACTIVE_HOLDS:
             raise BadConfigError(_HOLD_LIMIT, reason="hold_limit")
         draft = _draft(org, ns, 0, input.reason, targets)
         return KnowledgeLegalHoldPlaceOutput(
-            hold=await _answered(draft, written=False),
+            hold=await _answered(draft, scope, written=False),
             placed=False,
             warnings=await rolling_warnings(draft),
         )
@@ -1172,17 +1208,21 @@ async def handle_knowledge_legal_hold_place(
             await _refuse_key_step(org, ns)
             await store.write(hold_row(hold))
     return KnowledgeLegalHoldPlaceOutput(
-        hold=await _answered(hold, written=True), placed=True, warnings=await rolling_warnings(hold)
+        hold=await _answered(hold, scope, written=True),
+        placed=True,
+        warnings=await rolling_warnings(hold),
     )
 
 
-async def _answered(hold: Hold, *, written: bool) -> HoldOut:
+async def _answered(hold: Hold, scope: LabelScope, *, written: bool) -> HoldOut:
     """`hold` as this call built it (a draft, or the version it just wrote) on the wire
     with what it covers: its targets are passed to the reads, since a replica may not
     have the version yet. `written` when the call stored it, so field classes that
-    cannot be read withhold its titles and never refuse the answer (`_titles_hidden`)."""
+    cannot be read withhold its titles and never refuse the answer (`_titles_hidden`).
+    Its document targets are read as the caller's label scope `scope` serves them
+    (`coverage`)."""
     hidden = await _titles_hidden(hold.org, [hold.namespace], written=written)
-    cov = (await coverage(hold.org, hold.namespace, [hold]))[hold.hold_no]
+    cov = (await coverage(hold.org, hold.namespace, [hold], scope))[hold.hold_no]
     out = _hold_out(
         hold,
         cov,
@@ -1304,6 +1344,7 @@ async def _change(
     add: tuple[Target, ...],
     remove: tuple[Target, ...],
     reason: str | None,
+    scope: LabelScope,
     *,
     write: bool,
 ) -> _Change:
@@ -1325,7 +1366,7 @@ async def _change(
         raise BadConfigError(_TARGET_LIMIT, reason="target_limit")
     added = [t for t in add if t.key() in named]
     if fresh:
-        added += await _validated(org, hold.namespace, fresh, write=write)
+        added += await _validated(org, hold.namespace, fresh, scope, write=write)
         # A link to a document the hold already names is that target again.
         fresh = [t for t in added if t.key() not in named]
     removed = tuple(t for t in hold.targets if t.key() in gone)
@@ -1492,9 +1533,10 @@ async def handle_knowledge_legal_hold_update(
     if input.add_targets and not input.dry_run:
         _refuse_placement(await placement())
     add, remove = _targets(input.add_targets), _targets(input.remove_targets)
+    scope = await _op_scope(org, ns)
     hold = await _stored_hold(org, ns, no)
-    remove = await _of_hold(org, ns, hold, remove)
-    change = await _change(org, hold, add, remove, input.reason, write=not input.dry_run)
+    remove = await _of_hold(org, ns, hold, remove, scope)
+    change = await _change(org, hold, add, remove, input.reason, scope, write=not input.dry_run)
     # Links are resolved once, before the lease: under it the addresses are sent.
     add = change.added
     _reason_changed.set(change.reason != hold.reason)
@@ -1502,7 +1544,7 @@ async def handle_knowledge_legal_hold_update(
     if input.dry_run:
         draft = replace(hold, targets=change.targets, reason=change.reason)
         return KnowledgeLegalHoldUpdateOutput(
-            hold=await _answered(draft, written=False),
+            hold=await _answered(draft, scope, written=False),
             would_run=wr.model_copy(update={"preview_sha256": digest}),
             changed=False,
             warnings=await rolling_warnings(draft),
@@ -1517,7 +1559,7 @@ async def handle_knowledge_legal_hold_update(
         await _fleet_enforces_holds()
     async with _holds_lease(org, ns):
         hold = await _stored_hold(org, ns, no)
-        change = await _change(org, hold, add, remove, input.reason, write=True)
+        change = await _change(org, hold, add, remove, input.reason, scope, write=True)
         _reason_changed.set(change.reason != hold.reason)
         wr, digest = await would_run(org, ns, hold, change.removed)
         _require_confirm(hold, wr, digest, **confirm)  # this check binds
@@ -1545,7 +1587,7 @@ async def handle_knowledge_legal_hold_update(
         # records it at once; the repeat of a removal is refused, the removal being stored.
         await record([hold_row(hold)])
     return KnowledgeLegalHoldUpdateOutput(
-        hold=await _answered(hold, written=True),
+        hold=await _answered(hold, scope, written=True),
         would_run=wr,
         changed=changed,
         warnings=await rolling_warnings(hold),
@@ -1578,6 +1620,7 @@ async def handle_knowledge_legal_hold_release(
     it records the stored row, so the repeat of a release whose record write failed is
     recorded at once and not by the release leg's next pass."""
     org, ns, no = input.org, input.namespace, parse_hold_label(input.hold_id)
+    scope = await _op_scope(org, ns)
     hold = await _stored_hold(org, ns, no)
     if hold.state != "active":
         return await _not_released(hold, dry_run=input.dry_run)
@@ -1604,7 +1647,7 @@ async def handle_knowledge_legal_hold_release(
         done = _released(hold)
         await store.write(hold_row(done))
     return KnowledgeLegalHoldReleaseOutput(
-        released=True, would_run=wr, hold=await _answered(done, written=True)
+        released=True, would_run=wr, hold=await _answered(done, scope, written=True)
     )
 
 
@@ -1812,7 +1855,8 @@ async def _if_removed(hold: Hold, raw: Sequence[HoldTargetInput]) -> list[str] |
     if hold.state != "active":
         raise BadConfigError(f"{hold.label} was released; place a new hold", reason="hold_released")
     keys = {t.key() for t in hold.targets}
-    asked = await _of_hold(hold.org, hold.namespace, hold, _targets(raw))
+    scope = await _op_scope(hold.org, hold.namespace)
+    asked = await _of_hold(hold.org, hold.namespace, hold, _targets(raw), scope)
     if unknown := [t for t in asked if t.key() not in keys]:
         raise _not_a_target(unknown[0], hold)
     return sorted({target_key(t) for t in asked})

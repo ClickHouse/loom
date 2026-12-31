@@ -3867,6 +3867,24 @@ any copy is counted, sampled or deleted (`sources.document_addresses_in` with `s
 through `documents.label_hidden`). Every later read of the call is at an address the
 caller reads ([exclusion rules](source-governance.md#exclusion-rules)).
 
+A removal request (`knowledge.reports.request_removal`) resolves a document target the
+same way (`sources.document_address` with `scope`): a form the caller's scope leaves out
+holds nothing, so a message link whose thread the caller does not read names its
+channel-day, as when no thread is stored, and the request is filed or refused as on that
+day ([removal requests](knowledge-reports.md#removal-requests)).
+
+A legal hold's `place` and `update` (and get's `if_removed`) resolve a document target's
+link under the caller's label scope too, its store figures held back first, and read a
+document target's head as the caller is served it: its presence, its title and its
+coverage count (`store.source_tags_of` with the scope's condition), and whether its
+head names a source whose retention it conflicts with
+(`document_state.admitted_head_facts`). For a caller whose scope leaves rows of the
+namespace out, a value that names no document that caller reads is no refusal: the hold
+keeps it at the value as given, so a hidden copy named by its address is still held, and
+it answers as an address that holds nothing. Only a caller whose scope keeps every row of
+the namespace is refused such a value with `unknown_document`
+([who sees a hold](legal-holds.md#who-sees-a-hold)).
+
 A read that adds a served row's trust, review or date fields from its key's current head
 reads that head under the request's condition (`reads.guidance_heads` and
 `reads.row_dates`, `pg_memory.guidance_heads_in` under the Postgres authority): the scope

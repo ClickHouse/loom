@@ -31296,6 +31296,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_set_rules.py` and `tests/unit/test_document_address.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1191. **A removal request's link and a legal hold's document targets are read under the
+      caller's label scope** (no migration, no setting, no wire field; no stored row
+      changes shape; `removal_requests._removal_target`, `legal_holds._validated`,
+      `legal_holds._of_hold`, `legal_holds.coverage`,
+      `source_governance.hold_conflicts`). N resolves the link of
+      `knowledge.reports.request_removal` under the caller's label scope, its store
+      figures held back: a message link whose thread carries a removal entry the caller
+      does not hold names its channel-day, so the request is filed about the day where
+      N-1 answers 404. N resolves a hold's document links in `place`, `update` and get's
+      `if_removed` the same way, and for an admin whose labels may hide a row of the
+      namespace holds a document target that names no document the admin reads at its
+      value as given, where N-1 refuses it with `unknown_document`, and answers its title,
+      coverage and `conflicts` from the heads the admin is served, where N-1 answers
+      them from every head. So while both serve, the same call can be answered on N and
+      refused on N-1, or file a request about another document. A hold N wrote is read
+      by both builds: N-1 keeps a document target by its address, as any other, and an
+      address that holds nothing yet keeps nothing until a copy is stored there. A
+      caller whose labels hide no row of the namespace gets the same answer from both. A
+      rollback needs no step. `tests/unit/test_removal_requests.py` and
+      `tests/unit/test_legal_hold_ops.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

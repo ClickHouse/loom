@@ -1815,11 +1815,14 @@ async def hold_conflicts(
     was removed is left out, though the release removes it when another rule of the
     source matches it then: judging that takes the copies, more than a count reads;
     `revocation_purge` counts the deferred records whose purge a revoked credential asked
-    for that its targets cover (`_revocations_held`). One read of the deferred rule
-    removals and one head read per namespace with a document target, then one read each
-    of the sources, controls, governance rows and (with deferred rule removals) rules of
-    every namespace at once, however many holds a page answers. Raises on a failed read
-    (the caller answers `conflicts` null)."""
+    for that its targets cover (`_revocations_held`). A document target's head is read as
+    the request's label condition keeps it (`document_state.admitted_head_facts`): one it
+    leaves out counts as an address with no row, and names no source to read. One read of
+    the deferred rule removals and one head read per namespace with a document target,
+    with a label read beside it where the condition leaves rows of the namespace out,
+    then one read each of the sources, controls, governance rows and (with deferred rule
+    removals) rules of every namespace at once, however many holds a page answers. Raises
+    on a failed read (the caller answers `conflicts` null)."""
     names: set[tuple[str, str]] = set()
     docs: dict[str, set[str]] = {}
     for (ns, _label), ts in targets.items():
@@ -1831,7 +1834,7 @@ async def hold_conflicts(
     heads: dict[str, dict[str, HeadFacts]] = {}
     for ns, uris in sorted(docs.items()):
         if uris:
-            heads[ns] = await document_state.head_facts(org, ns, sorted(uris))
+            heads[ns] = await document_state.admitted_head_facts(org, ns, sorted(uris))
             live_heads = [h for h in heads[ns].values() if not h.deleted]
             names |= {(ns, n) for h in live_heads for n in source_names_of(h.tags)}
     if not names and not ruled:
