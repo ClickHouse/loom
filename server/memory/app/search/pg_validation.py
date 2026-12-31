@@ -216,13 +216,9 @@ async def admit_readable(
     own until it ends (`diagnostics.private_work`)."""
     if not pg.enabled() or namespaces == []:
         return False
-
-    async def find(marked: bool) -> pg_memory.Pending | None:
-        return await _unpublished(org, namespaces, owed, scope=scope, marked=marked, parked=parked)
-
     return await _admit_found(
         org,
-        find,
+        _readable_find(org, namespaces, owed, scope=scope, parked=parked),
         owed=owed,
         deadline=deadline,
         parked=parked,
@@ -250,15 +246,9 @@ async def _admit_own(
     serves what ClickHouse held before it. More of the caller's own than
     `pg_memory.UNPUBLISHED_MAX` hold the read to its deadline. Nothing without a writer,
     whose writes carry none."""
-    actor = provenance.writer_actor()
-    if not pg.enabled() or not namespaces or not actor:
+    find = _own_find(org, namespaces, owed, parked=parked)
+    if not pg.enabled() or find is None:
         return False
-
-    async def find(marked: bool) -> pg_memory.Pending | None:
-        return await pg_memory.own_unpublished(
-            org, namespaces, owed, actor=actor, marked=marked, parked=parked
-        )
-
     return await _admit_found(
         org,
         find,
@@ -272,6 +262,41 @@ async def _admit_own(
 
 # Finds the revisions a wait follows, given whether it reads the markers.
 _Find = Callable[[bool], Awaitable[pg_memory.Pending | None]]
+
+
+def _readable_find(
+    org: str,
+    namespaces: Sequence[str] | None,
+    owed: int,
+    *,
+    scope: LabelScope,
+    parked: pg_memory.Parked | None,
+) -> _Find:
+    """The find of `admit_readable` and `unsettled`: the revisions of `namespaces` whose
+    journal rows `scope` admits (`_unpublished`)."""
+
+    async def find(marked: bool) -> pg_memory.Pending | None:
+        return await _unpublished(org, namespaces, owed, scope=scope, marked=marked, parked=parked)
+
+    return find
+
+
+def _own_find(
+    org: str, namespaces: Sequence[str], owed: int, *, parked: pg_memory.Parked | None
+) -> _Find | None:
+    """The find of `_admit_own` and `unsettled`: the revisions of `namespaces` the caller's
+    writer (`provenance.writer_actor`) committed (`pg_memory.own_unpublished`). None with no
+    name, or no writer, whose writes carry none."""
+    actor = provenance.writer_actor() if namespaces else ""
+    if not actor:
+        return None
+
+    async def find(marked: bool) -> pg_memory.Pending | None:
+        return await pg_memory.own_unpublished(
+            org, namespaces, owed, actor=actor, marked=marked, parked=parked
+        )
+
+    return find
 
 
 async def _admit_found(
@@ -404,9 +429,10 @@ async def admit_review_rows(
     refusing while a delivery owing one is parked: for a read whose answer turns on a row
     ClickHouse lacks. A missing proposal or duplicate could otherwise look like an empty
     queue. `scope`, as `admit` takes it: a name whose rows it may leave out waits for, and
-    refuses over, the revisions it admits alone (`admit_readable`), on the deadline of the
-    others. `check_markers` reads the markers without a replicated ClickHouse too.
-    """
+    refuses over, the revisions it admits alone (`admit_readable`), and a derived shadow
+    the read serves but does not list, the caller's own alone (`_admit_own`), on the
+    deadline of the others. `check_markers` reads the markers without a replicated
+    ClickHouse too."""
     split = _apart(namespaces, scope)
     rest = bool(split.apart or split.own)
     deadline = _deadline(None, None)
@@ -467,32 +493,20 @@ async def unsettled(
     parked delivery of the kind `parked` names, or holds an unconfirmed marker, judged as
     `admit` under `scope` waits: in a name whose rows the scope may leave out, of the
     revisions it admits alone, read as private work (`pg_memory.unpublished`, sent once its
-    probe found something; a name holding more than it reads counts as unsettled). For a
-    read that withholds what a write it waited past may change."""
+    probe found something; a name holding more than it reads counts as unsettled), and in
+    a derived shadow the read serves but does not list, of the caller's own alone
+    (`pg_memory.own_unpublished`, `_admit_own`). For a read that withholds what a write it
+    waited past may change."""
     split = _apart(namespaces, scope)
     if split.whole:
         seen = await pg_memory.barrier(org, split.whole, owed, parked=parked, marked=True)
         if seen.behind or seen.parked or seen.marked:
             return True
-    finds: list[_Find] = []
-    if split.apart:
-        apart = split.apart
-
-        async def readable(marked: bool) -> pg_memory.Pending | None:
-            return await _unpublished(org, apart, owed, scope=scope, marked=marked, parked=parked)
-
-        finds.append(readable)
-    actor = provenance.writer_actor() if split.own else ""
-    if actor:
-        own = split.own
-
-        async def owned(marked: bool) -> pg_memory.Pending | None:
-            return await pg_memory.own_unpublished(
-                org, own, owed, actor=actor, marked=marked, parked=parked
-            )
-
-        finds.append(owned)
-    for find in finds:
+    finds = [
+        _readable_find(org, split.apart, owed, scope=scope, parked=parked) if split.apart else None,
+        _own_find(org, split.own, owed, parked=parked),
+    ]
+    for find in filter(None, finds):
         with private_work(logs_after=True), op_named():
             found = await find(True)
         if found is None or found.revisions or found.parked:

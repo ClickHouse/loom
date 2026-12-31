@@ -5,10 +5,11 @@ on a Postgres database of the test's own."""
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import uuid
 from collections.abc import AsyncIterator
-from datetime import datetime
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -566,6 +567,123 @@ async def test_a_wait_for_its_callers_own_writes_reads_that_writers_rows_alone(
         assert found is None
     finally:
         await transaction.rollback()
+
+
+async def test_a_commits_delivery_and_its_marker_name_who_committed_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A copy's row (a tombstone or a pin of another's memory) keeps its earlier writer's
+    `actor`; the commit names its own writer (`commit_versions`' `writer`, the audit row's)
+    in each delivery, and a delivery's clear on a self-managed replicated ClickHouse writes
+    its marker with the writer the delivery names. A wait for its caller's own writes reads
+    them by it (`pg_memory.own_unpublished`). Fails when the delivery or the marker takes
+    the row's writer, so the committer's read misses its own write and the earlier
+    writer's reads wait for another's; when either loses its revision's place in the
+    journal; or when the clear leaves no marker."""
+    from server.core import mode_steps, pg_code_repos
+    from server.memory.store import rows
+    from server.settings import settings
+    from tests.integration._review_rule import rules_off
+
+    earlier, committer = "human:earlier@loom.test", "human:committer@loom.test"
+    searched = pg_memory.SEARCHED
+    async with own_database() as dsn:
+        await pg.close_pool()
+        monkeypatch.setattr(settings, "pg_dsn", dsn)
+        monkeypatch.setattr(settings, "storage_authority", "postgres")
+        monkeypatch.setattr(settings, "cell", "")
+        # The repository registry's head was copied, as a boot leaves it.
+        monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP})
+        monkeypatch.setattr(unconfirmed, "_listing", unconfirmed.Listing("c", False, {}))
+        try:
+            value = "the deploy window is friday"
+            row = rows.build_first_version_row(
+                {
+                    "org": ORG,
+                    "namespace": "n",
+                    "agent": "a",
+                    "user_id": "-",
+                    "session_id": "-",
+                    "memory_key": "k",
+                    "memory_type": "semantic",
+                    "value": value,
+                    "confidence": 0.9,
+                    "content_sha256": hashlib.sha256(value.encode()).hexdigest(),
+                    "actor": earlier,
+                    "source_class": "user",
+                    "version": rows.next_version(),
+                },
+                now=datetime.now(UTC),
+            )
+            committed = await pg_memory.commit_versions(
+                [row],
+                [{}],
+                writer=committer,
+                rules=rules_off([row]),
+                protection=frozenset(),
+                follow_ups=True,
+            )
+            [key] = committed.seqs
+            journal = await pg.fetchrow(
+                "SELECT org, namespace, seq, committed_at, actor, version, user_id "
+                "FROM loom.memory_journal WHERE org = $1",
+                ORG,
+            )
+            assert (journal["org"], journal["namespace"], journal["seq"]) == key
+            assert journal["actor"] == earlier
+            delivery = await pg.fetchrow(
+                "SELECT org, namespace, seq, committed_at, targets, lease_token, settled, "
+                "vectors_follow, actor FROM loom.memory_deliveries WHERE org = $1",
+                ORG,
+            )
+            assert dict(delivery) == {
+                "org": ORG,
+                "namespace": "n",
+                "seq": key[2],
+                "committed_at": journal["committed_at"],
+                "targets": pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW,
+                "lease_token": pg_memory.FIRST_TOKEN,
+                "settled": False,
+                "vectors_follow": False,
+                "actor": committer,
+            }
+            own = await pg_memory.own_unpublished(
+                ORG, ["n"], searched, actor=committer, marked=False
+            )
+            assert own == pg_memory.Pending([pg_memory.Unpublished("n", key[2], 0)], False)
+            assert await pg_memory.own_unpublished(
+                ORG, ["n"], searched, actor=earlier, marked=True
+            ) == pg_memory.Pending([], False)
+
+            # The clear of its memory row leaves the marker, of the writer the delivery
+            # names, and the delivery owes its audit row alone.
+            await pg_memory.complete_each([pg_memory.Clear(key, pg_memory.MEMORY_ROW)])
+            marker = await pg.fetchrow(
+                "SELECT id, org, namespace, tbl, version, user_id, seq, committed_at, actor "
+                "FROM loom.memory_unconfirmed WHERE org = $1",
+                ORG,
+            )
+            assert {k: v for k, v in dict(marker).items() if k != "id"} == {
+                "org": ORG,
+                "namespace": "n",
+                "tbl": "memory",
+                "version": journal["version"],
+                "user_id": journal["user_id"],
+                "seq": key[2],
+                "committed_at": journal["committed_at"],
+                "actor": committer,
+            }
+            own = await pg_memory.own_unpublished(
+                ORG, ["n"], searched, actor=committer, marked=True
+            )
+            assert own == pg_memory.Pending(
+                [pg_memory.Unpublished("n", key[2], marker["id"])], False
+            )
+            assert await pg_memory.own_unpublished(
+                ORG, ["n"], searched, actor=earlier, marked=True
+            ) == pg_memory.Pending([], False)
+        finally:
+            await pg.close_pool()
 
 
 async def test_the_identity_dedup_reads_the_owed_deliveries_through_their_index(

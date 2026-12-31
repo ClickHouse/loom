@@ -60,9 +60,10 @@ class _Publication:
     out), "publish" or "park". `past` is how many reads of the revisions find a name holding
     more than they read before one reads them all; `parked_past` the names holding more
     parked deliveries than a read takes, none of a revision the caller reads. A delivery,
-    marker or parked delivery is the caller's own when its journal row names the caller's
-    writer (`own_unpublished`, which `own_past` makes find more than it reads as `past`
-    does `unpublished`)."""
+    marker or parked delivery is the caller's own when it names the caller's writer as who
+    committed its revision (`own_unpublished`): its journal row's writer, or the writer who
+    made a copy of the row (`_copied`). `own_unpublished` finds none past the bound, as
+    `own_past` makes it find more than it reads as `past` does `unpublished`."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope) -> None:
         from server.memory.app import pg_delivery
@@ -170,13 +171,16 @@ class _Publication:
                 return None
 
             def mine(name: str, row: dict[str, Any] | None) -> bool:
-                return name in namespaces and row is not None and row["actor"] == actor
+                committer = row and row.get("committed_by", row["actor"])
+                return name in namespaces and committer == actor
 
             found = [pg_memory.Unpublished(n, s, 0) for n, s, row in self.owed if mine(n, row)]
             if marked:
                 found += [
                     pg_memory.Unpublished(n, s, m) for m, n, s, row in self.markers if mine(n, row)
                 ]
+            if len(found) > pg_memory.UNPUBLISHED_MAX:
+                return None
             held = parked is not None and any(mine(n, row) for n, _, row in self.parked)
             return pg_memory.Pending(found, held)
 
@@ -417,6 +421,13 @@ def _written(label_set: int, actor: str) -> dict[str, Any]:
     return {**_row(_SHADOW, label_set), "actor": actor}
 
 
+def _copied(row: dict[str, Any], by: str) -> dict[str, Any]:
+    """`row` as a copy writer `by` committed (a tombstone or a pin of the memory): its
+    journal row keeps its earlier writer's `actor`, and its delivery and marker name `by`
+    (`pg_memory.commit_versions`' writer)."""
+    return {**row, "committed_by": by}
+
+
 # Writes the caller does not read: (scope, write).
 _HIDDEN = [
     pytest.param(_HIDES, _owed(_NS, _REMOVED_ROW), id="namespace-row-a-removal-hides"),
@@ -497,10 +508,13 @@ async def test_a_revision_the_caller_reads_still_holds_the_read(
     assert (held != quiet) is (lists_shadow or not in_shadow)
 
 
-# The caller's own writes stored in the shadow, each under a label set it reads.
+# The caller's own writes stored in the shadow, each under a label set it reads, a delete
+# of another writer's memory among them (of a set the caller reads on its own rows alone,
+# it reads no row of another writer, so there is nothing of it to read back).
 _OWN_WRITES = [
     pytest.param(_HOLDS, _written(1, _ME), id="labelled-write"),
     pytest.param(_OWN_ONLY, _written(3, _ME), id="write-of-a-set-read-on-its-own-rows"),
+    pytest.param(_HOLDS, _copied(_written(1, "w"), _ME), id="delete-of-anothers-write"),
 ]
 
 
@@ -514,14 +528,34 @@ async def test_the_callers_own_write_to_the_shadow_holds_the_read_until_publishe
     row: dict[str, Any],
 ) -> None:
     """The caller's own write, stored in the namespace's derived shadow under a label set
-    the caller reads, read right after the write answered at its commit. Fails when the
-    read answers before ClickHouse holds the write, so it misses what its caller just
-    wrote, or when it does not answer once the write is published."""
+    the caller reads, read right after the write answered at its commit: a new revision,
+    or the caller's delete of another writer's memory, whose journal row keeps that
+    writer. Fails when the read answers before ClickHouse holds the write, so it misses
+    what its caller just wrote, or when it does not answer once the write is published."""
     quiet = await _outcome(monkeypatch, read, scope)
     held = await _outcome(monkeypatch, read, scope, _owed(_SHADOW, row))
     published = await _outcome(monkeypatch, read, scope, _owed(_SHADOW, row), _lands("publish"))
     assert held != quiet
     assert published[0] != ProjectionBehindError.code and published[1:] == ([], [])
+
+
+@pytest.mark.parametrize(("scope", "row"), _OWN_WRITES)
+async def test_dedup_list_waits_for_the_callers_own_write_to_the_shadow_then_offers_it(
+    monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope, row: dict[str, Any]
+) -> None:
+    """memory.dedup.list right after the caller's own write to the shadow: it lists the
+    shadow when the scope reads a set of it, and serves it unlisted when it reads its sets
+    on the caller's own rows alone (`_OWN_ONLY`), where its wait (`admit_review_rows`) and
+    its check before offering the cluster's `bulk_revision` (`unsettled`) take the caller's
+    own revisions. Fails when the list answers before ClickHouse holds the write, or
+    withholds the revision once the write is published."""
+    quiet = await _outcome(monkeypatch, _dedup_list, scope)
+    held = await _outcome(monkeypatch, _dedup_list, scope, _owed(_SHADOW, row))
+    published = await _outcome(
+        monkeypatch, _dedup_list, scope, _owed(_SHADOW, row), _lands("publish")
+    )
+    assert quiet[0] and held == (ProjectionBehindError.code, [], [])
+    assert published == quiet
 
 
 # The readers that serve the derived shadow but do not list it.
@@ -551,6 +585,26 @@ async def test_a_shadow_past_the_bound_with_no_write_of_the_callers_leaves_the_r
     assert (world.confirmed, world.noted) == ([], [])
 
 
+@pytest.mark.parametrize(("read", "_lists_shadow"), _UNLISTED)
+async def test_another_writers_copies_of_the_callers_rows_past_the_bound_leave_the_read_as_it_was(
+    monkeypatch: pytest.MonkeyPatch, read: Read, _lists_shadow: bool
+) -> None:
+    """A reader that serves the derived shadow without listing it, over a shadow owing
+    more of another writer's tombstones of the caller's own memories than a read takes:
+    their journal rows keep the caller as their writer, and their deliveries name the
+    writer who committed them. Fails when the read waits for them, answers 503 or a
+    `skipped` line: its answer would turn on another writer's backlog."""
+    quiet = await _outcome(monkeypatch, read, _HOLDS)
+    world = _Publication(monkeypatch, _HOLDS)
+    # Long enough that a read held to its deadline could not pass for one answered at once.
+    monkeypatch.setattr(settings, "pg_projection_wait_ms", 5_000)
+    tombstone = _copied(_written(1, _ME), "other")
+    world.owed += [(_SHADOW, seq, tombstone) for seq in range(1, pg_memory.UNPUBLISHED_MAX + 2)]
+    assert await read(monkeypatch) == quiet[0]
+    assert world.judged == 0
+    assert (world.confirmed, world.noted) == ([], [])
+
+
 @pytest.mark.parametrize(("past", "wait_ms", "held"), [(2, 1000, False), (10_000, 50, True)])
 async def test_the_callers_own_writes_past_the_bound_hold_the_read_until_the_deadline(
     monkeypatch: pytest.MonkeyPatch, past: int, wait_ms: int, held: bool
@@ -570,14 +624,14 @@ async def test_the_callers_own_writes_past_the_bound_hold_the_read_until_the_dea
 
 
 @pytest.mark.parametrize(
-    "kind",
-    [pytest.param("heads", id="search-trace"), pytest.param("history", id="past-time-search")],
+    "kind", [pytest.param("heads", id="admit-heads"), pytest.param("history", id="admit-history")]
 )
 async def test_a_parked_backlog_of_others_in_the_shadow_names_no_parked_write(
     monkeypatch: pytest.MonkeyPatch, kind: pg_memory.Parked
 ) -> None:
-    """A read that names a parked write (`memory.search_trace`, a search at a past time)
-    and lists the namespace alone, over a shadow it reads a set of that holds more parked
+    """A wait through `admit` that names a parked write of the kind `memory.search_trace`
+    ("heads") or a search at a past time ("history") asks for, and lists the namespace
+    alone, over a shadow it reads a set of that holds more parked
     deliveries than a read takes and a parked one of each set, none the caller's. Fails
     when it names `writes_parked` for them, which no retry would end; one of the caller's
     own parked there is named."""
@@ -770,21 +824,42 @@ async def test_a_revision_the_caller_reads_that_parks_while_a_read_waits_is_name
 
 
 @pytest.mark.parametrize(
-    ("write", "unsettled"),
+    ("scope", "write", "unsettled"),
     [
-        pytest.param(_owed(_SHADOW, _row(_SHADOW, 1)), True, id="owed-it-reads"),
-        pytest.param(_parked(_SHADOW, _row(_SHADOW, 1)), True, id="parked-it-reads"),
-        pytest.param(_owed(_SHADOW, None), True, id="owed-row-not-found"),
-        pytest.param(_owed(_SHADOW, _THEIR_SHADOW_ROW), False, id="owed-of-another"),
-        pytest.param(_parked(_SHADOW, _THEIR_SHADOW_ROW), False, id="parked-of-another"),
+        pytest.param(_HOLDS, _owed(_SHADOW, _row(_SHADOW, 1)), True, id="owed-it-reads"),
+        pytest.param(_HOLDS, _parked(_SHADOW, _row(_SHADOW, 1)), True, id="parked-it-reads"),
+        pytest.param(_HOLDS, _owed(_SHADOW, None), True, id="owed-row-not-found"),
+        pytest.param(_HOLDS, _owed(_SHADOW, _THEIR_SHADOW_ROW), False, id="owed-of-another"),
+        pytest.param(_HOLDS, _parked(_SHADOW, _THEIR_SHADOW_ROW), False, id="parked-of-another"),
+        # A shadow whose sets the caller reads on its own rows alone, which the list serves
+        # without listing: the caller's own revisions there, and no other writer's.
+        pytest.param(_OWN_ONLY, _owed(_SHADOW, _written(3, _ME)), True, id="own-only-own-owed"),
+        pytest.param(_OWN_ONLY, _parked(_SHADOW, _written(3, _ME)), True, id="own-only-own-parked"),
+        pytest.param(
+            _OWN_ONLY,
+            _owed(_SHADOW, _copied(_written(3, "w"), _ME)),
+            True,
+            id="own-only-own-delete-of-anothers",
+        ),
+        pytest.param(
+            _OWN_ONLY, _owed(_SHADOW, _written(3, "other")), False, id="own-only-owed-of-another"
+        ),
+        pytest.param(
+            _OWN_ONLY,
+            _owed(_SHADOW, _copied(_written(3, _ME), "other")),
+            False,
+            id="own-only-anothers-delete-of-its-own",
+        ),
     ],
 )
 async def test_unsettled_follows_the_revisions_the_caller_reads_in_its_shadow(
-    monkeypatch: pytest.MonkeyPatch, write: Write, unsettled: bool
+    monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope, write: Write, unsettled: bool
 ) -> None:
     """`memory.dedup.list` withholds a cluster's `bulk_revision` while a write it waited
     past may change the cluster. Fails when an owed or parked revision of the readable
-    shadow the caller reads does not count as unsettled, or one it does not read does."""
+    shadow the caller reads does not count as unsettled, or one it does not read does; or,
+    in a shadow the list serves without listing, when a revision the caller committed does
+    not, or another writer's does."""
 
     async def read(monkeypatch: pytest.MonkeyPatch) -> Any:
         scope = await pg_validation.caller_scope(_ORG, [_NS])
@@ -794,8 +869,8 @@ async def test_unsettled_follows_the_revisions_the_caller_reads_in_its_shadow(
             _ORG, names, pg_memory.MEMORY_ROW, parked="history", scope=scope
         )
 
-    assert await _outcome(monkeypatch, read, _HOLDS) == (False, [], [])
-    assert await _outcome(monkeypatch, read, _HOLDS, write) == (unsettled, [], [])
+    assert await _outcome(monkeypatch, read, scope) == (False, [], [])
+    assert await _outcome(monkeypatch, read, scope, write) == (unsettled, [], [])
 
 
 async def test_the_revisions_are_judged_only_once_the_probe_finds_one(
