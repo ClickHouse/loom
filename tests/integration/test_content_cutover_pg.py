@@ -556,7 +556,8 @@ async def test_live_heads_whose_chunks_do_not_hold_their_text_are_named_in_one_r
     await _main_head(org, "doc://b-kept", v, text, revision=1, chunks=v)
     # doc://a-refused's head is its second revision, after an earlier draft.
     await _main_version(org, "doc://a-refused", v - 10, "an earlier draft\n", revision=1)
-    # Other text leaves doc://c-refused unembedded, so the copy builds queue rows for it.
+    # In the "other text" case doc://c-refused's chunks carry no vector, so the copy would
+    # queue them.
     for uri, revision, embedded in (("doc://a-refused", 2, True), ("doc://c-refused", 1, False)):
         await _document(org, NS, uri, v, text, revision=revision)
         if chunked == "other model":
