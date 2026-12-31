@@ -26,6 +26,7 @@ from server.identity.domain.skill_state import (
     forked_from_of,
     lineage_of,
     nearest_import,
+    restored_seqs,
     serving_ended,
 )
 
@@ -485,3 +486,22 @@ def test_a_stored_origin_names_a_fork_only_with_its_four_values() -> None:
     for key in PLATFORM:
         partial = {k: v for k, v in PLATFORM.items() if k != key}
         assert forked_from_of(json.dumps({"forked_from": partial})) is None, key
+
+
+def test_restored_seqs_identifies_restores_and_replaced_revisions() -> None:
+    """`restored_seqs` marks only `publish` rows that re-serve an earlier published
+    revision (either replacing another served revision or restoring a non-latest
+    revision from an archived skill)."""
+    rows = [
+        _row(1, "save", 1, H1),
+        _row(2, "publish", 1, H1),  # initial publish of rev 1
+        _row(3, "save", 2, H2),
+        _row(4, "publish", 2, H2),  # initial publish of rev 2
+        _row(5, "publish", 1, H1),  # restore rev 1, replacing rev 2
+        _row(6, "publish", 2, H2),  # restore rev 2, replacing rev 1
+        _row(7, "archive", 2, H2),
+        _row(8, "publish", 2, H2),  # re-publish latest withdrawn rev 2 (not a restore)
+        _row(9, "archive", 2, H2),
+        _row(10, "publish", 1, H1),  # restore earlier withdrawn rev 1 from archived (replaced=0)
+    ]
+    assert restored_seqs(rows) == {5: 2, 6: 1, 10: 0}

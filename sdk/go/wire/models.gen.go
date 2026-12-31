@@ -31020,6 +31020,7 @@ type SkillDecideOutput struct {
 	PublishedRevision *int64             `json:"published_revision,omitempty"`
 	Operations        *[]SkillOperation  `json:"operations,omitempty"`
 	SelfPublished     *bool              `json:"self_published,omitempty"`
+	Restored          *bool              `json:"restored,omitempty"`
 	DryRun            *bool              `json:"dry_run,omitempty"`
 }
 
@@ -31216,12 +31217,14 @@ type SkillGetOutput struct {
 
 // SkillHistoryEntry is a model used by Loom operations.
 type SkillHistoryEntry struct {
-	Act           string  `json:"act"`
-	Revision      int64   `json:"revision"`
-	ContentSHA256 string  `json:"content_sha256"`
-	Actor         *string `json:"actor,omitempty"`
-	At            string  `json:"at"`
-	Note          *string `json:"note,omitempty"`
+	Act              string  `json:"act"`
+	Revision         int64   `json:"revision"`
+	ContentSHA256    string  `json:"content_sha256"`
+	Actor            *string `json:"actor,omitempty"`
+	At               string  `json:"at"`
+	Note             *string `json:"note,omitempty"`
+	Restored         *bool   `json:"restored,omitempty"`
+	ReplacedRevision *int64  `json:"replaced_revision,omitempty"`
 }
 
 // SkillListInput is the request to skill.list.
@@ -31300,12 +31303,13 @@ type SkillOrigin struct {
 
 // SkillReviewInput is the request to skill.review.
 type SkillReviewInput struct {
-	Org            string `json:"org"`
-	Namespace      string `json:"namespace"`
-	Name           string `json:"name"`
-	Revision       int64  `json:"revision"`
-	ApprovedSHA256 string `json:"approved_sha256"`
-	Action         string `json:"action"`
+	Org            string  `json:"org"`
+	Namespace      string  `json:"namespace"`
+	Name           string  `json:"name"`
+	Revision       int64   `json:"revision"`
+	ApprovedSHA256 string  `json:"approved_sha256"`
+	Action         string  `json:"action"`
+	Note           *string `json:"note,omitempty"`
 }
 
 // SkillReviewOutput is the response from skill.review.
@@ -31317,6 +31321,7 @@ type SkillReviewOutput struct {
 	Revision      int64              `json:"revision"`
 	AdminApproved bool               `json:"admin_approved"`
 	Published     bool               `json:"published"`
+	Restored      *bool              `json:"restored,omitempty"`
 }
 
 // SkillRow is a model used by Loom operations.

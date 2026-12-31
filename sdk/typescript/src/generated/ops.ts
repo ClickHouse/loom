@@ -31688,6 +31688,7 @@ export interface SkillDecideOutput {
   published_revision?: number;
   operations?: SkillOperation[];
   self_published?: boolean;
+  restored?: boolean;
   dry_run?: boolean;
 }
 
@@ -31814,6 +31815,8 @@ export interface SkillHistoryEntry {
   actor?: string;
   at: string; // date-time
   note?: string;
+  restored?: boolean;
+  replaced_revision?: number;
 }
 
 export interface SkillApproval {
@@ -31916,12 +31919,14 @@ export interface SkillReviewInput {
   revision: number;
   approved_sha256: string;
   action: "approve" | "publish";
+  note?: string;
 }
 
 export interface SkillReviewOutput {
   revision: number;
   admin_approved: boolean;
   published: boolean;
+  restored?: boolean;
 }
 
 export interface SkillEvidence {

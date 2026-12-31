@@ -158,6 +158,10 @@ export interface SkillHistoryEntry {
   at: string;
   /** The note its writer left. */
   note?: string;
+  /** True when this `publish` act restored a previously published revision. */
+  restored?: boolean;
+  /** For a restore, the revision number served right before it (0 when archived). */
+  replaced_revision?: number;
 }
 
 /** Where a revision's files come from, as its saver declared it: Loom fetched none of it. */
@@ -590,21 +594,27 @@ export async function reviewSkill(
   revision: number,
   approvedSha256: string,
   action: "approve" | "publish",
+  note?: string,
 ) {
-  return post<{ revision: number; admin_approved: boolean; published: boolean }>("/v1/skill.review", {
-    org: id.org,
-    namespace: id.namespace,
-    name,
-    revision,
-    approved_sha256: approvedSha256,
-    action,
-  });
+  return post<{ revision: number; admin_approved: boolean; published: boolean; restored?: boolean }>(
+    "/v1/skill.review",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      name,
+      revision,
+      approved_sha256: approvedSha256,
+      action,
+      ...(note ? { note } : {}),
+    },
+  );
 }
 
 /** A decision on a namespace's skill: publish the revision whose files hash to
- *  `approvedSha256`, reject the open draft with a note, or archive the skill. */
+ *  `approvedSha256` (with a required `note` when restoring an earlier published revision),
+ *  reject the open draft with a note, or archive the skill. */
 export type SkillDecision =
-  | { decision: "publish"; revision: number; approvedSha256: string }
+  | { decision: "publish"; revision: number; approvedSha256: string; note?: string }
   | { decision: "reject"; revision: number; note: string }
   | { decision: "archive"; note?: string };
 
@@ -625,6 +635,8 @@ export interface SkillDecideResponse {
    *  off allows; the audit row records it as self-published. Absent from a server one
    *  release behind. */
   self_published?: boolean;
+  /** True when this publish restored a previously published revision. */
+  restored?: boolean;
 }
 
 /** POST /v1/skill.decide: one decision on a namespace's skill. Each decision sends its own
@@ -637,7 +649,11 @@ export async function decideSkill(
 ): Promise<SkillDecideResponse> {
   const fields =
     decision.decision === "publish"
-      ? { revision: decision.revision, approved_sha256: decision.approvedSha256 }
+      ? {
+          revision: decision.revision,
+          approved_sha256: decision.approvedSha256,
+          ...(decision.note ? { note: decision.note } : {}),
+        }
       : decision.decision === "reject"
         ? { revision: decision.revision, note: decision.note }
         : decision.note

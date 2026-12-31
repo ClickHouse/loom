@@ -225,6 +225,55 @@ def _revisions(
     return revisions
 
 
+def restored_seqs(rows: Iterable[Row]) -> dict[int, int]:
+    """The `seq` of each `publish` row that restored a previously published revision,
+    mapped to the revision number that was served right before it (0 when the skill
+    was archived). Pure: derived from the ordered acts alone."""
+    acts = _ordered(rows)
+    void = _void(acts)
+    by_seq: dict[int, list[_Act]] = {}
+    for act in acts:
+        by_seq.setdefault(act.seq, []).append(act)
+    seen_published: set[tuple[int, str]] = set()
+    max_rev = 0
+    current_served: tuple[int, str] | None = None
+    restores: dict[int, int] = {}
+    for seq, group in sorted(by_seq.items()):
+        for a in group:
+            if a.act == SAVE and not void(a.revision):
+                max_rev = max(max_rev, a.revision)
+            elif a.act in VOIDING and current_served is not None:
+                served_rev = current_served[0]
+                if a.revision == served_rev if a.sha256 else a.revision >= served_rev:
+                    current_served = None
+        deciding = [a for a in group if a.act not in NEVER_DECIDE]
+        if not deciding:
+            continue
+        first = deciding[0]
+        all_agree = (
+            first.act == PUBLISH
+            and bool(first.sha256)
+            and not void(first.revision)
+            and all(
+                (a.act, a.revision, a.sha256) == (PUBLISH, first.revision, first.sha256)
+                for a in deciding
+            )
+        )
+        if not all_agree:
+            current_served = None
+            continue
+        key = (first.revision, first.sha256)
+        replaced = current_served[0] if current_served is not None else 0
+        if key in seen_published and (
+            (current_served is not None and current_served != key)
+            or (current_served is None and first.revision < max_rev)
+        ):
+            restores[seq] = replaced
+        seen_published.add(key)
+        current_served = key
+    return restores
+
+
 class ForkedFrom(TypedDict):
     """The skill a fork copied, as the fork's ``save`` row recorded it."""
 

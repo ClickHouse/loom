@@ -641,11 +641,11 @@ loom skill archive team/deploy-notes --apply
 
 `loom skill publish` takes both `--revision` and `--sha256` and fills neither from a read: the hash is the one of the text you read. The server publishes only when the revision still holds those files, so a draft that changed after your review is not published by your approval of the earlier one. Without `--apply` the three commands change nothing: each sends the decision with `dry_run`, which the server judges as it would the decision and writes nothing for, and prints the revision, its hash and author, the state now and after, and the command that acts. When the server would refuse the decision, the plan prints its refusal and the command exits 1. When you contributed to the revision and may publish it yourself, the plan says the publish is recorded as yours.
 
-| Decision  | Takes                         | What it does                                                                    |
-| --------- | ----------------------------- | ------------------------------------------------------------------------------- |
-| `publish` | `revision`, `approved_sha256` | Serves the latest revision to every reader; the one served before is superseded |
-| `reject`  | `revision`, `note`            | Records that the open draft is not to be published, and why                     |
-| `archive` | An optional `note`            | Stops the skill being served; its revisions stay                                |
+| Decision  | Takes                                                | What it does                                                                                                      |
+| --------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `publish` | `revision`, `approved_sha256` (and `note` to restore) | Serves the latest revision, or restores a previously published revision with a reason; the one served before becomes superseded |
+| `reject`  | `revision`, `note`                                   | Records that the open draft is not to be published, and why                                                       |
+| `archive` | An optional `note`                                   | Stops the skill being served; its revisions stay                                                                  |
 
 The following rules apply to direct publication with `skill.decide`.
 
@@ -653,7 +653,22 @@ The following rules apply to direct publication with `skill.decide`.
 - **Not a contributor, where the namespace requires independent review.** `contributors` on `skill.get` names who saved the unpublished text: each saver, and for a token the person who made it. Where the namespace's `review_policy` is `independent`, a caller it names, under any alias the org's directory ties to them, is refused with HTTP 403 and told which entries match, and another administrator publishes. Where it is `off` (the default), a contributor publishes it too, signed in as themselves, from the dashboard, the CLI or an SDK: the answer says `self_published: true`, and so does the audit row. A contributor is refused in every namespace when the call comes from a service account, from a token made from another, or from an agent's tool connection. When the rule cannot be read, a contributor's publish answers HTTP 503 and nothing is published.
 - **Of the text they read.** An `approved_sha256` that is not the revision's hash answers HTTP 409: read the revision again.
 
-Rejecting and archiving need `admin` only, for a person or a service account. A rejected revision is kept, and it can be published later. Only the latest revision is published: to serve an earlier text again, save it as a new revision.
+Rejecting and archiving need `admin` only, for a person or a service account. A rejected revision is kept, and it can be published later. A never-published older draft or rejected revision is not published directly; to serve it, save its text as a new revision.
+
+### Restore an earlier revision
+
+When a newly published revision turns out to be wrong, you do not have to copy the older text into a new draft. Any revision that was published before (`superseded`, or an earlier `withdrawn` revision of an archived skill) can be restored directly in one step:
+
+```bash
+loom skill show team/deploy-notes --revision 1 --history
+loom skill publish team/deploy-notes --revision 1 --sha256 <content_sha256> --note "Revision 2 has a bad deploy step."
+loom skill publish team/deploy-notes --revision 1 --sha256 <content_sha256> --note "Revision 2 has a bad deploy step." --apply
+```
+
+- **Same ledger, no extra revision number.** `skill.decide` with `decision: "publish"` (or `skill.review` with `action: "publish"` after administrator approval) accepts an earlier published revision checked against its `content_sha256` and requires a non-empty `note` explaining why it is restored. Loom appends a `publish` act naming revision `N`, serves revision `N` to every agent session started after the restore, and marks the previously served revision as `superseded`.
+- **Same publish and evidence rules.** Restoring passes the same administrator/review and evidence checks as publishing a draft. A never-published older revision is still refused with HTTP 409.
+- **Audit and history.** The audit row records `restored: true`, `replaced_revision`, `revision`, `content_sha256`, the actor and `note_chars`. `skill.get` with `history: true` marks the entry with `restored: true` and `replaced_revision` alongside the actor and `note`, and `loom skill show --history` prints it as `restore`.
+- **On the dashboard.** Open a superseded revision from the **History** tab (or by revision number) and choose **Restore** in the **Decision** section. Enter why the revision is restored and confirm; the skill's **History** tab and **Last decision** row show the restore and its reason.
 
 A draft these rules leave with nobody to publish it says so on the save and on a read: [when a draft may have nobody to publish it](#when-a-draft-may-have-nobody-to-publish-it).
 

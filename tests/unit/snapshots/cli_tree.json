@@ -4457,7 +4457,7 @@
         "publish": {
          "prog": "loom skill publish",
          "usage": null,
-         "description": "Publish a revision of a namespace's skill: every reader of the namespace\nis served it. An administrator of the namespace, signed in as a person, who saved no\npart of the revision may; where the namespace does not require independent review, one\nwho saved part of it may too, and the publish is recorded as theirs.\n\n  loom skill publish team/deploy-notes --revision 3 --sha256 <content_sha256>\n  loom skill publish team/deploy-notes --revision 3 --sha256 <content_sha256> --apply\n\n--sha256 is the content_sha256 of the revision as you read it (loom skill diff prints\nit). The command sends the two flags as given and fills neither from a read: the server\npublishes only a revision that still holds the files you saw.\n\nWithout --apply nothing is published: the server judges the publish without making it\n(skill.decide with dry_run), and the command prints the revision, its hash and author,\nits state now and after, and the command that publishes it, or the server's refusal.\nDuring a rolling upgrade a server of an older build makes the publish instead; the\ncommand then says so and exits 2.\n\nWhat the server did not apply or could not read is printed on standard error, also\nafter a plan printed with --json, which holds neither; with --apply --json it is in the\nanswer's ignored_args and degraded.\n\nExit 0 when the plan was printed or the revision was published, 1 when there is no such\nrevision or the plan shows the publish would be refused, 2 when the skill is not named\n<namespace>/<name> or the server does not serve skill.decide or does not judge a decision\nwithout making it.\n",
+         "description": "Publish a revision of a namespace's skill: every reader of the namespace\nis served it. An administrator of the namespace, signed in as a person, who saved no\npart of the revision may; where the namespace does not require independent review, one\nwho saved part of it may too, and the publish is recorded as theirs.\n\n  loom skill publish team/deploy-notes --revision 3 --sha256 <content_sha256>\n  loom skill publish team/deploy-notes --revision 3 --sha256 <content_sha256> --apply\n  loom skill publish team/deploy-notes --revision 1 --sha256 <sha> --note \"Bad deploy step\" --apply\n\n--sha256 is the content_sha256 of the revision as you read it (loom skill diff prints\nit). The command sends the flags as given and fills none from a read: the server\npublishes only a revision that still holds the files you saw.\n\nTo restore an earlier published revision (superseded, or an earlier withdrawn revision\nof an archived skill), pass its --revision, its --sha256 and --note explaining why it\nis restored. The revision served before becomes superseded, and sessions started after\nthe restore load revision N.\n\nWithout --apply nothing is published: the server judges the publish without making it\n(skill.decide with dry_run), and the command prints the revision, its hash and author,\nits state now and after, and the command that publishes it, or the server's refusal.\nDuring a rolling upgrade a server of an older build makes the publish instead; the\ncommand then says so and exits 2.\n\nWhat the server did not apply or could not read is printed on standard error, also\nafter a plan printed with --json, which holds neither; with --apply --json it is in the\nanswer's ignored_args and degraded.\n\nExit 0 when the plan was printed or the revision was published, 1 when there is no such\nrevision or the plan shows the publish would be refused, 2 when the skill is not named\n<namespace>/<name> or the server does not serve skill.decide or does not judge a decision\nwithout making it.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -4478,6 +4478,7 @@
             "help",
             "revision",
             "sha256",
+            "note",
             "apply",
             "org",
             "json",
@@ -4546,6 +4547,21 @@
            "required": true,
            "help": "the content_sha256 of the revision you read",
            "metavar": "H"
+          },
+          {
+           "option_strings": [
+            "--note"
+           ],
+           "dest": "note",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "why an earlier published revision is restored (required to restore)",
+           "metavar": "TEXT"
           },
           {
            "option_strings": [
