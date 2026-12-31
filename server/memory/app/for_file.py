@@ -16,7 +16,7 @@ from server.code.app.common import repo_relative
 from server.code.domain.anchor import local_name, names_symbol
 from server.code.domain.index.repos import derived_once
 from server.core import label_scope, pg, request_work
-from server.core.ch import get_client, statement_timeout, stops_when_cut
+from server.core.ch import get_client, statement_timeout, stops_when_cut, uncounted_in_request
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import as_valid_unicode, hash_text
 from server.core.read_envelope import current_budget
@@ -1432,14 +1432,15 @@ async def _linked(
     """memory_id -> the links of the `nss` memories to code in `path`, read from the
     trunk links of the repository the call is about (`_request_trunks`). None named: no
     links. None when the read failed. The link table carries no label column and sorts by
-    code path before memory namespace, so `code_links.for_paths` reads the links of every
-    memory namespace linked to the file, a shadow's among them: `nss` prunes nothing inside
-    the path's granules. The heads of the links found (`current_links`) are read under the
-    scope of `nss`, and whether that read runs follows the links too, so the request holds
-    its store figures back by that scope and the org before the links are read
+    code path, then by symbol, before memory namespace, so `code_links.for_paths` reads the
+    links of every memory namespace linked to the file, a shadow's and those of namespaces
+    the caller cannot read among them: `nss` prunes nothing inside the path's granules. So
+    the read counts in none of the request's figures (`ch.uncounted_in_request`), in any
+    org. The heads of the links found (`current_links`) are read under the scope of `nss`,
+    and whether that read runs follows the links too, so the request holds its store
+    figures back by that scope and the org before the links are read
     (`request_work.withhold_store_parts_under`), as the reads of their rows beside this one
-    do (`_held_terms`). In an org with no labelled row they are kept, and grow with the
-    links of namespaces the caller does not read."""
+    do (`_held_terms`)."""
     from server.memory.app.code_link_reads import current_links, readable_namespaces
     from server.memory.store import code_links
 
@@ -1449,9 +1450,10 @@ async def _linked(
             return {}
         label = label_scope.without_requested(await label_scope.scope(input.org, nss))
         await request_work.withhold_store_parts_under(input.org, label)
-        links = await code_links.for_paths(
-            input.org, trunks, [path], namespaces=nss, states=list(code_change.STATE_RANK)
-        )
+        with uncounted_in_request():
+            links = await code_links.for_paths(
+                input.org, trunks, [path], namespaces=nss, states=list(code_change.STATE_RANK)
+            )
         links = await current_links(input.org, links)
         seen = await readable_namespaces(input.org, {a["code_namespace"] for a in links})
     except Exception as e:  # noqa: BLE001 — the links are additive; the files match stands

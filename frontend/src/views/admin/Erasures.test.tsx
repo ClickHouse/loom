@@ -960,32 +960,38 @@ describe("ErasuresPanel", () => {
     },
   );
 
-  // Fails when a failed session erasure reads as having left nothing: its receipt holds no
-  // count, so an empty residue beside a census time says nothing of what it left.
+  // Fails when a failed erasure whose counts are withheld reads as having left nothing: an
+  // empty residue beside a census time then says nothing of what it left.
   it.each([
-    ["failed", "Counts withheld"],
-    ["completed", "Nothing"],
-  ] as const)("says what a %s session erasure left behind without its counts", async (status, left) => {
-    const session = { ...ROW, scope_type: "session", scope_value: '{"namespace": "ns1", "session_id": "s1"}' };
-    const dialog = await openDetails(session, {
-      found: true,
-      erasure_id: "e1",
-      scope_type: "session",
-      scope_value: session.scope_value,
-      requester: "alice",
-      status,
-      current_step: status === "failed" ? 14 : 99,
-      requested_at: "2000-01-01 00:00:00",
-      completed_at: "2000-01-01 00:00:09",
-      failure_reason: status === "failed" ? "verify.residue: ErasureResidueError" : null,
-      residue_count: 0,
-      residue: {},
-      verified_at: "2000-01-01 00:00:09",
-      copies_reached: null,
-    });
-    expect(within(dialog).getByText(left)).toBeInTheDocument();
-    if (status === "failed") expect(within(dialog).queryByText("Nothing")).toBeNull();
-  });
+    ["session", '{"namespace": "ns1", "session_id": "s1"}', "failed", "Counts withheld"],
+    ["session", '{"namespace": "ns1", "session_id": "s1"}', "completed", "Nothing"],
+    ["namespace", "ns1", "failed", "Counts withheld"],
+    ["namespace", "ns1", "completed", "Nothing"],
+  ] as const)(
+    "says what a %s erasure of %s that %s left behind without its counts",
+    async (scopeType, scopeValue, status, left) => {
+      const row = { ...ROW, scope_type: scopeType, scope_value: scopeValue };
+      const dialog = await openDetails(row, {
+        found: true,
+        erasure_id: "e1",
+        scope_type: scopeType,
+        scope_value: scopeValue,
+        requester: "alice",
+        status,
+        current_step: status === "failed" ? 14 : 99,
+        requested_at: "2000-01-01 00:00:00",
+        completed_at: "2000-01-01 00:00:09",
+        failure_reason: status === "failed" ? "verify.residue: ErasureResidueError" : null,
+        residue_count: 0,
+        residue: {},
+        verified_at: "2000-01-01 00:00:09",
+        counts_withheld: true,
+        copies_reached: null,
+      });
+      expect(within(dialog).getByText(left)).toBeInTheDocument();
+      if (status === "failed") expect(within(dialog).queryByText("Nothing")).toBeNull();
+    },
+  );
 
   it("names each source under the present-state heading", async () => {
     const dialog = await openDetails(
@@ -1124,6 +1130,38 @@ describe("ErasuresPanel", () => {
     expect(within(dialog).getByText(/1 document waits on/)).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Open legal hold H-7 in ns1" }));
     expect(navigate).toHaveBeenCalledWith("admin:legal_holds", { query: { hold: "H-7", hold_ns: "ns1" } });
+  });
+
+  // Fails when a receipt whose counts are withheld drops its stores reached, shows one as
+  // "not counted" or a hold's wait as 0 documents: the counts are withheld, not zero.
+  it("names the stores and holds of a receipt whose counts are withheld, without a count", async () => {
+    const waiting = [{ hold_id: "H-7", namespace: "ns1", documents: 0, turns: 0 }];
+    const dialog = await openDetails(
+      { ...ROW, counts_withheld: true, waiting_on_holds: waiting },
+      userStatus({
+        scope_type: "namespace",
+        scope_value: "ns1",
+        counts_withheld: true,
+        waiting_on_holds: waiting,
+        copies_reached: [
+          { store: "loom.knowledge_chunks", label: "Knowledge chunks", residue: null, rows: null, step: "x" },
+          { store: "loom.memory", label: "Memory", residue: null, rows: null, step: "y" },
+          {
+            store: "process_caches",
+            label: "Server caches",
+            residue: null,
+            gone_by: "2000-01-01T00:05:09.000Z",
+            note: "ttl",
+          },
+        ],
+      }),
+    );
+    expect(within(dialog).getByText(/^Server caches: withheld · gone by .* · expire by time$/)).toBeInTheDocument();
+    expect(within(dialog).getByText("2 more stores, counts withheld")).toBeInTheDocument();
+    expect(within(dialog).queryByText(/not counted/)).toBeNull();
+    expect(within(dialog).getByText(/documents wait on/)).toBeInTheDocument();
+    expect(screen.getAllByText("On legal hold").length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText(/0 documents|0 on legal hold|finishing/)).toBeNull();
   });
 
   it("says what it counts when the scope reaches namespaces whose holds the caller can't read", async () => {

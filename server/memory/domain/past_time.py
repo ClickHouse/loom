@@ -21,7 +21,7 @@ Pure: no I/O, and no store type. A caller passes rows of any type with the colum
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, NamedTuple, Protocol
@@ -148,13 +148,70 @@ def retirement_time(version: int, invalid_at: datetime | None) -> datetime | Non
     return as_aware_utc(invalid_at)
 
 
+def counts_from(row: HeldVersion) -> int:
+    """When a version begins to count at a record time: its stamp, or the second a judged
+    retirement took effect where that is later. A judged retirement is stamped one above
+    the version it retires, whenever it is written, and carries its real time in
+    `invalid_at`; a later write that carries an older `invalid_at` forward counts from
+    its stamp."""
+    if row.invalid_at is None:
+        return row.version
+    return max(row.version, _second_ns(row.invalid_at))
+
+
+def overtaken(version: int, at: int, others: Iterable[tuple[int, int]]) -> bool:
+    """Whether a version of one name stamped `version`, which counts from `at`
+    (`counts_from`), is never its name's version: of `others`, the stamps of its name's
+    other versions with when each counts from, one stamped above it counts no later. Only
+    a judged retirement, which counts from after its stamp, can be; the turns of a name
+    leave such a version out (`store.past_time._turns`)."""
+    return at > version and any(v > version and v_at <= at for v, v_at in others)
+
+
 def _counts(row: HeldVersion, record_ns: int) -> bool:
-    """A version counts at K once it is stamped and, for a retirement, once it happened.
-    A judged retirement is stamped one above the version it retires, whenever it is
-    written, and carries its real time in `invalid_at`."""
-    return row.version <= record_ns and (
-        row.invalid_at is None or _second_ns(row.invalid_at) <= record_ns
-    )
+    """A version counts at K once it is stamped and, for a retirement, once it happened
+    (`counts_from`)."""
+    return counts_from(row) <= record_ns
+
+
+class Turn(NamedTuple):
+    """A place where a key's version under one name changes (`store.past_time.KeyBounds`):
+    when the version there counts from (`counts_from`), the version, whether the request
+    may read it and it is no delete, and whether it is a delete."""
+
+    at: int
+    version: int
+    found: bool
+    deleted: bool
+
+
+def _found_at(turns: Sequence[Turn], at: int) -> bool:
+    """Whether a name's version at `at` is one the request may read that is no delete:
+    that of its last turn at or before `at`, and False before its first."""
+    last = None
+    for turn in turns:
+        if turn.at > at:
+            break
+        last = turn
+    return last is not None and last.found
+
+
+def key_delete(turns: Mapping[str, Sequence[Turn]]) -> int | None:
+    """The newest delete that ended the key, from the turns of each name it is held under,
+    each in order; None for none. A delete under one name ended the key when no other
+    name's version there was one the request may read that is no delete: a read with no
+    time field, which leaves out a delete and a version the request may not read, then
+    found no version. A delete stamped while another name held such a version ended its
+    own name's versions alone: a person's delete of their kept version leaves them the
+    shared version, and the tombstone a keyed write leaves on the version it moved away
+    from leaves the key to the row it wrote."""
+    ended: int | None = None
+    for name, own in turns.items():
+        others = [held for other, held in turns.items() if other != name]
+        for turn in own:
+            if turn.deleted and not any(_found_at(held, turn.at) for held in others):
+                ended = max(ended or 0, turn.version)
+    return ended
 
 
 def _removed(row: HeldVersion, anonymized_through: int | None) -> bool:
@@ -359,7 +416,7 @@ class LadderVersion(NamedTuple):
     """One version a receipt ladder lists (`store.past_time.ladder`): its identity
     (agent, user_id, session_id, memory_key), version stamp and stored content hash, the
     name it is stored under, whether the request may read it, whether it is a delete,
-    and its status."""
+    its status, and when it counts from (`counts_from`)."""
 
     key_id: tuple[str, str, str, str]
     version: int
@@ -368,6 +425,7 @@ class LadderVersion(NamedTuple):
     readable: bool
     deleted: bool
     status: str
+    at: int
 
 
 def takes_over(status: str, *, by_status: str, readable: bool, deleted: bool) -> bool:
