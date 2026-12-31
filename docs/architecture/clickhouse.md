@@ -4749,13 +4749,12 @@ mail limits' counts (`Attempts.counts_apart` in `server.auth.attempts`) and all 
 request's or a source removal's search for the admins to mail (`invites.tell_admins`,
 `admin_mail.tell_source_admins`), under ClickHouse-only every read of a bot's row or a
 subject's revocations by key (`revocation.stored`, `revocation._next_version`,
-`revocation._read_revocations`, `machines._stored`, `machines._save`) and the read of the
-bots that name a namespace (`machines.naming`), the identity index's read of the org's
-accounts at an
-address (`identity_index.named`), a revoke's read of the org's grants under an email
-(`grants._invitation_gone`), an org's registry snapshots
-(`registry_snapshots.OrgSnapshots`) and, under ClickHouse-only, its namespace kinds
-(`namespace_kinds`) and the read of the namespaces a caller's grants name
+`revocation.revoked_outright`, `revocation._read_revocations`, `machines._stored`,
+`machines._save`) and the read of the bots that name a namespace (`machines.naming`), the
+identity index's read of the org's accounts at an address (`identity_index.named`), a
+revoke's read of the org's grants under an email (`grants._invitation_gone`), an org's
+registry snapshots (`registry_snapshots.OrgSnapshots`) and, under ClickHouse-only, its
+namespace kinds (`namespace_kinds`) and the read of the namespaces a caller's grants name
 ([sharing](sharing.md#read-cost)).
 A readiness check is the exception: its answer is cached for every probe and op, so its
 statements carry `readiness.<name>` and no request's `query_id`, also when an op such as

@@ -4,7 +4,8 @@ ClickHouse-only `loom.revoked_tokens` sorts by `jti` and `loom.machine_identitie
 `name`, so a read of one subject's revocation, or of one bot, takes in the rest of its
 granule, other orgs' rows, and the read of the bots that name a namespace takes in every
 org's bots. So ending a bot's tokens (`account_admin.end_tokens`), reading a subject's
-revocations (`revocation.cutoffs`) and dropping the namespace from its bots
+revocations (`revocation.cutoffs`) or whether it is revoked for good
+(`revocation.revoked_outright`) and dropping the namespace from its bots
 (`machines.forget_namespace`) read apart (`ch.uncounted_in_request`) and count their
 writes alone. `loom.namespaces` and `loom.namespace_grants` are partitioned by org, so the
 identity index's read of the org's accounts (`identity_index.named`) and a grant revoke's
@@ -35,7 +36,7 @@ from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read, run
 
 ORG = "o"
 TAG, OP = "person.remove req-1", "person.remove"
-_TABLES = ("revoked_tokens", "machine_identities", "namespaces", "namespace_grants")
+_TABLES = ("revoked_tokens", "oauth_state", "machine_identities", "namespaces", "namespace_grants")
 
 
 def _bot(name: str, org: str, namespaces: str, *, active: int = 1) -> str:
@@ -54,7 +55,8 @@ _OWN = (
     "INSERT INTO loom.revoked_tokens"
     " (jti, expires_at, reason, revoked_by, version, issued_before) VALUES"
     " ('\\0cutoff:\\0in_org:o/pat', now64(3) + toIntervalDay(30), 'left', 'admin', 1,"
-    " '2026-01-01 00:00:00')",
+    " '2026-01-01 00:00:00'),"
+    " ('sa:retired', now64(3) + toIntervalDay(30), 'retired', 'admin', 1, NULL)",
     _bot("'ci'", "'o'", "['home-lee', 'mine']"),
     _bot("'ci-old'", "'o'", "['home-lee']", active=0),
     _bot("'triage'", "'o'", "['mine']"),
@@ -64,11 +66,13 @@ _OWN = (
     " (org, namespace, subject, role, granted_at, granted_by, revoked_at, version, status)"
     " VALUES ('o', 'mine', 'pat', 'admin', '2026-01-01 00:00:01', 'op', NULL, 1, 'active')",
 )
-# Other orgs' revocations and bots, some on a namespace of the same name, and the org's
+# Other orgs' revocations (bots' outright ones beside the org's own, cutoffs, revoked tokens)
+# and bots, some on a namespace of the same name, and the org's
 # other accounts and other namespaces' grants, merged, as a store's parts come to be.
 _OTHERS = (
     "INSERT INTO loom.revoked_tokens (jti, expires_at, reason, revoked_by, version)"
-    " SELECT concat(['\\0cutoff:sa:bot', 'tok-', '\\0cutoff:\\0in_org:p/user'][number % 3 + 1],"
+    " SELECT concat(['\\0cutoff:sa:bot', 'tok-', '\\0cutoff:\\0in_org:p/user', 'sa:bot']"
+    "[number % 4 + 1],"
     " toString(number)), now64(3) + toIntervalDay(30), 'r', 'admin', 1 FROM numbers(3000)",
     _bot("concat('bot', toString(number))", "concat('p', toString(number % 50))", "['home-lee']")
     + " FROM numbers(300)",
@@ -250,6 +254,12 @@ async def _cutoffs_read() -> Any:
     return await revocation.cutoffs(["pat"], org=ORG)
 
 
+async def _bot_revoked() -> Any:
+    """A bot's save, or its own cell admin request, asking whether the bot is revoked for
+    good, from the store."""
+    return await revocation.revoked_outright(machines.subject("retired"))
+
+
 async def _account_gone() -> Any:
     """A release that took an address off the org's last account naming it: the router's
     row goes."""
@@ -267,10 +277,11 @@ async def _invitation_gone() -> Any:
     [
         # pat's cutoff in the org, at its time in unix seconds
         (_cutoffs_read, {"pat": int(datetime(2026, 1, 1, tzinfo=UTC).timestamp())}),
+        (_bot_revoked, True),
         (_account_gone, None),
         (_invitation_gone, None),
     ],
-    ids=["revocations read", "account gone", "invitation gone"],
+    ids=["revocations read", "bot revoked", "account gone", "invitation gone"],
 )
 async def test_a_read_past_the_callers_rows_counts_no_work_on_the_request(
     worlds: dict[str, Path],
@@ -279,8 +290,9 @@ async def test_a_read_past_the_callers_rows_counts_no_work_on_the_request(
     call: Callable[[], Awaitable[Any]],
     answer: Any,
 ) -> None:
-    """Fails when the read counts on the request: a subject's revocations read by `jti`
-    take in the rest of their granules, other orgs' revocations; the accounts that name an
+    """Fails when the read counts on the request: a subject's revocations, and whether it
+    is revoked for good, read by `jti`, take in the rest of their granules, other orgs'
+    revocations; the accounts that name an
     address, and the grants stored under one, are every account and every grant of the
     org."""
     alone, crowded = await _apart(monkeypatch, worlds, call)

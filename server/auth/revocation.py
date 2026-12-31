@@ -453,8 +453,9 @@ def revoked_in(subject: str, org: str, *, issued_at: int | None) -> bool:
 
 async def revoked_outright(jti: str) -> bool:
     """`is_revoked` read from loom.revoked_tokens itself, for a check that
-    cannot wait for this process's copy to catch up with another's write."""
-    from server.core.ch import decision_reads, get_client, own_write_reads
+    cannot wait for this process's copy to catch up with another's write. Private work
+    inside a request under ClickHouse-only (see `_next_version`)."""
+    from server.core.ch import decision_reads, get_client, own_write_reads, uncounted_in_request
 
     if is_revoked(jti):
         return True
@@ -463,7 +464,7 @@ async def revoked_outright(jti: str) -> bool:
 
         return await pg_revocation.revoked_outright([jti, SCIM_PREFIX + jti], jti)
     # Written a moment ago, maybe through another replica; a short read admits a revoked token.
-    with own_write_reads(), decision_reads():
+    with own_write_reads(), decision_reads(), uncounted_in_request():
         row = await get_client().query_one(
             """
             SELECT 1 FROM loom.revoked_tokens FINAL
@@ -868,9 +869,9 @@ async def record_cutoff(
 
 # Under ClickHouse-only `loom.revoked_tokens` sorts by `jti` alone, so a read of the rows at
 # some keys takes in the rest of their granules: every org's revocations and tokens. Inside a
-# request those reads are private work (`ch.uncounted_in_request`): `_next_version`, `stored`
-# and `_read_revocations`. The writes stay counted. Under Postgres each is one statement
-# whatever other orgs hold, so it stays counted.
+# request those reads are private work (`ch.uncounted_in_request`): `_next_version`, `stored`,
+# `revoked_outright` and `_read_revocations`. The writes stay counted. Under Postgres each is
+# one statement whatever other orgs hold, so it stays counted.
 
 
 async def _next_version(jti: str) -> int:
