@@ -424,6 +424,9 @@ def test_a_refusal_names_the_refused_mailboxes_among_the_addresses_a_call_sent()
     one = refused(frozenset({B}))
     assert one.extra == {"reason": "personal_mailbox", "mailboxes": both.extra["mailboxes"][1:]}
     assert one.message == rules.refusal_text(verdicts[B], B) and A not in one.message
+    pair = refused(frozenset({A, B}))
+    assert pair.extra == {"reason": "credential_too_wide", "mailboxes": both.extra["mailboxes"]}
+    assert pair.message == first.message
     none = refused(frozenset())
     assert (none.message, none.extra) == (mail_guard.UNSENT_REFUSED, {"reason": "mailboxes"})
     shared = {"evidence": _evidence("shared").as_json(), "mapped": True}

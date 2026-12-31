@@ -401,7 +401,7 @@ def test_refusal_channels_names_the_sent_ids_alone_on_a_request_narrowed_to_an_a
     when the caller alone, or an audience that names the person read as, is not answered
     the channels the source reads beside the call's and then the call's, each as given. An
     audience that names another person narrows the request too, and so does one that names
-    the person read as on a call by attribution."""
+    the person a call by attribution acts for."""
     kept = [{"id": SECRET, "name": "seeded-private", "status": "ok"}]
     sent = [
         {"id": WAITING, "name": "seeded-waiting", "status": PENDING},
