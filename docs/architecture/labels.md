@@ -945,7 +945,13 @@ request's org-wide scope leaves rows out; otherwise that one scope keeps them al
 caller with nothing to leave out in its org sends no label column and loads no other
 scope. `id_liveness.live_or_merged` matches each head `live_heads` returns to the id asked
 under the head's target (`naming.target_of`), so an id whose head the derived shadow holds
-reads live while the scope admits that head.
+reads live while the scope admits that head. It reads under the request's scope less the
+versions a publication request lets in (`label_scope.without_requested`), and a skill's
+evidence state (`evidence_states.memory_states`) reads the head it resolves under the same
+scope (`reads.heads_by_ids`), so a labelled memory the scope reads answers its own state
+and one it leaves out reads `gone`, with the statements of a memory no row holds. A shadow
+head's contradiction is read from the corrections of its target, where a session records
+them, and its marks are answered for the pair asked.
 
 The conflict check, the dedupe reads and the pinned-peer statement take the condition too,
 so a write is judged only against the rows its caller may read, and a hidden row reads as
@@ -4510,6 +4516,22 @@ one. The tags reads of a native withhold, the draw's and each slice's visibility
 check's, still run over the draw, so the `source_withhold_unread` entry a failed one
 notes follows it ([profiles and trust](links.md#profiles-and-trust)).
 
+A source's exclusion list (`knowledge.source.exclude`) reads the copies of a source whose
+copies live in its namespace under the caller's label scope, its store figures held back
+first (`request_work.scope_and_withhold`). A copy that carries a removal entry the caller
+does not hold answers as an address with no copy: the op refuses it with 422
+`VALIDATION_FAILED`, reason `not_a_copy`, as one that holds nothing, lists nothing and
+retires nothing (`sources.copies_named` with `scope`). Of an email thread named by a
+part the caller reads, the parts the scope leaves out are neither retired nor named in
+the answer, and a first part it leaves out lends the entry no title and the call no other
+part (`source_retirements.copies_whole` with `scope`, through `documents.label_hidden`);
+the source's next claim retires those parts. The list is shown to every reader of the
+namespace, so a copy that carries a label column, which a reader that does not hold its
+entry is not served, is listed by its address alone, with no title and no upstream id, as
+a mirrored copy is. A claim names no upstream id for such an entry, so an assigned
+source's worker fetches and uploads that document each turn and is answered `unchanged`
+([document sources](document-sources.md#a-sources-exclusion-list)).
+
 A read that adds a served row's trust, review or date fields from its key's current head
 reads that head under the request's condition (`reads.guidance_heads` and
 `reads.row_dates`, `pg_memory.guidance_heads_in` under the Postgres authority): the scope
@@ -5155,13 +5177,16 @@ takes, a person's run as well as a bot's (`run_reads.recording`), by kind (`shad
 op whose answer lists its items for receipts (`records_receipts` with an item reader)
 notes each item by namespace alone, without label columns (`read_receipts._note_items`),
 so its reply takes the fallback for each namespace an item names, beside the sets its read
-noted, and those counts keep the rate above zero. Four causes count past them, and `op`
-names the op to look at ([monitoring](../operations/monitoring.md#watch)): a read outside
-the receipts wrapper that serves rows without selecting the columns; a receipted handler
-that notes a served row without them in a namespace no item of its answer names; a
-replayed stored answer, which keeps no label columns of its rows and records the target's
-fallback for every namespace it names, and the shadow's where the request reads sets
-there; and a handler that noted no row for an op whose answer fields
+noted, and those counts keep the rate above zero. So do a links read's replacers, an
+accepted over-record: one in a namespace whose rows the label condition leaves none out,
+where the label check reads no columns, or one revised between that check and its titles
+read, is noted without them (`links_read._row_label`). Four causes count past them, and
+`op` names the op to look at ([monitoring](../operations/monitoring.md#watch)): a read
+outside the receipts wrapper that serves rows without selecting the columns; a receipted
+handler that notes a served row without them in a namespace no item of its answer names;
+a replayed stored answer, which keeps no label columns of its rows and records the
+target's fallback for every namespace it names, and the shadow's where the request reads
+sets there; and a handler that noted no row for an op whose answer fields
 `run_reads._SERVED_IN` does not list, whose reply takes every admitted shadow's fallback
 even when it served nothing. A set or summary that cannot be read refuses the record,
 which fails closed as any record does.
@@ -6877,12 +6902,21 @@ tombstoned one included.
   `links_read.serve` names a replacer a label hides from the caller nowhere, not even as
   `readable: false`, on a get, a search page,
   a list row or a mark's history: it judges each replacer's newest row, a deleted one
-  included, by the label condition before anything else (`documents.label_hidden`) and
+  included, by the label condition before anything else (`documents.label_judged`) and
   leaves a hidden one out with its edges, with no reach check and no titles read, while
-  the `replaced` close its write made stays on the mark, naming no replacer or writer. The
-  reverse read and every read of the replacers are private work
-  (`item_links_read.uncounted`). The label check builds the scope of a namespace that
-  only a hidden replacer may bring in, and the read that finds whether a replacer the caller cannot read is live
+  the `replaced` close its write made stays on the mark, naming no replacer or writer. A
+  replacer the condition keeps in a derived shadow is reached through its target, as a links read
+  reaches a shadow's row (`link_targets.reached_rows`), so a caller who holds its set and
+  reads the target is served its address under the target and its title. Each replacer
+  the caller reads is noted on the run's record beside the reply's own rows
+  (`request_work.note_served_aside`), so a reply that noted no row of its own keeps its
+  fallback
+  ([recording the labelled rows a run read](#recording-the-labelled-rows-a-run-read)),
+  with the label columns the label check read of the row whose title the reply serves, or
+  without them, which records what any row of its namespace could carry. The reverse read
+  and every read of the replacers are private work (`item_links_read.uncounted`). The
+  label check builds the scope of a namespace that only a hidden replacer may bring in,
+  and the read that finds whether a replacer the caller cannot read is live
   (`links_read._live_apart`) and a search's `current` prior (`links_read.superseded`)
   read replacers of which nothing but their liveness is served: what the scopes of all
   three note stays with them (`namespace_labels.judged_apart`), so a hidden replacer
