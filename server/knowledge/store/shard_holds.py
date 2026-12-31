@@ -30,21 +30,29 @@ from server.knowledge.store.legal_holds import hold_owners
 WAITS: Final = "/* content:hold_waits */"
 
 _WAIT_KEY = "Tuple(UInt32, UUID, FixedString(16))"
-# The waiting rows of the namespace past the key `after`, each one's newest row: a done row
-# outranks its wait.
+# The waiting rows of the namespace past the key `after` and up to the key `upto`, each
+# one's newest row: a done row outranks its wait. The shard compares the keys: it orders a
+# UUID by its second half first, which a comparison in Python does not.
 _WAITING = (
     f"{WAITS} SELECT hold, erasure, hex(doc_key) AS doc_key_hex, user_id FROM hold_waits FINAL "
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND done = 0 "
     f"AND (hold, erasure, doc_key) > {{after:{_WAIT_KEY}}} "
+    f"AND (hold, erasure, doc_key) <= {{upto:{_WAIT_KEY}}} "
     "ORDER BY hold, erasure, doc_key LIMIT {limit:UInt32}"
 )
-# Before every wait's key.
+# Before every wait's key, and the last key a wait can have.
 WAIT_START: Final = (0, UUID(int=0), bytes(16))
+WAIT_END: Final = (2**32 - 1, UUID(int=2**128 - 1), b"\xff" * 16)
 
-# The namespaces with a waiting row on the shard.
+# The namespaces with a waiting row on the shard, each with the count of its waiting rows
+# and the key of one of them, which `salt` picks.
 _WAITING_NAMESPACES = (
-    f"{WAITS} SELECT org_id, ns_id, any(org) AS org FROM hold_waits FINAL WHERE done = 0 "
-    "GROUP BY org_id, ns_id ORDER BY org_id, ns_id"
+    f"{WAITS} SELECT org_id, ns_id, any(org) AS org, count() AS waits, "
+    "argMin(hold, pick) AS hold, argMin(erasure, pick) AS erasure, "
+    "hex(argMin(doc_key, pick)) AS doc_key_hex FROM ("
+    "SELECT org_id, ns_id, org, hold, erasure, doc_key, "
+    "cityHash64(hold, erasure, doc_key, {salt:UInt64}) AS pick "
+    "FROM hold_waits FINAL WHERE done = 0) GROUP BY org_id, ns_id ORDER BY org_id, ns_id"
 )
 
 _DONE_KEY = "Tuple(UInt64, UInt64, UInt32, UUID, FixedString(16))"
@@ -85,6 +93,18 @@ class Waiting:
     erasure: UUID
     doc_key: bytes
     user_id: str
+
+
+@dataclass(frozen=True)
+class WaitingNamespace:
+    """A namespace with `count` waiting rows on a shard, and the key (hold, erasure, doc_key)
+    of one of them, `drawn` at random."""
+
+    org_id: int
+    ns_id: int
+    org: str
+    count: int
+    drawn: tuple[int, UUID, bytes]
 
 
 def _ids(org_id: int, ns_id: int) -> dict[str, Any]:
@@ -196,11 +216,14 @@ async def waiting(
     org_id: int,
     ns_id: int,
     limit: int,
-    after: tuple[int, UUID, bytes] = WAIT_START,
+    *,
+    after: tuple[int, UUID, bytes],
+    upto: tuple[int, UUID, bytes],
 ) -> list[Waiting]:
     """Up to `limit` waiting rows of the namespace on the shard behind `c`, in key order
-    past `after` (hold, erasure, doc_key)."""
-    rows = await c.query_all(_WAITING, {**_ids(org_id, ns_id), "limit": limit, "after": after})
+    past `after` and up to `upto` (hold, erasure, doc_key)."""
+    params = {**_ids(org_id, ns_id), "limit": limit, "after": after, "upto": upto}
+    rows = await c.query_all(_WAITING, params)
     return [
         Waiting(
             int(r["hold"]),
@@ -212,10 +235,21 @@ async def waiting(
     ]
 
 
-async def waiting_namespaces(c: ch.ContentShardClient) -> list[tuple[int, int, str]]:
-    """(org_id, ns_id, org) of each namespace with a waiting row on the shard behind `c`."""
-    rows = await c.query_all(_WAITING_NAMESPACES)
-    return [(int(r["org_id"]), int(r["ns_id"]), str(r["org"])) for r in rows]
+async def waiting_namespaces(c: ch.ContentShardClient, salt: int) -> list[WaitingNamespace]:
+    """Each namespace with a waiting row on the shard behind `c`, in (org_id, ns_id) order,
+    with the key of one of its waiting rows, which `salt` (below 2^64) picks: another
+    `salt` draws another."""
+    rows = await c.query_all(_WAITING_NAMESPACES, {"salt": salt})
+    return [
+        WaitingNamespace(
+            int(r["org_id"]),
+            int(r["ns_id"]),
+            str(r["org"]),
+            int(r["waits"]),
+            (int(r["hold"]), _uuid(r["erasure"]), bytes.fromhex(str(r["doc_key_hex"]))),
+        )
+        for r in rows
+    ]
 
 
 async def forget_done(c: ch.ContentShardClient, before: datetime, page: int) -> int:

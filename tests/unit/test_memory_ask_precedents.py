@@ -33,6 +33,8 @@ needs_clickhouse = pytest.mark.skipif(
 
 H1 = "a" * 64
 H2 = "b" * 64
+# Two ranked rows a window leaves out, as a precedent lists them: one stored in `b`.
+_NAMED = frozenset({("b", "m4"), ("ns", "m3")})
 
 
 def _ev(**pairs: str) -> Evidence:
@@ -145,6 +147,20 @@ def test_evidence_columns_round_trip_and_unhashed_rows_are_unverifiable() -> Non
     assert not _ev(m1=H1, m3="0").verifiable
     assert not Evidence({}).verifiable
     assert Evidence.from_columns(["ns"], ["m1", "m2"], [H1]) == Evidence({})
+
+
+def test_evidence_lists_a_named_row_beside_the_hashed_rows_and_reads_it_back_apart() -> None:
+    """A row listed beside the window takes `named` in the hash column, and a pair the
+    window holds too is listed once, under its hash. Fails when the columns leave the
+    named rows out, when `named` replaces the hash of a pair both hold, or when the read
+    keeps a named pair among the hashes."""
+    ev = Evidence({("ns", "m1"): H1}, frozenset({("ns", "m3"), ("b", "m4"), ("ns", "m1")}))
+    cols = ev.columns()
+    assert cols == (["b", "ns", "ns"], ["m4", "m1", "m3"], ["named", H1, "named"])
+    read = Evidence.from_columns(*cols)
+    assert read.hashes == {("ns", "m1"): H1}
+    assert read.named == {("b", "m4"), ("ns", "m3")}
+    assert read.verifiable
 
 
 def test_validity_requires_the_same_keys_with_the_same_hashes() -> None:
@@ -390,6 +406,42 @@ def test_lookup_store_and_touch_round_trip_through_the_row_shape() -> None:
     assert asyncio.run(repo.lookup("o", "ns", "zz", ch=_StubCH(one=None))) is None
 
 
+def test_a_stored_row_keeps_its_named_rows_through_a_lookup_and_a_touch() -> None:
+    """A precedent stored with rows listed beside its window writes them in the three
+    window columns, a lookup reads them back apart from the hashed rows, and a touch
+    writes the same three columns. Fails when a touch writes the hashed rows alone: a
+    reused row would then list fewer keys than the row it replaces."""
+    listed = (["b", "ns", "ns", "ns"], ["m4", "m1", "m2", "m3"], ["named", H1, H2, "named"])
+    ch = _StubCH()
+    asyncio.run(
+        repo.store(
+            org="o",
+            namespace="ns",
+            precedent_key="k" * 64,
+            question="q",
+            shape_sha256="s" * 64,
+            answer="Blue [m1].",
+            cited_keys=["m1"],
+            evidence=Evidence({("ns", "m1"): H1, ("ns", "m2"): H2}, _NAMED),
+            ch=ch,
+        )
+    )
+    [(_table, [stored])] = ch.inserts
+    assert (stored["window_namespaces"], stored["window_keys"], stored["window_sha256"]) == listed
+    ch = _StubCH(one=dict(stored, created_at=datetime(2026, 9, 12, 8, 0)))
+    p = asyncio.run(repo.lookup("o", "ns", "k" * 64, ch=ch))
+    assert p is not None and p.evidence.hashes == {("ns", "m1"): H1, ("ns", "m2"): H2}
+    assert p.evidence.named == _NAMED
+    asyncio.run(repo.touch(org="o", namespace="ns", prec=p, ch=ch))
+    [(_table, [touched])] = ch.inserts
+    assert touched["reuse_count"] == 1
+    assert (
+        touched["window_namespaces"],
+        touched["window_keys"],
+        touched["window_sha256"],
+    ) == listed
+
+
 # ---- through the handler --------------------------------------------------
 
 
@@ -406,6 +458,7 @@ def prec_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     env.hits = [_hit("m1", excerpt="favorite color: blue"), _hit("m2", excerpt="lives in Oslo")]
     env.hashes = {"m1": H1, "m2": H2}
     env.held: set[str] = set()  # the rows the stored read names probationary
+    env.evidence_reads: list[list[str]] = []  # the keys each read of the rows' hashes asked for
     # The classes the active typed records at a key store, and how often they were read.
     env.records: dict[str, list[str]] = {}
     env.record_reads = 0
@@ -428,6 +481,7 @@ def prec_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
                     for k, classes in env.records.items()
                     if k in keys
                 ]
+            env.evidence_reads.append(list(keys))
             return [
                 {
                     "namespace": "ns",
@@ -752,6 +806,7 @@ async def test_ask_shape_hashes_only_the_settings_off_their_default() -> None:
     request["label_scope"] = {"beside": []}
     request["held_turns"] = True
     request["read_no_turn"] = True
+    request["side_reads_in_bounds"] = True
     canonical = json.dumps(request, sort_keys=True, default=str, separators=(",", ":"))
     assert await _shape(_input(), base) == hashlib.sha256(canonical.encode()).hexdigest()
 
@@ -777,6 +832,7 @@ async def test_ask_shape_marks_the_probation_hold() -> None:
     unmarked = _input().model_dump(exclude=excluded, exclude_defaults=True)
     unmarked["label_scope"] = {"beside": []}
     unmarked["read_no_turn"] = True
+    unmarked["side_reads_in_bounds"] = True
     marked = digest({**unmarked, "held_turns": True})
     off = digest({**unmarked, "settings": {"memory_ask_exclude_unverified_external": False}})
     assert marked != digest(unmarked) != off
@@ -988,6 +1044,21 @@ def test_fast_namespaces_are_the_requests_the_keys_every_cited_rows_and_their_sh
     ]
 
 
+def test_the_reads_that_serve_a_precedent_compare_the_hashed_rows_alone() -> None:
+    """A stored row that lists two rows of its window and, under `named`, a ranked row
+    of the namespace `b` its window leaves out: the read after retrieval matches the two
+    fresh pairs, the read before retrieval takes the row, and the namespaces whose marks
+    it reads name no `b`. Fails when a named pair is read among the hashes: the window
+    then reads as changed."""
+    stored = Evidence.from_columns(["b", "ns", "ns"], ["m4", "m1", "m2"], ["named", H1, H2])
+    prec = _fast_prec(evidence=stored)
+    now = datetime(2026, 9, 12, 8, 30, tzinfo=UTC)
+    fresh = [("ns", "m1"), ("ns", "m2")]
+    assert pure.validity(prec, _ev(m1=H1, m2=H2), window=fresh) == ""
+    assert pure.fast_eligibility(prec, now=now) == ""
+    assert pure.fast_namespaces(prec, "ns") == ["ns", "ns~derived"]
+
+
 def test_marks_block_when_any_plane_moved_at_or_after_the_retrieval() -> None:
     p = _fast_prec()
     at = p.retrieved_at
@@ -1081,13 +1152,15 @@ def test_evidence_read_treats_a_redacted_row_as_gone() -> None:
 @pytest.fixture
 def fast_env(prec_env, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """prec_env plus the write marks: `marks` is namespace → last write,
-    `blacklist_at` the blacklist watermark, `searches` counts retrievals."""
+    `mark_reads` the namespaces each read of them asked for, `blacklist_at` the
+    blacklist watermark, `searches` counts retrievals."""
     import server.memory.app.search as hsearch
     from server.core import namespace_write_marks as marks_repo
     from tests.unit.test_memory_ask import _search_output
 
     env = prec_env
     env.marks: dict[str, datetime] = {}
+    env.mark_reads: list[list[str]] = []
     env.blacklist_at: datetime | None = None
     env.searches = 0
 
@@ -1096,6 +1169,7 @@ def fast_env(prec_env, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         return _search_output(list(env.hits))
 
     async def fake_last_writes(org: str, namespaces: list[str], *, ch: Any = None):
+        env.mark_reads.append(list(namespaces))
         return {ns: ts for ns, ts in env.marks.items() if ns in {*namespaces, "*"}}
 
     async def fake_blacklist(*, ch: Any = None):
@@ -1122,6 +1196,42 @@ async def test_an_unmoved_namespace_serves_the_precedent_without_retrieving(fast
     assert fast_env.searches == 1  # no second retrieval
     assert len(fast_env.llm.calls) == 1
     assert fast_env.inserts[-1]["reuse_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_the_read_before_retrieval_reads_the_hashed_rows_of_a_precedent_alone(
+    fast_env, settings_override
+) -> None:
+    """Four ranked rows and a window of two, the fourth row stored in `b`: the precedent
+    lists the third and the fourth under `named`, and the same ask, sent again, is served
+    before retrieval. Both reads of the rows, the store's and the one before retrieval,
+    ask for the keys `m1` and `m2` alone, and the read of the last writes for `ns` and its
+    shadow. Fails when the read before retrieval reads a row listed under `named` again,
+    or reads the write marks of `b`."""
+    from tests.unit.test_memory_ask import _hit
+
+    fast_env.hits += [
+        _hit("m3", excerpt="painted the hallway teal"),
+        _stored_in(_hit("m4", excerpt="repainted the door"), "b"),
+    ]
+    settings_override(memory_ask_context_memories=2, memory_ask_recency_weight=0.0)
+    first = await _ask()
+    assert first.source == "synthesized" and fast_env.searches == 1
+    stored = fast_env.inserts[0]
+    assert (stored["window_namespaces"], stored["window_keys"], stored["window_sha256"]) == (
+        ["b", "ns", "ns", "ns"],
+        ["m4", "m1", "m2", "m3"],
+        [pure.NAMED, H1, H2, pure.NAMED],
+    )
+    second = await _ask()
+    assert second.route_reason == "precedent:unmoved:reused=1"
+    assert fast_env.searches == 1 and len(fast_env.llm.calls) == 1
+    assert fast_env.evidence_reads == [["m1", "m2"], ["m1", "m2"]]
+    assert fast_env.mark_reads == [["ns", "ns~derived"]]
+    reused = fast_env.inserts[-1]
+    assert reused["reuse_count"] == 1
+    for column in ("window_namespaces", "window_keys", "window_sha256"):
+        assert reused[column] == stored[column]
 
 
 @pytest.mark.asyncio
@@ -1663,6 +1773,7 @@ async def test_ask_shape_hashes_the_agent_whose_rules_the_token_is_served() -> N
     shape["label_scope"] = {"beside": []}
     shape["held_turns"] = True
     shape["read_no_turn"] = True
+    shape["side_reads_in_bounds"] = True
     canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
     without_pin = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     assert unpinned == precedent_key(body.query, without_pin)

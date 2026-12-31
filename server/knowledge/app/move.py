@@ -23,6 +23,7 @@ from server.core import governance_journal, org_quota
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.errors import (
+    ErasureUnfinished,
     HoldsUnreadableError,
     LabelledCopyRefusedError,
     LegalHoldError,
@@ -56,7 +57,6 @@ from server.knowledge.app import (
     ingest_jobs,
     item_links_write,
     legal_holds,
-    link_effects,
     protection,
     screening,
     source_claims,
@@ -111,6 +111,9 @@ class _SuppressionUnread(Exception):
 
 
 _BUSY = (LeaseUnavailable, HeadMoved, ObjectStoreError, _TakenBack, _SuppressionUnread)
+# A source whose move raised one of these answers erased: an erasure removed it meanwhile
+# (Postgres), or its hold refused the copy or the source's delete.
+_ERASED = (DocumentErased, ErasureUnfinished)
 _CLAIM_WAIT_S = 0.0  # not a setting: a held source answers busy at once, never waited for
 
 _AT_ONCE = 4  # not a setting: one request's fan-out; the ClickHouse pool bounds the total
@@ -413,10 +416,11 @@ async def _move(
         reason = "busy"
     except _ServesMore:
         reason = "exists"
-    except DocumentErased:  # under the Postgres authority: an erasure removed it meanwhile
+    except _ERASED:
+        # A copy this call wrote is taken back already, with the index where it went reset
+        # (`_copy`, `_delete_and_record`); an earlier move's copy stays where it went, for an
+        # erasure that reaches it there.
         reason = "erased"
-        # The copy taken back may have left its vectors in the index where it went.
-        await chunk_writes.reset_after_erasure(org, dst)
     finally:
         if uri in moved:
             # Its tombstone is in: the move is made, whatever ends this call. Outside the
@@ -521,6 +525,11 @@ async def _claimed(
             return "suppressed"
         if moved_map is not None:
             moved_map = result.item.turn_map
+    # Read again right before the copy, under the claims: an erasure recorded during the
+    # originals' store or the claims' wait would otherwise find the copy where it went,
+    # outside its reach, should the move stop before it takes the copy back.
+    if copying and await _erasing(doc, arrived, dst, started):
+        return "erased"
     copy = (
         await _copy(doc, dst, there, originals, admission, turn_map=moved_map, label=label)
         if copying
@@ -753,7 +762,7 @@ async def _copy(
         )
         if not landed:
             raise _TakenBack
-        copy = replace(copy, held=await _copy_held(doc, dst, revision))
+        copy = replace(copy, held=await _copy_held(doc, row))
         await copy.held.insert()
         for catalog, table in zip(catalogs, copy.tables, strict=True):
             if not await datasets_repo.copy_snapshot(
@@ -788,17 +797,25 @@ async def _copy(
     except BaseException as e:  # a cancel too: what this copy wrote must not serve
         if not writes.published_anyway(e):
             await _take_back_held(copy)
+            if isinstance(e, _ERASED):  # its vectors may be in the index there
+                await chunk_writes.reset_after_erasure(doc.org, dst)
         raise
     return copy
 
 
-async def _copy_held(doc: DocumentRow, dst: str, revision: int) -> screening.HeldWrite:
-    """The document's held values and the decisions on them, as rows of its copy in `dst`
-    at `revision`: the copy's text keeps every placeholder where it stood, so each row
-    keeps its places, preview and sealed value. The source's rows go with its purge, as a
-    deleted document's do."""
-    rows = await held_items.rows_of(doc.org, doc.namespace, doc.source_uri)
-    return await screening.held_write([{**r, "namespace": dst, "revision": revision} for r in rows])
+async def _copy_held(doc: DocumentRow, row: Mapping[str, Any]) -> screening.HeldWrite:
+    """The document's held values and the decisions on them (`held_items.rows_of`: the
+    rows at its address that carry its label set and no removal it lacks, and in a
+    namespace the held rows an older build wrote that its live revision placed), as rows
+    of its copy `row`, at its namespace and revision and with its label
+    (`held_items.label_of`), so a relabel's copy is decided by its new readers: the
+    copy's text keeps every placeholder where it stood, so each row keeps its places,
+    preview and sealed value. The source's rows go with its purge, as a deleted
+    document's do: any other row an older build wrote there is never copied, and a
+    placeholder of it in the copy is text."""
+    rows = await held_items.rows_of(doc.org, doc.namespace, doc.source_uri, document=doc)
+    at = {"namespace": row["namespace"], "revision": row["revision"], **held_items.label_of(row)}
+    return await screening.held_write([{**r, **at} for r in rows])
 
 
 def _arrival(copy: _Copy | None, there: DocumentRow | None) -> WriteContext | None:
@@ -809,11 +826,20 @@ def _arrival(copy: _Copy | None, there: DocumentRow | None) -> WriteContext | No
         if not copy.published:
             return None
         actor = str(copy.row["actor"])
-        return WriteContext.stored(copy.row, route=_ROUTE, actor=actor, prior=copy.there)
+        return WriteContext.stored(
+            copy.row, route=_ROUTE, actor=actor, prior=copy.there, answers=False
+        )
     if there is None:
         return None
     return WriteContext(
-        there.org, there.namespace, there.source_uri, _ROUTE, writer_actor(), None, there
+        there.org,
+        there.namespace,
+        there.source_uri,
+        _ROUTE,
+        writer_actor(),
+        None,
+        there,
+        answers=False,
     )
 
 
@@ -844,7 +870,9 @@ async def _delete_source(doc: DocumentRow) -> bool:
     the Postgres authority, HeadMoved when a write took the source since); its tables go
     after the claims (`_forget_tables`). False when the tombstone is committed and still
     owed to ClickHouse. The source's side alone is a removal: the copy where it went is
-    the row a restore lacks."""
+    the row a restore lacks. The store reads the erasure ledger before it writes the
+    removal's record, so a tombstone an unfinished erasure holds back (`ErasureUnfinished`)
+    leaves none."""
     try:
         async with governance_journal.removal(
             "knowledge.move.source",
@@ -878,11 +906,7 @@ async def _delete_source(doc: DocumentRow) -> bool:
 
 async def _carry(doc: DocumentRow, dst: DocumentRow) -> None:
     """`doc`'s code state and edges, carried to `dst` where it moved."""
-    at = naive_utc_now_ms()
-    edges, ids = await link_effects.carry_on_move(doc, dst, actor=writer_actor(), at=at)
-    await anchoring.carry_code_state(
-        doc, dst, actor=writer_actor(), at=at, edges=edges, edge_ids=ids
-    )
+    await anchoring.carry_code_state(doc, dst, actor=writer_actor(), at=naive_utc_now_ms())
 
 
 async def _delete_and_record(
@@ -897,12 +921,15 @@ async def _delete_and_record(
     tombstone, once the move stands."""
     try:
         deleted = await _delete_source(doc)
-    # Refused under the Postgres authority, or by a legal hold placed, or the holds unread,
-    # since the call's check (the store refuses its tombstone): not deleted, and its copy
-    # is taken back. The call's other documents still move (`_raise_first`).
-    except writes.STORE_REFUSALS:
+    # Refused under the Postgres authority, or by a legal hold placed, the holds unread or
+    # an unfinished erasure of the source's namespace, since the call's check (the store
+    # refuses its tombstone): not deleted, and the move takes back a copy it wrote. The
+    # call's other documents still move (`_raise_first`).
+    except writes.STORE_REFUSALS as e:
         if copy is not None:
             await _remove_copy(copy)
+            if isinstance(e, _ERASED):  # the copy's vectors may be in the index where it went
+                await chunk_writes.reset_after_erasure(doc.org, dst)
         raise
     moved.add(doc.source_uri)
     # Under the claims, within a moment of the tombstone it counts for
@@ -922,7 +949,7 @@ async def _delete_and_record(
         await item_links_write.carry_on_move(doc, arrived, actor=writer_actor())
     ctxs = [arrival] if arrival is not None else []
     if deleted:
-        ctxs.append(WriteContext.deleted(doc, route=_ROUTE, actor=writer_actor()))
+        ctxs.append(WriteContext.deleted(doc, route=_ROUTE, actor=writer_actor(), answers=False))
     await document_effects.after_publish_many(ctxs)
 
 

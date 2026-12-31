@@ -22,7 +22,12 @@ from typing import TYPE_CHECKING, Any
 from server.core import pg, unconfirmed
 from server.core.ch import sequential_reads
 from server.core.hashing import hash_text
-from server.memory.app.pg_admission import ProjectionBehindError, wait_confirmed, wait_searchable
+from server.memory.app.pg_admission import (
+    ProjectionBehindError,
+    wait_confirmed,
+    wait_kept,
+    wait_searchable,
+)
 from server.memory.app.search.knobs import fill_places
 from server.memory.app.search.scoring import rows_per_key
 from server.memory.app.search.telemetry import record_page
@@ -37,6 +42,7 @@ from server.observability import degradations, pg_pipeline
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from server.core.label_scope import LabelScope
     from server.memory.api.models_search import _MemorySearchHit
     from server.memory.app.search.context import SearchContext
 
@@ -48,6 +54,7 @@ async def admit(
     owed: int = pg_memory.SEARCHED,
     *,
     parked: pg_memory.Parked | None = None,
+    deadline: float | None = None,
 ) -> bool:
     """Whether the rest of the read goes sequentially, which the barrier's one statement
     decides: a revision of these namespaces (all the org's when None) still owes ClickHouse
@@ -62,14 +69,63 @@ async def admit(
     namespaces owing one of `owed` (`pg_memory.Parked`): nothing waits for it, so the
     search reads without its rows and its answer names `memory.search: writes_parked` in
     `degraded`. A delivery waited for can park during the wait, which then ends without
-    it, so the namespaces waited for are probed again."""
+    it, so the namespaces waited for are probed again. A wait no request waits on, or one
+    of several waits that share one budget, passes its own `deadline` (monotonic) in place
+    of LOOM_PG_PROJECTION_WAIT_MS."""
     if not pg.enabled():
         return False
     listing = await unconfirmed.listing()
     seen = await pg_memory.barrier(org, namespaces, owed, parked=parked, marked=listing is not None)
     if seen.parked:
         note_parked()
-    return await admit_seen(org, namespaces, seen, listing, cap_s, owed, parked=parked)
+    return await admit_seen(
+        org, namespaces, seen, listing, cap_s, owed, parked=parked, deadline=deadline
+    )
+
+
+async def admit_readable(
+    org: str, namespaces: Sequence[str], *, owed: int, scope: LabelScope, deadline: float
+) -> None:
+    """`admit`'s wait over the revisions of `namespaces` whose journal rows `scope` admits
+    alone, for a read that reports on what its caller reads of names holding rows it may not
+    read (`namespace.rollback`): an owed delivery of a revision it leaves out is not waited
+    for, and on self-managed replicas only the delivery markers of the revisions it keeps,
+    those their publication leaves included, are confirmed (`wait_kept`). A revision whose
+    journal row is not found is kept. The wait runs until `deadline` (monotonic), moved on
+    by the time the read that finds them takes (`pg_memory.unpublished`), so that read is
+    not taken from it, and fails closed: 503 PROJECTION_BEHIND past it while one it keeps is
+    owed or unconfirmed, and when the read finds more than `pg_memory.UNPUBLISHED_MAX`.
+    That read's condition passes over every revision of `namespaces`, so its caller runs
+    this as private work."""
+    if not pg.enabled() or not namespaces:
+        return
+    started = time.monotonic()
+    listing = await unconfirmed.listing()
+    confirming = listing if listing is not None and not listing.shared else None
+    found = await pg_memory.unpublished(
+        org, namespaces, owed, marked=confirming is not None, scope=scope
+    )
+    if found is None:
+        raise ProjectionBehindError(
+            "Too many earlier writes are still being published. Try again shortly."
+        )
+    deadline += time.monotonic() - started
+    owing: dict[str, list[int]] = {}
+    for u in found:
+        if not u.marker:
+            owing.setdefault(u.namespace, []).append(u.seq)
+    for namespace, seqs in sorted(owing.items()):
+        await wait_searchable(org, namespace, max(seqs), deadline=deadline, owed=owed, seqs=seqs)
+    if confirming is not None and found:
+        ids: dict[str, set[int]] = {}
+        for u in found:
+            if u.marker:
+                ids.setdefault(u.namespace, set()).add(u.marker)
+        kept = unconfirmed.Kept(
+            {namespace: frozenset(marks) for namespace, marks in ids.items()},
+            {namespace: frozenset(seqs) for namespace, seqs in owing.items()},
+        )
+        await wait_kept(org, kept, confirming, deadline=deadline)
 
 
 async def admit_review_rows(
@@ -106,20 +162,23 @@ async def admit_seen(
     *,
     parked: pg_memory.Parked | None = None,
     require_published_history: bool = False,
+    deadline: float | None = None,
 ) -> bool:
     """The wait `admit` describes, for what a statement of the barrier's kind saw (`seen`,
     read under `listing`), and whether the rest of the read goes sequentially. The search
     overlay's gap read (`server.memory.app.search.overlay`) waits here too, for the
     namespaces past its cap that hold an owed delivery, and confirms the markers of
     `namespaces`, those it does not overlay, up to `seen.marked`.
-    Review queues require every delivery through that generation, including
-    any that parked while the wait ran."""
+    With `require_published_history`, which `admit_review_rows` passes, every delivery
+    through that generation must be published, including any that parked while the wait
+    ran. `deadline`, as `admit` takes it."""
     confirming = listing if listing is not None and not listing.shared else None
     if not seen.behind and not (confirming and seen.marked):
         return bool(seen.marked)
     started = time.monotonic()
-    wait_s = settings.pg_projection_wait_ms / 1000
-    deadline = started + (wait_s if cap_s is None else min(wait_s, cap_s))
+    if deadline is None:
+        wait_s = settings.pg_projection_wait_ms / 1000
+        deadline = started + (wait_s if cap_s is None else min(wait_s, cap_s))
     failure = "deadline"
     try:
         for namespace, through in sorted(seen.behind.items()):

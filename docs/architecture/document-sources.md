@@ -991,8 +991,8 @@ source runs none.
   `loom.knowledge.revalidation` counts the outcomes by kind
   ([telemetry](../features/observability/telemetry.md#backlogs-and-process-state)).
   Each statement of the pass, the revalidator's writes included, carries the turn's
-  `log_comment` with ` knowledge.revalidation` appended as its third word, so
-  `splitByChar(' ', log_comment)[3] = 'knowledge.revalidation'` finds them in
+  `log_comment` with ` knowledge.revalidation` appended as its fourth word, so
+  `splitByChar(' ', log_comment)[4] = 'knowledge.revalidation'` finds them in
   `system.query_log`, a statement digest or call site appended after it included
   ([query attribution](clickhouse.md#query-attribution)).
 
@@ -2627,7 +2627,7 @@ answers the warning with no source named and all of them counted in `more`.
 Lowering the copy age bound expires, on the next sweep, every source not verified within
 the new value.
 
-Each pass counts five things, which name no org, namespace or source. Three count
+Each pass counts six things, which name no org, namespace or source. Three count
 sources:
 
 | Count             | Sources                                                                                                               |
@@ -2642,18 +2642,24 @@ both call. Each count is what one pass saw: one page of the scan, 1,000 sources 
 seconds, so on a deployment with more assigned sources than a page a single pass is not
 a total.
 
-The other two count what the pass's runs of a narrowed source's split left, or what the
+The other three count what the pass's runs of a narrowed source's split left, or what the
 note of a run that left only decisions held for a person says it left
 ([narrowing a source](decision-lineage.md#narrowing-a-source)): `narrowed_for_a_person`,
-kept decisions left for a person, which stay readable to the whole collection, and
-`narrowed_unasked`, other sources' documents left unasked to be mined again.
+kept decisions left for a person, which stay readable to the whole collection;
+`narrowed_unasked`, other sources' documents left unasked to be mined again; and
+`narrowed_unrecorded`, kept decisions left waiting on a row of the mirror no record
+states, which also stay readable to the whole collection until a run splits them, and
+which no answer names, since which decisions wait turns on the mirror's rows.
 
 The worker's pass is private, so its `loom.worker_status` row holds a code and no
 duration, outcome or error text. The counts are the exception: the pass declares
 them (`pass_context.public_counts`), and the supervisor writes the keys
 `PUBLIC_COUNTS` names for the worker into the row's `detail`, on every pass, a failed
 one and a pass that counted nothing included. A count of 0 therefore says that a pass
-ran. The pass also writes them to one log line when any is above zero.
+ran. Once it leaves its private scope, the pass also writes them to one log line, all
+but `narrowed_for_a_person` and `narrowed_unrecorded`: rows of the mirror decide those
+two (a decision left `refused` is counted for a person), and a log carries codes only of
+what a mirror holds. The line is written when any count it carries is above zero.
 
 The scan also counts the mirrored sources of its page, not paused, that hold a copy whose
 access list is past the source's bound (one read of the namespace's mirror and one count,
@@ -2672,9 +2678,10 @@ loses nothing:
   them. A pass of a build that records no counts is not in `passes`, so `first_pass_at`
   and `passes` say how much of the window the reading covers. Either key is absent
   while no stored pass carries a count.
-- `loom workers status --worker knowledge_source_retire` prints both, and the two
-  narrowing counts of `counts` when either is above zero: most deployments never narrow
-  a source.
+- `loom workers status --worker knowledge_source_retire` prints both, the narrowing
+  counts of `counts` when they are above zero (`narrowed_for_a_person` and
+  `narrowed_unasked` on one line, `narrowed_unrecorded` on a line of its own): most
+  deployments never narrow a source.
 - The dashboard's Health page shows the same on the worker's row.
 
 The counts span every org, so no operation, health answer or in-process status a tenant
@@ -2951,9 +2958,10 @@ other kinds read every copy each turn: a `linear` turn of projects lists every d
 and retires on every complete listing, a `notion` turn reads its copies before it lists, and a
 mirrored, crawled or Slack turn reads every copy's list or day. The reads and the count
 are decision statements: they decide what is absent, the room left and what is
-unchanged. Each turn's statements carry `worker.<worker>.turn st_<id>` as their
-`log_comment`, whose id is the `request_id` of the turn's ledger row that names the
-source, so `system.query_log` gives the rows a turn read, per source; its start's carry
+unchanged. Each turn's statements carry `worker.<worker>.turn st_<id> <call tag>` as
+their `log_comment`, whose id and call tag are the `request_id` and `call_tag` of the
+turn's ledger row that names the source, so `system.query_log` gives the rows a turn read,
+per source; its start's carry
 `worker.<worker>:<source id>`, or `worker.<worker>` alone in a turn the request worker
 starts, whose marker names no source id. A mirrored turn's carry none: it runs as
 private work, which sends each of its statements with an empty `log_comment`.
@@ -3721,10 +3729,18 @@ same code for any cause. The exceptions are these:
      The answer's `Server-Timing` header carries `app`, `handler` and `provider`, and
      neither store part (`ch`, `pg`).
      The stored argument map keeps only numeric statement/read/injection work fields,
-     a closed outcome status, and the MCP listing the request came from (`toolset`): a
-     label from a closed set, named by the caller's connection or header and never
-     derived from mirrored content. Result identifiers, document tags, argument digests
-     and error prose are omitted.
+     a closed outcome status, `store_parts_withheld` when the request held its store
+     parts back, and the MCP listing the request came from (`toolset`): a label from a
+     closed set, named by the caller's connection or header and never derived from
+     mirrored content. Result identifiers, document tags, argument digests and error
+     prose are omitted. `cost.summary` counts the CPU seconds of its statements
+     (compute) only for an org admin of the org on a token it uses itself, as it counts
+     those of a request that holds its store parts back
+     ([held rows](../guides/debugging.md#1-capture-the-requests-ids)), and its
+     namespace-day totals fold in none of them. That the org admin reads them is
+     accepted: they own the org's bill, so their compute totals must add up to what the
+     org spends, and a call's CPU seconds tell them no more than the response time of
+     their own call, the residual a held request already leaves.
    - Its live legs ([live broker](live-broker.md#private-work)) go further: a leg's
      `live.leg` audit row names its registration and operation alone, with no state,
      reason, count or duration for any reader, and its breaker's transitions leave no
@@ -3861,7 +3877,10 @@ added to a channel's entry later reaches that administrator only once the list n
 so the read of the channel's members (`acl_state`: `ok`, `unread` or
 `members_over_limit`) reaches only a caller shown the channel in full. The follow item,
 and the follow block's patterns and channel names, of a source of private channels go to
-a namespace admin alone; a member of one of its channels gets the counts.
+a namespace admin alone; a member of one of its channels gets the counts. The audit row
+of an add or an update, which every viewer of the namespace reads, names that follow
+item, and each channel item of a mirrored source, only by its type
+(`source_items_view.audit_items`).
 
 A tracker source's team is a container too, judged by the same rule, its fields'
 allow-list `listing_visibility.TEAM_NAME_ONLY_FIELDS` (id, key, name, status, whether it
@@ -3874,7 +3893,9 @@ turn counted it. A team item is projected as its team is; on a source in the mir
 whose team no state names, before the first turn or when the mirror's state row cannot be
 read, is projected as a private team whose copies admit no one. The mirror's state rows of a
 page's tracker sources are read in one statement. The catalogue's team items take the same
-privacy and tags that reach their issues' copies.
+privacy and tags that reach their issues' copies. The audit row of an add or an update names
+each team item of a source in the mirror only by its type, and the row of an update that
+leaves a source with project items alone names the team items it removed the same way.
 
 The counts are the catalogue's count rows: a namespace-wide source's from the namespace, a
 mirrored source's from its mirror, read once per answer after the request's mirror plan is
@@ -3892,7 +3913,9 @@ channels as its administrator, as the update that confirms a waiting channel and
 list that names it do, and no caller is an administrator of a mirrored source (exception
 3), whose private channels are hidden. A request narrowed to an audience has no
 administrator: an update answers a chat source's channels and items as a list does, as to
-a reader who is no administrator
+a reader who is no administrator, a confirmation names in `confirmed` and
+`proposed_channels` the channels that view shows, its audit row names no other channel,
+and a refusal of the update names a channel only by the id the call sent
 ([reading for an audience](sharing.md#reading-for-an-audience)). An agent that calls these
 ops through `loom_op` gets the answer the same caller gets over HTTP: the handlers apply
 the view, and the transport adds and removes nothing.
@@ -5546,13 +5569,15 @@ answers, counts and facets judge an observed copy alike:
 - A bot under a person's delegation reads as that person (`reader_subject`); a bot on its
   own and a service token hold no presenter row and read nothing.
 - `ReadPlan.unpresented` lists, for a plan that read its sources and a caller who could
-  present (`source_access.could_present`: a primary sign-in session, or a token that
-  reads as its creator, held by no bot and acting for nobody), each observed source
-  whose row of theirs is neither presenting nor waiting. The search renderer adds a
-  `connect_to_read` note for each that the search's source filter selects
-  (`knowledge_search.connect_notes`, through `CoverageNotes.add`), so every search path
-  and its fallback carry the notes beside the other producers'. A re-prepare from a
-  pinned snapshot reads the observed sources' collections too, so the notes stay.
+  present (`source_access.could_present`: in its own org, and there a primary sign-in
+  session or a token that reads as its creator, held by no bot and acting for nobody),
+  each observed source whose row of theirs is neither presenting nor waiting. An operator
+  reading another org's namespace through a platform grant gets no note:
+  `knowledge.source.presenter_set` takes its person in the token's own org alone. The
+  search renderer adds a `connect_to_read` note for each that the search's source filter
+  selects (`knowledge_search.connect_notes`, through `CoverageNotes.add`), so every
+  search path and its fallback carry the notes beside the other producers'. A re-prepare
+  from a pinned snapshot reads the observed sources' collections too, so the notes stay.
 
 An observed source's listing pass builds a cover (`source_covering.cover_for`) of the
 tenant its options keep and hands it to `observed_listing.run_pass`, binding none, so the
@@ -5854,7 +5879,8 @@ An update changes `backfill_days` with no new `read_from`, so every channel's fl
 by the difference. A wider window changes the notice and needs `members_notified`, as an
 added channel does; without it the call answers the notice and every kept readable
 channel, the followed ones read included, with the probed ones in `detail.channels`, and
-writes nothing. A changed window writes the row's config and the state's `slack_config`
+writes nothing; on a request narrowed to an audience `detail.channels` holds the ids the
+call sent alone. A changed window writes the row's config and the state's `slack_config`
 copy. One that moves a channel's floor down, a followed one's included (`_deepens`: a
 wider window, unless a retention no longer than the held window keeps every floor at its
 cut-off) also writes a full sync request, so every channel's next walk lists down to the

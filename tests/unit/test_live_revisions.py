@@ -120,8 +120,150 @@ def memory(tmp_path_factory: pytest.TempPathFactory) -> KeptCH:
         _memory(A4, "n", "u2", "k4", tombstoned=True),
         _memory(A5, "other", "u1", "k2"),
         _memory(A6, "n", "u1", "k6"),
+        _memory(A1, "restored", "u1", "original", version=1),
+        _memory(A1, "restored", "u2", "other", version=3),
+        _memory(A2, "restored", "u3", "unrelated", version=2),
+        _memory(A1, "restored~derived", "u2", "shared", version=4, label=7),
     )
     return db
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize("postgres", [True, False])
+@pytest.mark.parametrize("shadow", [True, False])
+async def test_restored_ids_cite_the_newest_visible_key_without_crowding_out_another_id(
+    memory: KeptCH, monkeypatch: pytest.MonkeyPatch, postgres: bool, shadow: bool
+) -> None:
+    """The shared name can hold another copy of the same id under a different key."""
+    from server.core import label_scope, pg
+    from server.memory.store import pg_memory
+
+    async def labels(org: str, targets: list[str]) -> label_scope.LabelScope:
+        assert (org, targets) == ("o", ["restored"])
+        return label_scope.LabelScope(
+            targets=("restored",), shadows={"restored~derived": (7,)} if shadow else {}
+        )
+
+    async def heads(org: str, keys: list[RowKey], **kw: Any) -> dict[RowKey, Any]:
+        by_key = {"original": (A1, 1), "other": (A1, 3), "unrelated": (A2, 2), "shared": (A1, 4)}
+        return {
+            key: {
+                "namespace": "restored~derived" if key[3] == "shared" else "restored",
+                "memory_id": by_key[key[3]][0],
+                "version": by_key[key[3]][1],
+            }
+            for key in keys
+        }
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(pg_memory, "served_key_heads", heads)
+    monkeypatch.setattr(label_scope, "scope", labels)
+    whole = [(A1, 4 if shadow else 3), (A2, 2)]
+    for scope, expected in ((WHOLE_NAMESPACE, whole), (OWN_U1, [(A1, 1)])):
+        rows = await live_revisions(
+            "o",
+            "restored",
+            scope=scope,
+            memory_ids=[A1, A2],
+            identities=[],
+            hash_max_bytes=0,
+            ch=memory,  # type: ignore[arg-type]
+        )
+        assert _revisions(rows, "memory_id") == expected
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize("postgres", [True, False])
+async def test_a_losing_copy_does_not_hide_another_key_that_holds_the_id(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """A newer version of the requested id lost its key to another id in the shadow."""
+    from server.core import label_scope, pg
+    from server.memory.store import pg_memory
+
+    db = KeptCH(tmp_path_factory.mktemp("lost-key"), ddl("memory"))
+    db.create(
+        _memory(A1, "n", "u1", "k1", version=1),
+        _memory(A1, "n", "u1", "k2", version=3),
+        _memory(A2, "n~derived", "u1", "k2", version=4, label=7),
+    )
+
+    async def labels(org: str, targets: list[str]) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=("n",), shadows={"n~derived": (7,)})
+
+    async def heads(org: str, keys: list[RowKey], **kw: Any) -> dict[RowKey, Any]:
+        return {
+            k: {"namespace": "n~derived", "memory_id": A2, "version": 4}
+            if k == _K2
+            else {"namespace": "n", "memory_id": A1, "version": 1}
+            for k in keys
+        }
+
+    monkeypatch.setattr(label_scope, "scope", labels)
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(pg_memory, "served_key_heads", heads)
+    rows = await live_revisions(
+        "o",
+        "n",
+        scope=OWN_U1,
+        memory_ids=[A1],
+        identities=[],
+        hash_max_bytes=0,
+        ch=db,  # type: ignore[arg-type]
+    )
+    assert [(r["memory_key"], r["memory_id"], r["version"]) for r in rows] == [("k1", A1, 1)]
+    # Both copies have the same text. The hash alone would allow the write
+    # by id to edit k2, even though this finding points to k1.
+    from server.memory.app import curator_status
+
+    row = {**rows[0], "content_sha256": "f" * 64}
+    assert curator_status._apply("o", "n", "problem_reported", row) is None
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_a_keyed_reread_stays_under_the_selected_name(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An id and its writer and key can occur under the target and its shadow."""
+    from server.core import label_scope, pg
+    from server.memory.api.models_crud import MemoryUpdateInput
+    from server.memory.app.update import live_rows_for_key
+    from server.memory.store.reads import get_by_id
+
+    db = KeptCH(tmp_path_factory.mktemp("keyed-reread"), ddl("memory"))
+    db.create(
+        _memory(A1, "n", "u1", "k1", version=1),
+        _memory(A1, "n~derived", "u1", "k1", version=2, label=7),
+        _memory(A2, "n", "u1", "k2", version=4),
+        _memory(A2, "n~derived", "u1", "k2", version=3, label=7),
+    )
+    admitted = True
+
+    async def labels(org: str, targets: list[str]) -> label_scope.LabelScope:
+        assert (org, targets) == ("o", ["n"])
+        return label_scope.LabelScope(
+            targets=("n",), shadows={"n~derived": (7,)} if admitted else {}
+        )
+
+    monkeypatch.setattr(label_scope, "scope", labels)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    edit = MemoryUpdateInput(org="o", namespace="n", agent="a", memory_key="k1", value="v")
+    candidates = await live_rows_for_key(edit, db)
+    assert [row["namespace"] for row in candidates] == ["n~derived", "n"]
+    for mid, key, target, shadow in ((A1, "k1", 1, 2), (A2, "k2", 4, 3)):
+        row = await get_by_id(mid, org="o", namespace="n", scope=OWN_U1, ch=db)
+        assert row is not None and row.version == max(target, shadow)
+        for name, version in (("n", target), ("n~derived", shadow)):
+            reread = await get_by_id(
+                mid, org="o", namespace=name, scope=OWN_U1, ch=db, at_key=("a", "u1", "s", key)
+            )
+            assert reread is not None and (reread.namespace, reread.version) == (name, version)
+    admitted = False
+    assert [row["namespace"] for row in await live_rows_for_key(edit, db)] == ["n"]
+    denied = await get_by_id(
+        A1, org="o", namespace="n~derived", scope=OWN_U1, ch=db, at_key=("a", "u1", "s", "k1")
+    )
+    assert denied is None
 
 
 # Both branches in one statement, a list that names no row bound empty.
@@ -211,7 +353,6 @@ async def test_a_key_with_two_live_copies_cites_the_served_one(
         assert kw == {
             "label": scope,
             "scope": OWN_U1,
-            "include_tombstoned": False,
             "include_expired": True,
         }
         return {

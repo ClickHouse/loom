@@ -131,8 +131,9 @@ from server.memory.api.models_labels import (
     WayForward,
     Withheld,
 )
-from server.memory.app import run_reads
+from server.memory.app import after_write, run_reads
 from server.memory.domain import labels as rules
+from server.memory.domain.decision_schema import is_decision
 from server.memory.domain.labels import (
     SUPERSEDED_TRACE,
     Evidence,
@@ -150,6 +151,7 @@ from server.memory.domain.labels import (
     is_person_entry,
 )
 from server.memory.domain.memory_import import ALONE_OVER_LIMIT
+from server.memory.domain.memory_types import KIND_TYPES
 from server.memory.domain.run_reads import (
     READS_MAX,
     WRITER_KEY_PREFIX,
@@ -160,7 +162,7 @@ from server.memory.domain.run_reads import (
 from server.memory.store import label_item_sets, label_item_sets_pg, label_sets, label_sets_pg
 from server.memory.store.label_sets import RemovalKey
 from server.memory.store.reads import shadow_set_rows
-from server.observability import metrics, run_context
+from server.observability import degradations, metrics, run_context
 from server.observability.invocation import call_transport
 from server.operations.base import Role
 from server.settings import settings
@@ -246,6 +248,13 @@ DERIVATION_PENDING_TEXT: Final = (
 LABEL_STATE_TEXT: Final = (
     "The label state this write needs could not be read or stored, so nothing was stored. Retry."
 )
+# A write for a person whose login handle the directory's read did not answer
+# (`aliases.TooManySpellings`). It names no retry: the same write is refused until
+# accounts leave the directory.
+HANDLE_UNREAD_TEXT: Final = (
+    "The login handle of the person this write is stored for could not be read from the "
+    "directory, so nothing was stored."
+)
 # A person's write held by the namespace reads its run's chain lost, which the MCP session's
 # run beside the chain never holds (`run_reads.label_reads`): its advice names no session.
 RUN_INCOMPLETE_TEXT: Final = (
@@ -296,6 +305,15 @@ CARRIED_OUTCOME_TEXT: Final = (
     "This move was refused: the version at the new key carries document items, and the "
     "moved row stored over it would reach other readers than the row it renames does. "
     "Nothing was stored; move it to another key."
+)
+# The reason of memory.move's refusal of a value its row's readers would not all read.
+RENAMED_READERS: Final = "renamed_readers"
+RENAMED_READERS_TEXT: Final = (
+    "This move was refused: with its value, the moved row would be read by other readers "
+    "than the row it renames, which the move retires: kept for one person or withheld for "
+    "its writer where that row is not, shared where that row is kept, or filed under "
+    "another user. Nothing was stored; save the value with memory.set, or move the row "
+    "without a value."
 )
 KEPT_BESIDE_SHARED_TEXT: Final = (
     "This write would be stored where another version of the key is kept apart from it: "
@@ -452,7 +470,8 @@ class Declared:
 
     @classmethod
     def implicit_empty(cls) -> Declared:
-        """An ingest op's declaration: `labels: []` while its runs recorded no read."""
+        """An ingest op's declaration, and memory.move's for a `value`, which takes no
+        declaration field: `labels: []` while its runs recorded no read."""
         return cls(labels=(), implicit=True)
 
 
@@ -1752,14 +1771,33 @@ async def _carried_over(
     items = {*label.items, *revising.items}
     resolved = await _resolve(ctx, items, carried.person, requested, revising)
     settled = await _settled_label(ctx, label, resolved, counted=False)
-    if _kept_entries(settled) != _kept_entries(carried):
+    if _kept_entries(settled.entries) != _kept_entries(carried.entries):
         raise ValidationError(CARRIED_OUTCOME_TEXT)
     return settled
 
 
-def _kept_entries(label: LabelSet) -> frozenset[str]:
-    """The kept entries of `label`: its person's or its writer identity's."""
-    return frozenset(e for e in label.entries if label_scope.is_kept_entry(e))
+def refuse_renamed_readers(
+    label: LabelSet | None, user_id: str, renamed: RowLabel, renamed_user: str
+) -> None:
+    """Refuse memory.move's new text, stored with `label` under `user_id`, where it is not
+    read as the row it renames, labelled `renamed` under `renamed_user`: stored under
+    another user (a person's entry files it under that person), or with other kept entries
+    (kept for its person or withheld for its writer, or shared where that row is kept).
+    memory.set stores a kept row beside the version every other reader reads, never in
+    place of it, and a row of another user is another identity's, while the move retires
+    the renamed row for it, so every other reader would lose the fact at both keys. A
+    person entry alone changes neither: a row under that person's user that gains one,
+    as a bot reading for them labels it, is stored in place of the row as memory.set over
+    its key stores it. 422 `renamed_readers` (`RENAMED_READERS_TEXT`), as a move without a
+    value is refused another outcome than its row's (`_carried_over`); nothing is stored."""
+    entries = label.entries if label is not None else ()
+    if user_id != renamed_user or _kept_entries(entries) != _kept_entries(renamed[0]):
+        raise ValidationError(RENAMED_READERS_TEXT, reason=RENAMED_READERS)
+
+
+def _kept_entries(entries: Iterable[str]) -> frozenset[str]:
+    """The kept entries of `entries`: a person's or a writer identity's."""
+    return frozenset(e for e in entries if label_scope.is_kept_entry(e))
 
 
 def is_kept(label: LabelSet | None) -> bool:
@@ -1907,7 +1945,9 @@ async def person_user(ctx: WriteContext, label: LabelSet, requested: str) -> str
     handle as the directory spells it, so a user erasure under that handle reaches the row;
     '' when it holds none. Raises 422 `person_entry_user` when the request named another
     concrete user, compared in any case; an address is read as the handle the directory
-    ties it to."""
+    ties it to. Raises 503 when the directory cannot be read, or its read of the person's
+    handle ended at its bound with none (`_stored_handle`): the row is stored under no
+    other spelling."""
     person = label.person
     if not person:
         return ""
@@ -1926,12 +1966,18 @@ async def _stored_handle(ctx: WriteContext, person: str) -> str:
     entry names it): the write's audience's when it names the person, which the request's
     reach resolved already; else the account whose handle it is in any case, verified or
     not, or for an address no handle is, the person it is tied to, read once per call
-    (`one_call`). `person` as named when no account is it."""
+    (`one_call`). `person` as named when no account is it. Raises 503
+    `BACKEND_UNAVAILABLE` where the read of that handle ended at its bound with none that
+    is the name (`aliases.TooManySpellings`): the account's handle may be stored past the
+    bound, so the write is filed under no other spelling."""
     if rules.is_person_entry(ctx.audience) and rules.person_of(ctx.audience) == person:
         return ctx.audience.removeprefix(PERSON_ENTRY_PREFIX)
 
     async def directory() -> str:
-        handle = await aliases.account_handle(ctx.org, person)
+        try:
+            handle = await aliases.account_handle(ctx.org, person)
+        except aliases.TooManySpellings as e:
+            raise BackendUnavailableError(HANDLE_UNREAD_TEXT) from e
         if handle is None and "@" in person:
             handle = await aliases.canonical_subject(ctx.org, person)
         return handle or person
@@ -1971,6 +2017,62 @@ def _refused(out: Refusal, limit: int) -> ValidationError:
         limit=limit,
         cause=out.cause,
     )
+
+
+# Why a kind's or a decision's row is never stored apart, the first sentence of each
+# refusal of one (`write._KIND_ROW_APART`, `KIND_ROW_SHADOW_TEXT`, `KIND_COPY_APART_TEXT`).
+KIND_ROW_STORED: Final = (
+    "A decision's, requirement's, hypothesis's or experiment's row is stored in its "
+    "namespace, beside the typed record written with it, which a redaction pairs with the "
+    "namespace's versions of the key."
+)
+# A revision or a restore of a kind's or a decision's row stored in a derived shadow
+# (`refuse_kind_row_in_shadow`); a write that would store one there is refused in
+# `write._set_fetch_existing`.
+KIND_ROW_SHADOW_TEXT: Final = (
+    KIND_ROW_STORED + " This row is stored apart from the namespace, under a label, so a "
+    "version {op} wrote from it would be stored apart too. Nothing was written. Write the "
+    "content again from a call that reads none of the label and is served no labelled "
+    "version of the key, or save it with memory.set under another type."
+)
+# A copy of a kind's or a decision's row whose label stores it apart
+# (`_copied_kind_row`).
+KIND_COPY_APART_TEXT: Final = (
+    KIND_ROW_STORED + " A copy keeps its source's type and tags, and this copy's label "
+    "names namespaces or a person not every reader of the destination reads: {names}. "
+    "Nothing was copied. Save the content there with memory.set under another type."
+)
+
+
+def is_kind_row(memory_type: str, tags: Collection[str]) -> bool:
+    """A row whose typed record its kind's or decision's ops write beside it: of a kind's
+    type (`KIND_TYPES`), or tagged a decision."""
+    return memory_type in KIND_TYPES or is_decision(memory_type, tags)
+
+
+def refuse_kind_row_in_shadow(
+    op: str, namespace: str, memory_type: str, tags: Collection[str]
+) -> None:
+    """Refuse 422 `label_too_wide`, cause `record`, a revision or a restore of a kind's or
+    a decision's row stored in a derived shadow (`naming.is_shadow`): one a previous build
+    stored there, or a correction plan's item, a disclosure's copy of a kept row or
+    namespace.restore, which judge no kind's row. The refusal names none of its label,
+    which the caller may not read."""
+    if naming.is_shadow(namespace) and is_kind_row(memory_type, tags):
+        raise not_carried(KIND_ROW_SHADOW_TEXT.replace("{op}", op), (), cause="record")
+
+
+def _copied_kind_row(src: Any, label: LabelSet) -> LabelSet:
+    """`label`, the label of a copy of `src` (`label_for_copy`), unless `src` is a kind's or
+    a decision's row and `label` stores the copy apart (`LabelSet.stored_apart`): refused
+    422 `label_too_wide`, cause `record`. The copy keeps its source's type and tags, so it
+    would be such a row in the destination's derived shadow, beside no typed record. Judged
+    by the source row the caller is served and the label its copy computes, whose
+    namespaces the refusal names, before the destination is read, so it says nothing of a
+    row the caller is not served."""
+    if label.stored_apart and is_kind_row(src.memory_type, src.tags):
+        raise not_carried(KIND_COPY_APART_TEXT, label.names, cause="record")
+    return label
 
 
 def not_carried(text: str, names: Sequence[str], *, cause: str) -> LabelTooWideError:
@@ -2456,10 +2558,12 @@ async def label_for_copy(org: str, src: Any, target: str, writer: WriteContext |
     the source's default label and everything `src` carries (`evidence_of`). Raises 422
     `label_too_wide` or `derived_from_mirror` for a label that cannot be stored,
     `derived_from_mirror` too for a row whose label carries items, which a copy does not
-    carry; 503 `derivation_pending` when the label state cannot be read, and 503
-    `rollout_incomplete` until every build stores what the label needs. The writer rule and
-    kind go on the call's ledger row, as `label_for_write` puts them. With auth off the one
-    user reads every namespace, so no copy is labelled, as no write is."""
+    carry; 422 `label_too_wide` with cause `record` for a copy of a kind's or a decision's
+    row whose label stores it apart (`_copied_kind_row`); 503 `derivation_pending` when the
+    label state cannot be read, and 503 `rollout_incomplete` until every build stores what
+    the label needs. The writer rule and kind go on the call's ledger row, as
+    `label_for_write` puts them. With auth off the one user reads every namespace, so no
+    copy is labelled, as no write is."""
     if not settings.auth_actually_required():
         return LabelSet((), (), "person", "person")
     p: Principal | None = None
@@ -2479,7 +2583,7 @@ async def label_for_copy(org: str, src: Any, target: str, writer: WriteContext |
         )
         person = writer
     if p is None:
-        return await derive_label(org, target, (src,))
+        return _copied_kind_row(src, await derive_label(org, target, (src,)))
     by_person = p.rule == "person"
     source = naming.target_of(str(src.namespace))
     if (await revised_row(org, src)).items:
@@ -2504,7 +2608,7 @@ async def label_for_copy(org: str, src: Any, target: str, writer: WriteContext |
         max_namespaces=limit,
         family=p.family,
     )
-    return await _stored(out, limit)
+    return _copied_kind_row(src, await _stored(out, limit))
 
 
 async def derive_label(org: str, target: str, sources: Sequence[SourceRef]) -> LabelSet:
@@ -2772,7 +2876,9 @@ async def key_pairs(
     key's live head under the target and under its derived shadow, with its version, label
     columns and writer alone, in one sequentially consistent read, split by the request's
     label scope of the target as `key_pair` splits it. A key with no live head under either
-    name is absent."""
+    name is absent. The read takes the heads whatever the caller reads, and holds the
+    request's store figures back in an org that may hold one the caller is not served
+    (`memory_repo.label_heads_by_identity_keys`), as `key_pair`'s read does."""
     import server.memory.store as memory_repo
 
     target = naming.target_of(identity.namespace)
@@ -2823,6 +2929,21 @@ async def document_pair[D](org: str, namespace: str, rows: Sequence[D]) -> Pair[
     return pair
 
 
+async def document_pairs[K, D](
+    org: str, groups: Mapping[K, Sequence[D]], scope: LabelScope
+) -> dict[K, Pair[D]]:
+    """`document_pair` for many addresses at once (`groups`: each address's live documents
+    under a target and its derived shadow), split by `scope`, the request's label scope of
+    that target, from one read of the kept sets among them all (`_split_all`): a capped
+    shadow's unknown sets are read by their ids once. Each served one is noted for the
+    request's audit rows that name it."""
+    pairs = await _split_all(org, groups, scope)
+    for pair in pairs.values():
+        if pair.served is not None:
+            audit_label.note(pair.served)
+    return pairs
+
+
 async def supersede_other_name(rows: Sequence[MemoryRow], op: str) -> None:
     """Tombstone `rows`, a key's live versions under the other name than the row a keyed
     write or a copy by `op` stored, with their vectors and chunks
@@ -2837,6 +2958,60 @@ async def supersede_other_name(rows: Sequence[MemoryRow], op: str) -> None:
         await tombstone_unannounced(rows, trace=SUPERSEDED_TRACE, op=op, superseded=True)
     except Exception as e:  # noqa: BLE001 — the stored row stands; reads resolve the pair
         log.warning("%s: a version under the other name was left: %s", op, error_summary(e))
+
+
+# Not a setting: how many tombstones of hidden versions under the other name a process runs
+# at once (`supersede_hidden`). Past it a version is left live, as a tombstone that fails
+# leaves it, for the key's next keyed write or delete.
+_HIDDEN_SUPERSEDES_MAX = 64
+_superseding: set[asyncio.Task[Any]] = set()
+
+
+def supersede_hidden(rows: Sequence[MemoryRow], op: str) -> None:
+    """`supersede_other_name` of `rows`, versions under the other name that the request is
+    not served, which a write at a new key has none of, as the process's work after the
+    answer rather than the request's. It is a task the request does not wait for
+    (`after_write.schedule`, whose `drain` lets it land at shutdown), queued with no
+    request bag bound, so it is no step of the request (`write_trace.timed_step`), and run
+    uncounted (`ch.uncounted_in_request`) with a note list of its own
+    (`degradations.scoped`): its statements, under Postgres its commit and the wait for
+    its publication included, count for no request and add nothing to its time, carry the
+    op and no request id in `system.query_log`, and record no span, and no note of it
+    reaches the request's `degraded`. Its log lines, a failure's warning included, are
+    logged once it ends, for the operator. The caller's row is stored first; a crash or a
+    failure before the tombstone lands leaves two live versions, which reads resolve by
+    the served one. At most `_HIDDEN_SUPERSEDES_MAX` run at once on a process: past it
+    the versions are left live, with an operator's warning and a count by op
+    (`loom.labels.supersede_left_live`). The bound is the process's alone, never the
+    verdict steps' (`set_after_answer.answers_before_verdict`), which a later write would
+    then wait for and answer."""
+    if not rows:
+        return
+    loop = asyncio.get_running_loop()
+    # A task of a closed loop never ends: only this loop's live ones count.
+    _superseding.difference_update(
+        [t for t in _superseding if t.done() or t.get_loop() is not loop]
+    )
+    if len(_superseding) >= _HIDDEN_SUPERSEDES_MAX:
+        log.warning(
+            "%s: %d version(s) under the other name left live, %d tombstones running",
+            op,
+            len(rows),
+            len(_superseding),
+        )
+        metrics.count_labels_supersede_left_live(op, len(rows))
+        return
+    with request_work.bind(None):
+        task = after_write.schedule(_supersede_uncounted(rows, op), name=f"{op}.supersede-hidden")
+    # Only narrows the type: `schedule` returns None with no running loop, and there is one.
+    if task is not None:
+        _superseding.add(task)
+        task.add_done_callback(_superseding.discard)
+
+
+async def _supersede_uncounted(rows: Sequence[MemoryRow], op: str) -> None:
+    with degradations.scoped(), uncounted_in_request():
+        await supersede_other_name(rows, op)
 
 
 # The label sets and removal entries this process stored or found live, so a later write

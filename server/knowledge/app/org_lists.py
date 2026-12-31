@@ -41,7 +41,7 @@ from typing import Any
 
 import numpy as np
 
-from server.core import background, ch, content_directory, leases, rmt_carry
+from server.core import background, ch, content_directory, leases, rmt_carry, tenant_pool
 from server.core.content_directory import Entry
 from server.core.ttl_cache import TtlCache
 from server.core.vectors.index import ivf
@@ -207,8 +207,11 @@ def start_check(entry: Entry) -> None:
 
 async def run(org: str, org_id: int) -> None:
     """One check of the org under its lease, logged when it fails: the next check tries
-    again."""
+    again. It counts under the org's key in the pools' tenant reserve and sends no quota
+    key, as a writer's batch sends none: a content shard meters a select with one as that
+    org's search CPU."""
     ch.set_query_tag("content_org_lists")
+    tenant_pool.set_key(org)
     try:
         lease = await leases.take(
             lease_name(org_id), ttl_s=settings.content_writer_lease_ttl_seconds, renew=True
@@ -760,10 +763,19 @@ async def retire(c: ch.ContentShardClient, shard: int, entries: Sequence[Entry])
 
 
 async def _subtract_namespaces(
-    c: ch.ContentShardClient, shard: int, org: str, org_id: int, model: str, ns_ids: Sequence[int]
+    c: ch.ContentShardClient,
+    shard: int,
+    org: str,
+    org_id: int,
+    model: str,
+    ns_ids: Sequence[int],
+    *,
+    keys: tuple[int, int] | None = None,
+    step: str = "retired",
 ) -> int:
     """Subtract every summed member of the namespaces `ns_ids` under `model` on the shard,
-    reading their versions from their vectors a page at a time, each version in one page."""
+    of the documents whose first 8 key bytes run over `keys` when given, reading their
+    versions from their vectors a page at a time, each version in one page."""
     run = secrets.randbits(63)
     limit = settings.content_relist_page_rows
     done, batch = 0, 0
@@ -771,14 +783,33 @@ async def _subtract_namespaces(
     while True:
         pass_context.check_stop()
         page, full = await store.namespace_versions(
-            c, org_id, model, ns_ids, limit=limit, after=after
+            c, org_id, model, ns_ids, limit=limit, after=after, keys=keys
         )
         if page:
             names = {org_id: org}
-            done += await subtract(c, shard, names, page, run=run, step="retired", batch=batch)
+            done += await subtract(c, shard, names, page, run=run, step=step, batch=batch)
         if not full:
             return done
         after, batch = page[-1], batch + 1
+
+
+async def take_out(
+    c: ch.ContentShardClient, shard: int, entry: Entry, keys: tuple[int, int]
+) -> int:
+    """Return how many versions it took out of the sums: the summed members on the shard of
+    `entry`'s documents whose first 8 key bytes run from `keys[0]` to `keys[1]`, under each
+    model whose sets hold the namespace there. A split's source drops those documents'
+    rows next (`content_move`)."""
+    if entry.org_id not in await store.holders({entry.org_id}):
+        return 0
+    state = await store.state(entry.org_id)
+    held = {g.model for g in state.generations.values() if (shard, entry.ns_id) in g.relisted}
+    done = 0
+    for model in sorted(held):
+        done += await _subtract_namespaces(
+            c, shard, entry.org, entry.org_id, model, [entry.ns_id], keys=keys, step="moved"
+        )
+    return done
 
 
 async def holds(entry: Entry, model: str) -> bool:
@@ -951,5 +982,6 @@ __all__ = [
     "start_check",
     "subtract",
     "sum_relisted",
+    "take_out",
     "train",
 ]

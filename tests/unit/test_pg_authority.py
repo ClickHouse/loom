@@ -27,7 +27,12 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import ch_errors, content_keys, pg, pg_lease, shielded
-from server.core.errors import BackendTimeoutError, BackendUnavailableError, OverloadedError
+from server.core.errors import (
+    BackendTimeoutError,
+    BackendUnavailableError,
+    ErasureUnfinished,
+    OverloadedError,
+)
 from server.core.paths import PG_MIGRATIONS_DIR
 from server.core.pg_profile import durability_verdict
 from server.core.schema import pg_migrate
@@ -2627,7 +2632,7 @@ async def test_a_wait_for_the_memory_row_alone_leaves_the_write_for_a_whole_wait
     monkeypatch.setattr(settings, "pg_delivery_enabled", True)
     monkeypatch.setattr(pg_memory, "owing", owing)
     monkeypatch.setattr(pg_publish, "asyncio", SimpleNamespace(sleep=sleep))
-    committed = SimpleNamespace(seqs=[("o", "n", 1)], deadline=time.monotonic() + 60)
+    committed = SimpleNamespace(seqs=[("o", "n", 1)], deadline=time.monotonic() + 60, due=0.0)
     await pg_publish.publish(committed, wait=False)
     await pg_publish.own_write_published(pg_memory.MEMORY_ROW)
     assert read == [pg_memory.MEMORY_ROW]
@@ -2669,6 +2674,42 @@ async def test_a_writers_first_read_comes_a_poll_after_its_deliveries_come_due(
         due=pg_memory.DUE_AFTER_S,
     )
     await pg_publish.publish(committed)
+    assert paused_before_read == [pytest.approx([first_pause])]
+
+
+@pytest.mark.parametrize(("waits_at", "first_pause"), [(0.02, 0.055), (0.2, 0.0)])
+async def test_a_wait_for_an_own_write_reads_first_a_poll_after_it_comes_due(
+    monkeypatch: pytest.MonkeyPatch, waits_at: float, first_pause: float
+) -> None:
+    """A write that answered at its commit and waits for its publication later reads from
+    `POLL_S` after its deliveries come due, as a writer at its commit does, or at once when
+    that time has passed: a read before it finds them owed."""
+    from server.memory.store import pg_publish
+    from server.settings import settings
+    from tests.unit.clock_fake import ManualClock
+
+    clock = ManualClock(t=0.01)  # its transaction began at 0
+    paused_before_read: list[list[float]] = []
+
+    async def owing(seqs: Any, owed: int) -> bool:
+        paused_before_read.append(list(clock.sleeps))
+        return False
+
+    monkeypatch.setattr(settings, "pg_delivery_enabled", True)
+    monkeypatch.setattr(pg_memory, "owing", owing)
+    monkeypatch.setattr(pg_publish, "asyncio", SimpleNamespace(sleep=clock.async_sleep))
+    monkeypatch.setattr(pg_publish, "time", SimpleNamespace(monotonic=clock.monotonic))
+    committed = pg_memory.Committed(
+        rows=[],
+        audits=[],
+        seqs=[("o", "n", 1)],
+        targets=[3],
+        deadline=60.0,
+        due=pg_memory.DUE_AFTER_S,
+    )
+    await pg_publish.publish(committed, wait=False)
+    clock.advance(waits_at - clock.t)
+    await pg_publish.own_write_published(pg_memory.MEMORY_ROW)
     assert paused_before_read == [pytest.approx([first_pause])]
 
 
@@ -5881,7 +5922,7 @@ async def test_a_pass_releases_an_erased_namespaces_claims_and_goes_on(
     def _held() -> Exception:
         if by == "lock":
             return refusals.RefusalLocked("an erasure holds the namespace")
-        return refusals.ErasureUnfinished("an erasure holds the namespace", whole_namespace=True)
+        return ErasureUnfinished("an erasure holds the namespace", whole_namespace=True)
 
     async def _publish(batch: list[Any]) -> None:
         if batch[0].namespace != "a":
@@ -5927,17 +5968,16 @@ async def test_a_pass_releases_only_the_claims_an_unfinished_erasure_may_reach(
     released uncounted, and the other sessions' claims in the namespace are published in
     the same pass."""
     from server.memory.app import pg_delivery
-    from server.memory.store import refusals
     from server.settings import settings
 
     async def _publish(batch: list[Any]) -> None:
         if any(c.seq == 1 for c in batch):
-            raise refusals.ErasureUnfinished("an erasure may reach session s1")
+            raise ErasureUnfinished("an erasure may reach session s1")
 
     seen = _delivery_pass(monkeypatch, _publish)
 
     async def _stub(c: Any, run: Any) -> bool:
-        raise refusals.ErasureUnfinished("an erasure may reach session s1")
+        raise ErasureUnfinished("an erasure may reach session s1")
 
     erased = _pass_claim(1, ns="a", taken_over=where == "alone")
     if where == "stub":
@@ -5960,7 +6000,6 @@ async def test_a_failed_last_publish_counts_when_an_unfinished_erasure_refuses_i
     the limit and sends only the stub. A refusal of the whole namespace then releases the
     namespace's claims, and its other claim (2) is not sent alone."""
     from server.memory.app import pg_delivery
-    from server.memory.store import refusals
     from server.settings import settings
 
     async def _publish(batch: list[Any]) -> None:
@@ -5976,7 +6015,7 @@ async def test_a_failed_last_publish_counts_when_an_unfinished_erasure_refuses_i
         return len(batch)
 
     async def _stub(c: Any, run: Any) -> bool:
-        raise refusals.ErasureUnfinished("an erasure may reach it", whole_namespace=whole)
+        raise ErasureUnfinished("an erasure may reach it", whole_namespace=whole)
 
     monkeypatch.setattr(pg_memory, "record_failure", _record)
     monkeypatch.setattr(pg_delivery, "_publish_stub", _stub)
@@ -7170,10 +7209,12 @@ async def test_a_writers_record_is_live_only_by_the_heads_the_authority_holds(
             "record_json": "{}",
             "created_at": datetime(2026, 1, 1, tzinfo=UTC),
             "source_class": "asserted",
+            "rid": "rec-1",
+            "version": 17,
         }
     )
     head = await records.live_writer_record("o", "n", "k", ch=ch)
-    assert head is not None and head.agent == "a"
+    assert head is not None and (head.agent, head.record_id, head.version) == ("a", "rec-1", 17)
     assert head.created_at == datetime(2026, 1, 1)  # naive UTC, as ClickHouse answers it
     sql, args = sent[-1]
     assert args == ("o", "n", "decision", "k")
@@ -7200,6 +7241,8 @@ async def test_a_writers_record_under_postgres_carries_the_class_it_stores(
             "record_json": "{}",
             "created_at": datetime(2026, 1, 1, tzinfo=UTC),
             "source_class": stored,
+            "rid": "rec-1",
+            "version": 17,
         }
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -7228,17 +7271,19 @@ async def test_a_snapshot_under_postgres_reads_the_authoritys_heads(
     ]
     asked: list[Any] = []
 
-    async def _page(org: str, ns: str, *, after: Any = None) -> list[dict[str, Any]]:
+    async def _page(
+        org: str, ns: str, label: Any, *, after: Any = None
+    ) -> tuple[list[dict[str, Any]], Any]:
         asked.append((ns, after))
-        return pages[len(asked) - 1]
+        page = pages[len(asked) - 1]
+        return page, (page[-1]["k"] if page else None)
 
     # The derived shadow, of whose rows the request reads none, is counted for its kept
     # heads by one statement and not paged: it holds none.
     counted = AsyncMock(return_value=0)
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_memory, "live_heads_in", _page)
+    monkeypatch.setattr(pg_memory, "served_heads_page", _page)
     monkeypatch.setattr(pg_memory, "kept_head_count", counted)
-    monkeypatch.setattr(snapshot_rows, "identity_key", lambda row: row["k"])
     read = await snapshot_rows.read_namespace(None, org="o", namespace="n")
     assert [r["k"] for r in read.rows] == [1, 2, 3]
     assert asked == [("n", None), ("n", 1), ("n", 3)]
@@ -7411,7 +7456,7 @@ async def test_a_by_id_write_under_postgres_is_confirmed_unless_overtaken(
     read = {"m1": 5, "m2": 9}  # m2's head moved past the version drawn for it
 
     async def _row(mid: str, **_: Any) -> Any:
-        return SimpleNamespace(memory_id=mid, version=read[mid])
+        return SimpleNamespace(memory_id=mid, version=read[mid], status="active")
 
     async def _insert(*_: Any, **__: Any) -> None:
         return None
@@ -8106,12 +8151,19 @@ async def test_a_tombstone_goes_above_a_head_from_a_clock_ahead(
 
 
 def _sweep_heads(
-    monkeypatch: pytest.MonkeyPatch, heads: dict[str, Any], *, matched: list[str]
+    monkeypatch: pytest.MonkeyPatch,
+    heads: dict[str, Any],
+    *,
+    matched: list[str],
+    authority: dict[str, Any] | None = None,
 ) -> tuple[Any, list[str], list[str]]:
-    """The real cascade over `heads` (by memory_id), and a ClickHouse matching the ids
-    `matched`; with what was tombstoned and which decision keys were retired."""
+    """The real cascade over `heads` (by memory_id), a ClickHouse matching the ids
+    `matched`, and the authority holding the live heads `authority` (`heads` when None),
+    as its head read answers them; with what was tombstoned and which decision keys were
+    retired."""
     from server.memory.app import blacklist_sweep
     from server.memory.store import lifecycle
+    from tests.unit.test_blacklist_sweep import _authority, _live
 
     written: list[str] = []
     retired: list[str] = []
@@ -8140,13 +8192,16 @@ def _sweep_heads(
     monkeypatch.setattr(lifecycle, "insert_versions_over_heads", _insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", _noop)
     monkeypatch.setattr(lifecycle, "tombstone_kind_records", _records)
-
-    async def _caught_up(*_: Any, **__: Any) -> bool:
-        return False
-
     monkeypatch.setattr(blacklist_sweep.webhooks, "announce", _noop)
     monkeypatch.setattr("server.memory.app.drops.record_drop", lambda *a, **k: None)
-    monkeypatch.setattr("server.memory.app.search.pg_validation.admit", _caught_up)
+    live = heads if authority is None else authority
+    _authority(
+        monkeypatch,
+        *(
+            _live(h.namespace, h.memory_id, json.loads(h.value_text), memory_type=h.memory_type)
+            for h in live.values()
+        ),
+    )
 
     class _CH:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
@@ -8163,50 +8218,50 @@ def _head(mid: str, value: str, memory_type: str = "semantic") -> Any:
         version=1,  # below every version a tombstone draws
         memory_key=f"k-{mid}",
         memory_type=memory_type,
+        status="active",
         value_text=json.dumps(value),
     )
+
+
+class _Unread:
+    """A ClickHouse no statement may reach."""
+
+    async def query_all(self, *_: Any, **__: Any) -> Any:
+        raise AssertionError("the sweep read ClickHouse under the Postgres authority")
 
 
 async def test_a_sweep_under_postgres_judges_every_head_the_authority_holds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each head ClickHouse matched, or whose row it keeps refusing (read a page at a
-    time), is judged as the authority holds it, with ClickHouse's RE2 match: one
-    rewritten or redacted since is left, and `matched` counts what ClickHouse matched and
-    the parked heads that match. No text is judged on the event loop, which a costly regex
-    over a page of them would hold for seconds."""
+    """Each live head the authority holds in the pattern's scope, read a page at a time
+    in key order, is matched with ClickHouse's RE2 rules, and judged again as the authority
+    holds it at its tombstone: one rewritten or redacted since is left. ClickHouse is not
+    read, and no text is judged on the event loop, which a costly regex over a page of
+    them would hold for seconds."""
     from server.memory.app import blacklist_sweep
 
-    heads = {
-        "m1": _head("m1", "card 1234"),
-        "m2": _head("m2", "rewritten, no number"),
-        "m3": _head("m3", "decided, no number", "decision"),
-        "m4": _head("m4", "parked card 9876"),
-        "m5": _head("m5", "decided 5555", "decision"),
-        "m6": _head("m6", "parked, no number"),
-        "m7": _head("m7", "parked card 1111"),
-        "m8": _head("m8", "parked, none"),
-        "m9": _head("m9", "parked card 2222"),
+    texts = {
+        "m1": "card 1234",
+        "m2": "card 2345",
+        "m3": "decided, no number",
+        "m4": "parked card 9876",
+        "m5": "decided 5555",
+        "m6": "no number",
+        "m7": "card 1111",
+        "m8": "none",
+        "m9": "card 2222",
     }
-    ch, written, retired = _sweep_heads(monkeypatch, heads, matched=["m1", "m2", "m3", "m5"])
+    kinds = {"m3": "decision", "m5": "decision"}
+    read = {mid: _head(mid, text, kinds.get(mid, "semantic")) for mid, text in texts.items()}
+    # m2 is rewritten between the match and its tombstone.
+    heads = {**read, "m2": _head("m2", "rewritten, no number")}
+    _, written, retired = _sweep_heads(monkeypatch, heads, matched=[], authority=read)
+    asked: list[Any] = []
+    swept_heads = pg_memory.swept_heads
 
-    def park(seq: int, mid: str) -> Any:
-        return pg_memory.ParkedHead("n", seq, mid, heads[mid].value_text)
-
-    parked = [park(7, "m4"), park(8, "m6"), park(9, "m7"), park(10, "m8")]
-    pages = {None: parked, ("n", 10): [park(11, "m9")]}
-    afters: list[Any] = []
-
-    async def _parked(org: str, names: list[str], *, after: Any, limit: int) -> list[Any]:
-        afters.append(after)
-        return pages[after][:limit]
-
-    sequential: list[bool] = []
-
-    @contextlib.contextmanager
-    def _sequential() -> Any:
-        sequential.append(True)
-        yield
+    async def _pages(org: str, namespace: str | None, **kw: Any) -> list[Any]:
+        asked.append((namespace, kw["after"] and kw["after"][-1]))
+        return await swept_heads(org, namespace, **kw)
 
     threads: set[str] = set()
     matcher = blacklist_sweep._matcher
@@ -8221,9 +8276,9 @@ async def test_a_sweep_under_postgres_judges_every_head_the_authority_holds(
         return judge
 
     monkeypatch.setattr(blacklist_sweep, "_matcher", _watched)
+    monkeypatch.setattr(blacklist_sweep, "HEAD_PAGE", 4)
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_memory, "parked_heads", _parked)
-    monkeypatch.setattr(blacklist_sweep, "sequential_reads", _sequential)
+    monkeypatch.setattr(pg_memory, "swept_heads", _pages)
     result = await blacklist_sweep.sweep_pattern(
         org="o",
         namespace="n",
@@ -8231,14 +8286,13 @@ async def test_a_sweep_under_postgres_judges_every_head_the_authority_holds(
         pattern="[[:digit:]]{4}",  # POSIX classes: RE2's, not Python's
         pattern_type="regex",
         scope="namespace",
-        limit=4,  # ClickHouse's four matches; the parked heads come in pages of four too
-        ch=ch,
+        ch=_Unread(),
     )
-    assert sequential == [True]  # nothing was behind, and the match still reads sequentially
-    assert afters == [None, ("n", 10)]  # a full page reads the next, a short one ends it
+    # A full page reads the next, a short one ends the name; then the derived shadow.
+    assert asked == [("n", None), ("n", "k-m4"), ("n", "k-m8"), ("n~derived", None)]
     assert sorted(written) == ["m1", "m4", "m5", "m7", "m9"]
     assert retired == []  # under Postgres the tombstones' publication retires the records
-    assert (result.matched, result.tombstoned) == (7, 5)
+    assert (result.matched, result.tombstoned) == (6, 5)
     assert threads == {"loom-sweep_0"}
 
 
@@ -8249,7 +8303,7 @@ async def test_a_clickhouse_sweep_tombstones_what_still_matches(
     from server.memory.app import blacklist_sweep
 
     heads = {"m1": _head("m1", "rewritten, no number"), "m2": _head("m2", "card 1234")}
-    ch, written, _ = _sweep_heads(monkeypatch, heads, matched=["m1", "m2"])
+    ch, written, _ = _sweep_heads(monkeypatch, heads, matched=["m1", "m2"], authority={})
     monkeypatch.setattr(pg, "enabled", lambda: False)
     result = await blacklist_sweep.sweep_pattern(
         org="o",
@@ -8264,63 +8318,53 @@ async def test_a_clickhouse_sweep_tombstones_what_still_matches(
     assert (result.matched, result.tombstoned) == (2, 1)
 
 
-@pytest.mark.parametrize(("scope", "waited"), [("namespace", ["n", "n~derived"]), ("org", None)])
-async def test_a_sweep_waits_for_the_memory_rows_of_its_scope(
-    monkeypatch: pytest.MonkeyPatch, scope: str, waited: list[str] | None
+@pytest.mark.parametrize(("scope", "names"), [("namespace", ["n", "n~derived"]), ("org", [None])])
+async def test_a_sweep_under_postgres_reads_the_heads_of_its_scope_and_waits_for_nothing(
+    monkeypatch: pytest.MonkeyPatch, scope: str, names: list[str | None]
 ) -> None:
-    """A namespace pattern waits for the memory rows of its namespace and the namespace's
-    derived shadow, an org pattern for every namespace of the org, and reads the parked
-    heads of that scope."""
+    """A namespace pattern reads the authority's heads of its namespace and the namespace's
+    derived shadow, an org pattern those of every namespace of the org. Neither waits for
+    ClickHouse to hold the rows committed there, which no step of it reads."""
     from server.memory.app import blacklist_sweep
     from server.memory.app.search import pg_validation
 
-    admitted: list[Any] = []
-    parked: list[Any] = []
+    asked: list[Any] = []
 
-    async def _admit(org: str, namespaces: list[str] | None, *, owed: int) -> bool:
-        admitted.append((namespaces, owed))
-        return False
+    async def _waited(*_: Any, **__: Any) -> bool:
+        raise AssertionError("the sweep waited for ClickHouse")
 
-    async def _parked(org: str, names: list[str] | None, *, after: Any, limit: int) -> list[Any]:
-        parked.append(names)
+    async def _pages(org: str, namespace: str | None, **_: Any) -> list[Any]:
+        asked.append(namespace)
         return []
 
-    class _CH:
-        async def query_all(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
-            return []
-
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_validation, "admit", _admit)
-    monkeypatch.setattr(pg_memory, "parked_heads", _parked)
-    await blacklist_sweep.sweep_pattern(
+    monkeypatch.setattr(pg_validation, "admit", _waited)
+    monkeypatch.setattr(pg_memory, "swept_heads", _pages)
+    result = await blacklist_sweep.sweep_pattern(
         org="o",
         namespace="n",
         pattern_id="p",
         pattern="x",
         pattern_type="substring",
         scope=scope,
-        ch=_CH(),
+        ch=_Unread(),
     )
-    assert admitted == [(waited, pg_memory.MEMORY_ROW)]
-    assert parked == [waited]
+    assert asked == names
+    assert result == blacklist_sweep.SweepResult("p", 0, 0, False)
 
 
 async def test_a_sweep_that_stops_answers_what_it_tombstoned(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A failure after a row landed answers the rows that landed, with its code; one
-    before any landed is the call's error, and blacklist.add then keeps its pattern."""
+    before any landed is the call's error, and blacklist.add then keeps its pattern. A
+    failed read of the authority's heads is answered in `error`."""
     from server.memory.app import blacklist, blacklist_sweep
+    from server.memory.store import lifecycle
 
     real_sweep = blacklist_sweep.sweep_pattern
-    heads = {"m1": _head("m1", "card 1234")}
-    ch, written, _ = _sweep_heads(monkeypatch, heads, matched=["m1"])
-
-    async def _down(*_: Any, **__: Any) -> list[Any]:
-        raise pg.PostgresUnavailableError("down")
-
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_memory, "parked_heads", _down)
+    monkeypatch.setattr(blacklist_sweep, "PART_ROWS", 1)
     sweep = {
         "org": "o",
         "namespace": "n",
@@ -8328,15 +8372,41 @@ async def test_a_sweep_that_stops_answers_what_it_tombstoned(
         "pattern": "1234",
         "pattern_type": "substring",
         "scope": "namespace",
-        "ch": ch,
+        "ch": _Unread(),
     }
+
+    def _failing_after(landed: int, error: Exception) -> list[str]:
+        """Two matching heads, the insert of each part after the first `landed` failing."""
+        heads = {mid: _head(mid, f"card 1234 {mid}") for mid in ("m1", "m2")}
+        _, written, _ = _sweep_heads(monkeypatch, heads, matched=[])
+        insert = lifecycle.insert_versions_over_heads
+
+        async def _insert(rows: Any, *a: Any, **kw: Any) -> None:
+            if len(written) >= landed:
+                raise error
+            await insert(rows, *a, **kw)
+
+        monkeypatch.setattr(lifecycle, "insert_versions_over_heads", _insert)
+        return written
+
+    written = _failing_after(1, pg.PostgresUnavailableError("down"))
     result = await blacklist_sweep.sweep_pattern(**sweep)
     assert written == ["m1"]
     assert (result.tombstoned, result.error) == (1, "POSTGRES_UNAVAILABLE: down")
 
-    ch, written, _ = _sweep_heads(monkeypatch, {}, matched=[])
+    written = _failing_after(0, pg.PostgresUnavailableError("down"))
     with pytest.raises(pg.PostgresUnavailableError):
-        await blacklist_sweep.sweep_pattern(**{**sweep, "ch": ch})
+        await blacklist_sweep.sweep_pattern(**sweep)
+    assert written == []
+
+    async def _down(*_: Any, **__: Any) -> list[Any]:
+        raise pg.PostgresUnavailableError("down")
+
+    _failing_after(2, RuntimeError("unused"))
+    monkeypatch.setattr(pg_memory, "swept_heads", _down)
+    result = await blacklist_sweep.sweep_pattern(**sweep)
+    assert (result.matched, result.tombstoned) == (0, 0)
+    assert result.error == "the match query failed (POSTGRES_UNAVAILABLE: down)"
 
     # A cascade whose commit answer was lost may have landed: the sweep answers with the
     # error and claims nothing it cannot see.
@@ -8350,10 +8420,10 @@ async def test_a_sweep_that_stops_answers_what_it_tombstoned(
     async def _announce(events: Any) -> None:
         announced.extend(events)
 
-    ch, _, _ = _sweep_heads(monkeypatch, {}, matched=["m1"])
+    _sweep_heads(monkeypatch, {"m1": _head("m1", "card 1234")}, matched=[])
     monkeypatch.setattr(memory_repo, "tombstone_cascade_by_ids", _lost)
     monkeypatch.setattr(blacklist_sweep.webhooks, "announce", _announce)
-    result = await blacklist_sweep.sweep_pattern(**{**sweep, "ch": ch})
+    result = await blacklist_sweep.sweep_pattern(**sweep)
     assert (result.tombstoned, result.error) == (0, "POSTGRES_UNAVAILABLE: lost")
     assert announced == []
 
@@ -8387,67 +8457,32 @@ async def test_a_sweep_that_stops_answers_what_it_tombstoned(
     )
     assert "sweep not finished" in caplog.text and "card 1234" not in caplog.text
 
-    # Nor does the sweep's own log, after a row landed or when its match query fails.
-    from server.memory.store import lifecycle
-
+    # Nor does the sweep's own log, after a row landed or when its match fails.
     monkeypatch.setattr(blacklist_sweep, "sweep_pattern", real_sweep)
     monkeypatch.setattr(memory_repo, "tombstone_cascade_by_ids", lifecycle.tombstone_cascade_by_ids)
-    ch, written, _ = _sweep_heads(monkeypatch, {"m1": _head("m1", "card 1234")}, matched=["m1"])
-
-    async def _quotes(*_: Any, **__: Any) -> list[Any]:
-        raise RuntimeError("Failing row contains (card 1234)")
-
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_memory, "parked_heads", _quotes)
+    quoted = RuntimeError("Failing row contains (card 1234)")
+    written = _failing_after(1, quoted)
     caplog.clear()
-    out = await blacklist_sweep.sweep_pattern(**{**sweep, "ch": ch})
+    out = await blacklist_sweep.sweep_pattern(**sweep)
     assert out.tombstoned == 1 and written == ["m1"]
     assert "stopped after" in caplog.text and "card 1234" not in caplog.text
+
+    async def _quotes(*_: Any, **__: Any) -> list[Any]:
+        raise quoted
+
+    monkeypatch.setattr(pg_memory, "swept_heads", _quotes)
+    caplog.clear()
+    out = await blacklist_sweep.sweep_pattern(**sweep)
+    assert out.error and "match query failed" in caplog.text and "card 1234" not in caplog.text
 
     class _Refuses:
         async def query_all(self, *_: Any, **__: Any) -> list[Any]:
             raise RuntimeError("Code: 427. cannot compile regexp (?=card 1234)")
 
+    monkeypatch.setattr(pg, "enabled", lambda: False)
     caplog.clear()
     out = await real_sweep(**{**sweep, "ch": _Refuses()})
     assert out.error and "match query failed" in caplog.text and "card 1234" not in caplog.text
-
-
-async def test_a_sweep_behind_its_projection_is_the_callers_to_retry(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """blacklist.sweep answers 503 PROJECTION_BEHIND; blacklist.add, whose pattern is
-    stored, answers its id with the error."""
-    from server.memory.app import blacklist, blacklist_sweep
-
-    async def _behind(*_: Any, **__: Any) -> Any:
-        raise pg_admission.ProjectionBehindError("behind")
-
-    monkeypatch.setattr("server.memory.app.search.pg_validation.admit", _behind)
-    with pytest.raises(pg_admission.ProjectionBehindError):
-        await blacklist_sweep.sweep_pattern(
-            org="o",
-            namespace="n",
-            pattern_id="p",
-            pattern="secret",
-            pattern_type="substring",
-            scope="namespace",
-            ch=object(),
-        )
-
-    async def _noop(*_: Any, **__: Any) -> None:
-        return None
-
-    monkeypatch.setattr(blacklist, "_require_scope_authority", lambda *a, **k: None)
-    monkeypatch.setattr(blacklist.blacklist_repo, "insert_row", _noop)
-    monkeypatch.setattr(blacklist, "_bump_version", _noop)
-    monkeypatch.setattr(blacklist, "invalidate_cache", lambda org: None)
-    out = await blacklist.handle_blacklist_add(
-        blacklist.BlacklistAddInput(
-            org="o", namespace="n", pattern="secret", reason="r", sweep=True
-        )
-    )
-    assert out.pattern_id and out.sweep_error == "PROJECTION_BEHIND: behind"
 
 
 def test_a_fallback_that_is_no_providers_stays_out_of_health() -> None:
@@ -8702,7 +8737,8 @@ async def test_every_report_op_refuses_or_names_the_projection_when_the_authorit
     """With the authority on and Postgres refusing the barrier's read, a report with
     nowhere to say what it did not read answers that 503, before any read of ClickHouse
     (the three stand in none); a diagnostic report reads on and names `projection` in
-    `skipped`, and the audit and the validation then do not report complete coverage."""
+    `skipped`, and the audit and the validation then report neither complete coverage
+    nor a healthy namespace."""
     from server.memory.app.search import pg_validation
 
     if refuses:
@@ -8716,6 +8752,7 @@ async def test_every_report_op_refuses_or_names_the_projection_when_the_authorit
     if op != "namespace.tune":
         assert pg_validation.PROJECTION in out.coverage.rules_skipped
         assert out.coverage.complete is False
+        assert out.healthy is False
 
 
 @pytest.mark.asyncio

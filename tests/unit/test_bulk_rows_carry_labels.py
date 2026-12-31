@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from server.core import naming
 from server.core.hashing import sha256_value
 from server.memory.api.models_bulk import MemoryBulkSetInput
 from server.memory.domain.conflicts import ConflictResult
@@ -242,7 +243,7 @@ async def test_a_relabelling_repeat_still_reinforces_the_row(monkeypatch) -> Non
     ):
         state, _plan = await _settled(monkeypatch, _stored(value), {}, entry)
         assert [s.outcome for s in state.steps] == [StepOutcome.RELABEL]
-        assert state.restated_ids == [STORED_ID]
+        assert state.restated == [("n", STORED_ID)]
 
 
 async def test_a_ttl_only_repeat_on_a_read_only_row_is_locked(monkeypatch) -> None:
@@ -254,7 +255,7 @@ async def test_a_ttl_only_repeat_on_a_read_only_row_is_locked(monkeypatch) -> No
         monkeypatch, stored, {"memory_key": "k", "value": value, "ttl_seconds": 60}
     )
     assert state.memory_rows == [] and state.skipped_locked == ["k"]
-    assert state.skipped_unchanged == 0 and state.restated_ids == []
+    assert state.skipped_unchanged == 0 and state.restated == []
     assert state.results[0].conflict_verdict == "locked"
 
 
@@ -393,7 +394,7 @@ async def test_a_repeat_after_a_value_that_did_not_land_keeps_the_stored_labels(
     state, plan = await _settled(monkeypatch, stored, merge, other, again)
     assert plan.memory_rows == [] and plan.embedding_rows == []
     assert [r.version for r in state.results] == [0, 0]
-    assert state.skipped_unchanged == 1 and state.restated_ids == [STORED_ID]
+    assert state.skipped_unchanged == 1 and state.restated == [("n", STORED_ID)]
     state, plan = await _settled(monkeypatch, stored, merge, other, {**again, "pinned": True})
     (row,) = plan.memory_rows
     assert row["sensitivity"] == "high" and "sensitivity:high" in row["tags"]
@@ -492,3 +493,57 @@ async def test_a_bulk_writes_entries_count_together_for_detection_off_the_loop(
     entries = [{"memory_key": k, "value": "x" * 10} for k in "abc"]
     await _build(monkeypatch, None, *entries)
     assert seen == [0, 10, 20]
+
+
+_APART = NS(stored_apart=True, reach_removed=("m#1:public",))
+_REMOVES_M = NS(stored_apart=False, reach_removed=("m#1:public",))
+
+
+@pytest.mark.parametrize(
+    ("labels", "calls"),
+    [
+        ([None, None], [("n", ["v0", "v1", "e", "old"])]),
+        ([_REMOVES_M, None], [("n m", ["v0", "v1", "e", "old"])]),
+        ([_APART], [("n", ["e"]), (naming.shadow_of("n"), ["v0", "old"])]),
+        ([None, _APART], [("n", ["v0", "e"]), (naming.shadow_of("n"), ["v1", "old"])]),
+    ],
+    ids=["plain", "reach_removed", "apart", "mixed"],
+)
+async def test_a_bulk_embeds_each_text_under_the_namespace_its_row_is_stored_in(
+    labels: list[Any], calls: list[tuple[str, list[str]]]
+) -> None:
+    """One embed call a namespace the batch's rows land in, each naming it
+    (`embedding_route.storing`): a labelled entry's row lands in the target's derived
+    shadow, an entry kept in the target adds the namespaces its label removes, an entity
+    text is the target's and a replaced text goes with the entry revising it. One call of
+    both would be held whole with the route's fallback off."""
+    from server.llm import embedding_route
+    from server.memory.app.bulk_rows import _embed_by_store
+
+    sent: list[tuple[str, list[str]]] = []
+
+    def vector(text: str) -> list[float]:
+        return [float(ord(text[-1])), float(len(text))]
+
+    class _Recording(_Embedder):
+        async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            org, names = embedding_route._stored.get() or ("", ())
+            assert org == "o"
+            sent.append((" ".join(names), list(texts)))
+            return [vector(t) for t in texts]
+
+    inp = MemoryBulkSetInput(
+        org="o",
+        namespace="n",
+        agent="a",
+        entries=[{"memory_key": f"k{i}", "value": "v"} for i in range(len(labels))],
+    )
+    state = NS(
+        pending=[(i, f"v{i}", "", "") for i in range(len(labels))],
+        entry_metas=[(NS(_label=label),) for label in labels],
+        memory_rows=[{"memory_key": f"k{i}"} for i in range(len(labels))],
+    )
+    replaced = [(f"k{len(labels) - 1}", "old")]
+    vectors = await _embed_by_store(inp, state, _Recording(), ["e"], replaced)  # type: ignore[arg-type]
+    assert sent == calls
+    assert vectors == [vector(t) for t in [*(f"v{i}" for i in range(len(labels))), "e", "old"]]

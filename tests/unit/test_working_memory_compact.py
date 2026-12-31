@@ -12,8 +12,13 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError as PydanticValidationError
 
-from server.core import lease_writes
-from server.core.errors import BackendUnavailableError
+from server.core import label_scope, lease_writes, naming
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    DerivedFromMirrorError,
+    ValidationError,
+)
 from server.memory.api.models_context_offload import ContextFetchInput, ContextOffloadInput
 from server.memory.api.models_working_memory import (
     WorkingMemoryAppendInput,
@@ -25,6 +30,7 @@ from server.memory.app import context_offload, labels, offload_heads, private_ec
 from server.memory.app import working_memory as wm_handlers
 from server.memory.domain.labels import LabelSet
 from server.memory.store import pg_working_memory
+from tests.unit.claims_fake import FakeLeaseRows
 from tests.unit.clock_fake import ManualClock, idle_time
 
 UNLABELLED = LabelSet((), (), "person", "person")
@@ -114,7 +120,10 @@ def _postgres_stores(
     `head(block_key)` and hands the row it stores to `written`, which may raise as a
     commit does."""
 
-    async def write(identity: Any, block_key: str, decide: Any, *, actor: str = "") -> Any:
+    async def write(
+        identity: Any, block_key: str, decide: Any, *, actor: str = "", held: bool = True
+    ) -> Any:
+        assert held  # a write that stores text waits for an erasure that may reach it
         decided = decide([head(block_key)])
         written(decided.row)
         return decided
@@ -412,8 +421,6 @@ async def test_append_default_on_overflow_remains_error(monkeypatch) -> None:
 
 def _labelled_head(content: str, char_limit: int) -> dict[str, Any]:
     """A block's head whose label names a namespace, stored in the shadow of `n`."""
-    from server.core import naming
-
     return _head_row(
         content,
         char_limit=char_limit,
@@ -427,13 +434,10 @@ def _labelled_head(content: str, char_limit: int) -> dict[str, Any]:
 
 def _admit_labelled_head(monkeypatch: pytest.MonkeyPatch) -> None:
     """Have the request read the head `_labelled_head` builds, whose set carries no item."""
-    from server.core import label_scope, naming
-    from server.core.label_scope import LabelScope
-
     shadow = naming.shadow_of("n")
 
-    async def scope(org: str, targets: Any) -> LabelScope:
-        return LabelScope(targets=("n",), shadows={shadow: (12345,)})
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=("n",), shadows={shadow: (12345,)})
 
     async def namespace_only(
         org: str, namespace: str, label_set: int
@@ -507,8 +511,6 @@ async def test_an_overflow_refusal_names_the_option_only_where_it_archives(
     caller whose append with that option is refused: a token that reads below the
     namespace, a block whose label names a namespace or holds a removal entry, and an
     addition with no room beside the pointer once the whole block is archived."""
-    from server.core.errors import AuthInsufficientError
-
     refusal = _NOT_ARCHIVED[state]
     head, addition = refusal.head, refusal.addition
     ch = StubCH()
@@ -623,10 +625,8 @@ async def test_an_overflow_refusal_leaves_the_option_out_for_a_summary_postgres_
     """Fails when, under the Postgres authority, the 422 of an overflowing append sent
     with a `compact_summary` Postgres cannot store names `on_overflow="compact"`, which
     the offload refuses with 422 naming `summary`; when that refusal reads or writes an
-    archive or hands the store a row; or when the 422 leaves the option out for a summary
-    Postgres stores."""
-    from server.core.errors import ValidationError
-
+    archive, hands the store a row or sends ClickHouse an insert; or when the 422 leaves
+    the option out for a summary Postgres stores."""
     head = _head_row(_OLDER, char_limit=320)
     ch = StubCH()
     _patch_ch(monkeypatch, ch)
@@ -652,7 +652,7 @@ async def test_an_overflow_refusal_leaves_the_option_out_for_a_summary_postgres_
             append.model_copy(update={"on_overflow": "compact"}), label=UNLABELLED
         )
     assert asked.value.extra["field"] == "summary"
-    assert rows == []
+    assert not ch.insert_calls and not rows
 
     with pytest.raises(HTTPException) as named:
         await wm_handlers.handle_working_memory_append(
@@ -685,15 +685,14 @@ _ALSO_REFUSED: dict[str, _Refusal] = {
 @pytest.mark.asyncio
 @pytest.mark.parametrize("state", sorted(_ALSO_REFUSED))
 async def test_text_postgres_cannot_store_is_refused_before_any_other_overflow_refusal(
-    monkeypatch, state: str
+    monkeypatch, lease_row_table: FakeLeaseRows, state: str
 ) -> None:
     """Fails when, under the Postgres authority, an overflowing append sent with
     `on_overflow="compact"` whose addition holds a NUL character and that meets one more
     refusal answers that one in place of the store's 422 for content it cannot store, or
-    when either refusal archives a slice or hands the store a row. The same append with
-    the NUL left out answers the other refusal, so both hold at once."""
-    from server.core.errors import AuthInsufficientError, ValidationError
-
+    when either refusal archives a slice, takes the archive's lease, hands the store a
+    row or sends ClickHouse an insert. The same append with the NUL left out answers the
+    other refusal, so both hold at once."""
     other = _ALSO_REFUSED[state]
     ch = StubCH()
     _patch_ch(monkeypatch, ch)
@@ -719,7 +718,9 @@ async def test_text_postgres_cannot_store_is_refused_before_any_other_overflow_r
         pg_working_memory.refuse_unstorable_content("\x00")
     assert _answer(refused.value) == (422, "VALIDATION_FAILED", "")
     assert refused.value.message == stores.value.message
-    assert not ch.blobs and not rows
+    assert not ch.blobs and not ch.insert_calls and not rows
+    # Neither refusal takes the archive's lease, a row of `loom.leases` under Postgres.
+    assert lease_row_table.sent == []
 
 
 @pytest.mark.asyncio
@@ -852,7 +853,7 @@ async def test_compact_works_under_postgres_authority(monkeypatch) -> None:
 
     monkeypatch.setattr(offload_heads, "fetch", fake_fetch)
 
-    async def fake_pg_write(identity, block_key, decide, *, actor=""):
+    async def fake_pg_write(identity, block_key, decide, *, actor="", held=True):
         nonlocal in_tx
         in_tx = True
         try:
@@ -906,7 +907,7 @@ async def test_compact_retries_when_block_changes_between_offload_and_commit(mon
 
     monkeypatch.setattr(offload_heads, "fetch", fake_fetch)
 
-    async def fake_pg_write(identity, block_key, decide, *, actor=""):
+    async def fake_pg_write(identity, block_key, decide, *, actor="", held=True):
         rows = heads.pop(0)
         decided = decide(rows)
         if decided.row is not None:
@@ -1481,8 +1482,6 @@ async def test_ordinary_offload_cannot_shorten_committed_archive(monkeypatch, po
 async def test_compaction_refuses_item_restrictions_and_removals_before_archiving(
     monkeypatch: pytest.MonkeyPatch, postgres: bool, append: bool, removal: bool
 ) -> None:
-    from server.core import label_scope, naming
-
     ch = StubCH()
     _patch_ch(monkeypatch, ch)
     shadow = naming.shadow_of("n")
@@ -1592,8 +1591,6 @@ async def test_a_refused_archive_takes_no_lease_and_its_retry_takes_one(monkeypa
 
 @pytest.mark.asyncio
 async def test_caller_summary_cannot_drop_item_attribution(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.core.errors import DerivedFromMirrorError
-
     async def refuse(ctx: labels.WriteContext, text: str) -> None:
         raise DerivedFromMirrorError(text, namespaces=())
 
@@ -1609,8 +1606,6 @@ async def test_caller_summary_cannot_drop_item_attribution(monkeypatch: pytest.M
 
 @pytest.mark.asyncio
 async def test_a_narrow_token_can_keep_the_block_but_cannot_archive_it(monkeypatch):
-    from server.core.errors import AuthInsufficientError
-
     ch = StubCH()
     ch.block_rows = [[_head_row("older " * 50, char_limit=320)]]
     _patch_ch(monkeypatch, ch)

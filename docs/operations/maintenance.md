@@ -165,15 +165,15 @@ operator step.
 
 ## Backfills and repairs
 
-| Command                          | What it does                                                                                                                                              | Write flag |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
-| `loom integrity-repair`          | prints the integrity gauges and the rows behind them; re-emits `dim0_with_vector` rows so search sees them (drift and `valid_to` rows are listed only)    | `--apply`  |
-| `loom sensitivity-sweep`         | counts live unlabelled rows the sensitivity detector would label; writing labels them and tombstones a `high` row's embedding rows                        | `--apply`  |
-| `loom reconcile-status`          | re-emits `memory_embeddings` rows whose status diverged from `loom.memory`                                                                                | `--apply`  |
-| `loom demote-activity-narration` | finds extracted facts that narrate tool activity with no durable outcome and demotes or labels them through `memory.apply`; never deletes                 | `--apply`  |
-| `loom namespaces-adopt`          | gives namespaces with live memory and no registry row an owner row                                                                                        | `--apply`  |
-| `loom namespaces-gc`             | finds idle benchmark namespaces by prefix (or runs one `namespace_gc` pass with `--worker-pass`); submits their erasure                                   | `--erase`  |
-| `loom audit-namespace`           | reports how a namespace is used (exact-key reads vs searches, oversized or double-encoded values, version churn); read-only; exit 1 on a critical finding | read-only  |
+| Command                          | What it does                                                                                                                                                                                               | Write flag |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `loom integrity-repair`          | prints the integrity gauges and the rows behind them; re-emits `dim0_with_vector` rows so search sees them (drift and `valid_to` rows, and links that end at a deleted or expired memory, are listed only) | `--apply`  |
+| `loom sensitivity-sweep`         | counts live unlabelled rows the sensitivity detector would label; writing labels them and tombstones a `high` row's embedding rows                                                                         | `--apply`  |
+| `loom reconcile-status`          | re-emits `memory_embeddings` rows whose status diverged from `loom.memory`                                                                                                                                 | `--apply`  |
+| `loom demote-activity-narration` | finds extracted facts that narrate tool activity with no durable outcome and demotes or labels them through `memory.apply`; never deletes                                                                  | `--apply`  |
+| `loom namespaces-adopt`          | gives namespaces with live memory and no registry row an owner row                                                                                                                                         | `--apply`  |
+| `loom namespaces-gc`             | finds idle benchmark namespaces by prefix (or runs one `namespace_gc` pass with `--worker-pass`); submits their erasure                                                                                    | `--erase`  |
+| `loom audit-namespace`           | reports how a namespace is used (exact-key reads vs searches, oversized or double-encoded values, version churn); read-only; exit 1 when it is not healthy                                                 | read-only  |
 
 The integrity gauges these repairs answer are listed in
 [monitoring](./monitoring.md#integrity-invariants). Reworking a namespace whose rows

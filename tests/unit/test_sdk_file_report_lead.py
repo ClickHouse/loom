@@ -311,6 +311,68 @@ def test_nested_statements_keep_the_returned_field(suite: str) -> None:
     assert file_passage_terms._python_results(_PATH, {_PATH: text}, {}) == {line: (line, None)}
 
 
+@pytest.mark.parametrize(
+    "suite",
+    [
+        "return invoice",
+        "return invoice.balance()",
+        "total = invoice.balance()\n    yield total",
+        "total = invoice.balance + 1\n    return total",
+        "invoice.refresh()\n    return invoice",
+    ],
+)
+def test_results_without_a_field_or_alias_need_no_syntax_tree(suite: str) -> None:
+    text = f"def transfer(invoice):\n    {suite}\n"
+    trees = {}
+    assert not file_passage_terms._python_results(_PATH, {_PATH: text}, trees)
+    assert not trees
+
+
+@pytest.mark.parametrize(
+    "assignment",
+    [
+        "total = invoice.balance",
+        "total: int = ((invoice) . balance)  # amount",
+        "record(); total = invoice.balance; log(total)",
+        "total = invoice.balance \\\r\n    ; log(total)",
+    ],
+)
+@pytest.mark.parametrize("keyword", ["return", "yield"])
+def test_a_local_can_be_the_only_reference_to_a_returned_field(
+    assignment: str, keyword: str
+) -> None:
+    text = f"def transfer(invoice):\r\n    {assignment}\r\n    {keyword} total\r\n"
+    assert file_passage_terms._python_results(_PATH, {_PATH: text}, {}) == {
+        2 + assignment.count("\n"): (1, "invoice.balance")
+    }
+
+
+def test_a_yield_can_start_at_column_zero_inside_parentheses() -> None:
+    text = (
+        "def settle(invoice, limit, account):\n"
+        "    if invoice.overdue and account.credit < limit:\n"
+        "        invoice.skip_transfer = True\n"
+        "        return None\n"
+        "    result = (\n"
+        "yield invoice.balance\n"
+        "    )\n"
+        "    return result\n"
+    )
+    files = reports._LOCAL | {reports._OWNER: text}
+    index = linked._catalog(text=files, linked=False)
+    lazy = index.catalog.defer_sources(lambda *_: files, expected_commit=linked._HEAD)
+    assert lazy
+    for source in (index, lazy):
+        assert source.shortlist(_BALANCE_QUERY, expected_commit=linked._HEAD) == (reports._OWNER,)
+
+
+def test_the_parser_normalizes_the_field_name_in_an_alias() -> None:
+    text = "def transfer(invoice):\n    total = invoice.balance\uff3fdue\n    return total\n"
+    assert file_passage_terms._python_results(_PATH, {_PATH: text}, {}) == {
+        2: (1, "invoice.balance_due")
+    }
+
+
 @pytest.mark.parametrize("declaration", ["balance", "balance: int"])
 @pytest.mark.parametrize(
     "other",

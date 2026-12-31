@@ -1,14 +1,15 @@
 """`loom doctor --rollback-to`: a rollback below the label releases is refused while bot
 writers, labelled state, working-memory blocks stored in a shadow, derived rows that carry
-removals, rows whose label carries items (below the release whose writes keep a row's
-items, too) or link target checks that carry removals exist, below the release that
-leaves a kept version beside the shared one while such a pair exists, below the release
-that reads a source's disclosure option while a source turned it off, and below the
-releases that hold a conversation turn or a capture's turns in a derived shadow while one
-is held there; it warns while per-item reads an older build cannot erase are held or a
-bot keeps contexts apart, and never passes on a store it could not read. The registered
-bots and the blocks come from the store that holds them, and a writer's age from
-ClickHouse's clock."""
+removals, rows whose label carries items (below the release whose writes keep a row's items,
+too) or link target checks that carry removals exist, below the release that leaves a kept
+version beside the shared one while such a pair exists, below the release that reads a
+source's disclosure option while a source turned it off, and below the releases that hold a
+conversation turn or a capture's turns in a derived shadow while one is held there, and
+below the release that erases an import's chunks stored with no user in a shadow while one
+is stored under a label, in a shadow or in the target with a removal; it warns while
+per-item reads an older build cannot erase are held or a bot keeps contexts apart, and never
+passes on a store it could not read. The registered bots and the blocks come from the store
+that holds them, and a writer's age from ClickHouse's clock."""
 
 from __future__ import annotations
 
@@ -34,6 +35,7 @@ from server.core.label_scope import (
     CAPTURE_TURNS_MIGRATION,
     CARRYING_DERIVED,
     DERIVED_LABEL_MIGRATION,
+    IMPORT_CHUNKS_MIGRATION,
     KEPT_SIDES_MIGRATION,
     LABEL_READER_MIGRATION,
     LABELLED_BLOCKS_MIGRATION,
@@ -83,6 +85,7 @@ class FakeCH:
         off_rows: list[dict[str, Any]] | None = None,
         turns: bool = False,
         capture_turns: bool = False,
+        import_chunks: bool = False,
         broken: str = "",
     ) -> None:
         self.bots, self.ledger, self.audit = bots or [], ledger or [], audit or []
@@ -97,6 +100,9 @@ class FakeCH:
         # Whether a conversation turn carries a label set, and a capture's evidence row or
         # chunk is stored in a shadow.
         self.turns, self.capture_turns = turns, capture_turns
+        # Whether an import's chunk is stored with no user under a label: in a shadow, or
+        # in the target with a removal.
+        self.import_chunks = import_chunks
         self.line_reads: list[str] = []
         self.question_lines = question_lines
         self.check_removals = check_removals
@@ -120,6 +126,8 @@ class FakeCH:
             return [{"1": 1}] if self.turns else []
         if sql == doctor_rollback._SHADOW_TURNS:
             return [{"1": 1}] if self.capture_turns else []
+        if sql == doctor_rollback._LABELLED_IMPORTS:
+            return [{"1": 1}] if self.import_chunks else []
         if "FROM loom.run_reads" in sql:
             return [{"1": 1}] if self.item_reads else []
         if "kind = 'question'" in sql:
@@ -203,7 +211,7 @@ def test_the_target_line_and_the_upgrade_guide_name_every_release_the_check_cove
         assert f"(migration {migration})" in intro
 
 
-def test_a_target_that_erases_a_captures_turns_apart_checks_nothing_more() -> None:
+def test_a_target_that_erases_an_imports_chunks_apart_checks_nothing_more() -> None:
     ch = FakeCH(
         bots=[_bot("x")],
         derived=1,
@@ -216,11 +224,34 @@ def test_a_target_that_erases_a_captures_turns_apart_checks_nothing_more() -> No
         disclosure_off=1,
         turns=True,
         capture_turns=True,
+        import_chunks=True,
     )
-    lines = _lines(CAPTURE_TURNS_MIGRATION, ch)
+    lines = _lines(IMPORT_CHUNKS_MIGRATION, ch)
     assert list(lines) == ["rollback_target"]
     assert lines["rollback_target"][0] == PASS
     assert ch.sent == []
+
+
+@pytest.mark.parametrize("target", [CAPTURE_TURNS_MIGRATION, IMPORT_CHUNKS_MIGRATION - 1])
+def test_below_the_import_chunks_release_an_imports_chunk_apart_fails(target: int) -> None:
+    """A build whose user erasure matches an imported chunk with no user, and its links,
+    under the shadow's name alone would leave one whose parent row lies in the target and
+    pass its census, and one that names a chunk in the target by every link at its position
+    would name it by the links of one a removal hides. Nothing else is read for a target
+    that erases a capture's turns."""
+    ch = FakeCH(bots=[_bot("x")], per_item=1, turns=True, capture_turns=True, import_chunks=True)
+    lines = _lines(target, ch)
+    assert list(lines) == ["rollback_target", "rollback_import_chunks"]
+    grade, detail = lines["rollback_import_chunks"]
+    assert grade == FAIL and f"below migration {IMPORT_CHUNKS_MIGRATION}" in detail
+    assert ch.sent == [doctor_rollback._LABELLED_IMPORTS]
+    assert _lines(target, FakeCH())["rollback_import_chunks"] == (
+        PASS,
+        "no imported chunk with no user is labelled",
+    )
+    unread = _lines(target, FakeCH(broken="FROM loom.memory_chunks"))
+    grade, detail = unread["rollback_import_chunks"]
+    assert grade == FAIL and detail.startswith("could not read")
 
 
 @pytest.mark.parametrize("target", [TURN_PER_ITEM_MIGRATION, CAPTURE_TURNS_MIGRATION - 1])
@@ -230,10 +261,10 @@ def test_below_the_capture_turns_release_a_captures_turn_in_a_shadow_fails(targe
     fact it erases, would leave a capture's turns stored apart behind and pass its census."""
     ch = FakeCH(bots=[_bot("x")], per_item=1, turns=True, capture_turns=True)
     lines = _lines(target, ch)
-    assert list(lines) == ["rollback_target", "rollback_capture_turns"]
+    assert list(lines) == ["rollback_target", "rollback_capture_turns", "rollback_import_chunks"]
     grade, detail = lines["rollback_capture_turns"]
     assert grade == FAIL and f"below migration {CAPTURE_TURNS_MIGRATION}" in detail
-    assert ch.sent == [doctor_rollback._SHADOW_TURNS]
+    assert ch.sent == [doctor_rollback._SHADOW_TURNS, doctor_rollback._LABELLED_IMPORTS]
     assert _lines(target, FakeCH())["rollback_capture_turns"] == (
         PASS,
         "no capture's turns are stored in a shadow",
@@ -276,6 +307,38 @@ def test_the_capture_turns_read_finds_a_captures_turn_in_a_shadow_alone(
     assert len(rows) == found
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize(
+    ("namespace", "user", "source", "removed", "found"),
+    [
+        ("eng", "-", "okf:import", "", False),
+        ("eng~derived", "u1", "okf:import", "", False),
+        ("eng", "u1", "okf:import", "'hb#0:everyone'", False),
+        ("eng~derived", "-", "memory.set_from_messages:s1", "", False),
+        ("eng~derived", "-", "okf:import", "", True),
+        ("eng", "-", "okf:import", "'hb#0:everyone'", True),
+    ],
+    ids=["target", "user-bound", "user-bound-removal", "capture", "no-user-import", "removal"],
+)
+def test_the_import_chunks_read_finds_an_imports_labelled_no_user_chunk_alone(
+    namespace: str, user: str, source: str, removed: str, found: bool
+) -> None:
+    """Fails when the read counts an unlabelled imported chunk in the target or one bound to
+    a user, which every build erases and names by its own links, or a capture's chunk; or
+    misses an imported chunk with no user in a derived shadow, which an older build's user
+    erasure leaves, or one carrying a removal in the target, whose links an older build
+    names another chunk at its position by."""
+    seed = (
+        "INSERT INTO loom.memory_chunks (org, namespace, agent, user_id, session_id, content,"
+        " content_sha256, source_url, reach_removed) VALUES"
+        f" ('acme', '{namespace}', 'a', '{user}', 's1', 'text', '{'0' * 64}', '{source}',"
+        f" [{removed}])"
+    )
+    tables = [ddl_less_vector_codec("memory_chunks")]
+    rows = clickhouse_local.run([*tables, seed], doctor_rollback._LABELLED_IMPORTS, {})
+    assert len(rows) == found
+
+
 def test_a_target_whose_checks_carry_removals_checks_the_kept_versions_and_option() -> None:
     ch = FakeCH(
         bots=[_bot("x")],
@@ -293,6 +356,7 @@ def test_a_target_whose_checks_carry_removals_checks_the_kept_versions_and_optio
         "rollback_disclosure_off",
         "rollback_conversation_turns",
         "rollback_capture_turns",
+        "rollback_import_chunks",
     ]
     assert lines["rollback_kept_sides"] == (PASS, "no kept version stands beside a shared one")
 
@@ -314,6 +378,7 @@ def test_a_target_that_serves_question_lines_checks_the_kept_versions_and_link_c
         "rollback_disclosure_off",
         "rollback_conversation_turns",
         "rollback_capture_turns",
+        "rollback_import_chunks",
     ]
     assert lines["rollback_link_check_labels"] == (PASS, "no link target check carries removals")
 
@@ -415,6 +480,7 @@ def test_below_the_turn_release_a_turn_that_carries_items_fails(target: int) -> 
         "rollback_target",
         "rollback_conversation_turns",
         "rollback_capture_turns",
+        "rollback_import_chunks",
     ]
     grade, detail = lines["rollback_conversation_turns"]
     assert grade == FAIL and f"below migration {TURN_PER_ITEM_MIGRATION}" in detail
@@ -440,10 +506,13 @@ def test_a_target_that_reads_labelled_blocks_checks_the_derived_and_per_item_row
         "rollback_disclosure_off",
         "rollback_conversation_turns",
         "rollback_capture_turns",
+        "rollback_import_chunks",
     ]
     assert lines["rollback_derived_state"] == (PASS, "no derived row carries removals")
-    # The link ends are written from the links by their view: each link counted once.
-    assert sorted(ch.derived_tables) == sorted(CARRYING_DERIVED - {"loom.item_link_ends"})
+    # The link ends are written from the links by their view: each link counted once. A
+    # shadow document's mark episodes are served by no build below the derived release.
+    left_out = {"loom.item_link_ends", "loom.document_marks"}
+    assert sorted(ch.derived_tables) == sorted(CARRYING_DERIVED - left_out)
 
 
 def test_a_target_that_writes_labels_checks_the_blocks_and_the_carried_rows() -> None:
@@ -462,6 +531,7 @@ def test_a_target_that_writes_labels_checks_the_blocks_and_the_carried_rows() ->
         "rollback_disclosure_off",
         "rollback_conversation_turns",
         "rollback_capture_turns",
+        "rollback_import_chunks",
     ]
     assert lines["rollback_labelled_blocks"][0] == PASS
 
@@ -605,6 +675,7 @@ def test_below_the_question_release_a_question_line_fails(target: int) -> None:
         "rollback_disclosure_off",
         "rollback_conversation_turns",
         "rollback_capture_turns",
+        "rollback_import_chunks",
     ]
     grade, detail = lines["rollback_question_lines"]
     assert grade == FAIL and f"below migration {QUESTION_READERS_MIGRATION}" in detail
@@ -662,6 +733,7 @@ def test_below_the_line_release_a_line_that_carries_items_fails(target: int, tab
         "rollback_disclosure_off",
         "rollback_conversation_turns",
         "rollback_capture_turns",
+        "rollback_import_chunks",
     ]
     grade, detail = lines["rollback_task_lines"]
     assert grade == FAIL and f"below migration {LINE_PER_ITEM_MIGRATION}" in detail
@@ -718,6 +790,7 @@ def test_a_target_that_leaves_kept_versions_beside_checks_the_disclosure_option_
         "rollback_disclosure_off",
         "rollback_conversation_turns",
         "rollback_capture_turns",
+        "rollback_import_chunks",
     ]
     assert lines["rollback_disclosure_off"] == (PASS, "no source turned disclosure off")
 
@@ -811,6 +884,7 @@ def test_below_the_write_gate_a_row_whose_label_carries_items_fails(target: int)
         "rollback_disclosure_off",
         "rollback_conversation_turns",
         "rollback_capture_turns",
+        "rollback_import_chunks",
     ]
     grade, detail = lines["rollback_per_item_rows"]
     assert grade == FAIL and detail.startswith(f"{len(LABELLED_TABLES)} shadow row(s)")
@@ -834,6 +908,7 @@ def test_a_target_that_checks_items_checks_the_per_item_rows_reads_and_context_f
         "rollback_disclosure_off",
         "rollback_conversation_turns",
         "rollback_capture_turns",
+        "rollback_import_chunks",
     ]
     assert lines["rollback_per_item_rows"][0] == FAIL
     assert lines["rollback_per_item_reads"] == (PASS, "no per-item read is held")
@@ -854,6 +929,7 @@ def test_a_target_at_the_derived_release_checks_the_per_item_rows_reads_and_flag
         "rollback_disclosure_off",
         "rollback_conversation_turns",
         "rollback_capture_turns",
+        "rollback_import_chunks",
     ]
     assert lines["rollback_per_item_rows"][0] == PASS
 

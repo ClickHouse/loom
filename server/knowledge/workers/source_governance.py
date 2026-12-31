@@ -23,10 +23,11 @@ namespace later than a namespace's reads and write need before the deadline, and
 leaves waits for a later pass, since advice is due once a day. A pass that left work it
 could do at once (a revocation entry left pending, a source with removals left, a
 namespace cut by its record bound, a rolling source not reached, changed namespaces the
-pass did not reach, an owner left with copies to retag, a listed namespace with maps left
-to rewrite) marks itself behind, so the next one runs
-`knowledge_source_governance_behind_interval_seconds` later; a pass with nothing left, or
-whose only failures are the floor and advice legs', waits the worker's interval.
+pass did not reach, a released hold or a wait the content shards' part left, an owner left
+with copies to retag, a listed namespace with maps left to rewrite) marks itself behind,
+so the next one runs `knowledge_source_governance_behind_interval_seconds` later; a pass
+with nothing left, or whose only failures are the floor and advice legs', waits the
+worker's interval.
 """
 
 from __future__ import annotations
@@ -170,9 +171,11 @@ def _failures() -> int:
 async def _content_holds_leg(*, stop_at: float) -> content_holds.Released:
     """Under the Postgres authority, the release leg's part on content shards: the hold rule
     and the key deletion of each hold released, then the user erasures their holds kept a
-    document from. Each step notes the failure of one hold, shard or namespace on the pass
-    and goes on to the others; a failure that stops a step is noted here and leaves the rest
-    to a later pass."""
+    document from. Each step goes on to the others after the failure of one hold, shard or
+    namespace, which it notes on the pass, or counts `unreadable` where a namespace's holds
+    cannot be read; a failure that stops a step is noted here and leaves the rest to a later
+    pass. The tally's `left` marks the pass behind: it is set for work a pass could do at
+    once, which such a failure is not."""
     released = content_holds.Released()
     if not pg.enabled():
         return released
@@ -183,7 +186,6 @@ async def _content_holds_leg(*, stop_at: float) -> content_holds.Released:
         except Exception as e:  # noqa: BLE001 — the content shards' release must not stop the pass
             pass_context.note_failure(e, "content legal holds")
             log.warning("%s: content legal holds left for a later pass: %s", WORKER, e)
-            released.left = True
     return released
 
 

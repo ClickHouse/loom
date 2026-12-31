@@ -10,6 +10,7 @@ import pytest
 from loom import file_claims, file_declaration_evidence, file_linked_preview, file_passage_terms
 from loom.file_sources import SourceCatalog
 
+from tests.unit import test_sdk_file_branches as branches
 from tests.unit.test_sdk_file_handoffs import _REV, _catalog
 
 _DRIVER = "lib/driver.py"
@@ -71,6 +72,32 @@ def test_calls_name_the_indexed_caller_and_target_in_order(monkeypatch: pytest.M
 
 def test_key_spelling_reports_the_declaration_and_bounded_sections() -> None:
     local = _local({_BATCH: _DECLARATION, _DRIVER: _READER}, ())
+    assert local.declaration_evidence(_KEY, expected_commit=_REV) == (
+        ("matching_key_spelling", (_BATCH, 2, 16), (_DRIVER, 1, 8)),
+        ("matching_key_spelling", (_BATCH, 2, 16), (_DRIVER, 9, 16)),
+    )
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_copy_analysis_shares_a_tree_with_later_checks_in_a_large_catalog(linked: bool) -> None:
+    batch = (_DECLARATION + "\n" if linked else "") + branches._IMPL
+    reader = _READER if linked else "def add(queue, item):\n    queue.append(item)\n"
+    files = {_BATCH: batch, _DRIVER: reader}
+    padding = ("#" + "-" * 1022 + "\n") * 131
+    files.update({f"lib/docs{i}.py": padding for i in range(4)})
+    catalog = _catalog(files, ())
+    with patch.object(ast, "parse", wraps=ast.parse) as parse:
+        local = catalog.with_sources(files, expected_commit=_REV)
+    assert local
+    assert sum(call.args[0] == batch for call in parse.call_args_list) == 1
+    if linked:
+        assert len(local.declaration_evidence(_KEY, expected_commit=_REV)) == 2
+
+
+def test_linked_returns_share_the_setup_parse_budget() -> None:
+    padding = ("#" + "-" * 1022 + "\n") * 129
+    files = {_BATCH: _DECLARATION + padding, _DRIVER: _READER + padding}
+    local = _local(files, ())
     assert local.declaration_evidence(_KEY, expected_commit=_REV) == (
         ("matching_key_spelling", (_BATCH, 2, 16), (_DRIVER, 1, 8)),
         ("matching_key_spelling", (_BATCH, 2, 16), (_DRIVER, 9, 16)),

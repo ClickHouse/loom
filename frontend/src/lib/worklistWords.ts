@@ -16,9 +16,11 @@ export const totalWords = (kind: Pick<WorklistKind, "total" | "capped">) =>
 /** `n` is the rows on screen; `total` is `totalWords`. */
 export const showing = (n: number, total: string) => `Showing ${fmtInt(n)} of ${total}`;
 
-/** A kind listed at the op's largest limit with more waiting: no read reaches the rest. */
-export const showingFirst = (n: number, total: string) =>
-  `Showing the first ${fmtInt(n)} of ${total}. Settle these to list the rest.`;
+/** A kind listed at the op's largest limit with more waiting: no read reaches the rest.
+ *  `except` is what a kind's count holds that no list shows the caller: the card cannot
+ *  tell whether the rest holds any, and settling the listed rows lists none of it. */
+export const showingFirst = (n: number, total: string, except?: string) =>
+  `Showing the first ${fmtInt(n)} of ${total}. Settle these to list the rest${except ? `, except ${except}` : ""}.`;
 
 export const REST_UNREAD = "The rest could not be read.";
 
@@ -57,7 +59,19 @@ export const LOOM_SUGGESTED = "Kinds and links Loom suggested";
  *  names a memory the caller cannot read, or one that changed or left since the suggestion
  *  was made. The card says it of its count, with no number of its own. */
 export const NOT_SHOWN = "you cannot read or that changed since";
-export const COUNT_HOLDS_NOT_SHOWN = `The count includes suggestions that name memories ${NOT_SHOWN}.`;
+export const SUGGESTIONS_NOT_SHOWN = `suggestions that name memories ${NOT_SHOWN}`;
+
+/** The line under a kind whose rows are every one a read shows the caller and fewer than
+ *  its count: what else the count holds. */
+export const countIncludes = (unlisted: string) => `The count includes ${unlisted}.`;
+
+/** The line under the suggestions where a read lists none of a count above the `scan`
+ *  newest it examines: what those are, and that the tab, which reads on from where a
+ *  page stops, reaches the older ones. The link under it opens that tab. */
+export const newestNotShown = (scan: number) =>
+  `The newest ${fmtInt(scan)} suggestions name memories ${NOT_SHOWN}. ` +
+  "The Review queue's Suggestions tab reads the older ones.";
+export const OPEN_SUGGESTIONS = "Open the suggestions in the Review queue";
 
 /** The kind of the regression suites whose draft cases wait: its heading, and the
  *  accessible name of a row's link to its suite. */

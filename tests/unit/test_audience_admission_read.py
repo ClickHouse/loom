@@ -20,6 +20,7 @@ from server.auth import audience_label, reach, reader_identity, scim
 from server.auth.jwt import AuthInfo
 from server.auth.reach import Audience, Reach
 from server.auth.reader_identity import ReaderIdentity
+from server.core import principals
 from server.core.errors import BackendUnavailableError
 from server.knowledge.app import audience_admission as app
 from server.knowledge.app import item_check, slack_sources, source_access
@@ -663,18 +664,14 @@ def test_a_bots_read_under_a_group_audience_names_no_reading_person() -> None:
 
 # ------------------------------------------------------------------ the worklist
 
+# The most characters a principal id takes (`principals.ID_PATTERN`), a group's among them.
+ID_CHARS = 128
 
-async def test_a_binding_whose_accountable_person_left_waits_for_a_new_one(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when a binding whose accountable person left is not listed for each source
-    that holds it, or when a person two sources name is read once a source."""
-    ops = Binding("group:ops", "", True, BO)
-    src = dataclasses.replace(_source(Enrolment(BOT, (ENG, ops))), created_at=AT, updated_at=AT)
-    other = dataclasses.replace(src, name="plans", source_id="5" * 8 + SOURCE[8:])
-    monkeypatch.setattr(
-        knowledge_worklist.sources_store, "list_sources", AsyncMock(return_value=[src, other])
-    )
+
+@pytest.fixture
+def people(monkeypatch: pytest.MonkeyPatch) -> tuple[list[list[str]], list[list[str]]]:
+    """Every address is a person of the org and ANN is deactivated: the subjects of each
+    read of the people, and the addresses of each deactivation check."""
     resolved: list[list[str]] = []
     checked: list[list[str]] = []
 
@@ -688,6 +685,21 @@ async def test_a_binding_whose_accountable_person_left_waits_for_a_new_one(
 
     monkeypatch.setattr(reader_identity, "resolve_readers", resolve_readers)
     monkeypatch.setattr(scim, "any_deactivated", any_deactivated)
+    return resolved, checked
+
+
+async def test_a_binding_whose_accountable_person_left_waits_for_a_new_one(
+    monkeypatch: pytest.MonkeyPatch, people: tuple[list[list[str]], list[list[str]]]
+) -> None:
+    """Fails when a binding whose accountable person left is not listed for each source
+    that holds it, or when a person two sources name is read once a source."""
+    ops = Binding("group:ops", "", True, BO)
+    src = dataclasses.replace(_source(Enrolment(BOT, (ENG, ops))), created_at=AT, updated_at=AT)
+    other = dataclasses.replace(src, name="plans", source_id="5" * 8 + SOURCE[8:])
+    monkeypatch.setattr(
+        knowledge_worklist.sources_store, "list_sources", AsyncMock(return_value=[src, other])
+    )
+    resolved, checked = people
     total, capped, entries = await knowledge_worklist.accountable_people_needed(
         ORG,
         NS,
@@ -703,6 +715,65 @@ async def test_a_binding_whose_accountable_person_left_waits_for_a_new_one(
     ]
     # The entry never names the person.
     assert ANN not in repr([dataclasses.asdict(e) for e in entries])
+
+
+@pytest.mark.usefixtures("people")
+@pytest.mark.parametrize(
+    "chars",
+    [knowledge_worklist.LABEL_CHARS + 1, ID_CHARS],
+    ids=["past the cut of other labels", "the longest id"],
+)
+async def test_two_bindings_whose_groups_start_alike_are_two_entries_each_named_whole(
+    monkeypatch: pytest.MonkeyPatch, chars: int
+) -> None:
+    """Fails when an entry's label is its group cut short, anywhere up to the longest group
+    an audience names: the label is the one field of the entry that names the group, so
+    two bindings of a bot on a source whose groups start alike read as one binding listed
+    twice."""
+    ids = ["e" * (chars - 1) + last for last in "ab"]
+    # Each is an id a group takes, and no id is longer than the longest row's.
+    assert all(principals.is_principal_id(i) for i in ids)
+    assert not principals.is_principal_id("e" * (ID_CHARS + 1))
+    groups = [f"group:{i}" for i in ids]
+    src = dataclasses.replace(
+        _source(Enrolment(BOT, tuple(Binding(group, "", True, ANN) for group in groups))),
+        created_at=AT,
+        updated_at=AT,
+    )
+    monkeypatch.setattr(
+        knowledge_worklist.sources_store, "list_sources", AsyncMock(return_value=[src])
+    )
+    total, _, entries = await knowledge_worklist.accountable_people_needed(
+        ORG,
+        NS,
+        10,
+        None,  # type: ignore[arg-type]
+    )
+    assert total == 2
+    assert [(e.target_key, e.ref, e.label) for e in entries] == [
+        ("design-decks", BOT, group) for group in groups
+    ]
+
+
+@pytest.mark.usefixtures("people")
+async def test_two_bindings_of_a_bot_under_one_group_are_one_entry_counted_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the kind lists or counts a bot's group twice on a source: an entry is a
+    source, a bot and a group, however many of the group's bindings wait."""
+    second = Binding(ENG.group, "C0PLANS", False, ANN)
+    src = dataclasses.replace(_source(Enrolment(BOT, (ENG, second))), created_at=AT, updated_at=AT)
+    monkeypatch.setattr(
+        knowledge_worklist.sources_store, "list_sources", AsyncMock(return_value=[src])
+    )
+    total, _, entries = await knowledge_worklist.accountable_people_needed(
+        ORG,
+        NS,
+        10,
+        None,  # type: ignore[arg-type]
+    )
+    assert total == 1
+    assert [(e.target_key, e.ref, e.label) for e in entries] == [("design-decks", BOT, ENG.group)]
 
 
 # ------------------------------------------------------------------ the plan

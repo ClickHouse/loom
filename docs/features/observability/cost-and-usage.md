@@ -219,7 +219,7 @@ items a namespace admin may not be admitted to.
 | -------------- | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `storage`      | `storage_bytes`      | bytes on disk today: each active part's `bytes_on_disk` in each table keyed by `org` and `namespace`, times the namespace's share of the part's rows                                                                                                                                                                                                                                                                 |
 | `index_memory` | `index_memory_bytes` | bytes of the namespace's loaded vector index graphs (documents and memories) today, as their build rows record them: a ready graph, the graph a rebuild keeps serving, and the graphs of a build the memory budget admitted, from its admission until it is ready, beside the graph it keeps serving until its swap; a build not yet admitted, or a row that does not say how its bytes were counted, counts nothing |
-| `compute`      | `compute_cpu_s`      | ClickHouse CPU seconds (user plus system) of the statements tagged with the operation and request id of a summary's ledger row, over the window, on every replica                                                                                                                                                                                                                                                    |
+| `compute`      | `compute_cpu_s`      | ClickHouse CPU seconds (user plus system) of the statements tagged with the operation and call tag of a summary's ledger row, over the window, on every replica                                                                                                                                                                                                                                                      |
 
 Storage and index memory are per namespace: they fill rows grouped by `namespace` alone,
 and the single row when `group_by` is empty, where they are the scope's sum. A namespace
@@ -245,7 +245,42 @@ storage reads every such table's rows of the scope, and compute reads every stat
 the window in each replica's query log, whatever its org, so its cost grows with the
 window and the deployment's traffic. A query log of 10.3 million rows in 30 days took
 about 2 s to read over 7 days and about 10 s over 30 days on one thread: read compute
-over a short window, and a long one past the statement timeout answers 504.
+over a short window, and a long one past the statement timeout answers 504. ClickHouse's
+join runtime filter (`enable_join_runtime_filters`, a server default the statement does
+not set) filters the log by the scope's calls as it reads, so the statement's memory
+grows with the scope's calls in the window; with it off, the log's grouping holds every
+call of the window. For the dashboard's 7-day read, on a query log of 16 million
+statements of 8 million calls, one namespace's read took 14 million rows, 2.5 GiB read
+and about 55 MiB of memory, and all 1,000 namespaces' 22 million rows, 2.8 GiB read and
+1.5 GiB of memory, for an org admin and a viewer alike.
+
+The measures' reads, the source names of a summary by `source`, and the grouped read of a
+summary by `idp_group` with the memberships it joins are the request's private work, since
+each reads rows past the caller's scope. Index memory reads every build unit of the org and
+the names of those that hold a graph. Storage reads the parts of every org on the replica,
+and the org's rows of each table whose sort key does not put `namespace` after `org`.
+Compute reads every statement of the window. The source names read every registration of
+the org, and the grouped read joins every membership of the org. Their statements count in
+no `ch` or `pg` part of `Server-Timing` and in no `out_ch_*` or `out_pg_*` figure of the
+call's ledger row. They carry `cost.summary` alone in `log_comment`, with no request id or
+call tag, so no summary's compute counts them. The call's `app` and `handler` times still
+include them. The ledger read stays counted, except in a summary that reads compute, a
+held request whose `Server-Timing` and ledger row leave its figures out (below); by
+`idp_group` that is the read of the totals, which reads the same ledger rows without the
+memberships. The ledger tables are sorted by `(org, namespace, ...)`, so ClickHouse skips
+the granules that hold no namespace a member's scope lists, and those that hold only
+namespaces an org admin's scope names among those it leaves out. An org admin's scope also
+leaves out mirrors, code stores, derived shadows and the org layer by the form of their
+names, a term the sort key cannot narrow to, so each ledger table carries a skip index on
+it (`reserved_namespace_minmax`), and ClickHouse skips the granules that hold only those
+namespaces' rows. A part written before migration 537 has no such index until a merge
+rewrites it, and a past month's parts may never be merged again, so a window over those
+months counts their rows of those namespaces.
+`ALTER TABLE loom.<table> MATERIALIZE INDEX reserved_namespace_minmax` on `agent_events`,
+`agent_events_private`, `agent_cost_rollup_daily` and `agent_turn_usage` builds the index
+into every part; it is a mutation, so run it at a quiet time. The granule at each end of a
+namespace's key range can also hold rows of the namespace next to it, and the read counts
+those rows.
 
 What the measures leave out:
 
@@ -258,18 +293,48 @@ What the measures leave out:
   org, over every table with an `org` column, each table's rows times its mean bytes per
   row. Storage apportions each part's own bytes by its rows over fewer tables, so the two
   differ for the same org.
-- **Compute** counts statements tagged `<op> <request id>`: requests, a registered
-  source's sync turn (`worker.<name>.turn st_<id>`), and its decision mining
-  (`worker.decision_mining st_<id>`) and `loom rechunk --source` run
-  (`cli.rechunk st_<id>`) once a document of it spent. Decision mining or a rechunk run
-  that spent nothing, a removed source's retirement, other worker passes, private work (whose
-  statements carry no request id, in `log_comment` or `query_id`: an empty `log_comment`,
-  or the first word of the query tag for work under `ch.op_named` (the op for an audit
-  page's reads, a derived shadow's document heads read by address inside a request and a
-  write's reads of the memories it cites, `labels.sets_by_id` for a label set read by
-  id)) and statements already rotated out of `system.query_log` count nothing. A request
-  id a caller chose (`X-Request-Id`) and reused for calls of the same operation in the
-  org counts the statements of all of them in each of their rows.
+- **Compute** counts statements tagged `<op> <request id> <call tag>`, the call tag a
+  random id the server mints for each call and records on its ledger rows (`call_tag`):
+  requests, a registered source's sync turn (`worker.<name>.turn st_<id> <call tag>`),
+  and its decision mining (`worker.decision_mining st_<id> <call tag>`) and
+  `loom rechunk --source` run (`cli.rechunk st_<id> <call tag>`) once a document of it
+  spent. Decision mining or a rechunk run that spent nothing, a removed source's
+  retirement, other worker passes, private work (whose statements carry no request id or
+  call tag, in `log_comment` or `query_id`: an empty `log_comment`, or the first word of
+  the query tag for work under `ch.op_named` (the op for an audit page's reads, a
+  summary's measure, source-name and grouped `idp_group` reads, a derived shadow's
+  document heads read by address inside a request, a write's reads of the memories it
+  cites, an op by id's lookup of the namespaces that hold the id with their reach checks,
+  a refusal's write of its pattern's hit count, the grant reads of a request's access
+  checks and scope, the subject reads of `server.auth.aliases` and every read in
+  `server.auth.alias_rows`, the statement that folds a grant listing's, a member count's or
+  a grant resolution's spellings onto their people, a reader's contact rows, the mail
+  guard's person stores, the addresses an admin mail goes to, the contact rows of
+  `admin.users`, the principal check of an org-wide `person.export` and the account check
+  of a namespace admin's, `person.remove`'s read of the links of the account it releases
+  and the reads before a link write ([sharing](../../architecture/sharing.md#read-cost));
+  the op, or the fill's own tag such
+  as `vector.replicas`, for the reads that fill a process cache; `labels.sets_by_id` for a
+  label set read by id); the
+  [query attribution](../../architecture/clickhouse.md#query-attribution) list names
+  them), a row whose `call_tag` is the zero UUID, which a build that mints no call tag
+  files ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)), and
+  statements already rotated out of `system.query_log` count nothing. No caller chooses
+  the call tag, so calls sent under one request id (`X-Request-Id`) count apart, each its
+  own statements. A [held request](../../guides/debugging.md#1-capture-the-requests-ids),
+  whose `Server-Timing` and ledger row leave out its statement figures, counts nothing
+  except for an org admin of the org on a token it uses itself, in the namespace-day
+  totals too: what its statements read depends on rows its caller may not be admitted
+  to. A summary that reads compute is itself a held request too, for every caller, as a
+  second guard behind its compute read's private work, should a statement of that read
+  count on the request: what the hold leaves out of `Server-Timing` and the ledger row is
+  the figures of the summary's ledger reads in the caller's scope. So a viewer's compute
+  leaves out the dashboard's own **Measure** reads. A
+  [marked](../../architecture/live-broker.md#marked-requests) request counts only for an
+  org admin too, though the namespace-day totals fold its spend in for other callers: its
+  statements' work goes to no other reader. Either is left out by its own row, which
+  says so, and no other call's statements carry its tag, so no other call is left out
+  with it.
 - **Index memory** reads the build rows, not a process's memory. For a namespace whose
   documents graph is ready and that holds no memory graph, it equals the `memory_bytes`
   that `knowledge.vector_search_status` reports for the documents class's namespace-wide
@@ -510,7 +575,11 @@ A value outside these, or a version that is not 1 to 32 letters, digits or
 
 `cost.agent_summary` reads the series over a date window, grouped by `namespace`,
 `agent`, `day`, `model` (default), `consumer`, `session_id` or `prompt_id`. Rows carry
-turns, sessions, token classes, `reasoning_tokens`, `cost_usd` and `unpriced_turns`.
+turns, sessions, token classes, `reasoning_tokens`, `cost_usd` and `unpriced_turns`. An org
+admin's read of the whole org skips the granules that hold only the rows of mirrors, code
+stores, derived shadows and the org layer, through the same skip index as `cost.summary`'s
+ledger read, with the same limit for parts written before migration 537. It reads with
+`FINAL`, so it can also read the granule past each end of a shown namespace's key range.
 
 ### Track token usage and cost by session
 

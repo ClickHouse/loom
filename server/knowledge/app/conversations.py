@@ -117,6 +117,11 @@ from server.knowledge.domain.conversations import (
     clickhouse_refuses,
     metadata_object,
 )
+from server.knowledge.domain.data_uris import (
+    SENSITIVITY_CHANGE,
+    SensitivityChange,
+    elide_data_uris,
+)
 from server.knowledge.domain.session_reach import delete_verdict
 from server.knowledge.domain.session_refs import (
     SessionRef,
@@ -126,8 +131,9 @@ from server.knowledge.domain.session_refs import (
     format_ref,
     parse_ref,
 )
-from server.knowledge.store import pg_threads, session_lexical
+from server.knowledge.store import erasure_hold, pg_threads, session_lexical
 from server.llm import customer
+from server.llm.embedding_route import Stored
 from server.memory.app import after_write, labels
 from server.memory.app.provenance import session_owner, writer_actor
 from server.memory.domain.labels import LabelSet, Outcome
@@ -821,6 +827,14 @@ async def _append_turn(
             return ConversationAppendOutput(
                 msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted"
             )
+    # A mapped writer marks a stored turn that an instance transfer moves: its text stays.
+    if mapped_writer is None:
+        # Derive the id from the original turn. Different images can have the same header.
+        try:
+            content = await asyncio.to_thread(elide_data_uris, input.content)
+        except SensitivityChange as exc:
+            raise ValidationError(SENSITIVITY_CHANGE) from exc
+        input = input.model_copy(update={"content": content})
     never_embedded = await _never_embedded_reason(input.role, input.content)
     meta = dict(input.metadata)
     if source_class:
@@ -1156,13 +1170,18 @@ async def finish_turn_embedding(key: TurnKey) -> TurnEmbedding:
     vector, `failed` when it stored a failed embed's row, and `left` when it stored nothing
     (the turn deleted, expired or never embedded, or its key given a vector or another
     owner's row meanwhile, before or during the embed). The repair walk's entry point: an
-    embed failure that is not the turn's own is raised (`EMBED_HOLDS`), not stored."""
+    embed failure that is not the turn's own is raised (`EMBED_HOLDS`), not stored, and so
+    is ErasureUnfinished, read before the embed spends a call whose vector the store would
+    refuse (`erasure_hold`)."""
     from server.knowledge.store import conversations as conversation_repo
 
     now = naive_utc_now()
     _, owed = await _owed_vector(conversation_repo, key, user_id=SENTINEL, msg_ts=now, now=now)
     if owed is None:
         return "left"
+    await erasure_hold.hold(
+        key.org, key.namespace, what="A conversation turn's vector", sessions=(key.thread_id,)
+    )
     done = await _embed_and_store(conversation_repo, key, owed, hold=True)
     if not done.wrote:
         return "left"
@@ -1322,7 +1341,9 @@ async def _embed_turns(
             turns=len(excerpts),
             excerpt_len=sum(len(excerpt) for excerpt in excerpts),
         ):
-            vectors = await document_vectors(embedder, excerpts, path="conversation")
+            vectors = await document_vectors(
+                embedder, excerpts, path="conversation", stored=Stored(org, namespace)
+            )
     except Exception as e:
         # A failed embed is returned to the caller, not raised, unless `hold` lets it out.
         # Telling whose failure it is can cost a probe, sent only where the answer changes
@@ -2069,7 +2090,8 @@ async def handle_conversation_delete(
     shadow those the caller reads alone, and of the evidence turns there those the caller
     wrote alone (`session_writers`): another reader's turn there neither refuses nor shows,
     and is erased with the session. A caller who wrote none of it is answered as for a
-    missing session, never with a 403 that would confirm it exists.
+    missing session, never with a 403 that would confirm it exists, unless an unfinished
+    delete of it is their own: they are answered that one, whose turns may be gone already.
 
     Under the session's cluster lease, a saga of the session still running is answered as it
     stands, and a requester with `SESSION_SAGAS_PER_REQUESTER` unfinished session deletes is
@@ -2093,9 +2115,10 @@ async def handle_conversation_delete(
             },
         )
     me = session_owner()
-    await _authorize_session_delete(org, namespace, session_id, me)
-
     requester = me or "conversation.delete"
+    own = await _authorize_session_delete(org, namespace, session_id, me, requester)
+    if own is not None:
+        return _unfinished_delete(session_id, own)
     async with conversation_repo.saved_message_write_lock(org, namespace, session_id):
         # One read inside the lease, so two deletes of a session on two replicas open one saga.
         open_sagas = await ledger_reads.open_session_sagas(
@@ -2103,11 +2126,7 @@ async def handle_conversation_delete(
         )
         for saga in open_sagas:
             if (saga["namespace"], saga["session_id"]) == (namespace, session_id):
-                return ConversationDeleteOutput(
-                    thread_id=session_id,
-                    erasure_id=str(saga["erasure_id"]),
-                    status="failed" if saga["state"] == "failed" else "in_progress",
-                )
+                return _unfinished_delete(session_id, saga)
         held = sum(saga["requester"] == requester for saga in open_sagas)
         if held >= SESSION_SAGAS_PER_REQUESTER:
             raise OverloadedError(
@@ -2130,10 +2149,23 @@ async def handle_conversation_delete(
     )
 
 
-async def _authorize_session_delete(org: str, namespace: str, session_id: str, me: str) -> None:
+def _unfinished_delete(session_id: str, saga: dict[str, Any]) -> ConversationDeleteOutput:
+    """The answer for a session whose erasure `saga` (`open_session_sagas`) will still run."""
+    return ConversationDeleteOutput(
+        thread_id=session_id,
+        erasure_id=str(saga["erasure_id"]),
+        status="failed" if saga["state"] == "failed" else "in_progress",
+    )
+
+
+async def _authorize_session_delete(
+    org: str, namespace: str, session_id: str, me: str, requester: str
+) -> dict[str, Any] | None:
     """Refuse the delete unless `delete_verdict` allows it: a 404 for a caller who wrote
     none of the session (or a session with no rows), a 403 that names no other writer for
-    one who wrote part of it, which they already read."""
+    one who wrote part of it, which they already read. In place of the 404, `requester`'s
+    own unfinished erasure of the session, whose rows it may have deleted: one another
+    person asked for is not told."""
     found, admin = await asyncio.gather(
         session_lexical.session_writers(org, [(namespace, session_id)]),
         authz.row_reach(org, namespace, Role.ADMIN),
@@ -2147,7 +2179,13 @@ async def _authorize_session_delete(org: str, namespace: str, session_id: str, m
         apart=found.apart.get(session, set()),
     )
     if verdict == "allowed":
-        return
+        return None
+    if verdict == "none":
+        for saga in await ledger_reads.open_session_sagas(
+            org, namespace, session_id, requester=requester
+        ):
+            if (saga["requester"], saga["namespace"], saga["session_id"]) == (requester, *session):
+                return saga
     if admin is None:  # the admin check could not be read: the refusal is the server's
         note_answered_unverified()
     if verdict == "part":

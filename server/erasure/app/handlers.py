@@ -145,7 +145,7 @@ from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import pg_ledger as erasure_pg_ledger
 from server.erasure.store import writes_left
 from server.erasure.store.ledger import REACHED_NAMESPACES
-from server.erasure.store.rows import RequestStatusRow
+from server.erasure.store.rows import RequestRow, RequestStatusRow
 from server.erasure.store.stamped import may_have_tombstoned
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.restricted_access import administered_namespaces
@@ -320,7 +320,31 @@ def _require_encodable_names(input: ErasureRequestInput) -> None:
         )
 
 
-async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOutput:
+async def _run_recorded(
+    input: ErasureRequestInput,
+    row: RequestRow,
+    erasure_id: str,
+    now: datetime,
+    *,
+    answers_its_id: bool = True,
+) -> ErasureRequestOutput:
+    """The first run of a saga `begin_erasure` recorded, which answers its id even when it
+    raises: an error would hide from the caller an erasure that will run."""
+    return await run_saga(
+        input=input,
+        row=row,
+        erasure_id=erasure_id,
+        requested_at=now,
+        previously_completed=set(),
+        answers_its_id=answers_its_id,
+    )
+
+
+async def handle_erasure_request(
+    input: ErasureRequestInput, *, answers_its_id: bool = True
+) -> ErasureRequestOutput:
+    """`erasure.request`. `answers_its_id`: as `run_saga` takes it, False for a caller that
+    reads an error as its failure (`namespace_purge.erase_namespaces`)."""
     _require_encodable_names(input)
     # Scope-specific authz beyond the wire-level WRITER check: erasure needs
     # admin on the target. namespace and session scopes → ADMIN on the namespace;
@@ -362,13 +386,7 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
                 input.org, scope_namespaces(input.scope_type, input.scope_value)
             )
         input, row, erasure_id, now = await begin_erasure(input, detail=detail)
-        out = await run_saga(
-            input=input,
-            row=row,
-            erasure_id=erasure_id,
-            requested_at=now,
-            previously_completed=set(),
-        )
+        out = await _run_recorded(input, row, erasure_id, now, answers_its_id=answers_its_id)
     out.ignored_args = ignored
     if input.scope_type == "user_id":
         out.memories_written_left, out.memories_written_left_truncated = await written_left(
@@ -410,8 +428,12 @@ async def _request_speaker(
         report=("", "") if report is None else (report["namespace"], report["report_id"]),
     )
     erasure_id = await _run_for_report(input, report, started_s, detail)
-    with ch.sequential_reads():
-        row = await erasure_ledger.fetch_request_status(erasure_id)
+    row = None
+    try:
+        with ch.sequential_reads():
+            row = await erasure_ledger.fetch_request_status(erasure_id)
+    except Exception as e:  # noqa: BLE001 — the caller must get the id of an erasure that runs
+        log.warning("erasure %s: its request time was not read: %s", erasure_id, e)
     return ErasureRequestOutput(
         erasure_id=erasure_id,
         status="in_progress",
@@ -471,13 +493,7 @@ async def erase_session(
     await require_session_rollout()
     async with saga_session():
         input, row, erasure_id, now = await begin_erasure(input)
-        return await run_saga(
-            input=input,
-            row=row,
-            erasure_id=erasure_id,
-            requested_at=now,
-            previously_completed=set(),
-        )
+        return await _run_recorded(input, row, erasure_id, now)
 
 
 async def erase_namespace(org: str, namespace: str, *, requester: str) -> ErasureRequestOutput:
@@ -494,13 +510,7 @@ async def erase_namespace(org: str, namespace: str, *, requester: str) -> Erasur
     async with saga_session():
         detail = await label_reach.plan_detail(org, [namespace])
         input, row, erasure_id, now = await begin_erasure(input, detail=detail)
-        out = await run_saga(
-            input=input,
-            row=row,
-            erasure_id=erasure_id,
-            requested_at=now,
-            previously_completed=set(),
-        )
+        out = await _run_recorded(input, row, erasure_id, now)
     return (
         ErasureRequestOutput.model_validate(codes_only(out.model_dump()))
         if row.get("mirror_marked")
@@ -518,13 +528,7 @@ async def erase_user(org: str, user_id: str, *, requester: str) -> ErasureReques
     await hold_waits.require_holds_rollout(org, input.scope_type, input.scope_value)
     async with saga_session():
         input, row, erasure_id, now = await begin_erasure(input)
-        return await run_saga(
-            input=input,
-            row=row,
-            erasure_id=erasure_id,
-            requested_at=now,
-            previously_completed=set(),
-        )
+        return await _run_recorded(input, row, erasure_id, now)
 
 
 def _serialize_row(row: Mapping[str, object]) -> dict[str, object]:
@@ -1215,12 +1219,13 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         )
     subjects: tuple[tuple[str, str], ...] = ((input.scope_type, input.scope_value),)
     if person is not None:
-        # Resolving who is a Loom user can read the org's whole ledger: the first page
-        # does, and its cursors carry the answer.
+        # Resolving who is a Loom user can read the org's whole ledger, or the exported
+        # namespaces' for a namespace admin: the first page does, and its cursors carry the
+        # answer.
         if cursor is not None:
             loom_users = cursor.user_ids
         else:
-            loom_users = await person_export.loom_users(input.org, person.scope)
+            loom_users = await person_export.loom_users(person)
         person = replace(person, loom_users=loom_users)
         # The per-user sections are an org-wide requester's alone, read with its view,
         # and only for a person who is a Loom user.

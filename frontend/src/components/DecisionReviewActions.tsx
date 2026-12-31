@@ -8,6 +8,7 @@ import {
   previewCorrection,
   reviewDecision,
   type CorrectedFields,
+  type EditVersions,
   type ReviewAction,
   type ReviewedPeople,
   type ReviewResult,
@@ -25,9 +26,14 @@ import { toast, toastError, toastErrorLine } from "./Toast";
 import { Modal, ModalFooter } from "./ui/Modal";
 import { Alert, Unavailable } from "./ui";
 
+function skippedVersion(ignored: unknown): boolean {
+  return Array.isArray(ignored) && (ignored.includes("if_version") || ignored.includes("if_record_version"));
+}
+
 // A person's review of a decision: Confirm, Edit and confirm…, Mark as wrong…, Withdraw my
-// confirmation (Reopen on a decision marked wrong), and Accept… or Decline… of a proposed
-// revision. What the caller may do, and why an action is closed to them, is the server's
+// confirmation (Withdraw my mark where their mark stands on an active decision, as a person's
+// edit after it leaves it, and Reopen on a decision marked wrong), and Accept… or Decline… of
+// a proposed revision. What the caller may do, and why an action is closed to them, is the server's
 // (`review_actions`, `review_refusals`, `review_refusal_text`): the dashboard keeps no
 // refusal sentence of its own, and Edit and confirm… is offered wherever the read offers
 // `correct`, whatever the decision's origin.
@@ -41,13 +47,17 @@ const LABELS: Record<RowAction, string> = {
   withdraw: "Withdraw my confirmation",
 };
 const ICONS = { confirm: "check", correct: "pencil", reject: "cross", withdraw: "cross" } as const;
-export const CHANGED_LINE = "Someone changed this decision since you opened it. Reload it to review the current text.";
+export const CHANGED_LINE =
+  "Someone changed this decision since you opened it. Reload it to check the current details.";
 // decision.review's 409 reason while the decision's remaining sources state it again.
 const REDERIVING = "rederiving";
 export const WITHDRAWN = "Confirmation withdrawn.";
 // A correction's withdraw keeps the edit, which Edit and confirm… changes again.
 export const WITHDRAWN_EDIT_STAYS = "Confirmation withdrawn. Your edit stays; use Edit and confirm… to change it.";
 export const WITHDRAW_EDIT_STAYS = "Withdraw my confirmation (your edit stays)";
+// The withdraw of the caller's own mark on a decision that is not marked wrong: it reopens nothing.
+export const WITHDRAW_MARK = "Withdraw my mark";
+export const MARK_WITHDRAWN = "Mark withdrawn.";
 export const MARKED_WRONG = "Marked as wrong.";
 export const REOPENED = "Decision reopened.";
 export const REOPENED_AS_ADMIN = "Decision reopened as namespace admin.";
@@ -189,7 +199,7 @@ export function DecisionReviewActions({
    *  the dialog that sent it, and the read again to its close. */
   const send = async (
     action: ReviewAction,
-    opts: { fields?: CorrectedFields; reason?: string; proposedRevisionId?: string } = {},
+    opts: { fields?: CorrectedFields; versions?: EditVersions; reason?: string; proposedRevisionId?: string } = {},
     quiet = false,
   ): Promise<ReviewResult | null> => {
     if (busy) return null;
@@ -197,11 +207,18 @@ export function DecisionReviewActions({
     let answer: ReviewResult | null = null;
     try {
       const hashed = action !== "withdraw" && action !== "decline";
+      const { versions, ...review } = opts;
       answer = await reviewDecision({ org, namespace }, memoryId, action, {
         ifMatch: hashed ? contentSha256 : undefined,
-        ...opts,
+        ...review,
+        ...versions,
       });
-      toastDone(action, answer);
+      if (versions && skippedVersion(answer.ignored_args))
+        toast(
+          "The server skipped the version check. Reload the decision and verify the result before trying again.",
+          "info",
+        );
+      else toastDone(action, answer);
     } catch (e) {
       if (quiet) throw e;
       if (e instanceof ApiError && e.status === 409)
@@ -220,6 +237,7 @@ export function DecisionReviewActions({
     const participant = r.participant ? " (participant)" : "";
     if (action === "withdraw") {
       if (r.reopened) toast(r.as_admin ? REOPENED_AS_ADMIN : REOPENED, "ok");
+      else if (fields.caller_review === "reject") toast(MARK_WITHDRAWN, "ok");
       else toast(fields.caller_review === "correct" ? WITHDRAWN_EDIT_STAYS : WITHDRAWN, "ok");
     } else if (action === "accept") toast(ACCEPTED, "ok");
     else if (action === "decline") toast(DECLINED, "ok");
@@ -233,6 +251,7 @@ export function DecisionReviewActions({
   const label = (action: RowAction) => {
     if (action !== "withdraw") return LABELS[action];
     if (rejected) return REOPEN;
+    if (fields.caller_review === "reject") return WITHDRAW_MARK;
     return fields.caller_review === "correct" ? WITHDRAW_EDIT_STAYS : LABELS.withdraw;
   };
   const flagsLine = confirmFlagsLine(fields.check_flags);
@@ -316,12 +335,12 @@ export function DecisionReviewActions({
             setEditing(false);
             if (saved) onReviewed();
           }}
-          onSave={async (changed) => {
-            const r = await send("correct", { fields: changed }, true);
+          onSave={async (changed, versions) => {
+            const r = await send("correct", { fields: changed, versions }, true);
             return r?.stored_people ?? {};
           }}
-          onPreview={(changed, signal) =>
-            previewCorrection({ org, namespace }, memoryId, contentSha256, changed, signal)
+          onPreview={(changed, versions, signal) =>
+            previewCorrection({ org, namespace }, memoryId, contentSha256, versions, changed, signal)
           }
           onRefused={onReviewed}
         />
@@ -598,7 +617,7 @@ export function linkedWords(people: ReviewedPeople, name: PersonField): string {
  *  sends the correction's dry run (`onPreview`) once, never at open, on a later change or on
  *  a save, since whether the text may be stored depends on what the person read, not on the
  *  text: a dry run refused as drawn from restricted documents says so until a save succeeds,
- *  and any other answer says nothing. */
+ *  and a skipped check or a stale version blocks a later save until the decision is reloaded. */
 function EditDialog({
   org,
   namespace,
@@ -620,18 +639,19 @@ function EditDialog({
   busy: boolean;
   focusOn?: PersonField;
   onClose: (saved: boolean) => void;
-  onSave: (changed: CorrectedFields) => Promise<ReviewedPeople>;
-  onPreview: (changed: CorrectedFields, signal: AbortSignal) => Promise<ReviewResult>;
+  onSave: (changed: CorrectedFields, versions: EditVersions) => Promise<ReviewedPeople>;
+  onPreview: (changed: CorrectedFields, versions: EditVersions, signal: AbortSignal) => Promise<ReviewResult>;
   onRefused: () => void;
 }) {
   const id = useId();
-  const [was, setWas] = useState<Draft | null>(null);
+  const [was, setWas] = useState<(Draft & { versions: EditVersions }) | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Set once the dry run is sent; aborted when the editor closes or a save succeeds.
   const preview = useRef<AbortController | null>(null);
   // The dry run refused the text as drawn from restricted documents.
   const [notice, setNotice] = useState(false);
+  const [blocked, setBlocked] = useState<string | null>(null);
   // "Drawn from: …", the documents a refusal names, only to a person every list admits.
   const [drawnFrom, setDrawnFrom] = useState<string | null>(null);
   // The people the save stored, for the person fields it sent; null until a save.
@@ -650,7 +670,7 @@ function EditDialog({
         due: d.due ?? "",
         decision_maker: d.decision_maker ?? "",
       };
-      setWas(read);
+      setWas({ ...read, versions: { ifVersion: d.version_text, ifRecordVersion: d.review_record_version } });
       setDraft(read);
     }, unread);
     return () => {
@@ -664,15 +684,23 @@ function EditDialog({
   useEffect(() => () => preview.current?.abort(), []);
   const changed = was && draft ? changedFields(was, draft) : {};
   const nothing = Object.keys(changed).length === 0;
-  const ask = async (first: CorrectedFields) => {
+  const ask = async (first: CorrectedFields, versions: EditVersions) => {
     const stop = new AbortController();
     preview.current = stop;
+    const skipped =
+      "This server cannot check for newer edits. Wait for the upgrade to finish, then reload the decision.";
     try {
-      await onPreview(first, stop.signal);
+      const result = await onPreview(first, versions, stop.signal);
+      if (!stop.signal.aborted && skippedVersion(result.ignored_args)) setBlocked(skipped);
     } catch (e) {
-      if (stop.signal.aborted || !drawnFromItems(e)) return; // the save answers any other refusal
-      setNotice(true);
-      setDrawnFrom(refusalDrawnFrom(e));
+      if (stop.signal.aborted || !(e instanceof ApiError)) return;
+      const ignored = e.detail.ignored_args;
+      if (skippedVersion(ignored)) setBlocked(skipped);
+      else if (e.status === 409) setBlocked(e.detail.reason === REDERIVING ? BEING_UPDATED : CHANGED_LINE);
+      else if (drawnFromItems(e)) {
+        setNotice(true);
+        setDrawnFrom(refusalDrawnFrom(e));
+      }
     }
   };
   const set = (name: keyof Draft) => (value: string) => {
@@ -680,14 +708,17 @@ function EditDialog({
     const next = { ...draft, [name]: value };
     setDraft(next);
     const first = changedFields(was, next);
-    if (preview.current === null && Object.keys(first).length > 0) void ask(first);
+    if (preview.current === null && Object.keys(first).length > 0) void ask(first, was.versions);
   };
   const save = async () => {
+    if (!was || blocked) return;
     setError(null);
     try {
-      const people = await onSave(changed);
+      const people = await onSave(changed, was.versions);
       // Saved: neither what the dry run said nor an answer still to come applies.
       preview.current?.abort();
+      setError(null);
+      setBlocked(null);
       setNotice(false);
       setDrawnFrom(null);
       const sent = (["decision_maker", "owner"] as const).filter((name) => changed[name] !== undefined);
@@ -760,16 +791,17 @@ function EditDialog({
       </div>
     );
   };
+  const message = blocked ?? error;
   return (
     <Modal open onOpenChange={(v) => !v && onClose(saved !== null)} title="Edit and confirm" className="max-w-[600px]">
       <div className="space-y-3 text-sm">
-        {error && <Alert role="alert" state="danger" text={error} />}
-        {notice && !error && (
+        {message && <Alert role="alert" state="danger" text={message} />}
+        {notice && !message && (
           <div role="status">
             <Alert state="warning" size="small" text={EDIT_DRAWN_FROM_ITEMS_NOTICE} />
           </div>
         )}
-        {drawnFrom && ((notice && !error) || error === DRAWN_FROM_ITEMS_LINE) && (
+        {drawnFrom && ((notice && !message) || message === DRAWN_FROM_ITEMS_LINE) && (
           <p className="m-0 text-xs text-text-muted break-words">{drawnFrom}</p>
         )}
         {draft && (
@@ -816,7 +848,12 @@ function EditDialog({
               Cancel
             </Button>
             <Unavailable reason={draft && nothing ? "Change a field first." : null}>
-              <Button type="primary" htmlType="button" disabled={busy || !draft || nothing} onClick={() => void save()}>
+              <Button
+                type="primary"
+                htmlType="button"
+                disabled={busy || !draft || nothing || !!blocked}
+                onClick={() => void save()}
+              >
                 Save and confirm
               </Button>
             </Unavailable>

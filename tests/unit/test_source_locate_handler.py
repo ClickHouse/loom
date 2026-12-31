@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -37,7 +38,7 @@ import pytest
 from clickhouse_connect.driver.exceptions import OperationalError
 from pydantic import ValidationError
 
-from server.core import request_ids, request_work
+from server.core import label_scope, request_ids, request_work
 from server.core.ch import current_query_tag, decision_reads_var, set_query_tag
 from server.core.ch_params import FIELD_BYTES, rendered_width
 from server.core.errors import BackendUnavailableError, NotFoundError
@@ -79,7 +80,8 @@ from server.settings import settings
 from tests.unit.test_source_conformance import DIGEST, NOW, _report
 
 ORG, NS, MIRROR = "acme", "docs", "docs-mirror"
-# The tag the transport binds for the call: the op and its request id.
+# The tag the transport binds for the call: the op and its request id, then the call tag
+# the server mints.
 CALL_TAG = "knowledge.source.locate req-1"
 WIKI_ID = "11111111-1111-4111-8111-111111111111"
 DRIVE_ID = "22222222-2222-4222-8222-222222222222"
@@ -250,6 +252,8 @@ class Stores:
     tags: list[str] = field(default_factory=list)  # each read's query tag
     undecided: set[str] = field(default_factory=set)  # reads sent outside decision reads
     asked: dict[str, set[str]] = field(default_factory=dict)  # read: addresses
+    # read: whether the request held its store figures back as each call of it began
+    held: dict[str, list[bool]] = field(default_factory=dict)
     streamed: int = 0
     cut: Exception | None = None  # what the mirror stream raises on a row it cut or garbled
 
@@ -267,6 +271,7 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stores]:
         if not decision_reads_var.get():
             s.undecided.add(name)
         s.asked.setdefault(name, set()).update(addresses)
+        s.held.setdefault(name, []).append(request_work.store_parts_withheld())
         if s.fail == name:
             raise s.failure(name)
 
@@ -319,7 +324,7 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stores]:
         read("heads", uris)
         return {u: h for (ns, u), h in s.heads.items() if ns == namespace and u in uris}
 
-    async def label_hidden(org: str, namespace: str, uris: Any) -> set[str]:
+    async def label_hidden(org: str, namespace: str, uris: Any, **_: Any) -> set[str]:
         if uris:  # with no address the store reads nothing
             read("label", uris)
         return {u for ns, u in s.hidden if ns == namespace and u in uris}
@@ -592,6 +597,26 @@ def test_a_document_the_label_condition_hides_is_not_located(stores: Stores) -> 
         by_address,
         narrowed,
     ]
+
+
+def test_the_home_namespace_reads_come_after_the_hold(
+    stores: Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the home namespace's link read or head read runs before the request
+    holds its store figures back: both take every row at an address whatever label columns
+    it carries, and the heads are judged by the label condition after them, so under a
+    scope whose condition reads a label column the hold comes first
+    (`documents.judged_scope`)."""
+
+    async def scope_of(org: str, names: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=tuple(names), unheld={NS: ("legal#0:r",)})
+
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+    stores.by_link = [("notion:a", LINK)]
+    stores.heads = {(NS, "notion:a"): head(link=LINK, tags=("source:wiki",))}
+    [entry] = locate(LINK)
+    assert states(entry) == [("indexed", "wiki", "notion:a", "")]
+    assert (stores.held["by_link"], stores.held["heads"]) == ([True], [True])
 
 
 def test_a_namespace_admin_is_told_only_the_source_of_an_item_not_admitted(
@@ -1250,7 +1275,8 @@ def test_every_read_carries_the_tag_the_transport_bound(stores: Stores) -> None:
     assert states(by_link) == [("indexed", "drive", copy("doc"), "")]
     assert states(placed) == [("indexed", "drive", copy("placed"), "")]
     assert len(stores.plan.checked) == 2  # type: ignore[union-attr]
-    assert "holders" in stores.reads and set(stores.tags) == {CALL_TAG}
+    [tag] = set(stores.tags)
+    assert "holders" in stores.reads and re.fullmatch(f"{CALL_TAG} [0-9a-f]{{32}}", tag)
 
 
 @pytest.mark.parametrize(

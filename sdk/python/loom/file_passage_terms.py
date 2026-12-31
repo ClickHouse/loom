@@ -18,8 +18,8 @@ from loom import file_passages as passages
 from loom.file_behaviors import _parser
 from loom.file_intent import coordinated_actions
 from loom.file_local_calls import source_tree
+from loom.file_options import _items, _text
 from loom.file_options import _nodes as _descendants
-from loom.file_options import _text
 from loom.file_selection import _ordered_anchors
 from loom.file_validators import _bindings
 
@@ -38,6 +38,13 @@ _STOP = frozenset(
     return import new def""".split()
 )
 _WORD = re.compile(r"[A-Za-z]\w{0,63}|\d{2,12}\b")
+_PLACEHOLDER = re.compile(r"(?<![\w$])\$[0-9]+(?![\w$]|[.,][0-9])")
+_REGEX_PUNCTUATION = re.compile(
+    r"\\([\\$.,\[\]])"  # Escaped punctuation, including paired backslashes.
+    r"|\\(?:[bfnrtvsW]|0(?![0-9])|c[A-Za-z])"
+    r"|\[(?:\\.|[^\\\]])*\]"  # A character class matches one character.
+    r"|\$"
+)
 _QUALIFIED_NAME = re.compile(r"(?<![\w.:])(?:[^\W\d]\w*(?:\.|::))+[^\W\d]\w*")
 _PART = re.compile(r"[A-Z]+(?=[A-Z][a-z]|[^A-Za-z]|$)|[A-Z]?[a-z]+|[A-Z]+|\d+")
 _CONTROL = re.compile(
@@ -90,6 +97,13 @@ _RESULT = re.compile(r"[ \t]+(?!(?:None|True|False|null|nil|true|false|undefined
 _VALUE = re.compile(r"([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)[ \t]*(;?)[ \t]*(#.*)?\r?$")
 _RETURN = re.compile(r"([ \t]*)(?:return|yield)[ \t]+")
 _RETURN_LINE = re.compile(r"(?m)^[ \t]+(?:return|yield)[ \t]+\w")
+# Python normalizes identifiers that contain characters outside \w.
+# Leave those and parentheses around an assigned field to the parser.
+_FIELD_NAME = r"[\w\x80-\U0010ffff]+"
+_RESULT_FIELD = re.compile(
+    r"(?m)(?:^[ \t]*(?:return|yield)[ \t]+|=[ \t\f(]*)"
+    rf"{_FIELD_NAME}[ \t\f)]*\.[ \t\f]*{_FIELD_NAME}[ \t\f)]*(?:[.;#\r\\]|$)"
+)
 _OPERAND = r"[A-Za-z_]\w{0,63}(?:\.[A-Za-z_]\w{0,63}){0,3}"
 _CONDITION = re.compile(
     r"^\s*(?:if|elif|while|(?:}\s*)?else\s+if)\b(?:\s*\()?[^(){}:;]+(?:\)\s*)?[:{]"
@@ -100,8 +114,10 @@ _COMPARISON = re.compile(
     rf"({_OPERAND})[ \t]*[<>]=?[ \t]*({_OPERAND})(?=[ \t]*(?:[):{{]|&&|\|\||\b(?:and|or)\b))"
 )
 _MAX_TOKENS = 524_288
+EXTRA_PARSE_BYTES = 256 * 1024
 _MAX_FEATURES = 131_072
 _MAX_LINE = 2048
+_MAX_NODES = 30_000
 _MEMO_WORDS = 4096
 _Spelling = tuple[str, tuple[str, ...]]
 _MODIFIER = {":": 0.35, "@": 1.35, "#": 0.45}
@@ -204,7 +220,7 @@ def _root(path: str, source: bytes) -> Node | None:
         root = parser.parse(source).root_node
     except (ValueError, OverflowError):
         return None
-    return None if root.has_error or root.descendant_count > 30_000 else root
+    return None if root.has_error or root.descendant_count > _MAX_NODES else root
 
 
 def _nodes(path: str, source: bytes, candidates: re.Pattern[bytes]) -> Iterator[Node]:
@@ -226,6 +242,100 @@ def _routine(node: Node) -> Node | None:
             break
         node = parent
     return None
+
+
+def _placeholders(question: str) -> set[str]:
+    names = set(_PLACEHOLDER.findall(question))
+    return names if len(names) > 1 else set()
+
+
+def _query_words(text: str, placeholders: set[str]) -> set[str]:
+    # A multi-digit placeholder is not evidence for the same number in a calculation.
+    if placeholders:
+        text = _PLACEHOLDER.sub(" ", text)
+    return {word for word, _ in _tokens(text, {})}
+
+
+def _literal_arguments(root: Node) -> Iterator[tuple[Node, Node]]:
+    # Keep the owner on the way down. A chain of calls can be as deep as the file is long.
+    stack: list[tuple[Node, Node | None]] = [(root, None)]
+    while stack:
+        node, owner = stack.pop()
+        if node.type in _ROUTINES:
+            if body := node.child_by_field_name("body"):
+                stack.append((body, node))
+            continue
+        if node.type in ("class_definition", "class_body"):
+            owner = None
+        children = _items(node)
+        stack.extend((child, owner) for child in children)
+        if owner and node.type in ("arguments", "argument_list"):
+            for child in children:
+                if child.type in (
+                    "string",
+                    "regex",
+                    "template_string",
+                    "string_literal",
+                    "raw_string_literal",
+                    "interpreted_string_literal",
+                ):
+                    yield owner, child
+
+
+def _literal_placeholders(node: Node) -> list[str]:
+    text = _text(node)
+    if node.type == "regex":
+        # A word boundary consumes no characters, even beside an identifier.
+        text = _REGEX_PUNCTUATION.sub(lambda m: "" if m[0] == r"\b" else m[1] or " ", text)
+    return _PLACEHOLDER.findall(text)
+
+
+def _placeholder_group(
+    root: Node | None, lines: list[str], names: set[str]
+) -> tuple[Node | None, tuple[int, ...]]:
+    """Find the first complete set of literal arguments within three lines of one routine."""
+    if not names or root is None or root.descendant_count > _MAX_NODES:
+        return None, ()
+    literals = []
+    for owner, node in _literal_arguments(root):
+        row = node.start_point.row
+        if (
+            row != node.end_point.row
+            or len(lines[row]) > _MAX_LINE
+            or "$" not in lines[row]
+            or any(
+                c.type in ("interpolation", "template_substitution") for c in node.named_children
+            )
+            or not lines[row].strip().replace("\t", "").isprintable()
+        ):
+            continue
+        found = names.intersection(_literal_placeholders(node))
+        if found:
+            literals.append((node.end_byte, owner, row, found))
+    # Routines on one line compete in the order their arguments complete the group.
+    uses: dict[tuple[Node, int], set[str]] = defaultdict(set)
+    selected = None
+    rows: tuple[int, ...] = ()
+    for _, owner, end, found in sorted(literals, key=lambda hit: hit[0]):
+        # Later arguments in the winning routine on this line can replace earlier rows.
+        if rows and end != rows[-1]:
+            break
+        if selected is not None and owner != selected:
+            continue
+        uses[owner, end].update(found)
+        seen: set[str] = set()
+        numbers = []
+        for i in range(end, end - 3, -1):
+            if (here := uses.get((owner, i))) and here - seen:
+                numbers.append(i)
+                seen.update(here)
+                if seen == names:
+                    # The first and last rows can already cover the middle row's names.
+                    if len(numbers) == 3 and here | uses[owner, end] == names:
+                        numbers.pop(1)
+                    selected, rows = owner, tuple(reversed(numbers))
+                    break
+    return selected, rows
 
 
 def _nested(fn: Node) -> bool:
@@ -370,7 +480,20 @@ def build(
     )
     if len(masks) < 2 or any(passages._eligible(path) and path not in masks for path in verified):
         return (), MappingProxyType({})
-    docs = _build(verified, masks, headers, digest, trees)
+    # Declaration checks can parse only a limited amount beyond the return
+    # analysis. Share linked return trees when the extra budget could run out.
+    shared: set[str] = set()
+    if trees is not None and links:
+        linked = {
+            path
+            for pair, group in links.items()
+            if any(edge.kind in ("state", "typed", "construct") for edge in group)
+            for path in pair
+            if path not in trees
+        }
+        if sum(m.size_bytes or 0 for m in catalog._modules if m.path in linked) > EXTRA_PARSE_BYTES:
+            shared = linked
+    docs = _build(verified, masks, headers, digest, trees, shared)
     return docs, links if docs else MappingProxyType({})
 
 
@@ -417,7 +540,7 @@ def _type_only(parser: Parser, source: bytes) -> bool:
         root = parser.parse(source).root_node
     except (ValueError, OverflowError):
         return False
-    if root.has_error or root.descendant_count > 30_000:
+    if root.has_error or root.descendant_count > _MAX_NODES:
         return False
     for item in root.named_children:
         if item.is_extra or item.type == "empty_statement":
@@ -479,20 +602,28 @@ def _result_nodes(module: ast.Module, source: str) -> Iterator[ast.AST]:
 
 
 def _python_results(
-    path: str, sources: Mapping[str, str], trees: dict[str, ast.Module]
+    path: str, sources: Mapping[str, str], trees: dict[str, ast.Module], *, share: bool = False
 ) -> dict[int, tuple[int, str | None]]:
     """Verify a direct field or one unambiguous alias before checking its spelling."""
-    if not path.endswith(".py") or not _RETURN_LINE.search(sources[path]):
+    if not path.endswith(".py"):
+        return {}
+    source = sources[path]
+    if not _RETURN_LINE.search(source):
+        return {}
+    has_field = "." in source and _RESULT_FIELD.search(source) is not None
+    if not has_field and not share:
         return {}
     try:
         module = source_tree(path, sources, trees)
     except (SyntaxError, ValueError, RecursionError, OverflowError):
         return {}
+    if not has_field:
+        return {}
     # A yield can be inside a larger expression. A physical newline may
     # separate the first member from the rest of a calculation.
     found: dict[int, tuple[int, str | None]] = {
         node.lineno - 1: (node.lineno - 1, None)
-        for node in _result_nodes(module, sources[path])
+        for node in _result_nodes(module, source)
         if isinstance(node, (ast.Return, ast.Yield))
         and node.end_lineno == node.lineno
         and isinstance(node.value, ast.Attribute)
@@ -616,6 +747,7 @@ def _build(
     headers: dict[str, bytearray],
     digest: _Digest,
     trees: dict[str, ast.Module] | None,
+    shared: set[str],
 ) -> tuple[Document, ...]:
     """Discard the temporary lexicon when source indexing finishes."""
     remaining = _MAX_TOKENS
@@ -638,7 +770,11 @@ def _build(
         start = 0
         returned: set[tuple[int, bytes]] = set()
         compared: set[tuple[int, bytes]] = set()
-        results = _python_results(path, verified, trees) if trees is not None else {}
+        results = (
+            _python_results(path, verified, trees, share=path in shared)
+            if trees is not None
+            else {}
+        )
         lines = text.split("\n")
         for n, line in enumerate(lines, 1):
             if (n - 1) % passages.SECTION_LINES == 0:

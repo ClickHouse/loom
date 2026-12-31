@@ -54,7 +54,8 @@ class World:
 
 
 def open_gates(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every live server past the lineage marks and reading a scoped decision key."""
+    """Every live server past the lineage marks, reading a scoped decision key and writing
+    a narrowing's key forms (`decision_gates.narrowing_keys_ready`)."""
     from server.memory.app import decision_gates
 
     async def ready() -> bool:
@@ -63,6 +64,7 @@ def open_gates(monkeypatch: pytest.MonkeyPatch) -> None:
     os.environ.get("LOOM_CH_HOST") or pytest.skip("needs LOOM_CH_HOST")
     v.open_gates(monkeypatch)
     monkeypatch.setattr(decision_gates, "scope_ready", ready)
+    monkeypatch.setattr(decision_gates, "narrowing_keys_ready", ready)
 
 
 @dataclass(frozen=True)
@@ -85,7 +87,13 @@ async def _mined(org: str, namespace: str, scenario: str, source: str, uris: lis
     for uri in uris:
         await lineage.add(org, namespace, uri, outcome)
     key = await lineage.record_as_extractor(
-        org, namespace, f"knowledge:{namespace}/{uris[0]}#{scenario}", scenario, outcome
+        org,
+        namespace,
+        f"knowledge:{namespace}/{uris[0]}#{scenario}",
+        scenario,
+        outcome,
+        collection=COLLECTION if namespace == STORE else "",
+        item=uris[0] if namespace == STORE else "",
     )
     metadata = {"_tags": [f"source:{source}"]}
     for uri in uris:

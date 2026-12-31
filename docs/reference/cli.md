@@ -87,8 +87,9 @@ Commands fall into three kinds:
     run given none would resolve another server, the `--name` when the entry is not `loom`,
     and the `--toolset` a `loom install` run was given. It ends in `--token '<token>'` unless
     a run given no `--token` resolves the token the printing run used, which is never
-    printed. It always ends so where a fix of the doctor replaces a token the server refused,
-    and in the line of `loom up` for a stack in single-user mode, which has no token. An
+    printed. It always ends so where a fix of the doctor replaces a token the server refused.
+    The line of `loom up` for a stack in single-user mode, which has no token, ends so only
+    when a token is saved, since that run would store it. An
     address that holds a `user:password@` part, a query or a fragment is printed as
     `--server-url '<server-url>'`. `loom install` refuses each of the two placeholders
     (exit 2) before it writes anything: write the token and the address in their place.
@@ -384,8 +385,9 @@ loom init --agent triage-bot --server-url https://loom.example.com   # self-sign
 supported client it finds. For `cursor`, `copilot`, `gemini` and `opencode` named with
 `--client` it also installs Loom's [code hook](../guides/code-hook-in-other-clients.md)
 unless `--no-hook`. Without `--client` it asks on a terminal, otherwise prints the command
-that adds the hook, and `--hook` installs it without asking. See
-[MCP clients](../features/integrations/mcp-clients.md).
+that adds the hook, and `--hook` installs it without asking. It needs no token for a server
+on this machine that runs without sign-in. See
+[MCP clients](../features/integrations/mcp-clients.md#install-without-a-token).
 `loom init` saves the token to `~/.loom/token` and the server, org and namespace
 to `~/.loom/config.json`, the file the client commands and the plugin hooks read.
 
@@ -1187,7 +1189,7 @@ python scripts/codegen/docs_reference.py
 | `loom instance export` | Write the selected orgs' namespaces, accounts, grants, memories and documents into a new bundle directory. | `--org`, `--namespace`, `--out`, `--with-memory-history`, `--with-activity`, `--with-mirrored-turns`, `--wait-for-erasures` |
 | `loom instance import` | Plan a bundle's import against this deployment and print it; with --apply and the plan's digest, write it. | `--bundle`, `--map`, `--expect-plan`, `--defer-wider-access`, `--apply`, `--dry-run` |
 | `loom instance merge` | Bring another installation's orgs here in one command: fetch its bundle, plan the import, and with --apply and the plan's digest write it. | `--from-lite`, `--from-env`, `--from`, `--from-bundle`, `--from-token-file`, `--org`, `--namespace`, `--with-memory-history`, `--with-activity`, `--with-mirrored-turns`, `--wait-for-erasures`, `--defer-wider-access`, `--map`, `--work`, `--expect-plan`, `--apply`, `--dry-run` |
-| `loom instance absorb` | Bring every row of another deployment's orgs here, history included: copy while it serves (--live), then a last pass with it stopped lands its accounts and fences it. | `--from-clickhouse`, `--from-postgres`, `--org`, `--as-org`, `--wait-for-erasures`, `--source-secret-file`, `--live`, `--abandon`, `--apply`, `--dry-run` |
+| `loom instance absorb` | Bring every row of another deployment's orgs here, history included: copy while it serves (--live), then a last pass with it stopped lands its accounts and fences it. | `--from-clickhouse`, `--from-postgres`, `--org`, `--as-org`, `--wait-for-erasures`, `--person-addresses-file`, `--source-secret-file`, `--live`, `--abandon`, `--apply`, `--dry-run` |
 | `loom workers` | The background workers of a running server. |  |
 | `loom workers status` | Print each worker's state, its last pass and what the pass counted, and under the retirement of source copies its reading over 28 days (GET /v1/admin/workers.status; platform administrator). | `--worker`, `--failing`, `--json`, `--server`, `--token`, `--profile` |
 | `loom org` | An org's first admin and its deletion, on this cell or deployment. |  |
@@ -1251,6 +1253,11 @@ python scripts/codegen/docs_reference.py
 | `loom backup restore` | With every server and worker stopped, restore one path per group, all of one migration head, into a fresh database of the source's name: migrate it to that head, restore the groups' tables, print the… | `--from`, `--apply`, `--dry-run` |
 | `loom content` | Operate the content shards of a deployment under the Postgres authority. |  |
 | `loom content restore` | Restore content shard --shard from its backup and the batch logs written since: whole into a new shard, or with --org that org's namespaces in place while the shard's other orgs keep serving. | `--shard`, `--org`, `--backup`, `--warehouse`, `--database`, `--writer`, `--search`, `--cloud-service`, `--apply`, `--dry-run` |
+| `loom content move` | Move content namespace --namespace, or the range --buckets of its writer buckets, to shard --to while it serves: its rows copied to the target, its writers stopped for the last copy and its checks… | `--namespace`, `--buckets`, `--to`, `--backup`, `--apply`, `--dry-run` |
+| `loom content buckets` | Change content namespace --namespace's writer-bucket count to --count: every writer lease of the namespace handed over on request, then the new count written, each shard keeping the same document… | `--namespace`, `--count`, `--apply`, `--dry-run` |
+| `loom content shard` | Register content shards. |  |
+| `loom content shard add` | Register content shard --database of warehouse --warehouse: pooled, or with --dedicated the shard of one org, which takes that org's new namespaces and no other org's. | `--warehouse`, `--database`, `--dedicated`, `--org`, `--target-bytes`, `--writer`, `--search`, `--cloud-service`, `--apply`, `--dry-run` |
+| `loom content status` | Print each shard's load, the orgs past a tenth of a shard's chunks, the namespaces past a shard's chunks, the full sets, the shards placement leaves out as stale and the shards that did not answer. |  |
 | `loom restore-drill` | Time a restore of production's native backups on a drill deployment against the recovery time of its capacity class, and record the result on production. |  |
 | `loom restore-drill run` | On a drill deployment (its own empty ClickHouse and Keeper paths, LOOM_CH_DATABASE equal to production's, every worker off): restore every group, reconcile with the governance journal read only… | `--capacity-class`, `--from`, `--report` |
 | `loom restore-drill record` | On production: record a drill report as the deployment's newest restore drill in loom.backup_points, which loom doctor and LoomRestoreDrillFailed read. | `--report` |

@@ -63,6 +63,50 @@ def test_every_type_memory_search_leaves_out_has_its_advisory() -> None:
     assert set(NOT_SEARCHABLE_ADVISORIES) == NON_SEARCHABLE_TYPES
 
 
+def test_the_built_in_types_hold_every_type_loom_names() -> None:
+    """`BUILT_IN_TYPES` is the one list of the memory types Loom ships. Fails when a type
+    one of this module's sets names, the default of a write, the type a procedure is
+    stored under or a type `memory.search` and `memory.ask` take as a filter is missing
+    from it, or when it holds a name that is none of them."""
+    from typing import get_args
+
+    from server.memory.api.models_ask import MemoryAskInput
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.domain import memory_types, procedural_contract
+
+    def filters(model: type) -> set[str]:
+        options = get_args(model.model_fields["memory_type"].annotation)
+        return {name for option in options for name in get_args(option)}
+
+    named = (
+        memory_types.NON_SEARCHABLE_TYPES
+        | memory_types.HIDDEN_FROM_UNFILTERED_SEARCH
+        | memory_types.KEY_IDENTIFIED_TYPES
+        | filters(MemorySearchInput)
+        | filters(MemoryAskInput)
+        | {MemorySetInput.model_fields["memory_type"].default, procedural_contract.PROCEDURAL_TYPE}
+    )
+    assert memory_types.BUILT_IN_TYPES == named
+    assert {"semantic", "preference", "procedural"} <= filters(MemorySearchInput)
+    assert isinstance(memory_types.BUILT_IN_TYPES, frozenset)
+    assert set(NOT_SEARCHABLE_ADVISORIES) <= memory_types.BUILT_IN_TYPES
+
+
+def test_the_provenance_page_lists_every_built_in_type() -> None:
+    """The page that says which names a count serves as written lists the memory types
+    Loom ships. Fails when its list and `BUILT_IN_TYPES` differ."""
+    import re
+    from pathlib import Path
+
+    from server.memory.domain.memory_types import BUILT_IN_TYPES
+
+    page = Path(__file__).parents[2] / "docs" / "features" / "provenance.md"
+    said = r"A memory type Loom ships is served as written there \(([^)]*)\)"
+    (listed,) = re.findall(said, page.read_text(encoding="utf-8"))
+    assert set(re.findall(r"`([a-z_]+)`", listed)) == BUILT_IN_TYPES
+
+
 def test_is_searchable_type_handles_empty_string() -> None:
     """Edge case: an empty memory_type isn't in the deny-list, so it's
     technically "searchable" — but the schema and validators upstream

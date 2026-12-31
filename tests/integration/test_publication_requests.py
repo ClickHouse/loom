@@ -12,7 +12,12 @@ leaves the request open. A row kept in x's personal namespace, which l holds no 
 on, is read by id and published by l through the request alone, while every other op l
 sends by its id answers as for a missing row; once x could publish it, x's own request
 names x, and x publishes it to the request's target alone. Once x shares the kept row, its
-declined request leaves x's worklist, since no request can name the row.
+declined request leaves x's worklist, since no request can name the row. Once x publishes
+the kept row to `eng`, the copy stored there under the row's id is the row a read by id
+answers: no request can name the kept row either, and its declined request leaves x's
+worklist too. A declined request of a row kept in a namespace that is then soft-deleted
+leaves x's worklist of it, as no op addressed by an id finds an id there, until the
+namespace is registered active again.
 """
 
 from __future__ import annotations
@@ -66,28 +71,36 @@ async def _kept_at_home(d: Requesting, key: str, **more: Any) -> str:
     """x's row of `key` kept in x's personal namespace after reading `P`, written with a
     token of x's sign-in session that reaches it (`xh`) and the `memory.set`
     fields `more`; its memory id."""
-    w = d.w
+    home = {"namespace": HOME, "owner_email": "x", "contact_email": email("x")}
+    return await _kept_in(d, home, "xh", key, **more)
+
+
+async def _kept_in(d: Requesting, named: dict[str, str], token: str, key: str, **more: Any) -> str:
+    """x's row of `key` kept after reading `P` in a namespace x writes that mirrors nothing,
+    registered with the name and owner `named` gives its row, written with a token of x's
+    sign-in session that reaches it, stored as `token`, and the `memory.set` fields `more`;
+    its memory id."""
+    w, namespace = d.w, named["namespace"]
     now = naive_utc_now()
     account = {"org": w.org, "password_hash": "", "description": "", "tags": [], "active": True}
     account |= {"visibility": "private", "created_at": now, "updated_at": now}
-    home = {"namespace": HOME, "owner_email": "x", "contact_email": email("x")}
-    await register_rows(w.store, [{**account, **home}])
-    await d.grant("x", HOME, "writer")
-    w.tokens["xh"] = mint_token(
+    await register_rows(w.store, [{**account, **named}])
+    await d.grant("x", namespace, "writer")
+    w.tokens[token] = mint_token(
         subject="x",
         org=w.org,
-        namespaces=[ENG, R1, HOME],
+        namespaces=[ENG, R1, namespace],
         roles=["writer"],
         is_service_account=False,
         session_id=SESSION,
         first_party=True,
     )
     await d.writes.read(w.item_p)
-    body = {"namespace": HOME, "agent": AGENT, "memory_key": key, "value": TEXT}
-    r = await d.call("xh", "memory.set", {**body, "per_item_outcome": "kept", **more})
+    body = {"namespace": namespace, "agent": AGENT, "memory_key": key, "value": TEXT}
+    r = await d.call(token, "memory.set", {**body, "per_item_outcome": "kept", **more})
     assert r.status_code == 200, r.text
     out = r.json()
-    assert out["withheld"]["kept_in"] == {"namespace": HOME, "user_id": "x"}, out
+    assert out["withheld"]["kept_in"] == {"namespace": namespace, "user_id": "x"}, out
     return str(out["memory_id"])
 
 
@@ -110,10 +123,28 @@ async def test_a_holder_reads_the_requested_row_alone_and_publishes_it(
     assert (label["can_disclose"], label["can_request_publication"]) == (False, True)
 
     request = await d.opened(memory_id)
+    check = await d.request(memory_id, dry_run=True)
+    assert check.json()["mirrored"] is True
     assert request["holders"] == ["l"]
     # Right after the open: the opening moved the count, so no stale count hides it.
     got = await d.read("ld", memory_id)
     assert got["found"] and got["value"] == TEXT, got
+    assert got["mirrored"] is True
+    # A personal token can read the requested version without the dashboard's disclosure preview.
+    w.tokens["la"] = mint_token(
+        subject="l",
+        org=w.org,
+        namespaces=[ENG, R1],
+        roles=["admin"],
+        is_service_account=False,
+        session_id="l-session",
+        first_party=True,
+    )
+    hidden = await d.read("la", other)
+    assert not hidden["found"] and not hidden.get("mirrored")
+    served_row = await d.read("la", memory_id)
+    assert served_row["found"] and served_row["value"] == TEXT, served_row
+    assert served_row["mirrored"] is True
     assert not (await d.read("ld", other))["found"]
     assert not (await d.read("r", memory_id))["found"]
     (line,) = await d.requests_view()
@@ -126,6 +157,7 @@ async def test_a_holder_reads_the_requested_row_alone_and_publishes_it(
 
     preview = await d.preview(memory_id, who="ld")
     assert preview.status_code == 200, preview.text
+    assert preview.json()["mirrored"] is True
     done = await d.confirm(memory_id, preview.json()["disclosure_preview"], who="ld")
     assert done.status_code == 200 and done.json()["updated"] is True, done.text
     heads = await d.writes.heads("kept-plan")
@@ -140,10 +172,10 @@ async def test_a_holder_reads_the_requested_row_alone_and_publishes_it(
     assert await d.requests_view() == []
 
 
-async def _declined(d: Requesting) -> int:
-    """How many declined requests x's worklist of `eng` lists."""
-    body = {"namespace": ENG, "kinds": ["publication_declined"]}
-    listed = await d.call("xw", "namespace.worklist", body)
+async def _declined(d: Requesting, namespace: str = ENG, who: str = "xw") -> int:
+    """How many declined requests x's worklist of `namespace` lists to x's token `who`."""
+    body = {"namespace": namespace, "kinds": ["publication_declined"]}
+    listed = await d.call(who, "namespace.worklist", body)
     assert listed.status_code == 200, listed.text
     (kind,) = [k for k in listed.json()["kinds"] if k["kind"] == "publication_declined"]
     return int(kind["total"])
@@ -184,6 +216,67 @@ async def test_a_declined_request_leaves_the_worklist_once_its_row_is_shared(
     asked = await d.request(memory_id, ENG, dry_run=True)
     assert asked.status_code == 200 and asked.json()["found"] is False, asked.text
     assert await _declined(d) == 0
+
+
+async def test_a_declined_request_leaves_the_worklist_once_the_person_published_the_row(
+    requesting: Requesting,  # noqa: F811
+) -> None:
+    """x's own disclosure of the kept row to `eng` stores its copy in `eng` under the row's
+    id, beside the kept row: a read by id answers the copy, so `memory.publish_request`
+    answers the row as a missing one, no request can settle the declined one, and x's
+    worklist leaves it out."""
+    d, w = requesting, requesting.w
+    memory_id = await d.kept("kept-plan", w.item_p)
+    request = await d.opened(memory_id)
+    assert await d.decline(request["request_id"])
+    assert await _declined(d) == 1
+    # x now holds `eng`'s declassify role and writes it, as l does.
+    await d.grant("x", ENG, "admin", version=3)
+    await d.disclose(memory_id)
+    heads = await d.writes.heads("kept-plan")
+    assert sorted(len(kept_entries(h["entries"])) for h in heads) == [0, 1], heads
+    listed = await d.call(
+        "ld", "governance.labelled_list", {"namespace": ENG, "view": "disclosures"}
+    )
+    assert listed.status_code == 200, listed.text
+    # The copy `eng`'s readers read carries the id of the kept row it was published from.
+    (copy,) = listed.json()["disclosures"]
+    assert (copy["memory_id"], copy["from_memory_id"]) == (memory_id, memory_id), copy
+    asked = await d.request(memory_id, ENG, dry_run=True)
+    assert asked.status_code == 200 and asked.json()["found"] is False, asked.text
+    assert await _declined(d) == 0
+
+
+async def test_a_declined_request_leaves_the_worklist_while_its_namespace_is_soft_deleted(
+    requesting: Requesting,  # noqa: F811
+) -> None:
+    """x's declined request of a row kept in `eng-two` leaves x's worklist of `eng-two` once
+    that namespace is soft-deleted: an op addressed by a memory id finds no id held there,
+    so `memory.publish_request` answers the row as a missing one, though the kept row is
+    stored as before. Registered active again, the namespace holds the id: the op finds the
+    row and the worklist lists the request."""
+    d = requesting
+    team = {"namespace": T2, "owner_email": "", "contact_email": ""}
+    memory_id = await _kept_in(d, team, "xt", "team-plan")
+    opened = await d.request(memory_id, ENG, who="xt")
+    assert opened.status_code == 200 and opened.json()["requested"] is True, opened.text
+    assert await d.decline(opened.json()["request"]["request_id"])
+    assert await _declined(d, T2, "xt") == 1
+
+    deleted = await d.call("admin", "namespace.delete", {"namespace": T2})
+    assert deleted.status_code == 200 and deleted.json()["deleted"] is True, deleted.text
+    asked = await d.request(memory_id, ENG, dry_run=True, who="xt")
+    assert asked.status_code == 200 and asked.json()["found"] is False, asked.text
+    assert await _declined(d, T2, "xt") == 0
+    (head,) = await d.writes.heads("team-plan")
+    assert head["namespace"] == f"{T2}~derived" and kept_entries(head["entries"]), head
+
+    back = {"namespace": T2, "owner_email": "", "active": True}
+    restored = await d.call("admin", "namespace.register", back)
+    assert restored.status_code == 200 and restored.json()["registered"] is True, restored.text
+    asked = await d.request(memory_id, ENG, dry_run=True, who="xt")
+    assert asked.status_code == 200 and asked.json()["request"]["state"] == "declined", asked.text
+    assert await _declined(d, T2, "xt") == 1
 
 
 async def _keyed(
@@ -391,7 +484,8 @@ async def test_a_holders_review_of_a_requested_decision_answers_as_missing(
     confirm and l's correction with a wrong hash answer as for an id nobody holds, with no
     hash of the decision, and record no review."""
     d = requesting
-    memory_id = await _kept_at_home(d, "home-decision", memory_type="decision")
+    memory_id = await _kept_at_home(d, "home-decision")
+    await d.writes.seed_labelled_decision("home-decision", HOME)
     opened = await d.request(memory_id, ENG, who="xh")
     assert opened.status_code == 200 and opened.json()["requested"] is True, opened.text
     got = await d.read("ld", memory_id)
@@ -413,21 +507,27 @@ async def test_a_holders_review_of_a_requested_decision_answers_as_missing(
     assert (await _home_state(d, memory_id))["state"] == "open"
 
 
+@pytest.mark.parametrize("can_write_home", [False, True])
 async def test_a_person_named_in_their_own_request_publishes_to_its_target_alone(
     requesting: Requesting,  # noqa: F811
+    can_write_home: bool,
 ) -> None:
     d = requesting
     # x now holds `eng`'s declassify role and writes it, as l does.
     await d.grant("x", ENG, "admin", version=3)
     memory_id = await _kept_at_home(d, "home-plan")
-    # A caller who writes the row's own namespace is offered that one, so x now only reads it.
-    await d.grant("x", HOME, "viewer", version=4)
+    if not can_write_home:
+        await d.grant("x", HOME, "viewer", version=4)
     xd = d.dashboard("x", ENG, HOME, session=SESSION)
     opened = await d.request(memory_id, ENG, who="xh")
     assert opened.status_code == 200 and opened.json()["requested"] is True, opened.text
     assert sorted(opened.json()["holders"]) == ["l", "x"], opened.text
     label = (await d.read(xd, memory_id))["label"]
-    assert (label["can_disclose"], label["disclosure_target"]) == (True, ENG), label
+    # Only a direct disclosure prefers a writable home. The request names its target.
+    assert (label["can_disclose"], label["disclosure_target"]) == (
+        True,
+        HOME if can_write_home else ENG,
+    ), label
     assert label["can_request_publication"] is False, label
 
     preview = await d.preview(memory_id, who=xd)

@@ -11,6 +11,7 @@ from starlette.exceptions import HTTPException
 from server.code.api.models_common import _safe_path
 from server.code.api.models_read import CodeReadRange
 from server.code.app import read
+from server.code.app.common import optional_read_scale
 from server.code.app.index.denylist import under_prefixes
 from server.code.app.search.preview_delegation import (
     MAX_BODY_CHARS,
@@ -561,7 +562,8 @@ async def _verify(
     budget: Budget | None,
     reader: read.PreviewReader | None,
 ) -> bool:
-    seconds = _MAX_SECONDS
+    limit = _MAX_SECONDS * optional_read_scale()
+    seconds = limit
     if budget is not None:
         seconds = min(seconds, (budget.left_ms() - _PAGE_RESERVE_MS) / 1000)
         if seconds <= 0:
@@ -586,7 +588,7 @@ async def _verify(
             exc, (BackendUnavailableError, OverloadedError)
         ):
             raise
-        if isinstance(exc, TimeoutError) and budget is not None and seconds < _MAX_SECONDS:
+        if isinstance(exc, TimeoutError) and budget is not None and seconds < limit:
             budget.drop("preview cut at the deadline")
         else:
             degradations.partial("code_index", "preview_unavailable", exc)

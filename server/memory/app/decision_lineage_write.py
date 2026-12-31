@@ -50,7 +50,6 @@ comparison waits for the next mining."""
 from __future__ import annotations
 
 import contextlib
-import json
 import logging
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
@@ -1241,13 +1240,18 @@ async def _propose(
     time breaking a tie), which turn `superseded` first, so the key never holds two; else
     `superseded` at once. Answers its id; None, with nothing stored, when a pending
     proposal moved since its read (the caller reads the target again). A record the
-    blacklist refuses raises before anything is written, as its current version would.
-    The proposal stores the class its statement declares (`source_class`, '' for none),
-    so an accept stores its version as `write_version` stores one the statement writes."""
+    blacklist refuses raises before anything is written, as its current version would,
+    and so does one that holds a value a field refuses (`svc.check_values`): the proposal
+    stores a record a version can be written from, in a text written as a record's is
+    (`stored_record_json`). It stores the class its statement declares (`source_class`,
+    '' for none), so an accept stores its version as `write_version` stores one the
+    statement writes."""
     from server.memory.app.decision import check_version_blacklist
+    from server.memory.app.records import stored_record_json
 
     org = ctx.org
     await check_version_blacklist(org, target.row.namespace, payload)
+    svc.check_values(payload)
     pending = await _pending(org, target.memory_key)
     now = utc_now()
     later = [
@@ -1256,10 +1260,10 @@ async def _propose(
     if not later and not await _superseded(org, pending):
         return None
     proposal = Proposal(
-        key=target.memory_key,
+        key=decision_proposals.stored_key(target.memory_key),
         proposal_id=str(uuid.uuid4()),
         base_record_id=target.record_id,
-        record_json=json.dumps(payload, sort_keys=True, default=str),
+        record_json=stored_record_json(payload),
         source_class=source_class or "",
         said_at=said,
         doc_namespace=ctx.doc_namespace,
@@ -1278,7 +1282,9 @@ async def _propose(
 
 async def _pending(org: str, key: MemoryKey) -> list[Proposal]:
     """The pending proposals of the decision `key`, which a new proposal supersedes or
-    joins as superseded, and the decision's delete supersedes."""
+    joins as superseded, and the decision's delete supersedes: under the key's namespace
+    for a row of its derived shadow too (`decision_proposals.stored_key`)."""
+    key = decision_proposals.stored_key(key)
     namespace, memory_key = key[0], key[4]
     with decision_reads(), own_write_reads():
         pending = await decision_proposals.pending_of(org, namespace, [memory_key])

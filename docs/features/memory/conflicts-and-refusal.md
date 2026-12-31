@@ -267,12 +267,13 @@ them ([earlier memories near a new one](./writing.md#earlier-memories-near-a-new
 
 ### A verdict reached after the answer
 
-`memory.set` of a new key (no live row under it), or under ClickHouse alone of a key's next
-value, of a searchable type and not `high`, with no `relations`, not stored in a derived
-shadow by its label ([labels](../../architecture/labels.md#storing-a-labelled-write)), not
-pinned, not a proposal, no `if_match_sha256`, and a value the row's excerpt holds whole (a
-longer one is chunked, and waits) answers once its row is stored, under the Postgres
-authority once it is committed: `conflict_verdict` is `pending`, `peers` and `next` are
+`memory.set` of a new key (no version of it its caller is served), or under ClickHouse alone
+of a key's next value, of a searchable type and not `high`, with no `relations`, not stored
+in a derived shadow by its label
+([labels](../../architecture/labels.md#storing-a-labelled-write)), not pinned, not a
+proposal, no `if_match_sha256`, and a value the row's excerpt holds whole (a longer one is
+chunked, and waits) answers once its row is stored, under the Postgres authority once it is
+committed: `conflict_verdict` is `pending`, `peers` and `next` are
 empty, and the row has no search document yet. `memory.get` by key reads it at once. A write
 over a key's live value also stores a stub of its document with no vector, so until its
 document is stored a search serves neither value of the key rather than the replaced one; a
@@ -282,9 +283,21 @@ document is in and, when the step stores none, until the key is written again or
 `memory.reindex` runs with `force`, since the embedding worker passes over a key whose
 document holds the row's content. When the stub cannot be stored the write still answers,
 names `memory.set: replaced_value_served` in `degraded`, and the replaced value serves until
-the document is stored (after a hard stop, see below). The blacklist, the erased-content,
-review-rule, protection and required-suite refusals and a pinned key still answer on the
-request.
+the document is stored (after a hard stop, see below). A key whose only live version, under
+the name the row lands in, is one the caller's
+[labels](../../architecture/labels.md#one-current-version-per-key) hide is a new key to the
+request in either store: the row is stored over that hidden version, and the request sends,
+counts and answers what a write at a new key does, but for a `version` two above the hidden
+one's when that one's writer's clock ran ahead, so that the row replaces it. The step sends
+the stub over the hidden version's document beside the row's embed and before the row's
+document (under the Postgres authority once the row is published), as private work, so a
+stub that fails names nothing in `degraded`. Until it is in, the replaced value serves the
+hidden version's readers, and a stub that is not stored leaves it serving as one that fails
+above does. A hidden version under the key's other name is tombstoned after the answer,
+as the process's work, which the request neither waits for nor counts
+([one current version per key](../../architecture/labels.md#one-current-version-per-key)).
+The blacklist, the erased-content, review-rule, protection and required-suite refusals and
+a pinned key still answer on the request.
 
 Who waits:
 
@@ -959,6 +972,11 @@ but a `definition` that has a live peer of its type at cosine 0.60 or more, or w
   `action: nothing` and `reason: different_values`.
 - A less certain judgement leaves the pair alone. So does an update or a contradiction
   between two sessions of the anonymous user `-` (an agent's sessions are separate tasks).
+  When the two memories already flag each other, the resolver can record
+  `action: nothing` with a reason. `low_confidence` means the result fell below the
+  threshold. `different_sessions` means the claims may belong to separate tasks.
+  `different_fact` means the comparison did not establish the same subject and
+  property. In **Conflicts**, open the pair to see what to check.
 
 The judge sees when each note's statement holds and which session it comes from.
 A count and a duration can both apply. For example, a service can retry 12 times and
@@ -1064,9 +1082,9 @@ what happened to each memory. It can be waiting for the resolver, still open aft
 or flagged by similarity alone. The card stays hidden when every count is zero.
 The resolver can skip a pinned memory or reach its retry limit. Even when it compared
 two memories, it may have skipped another pair involving the same memory.
-A comparison can also leave no saved decision. If the resolver lacks confidence
-to act, both memories can stay open after the pass. A missing comparison alone
-cannot tell you which of these happened.
+A saved comparison can explain why both memories stayed open. If the model
+omitted a pair, the resolver has no answer to record for it. A missing
+comparison alone cannot tell you what happened.
 
 **Show resolver suggestions** looks for saved comparisons of the loaded pairs.
 If the check finishes with no bulk update, open a pair to see the reason beside
@@ -1105,10 +1123,11 @@ If A names B and you cannot find B in the queue, check the remaining pages.
 B may already be settled. Under Postgres a recent write can also reach the queue
 one memory at a time. Even the count can agree with the shorter list.
 A token limited to one person can list that person's conflicts. Suggestions
-and decisions require a token with namespace access. For advice through HTTP
-or the command line, call `conflicts.propose_revision` with the `memory_id`.
-This operation is unavailable over MCP. It reads the committed versions on
-Postgres and changes nothing.
+and decisions require a token with namespace access. A viewer can ask for
+advice through HTTP, the command line or `loom_op` over MCP. Call
+`conflicts.propose_revision` with the `memory_id` from `conflicts.list`.
+This reads the committed versions on Postgres and changes nothing.
+The advice uses pins and keys. It can differ from a saved resolver judgement.
 It skips sensitive values that require a read by key. To check the queue again,
 start `conflicts.list` on the first page with `fresh=true`. A fresh read still
 shows only published rows. Check that both memories name each other before
@@ -1343,6 +1362,20 @@ that name one another in a ring, as updates that exchange texts at the same mome
 them, and takes a ring whole even past its `limit`. `namespace.validate` reports the same
 rows as `orphan_duplicates`.
 
+A restore can leave the same ID under two writers in one namespace.
+`memory.dedup_list` names the affected IDs in `ambiguous_ids` and leaves
+`bulk_revision` empty for that group. The dashboard leaves that group out of cleanup.
+Check the writer, user and session in Memories. If either ID matches
+several live records, or the copy points to itself, `memory.dedup_resolve`
+returns 409 `DEDUP_AMBIGUOUS_ID`. A missing pair returns 404
+`DEDUP_PAIR_NOT_FOUND`.
+
+Pass the selected copy’s `pair_revision` as `if_match_pair` in
+`memory.dedup_resolve` to decide only the two versions you saw. If the
+version, writer, user, session or key changes on either side, the call
+returns 409 `DEDUP_PAIR_CHANGED`. Read the list and compare the pair again. Resolving one copy leaves the other copies’
+revisions usable while the original stays unchanged.
+
 On the Review queue's Duplicates tab, **Review all duplicate memories** previews the
 loaded groups. **Keep the original in each group** keeps the memory that the copies
 point to. **Keep newest in each group** compares when each memory was first saved
@@ -1533,11 +1566,19 @@ The sweep of an `org` or `global` pattern puts them last whatever their namespac
 `memory_protection` says. Once protected rows fill its page, it does not reach a row a
 person stands behind in a namespace whose rule is `off`: add the pattern to that namespace
 with `sweep` to remove it. `loom.memory_drops` counts the rows a sweep removed by
-namespace, so `loom drops` shows what it removed. The sweep runs in ClickHouse
-with RE2, the engine the write path uses, and judges each row's current text once more
-before it tombstones it: a row rewritten in between stays when the pattern no longer
-matches it. `tombstoned`, the `memory.tombstoned` events and the drop rows count the rows
-the sweep deleted and no other. A row that changes under each of its tries stays, and
+namespace, so `loom drops` shows what it removed. Under the ClickHouse authority the
+sweep matches in ClickHouse with RE2, the engine the write path uses. Under the Postgres
+authority it matches the authority's live heads with the write path's own matcher, so a
+row ClickHouse does not hold yet, or still holds deleted after a restore of Postgres
+alone, is matched too ([storage authority](../../architecture/storage-authority.md)).
+Either way it judges each row's current text once more before it tombstones it: a row
+rewritten in between stays when the pattern no longer matches it. `tombstoned`, the
+`memory.tombstoned` events and the drop rows count the rows the sweep deleted and no
+other. A match the caller cannot read, such as a labelled row it does not hold, is
+tombstoned too, with no count, event or drop row, and a sweep's `Server-Timing` and
+ledger row carry no statement figures
+([labels](../../architecture/labels.md#one-current-version-per-key)), so neither says
+whether there were such matches. A row that changes under each of its tries stays, and
 `error` says so: call `blacklist.sweep(pattern_id)` again. A `memory.set` or
 `memory.bulk_set` under way while its key is swept is checked against the patterns again
 before it is stored, so a clean value is kept, as a new memory, and one the pattern

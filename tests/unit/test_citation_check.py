@@ -2089,6 +2089,227 @@ def test_a_check_indexes_a_meeting_once_for_all_its_quotes(monkeypatch: pytest.M
     assert built == [] and all(a._quote_doc_span is None for a in plain.values())
 
 
+def test_a_check_keeps_the_stored_words_each_passage_was_cut_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a found answer asked with its passage does not carry the stored words
+    the passage was cut from: the passage itself where the compared form differs from the
+    text in whitespace alone, with no index of the text built, else a run of the text's
+    whole words whose compared form holds the passage, no wider than the words that hold
+    it, from one index of the text for all its quotes, shared with the place of a
+    meeting's quotes. Fails also when words that cannot be placed or that run past the
+    bound are kept, when an answer asked without its passage carries any, or when a
+    check told to keep none (`stored_words=False`) keeps any or builds an index for
+    them: it builds the one index that places a meeting's quotes, and no other."""
+    from server.knowledge.domain import discussion
+
+    built: list[int] = []
+    raw_index = discussion.raw_index
+
+    def counted(text: str, canonical: str) -> Any:
+        built.append(len(text))
+        return raw_index(text, canonical)
+
+    monkeypatch.setattr(discussion, "raw_index", counted)
+    quotes = ["Redis session cache", "final build drops it", "ship on Tuesday", "not said here"]
+    citing = [_pending(i, quotes[i % 4]) for i in range(50)]
+
+    def found(text: str, **asked: Any) -> list[CitationAnswer]:
+        answers = app._verdicts(citing, text, 3, **asked)
+        kept = [answer for answer in answers.values() if answer.verdict == "found"]
+        assert len(kept) == 38
+        return kept
+
+    lines = (
+        "We keep the Redis session cache for now.",
+        "The final build drops it.",
+        "Then we ship on Tuesday.",
+    )
+    # The compared form differs in a no-break space, a tab and a run of spaces alone.
+    spaced = "\t".join(lines).replace("Redis ", "Redis\u00a0").replace("final ", "final   ")
+    assert compared_text(spaced) == " ".join(lines) != spaced
+    for answer in found(spaced, passages=True):
+        assert answer._passage and answer._passage_source == answer._passage
+    assert built == []
+
+    # One ellipsis: the compared form holds three full stops in its place.
+    apart = " filler" * 2 * matcher.PASSAGE_AROUND
+    folded = f"{lines[0][:-1]}\u2026{apart} {lines[1]}{apart} {lines[2]}"
+    words = " ".join(folded.split())
+    assert compared_text(folded) != words
+    for place in (False, True):
+        built.clear()
+        for answer in found(folded, passages=True, place=place):
+            source = answer._passage_source
+            assert source is not None and f" {source} " in f" {words} "
+            assert answer._passage in compared_text(source)
+            # No wider: the passage's own words, the ellipsis as the text holds it.
+            assert source == answer._passage.replace("...", "\u2026")
+            assert (answer._quote_doc_span is not None) is place
+        assert built == [len(folded)]
+
+    with monkeypatch.context() as unplaced:
+        unplaced.setattr(discussion, "raw_index", lambda text, canonical: None)
+        assert all(a._passage_source is None for a in found(folded, passages=True))
+    with monkeypatch.context() as bounded:
+        bounded.setattr(app, "_STORED_WORDS_MAX", matcher.PASSAGE_AROUND)
+        assert all(a._passage_source is None for a in found(folded, passages=True))
+    assert all(a._passage_source is None and not a._passage for a in found(folded))
+    built.clear()
+    unkept = found(folded, passages=True, stored_words=False)
+    assert all(a._passage and a._passage_source is None for a in unkept) and built == []
+    placed = found(folded, passages=True, stored_words=False, place=True)
+    assert all(a._passage_source is None and a._quote_doc_span is not None for a in placed)
+    assert built == [len(folded)]
+    own = found(spaced, passages=True, stored_words=False, place=True)
+    assert all(a._passage and a._passage_source is None for a in own)
+
+
+# --- the stored words a check asked for passages keeps, by the org's declarations ---
+
+_PLAN_QUOTE = "the plan is the annual one"
+# One text differs from its compared form in a tab and a run of spaces alone; the other
+# holds an ellipsis, which the compared form spells as three full stops.
+_PLAN_TEXTS = {
+    "whitespace": "Billing:\tthe plan   is the annual one. It renews in March.",
+    "ellipsis": "Billing\u2026 the plan is the annual one. It renews in March.",
+}
+# The two callers that ask for passages: the quotes of a plan as it is checked (`quote`),
+# and the tokens a row keeps, checked again for a reader (`token`).
+_PASSAGE_CHECKS = pytest.mark.parametrize(
+    ("entry", "text"),
+    [
+        pytest.param(entry, text, id=f"{entry}-{name}")
+        for entry in ("quote", "token")
+        for name, text in _PLAN_TEXTS.items()
+    ],
+)
+
+
+async def _passage_check(
+    entry: str, text: str, docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> tuple[CitationAnswer, CitationAnswer, list[int]]:
+    """One check asked for the passage of `_PLAN_QUOTE` in `text`: its answer, the answer
+    `_verdicts` gives with the stored words kept, and the indexes of the text the check
+    built. The check answers `found` with the passage and quote spans `_verdicts` cut."""
+    from server.knowledge.app import citation_passage
+    from server.knowledge.domain import discussion
+
+    kept = app._verdicts([_pending(0, _PLAN_QUOTE, revision=1)], text, 1, passages=True)[0]
+    # The passage itself, or the text's words with the ellipsis as the text holds it.
+    assert kept._passage and kept._passage_source == kept._passage.replace("...", "\u2026")
+    docs.put("doc", text)
+    docs.install(monkeypatch)
+    cited = _input(_cite(quote=_PLAN_QUOTE)).citations
+    references = await app.cite(ORG, NS, cited)
+    built: list[int] = []
+    raw_index = discussion.raw_index
+
+    def counted(content: str, canonical: str) -> Any:
+        built.append(len(content))
+        return raw_index(content, canonical)
+
+    monkeypatch.setattr(discussion, "raw_index", counted)
+    if entry == "quote":
+        [answer] = (await app.check_citations(ORG, NS, cited, passages=True)).citations
+    else:
+        [(answer, _, _)] = await citation_passage.passages(ORG, NS, references)
+    assert answer.verdict == "found"
+    assert (answer._passage, answer._quote_spans) == (kept._passage, kept._quote_spans)
+    return answer, kept, built
+
+
+@_PASSAGE_CHECKS
+async def test_a_check_of_an_org_that_declares_no_field_class_keeps_no_stored_words_and_builds_no_index(
+    entry: str, text: str, docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a check asked for passages, in an org that declares no field class,
+    keeps the stored words a passage was cut from or builds an index of the text for
+    them: a mask of a field class is their one reader, and such an org masks nothing.
+    The answer carries None, never the passage's own text."""
+    answer, _, built = await _passage_check(entry, text, docs, monkeypatch)
+    assert answer._passage_source is None and built == []
+
+
+@_PASSAGE_CHECKS
+async def test_a_check_keeps_the_stored_words_where_any_namespace_of_the_org_declares_a_field_class(
+    entry: str, text: str, docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a check asked for passages keeps no stored words in an org that
+    declares a field class, here in a namespace the check does not read: the
+    condition is the org's."""
+    from server.core.field_classes import Declaration, OrgClasses
+    from server.knowledge.app import field_masking
+
+    async def declared(org: str) -> OrgClasses:
+        assert org == ORG
+        return OrgClasses.build(
+            [Declaration("b", "customer", "customer_id", "facet:plans/customer")]
+        )
+
+    monkeypatch.setattr(field_masking, "org_classes", declared)
+    answer, kept, built = await _passage_check(entry, text, docs, monkeypatch)
+    assert answer._passage_source == kept._passage_source
+    assert built == ([] if kept._passage_source == kept._passage else [len(text)])
+
+
+@_PASSAGE_CHECKS
+async def test_a_check_keeps_the_stored_words_where_the_declarations_cannot_be_read(
+    entry: str, text: str, docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a check asked for passages raises, or keeps no stored words, where the
+    org's declarations cannot be read: the check answers, and the mask that follows
+    reads the declarations itself."""
+    from server.core.field_classes import OrgClasses
+    from server.knowledge.app import field_masking
+
+    async def unread(org: str) -> OrgClasses:
+        raise field_masking.FieldClassesUnavailable()
+
+    monkeypatch.setattr(field_masking, "org_classes", unread)
+    answer, kept, built = await _passage_check(entry, text, docs, monkeypatch)
+    assert answer._passage_source == kept._passage_source
+    assert built == ([] if kept._passage_source == kept._passage else [len(text)])
+
+
+async def test_a_check_reads_the_declarations_once_and_only_with_a_passage_to_cut(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a check asked for passages reads the org's declarations more than
+    once or after its first text read, and when a check that cuts no passage reads
+    them: one asked without passages, and one asked for passages that compares no
+    document."""
+    from server.core.field_classes import OrgClasses
+    from server.knowledge.app import field_masking
+
+    docs.put("doc")
+    docs.put("doc", namespace="team")
+    ch = docs.install(monkeypatch)
+    _refuse(monkeypatch)
+    reads: list[int] = []
+
+    async def counted(org: str) -> OrgClasses:
+        assert org == ORG
+        reads.append(len(ch.statements(TEXT_SQL)))
+        return OrgClasses()
+
+    monkeypatch.setattr(field_masking, "org_classes", counted)
+    cited = _input(_cite(), _cite(namespace="team")).citations
+    out = await app.check_citations(ORG, NS, cited, passages=True)
+    assert [c.verdict for c in out.citations] == ["found", "found"]
+    # One read for the two documents, with no text read before it.
+    assert reads == [0] and len(ch.statements(TEXT_SQL)) == 2
+
+    reads.clear()
+    assert (await app.check_citations(ORG, NS, cited)).verdict_counts["found"] == 2
+    references = await app.cite(ORG, NS, cited)
+    assert [a.verdict for a in await app.recheck_pointers(ORG, NS, references)] == ["found"] * 2
+    absent = _input(_cite(key="absent")).citations
+    out = await app.check_citations(ORG, NS, absent, passages=True)
+    assert [c.reason for c in out.citations] == ["missing"]
+    assert reads == []
+
+
 def test_only_a_found_quote_of_a_meeting_is_placed() -> None:
     """`_cited_span` records the stored address, revision and served link and date of a
     found meeting quote, and nothing when the check passes no discussion kind."""

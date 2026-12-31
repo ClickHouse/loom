@@ -1,7 +1,7 @@
 [project]
 name = "clickhouse-loom-server"
-version = "1.4.1"
-description = "ClickHouse Loom: memory for coding agents, linked to your code. The server stores shared memory, a code index, documents, decision records, and run history in ClickHouse. A team runs the image (ghcr.io/clickhouse/loom); one user with no Docker runs Loom Lite (clickhouse-loom-lite), which installs this wheel."
+version = "1.5.0"
+description = "ClickHouse Loom is the context plane for coding agents: memory, code and docs linked on one self-hosted ClickHouse server. A lesson that names a function or file is flagged when that code changes. A team runs the image (ghcr.io/clickhouse/loom). One user with no Docker runs Loom Lite (clickhouse-loom-lite), which installs this wheel."
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES"]
@@ -310,6 +310,7 @@ markers = [
   "pinned_holders: a unit test that runs or answers the read of the pinned row that holds a write's key (off by default in unit)",
   "document_drafts: a unit test that runs the reads of loom.document_drafts (off by default in unit)",
   "legal_holds: a unit test that runs the read of a namespace's active legal holds (off by default in unit)",
+  "erasure_hold: a unit test that runs a write's read of the erasure ledger before it stores a document, a working-memory block or a conversation turn (off by default in unit)",
   "retirement_records: a unit test that runs the writes of the removal records a source's retirement makes (off by default in unit)",
   "source_controls: a unit test that runs the statements of a source's retention, change, governance, card and unread rows (off by default in unit)",
   "authority_copy: a unit test of an erasure or a redaction reaching a `loom authority migrate` pre-copy (off by default in unit)",

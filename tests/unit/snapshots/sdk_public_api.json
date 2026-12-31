@@ -2602,6 +2602,10 @@
               "body",
               "options"
             ],
+            "embedding_endpoint": [
+              "body",
+              "options"
+            ],
             "export_ontology": [
               "body",
               "options"
@@ -2671,6 +2675,10 @@
               "options"
             ],
             "scim_revoke": [
+              "body",
+              "options"
+            ],
+            "set_embedding_endpoint": [
               "body",
               "options"
             ],
@@ -3662,6 +3670,7 @@
           "token_budget",
           "top_k",
           "snippet_chars",
+          "overflow_pointers",
           "mode",
           "startup_pins_only",
           "include_knowledge",
@@ -3819,6 +3828,8 @@
           "memory_id",
           "action",
           "if_match_sha256",
+          "if_version",
+          "if_record_version",
           "outcome",
           "reasoning",
           "alternatives",
@@ -3990,6 +4001,9 @@
               "body"
             ],
             "discard_model_configuration": [
+              "body"
+            ],
+            "embedding_endpoint_set": [
               "body"
             ],
             "events_tail": [
@@ -4686,7 +4700,8 @@
           "canonical_id",
           "duplicate_id",
           "decision",
-          "confirm_canonical_key"
+          "confirm_canonical_key",
+          "if_match_pair"
         ],
         "delete": [
           "memory_key",

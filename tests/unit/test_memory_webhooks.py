@@ -1056,7 +1056,7 @@ async def test_dedup_resolve_announces_the_side_it_tombstones(
     }
 
     async def served(org: str, namespace: str, ids: list[str], *a: Any, **k: Any) -> Any:
-        return {memory_id: rows[memory_id] for memory_id in ids}
+        return {memory_id: rows[memory_id] for memory_id in ids}, set()
 
     async def tombstone(org: str, memory_id: str, **k: Any) -> list[dict[str, Any]]:
         return [memory_change(rows[memory_id], 42)]
@@ -1149,7 +1149,7 @@ async def test_a_move_that_keeps_a_redirect_announces_the_source_revised(
     monkeypatch.setattr(memory_repo, "insert_versions_over_heads", noop)
     monkeypatch.setattr(memory_repo, "embedding_mirror_for_keys", noop)
     monkeypatch.setattr(memory_repo, "restamp_embedding_rows", noop)
-    await move._redirect_source(_memory_row("old/key"), "dest-id", ch=None)
+    await move._redirect_source(_memory_row("old/key"), "dest-id", ch=None, dest=None)
     assert _events(announced) == {("memory.revised", "old/key")}
 
 

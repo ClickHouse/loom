@@ -30,8 +30,17 @@ postgres_authority = pytest.mark.skipif(
 )
 
 
-def _post(base: str, token: str, op: str, body: dict[str, Any], request_id: str) -> Any:
-    r = httpx.post(
+def _post(
+    base: str,
+    token: str,
+    op: str,
+    body: dict[str, Any],
+    request_id: str,
+    *,
+    client: httpx.Client | None = None,
+) -> Any:
+    post = client.post if client else httpx.post
+    r = post(
         f"{base}/v1/{op}",
         json=body,
         headers={"Authorization": f"Bearer {token}", "X-Request-Id": request_id},
@@ -204,12 +213,14 @@ async def test_a_queued_capture_answers_on_its_inbox_entry_and_lands_in_a_step(
         "tool_name": "Bash",
         "tool_input": {"command": "ls"},
     }
-    # An org's first call reads what its later calls find cached.
-    first = _post(control_plane_url, token, "observe.record", body, f"wt-{uuid.uuid4().hex[:16]}")
-    request_id = f"wt-{uuid.uuid4().hex[:16]}"
-    sent = naive_utc_now()
-    body["tool_input"] = {"command": "pwd"}
-    out = _post(control_plane_url, token, "observe.record", body, request_id)
+    # The cache is per process. Reuse the connection to measure the worker we warmed.
+    with httpx.Client() as client:
+        warm = f"wt-{uuid.uuid4().hex[:16]}"
+        first = _post(control_plane_url, token, "observe.record", body, warm, client=client)
+        request_id = f"wt-{uuid.uuid4().hex[:16]}"
+        sent = naive_utc_now()
+        body["tool_input"] = {"command": "pwd"}
+        out = _post(control_plane_url, token, "observe.record", body, request_id, client=client)
     assert (first["queued"], out["queued"]) == (True, True)
 
     async def landed() -> dict[str, dict[str, Any]] | None:

@@ -67,7 +67,7 @@ import { RUNS_SERVED_THIS } from "../lib/runsWords";
 import { PageLink } from "../components/PageLink";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { useMedia } from "../lib/useMedia";
-import { useOpReason } from "../lib/useOpReason";
+import { RetryNamespaceAccess } from "../components/RetryNamespaceAccess";
 import { useRowNav } from "../lib/useRowNav";
 import { useUrlParam } from "../lib/useUrlParam";
 import { AnswerText, inline } from "./assistant/AnswerText";
@@ -199,6 +199,7 @@ function SkillList() {
   const [builtinOnly, setBuiltinOnly] = useState(false);
   // Which namespaces are read, which state a skill is in, and whether its latest revision
   // is a draft: each is sent with the read, so it covers what the server holds.
+  const filters = useRef<HTMLFieldSetElement>(null);
   const [within, setWithin] = useState<(typeof SCOPES)[number]>("this");
   const [state, setState] = useState<(typeof STATE_FILTERS)[number]>("all");
   const [draftOnly, setDraftOnly] = useState(false);
@@ -388,15 +389,21 @@ function SkillList() {
         value={within}
         onSelect={(value) => setWithin(oneOf(SCOPES, value) ?? "this")}
         triggerProps={{ "aria-label": "Namespace" }}
+        useFullWidthItems
+        itemCharacterLimit="calc(100vw - 2rem)"
         className="w-auto max-w-full"
       >
-        <Select.Item value="this">{identity.namespace} only</Select.Item>
+        <Select.Item value="this" className="[&_span]:whitespace-normal [&_span]:wrap-anywhere">
+          <span>{identity.namespace} only</span>
+        </Select.Item>
         <Select.Item value="all_mine">All namespaces</Select.Item>
       </Select>
       <Select
         value={state}
         onSelect={(value) => setState(oneOf(STATE_FILTERS, value) ?? "all")}
         triggerProps={{ "aria-label": "State" }}
+        useFullWidthItems
+        itemCharacterLimit="calc(100vw - 2rem)"
         className="w-auto"
       >
         <Select.Item value="all">Any state</Select.Item>
@@ -435,6 +442,13 @@ function SkillList() {
     });
   // The namespaces a fork may go to, read once for the list: each row leaves its own out.
   const writable = forkTargets(whoami, roleRead.rows, "", identity.namespace);
+  const copyReason = (row: SkillRow) =>
+    forkReason(
+      row,
+      roleRead,
+      whoami,
+      writable.filter((n) => n !== row.namespace),
+    );
   const menu = (row: SkillRow): RowMenuItem[] => [
     {
       label: "Edit…",
@@ -445,12 +459,7 @@ function SkillList() {
     {
       label: "Copy to namespace…",
       icon: "share-network",
-      reason: forkReason(
-        row,
-        roleRead,
-        whoami,
-        writable.filter((n) => n !== row.namespace),
-      ),
+      reason: copyReason(row),
       onSelect: () => setForking({ namespace: row.namespace, name: row.name }),
     },
     {
@@ -469,6 +478,7 @@ function SkillList() {
   ];
   const builtin = shown?.skills.filter((r) => r.kind === "builtin") ?? [];
   const held = shown?.skills.filter((r) => r.kind !== "builtin") ?? [];
+  const published = held.find((row) => row.state === "published");
   const count =
     current && shown === current && current.error === null && current.total !== null && current.skills.length > 0
       ? skillCount(current.skills.length, current.total, builtin.length, !!current.nextCursor)
@@ -477,6 +487,7 @@ function SkillList() {
   return (
     <PageContainer>
       {header(true)}
+      <RetryNamespaceAccess key={identity.namespace} read={roleRead} namespace={identity.namespace} />
       <p className="mb-3 text-sm text-text-muted wrap-anywhere">
         Publishing makes a skill available to sessions. It does not install files on a device or schedule a job.
       </p>
@@ -493,7 +504,7 @@ function SkillList() {
         </ListToolbarSearch>
       </ListToolbar>
       {/* A long namespace can fill the toolbar. Keep the filters in one place as results change. */}
-      <fieldset aria-label="Skill filters" className="mb-3 flex min-w-0 flex-wrap items-center gap-2">
+      <fieldset ref={filters} aria-label="Skill filters" className="mb-3 flex min-w-0 flex-wrap items-center gap-2">
         {filter}
       </fieldset>
       {!holdsSkills && (
@@ -530,11 +541,40 @@ function SkillList() {
             title={offeredBelow ? "No skills saved in this namespace" : "No published skills in this namespace"}
             description={
               offeredBelow
-                ? `A skill is a folder of instructions an agent loads by its description. Choose All namespaces to find a skill elsewhere. You can copy a published skill into this namespace.${signInOff(whoami) ? ` ${STAYS_DRAFT}` : ""}`
-                : "Choose All namespaces to find a published skill elsewhere. A writer or admin can copy one into this namespace."
+                ? `A skill is a folder of instructions an agent loads by its description. You can copy a published skill from another namespace as a draft.${signInOff(whoami) ? ` ${STAYS_DRAFT}` : ""}`
+                : "Browse published skills from your other namespaces. A writer or admin can copy one into this namespace."
             }
             action={offeredBelow ? { label: "New skill", onClick: newSkill } : undefined}
+            actions={
+              <Button
+                type="secondary"
+                htmlType="button"
+                onClick={() => {
+                  setWithin("all_mine");
+                  filters.current?.querySelector<HTMLButtonElement>('button[aria-label="Namespace"]')?.focus();
+                }}
+              >
+                Browse all namespaces
+              </Button>
+            }
           />
+        </div>
+      )}
+      {within === "all_mine" && current && current === shown && held.length > 0 && (
+        <div className="mb-3 space-y-1 text-sm text-text-muted">
+          {published && (
+            <p className="m-0">
+              {held.some((row) => copyReason(row) === null)
+                ? "To copy a published skill, open More actions on its row and choose Copy to namespace. The copy starts as a draft. The original stays in place."
+                : copyReason(published)}
+            </p>
+          )}
+          {held.some((row) => row.open_draft && writable.some((n) => n !== row.namespace)) && (
+            <p className="m-0">
+              For a draft, use a browser that supports folder selection. Switch to the destination namespace and choose
+              Import a folder to upload the original files.
+            </p>
+          )}
         </div>
       )}
       {shown && shown.skills.length > 0 && (
@@ -747,8 +787,10 @@ function SkillPage({ address }: { address: string }) {
   const [refused, setRefused] = useState<unknown>(null);
   // Move focus when the reviewer jumps to Decision or its controls change.
   const [toDecision, setToDecision] = useState(false);
-  const saveReason = useOpReason("skill.save", namespace);
-  const forkAgainReason = useOpReason("skill.fork", namespace);
+  const roleRead = useNamespaceRoleRead(namespace);
+  const whoami = useStore((s) => s.whoami);
+  const saveReason = callReason("skill.save", roleRead, whoami, namespace);
+  const forkAgainReason = callReason("skill.fork", roleRead, whoami, namespace);
   // The record time the page reads a namespace's skill at (`?known_as_of=`); a built-in
   // has no recorded history.
   const [time, setTime] = usePastTime();
@@ -941,6 +983,7 @@ function SkillPage({ address }: { address: string }) {
         )}
         <StaleBadges codes={staleCodes} />
       </PageHeader>
+      {detail && team && <RetryNamespaceAccess key={namespace} read={roleRead} namespace={namespace} />}
       <StaleMeanings codes={staleCodes} className="mb-3" />
       {forkAgain && (
         <div className="mb-3">

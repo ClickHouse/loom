@@ -3307,8 +3307,9 @@ async def handle_knowledge_source_inspect(
 async def _fill_inspected_sync(
     src: KnowledgeSource, output: KnowledgeSourceInspectOutput, detail: dict[str, Any]
 ) -> None:
-    """Inspect's two reads of its sync block: the live copies a withheld source holds, and
-    the container past the health's bound longest."""
+    """What inspect adds to its sync block: the live copies a withheld source holds (one
+    statement, `count_assigned_copies`, sent for a withheld source alone) and the container
+    past the health's bound longest, worked out from `detail` with no read."""
     if output.sync.copies_withheld is not None:
         output.sync.copies_withheld = await store.count_assigned_copies(
             src.org, src.namespace, src.source_id
@@ -3483,11 +3484,16 @@ async def _served_documents(src: KnowledgeSource) -> list[dict[str, Any]]:
     (`store.source_documents`), less those a read leaves out for the caller: a source
     withheld past its deletion bound (`copy_freshness.served`) and a row the caller's label
     condition hides (`documents.label_hidden`). Every reader of the namespace calls
-    inspect, so it names no document a search would not serve them."""
+    inspect, so it names no document a search would not serve them. The documents read
+    takes every row under the source's tag whatever label columns it carries, so the
+    request holds its store figures back by the target's scope and the org before it
+    (`documents.judged_scope`)."""
+    scope = await documents_repo.judged_scope(src.org, src.namespace)
     docs = await store.source_documents(src.org, src.namespace, domain.source_tag(src.name))
     uris = [str(d.get("source_uri") or "") for d in docs]
     served = await copy_freshness.served(src.org, src.namespace, uris)
-    kept = set(served) - await documents_repo.label_hidden(src.org, src.namespace, served)
+    hidden = await documents_repo.label_hidden(src.org, src.namespace, served, scope=scope)
+    kept = set(served) - hidden
     return [d for d, uri in zip(docs, uris, strict=True) if uri in kept]
 
 
@@ -8941,8 +8947,9 @@ def _added_switch(input: KnowledgeSourceAddInput, response: Mapping[str, Any]) -
 
 
 def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> dict[str, Any]:
-    """What an add's audit row records: the source as stored, never the
-    credential. `loom.audit_log` outlives the source and must hold no secret."""
+    """What an add's audit row records: the source as stored, its items as
+    `source_items_view.audit_items` names them, never the credential. `loom.audit_log`
+    outlives the source and must hold no secret."""
     tier = {**({} if input.tier is None else {"tier": input.tier}), **_override_audit()}
     if input.credential_mode == "crawl":
         return {
@@ -8972,7 +8979,7 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
         "namespace": input.namespace,
         "name": response["name"],
         "kind": response["kind"],
-        "items": response["items"],
+        "items": source_items_view.audit_items(response, "items"),
         "include": response["include"],
         "config": response["config"],
         "mine_decisions": _added_switch(input, response),
@@ -9026,7 +9033,8 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
 
 
 def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any) -> dict[str, Any]:
-    """Which source changed and the items added and removed, never the credential."""
+    """Which source changed and the items added and removed
+    (`source_items_view.audit_items`), never the credential."""
     if input.derivation is not None:  # sent alone (`_require_derivation_alone`)
         return {
             "org": input.org,
@@ -9107,8 +9115,8 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
         "org": input.org,
         "namespace": input.namespace,
         "name": response["name"],
-        "added": response["added"],
-        "removed": response["removed"],
+        "added": source_items_view.audit_items(response, "added"),
+        "removed": source_items_view.audit_items(response, "removed"),
         "include": response["include"] if input.include is not None else None,
         "mine_decisions": input.mine_decisions,
         **({} if input.recording_links is None else {"recording_links": input.recording_links}),

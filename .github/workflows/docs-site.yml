@@ -13,10 +13,6 @@ on:
       - "llms.txt"
       - "llms-install.md"
       - "scripts/docs_site/**"
-      - "scripts/codegen/page_summary.py"
-      - "scripts/__init__.py"
-      - "scripts/i18n/__init__.py"
-      - "scripts/i18n/site.py"
       - ".github/workflows/docs-site.yml"
   workflow_dispatch:
 

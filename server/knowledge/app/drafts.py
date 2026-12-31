@@ -44,6 +44,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import sha256_document_text
+from server.core.pg_lease import PublicationPending, answered
 from server.core.repo_base import _CHClient
 from server.knowledge.api.models_anchors import (
     DerivedFromIn,
@@ -904,7 +905,11 @@ async def get_reads(
     server's where it alone withholds the draft `draft_id` names. Another author's code
     draft named to a caller who does not write the namespace reads the repository
     registry: on its trunk a reader reads it, and a registry not read yet withholds it
-    (closed), the server's too."""
+    (closed), the server's too. Under a native withhold the withhold's tags read takes
+    every row at the address whatever label columns it carries, and a withheld address
+    skips `label_hidden`: its one caller, `knowledge.get`, holds the request's store figures
+    back by the target's scope and the org before it starts this
+    (`document_reads._current_answer`)."""
     now = naive_utc_now_ms()
     actor = document_rules.review_actor()
     withheld = await copy_freshness.hidden(org, namespace, source_uri)
@@ -1658,7 +1663,15 @@ async def _publish_claimed(
         for r in rows
         if r.draft_id != draft.draft_id and drafts.effective_state(r, live) == "open"
     ]
-    result = await writes.commit_text(prepared)
+    unpublished: PublicationPending | None = None
+    try:
+        result = await writes.commit_text(prepared)
+    except PublicationPending as e:
+        if e.unapplied is not None:  # its repeat finds the publish landed, and links it again
+            raise e.unapplied from e
+        if not isinstance(e.answer, writes.CommitResult):
+            raise
+        result, unpublished = e.answer, e
     if isinstance(result, write_outcome.Settled):  # a writer without the claim moved the head
         raise _settled(draft, result)
     assert isinstance(result, writes.CommitResult)  # a publish is never judged a draft
@@ -1673,7 +1686,8 @@ async def _publish_claimed(
         revision=result.revision,
     )
     await store.insert([row])
-    return _answer("published", row, after, result.anchors.marks_cleared, outdates)
+    answer = _answer("published", row, after, result.anchors.marks_cleared, outdates)
+    return answered(answer, unpublished)
 
 
 def _relinks(draft: DraftRow, settled: write_outcome.Settled) -> bool:

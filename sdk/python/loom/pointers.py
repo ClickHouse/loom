@@ -616,11 +616,22 @@ _LETTERS_OR_DIGITS = re.compile(r"[A-Za-z]+|[0-9]+")
 _WORD = "A-Za-z0-9_"
 
 
-def _intent_lexemes(query: str) -> list[str]:
-    """The index's lexemes of a query that can say what it asks for: each identifier,
-    then its snake_case, camelCase and letter-digit parts when it has several,
-    lowercased, two characters or more, in first-seen order; of a long query, the
-    opening ones."""
+_CI_REPORT = re.compile(
+    r"^(?:\[ci(?= (?:crash|error|failure)\][ \t]+\S)"
+    r"|(?=[^.!?\r\n]*\blocally,? (?:but|yet) )"
+    r"[^.!?\r\n]*\b(?:in|on) ci(?=[.!][ \t]+(?:how|what|when|where|which|why)\b))",
+    re.IGNORECASE | re.ASCII,
+)
+_CI_TOPIC = re.compile(
+    r"^_*(?:(?:re|unit|doc|py|g|conf|server|client)?test|"
+    r"(?:ci|jobs?|builds?|stages?|steps?|actions?|checks?|logs?|runners?|pipelines?|"
+    r"suites?|harness(?:es)?|workflows?|specs?|assertions?|mocks?|coverage|"
+    r"jest|vitest|mocha|junit|rspec|cypress|playwright|e2e)_*$)"
+)
+
+
+def _lexemes(query: str) -> list[str]:
+    """The index's lexemes in first-seen order, including identifier parts."""
     seen: dict[str, None] = {}
     for ident in _IDENTIFIER.findall(query):
         parts = [
@@ -632,8 +643,25 @@ def _intent_lexemes(query: str) -> list[str]:
         for token in (ident, *(parts if len(parts) > 1 else ())):
             if len(token) >= 2:
                 seen.setdefault(token.lower())
-    found = list(seen)
+    return list(seen)
+
+
+def _intent_lexemes(query: str) -> list[str]:
+    """Keep all test words in the opening when deciding whether to spend another search."""
+    found = _lexemes(query)
     return found[:INTENT_HEAD_LEXEMES] if len(found) > LONG_QUERY_LEXEMES else found
+
+
+def _pointer_lexemes(query: str) -> list[str]:
+    found = _lexemes(query)
+    if len(found) > LONG_QUERY_LEXEMES:
+        return found[:INTENT_HEAD_LEXEMES]
+    if "ci" in found and (report := _CI_REPORT.match(query)):
+        end = report.end()
+        rest = _lexemes(query[: end - 2] + query[end:])
+        if not any(_CI_TOPIC.match(word) for word in rest):
+            found.remove("ci")
+    return found
 
 
 def _names_definition(text: str, unit: Mapping[str, Any]) -> bool:
@@ -746,7 +774,7 @@ def _places(
     `text` names it; else what ranks first of the range and the ranges inside it. What
     that chose, when it is over `LONG_RANGE_LINES` and the answer holds a range inside
     it, gives way to the first-ranked of those, and that one in turn."""
-    lexemes = _intent_lexemes(query)
+    lexemes = _pointer_lexemes(query)
     tests = any(word in TEST_WORDS for word in lexemes)
     docs = any(word in DOC_WORDS for word in lexemes)
     seen: set[str] = set()

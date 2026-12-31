@@ -19,6 +19,7 @@ from unittest.mock import ANY, AsyncMock
 
 import pytest
 
+from server.llm.embedding_route import Stored
 from server.memory.store import (
     SESSION_SUMMARY_PERSISTED_COLS,
     build_session_summary_row,
@@ -145,7 +146,9 @@ async def test_digest_contains_only_committed_current_sources(writer: Any) -> No
     assert row["derived_from"] == ["known"]
     assert "retired transcript fact" not in str(row)
     assert row["run_id"] == "run"
-    writer.vector.assert_awaited_once_with(ANY, "current fact", path="memory")
+    writer.vector.assert_awaited_once_with(
+        ANY, "current fact", path="memory", stored=Stored("o", "n")
+    )
     writer.link.assert_awaited_once()
 
 

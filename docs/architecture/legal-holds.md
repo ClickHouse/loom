@@ -69,19 +69,35 @@ the hold is already gone.
 
 Under the Postgres authority a read by address (the refusal of a delete, a move, a retag or
 a retirement, a sync turn's retirements, a source's thread retention and its rolling purges
-and stamps, the attribution opt-out, a person's erasure, its preview and its purge of the
-decisions just mined from a held document, `speaker_saga.after_mined`) also counts the
-`source:<name>` tags of the head committed in Postgres at the address, published to
-ClickHouse or not, live or deleted (`legal_holds.held_documents`,
-`legal_holds.assert_not_held`): such a read takes a document as held when either head
-carries a held source's tag.
+and stamps, the retired-version purge, the attribution opt-out, a person's erasure, its
+preview and its purge of the decisions just mined from a held document,
+`speaker_saga.after_mined`) also counts the `source:<name>` tags of the head committed in
+Postgres at the address, published to ClickHouse or not, live or deleted
+(`legal_holds.held_documents`, `legal_holds.assert_not_held`): such a read takes a document
+as held when either head carries a held source's tag.
 
 A write that would drop a held document's `source:<name>` tag (`knowledge.add`,
 `knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`, `knowledge.ingest`,
 and a `knowledge.move` whose copy replaces a deleted document at its destination) is
 refused like a delete, since the hold would stop covering it. Each checks before it
-claims the source and again under the claim. An ingest job whose publish would drop the
-tag fails with `error_code` `legal_hold`, worded for any reader of the job's status.
+claims the source and again under the claim. A `knowledge.add`, a `knowledge.upsert`,
+or a `knowledge.bulk_add` entry written alone checks a document its caller isn't served
+against the target's holds, which it reads before it claims the address whatever the
+address holds, and reads again under the claim once it reaches its commit
+([one current version per key](labels.md#one-current-version-per-key)). Such a write that
+would remove a held document under the other name of its address, the namespace or its
+derived shadow, is refused once it has passed the checks of what it sends (an original
+that is no base64, the store's row check, a required suite, the org's documents limit)
+and its text is chunked, before it stores anything or embeds: 423 when its caller is
+served that document, as a delete of it is (to a namespace admin it names the holds),
+and 422 `row_key_held` when it isn't. A hold placed since the write first read the
+holds, found in the holds it reads under its claim, refuses it there before it stores
+anything. One that removes nothing, an `unchanged` write, a guarded `conflict` or a
+draft, isn't refused for it, nor is one those checks refuse, unless it lands in the
+shadow, where a person's kept version is stored, and its caller is served no live
+document there: then a held target document that it isn't served refuses every write
+422 `row_key_held`, as a hidden kept version does. An ingest job whose publish would drop
+the tag fails with `error_code` `legal_hold`, worded for any reader of the job's status.
 
 ### In the namespace's mirror
 
@@ -185,7 +201,12 @@ under that document's claims or when the erasures waiting on its address or on t
 would take can't be read: that document stays, and the call keeps the other documents it
 moved (`detail.moved`). A `knowledge.source.held` purge that meets it at its second read
 is an exception too: its decision and the rewritten head stand, and no version of the
-document is deleted ([held values](../features/knowledge.md#held-values)). A source
+document is deleted ([held values](../features/knowledge.md#held-values)). So is a
+`knowledge.bulk_add` call's batch that meets it while it removes the heads its caller is
+not served one at a time, after the store refused their one removal for a single head: it
+stores no row or draft, and the heads it removed alone before stay removed, as after a
+single write that removed them
+([one current version per key](labels.md#one-current-version-per-key)). A source
 worker's commit is another exception: it also answers the code when a hold placed since
 its read kept a copy it reports gone, and for either cause the copies past retention it
 already removed for good stay removed
@@ -194,7 +215,16 @@ that reports revoked access is recorded while the holds are unread: the copies i
 gone are retired with the source's other copies, a retirement that keeps every copy the
 holds might cover. The funnel refuses the tombstone with the same 503; the internal
 callers keep the document. A namespace with more than 200 active holds, which the server
-never writes, also reads as unreadable.
+never writes, also reads as unreadable. A `knowledge.add`, a `knowledge.upsert` over the
+wire, and each `knowledge.bulk_add` entry written alone read the target's holds before
+the claim whatever the address holds, and again under the claim once the write reaches
+its commit; a `knowledge.bulk_add` call's batch, when the caller's label scope leaves out
+rows of the target, reads them before its claims and under them whatever its addresses
+hold. So a hold on a document the caller isn't served is decided after the statements of
+a write at an empty address
+([one current version per key](labels.md#one-current-version-per-key)): while the holds
+can't be read, more than 200 of them included, every such write answers 503 and stores
+nothing.
 
 ## What a hold defers
 
@@ -251,8 +281,10 @@ Three purges delete rows that no tombstone guards, so each reads the active hold
 namespaces it is about to purge (`namespaces_with_active_holds`, one keyed read) and runs
 today's statement where none is active:
 
-- The retired-version purge leaves every retired version of a held address: its
-  statement gains `NOT IN` the held documents in a namespace with an active hold.
+- The retired-version purge leaves every retired version of a held address: in a
+  namespace with an active hold it reads which of a batch's purgeable addresses a hold
+  covers, by address (`legal_holds.held_documents`), after it reads what may go and
+  before it deletes.
 - The old-tombstone purge keeps the parses, anchors and open marks of a held deleted
   document. `loom.document_mark_events` still leaves by its partition TTL, which a hold
   can't stop; it holds no document text.
@@ -351,11 +383,18 @@ sends the 100 oldest of the days asked that no hold covers at the read. A hold p
 a batch's read is seen by the next batch: the window is one chunk of at most 50 rewrites,
 one thread's write, one purge call, one page of stamps, or the stamps of the edges citing
 the addresses a sweep kept. A thread rewritten in a chunk's window is not purged below its
-new head, since the purge call that follows reads the holds again.
+new head, since the purge call that follows reads the holds again. A person's erasure reads
+them the same way: its rewrite step (`speaker.rewrite`) before each page of at most 20
+documents, its purge of versions before each page of at most 500 records, and the release
+runner of the documents its rewrite step listed (`speaker_saga.erase_released`) before each
+page it judges and each purge call of at most 500 addresses. A hold placed after a read is
+seen by the next one: the window is one page of at most 20 documents, one page of at most
+500 records or one purge call of at most 500 addresses.
 
-When the holds can't be read, the org's namespaces of that batch purge nothing and the
-pass notes a failure. The old-tombstone purge and blob GC read them again at their next
-pass; the retired-version purge walks past them and reads them again at its next sweep.
+When the holds can't be read, the org's namespaces of that batch purge nothing and the pass
+notes a failure; a held namespace whose read by address fails purges nothing of that batch
+either. The old-tombstone purge and blob GC read them again at their next pass; the
+retired-version purge walks past them and reads them again at its next sweep.
 The privacy purge of documents raises before the delete of an original it could not
 check and before it reaches `loom.documents`, so it answers no address of the slice done
 and its caller runs the slice again.
@@ -1150,14 +1189,35 @@ source keys under it: what the hold alone kept is erased and unreadable, and the
 pass removes its rows and `held_keys` rows. It then runs the user step on each document
 whose `hold_waits` rows no active hold names any more, and writes the rows' done versions,
 `content_hold_release_page` waiting rows of a namespace a read until they or the pass's time
-run out. A hold whose release fails waits for a later pass, and a shard that cannot be read,
-or a namespace whose holds cannot be read or whose step fails, waits for a later pass, while
-the others run. Each of these is noted on the pass as a failure, except holds that cannot be
-read. A namespace being moved, restored or dropped leaves its holds for a later pass, and a
-pass cut short runs again to the same end. The
+run out. A pass takes the shards, and a shard's namespaces, in an order it draws at random,
+and walks the waiting rows of a namespace with more than a page of them from one picked at
+random, wrapping round once. The rows a hold still names, which every pass reads again, then
+do not keep the walk from the rows after them, and a namespace comes before one whose rows
+outlast the pass in half the passes. A hold whose release fails, a shard that cannot be
+read, and a namespace whose holds cannot be read or whose step fails each wait for a later
+pass, while the others run. Each of these is noted on the pass as a failure, except holds
+that cannot be read. A namespace being restored or dropped, or
+[moved](content-shards.md#moving-a-namespace) and not flipped yet, leaves each hold that
+covers it for a later pass, counted `not_active` in the pass outcome. The hold's active
+namespaces get the rule at once and not again at each pass that leaves the hold: the
+worker's process keeps a record of each hold it left in place, with the namespaces it ruled
+as placed, for an hour after its last write and for up to 10,000 holds. A namespace is so
+ruled once more after a restore, a move's flip or a change of its writer-bucket count, and
+each active one where the record is gone: after a restart, in another process that takes the
+workers lease, after that hour, or once the bound dropped it. A hold is named, by org,
+namespace and number, in an info log line by the first pass that leaves it while its record
+lives, and at debug by the later ones. A pass cut short runs again to the same end. The
 [compaction pass](content-shards.md#the-compaction-pass) deletes a wait's rows, the user's
 id with them, 90 days after its done row. A done row goes to the shard alone: a restore that
 loses it leaves the wait to a later pass, whose user step finds nothing left to end.
+
+The leg marks the pass behind, so the next one runs
+`knowledge_source_governance_behind_interval_seconds` later, only for work a pass can do at
+once: a full page of holds, which more may follow, and holds or waiting rows the pass's time
+ran out on. A hold on a namespace being moved, restored or dropped, and a failure that stops
+either step, do not: each can last, and the worker would otherwise run every leg at the
+shorter interval for as long as it does. A full page counts whatever became of its holds, so
+a page or more of holds that stay in place keeps the pass at that interval.
 
 **A content restore** replays the batch logs, which carry the `held_keys` and waiting rows
 but no `erased` head of the rule, so it applies the rule again to each namespace it brings

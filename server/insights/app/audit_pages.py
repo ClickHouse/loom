@@ -30,7 +30,7 @@ from functools import partial
 from typing import Any
 
 from server.auth import namespace_labels
-from server.auth.fail_closed import note_answered_unverified, noting_unverified
+from server.auth.fail_closed import noting_unverified_private
 from server.core import audit_label, per_item_scope, request_work
 from server.core.ch import op_named
 from server.core.cursors import open_bound, seal_bound
@@ -101,16 +101,12 @@ async def unseen[T](work: Coroutine[Any, Any, T]) -> T:
     """`work`'s answer, run as private work with the op alone in its `log_comment`
     (`ch.op_named`): its statements count in no `Server-Timing` and its spans are not
     recorded, and the records it logged are logged once it ends (`private_work`'s
-    `logs_after`). A check it could not verify still marks the answer the server's
-    (`note_answered_unverified`). For a step whose count of statements depends on the rows
-    a page reads past, as the answer of a page of rows read whole does (`audit._caller_rows`).
-    `work` is an unstarted coroutine, awaited inside the block: an awaitable already
-    running, such as a task, would run outside it."""
-    with private_work(logs_after=True), op_named():
-        answer, unverified = await noting_unverified(work)
-    if unverified:
-        note_answered_unverified()
-    return answer
+    `logs_after`). A check it could not verify still marks the answer the server's, whether
+    `work` answers or raises (`fail_closed.noting_unverified_private`). For a step whose
+    count of statements depends on the rows a page reads past, as the answer of a page of
+    rows read whole does (`audit._caller_rows`). `work` is an unstarted coroutine, awaited
+    inside the block: an awaitable already running, such as a task, would run outside it."""
+    return await noting_unverified_private(work, private_work(logs_after=True), op_named())
 
 
 async def decided[T](work: Coroutine[Any, Any, T]) -> T:
@@ -130,8 +126,11 @@ async def decided[T](work: Coroutine[Any, Any, T]) -> T:
     (`namespace_labels._note_taken`). What still reaches the request once it ends: a check
     it could not verify marks the answer the server's (`note_answered_unverified`), since
     the row left out for it may be one the caller is served, a count that failed marks the
-    per-item entry, and the records it logged are logged. `work` is an unstarted
-    coroutine, as for `unseen`."""
+    per-item entry, and the records it logged are logged. A links read holds some of the
+    same notes apart while it resolves the owners of rows its owner check may drop and the
+    version of a decision owner its row names, and the ends of the rows it keeps
+    (`item_links_read._unnoted`); a note a read comes to leave on the request is held apart
+    in both. `work` is an unstarted coroutine, as for `unseen`."""
     with (
         per_item_scope.deciding(),
         request_work.uncollected(),

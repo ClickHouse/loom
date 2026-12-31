@@ -13,6 +13,7 @@ from pathlib import Path
 from server.core.ifc import HOLD_COLUMNS_MIGRATION, PROVENANCE_MIGRATION
 from server.core.label_scope import (
     CAPTURE_TURNS_MIGRATION,
+    IMPORT_CHUNKS_MIGRATION,
     LABELLED_BLOCKS_MIGRATION,
     WRITE_LABELS_MIGRATION,
 )
@@ -665,6 +666,19 @@ def test_the_journal_files() -> None:
         "530_org_owner_claim_opens_at.sql",
         "531_project_lesson_routing_gate.sql",
         "532_org_delete_schedule.sql",
+        "533_import_chunks_apart_gate.sql",
+        "534_decision_narrowing_keys_gate.sql",
+        "535_decision_review_version.sql",
+        "536_org_embedding_endpoints.sql",
+        "537_ledger_reserved_namespace_index.sql",
+        "538_namespace_embedding_route_host.sql",
+        "539_document_mark_labels.sql",
+        "540_held_item_labels.sql",
+        "541_org_reads_reserved_namespace_index.sql",
+        "542_memory_key_bloom.sql",
+        "543_derived_facts_content_sha256.sql",
+        "544_ledger_call_tag.sql",
+        "545_sso_links_by_org.sql",
     ]
 
 
@@ -712,6 +726,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{LINK_TABLES_MIGRATION}_tracker_link_tables_gate.sql").is_file()
     assert (MIGRATIONS / f"{PERSON_LISTING_MIGRATION}_person_listing_gate.sql").is_file()
     assert (MIGRATIONS / f"{CAPTURE_TURNS_MIGRATION}_capture_turns_apart_gate.sql").is_file()
+    assert (MIGRATIONS / f"{IMPORT_CHUNKS_MIGRATION}_import_chunks_apart_gate.sql").is_file()
     assert (MIGRATIONS / f"{AUDIENCE_ADMISSION_MIGRATION}_audience_admission_gate.sql").is_file()
     assert (MIGRATIONS / f"{DECISION_SCOPE_MIGRATION}_decision_scope_gate.sql").is_file()
     # An embedding rebuild waits for the fleet at the migration it carries retirements from.

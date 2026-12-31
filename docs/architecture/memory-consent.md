@@ -172,6 +172,66 @@ intake. Raw evidence, deferred extraction, canonical writes, embeddings and shar
 promotion use the same policy. A delayed projection rechecks its source under admission
 before publishing.
 
+The same ledger holds back the writes of rows that memory intake does not check: a
+document's row and, under the Postgres authority, its head; a working-memory block and its
+ClickHouse tombstone, which copies the block's text; a context offload; and a conversation
+turn, its vector and its save's head (`server/erasure/domain/stored_hold.py`). Each is
+judged by the target of the namespace it stores under (`naming.target_of`), since a
+namespace erasure erases the namespace's derived shadow with it. An unfinished erasure of
+that target, of a namespace list that names it, of a scope type the build cannot read, or
+of a turn's own session, or a full page of 100, refuses the write with the retryable 503
+`BACKEND_UNAVAILABLE` (`errors.ErasureUnfinished`) before anything is sent. Only a turn,
+its vector and its save read session erasures, so those never fill the page of a write
+that names no session. A user erasure and a speaker erasure hold none of these writes. A
+document write whose chunks went in before the refusal deletes them, as it does when an
+erasure removed the document it was built from. An ingestion job deletes its chunk version
+and its tables and goes back to `pending` for a fixed 30 seconds, its attempt given back,
+and a source sync file waits with the reason `erasure_unfinished`, of class `dependency`
+as the job's is (`failures.ERASURE_WAIT`). The document store reads the ledger right
+before it writes a removal's record (`governance_journal.removal` with `at_store_write`),
+so a tombstone it refuses records no removal under either outbox, and a move whose
+source's tombstone it refuses takes back a copy it wrote. A document delete and a bulk
+delete also read the ledger before the removal begins: when they retire a deleted source's
+leftover chunks or a rowless source's orphans, their record goes first, and a delete with
+no tombstone gets no read from the store. An erasure recorded between a bulk delete's
+early read and the store's still refuses its tombstones and leaves that record, which
+names every address of the call, as a legal hold placed since the call's check does. A
+ClickHouse working-memory delete reads the ledger before it records the removal, since its
+outbox writes the record before the tombstone. A Postgres working-memory delete writes no
+text, so no erasure holds it. A move also reads the ledger of both namespaces under its
+claims right before it copies, so an erasure recorded since its first read finds no copy
+where the document goes. A copy or a source delete the hold refuses after that read (an
+erasure recorded since, or a full page of 100) takes back a copy it wrote, and the move
+answers the document `erased`, as its own reads do; those reads list every erasure that
+may reach either namespace, with no page. The refusal names the erasure's scope, not a
+store that is down: a background writer leaves that namespace, or that thread, for later
+and goes on with the rest. The embedding repair and an ingestion job read the ledger
+before they embed, so a held turn or document spends no call. A namespace's document
+mirrors are written only by turns of its sources, which the erasure's
+`knowledge_sources.retire` step retires and waits out before any step that deletes a
+document, so a mirror's write reads no owner.
+
+Under the Postgres authority a document's head, a block and a save read the ledger on the
+write's transaction after a lock the erasure's step takes alone: the namespace's document
+lock, which `pg_knowledge.delete` holds alone; the refusal locks an erasure page holds
+alone; and the namespace's heads lock (`conversations.HEADS_LOCK_KEY`), which a save
+holds shared from before its upsert of the message's head and a namespace's or a
+session's page of heads holds alone. A page cannot see a head that a transaction still
+open inserted, so it waits for that save to commit, and a save that takes the lock after
+the page reads the erasure's ledger row. Such a write the read lets through therefore
+commits before that step deletes. A context offload, a turn and its vector read the
+Postgres ledger on a pooled connection right before they write, and no lock orders that
+read with the erasure's step (`pg_context_offloads.delete` for an offload, the ClickHouse
+turn and vector steps for the others). On ClickHouse every read runs right before the
+insert, and for a block under its lease, with no lock either. A write whose read came
+before the erasure was recorded can therefore land after the step, as can a write of a
+build that does not read the ledger during a rolling upgrade, or a document's chunks
+whose writer stopped before it deleted them. The census counts such a row, and the saga
+does not complete while one is left. A speaker erasure's `speaker.rewrite` writes
+documents through `knowledge.upsert`'s path, and speaker and user scopes hold none of
+these writes; no namespace, list or session step writes through them, so no saga waits
+for itself, and a speaker run whose rewrite another erasure holds back counts no attempt.
+
 Erasure captures ClickHouse revision history under either storage authority. A native
 revision whose payload was cleared still supplies its typed identity for raw dependent
 capture; ClickHouse history supplies its content before either copy is removed.

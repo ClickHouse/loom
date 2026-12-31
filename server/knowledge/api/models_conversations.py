@@ -71,9 +71,9 @@ class ConversationAppendInput(PerItemOutcomeField):
     msg_id: str = ""  # optional; server derives a content hash when omitted
     # Who spoke: `user`, `assistant`, `system` or `tool`.
     role: ConversationRole
-    # The message text, stored verbatim; a user or assistant turn is also embedded for
-    # `conversation.search`, unless its text reads as high. Such a text is listed empty,
-    # and the ledger row keeps only its length.
+    # The message text, with inline base64 data URI payloads replaced by `[elided]`
+    # before storage and search. A user or assistant turn is embedded unless its text
+    # reads as high. Such a text is listed empty, and the ledger keeps only its length.
     content: Annotated[str, HIGH_TEXT]
     # The model's reasoning for this turn, stored beside `content`; empty = none.
     reasoning: str = ""
@@ -295,7 +295,8 @@ class ConversationDeleteInput(BaseModel):
     Name the session by `thread_id` or by a search hit's `ref`. An admin of the namespace
     may delete any session; anyone else only a session every row of which they wrote (as
     themselves, or through a token they made that acts as them). A caller who wrote none of
-    it gets 404; one who wrote part of it gets 403, and an admin can delete it.
+    it gets 404, or the answer of their own unfinished erasure of it; one who wrote part of
+    it gets 403, and an admin can delete it.
 
     The delete runs as an erasure saga: `erasure.status` follows one that has not finished,
     and a second delete of the same session while it runs answers that saga.

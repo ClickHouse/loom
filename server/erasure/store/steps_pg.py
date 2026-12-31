@@ -16,7 +16,7 @@ memory the erasure removed (`pg_memory.MemoryErased`) or reads its peers anew wh
 verdict links one (`pg_memory.PeerErased`); a commit that holds them makes the erasure
 wait, and the erasure removes what that commit wrote in the erased scope. On a page and
 between pages, the open ledger row of the erasure refuses every commit it may reach
-(`refusals.ErasureUnfinished`): a user erasure's, every commit of the organization. A
+(`errors.ErasureUnfinished`): a user erasure's, every commit of the organization. A
 page then advances the generations of the namespaces it removes rows from, so an
 admission that captured the old one checks the gap again. A user's scope also takes the
 consolidated rows the user's memories fed in their own namespace, in the same page as
@@ -170,6 +170,7 @@ from server.knowledge.domain import corrections as correction_rules
 from server.knowledge.domain import reports as report_rules
 from server.knowledge.domain.conversations import (
     HEAD_NEXT_S,
+    HEADS_LOCK_KEY,
     STATE_PUBLISH_KIND,
     THREAD_PUBLISH_KIND,
     thread_job_key,
@@ -4752,13 +4753,28 @@ SELECT count(*) FROM picked
 # A page of a scope's heads in `conn`'s transaction, given its row limit: returns how many
 # heads it picked.
 _Page = Callable[[Any, int], Awaitable[int]]
+# A namespace's heads lock, exclusive (`HEADS_LOCK_KEY`): waits for the saves under way.
+_HEADS_EXCLUSIVE = f"SELECT pg_advisory_xact_lock({HEADS_LOCK_KEY})"
 
 
-def _state_page(org: str, pred: str, order: str, *args: Any, record: bool = False) -> _Page:
-    """A page of `_DELETE_STATE_PAGE`, which binds the org, the limit, then `args`."""
+def _state_page(
+    org: str,
+    pred: str,
+    order: str,
+    *args: Any,
+    record: bool = False,
+    locks: Sequence[str] = (),
+) -> _Page:
+    """A page of `_DELETE_STATE_PAGE`, which binds the org, the limit, then `args`. The
+    heads locks of the namespaces `locks` names are taken first, in sorted order: a save
+    holds its namespace's shared until it commits, so the page sees a first save's head
+    whose transaction read the ledger before the erasure was recorded. A user's page takes
+    none: no save waits for a user's erasure."""
     sql = _DELETE_STATE_PAGE.format(pred=pred, order=order, record=_RECORD_SAVED if record else "")
 
     async def page(conn: Any, limit: int) -> int:
+        for namespace in sorted(set(locks)):
+            await conn.execute(_HEADS_EXCLUSIVE, org, namespace)
         return int(await conn.fetchval(sql, org, limit, *args))
 
     return page
@@ -4829,7 +4845,10 @@ async def delete_pg_conversation_states_by_namespace(
     if pg.unstorable(org) or not names:
         return 0
     # One namespace at a time, so each page is a range of the primary key.
-    pages = [_state_page(org, "namespace = $3", "thread_id, agent, msg_id", ns) for ns in names]
+    pages = [
+        _state_page(org, "namespace = $3", "thread_id, agent, msg_id", ns, locks=[ns])
+        for ns in names
+    ]
     return await _erase_states(org, pages)
 
 
@@ -4861,7 +4880,12 @@ async def delete_pg_conversation_states_by_session(
     if not names:
         return 0  # no row holds what Postgres cannot store
     page = _state_page(
-        org, "namespace = ANY($3::text[]) AND thread_id = $4", "agent, msg_id", names, session_id
+        org,
+        "namespace = ANY($3::text[]) AND thread_id = $4",
+        "agent, msg_id",
+        names,
+        session_id,
+        locks=names,
     )
     return await _erase_states(org, [page], threads=[(n, session_id) for n in names])
 
@@ -5492,6 +5516,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "whether an org's data may go to a model, its lock, who set them and the admin's "
         "note, no memory content; copied once from the ClickHouse table at the first boot."
     ),
+    "loom.org_embedding_endpoints": (
+        "an org's embedding route: its endpoint URL, sealed key, verified models, host "
+        "admission and last error in Loom's own words, no memory content."
+    ),
     "loom.namespace_types": (
         "a namespace's memory types: each type's retention, dedup threshold, hot quota and "
         "conflict policy, no memory content; copied once from the ClickHouse table at the "
@@ -5618,8 +5646,8 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "keys on its content shards, stored wrapped under the org's wrap key; no content."
     ),
     "loom.content_shards": (
-        "a content shard's kind, warehouse, database, state and target size, and for a "
-        "dedicated shard its one org's name; no content."
+        "a content shard's kind, warehouse, database, state, target size and newest "
+        "metered totals, and for a dedicated shard its one org's name; no content."
     ),
     "loom.content_warehouses": (
         "a content warehouse's writer and search service endpoints, its search "
@@ -5637,6 +5665,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "upstream resumes from, and the times of its last permissions listing, of how far "
         "it is drained and of a gap; no content. A namespace erasure deletes the rows of "
         "the content namespaces it drops (`content_shards.drop`)."
+    ),
+    "loom.content_moves": (
+        "a content namespace's moves between shards: each a move id, the namespace's name and "
+        "id, its source and target shards, its last finished step, its insert-time "
+        "watermarks, and when it started, flipped and ended; no content."
     ),
     "loom.pg_migrations": "the migration ledger; no tenant data.",
     "loom.idempotency_fences": (
@@ -5770,12 +5803,13 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
 # originals' catalog and upload records, document sources, push setup, mirrors, pending
 # source retirements, record heads, jobs, learnings queue, thread heads, working-memory
 # blocks, conflict allowlist pairs, shared heads, context offload heads, grants, collection
-# tree rows, single sign-on links or SQL surface grants live in, which the in-use check
-# reads, each with the condition that makes its row hold the name ('' for every row). A
-# redaction's row is not among them: it would hold the namespace in use for the journal's
-# horizon after its last memory went. The journal is: a namespace whose memories all left
-# their heads holds its revisions there alone, and a read of it plans and locks every hourly
-# partition (storage-authority.md, "The journal and the vector stage").
+# tree rows, single sign-on links or SQL surface grants live in, and the keys a content
+# namespace's shard rows are sealed under, which the in-use check reads, each with the
+# condition that makes its row hold the name ('' for every row). A redaction's row is not
+# among them: it would hold the namespace in use for the journal's horizon after its last
+# memory went. The journal is: a namespace whose memories all left their heads holds its
+# revisions there alone, and a read of it plans and locks every hourly partition
+# (storage-authority.md, "The journal and the vector stage").
 PG_IN_USE_TABLES: dict[str, str] = {
     "loom.memory_current": "",
     "loom.memory_journal": "",
@@ -5818,6 +5852,11 @@ PG_IN_USE_TABLES: dict[str, str] = {
     "loom.sso_links": " AND linked",
     # A SQL user granted the name would read a new owner's rows through the SQL surface.
     "loom.sql_access": " AND granted",
+    # Each document a content namespace holds on its shard is sealed under one of these
+    # keys, so a name whose documents live there alone is held. The namespace's erasure
+    # deletes them, leaving each address's keyless count row. Not the directory row: it
+    # outlives the name's content.
+    "loom.content_source_keys": " AND wrapped IS NOT NULL",
 }
 
 # The PG_CENSUS tables whose rows a user step finds by who wrote them, not by `user_id`
@@ -5896,10 +5935,11 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
     retirement, a record head, a job, a learning candidate or supporter, a task, a
     conversation thread head, a working-memory block, a conflict allowlist pair, a live
     repository entry, a live grant, a live tree row, a single sign-on link, a SQL surface
-    grant, a shared head or a context offload head of (org, namespace): one committed but
-    not yet delivered to ClickHouse is in no census table there, a block, a pair or an
-    offload head, never sent there, is in none, and a grant's, a tree row's, a link's or a
-    SQL surface grant's ClickHouse row is frozen (`PG_IN_USE_FROZEN`).
+    grant, a shared head, a context offload head or a content source key that still holds
+    its key of (org, namespace): one committed but not yet delivered to ClickHouse is in no
+    census table there, a block, a pair, an offload head or a key, never sent there, is in
+    none, and a grant's, a tree row's, a link's or a SQL surface grant's ClickHouse row is
+    frozen (`PG_IN_USE_FROZEN`).
 
     Raises `mode_steps.StepOpen` until the step that fills each head of `PG_IN_USE_LIVE` has
     passed: the head reads empty before."""
@@ -5930,6 +5970,7 @@ PG_ORG_COPIES: dict[str, str] = {
     "loom.person_aliases": "loom.person_aliases",
     "loom.namespace_calibration_result": "loom.namespace_calibration",
     "loom.org_model_calls": "loom.org_model_calls",
+    "loom.org_embedding_endpoints": "loom.org_embedding_endpoints",
     "loom.namespace_types": "loom.namespace_types",
     "loom.org_retention": "loom.org_retention",
     "loom.sql_access": "loom.sql_access",

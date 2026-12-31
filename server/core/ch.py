@@ -51,6 +51,7 @@ from server.core import (
     scan_slots,
     write_deadline,
 )
+from server.core.background import gather_or_cancel
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
     MEMORY_LIMIT_EXCEEDED_CODE,
@@ -98,10 +99,11 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 # Every ClickHouse query names the operation that issued it.
-# The transports set this to "<op> <request_id>" per request and the worker
-# supervisor to "worker.<name>" per pass; the client passes it as the
-# `log_comment` setting on every query/command/insert, so system.query_log
-# joins loom's own telemetry by operation and by request. A setting, never
+# The transports set this to "<op> <request_id> <call tag>" per call
+# (`request_ids.bind_request`) and the worker supervisor to "worker.<name>" per
+# pass; the client passes it as the `log_comment` setting on every
+# query/command/insert, so system.query_log joins loom's own telemetry by
+# operation, by request and by the call tag the server minted. A setting, never
 # query text: plans and the normalised query hash are unaffected.
 query_tag_var: ContextVar[str] = ContextVar("ch_query_tag", default="")
 
@@ -133,6 +135,11 @@ def add_statement_guard(fn: StatementGuard) -> None:
         _STATEMENT_GUARDS.append(fn)
 
 
+def has_statement_guard(fn: StatementGuard) -> bool:
+    """Whether `fn` is registered."""
+    return fn in _STATEMENT_GUARDS
+
+
 async def _guard_statement(
     sql: str, table: str | None, extra: dict[str, Any] | None
 ) -> dict[str, Any] | None:
@@ -141,8 +148,9 @@ async def _guard_statement(
     return extra
 
 
-# not a setting: room for the longest op name, a kept 64-character request id, two steps
-_QUERY_TAG_MAX = 200
+# not a setting: room for the longest op name, a kept 64-character request id, a call tag
+# and two steps
+_QUERY_TAG_MAX = 240
 
 
 def set_query_tag(tag: str) -> None:
@@ -177,10 +185,11 @@ def op_named() -> Iterator[None]:
     work sends an empty one. For work that runs private only so that the request's counted
     work (`Server-Timing`) does not reflect rows its caller is not served, not to keep what
     it read from the operator, who reads every row of `system.query_log`: its statements
-    still group under the op there. The request id stays off, in `log_comment` and in
-    `query_id`, which private work sends without it (`ch_request_cost.request_query_id`),
-    since it would join the statements to the request's ledger row and count their compute
-    in it (`insights.store.usage_measures`), which the caller's org reads. The block's
+    still group under the op there. The request id and the call tag stay off, in
+    `log_comment` and in `query_id`, which private work sends without them
+    (`ch_request_cost.request_query_id`), since the tag would join the statements to the
+    request's ledger row and count their compute in it (`insights.store.usage_measures`),
+    which the caller's org reads. The block's
     spans are not recorded, as no span of private work is, so `system.query_log` is where
     its reads are found."""
     token = _op_named_var.set(True)
@@ -197,7 +206,7 @@ def _private_comment() -> str:
 
 
 @contextmanager
-def uncounted_in_request(when: bool = True) -> Iterator[None]:
+def uncounted_in_request(when: bool = True, *, memos_apart: str | None = None) -> Iterator[None]:
     """When `when`, inside an HTTP request (`request_work.in_request`), the block as private
     work (`diagnostics.private_work`) under `op_named`: its statements count in no `ch` or
     `pg` part of `Server-Timing`, the request's ledger row or its write trace, and carry the
@@ -206,25 +215,36 @@ def uncounted_in_request(when: bool = True) -> Iterator[None]:
     logs are logged once it ends (`logs_after`). The request's time still includes it. For
     a read whose cost depends on rows the request's caller may not read, such as a derived
     shadow's rows read by address under every label and judged after the read. It keeps
-    apart only what the request counts: the request's memos, its notes of what it served
-    and of the handler checks a repeat must pass, and the audience cut's notes are the
-    request's inside it too (`namespace_labels._apart_from_request` keeps those apart). A
-    block already inside private work runs as that work does, so its statements send the
-    `log_comment` the enclosing work chose. Outside a request (a worker pass, a CLI) the
-    read is for no caller and the block runs as written, counted where its pass counts
-    work."""
+    apart only what the request counts: the request's notes of what it served and of the
+    handler checks a repeat must pass, and the audience cut's notes, are the request's
+    inside it too (`namespace_labels._apart_from_request` keeps those apart), as are its
+    memos unless `memos_apart`. A block already inside private work runs as that work
+    does, so its statements send the `log_comment` the enclosing work chose. Outside a
+    request (a worker pass, a CLI) the read is for no caller and the block runs as
+    written, counted where its pass counts work. With `memos_apart`, a block that runs
+    private also reads and fills copies of the request's memos, those every block of the
+    request under that name shares (`request_work.memos_apart`): a fact it learns, which
+    rows the caller may not read can decide, makes no later read of the request skip a
+    statement."""
     if not (when and request_work.in_request()) or diagnostics.codes_only():
         yield
         return
-    with diagnostics.private_work(logs_after=True), op_named():
+    apart = request_work.memos_apart(memos_apart) if memos_apart is not None else nullcontext()
+    with diagnostics.private_work(logs_after=True), op_named(), apart:
         yield
+
+
+async def gather_uncounted(*reads: Callable[[], Awaitable[Any]]) -> list[Any]:
+    """Start and gather `reads` in one `uncounted_in_request` block: they read past the caller."""
+    with uncounted_in_request():
+        return await gather_or_cancel(*(read() for read in reads))
 
 
 def step_tag(step: str) -> str:
     """The current tag with `step` after it, so the query log tells a step's statements from
-    the rest of its request, and the operation and the request id stay first, where
-    `insights.store.usage_measures` reads them. Past `_QUERY_TAG_MAX` the current tag loses
-    its end rather than `step` its name, which a reader matches whole."""
+    the rest of its request, and the operation, the request id and the call tag stay
+    first, where `insights.store.usage_measures` reads them. Past `_QUERY_TAG_MAX` the
+    current tag loses its end rather than `step` its name, which a reader matches whole."""
     head = current_query_tag()[: max(0, _QUERY_TAG_MAX - len(step) - 1)]
     return f"{head} {step}".lstrip()
 
@@ -252,8 +272,9 @@ def namespaces_tag(ns_ids: Iterable[int]) -> AbstractContextManager[None]:
 
 # The ClickHouse `quota_key` of the current read: `<org>:<subject>` for a verified
 # caller (`server.auth.context.quota_key_for`, '' with auth off), `<org>:` for a read
-# the org's callers share (`org_quota_key`). Never taken from a request body; the
-# ledger work the MCP transport detaches (`mcp_runs`) keeps its request's key.
+# the org's callers share (`org_quota_key`). Never taken from a request body; a write a
+# request moves off its path keeps its request's key (`background.callers_keys`), unless it
+# sends none to share an async-insert buffer (`without_quota_key`).
 quota_key_var: ContextVar[str] = ContextVar("ch_quota_key", default="")
 
 
@@ -263,10 +284,10 @@ def set_quota_key(key: str) -> None:
 
 @contextmanager
 def without_quota_key() -> Iterator[None]:
-    """Statements in this block send no `quota_key`, as a detached task's do: a write of
-    Loom's own that a request waits on. ClickHouse keys an async-insert buffer by the
-    insert's settings, the quota key among them, so a waited async insert every caller's
-    request sends shares one buffer only without it."""
+    """Statements in this block send no `quota_key`: a write of Loom's own that every
+    caller's requests send. ClickHouse keys an async-insert buffer by the insert's
+    settings, the quota key among them, so such an async insert shares one buffer only
+    without it, whether its request waits on it or not."""
     token = quota_key_var.set("")
     try:
         yield
