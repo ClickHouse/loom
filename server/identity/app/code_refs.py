@@ -137,9 +137,7 @@ async def require_code_refs_writable() -> None:
 
 async def readable_repo_ids(org: str, repo_ids: Iterable[str]) -> frozenset[str]:
     """The ids among `repo_ids` the caller may read. Fails closed: an unread registry or a
-    grant that could not be read leaves the id out (`readable_repository`), and the gate's
-    mark of it reaches the request through the private work a pack with a mirror runs in
-    (`fail_closed.keeping_unverified`)."""
+    grant that could not be read leaves the id out (`readable_repository`)."""
     ids = list(dict.fromkeys(repo_ids))
     with keeping_unverified():
         found = await asyncio.gather(

@@ -377,9 +377,7 @@ def may_count(row: ShownStat, *, mirrored: bool, admitted: frozenset[AccessSet])
 
 async def _viewer(auth: AuthInfo | None, org: str, namespace: str) -> Viewer:
     """The caller's admin role on `namespace`: an unverifiable grant is no grant, and a
-    request narrowed to an audience holds none. The gate's mark of a grant that could not
-    be verified reaches the request through the private work a search with a mirror runs
-    its sections in (`fail_closed.keeping_unverified`)."""
+    request narrowed to an audience holds none."""
     if reach.narrowed():
         return Viewer(namespace_admin=False)
     with keeping_unverified():

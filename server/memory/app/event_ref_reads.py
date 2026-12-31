@@ -461,9 +461,7 @@ async def out_of_date_slot(org: str, ns: str, *, repo_tag: str) -> OutOfDateSlot
     operation (a token narrowed that way is refused `memory.verify`), and the request's
     scope decides for every form. None with no tag, while the registry is unread, or when
     the caller's grant on the repository could not be read: then no memory leaves the
-    pack, and the gate's mark of it reaches the request through the private work a pack
-    with a mirror runs in (`fail_closed.keeping_unverified`). Any other failed read
-    raises."""
+    pack. Any other failed read raises."""
     from server.auth.authz import row_reach
     from server.auth.fail_closed import keeping_unverified
     from server.operations.base import Role

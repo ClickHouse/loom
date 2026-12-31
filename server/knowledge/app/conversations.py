@@ -2213,10 +2213,7 @@ async def deletable_sessions(
 ) -> set[tuple[str, str]]:
     """Those of `sessions` (namespace, session id) the caller may delete, by the rule
     `conversation.delete` applies (`delete_verdict`), with `mine` the caller's writer list:
-    one statement for the writers of all of them and one admin check per namespace. An
-    admin check that could not verify reads as no admin, and the gate's mark of it reaches
-    the request through the private work a search with a mirror runs its sections in
-    (`fail_closed.keeping_unverified`)."""
+    one statement for the writers of all of them and one admin check per namespace."""
     if not sessions:
         return set()
     namespaces = sorted({namespace for namespace, _ in sessions})

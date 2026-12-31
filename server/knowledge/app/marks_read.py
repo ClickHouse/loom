@@ -34,7 +34,7 @@ from typing import Literal, cast
 
 from server.auth.authz import CachedGate, readable_among
 from server.auth.context import current_auth
-from server.auth.fail_closed import keeping_unverified, noting_unverified_private
+from server.auth.fail_closed import keeping_unverified
 from server.code.app.repo_scope import shown_reference
 from server.code.domain.index.repos import derived_once
 from server.core import naming
@@ -1115,14 +1115,10 @@ async def _readable_namespaces(
 def _namespace_reader(org: str) -> Callable[[list[str]], Awaitable[list[str]]]:
     """Those of a page of namespaces, in order, the caller reads, through one cached gate
     for the token (the gate's own rules with auth off, with no grant to cache); one whose
-    check could not be verified is left out and noted, and the gate's mark of it reaches
-    the request through the private work an inspect over a mirror runs in
-    (`fail_closed.keeping_unverified`)."""
+    check could not be verified is left out and noted."""
     auth = current_auth()
     if auth is None:
-        return lambda page: noting_unverified_private(
-            readable_among(org, page, unverified="mark_namespaces_unverified")
-        )
+        return lambda page: readable_among(org, page, unverified="mark_namespaces_unverified")
     gate = CachedGate(auth, org, unverified="mark_namespaces_unverified")
 
     async def readable(page: list[str]) -> list[str]:

@@ -71,10 +71,7 @@ async def kept_count(org: str) -> KeptCount:
     `KEPT_COUNT_MAX` (`capped` when there are more), with how many namespaces hold them and
     the dashboard page that lists them. 0 for a request that reads as no person or for an
     audience. Raises `LabelStateUnavailable` where the count would be short
-    (`LabelSetsPastBound` past a bound on the sets it reads), and what a read raises. A
-    namespace whose check could not verify leaves the count short, and the gate's mark of
-    it reaches the request through the private work a pack with a mirror runs in
-    (`fail_closed.keeping_unverified`)."""
+    (`LabelSetsPastBound` past a bound on the sets it reads), and what a read raises."""
     person = labels.request_person()
     if not person or reach.narrowed():
         return KeptCount(link=_link(""))

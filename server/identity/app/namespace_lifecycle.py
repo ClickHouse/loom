@@ -79,9 +79,7 @@ def stored(row: Mapping[str, Any] | None) -> dict[str, Any]:
 async def reaches(org: str, namespace: str, reached: dict[str, bool]) -> bool:
     """Whether the caller reaches `namespace` as a viewer, kept in `reached` for the rest
     of the request: a refusal that could not be verified counts as unreachable, since a
-    replacement left out leaves the answer whole, and the gate's mark of it reaches the
-    request through the private work a read with a mirror runs in
-    (`fail_closed.keeping_unverified`)."""
+    replacement left out leaves the answer whole."""
     if namespace not in reached:
         with keeping_unverified():
             reached[namespace] = await authz.row_reach(org, namespace, Role.VIEWER) is True

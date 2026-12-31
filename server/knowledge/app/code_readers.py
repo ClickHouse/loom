@@ -61,10 +61,7 @@ def display_names(repos: Mapping[str, Repository]) -> dict[str, str]:
 class CodeReaders:
     """Whether the caller reads a repository's trunk code namespace, asked once per code
     namespace for the life of this object (one page of one request, or one write wave
-    whose plans ask concurrently). An answer that could not be verified reads as no, and
-    the gate's mark of it reaches the request through the private work a page with a
-    mirror runs in (`fail_closed.keeping_unverified`): the page serves the anchors
-    without their code."""
+    whose plans ask concurrently). An answer that could not be verified reads as no."""
 
     def __init__(self, org: str) -> None:
         self.org = org

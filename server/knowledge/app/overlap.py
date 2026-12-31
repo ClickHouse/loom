@@ -165,9 +165,7 @@ async def shown(
     registration that is still active named where the caller reads its namespace and
     unnamed elsewhere; None before a turn counted them. A count against a registration
     whose copies are read per item (not `counts_shown`) describes copies only some readers
-    of its namespace read, so it goes to no caller. A namespace whose check could not
-    verify is noted and left unnamed, and marks the answer the server's through the
-    private work an inspect over a mirror runs in (`fail_closed.keeping_unverified`)."""
+    of its namespace read, so it goes to no caller."""
     stored = detail.get(OVERLAPS_KEY)
     if not isinstance(stored, dict):
         return None
