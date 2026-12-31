@@ -859,6 +859,27 @@ async def test_a_version_in_a_namespace_the_caller_does_not_administer_leaves_th
     assert timing == "app;dur=1" and ledger == {STORE_PARTS_WITHHELD: "true"}
 
 
+async def test_a_plan_with_no_memory_keeps_the_figures(world: _World) -> None:
+    """Fails when a restore whose file holds no memory to match, as one of types and grants
+    alone, holds its store figures back: it reads no stored version, and a statement the
+    request sends besides still shows in `Server-Timing`."""
+    with request_work.http_owner({}):
+        work = request_work.begin()
+        assert await snapshot_rows.restore_plan(
+            [],
+            org="o",
+            target="dest",
+            payload_org="o",
+            source_namespace="team",
+            snapshot_id="s1",
+            ch=None,
+        ) == ([], snapshot_rows.RestoreCounts())
+        request_work.note_ch_summary({"read_rows": 1, "read_bytes": 4096, "elapsed_ns": 1_000_000})
+        timing = server_timing_header(1, narrowed=False)
+    assert not work.store_parts_withheld
+    assert timing == 'app;dur=1, ch;dur=1.0;desc="1 statement, 4 kB"'
+
+
 @pytest.mark.parametrize(
     ("memory_type", "tags", "restored"),
     [
