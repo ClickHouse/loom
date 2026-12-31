@@ -200,9 +200,9 @@ key the caller is served, would store it in the shadow:
 namespaces, or none where restricted documents' items alone store it apart, whatever a
 kept version of the old key would answer. A move that changes such a row's type or drops
 its `decision` tag is refused the same while it keeps a redirect, which keeps the row's
-type and tags, and so is a move of any row whose label would store it in the shadow over
-such a row of the namespace at the new key that the caller reads
-(`write._retires_kind_row`).
+type and tags. With or without a redirect, a move of any row whose label would store it in
+the shadow over such a row of the namespace at the new key that the caller reads is
+refused the same (`labels.retires_kind_row`).
 The op takes no declaration, so, as an ingest op, it stands on an implicit
 `labels: []` when no run of the request recorded a read: a bot that read nothing is not
 refused `derivation_required`, and its text takes the row's label alone. A stored label's
@@ -2531,15 +2531,22 @@ it, so the write stores only what such a record can carry:
   (`labels.refuse_kind_row_in_shadow`); nothing is stored. A write of any other row
   through those ops, a fact sent with no kind's type or `decision` tag included, is
   refused the same, naming the label's namespaces, when its label stored apart would
-  supersede such a row of the namespace at its key (`write._retires_kind_row`): that
-  row's record would stay paired with a version no reader is served. Only a version the
-  caller reads is judged, and a kept row supersedes none. A copy keeps its source's type
+  supersede such a row of the namespace at its key (`labels.retires_kind_row`): that
+  row's record would stay paired with a version no reader is served. A kept row
+  supersedes none. Only a version the caller reads is judged, so the refusal says nothing
+  of one it does not read: such a row, one that carries a removal the caller does not
+  hold, is superseded by the write as any version under the other name is, and its record
+  stays paired with the tombstoned version. A copy keeps its source's type
   and tags, so a copy of such a row (`memory.copy_to`, `memory.cross_promote`, a copy
   rule's run) whose own label names a namespace or a person is refused too, naming them
   (`labels.label_for_copy`). It is judged by the source row the caller is served and the
   label the copy computes, before the destination is read, so the refusal says nothing of
   what the destination holds; a copy rule's run reports the row `refused` with
-  `kind_row_apart` ([copy rules](./copy-rules.md#refusals-and-failures)). A correction
+  `kind_row_apart` ([copy rules](./copy-rules.md#refusals-and-failures)). A copy by
+  `memory.copy_to` or `memory.cross_promote` of any row whose label stores it apart is
+  refused the same when it would supersede such a row the caller reads at its
+  `target_key` (`labels.KIND_COPY_OVER_TEXT`); a copy rule's run writes over no live row
+  at the key but its own earlier copy (`collision`). A correction
   plan's item, a disclosure's copy of a kept row and `namespace.restore` judge no kind's
   row and still store one there when its label is stored apart. Such a row pairs with no
   record, and the key's records stay paired with its versions under the target, so a

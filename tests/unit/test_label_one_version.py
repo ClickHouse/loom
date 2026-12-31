@@ -1149,21 +1149,22 @@ async def test_a_decision_set_under_a_label_stored_apart_is_refused(
 async def test_a_held_restatement_of_a_decision_under_a_label_stored_apart_is_refused(
     store: MemoryStore, monkeypatch: pytest.MonkeyPatch, op: str
 ) -> None:
-    """A person stands behind a decision stored in the namespace. An agent's restatement of
-    it, sent as a fact (memory.set, memory.pin, or a memory.bulk_set entry written alone)
-    under a label stored apart, keeps the held head's type (`_as_held`), after the write
-    was judged by its own: it is judged again, and refused 422 `label_too_wide`, cause
-    `record`, with nothing stored. Fails when the restatement is stored in the shadow as a
-    decision, beside the person's version and apart from the namespace's record."""
+    """A person stands behind a decision a previous build stored in the derived shadow. An
+    agent's restatement of it, sent as a fact (memory.set, memory.pin, or a memory.bulk_set
+    entry written alone) under a label stored apart, lands beside it in the shadow and
+    supersedes no row of the namespace, so the key's check passes it; it then keeps the
+    held head's type (`_as_held`) and is judged again (`write._judge_kind_again`): refused
+    422 `label_too_wide`, cause `record`, with nothing stored. Fails when the restatement
+    is stored in the shadow as a decision, apart from the namespace's record."""
     from server.core.errors import LabelTooWideError
     from server.memory.api.models_bulk import MemoryBulkSetInput
     from server.memory.app import bulk_labels
     from server.memory.store import protection_gate
 
     value = "we chose the queue"
-    await mem.handle_memory_set(_body(value, memory_type="decision"))
-    before = list(store.versions)
     _scope(monkeypatch, served=True)
+    await _in_shadow(value, "decision")
+    before = list(store.versions)
     monkeypatch.setattr(write, "_write_label", _labelled)
     monkeypatch.setattr(protection_gate, "holds", lambda head: True)
     if op == "bulk_set":
@@ -1186,7 +1187,7 @@ async def test_a_held_restatement_of_a_decision_under_a_label_stored_apart_is_re
         extra = refused.value.extra
         assert (extra["cause"], extra["limit"], extra["namespaces"]) == ("record", 0, ["r1"])
     assert store.versions == before
-    assert list(_live(store)) == [NS]
+    assert list(_live(store)) == [SHADOW]
 
 
 @pytest.mark.parametrize("value", ["we chose the log", "we chose the queue"], ids=["new", "same"])

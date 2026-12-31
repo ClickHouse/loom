@@ -658,11 +658,14 @@ async def _shared_row(
     supersedes once the row is in: none for a kept copy, and never a kept version
     (`Pair.others`). A copy whose row would land on a version of its row key it does not
     revise, a kept copy over the shared version or a copy over a kept one, is refused
-    (`labels.refuse_over_other_side`). The versions it replaces or supersedes are judged
-    first (`_refuse_held`, then for a labelled copy the namespace's protection, which
-    judges any other at its commit, then the commit's admission where a version the
-    request is not served has the copy's text), then a labelled label's set and removal
-    entries are written (`labels.record_write`)."""
+    (`labels.refuse_over_other_side`), and so is a copy stored apart that would supersede
+    a kind's or a decision's row of the namespace the caller reads, whose record stays
+    beside the namespace's versions (`labels.retires_kind_row`, 422 `label_too_wide`,
+    cause `record`). The versions it replaces or supersedes are judged first
+    (`_refuse_held`, then for a labelled copy the namespace's protection, which judges any
+    other at its commit, then the commit's admission where a version the request is not
+    served has the copy's text), then a labelled label's set and removal entries are
+    written (`labels.record_write`)."""
     import server.memory.store as memory_repo
 
     stored, columns = namespace, None
@@ -674,6 +677,8 @@ async def _shared_row(
     pair = await labels.key_pair(identity, memory_key, scope=request_scope())
     under = next((r for r in pair.live if r.namespace == stored), None)
     labels.refuse_over_other_side(pair, under, label)
+    if label is not None and labels.retires_kind_row(pair, stored, label):
+        raise labels.not_carried(labels.KIND_COPY_OVER_TEXT, label.names, cause="record")
     superseded = list(pair.others(stored, kept=labels.is_kept(label)))
     row = copied_memory_row(
         src,

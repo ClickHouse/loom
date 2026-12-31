@@ -673,3 +673,57 @@ async def test_a_copy_of_a_kind_row_stored_in_the_destination_is_written(
         [],
     )
     assert row["reach_removed"] == removed
+
+
+@pytest.mark.parametrize("kind", _KIND_ROWS, ids=_KIND_IDS)
+@pytest.mark.parametrize("served", [True, False], ids=["served", "hidden"])
+@pytest.mark.parametrize("copy", embeds.COPIES, ids=["copy_to", "cross_promote"])
+async def test_a_copy_stored_apart_over_a_kind_row_at_its_key_is_refused(
+    labelled: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    copy: Any,
+    served: bool,
+    kind: dict[str, Any],
+) -> None:
+    """A copy of a fact whose label names `k` is stored in `b`'s shadow and supersedes
+    the key's versions in `b` itself. Where one of them is a decision's or another kind's
+    row the caller reads, the copy is refused 422 `label_too_wide`, cause `record`, naming
+    the label's namespaces, before anything is written, audited, entered in the label
+    state or superseded. Fails when the copy lands in the shadow and the kind row is
+    tombstoned, its record left paired with a version no reader is served. A kind row the
+    caller does not read is not judged, so the refusal says nothing of it: the copy is
+    written and that row superseded, as any version under the other name is."""
+    there = embeds._row("b", memory_id="m-b", **kind)
+    superseded: list[Any] = []
+
+    async def key_pair(identity: Any, key: str, **_: Any) -> Pair[Any]:
+        labelled.read.append((identity.namespace, key))
+        hidden = () if served else (there,)
+        return Pair(there if served else None, hidden, (there,))
+
+    async def supersede(rows: Any, op: str) -> None:
+        superseded.extend(rows)
+
+    async def admitted(*_: Any, **__: Any) -> None:
+        return None  # the hidden version holds another text
+
+    monkeypatch.setattr(labels, "key_pair", key_pair)
+    monkeypatch.setattr(labels, "supersede_other_name", supersede)
+    monkeypatch.setattr(copy_ops.early_admission, "refuse_hidden_text", admitted)
+    if not served:
+        await copy()
+        [row] = labelled.writes.rows()
+        assert (row["namespace"], row["memory_type"]) == (shadow_of("b"), "semantic")
+        assert superseded == [there]
+        return
+    with pytest.raises(LabelTooWideError) as refused:
+        await copy()
+    assert refused.value.extra == {
+        "reason": "label_too_wide",
+        "namespaces": ["k"],
+        "limit": 0,
+        "cause": "record",
+    }
+    assert str(refused.value) == labels.KIND_COPY_OVER_TEXT.format(names="k")
+    assert (labelled.recorded, superseded) == ([], [])
+    assert (labelled.writes.rows(), labelled.writes.audited) == ([], [])

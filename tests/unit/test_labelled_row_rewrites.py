@@ -2736,11 +2736,11 @@ async def test_a_moves_value_restating_a_held_decision_apart_is_refused_as_a_kin
     store: MemoryStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A person stands behind a decision of the namespace at the new key. A move of a
-    semantic row whose value restates it, after a read of `s`, keeps the held head's type
-    (`write._as_held`), after the write was judged by its own: it is judged again
-    (`write._judge_kind_again`) and refused 422 `label_too_wide`, cause `record`, with
-    nothing stored. Fails when the decision is stored in the shadow under `s`, apart from
-    its record in the namespace."""
+    semantic row whose value restates it, after a read of `s`, would store its row in the
+    shadow and supersede the decision (`labels.retires_kind_row`), so it is refused 422
+    `label_too_wide`, cause `record`, with nothing stored, before the guards that would
+    keep the held head's type. Fails when the row lands in the shadow under `s` and the
+    decision is tombstoned, apart from its record in the namespace."""
     from server.memory.store import protection_gate
 
     value = "we chose the queue"
@@ -2757,6 +2757,54 @@ async def test_a_moves_value_restating_a_held_decision_apart_is_refused_as_a_kin
     assert (detail["cause"], detail["limit"], detail["namespaces"]) == ("record", 0, ["s"])
     assert store.versions == before
     assert {key: _live(store, key) for key in (OLD, NEW)} == live
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["read", "hidden"])
+async def test_a_fact_stored_apart_over_a_kind_row_is_judged_only_where_its_caller_reads_it(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """A decision of the namespace carries the removal of a namespace granted to the
+    public. A caller who holds that removal reads the decision, so a fact written over its
+    key under a label stored apart is refused 422 `label_too_wide`, cause `record`, with
+    nothing stored. A caller who does not hold it is not served the decision: the decision
+    is not judged, so the answer says nothing of it, and the fact is stored in the shadow
+    and supersedes it, as a write supersedes any version under the other name. Fails when
+    the hidden decision refuses the write, or the read one does not."""
+    await _set("we chose the queue", key=OLD, label=REMOVED_PUBLIC, memory_type="decision")
+    (decision,) = _live(store, OLD).values()
+    assert (decision["namespace"], decision["reach_removed"]) == (NS, [PUBLIC_REMOVED])
+    _reads(monkeypatch, lapsed=() if held else (PUBLIC_REMOVED,))
+    before = list(store.versions)
+    if held:
+        with pytest.raises(LabelTooWideError) as refused:
+            await _set("we chose the log", key=OLD, label=LABELLED)
+        detail = refused.value.to_detail()
+        assert (detail["cause"], detail["limit"], detail["namespaces"]) == ("record", 0, ["r1"])
+        assert store.versions == before
+        return
+    await _set("we chose the log", key=OLD, label=LABELLED)
+    live = _live(store, OLD)
+    assert {ns: r["memory_type"] for ns, r in live.items()} == {SHADOW: "semantic"}
+    (tomb,) = [r for r in store.history(str(decision["memory_id"])) if r["tombstoned_at"]]
+    assert (tomb["namespace"], tomb["source_trace"]) == (NS, SUPERSEDED_TRACE)
+
+
+async def test_a_kept_write_beside_a_kind_row_is_not_refused(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """x's kept version of a key whose shared version is a decision of the namespace is
+    stored beside it in the shadow and supersedes nothing (`Pair.others`), so the decision
+    stays live beside its record and the write is not refused. Fails when the kept write
+    is refused as a write over a kind row, or the decision is tombstoned."""
+    monkeypatch.setattr(labels, "_reader", lambda: (X, Rows.ADMITTED))
+    await _set("we chose the queue", key=OLD, label=None, user_id=X, memory_type="decision")
+    await _set("x keeps the log", key=OLD, label=KEPT, user_id=X)
+    live = _live(store, OLD)
+    assert {ns: (r["memory_type"], r["user_id"]) for ns, r in live.items()} == {
+        NS: ("decision", X),
+        SHADOW: ("semantic", X),
+    }
+    assert live[SHADOW]["label_set_id"] == KEPT.label_set_id
 
 
 async def test_under_postgres_a_moves_value_for_one_person_is_refused_before_its_commit(

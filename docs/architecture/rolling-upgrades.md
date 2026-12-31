@@ -30386,18 +30386,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       does not check this rule.
 
 1161. **A write stored apart over a kind row of the namespace is refused** (no migration,
-      setting or wire field; the refusals of `memory.set`, `memory.pin`, a labelled
-      `memory.bulk_set` entry and `memory.move` differ by build;
-      `write._retires_kind_row`). On N a write whose label would store its row in the
-      derived shadow and supersede a decision's, requirement's, hypothesis's or
-      experiment's row, or a row tagged `decision`, of the namespace at its key that the
-      caller reads is refused 422 `label_too_wide` with `cause` `record`, whatever type
-      and tags it sends, with nothing stored. N-1 refuses only a write that is itself such
-      a row: beside N, a fact N-1 serves over one stores the fact in the shadow and
-      tombstones the kind row, whose record stays paired with that version, as before the
-      upgrade. Neither build stores anything new, and each reads the rows the other
-      stores, so a rollback needs no step. `tests/unit/test_label_one_version.py` checks
-      N's side; the mixed-version gate does not check this rule.
+      setting or wire field; `labels.retires_kind_row`). The refusals differ by build for
+      every op that stores a keyed row through `memory.set` (`memory.set`, `memory.pin`,
+      `memory.move`, a labelled `memory.bulk_set`, `memory.import` or
+      `memory.set_from_messages` entry, a section of `memory.import_curated`, an accepted
+      user correction) and for `memory.copy_to` and `memory.cross_promote`. On N such a
+      write whose label would store its row in the derived shadow and supersede a
+      decision's, requirement's, hypothesis's or experiment's row, or a row tagged
+      `decision`, of the namespace at its key that the caller reads is refused 422
+      `label_too_wide` with `cause` `record`, whatever type and tags it stores, with
+      nothing stored. N-1 refuses only a write that is itself such a row: beside N, a fact
+      or a copy N-1 serves over one stores its row in the shadow and tombstones the kind
+      row, whose record stays paired with that version, as before the upgrade. Neither
+      build stores anything new, and each reads the rows the other stores, so a rollback
+      needs no step. `tests/unit/test_label_one_version.py`,
+      `tests/unit/test_labelled_row_rewrites.py` and `tests/unit/test_copy_labels.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

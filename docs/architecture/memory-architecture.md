@@ -3352,10 +3352,15 @@ and still store one in the shadow when its label is stored apart, and an in-proc
 of a stored row (a touch, a tombstone) keeps it where it is. Such a row pairs with no
 record: the destination key's records stay paired with its target versions, so a
 redaction of the target version a record was written with purges the record even while
-the row in the shadow states its text. A rename of a row of another type, or a
-labelled `memory.set` of another type over a kind's key, stores that row in the shadow,
-where it pairs with no record, and the target's records stay paired with the target's
-versions. So a record is paired with the key's versions under the target alone. One call
+the row in the shadow states its text. A write of a row of another type through the
+same ops, a rename and a copy (`memory.copy_to`, `memory.cross_promote`) included, whose
+label is stored apart and that would supersede a kind's row of the namespace at its key
+that the caller reads is refused the same, naming the label's namespaces
+(`labels.retires_kind_row`); a kept row supersedes none. A kind's row the caller does not
+read is not judged, so the refusal says nothing of it: such a write stores its row in the
+shadow, where it pairs with no record, and supersedes that row, whose records stay paired
+with the target's versions. So a record is paired with the key's versions under the target
+alone. One call
 stamps the row and then the record, and only a live version stamps one: a tombstone, a
 pin, a touch or an entity pass copies a head without a record. A record goes with the
 newest live version at or before its first stamp whose `content_sha256` its statement has

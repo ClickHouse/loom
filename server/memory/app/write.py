@@ -355,7 +355,7 @@ async def handle_memory_set_op(input: MemorySetInput) -> MemorySetOutput:
     with `labelled`), and the earlier notes near it are listed (`older_notes`). A write
     sent with `disclosure` is a disclosure (`_disclosed_set`). A write of a kind's type, or
     tagged a decision, is refused a label stored apart (`MemorySetInput._kind_row`), and so
-    is any write over such a row of the namespace (`_retires_kind_row`)."""
+    is any write over such a row of the namespace (`labels.retires_kind_row`)."""
     input._kind_row = labels.is_kind_row(input.memory_type, input.tags)
     if input.disclosure is not None:
         return await _disclosed_set(input, input.disclosure)
@@ -676,9 +676,9 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     (`labels.held_to_width`), and, with cause `record`, for a kind's or a decision's row
     (`MemorySetInput._kind_row`) whose label, settled beside a kept version, is stored
     apart, or for any row whose label stored apart would supersede such a row of the
-    namespace that the request reads (`_retires_kind_row`). For memory.move's new text it
-    is refused where it would not land under its row's user with its row's kept entries
-    (`labels.refuse_renamed_readers`). It selects the name the row lands in; the head under
+    namespace that the request reads (`labels.retires_kind_row`). For memory.move's new
+    text it is refused where it would not land under its row's user with its row's kept
+    entries (`labels.refuse_renamed_readers`). It selects the name the row lands in; the head under
     that name, whatever the label scope admits, a deleted one too, is what the row's
     version and commit are held to. One a blacklist sweep deleted has the pattern check that
     follows read the patterns again (`blacklist_guard.read_again`). A write that pins asks
@@ -727,10 +727,12 @@ async def _settled_at_key(
     stored = await _label_over(input, ctx, input._label, pair.served)
     heads, pair, asked, stored = await _kept_beside(input, ctx, heads, pair, stored)
     stored_in = _stored_in(input, stored)
-    if stored is not None and stored.stored_apart:
-        if input._kind_row or _retires_kind_row(pair, stored_in, stored):
-            text = KIND_ROW_LABEL_TEXT if stored.names else KIND_ROW_ITEMS_TEXT
-            raise labels.not_carried(text, stored.names, cause="record")
+    if stored is not None and (
+        (input._kind_row and stored.stored_apart)
+        or labels.retires_kind_row(pair, stored_in, stored)
+    ):
+        text = KIND_ROW_LABEL_TEXT if stored.names else KIND_ROW_ITEMS_TEXT
+        raise labels.not_carried(text, stored.names, cause="record")
     if input._renamed_user is not None:
         labels.refuse_renamed_readers(
             stored, input.user_id, input._renamed_label, input._renamed_user
@@ -738,18 +740,6 @@ async def _settled_at_key(
     head = next((h for h in heads if h.namespace == stored_in), None)
     labels.refuse_over_other_side(pair, head, stored)
     return head, pair, stored, asked
-
-
-def _retires_kind_row(pair: Pair[Any], stored_in: str, stored: LabelSet) -> bool:
-    """Whether a write of `stored` whose row lands in `stored_in`, the derived shadow,
-    supersedes a kind row of the namespace itself (`labels.is_kind_row`) that the request
-    reads: one of the key's versions under the target that go with the row
-    (`Pair.others`, `_supersede_other_name`), whatever type and tags the write sends. Its
-    record would stay paired with a version no reader is served. A kept row supersedes
-    none, and a version the request does not read is never judged, as it is never
-    compared."""
-    retired = pair.admitted(pair.others(stored_in, kept=labels.is_kept(stored)))
-    return any(labels.is_kind_row(str(r.memory_type), r.tags or ()) for r in retired)
 
 
 async def refuse_as_stored(input: MemorySetInput) -> None:
