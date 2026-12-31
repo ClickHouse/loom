@@ -36,34 +36,32 @@ async def _run(
     monkeypatch: pytest.MonkeyPatch,
     units: list[CodeUnit],
     *,
-    budget: int = 0,
     extra: list[CodeUnit] | None = None,
-    pool: list[CodeUnit] | None = None,
     memory: answers.MemoryContext | None = None,
     history: dict[str, Any] | None = None,
     synthesize: bool = True,
-    question: str = "How does it work?",
+    stop: str = "stop",
 ) -> tuple[AskResult, str]:
-    retrieval = CodeSearchResult(
-        units=units, pool=pool or [], tokens_returned=991, history=history or {}
-    )
+    retrieval = CodeSearchResult(units=units, tokens_returned=991, history=history or {})
     monkeypatch.setattr("server.code.app.search.search", AsyncMock(return_value=retrieval))
     monkeypatch.setattr(answers, "_expand_mechanism", AsyncMock(return_value=extra or []))
     monkeypatch.setattr(
         answers, "_inject_memory_context", AsyncMock(return_value=memory or answers.MemoryContext())
     )
     monkeypatch.setattr(answers, "_memory_context_cacheable", AsyncMock(return_value=True))
-    ctx: Any = SimpleNamespace(org="org", ns="repo", repo=None, question=question, model="fake")
+    ctx: Any = SimpleNamespace(
+        org="org", ns="repo", repo=None, question="How does it work?", model="fake"
+    )
     llm = SimpleNamespace(
         complete=AsyncMock(
-            return_value=SimpleNamespace(text="An answer.\nCOVERAGE: full", stop_reason="stop")
+            return_value=SimpleNamespace(text="An answer.\nCOVERAGE: full", stop_reason=stop)
         )
     )
     res = await answers._answer_fresh(
         ctx,
         embedder=None,
         llm=llm,
-        search_kwargs={"extra_terms": [], "token_budget": budget},
+        search_kwargs={"extra_terms": []},
         allow_synthesis=synthesize,
         cache_llm=False,
     )
@@ -84,6 +82,19 @@ async def test_unlimited_counts_only_the_rendered_window_and_expansions(
     assert len(units[0].body) > _EXCERPT_CHARS
     result, prompt = await _run(monkeypatch, units, synthesize=False)
     assert not prompt and result.context_tokens == 0
+
+
+async def test_refusal_discards_the_evidence_count_but_a_short_answer_keeps_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unit = _unit("load", "return 3")
+    result, prompt = await _run(monkeypatch, [unit], stop="content_filter")
+    assert unit.body in prompt
+    assert result.abstain and result.abstain_reason == "synthesis_refused"
+    assert result.context_tokens == 0
+    result, prompt = await _run(monkeypatch, [unit], stop="length")
+    assert unit.body in prompt and result.partial
+    assert result.context_tokens == ceil(len(_text(unit)) / 4)
 
 
 async def test_history_and_bound_memory_count_labels_and_bullets(
