@@ -1138,7 +1138,11 @@ counts for no row in any of these reads ([rolling upgrades](rolling-upgrades.md)
 copy of a served row's identity, a hidden copy included, replaces the row's own, and the row
 then ranks by its write-time base. A served row's rank thus depends on whether a hidden copy
 of its identity was folded after it, and no read of the table can tell; closing that takes a
-change of the table's key. A procedure's key vector comes from the newest
+change of the table's key. Under the Postgres authority the counters a page of
+`memory.list`'s score order serves come from `loom.memory_usage_counters`, one row a memory,
+keyed by its namespace and id (`pg_memory._counted`), so a row of the shadow shows its own
+counts there, and the page keeps the folded score's order. A procedure's key vector comes
+from the newest
 row of its key that holds one and that the whole condition admits within the request's read
 scope, named by the target (`procedure._load_key_embeddings`). Under the Postgres authority
 the chunk leg reads a chunk's parent head in the namespace the chunk is stored in

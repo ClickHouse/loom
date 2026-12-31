@@ -11,12 +11,12 @@ shared row's pin. The person, who reads both copies of the id, counts both."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import replace
 
 import pytest
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.label_scope import LabelScope
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.memory.app import curator_status
@@ -275,6 +275,41 @@ async def test_a_hidden_rows_served_days_are_not_counted(unremoved: None) -> Non
             ORG, NS, window_days=7, min_days=3, statuses=SERVED, limit=1, ch=ch
         )
         assert [(r["id"], int(r["days"])) for r in rows] == listed
+
+
+# The curator's reads of `loom.memory` FINAL by id (`_read_rows`, the usage label probe).
+BY_ID: dict[str, Callable[[LocalCH], Awaitable[object]]] = {
+    "harmed": lambda ch: curator.harmed(ORG, NS, limit=10, ch=ch),
+    "served_days": lambda ch: curator.served_days(
+        ORG, NS, window_days=7, min_days=1, statuses=SERVED, limit=10, ch=ch
+    ),
+    "usage_labelled": lambda ch: curator.usage_labelled(ORG, NS, ch=ch),
+}
+
+
+@pytest.mark.parametrize("hidden", [True, False], ids=["a hidden row", "no hidden row"])
+@pytest.mark.parametrize("name", sorted(BY_ID))
+async def test_a_read_by_id_holds_the_store_figures_back_whatever_it_finds(
+    reader: None, name: str, hidden: bool
+) -> None:
+    """Each read binds `loom.memory` by the names and ids alone and judges the rows after,
+    so the rows and bytes it reads grow with a row the reader is not served: here the
+    hidden row of the shadow, with a harm report, a `used` label and a served day. The
+    request holds its store figures back before the read, decided by its label scope, so
+    `Server-Timing` and the ledger row read the same whether or not that row is there.
+    Fails when a read keeps its figures."""
+    rows = [SHARED]
+    if hidden:
+        rows += [
+            HIDDEN,
+            _total(Z, "harm_count", 3, SHADOW),
+            _total(Z, "used_count", 1, SHADOW),
+            _served_on(Z, 0, SHADOW),
+        ]
+    work = request_work.RequestWork()
+    with request_work.bind(work):
+        await BY_ID[name](LocalCH(*TABLES, ddl("memory_served_daily"), *rows))
+    assert work.store_parts_withheld
 
 
 @pytest.fixture

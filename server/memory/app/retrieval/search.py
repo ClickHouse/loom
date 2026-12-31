@@ -5,6 +5,7 @@ side legs run concurrently, then the hits are merged, fused and finished.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, cast
@@ -13,8 +14,9 @@ from clickhouse_connect.driver.external import ExternalData
 
 from server.core import leg_work, tenant_slots
 from server.core.background import gather_or_cancel, gather_pair_or_cancel
-from server.core.ch import stops_when_cut
+from server.core.ch import pool_has_room, stops_when_cut
 from server.core.hashing import hash_text
+from server.core.label_scope import LabelScope
 from server.core.naming import is_shadow
 from server.core.repo_base import _default_client
 from server.memory.app.retrieval import memory_vector_leg
@@ -54,10 +56,13 @@ from server.memory.domain.search_types import (
     row_identity,
     row_namespace,
 )
-from server.memory.store.reads import fetch_holds, hold_key
+from server.memory.store.reads import Hold, HoldKey, fetch_holds, hold_key
 from server.observability import degradations
 
 log = logging.getLogger("server.memory.app.retrieval")
+
+# not a setting: what the holds, an optional correction of the boost, may add to a search
+HOLDS_WAIT_S = 0.25
 
 
 def speaker_from_tags(tags: Any) -> str:
@@ -89,6 +94,15 @@ def _split_gathered(
     return chunk_hits, lexical_pool, record_hits
 
 
+async def _holds_within_bound(
+    ch: _CHClient, org: str, label: LabelScope, rows: Sequence[dict[str, Any]]
+) -> dict[HoldKey, Hold]:
+    """The rows' holds, read within `HOLDS_WAIT_S`: a slower read raises, so a slow one never
+    holds the search up to the statement's limit."""
+    async with asyncio.timeout(HOLDS_WAIT_S):
+        return await fetch_holds(org, label, map(hold_key, rows), ch=ch)
+
+
 async def _fold_reinforcement_into_rows(
     ch: _CHClient,
     q: SearchQuery,
@@ -98,9 +112,11 @@ async def _fold_reinforcement_into_rows(
     under the names they are stored in, beside the rows' holds, and re-score them. A row of
     the derived shadow takes no folded row (`reinforcement.takes_fold`), so no shadow name
     is read for it. The holds name the memory each row holds, which decides the folded row
-    it takes, so the two are one read: a failure of either cuts the other. Never raises: a
-    replica that cannot serve the read keeps the SQL's write-time base, the value an
-    unfolded row carries."""
+    it takes, so the two are one read: a failure of either, or a holds read past
+    `HOLDS_WAIT_S`, cuts the other. Neither is sent while the ClickHouse pool has no slot
+    free, so the optional reads take no place in its queue ahead of the search's own.
+    Never raises: a replica that cannot serve the read keeps the SQL's write-time base, the
+    value an unfolded row carries."""
     global _reinforcement_read_failures
     from server.memory.app.reinforcement import (
         apply_folded_reinforcement,
@@ -108,6 +124,9 @@ async def _fold_reinforcement_into_rows(
         stored_in,
     )
 
+    if not pool_has_room(1):
+        degradations.partial("memory.search", "reinforcement_unread", "no free ClickHouse slot")
+        return 0
     own = [r for r in rows if not is_shadow(stored_in(r))]
     names = {stored_in(r) for r in own}
     keys = [str(r.get("memory_key") or "") for r in own]
@@ -116,7 +135,7 @@ async def _fold_reinforcement_into_rows(
         with stops_when_cut():
             folded, holds = await gather_pair_or_cancel(
                 fetch_reinforcement(ch, org=q.org, namespaces=names, memory_keys=keys),
-                fetch_holds(q.org, label, map(hold_key, rows), ch=ch),
+                _holds_within_bound(ch, q.org, label, rows),
             )
     except Exception as e:  # noqa: BLE001 — the fold is a boost, never the leg
         degradations.partial("memory.search", "reinforcement_unread", e)

@@ -1,19 +1,18 @@
 """The folded reinforcement signal lives beside the vector table, not on it.
 
-`loom.memory_reinforcement` holds the usage fold's absolute targets per
-(org, namespace, agent, user_id, memory_key), the namespace the memory is stored in (a
-labelled memory's derived shadow), and every read keys a row by the namespace it is
-stored in. The fold inserts a versioned row
-(ReplacingMergeTree) instead of lightweight-UPDATEing `loom.memory_embeddings`,
-so the vector table carries no patch parts and its codes-first read keeps its
-lazy step. The fact leg reads this table after its fetch for
-the candidates it returned and recomputes the decayed boost here, in Python,
-with the same formula the SQL rank expression uses for the write-time base.
-A pinned row takes no boost and a locked or verified one does not decay
-(`reads.Hold`). The table holds one row per identity with no session and no label column,
-so two memories of one identity, in two sessions or under two label sets, share a row: a
-row of the namespace takes it only when it was folded for the memory the row holds, which
-the hold read names, and a row of the derived shadow takes none (`_own_fold`).
+`loom.memory_reinforcement` holds the usage fold's absolute targets per (org, namespace,
+agent, user_id, memory_key), the namespace the memory is stored in (a labelled memory's
+derived shadow), and every read keys a row by the namespace it is stored in. The fold
+inserts a versioned row (ReplacingMergeTree) instead of lightweight-UPDATEing
+`loom.memory_embeddings`, so the vector table carries no patch parts and its codes-first
+read keeps its lazy step. The fact leg reads this table after its fetch for the candidates
+it returned and recomputes the decayed boost here, in Python, with the same formula the SQL
+rank expression uses for the write-time base. A pinned row takes no boost and a locked or
+verified one does not decay (`reads.Hold`). The table holds one row per identity with no
+session and no label column, so two memories of one identity, in two sessions or under two
+label sets, share a row: a row of the namespace takes it only when it was folded for the
+memory the row holds, which the hold read names, and a row of the derived shadow takes none
+(`_own_fold`).
 
 Everything that touches the table is in this module: the column set (the
 RMT rule — every column on every row), the insert funnel, the keyed lookup

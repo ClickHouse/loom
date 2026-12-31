@@ -193,14 +193,18 @@ def _ranked(key: str, rank: float, sql_boost: float, base: int) -> dict[str, Any
     }
 
 
-def test_an_unread_hold_leaves_every_row_its_write_time_base(monkeypatch, degraded):
-    """The holds decide which folded row a row takes, so they are read with the fold as one
-    read: one that fails fails the fold, and every row keeps the score the SQL gave it from
-    its write-time count, whatever the fold holds. Fails when the rows are re-scored
-    without their holds: the pool-relative term then replaces each row's SQL boost."""
+def _folded_and_held(
+    monkeypatch: pytest.MonkeyPatch, holds: Any
+) -> tuple[list[dict[str, Any]], list[str], list[str]]:
+    """Two rows the SQL scored with their write-time counts, a fold with counts of 50 and 3,
+    and `holds` as the holds read. Returns the rows and the orgs each read was asked for."""
     from server.memory.app import reinforcement
 
-    async def folded(_ch: Any, **_: Any) -> dict[Any, reinforcement.Folded]:
+    folds: list[str] = []
+    held: list[str] = []
+
+    async def folded(_ch: Any, *, org: str, **_: Any) -> dict[Any, reinforcement.Folded]:
+        folds.append(org)
         now = naive_utc_now()
         return {
             ("n", "a", "-", "k1"): reinforcement.Folded(
@@ -211,20 +215,63 @@ def test_an_unread_hold_leaves_every_row_its_write_time_base(monkeypatch, degrad
             ),
         }
 
-    asked: list[str] = []
-
-    async def failing(org: str, *_: Any, **__: Any) -> dict[HoldKey, Hold]:
-        asked.append(org)
-        raise RuntimeError("Code: 159. DB::Exception: Timeout exceeded")
+    async def holds_read(org: str, *args: Any, **kw: Any) -> dict[HoldKey, Hold]:
+        held.append(org)
+        return await holds(org, *args, **kw)
 
     monkeypatch.setattr(reinforcement, "fetch_reinforcement", folded)
-    monkeypatch.setattr(search, "fetch_holds", failing)
-    rows = [_ranked("k1", 0.9, 0.08, 9), _ranked("k2", 0.7, 0.01, 2)]
-    scored = [(r["rank_score"], r["reinforcement_sql"]) for r in rows]
+    monkeypatch.setattr(search, "fetch_holds", holds_read)
+    return [_ranked("k1", 0.9, 0.08, 9), _ranked("k2", 0.7, 0.01, 2)], folds, held
+
+
+async def _failing(*_: Any, **__: Any) -> dict[HoldKey, Hold]:
+    raise RuntimeError("Code: 159. DB::Exception: Timeout exceeded")
+
+
+async def _never_answering(*_: Any, **__: Any) -> dict[HoldKey, Hold]:
+    await asyncio.Event().wait()
+    raise AssertionError("unreachable")
+
+
+def _rescored(rows: list[dict[str, Any]]) -> int:
+    """`_fold_reinforcement_into_rows` over `rows`, bounded so a read that hangs fails the
+    case and does not stop the run."""
     q = _q(search_mode="hybrid")
-    rescored = asyncio.run(search._fold_reinforcement_into_rows(StubCH(), q, rows))
-    # The holds read was sent and failed: the rows keep their scores for that reason.
-    assert asked == ["o"]
+    return asyncio.run(
+        asyncio.wait_for(search._fold_reinforcement_into_rows(StubCH(), q, rows), timeout=5)
+    )
+
+
+@pytest.mark.parametrize("read", [_failing, _never_answering])
+def test_an_unread_hold_leaves_every_row_its_write_time_base(monkeypatch, degraded, read):
+    """The holds decide which folded row a row takes, so they are read with the fold as one
+    read: one that fails, or outlasts its bound, cuts the fold read, and every row keeps the
+    score the SQL gave it from its write-time count, whatever the fold holds. Fails when
+    the rows are re-scored without their holds (the pool-relative term then replaces each
+    row's SQL boost), or when a holds read that never answers holds the search."""
+    monkeypatch.setattr(search, "HOLDS_WAIT_S", 0.01)
+    rows, _folds, held = _folded_and_held(monkeypatch, read)
+    scored = [(r["rank_score"], r["reinforcement_sql"]) for r in rows]
+    rescored = _rescored(rows)
+    # The holds read was sent and gave no holds: the rows keep their scores for that reason.
+    assert held == ["o"]
+    assert [(r["rank_score"], r["reinforcement_sql"]) for r in rows] == scored
+    assert rescored == 0 and UNREAD in degraded
+
+
+def test_the_holds_are_not_read_without_a_free_pool_slot(monkeypatch, degraded):
+    """An optional read takes no place in the pool's queue ahead of the search's own: with
+    no slot free neither the holds nor the fold is read, and every row keeps its SQL score.
+    Fails when either read is sent or a row is re-scored."""
+    monkeypatch.setattr(search, "pool_has_room", lambda slots: False)
+
+    async def answering(*_: Any, **__: Any) -> dict[HoldKey, Hold]:
+        return {}
+
+    rows, folds, held = _folded_and_held(monkeypatch, answering)
+    scored = [(r["rank_score"], r["reinforcement_sql"]) for r in rows]
+    rescored = _rescored(rows)
+    assert (folds, held) == ([], [])
     assert [(r["rank_score"], r["reinforcement_sql"]) for r in rows] == scored
     assert rescored == 0 and UNREAD in degraded
 

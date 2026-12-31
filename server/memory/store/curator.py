@@ -25,7 +25,7 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import date, timedelta
 from typing import Any
 
-from server.core import audit_label, label_scope, org_registry, pg, pg_registry
+from server.core import audit_label, label_scope, org_registry, pg, pg_registry, request_work
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
@@ -141,6 +141,16 @@ def _read_rows(bound: str) -> str:
         " WHERE org = {org:String} AND /*label*/ AND tombstoned_at IS NULL"
         f" AND {bound})"
     )
+
+
+async def _filled_and_held(sql: str, params: dict[str, Any], *, org: str, namespace: str) -> str:
+    """`sql` under the request's label condition over `namespace` for `loom.memory`, with
+    no version an open publication request lets in, the request's store figures held back
+    by that scope first (`request_work.scope_and_withhold`): a read by `_read_rows` or the
+    usage label probe prunes by the names and ids alone and judges the rows after, so the
+    rows and bytes it reads grow with a row the caller is not served."""
+    scope = await request_work.scope_and_withhold(org, [namespace])
+    return label_scope.fill(sql, label_scope.without_requested(scope), params, table="loom.memory")
 
 
 # Each statement that reads `loom.memory` FINAL by memory id (`_read_rows`, the usage
@@ -451,9 +461,7 @@ async def harmed(
     retractions, most reports first, of the live rows the request reads: each with its `id`
     and `harm` count."""
     params: dict[str, Any] = {"org": org, "nss": key_names(namespace), "lim": int(limit)}
-    sql = await label_scope.filled(
-        _HARMED_SQL, params, org=org, targets=[namespace], table="loom.memory", requested=False
-    )
+    sql = await _filled_and_held(_HARMED_SQL, params, org=org, namespace=namespace)
     return await (ch or _default_client()).query_all(sql, params=params)
 
 
@@ -728,9 +736,7 @@ async def served_days(
         "statuses": list(statuses),
         "lim": int(limit),
     }
-    sql = await label_scope.filled(
-        _SERVED_DAYS_SQL, params, org=org, targets=[namespace], table="loom.memory", requested=False
-    )
+    sql = await _filled_and_held(_SERVED_DAYS_SQL, params, org=org, namespace=namespace)
     return await (ch or _default_client()).query_all(sql, params=params)
 
 
@@ -766,14 +772,7 @@ async def usage_labelled(org: str, namespace: str, *, ch: _CHClient | None = Non
     """Whether any live memory of the namespace the request reads has a `used` label: false
     where no caller labels what it used."""
     params: dict[str, Any] = {"org": org, "nss": key_names(namespace)}
-    sql = await label_scope.filled(
-        _USAGE_LABELLED_SQL,
-        params,
-        org=org,
-        targets=[namespace],
-        table="loom.memory",
-        requested=False,
-    )
+    sql = await _filled_and_held(_USAGE_LABELLED_SQL, params, org=org, namespace=namespace)
     row = await (ch or _default_client()).query_one(sql, params=params)
     return row is not None
 

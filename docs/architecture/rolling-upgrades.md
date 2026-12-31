@@ -28966,9 +28966,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       a copy of the key the read serves. A row that names no memory, which a build before
       migration 164 wrote and the refold of rule 711 did not reach, boosts no memory on N,
       and a row of the derived shadow takes none and ranks and is served by its write-time
-      base. N-1's search takes every row by its identity, its agent, user and key, stamped
-      or not, for a row of either name. N-1's score orders of `memory.list` and the stack
-      join the namespace's folded rows to a kept version by the shared row's id, and its
+      base. N-1's fact leg takes a row by its own name and identity, stamped or not, for a
+      row of either name, and its `include_usage` takes a row written for a served copy, a
+      shadow hit's included. N-1's score orders of `memory.list` and the stack join the
+      namespace's folded rows to a kept version by the shared row's id, and its
       instructions plan gives a rule of the shadow the folded row stamped with its memory;
       N gives a row of the shadow none in either. N-1's `flagged` and `unpin` sections
       count the harm reports and `used` labels of an id under both names, the rows its

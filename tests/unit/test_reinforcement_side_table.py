@@ -233,21 +233,22 @@ async def test_fact_leg_selects_the_fold_identity_and_reads_the_side_table_after
 @pytest.mark.asyncio
 async def test_a_row_takes_the_fold_of_the_namespace_it_is_stored_in() -> None:
     """A labelled row is stored in its target's derived shadow, and the fold writes its
-    count under that name. A row of the target takes the target's count, written for the
-    memory it holds, and a row of the shadow takes none, neither the shadow's count nor
-    the target's, though both rows share an agent, a user and a key: the fold keeps one row
-    an identity, which a copy the reader is not served can replace. The reader reads the
-    shadow row's set, so the holds read names its memory. Fails when the shadow row takes
-    the shadow's count, or the target row the shadow's."""
+    count under that name. A person's kept version there keeps the shared row's memory id,
+    so the shadow's folded row of 50 names the same memory as the target's of 2. The target
+    row takes the target's count, and the shadow row takes none, though both rows share an
+    agent, a user, a key and a memory id: the fold keeps one row an identity, which a copy
+    the reader is not served can replace. `other` takes its own count of 10. The reader
+    reads the shadow row's set, so the holds read names its memory. Fails when the shadow
+    row takes the shadow's count, or the target row the shadow's."""
     from server.core.label_scope import LabelScope
     from server.memory.app.retrieval.search import _fold_reinforcement_into_rows
 
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
-    target, shadow, other = (f"6b47c9b7-0000-0000-0000-00000000001{i}" for i in range(3))
+    shared, other = (f"6b47c9b7-0000-0000-0000-00000000001{i}" for i in range(2))
 
-    def fold(namespace: str, n: int, memory_id: str) -> str:
+    def fold(namespace: str, key: str, n: int, memory_id: str) -> str:
         return (
-            f"('o', '{namespace}', 'bot', '-', 'k', {n}, '{now:%Y-%m-%d %H:%M:%S}', "
+            f"('o', '{namespace}', 'bot', '-', '{key}', {n}, '{now:%Y-%m-%d %H:%M:%S}', "
             f"'{memory_id}', 1)"
         )
 
@@ -271,12 +272,13 @@ async def test_a_row_takes_the_fold_of_the_namespace_it_is_stored_in() -> None:
         ddl("memory"),
         ddl("memory_reinforcement"),
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-        f"memory_id, value, version, label_set_id) VALUES {stored('n', 's1', 'k', target, 0)}, "
-        f"{stored('n~derived', 's2', 'k', shadow, 12)}, "
+        f"memory_id, value, version, label_set_id) VALUES {stored('n', 's1', 'k', shared, 0)}, "
+        f"{stored('n~derived', 's2', 'k', shared, 12)}, "
         f"{stored('n', 's1', 'other', other, 0)}",
         "INSERT INTO loom.memory_reinforcement (org, namespace, agent, user_id, memory_key, "
         "reinforcement_count, last_reinforced_at, memory_id, version) VALUES "
-        f"{fold('n', 2, target)}, {fold('n~derived', 50, shadow)}",
+        f"{fold('n', 'k', 2, shared)}, {fold('n~derived', 'k', 50, shared)}, "
+        f"{fold('n', 'other', 10, other)}",
     )
     rows = [
         {**_fact_hit("k", 0.5), "namespace": "n", "session_id": "s1"},
@@ -287,8 +289,7 @@ async def test_a_row_takes_the_fold_of_the_namespace_it_is_stored_in() -> None:
     q = _q(org="o", namespace="n", reinforcement_weight=0.15, label=label)
     await _fold_reinforcement_into_rows(ch, q, rows)  # type: ignore[arg-type]
     on_target, on_shadow, on_other = (r["reinforcement_sql"] for r in rows)
-    assert on_target > on_shadow
-    assert on_shadow == pytest.approx(on_other)
+    assert on_other > on_target > on_shadow
 
 
 @pytest.mark.asyncio
@@ -304,6 +305,25 @@ async def test_fact_leg_skips_the_side_table_when_the_boost_is_off() -> None:
         ),
         ch=ch,
     )
+    assert not any(R.TABLE in sql for sql, _ in ch.query_all_calls)
+
+
+@pytest.mark.asyncio
+async def test_fact_leg_reads_no_folded_row_for_a_pool_stored_in_the_shadow() -> None:
+    """A row of the derived shadow takes no folded row (`reinforcement.takes_fold`), so a
+    pool stored there alone sends the table no statement."""
+    ch = StubCH()
+    ch.query_all_returns.append([{**_fact_hit("a", 0.8), "namespace": "ns~derived"}])
+    await vector_search(
+        _q(
+            search_mode="temporal",
+            reinforcement_weight=0.15,
+            execution_planes=["fact", "temporal"],
+            key_axis=False,
+        ),
+        ch=ch,
+    )
+    assert len(ch.query_all_calls) > 1  # the holds read ran: the boost was on
     assert not any(R.TABLE in sql for sql, _ in ch.query_all_calls)
 
 
