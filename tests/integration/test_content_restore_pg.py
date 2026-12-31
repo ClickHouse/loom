@@ -562,7 +562,7 @@ async def test_one_orgs_namespaces_come_back_in_place_and_no_other_org_changes(
     assert await content_postings.documents(c, a.org_id, a.ns_id) == (2, 2)
     assert await _placed(c, a) == ("active", a.generation + 2)
     # A's set went, since its sums may count members the restored rows lack, and so did
-    # A's org list rows the backup brought back; B's set and rows stay.
+    # A's org list rows on the shard; B's set and rows stay.
     assert await org_lists_store.holders([a.org_id, b.org_id]) == {b.org_id}
     assert (await _org_rows(c, a.org_id), await _org_rows(c, b.org_id)) == (0, 1)
     content_directory.clear()
