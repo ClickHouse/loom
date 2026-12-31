@@ -24,6 +24,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from server.auth import authz
+from server.auth.fail_closed import keeping_unverified
 from server.core.ch import sequential_reads
 from server.core.logging_config import log_value
 from server.knowledge.api.models_sources import KnowledgeSourceOverlap
@@ -164,18 +165,21 @@ async def shown(
     registration that is still active named where the caller reads its namespace and
     unnamed elsewhere; None before a turn counted them. A count against a registration
     whose copies are read per item (not `counts_shown`) describes copies only some readers
-    of its namespace read, so it goes to no caller."""
+    of its namespace read, so it goes to no caller. A namespace whose check could not
+    verify is noted and left unnamed, and marks the answer the server's through the
+    private work an inspect over a mirror runs in (`fail_closed.keeping_unverified`)."""
     stored = detail.get(OVERLAPS_KEY)
     if not isinstance(stored, dict):
         return None
     counts = {str(k): v for k, v in stored.items() if type(v) is int and v >= 0}
     rows = await source_store.latest_by_id(src.org, sorted(counts))
     live = [r for r in rows if r.active and r.source_id in counts and counts_shown(r)]
-    readable = set(
-        await authz.readable_among(
-            src.org, [r.namespace for r in live], unverified="source_overlaps_unverified"
+    with keeping_unverified():
+        readable = set(
+            await authz.readable_among(
+                src.org, [r.namespace for r in live], unverified="source_overlaps_unverified"
+            )
         )
-    )
     out = [
         KnowledgeSourceOverlap(
             namespace=r.namespace if r.namespace in readable else "",

@@ -744,6 +744,8 @@ async def _readable_code(auth: AuthInfo | None, org: str) -> tuple[list[str], in
 
     bound = reach.current()
     assert bound is not None  # listed only for a resolved reach: `_under` bound it or it was bound
+    # Not kept through private work: the count reads unknown, and the listing keeps what
+    # its checks note off the request in hand.
     with reach.bound(bound, metered=False):
         readable = await known_readable_namespaces(auth, org)
     if readable is None:

@@ -33519,6 +33519,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_set_rules.py` and `tests/unit/test_document_address.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1275. **The gate's label step marks the answer the server's through a mirror read's private
+      work where it checks a namespace the caller is served** (no migration, no setting, no
+      stored form, no wire field; `fail_closed.keeping_unverified` in `CodeReaders.reads`,
+      `links_read._named`, `list_living._page_drafts`, `legal_holds.admin_held_sets`,
+      `marks_read._namespace_reader`, `catalog._viewer`, `CompositeCards.cards`,
+      `overlap.shown`, `consolidate._opened`, `conversations.deletable_sessions`,
+      `LiveReach._read`, `code_link_reads.readable_namespaces`,
+      `entity_read.readable_namespaces`, `decision_trust._reads`, `decision_trust._roles`,
+      `event_ref_reads.out_of_date_slot`, `kept_count.kept_count`,
+      `code_refs.readable_repo_ids`, `namespace_lifecycle.reaches`, `binding._gated` and
+      `dupcheck_fanout._may_read_tracker`). On N, a check over a namespace the caller is
+      served or names, refused because the caller's reach on a label's namespace could not
+      be read, marks the request inside the private work a request with a mirror runs its
+      page reads in, as it does outside it: such a list, search, inspect, pack, stack,
+      consolidation dry run or source inspect counts as the server's failure in its ledger
+      row's `status_class` (the deployment's event views). N-1 drops that mark inside the
+      private work and counts the request as answered. A check over the namespace of a row
+      a read found past rows the caller may not read leaves the request unmarked on both
+      builds. Both builds answer the same body and write the same data rows; only the
+      ledger row's `status_class` differs by the replica while both serve. A rollback needs
+      no step. `tests/unit/test_gate_label_marks_kept.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

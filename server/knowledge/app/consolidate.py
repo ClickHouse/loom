@@ -79,6 +79,7 @@ from typing import Any, Final, Literal
 
 from server.auth import authz, sharing
 from server.auth.context import current_auth
+from server.auth.fail_closed import keeping_unverified
 from server.core import governance_journal, leases, request_work
 from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
@@ -693,7 +694,9 @@ async def _opened(
     items it holds, at most CONSOLIDATE_OPENS_MAX, counted side by side: never the
     survivor, nor a registration the consolidation retires (`leaving`). A source read per
     item or by its owner alone is none: a grant opens of its copies only those an item's
-    list admits, and their count is a figure no caller is shown."""
+    list admits, and their count is a figure no caller is shown. A collection whose check
+    could not verify is left out, noted, and marks the answer the server's through the
+    private work a dry run over a mirror runs in (`fail_closed.keeping_unverified`)."""
     org = survivor.org
     under = await collection_readers.below(org, survivor.namespace)
     skipped = {survivor.source_id, *leaving}
@@ -702,11 +705,12 @@ async def _opened(
         for s in await store.active_sources_in(org, under)
         if s.source_id not in skipped and counts_shown(s)
     ]
-    readable = set(
-        await authz.readable_among(
-            org, [s.namespace for s in found], unverified="source_opens_unverified"
+    with keeping_unverified():
+        readable = set(
+            await authz.readable_among(
+                org, [s.namespace for s in found], unverified="source_opens_unverified"
+            )
         )
-    )
     found = [s for s in found if s.namespace in readable]
     found.sort(key=lambda s: (s.namespace, s.name))
     shown = found[:CONSOLIDATE_OPENS_MAX]

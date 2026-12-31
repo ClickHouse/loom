@@ -271,11 +271,14 @@ def _declaring(edge: LinkRow) -> Address:
 async def _named(org: str, targets: set[Address]) -> tuple[set[Address], dict[Address, str]]:
     """The addresses among `targets`, which a page stored, that the reader may know of
     (`link_targets.readable`), and the live ones among those with their titles: the
-    request's own work, as a page names them whoever reads it. Nothing is read for no
-    target."""
+    request's own work, as a page names them whoever reads it. A check that could not
+    verify leaves its address out and marks the answer the server's through the private
+    work a page with a mirror runs in (`fail_closed.keeping_unverified`). Nothing is read
+    for no target."""
     if not targets:
         return set(), {}
-    readable = await link_targets.readable(org, targets)
+    with fail_closed.keeping_unverified():
+        readable = await link_targets.readable(org, targets)
     return readable, await titles(org, sorted(readable))
 
 

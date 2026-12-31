@@ -329,6 +329,8 @@ async def readable_rows(org: str, targets: Iterable[Address]) -> set[Address]:
     as a check that cannot decide fails closed."""
     wanted = set(targets)
     names = sorted({ns for ns, _ in wanted})
+    # Not kept through private work: a read found these rows past ones the caller may not
+    # read, and an unverified check answers as for a namespace it does not read.
     checks = dict(
         zip(names, await asyncio.gather(*(_held_check(org, ns) for ns in names)), strict=True)
     )

@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable, Collection, Mapping
 
 from server.auth.authz import row_reach
 from server.auth.context import current_auth
+from server.auth.fail_closed import keeping_unverified
 from server.code.app.repo_scope import Repository, repositories_by_id, resolve_repository
 from server.code.domain.index.repos import RegistryUnread
 from server.observability import degradations
@@ -60,7 +61,10 @@ def display_names(repos: Mapping[str, Repository]) -> dict[str, str]:
 class CodeReaders:
     """Whether the caller reads a repository's trunk code namespace, asked once per code
     namespace for the life of this object (one page of one request, or one write wave
-    whose plans ask concurrently). An answer that could not be verified reads as no."""
+    whose plans ask concurrently). An answer that could not be verified reads as no, and
+    the gate's mark of it reaches the request through the private work a page with a
+    mirror runs in (`fail_closed.keeping_unverified`): the page serves the anchors
+    without their code."""
 
     def __init__(self, org: str) -> None:
         self.org = org
@@ -73,7 +77,8 @@ class CodeReaders:
             return False
         async with self._asking[code_namespace]:
             if code_namespace not in self._known:
-                verdict = await row_reach(self.org, code_namespace, Role.VIEWER)
+                with keeping_unverified():
+                    verdict = await row_reach(self.org, code_namespace, Role.VIEWER)
                 if verdict is None:
                     degradations.partial("knowledge", "code_reader_unverified", code_namespace)
                 self._known[code_namespace] = bool(verdict)

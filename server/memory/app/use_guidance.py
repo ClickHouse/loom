@@ -36,6 +36,8 @@ def _changed_document(row: Mapping[str, Any]) -> tuple[str, str] | None:
 async def _readable_documents(org: str, namespace: str, uris: set[str]) -> set[tuple[str, str]]:
     """A current ordinary document must exist in a namespace the caller may read."""
     try:
+        # Not kept through private work: an unverified check reads `unknown`, as an
+        # unreadable document does, and the memory is served whole.
         if not await row_in_scope(org, namespace, hides_answer=False):
             return set()
         return {(namespace, uri) for uri in await ordinary_source_uris(org, namespace, uris)}

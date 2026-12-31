@@ -710,6 +710,23 @@ server's failure in the request's ledger row (the deployment's event views), and
 a search's `current` prior whose replacers could not be read, in a page rendered as
 private work.
 
+The gate's label step marks the answer the server's when it could not read the caller's
+reach on a label's namespace (`namespace_labels`). A check over a namespace the caller is
+served or names keeps that mark through the private work a request with a mirror runs its
+page reads in, where a failed check leaves part of the answer out: a page's repository
+code, its stored links' targets, its open drafts and legal hold fields, the namespaces
+that hold its marks, a catalogue's composite cards and admin view, a source's overlaps, a
+consolidation's opened sources, a session's `deletable` flag, a live leg's reach, a
+memory read's code links, entities, cited documents and review roles, a session start's
+out-of-date slot, kept count and repositories, an archive's named replacements and the
+linked trackers. A check over the namespace of a row a read found past rows the caller may
+not read leaves the mark dropped there, so the request's mark never depends on whether
+such a row exists: a document's replacers and dependants, the namespaces a decision hint
+finds holding a key, a memory's supporting documents, whose state reads `unknown` as an
+unreadable one's does, and a person's home. So do a live call's audience cut, which reads
+nothing either way, the mentor's code listing, which keeps its checks' notes off the
+request, and a vocabulary's admin check, whose stale count hides nothing.
+
 A leg run under private work records no metric, opens no span, sends no `traceparent`, and
 its failure and breaker log lines are dropped. Its `live.leg` audit row is its only
 record, and it names the registration and the operation alone. The leg's state, reason,

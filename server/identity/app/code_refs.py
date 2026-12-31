@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Final, TypedDict
 
 from server.auth import machines
+from server.auth.fail_closed import keeping_unverified
 from server.code.app import memory_links
 from server.code.app.repo_scope import (
     Repository,
@@ -136,11 +137,14 @@ async def require_code_refs_writable() -> None:
 
 async def readable_repo_ids(org: str, repo_ids: Iterable[str]) -> frozenset[str]:
     """The ids among `repo_ids` the caller may read. Fails closed: an unread registry or a
-    grant that could not be read leaves the id out (`readable_repository`)."""
+    grant that could not be read leaves the id out (`readable_repository`), and the gate's
+    mark of it reaches the request through the private work a pack with a mirror runs in
+    (`fail_closed.keeping_unverified`)."""
     ids = list(dict.fromkeys(repo_ids))
-    found = await asyncio.gather(
-        *(readable_repository(org, repo=f"repo:{rid}", namespace="") for rid in ids)
-    )
+    with keeping_unverified():
+        found = await asyncio.gather(
+            *(readable_repository(org, repo=f"repo:{rid}", namespace="") for rid in ids)
+        )
     return frozenset(
         rid for rid, f in zip(ids, found, strict=True) if f and f.repository.repo_id == rid
     )

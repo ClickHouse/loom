@@ -27,6 +27,7 @@ from typing import Final, Literal, cast
 
 from server.auth.authz import readable_among
 from server.auth.context import current_auth
+from server.auth.fail_closed import keeping_unverified
 from server.core import keyed_hash, namespace_write_marks
 from server.core.background import gather_or_cancel
 from server.core.ch import sequential_reads
@@ -183,10 +184,13 @@ class RecordView:
 async def readable_namespaces(org: str, namespaces: Iterable[str]) -> list[str]:
     """The namespaces among `namespaces` the caller may read, by name; none when no
     caller is bound while sign-in is on. One whose grant could not be verified is left
-    out and noted, naming no namespace."""
+    out and noted, naming no namespace, and the gate's mark of it reaches the request
+    through the private work a read with a mirror runs in
+    (`fail_closed.keeping_unverified`)."""
     if current_auth() is None and settings.auth_actually_required():
         return []
-    return await readable_among(org, namespaces, unverified="entity_reach_unverified")
+    with keeping_unverified():
+        return await readable_among(org, namespaces, unverified="entity_reach_unverified")
 
 
 async def _kind_readable(org: str, kinds: Iterable[str]) -> dict[str, list[str]]:

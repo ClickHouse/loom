@@ -21,6 +21,7 @@ import pydantic
 from pydantic_core import ErrorDetails
 
 from server.auth import authz, machines
+from server.auth.fail_closed import keeping_unverified
 from server.core import ch, instances, leases
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import (
@@ -538,15 +539,20 @@ class CompositeCards:
     ) -> list[CatalogCard]:
         """The card of each approved composite of `namespaces`, or of each named in
         `names`, in the namespaces the request's principal reads: one read, then one reach
-        check per namespace that holds one."""
+        check per namespace that holds one. A check that could not verify leaves its cards
+        out, noted, and marks the answer the server's through the private work a search
+        over a mirror runs its sections in (`fail_closed.keeping_unverified`)."""
         found = await _approved(org, namespaces, names)
         if not found:
             return []
-        readable = set(
-            await authz.readable_among(
-                org, {row.namespace for row, _ in found}, unverified="composite_reach_unverified"
+        with keeping_unverified():
+            readable = set(
+                await authz.readable_among(
+                    org,
+                    {row.namespace for row, _ in found},
+                    unverified="composite_reach_unverified",
+                )
             )
-        )
         return [_card(row, decl) for row, decl in found if row.namespace in readable]
 
     async def index_lines(self, org: str, namespace: str) -> list[IndexLine]:

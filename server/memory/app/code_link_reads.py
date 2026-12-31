@@ -154,10 +154,13 @@ def _tag_namespaces(org: str) -> list[tuple[str, str]]:
 async def readable_namespaces(org: str, namespaces: set[str]) -> set[str]:
     """The namespaces among `namespaces` the caller may read. One whose grant could not
     be read is left out and noted (`identity: code_links_unverified`), naming no
-    namespace."""
+    namespace, and the gate's mark of it reaches the request through the private work a
+    read with a mirror runs in (`fail_closed.keeping_unverified`)."""
     from server.auth.authz import readable_among
+    from server.auth.fail_closed import keeping_unverified
 
-    return set(await readable_among(org, namespaces, unverified="code_links_unverified"))
+    with keeping_unverified():
+        return set(await readable_among(org, namespaces, unverified="code_links_unverified"))
 
 
 def guidance_link_state(

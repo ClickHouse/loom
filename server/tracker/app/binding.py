@@ -290,24 +290,27 @@ async def _gated(org: str, code_namespace: str, ns: str, *, hides_answer: bool) 
     Closed on any error. A refusal that could not be verified marks the request when
     `hides_answer`, else is noted (`identity: tracker_unverified`), since the answer
     lacks a tracker the caller may read; a gate that raised is noted too. Neither note
-    names the namespace. Its reads hold ordinary pool slots inside a best-effort block
-    (`ch.shared_work`): an authorization read is never refused as best-effort work."""
+    names the namespace. Either mark, the gate's or this one, reaches the request through
+    the private work a search with a mirror runs its legs in
+    (`fail_closed.keeping_unverified`). Its reads hold ordinary pool slots inside a
+    best-effort block (`ch.shared_work`): an authorization read is never refused as
+    best-effort work."""
     from server.observability import degradations
 
     try:
         from server.auth.authz import row_reach
-        from server.auth.fail_closed import note_answered_unverified
+        from server.auth.fail_closed import keeping_unverified, note_answered_unverified
         from server.core.ch import shared_work
         from server.operations.base import Role
         from server.tracker.domain.namespaces import tracker_namespace
 
         target = tracker_namespace(org, ns)
         standard = target is not None and not target.restricted
-        with shared_work():
+        with keeping_unverified(shared_work()):
             verdict = await row_reach(org, code_namespace if standard else ns, Role.VIEWER)
-        if verdict is None and hides_answer:
-            note_answered_unverified()
-        elif verdict is None:
+            if verdict is None and hides_answer:
+                note_answered_unverified()
+        if verdict is None and not hides_answer:
             degradations.partial("identity", "tracker_unverified")
         return bool(verdict)
     except Exception as e:  # noqa: BLE001 — the binding gate fails closed on any error
