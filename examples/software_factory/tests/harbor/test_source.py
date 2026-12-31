@@ -1,6 +1,7 @@
 """Source identities include common dependencies and exclude environment payloads."""
 
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -54,6 +55,19 @@ class SourceIdentity(unittest.TestCase):
             first["relative_files"]["bench/bootstrap.py"],
             second["relative_files"]["bench/bootstrap.py"],
         )
+
+    def test_controller_reads_a_checkout_that_another_user_owns(self):
+        run = subprocess.run
+
+        def foreign(command, **kwargs):
+            # Git's own test switch makes the checkout look owned by another user.
+            kwargs["env"] = {**kwargs["env"], "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}
+            return run(command, **kwargs)
+
+        with patch.object(source.subprocess, "run", side_effect=foreign):
+            identity = source.controller_identity(self.root)
+        self.assertRegex(identity["commit"], "^[0-9a-f]{40}$")
+        self.assertFalse(identity["dirty"])
 
     def test_server_bytes_are_verified_without_sending_environment_payloads(self):
         expected = {

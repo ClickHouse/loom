@@ -1,6 +1,7 @@
 """Provisioning owns exact resources and never substitutes fake native evidence."""
 
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -159,6 +160,23 @@ class ProvisioningContracts(unittest.TestCase):
         self.assertEqual(git(mirror, "show", commit + ":source.py"), "value = 1")
         self.assertTrue((mirror / "shallow").is_file())
         self.assertEqual(git(source, "for-each-ref"), "")
+
+    def test_source_git_reads_a_checkout_that_another_user_owns(self):
+        def git(*args):
+            subprocess.run(["git", "-C", str(self.source), *args], check=True)
+
+        git("init", "-q")
+        identity = ["-c", "user.name=agent", "-c", "user.email=agent@example.com"]
+        git(*identity, "commit", "-q", "--allow-empty", "-m", "base")
+
+        def foreign(command, **kwargs):
+            # Git's own test switch makes the checkout look owned by another user.
+            kwargs["env"] = {**os.environ, "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}
+            return subprocess.run(command, **kwargs)
+
+        self.provision.run = foreign
+        commit = self.provision._source_git("rev-parse", "HEAD").stdout.strip()
+        self.assertRegex(commit, "^[0-9a-f]{40}$")
 
     def test_runtime_build_uses_the_local_model_stage_in_the_same_recipe(self):
         owner = self.provision.owner
