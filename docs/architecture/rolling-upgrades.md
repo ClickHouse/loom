@@ -30612,7 +30612,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_restore_hidden_document.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1167. **The rows at a kind's keys are read in the shadow the reader reads under the
+1168. **The rows at a kind's keys are read in the shadow the reader reads under the
       Postgres authority** (no migration, no setting, no stored form, no wire field).
       Under the Postgres memory authority N reads `reads.kind_heads` from the heads of the
       namespace and of each derived shadow the request's label scope reads, under the
