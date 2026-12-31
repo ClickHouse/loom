@@ -312,11 +312,10 @@ def _summary(
 
     rows: list[Any] = []
     monkeypatch.setattr(ledger, "get_emitter", lambda: SimpleNamespace(emit=rows.append))
-    # No label scope loader and no labelled-row check, whatever another test installed:
-    # the served sums read the plain filter and keep their store figures, as in an org
-    # with no label set.
-    monkeypatch.setattr(label_scope, "_loader", None)
-    monkeypatch.setattr(label_scope, "_labels_possible", None)
+    # The process holds no label scope loader and no labelled-row check (each test that
+    # installs them puts them back), so the served sums read the plain filter and keep
+    # their store figures, as in an org with no label set.
+    assert label_scope._loader is None and label_scope._labels_possible is None
     ch = ch or _EventsCH(calls)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
 

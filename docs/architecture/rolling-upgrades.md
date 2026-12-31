@@ -33953,12 +33953,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (no migration, no setting, no wire field; no stored row changes). N answers a token
       pinned to a user (`read_user_id`), or whose `read_scope` is `own_user` or
       `own_session`, 403 `AUTH_INSUFFICIENT` with `reason: narrowed` before it reads any
-      call or served row (`me_callers.whole_namespace_caller`). N-1 answers such a token the write, recall and
-      served counts of every user and session in the caller's namespaces, and its ledger
-      row keeps the statement figures of those reads. While both serve, the same request
-      may be answered on N-1 and refused on N. A token that reads the whole namespace, the
-      dashboard's sign-in session among them, is answered the same by both. A rollback
-      needs no step. `tests/unit/test_me_sharing_summary.py` checks N's side; the
+      call or served row (`me_callers.whole_namespace_caller`). N-1 answers such a token the
+      write, recall and served counts of every user and session in the caller's namespaces,
+      and its ledger row keeps the statement figures of those reads. While both serve, the
+      same request may be answered on N-1 and refused on N. A token that reads the whole
+      namespace, the dashboard's sign-in session among them, is answered the same by both. A
+      rollback needs no step. `tests/unit/test_me_sharing_summary.py` checks N's side; the
       mixed-version gate does not check this rule.
 
 1264. **The sharing summary lists no namespace whose default label its caller does not

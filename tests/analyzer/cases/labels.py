@@ -136,17 +136,28 @@ async def _load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
 
 
 @contextmanager
+def _installed(load: label_scope.Loader) -> Iterator[None]:
+    """`load` as the label scope loader inside the block, with the labelled-row check
+    `label_scope.install` sets beside it; both hooks are put back after, so a case run
+    before another test leaves neither behind."""
+    previous = label_scope._loader, label_scope._labels_possible
+    label_scope.install(load)
+    try:
+        yield
+    finally:
+        label_scope._loader, label_scope._labels_possible = previous
+
+
+@contextmanager
 def _narrowed(form: str) -> Iterator[None]:
     """The loader and the scope of a leg driven alone, both under `form`; "own" under the
     rows an earlier release's client's search serves."""
-    token, previous = NARROWING.set(form), label_scope._loader
-    label_scope.install(_load)
+    token = NARROWING.set(form)
     rows = PerItemScope(Items.ADMITTED, Rows.OWN, own_actor=OWN_ACTOR)
     try:
-        with per_item_scope.bound(rows) if form == "own" else nullcontext():
+        with _installed(_load), per_item_scope.bound(rows) if form == "own" else nullcontext():
             yield
     finally:
-        label_scope._loader = previous
         NARROWING.reset(token)
 
 
@@ -332,19 +343,12 @@ async def _record_audience(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     query = MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name="vendor")
     group = reach.Audience("group", name="g", sent="group:g")
-    previous = label_scope._loader
-    label_scope.install(load)
-    try:
-        with reach.bound(reach.Reach(org=ORG, audience=group), metered=False):
-            await records.handle_memory_record_query(query)
-            await records.handle_memory_record_query(
-                query.model_copy(update={"filters": {"a": "x"}})
-            )
-            await records.handle_memory_record_history(
-                MemoryRecordHistoryInput(org=ORG, namespace=NS, record_id=_RECORD_ID)
-            )
-    finally:
-        label_scope._loader = previous
+    with _installed(load), reach.bound(reach.Reach(org=ORG, audience=group), metered=False):
+        await records.handle_memory_record_query(query)
+        await records.handle_memory_record_query(query.model_copy(update={"filters": {"a": "x"}}))
+        await records.handle_memory_record_history(
+            MemoryRecordHistoryInput(org=ORG, namespace=NS, record_id=_RECORD_ID)
+        )
 
 
 # One active record with a key, so its writer's row is read.
@@ -393,13 +397,9 @@ async def _requested(ch: RecordingCH, c: dict[str, Any]) -> None:
     await publication_requests.of_row(ORG, _REQUESTED.memory_id)
     await publication_requests.by_id(ORG, "r1")
     await publication_requests.declined_for(ORG, ["x@acme.example"], 10)
-    previous = label_scope._loader
-    label_scope.install(load)
-    try:
+    with _installed(load):
         await reads.get_by_id(_REQUESTED.memory_id, scope=WHOLE_NAMESPACE, org=ORG, namespace=NS)
         await reads.live_heads(ORG, [_REQUESTED.memory_id], [NS], strong=True, ch=ch)
-    finally:
-        label_scope._loader = previous
 
 
 async def _withheld_count(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -421,13 +421,9 @@ async def _withheld_count(ch: RecordingCH, c: dict[str, Any]) -> None:
         top_k=4,
         counts_labels=True,
     )
-    previous = label_scope._loader
-    label_scope.install(load)
-    try:
+    with _installed(load):
         await knowledge_search._label_nearest(query, ch)
         withheld = label_scope.withheld_scope(await load(ORG, (NS,)))
-    finally:
-        label_scope._loader = previous
     await search._vector_search(
         ch,
         search._q(search_mode="hybrid", execution_planes=["fact", "lexical"], label=withheld),
@@ -452,12 +448,8 @@ async def _served_sums_split(ch: RecordingCH, c: dict[str, Any]) -> None:
         unheld = {NS: ("team#0:everyone",)} if NS in (key or ()) else {}
         return LabelScope(targets=key, unheld=unheld)
 
-    previous = label_scope._loader, label_scope._labels_possible
-    label_scope.install(load)
-    try:
+    with _installed(load):
         await served.read_sums(ORG, [NS, "other"], datetime(2026, 1, 1, tzinfo=UTC).date(), ch=ch)
-    finally:
-        label_scope._loader, label_scope._labels_possible = previous
 
 
 async def _carried_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
