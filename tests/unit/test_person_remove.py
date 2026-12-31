@@ -75,8 +75,12 @@ class _Steps:
         self.admins = {"kim", "boss"}  # the org's live org admin rows
         # Live grant subjects.
         self.grants = ["kim", "Kim", "KIM@acme.example", "bob", "alice@acme.example", "lee"]
-        self.status = {"e-own": "completed", "e-rows": "completed"}
+        self.status = {"e-own": "completed", "e-rows": "completed", "e-new": "completed"}
         self.hidden: set[str] = set()  # own namespaces the caller's org-wide read hides
+        # (namespace, owner) rows a token the person got after the first revocation makes
+        # between the first grant pass and the second, each with its admin grant.
+        self.made: list[tuple[str, str]] = []
+        self.grant_reads = 0
         self.cutoffs: list[datetime | None] = []  # each revocation's `at`: None is outright
         self.left = [
             MemoriesWrittenLeft(namespace="team-docs", memories=3),
@@ -127,8 +131,14 @@ class _Steps:
             return sorted((ns, o) for ns, o in steps.owned if o in owners)
 
         async def grant_spellings_in_org(org: str, subjects: list[str], **_: Any) -> list[str]:
+            if steps.grant_reads:
+                for ns, owner in steps.made:
+                    steps.owned.append((ns, owner))
+                    steps.grants.append(owner)
+                steps.made = []
+            steps.grant_reads += 1
             wanted = {s.lower() for s in subjects}
-            return sorted(g for g in steps.grants if g.lower() in wanted)
+            return sorted({g for g in steps.grants if g.lower() in wanted})
 
         async def shows(gate: Any, ns: str) -> bool:
             return ns not in steps.hidden
@@ -155,12 +165,15 @@ class _Steps:
 
         async def revoke_subject(org: str, subject: str, *, actor: str, **_: Any) -> int:
             steps.calls.append(("grants.revoke", subject))
-            return 1
+            revoked = steps.grants.count(subject)
+            steps.grants = [g for g in steps.grants if g != subject]
+            return revoked
 
         async def erase_namespaces(org: str, names: list[str], **kw: Any) -> Any:
             assert kw["external"] is True and kw["answers_its_id"] is True
+            first = "erase_namespaces" not in steps.names()
             steps.calls.append(("erase_namespaces", tuple(names)))
-            return _erasure("e-own")
+            return _erasure("e-own" if first else "e-new")
 
         async def erase_user(org: str, user_id: str, *, requester: str) -> Any:
             steps.calls.append(("erase_user", user_id))
@@ -180,6 +193,8 @@ class _Steps:
 
         async def release_claim(*, org: str, namespace: str, **_: Any) -> Any:
             steps.calls.append(("release", namespace))
+            # The release blanks the owner, so no later read finds the namespace by it.
+            steps.owned = [(ns, o) for ns, o in steps.owned if ns != namespace]
             return object()
 
         async def note_restricted_access(auth: Any, *, op: str, namespace: str, **kw: Any) -> bool:
@@ -243,10 +258,11 @@ def _remove(subject: str = "kim", **kw: Any) -> Any:
 def test_each_step_runs_in_order(steps: _Steps) -> None:
     """The org admin row, the revocation, the grants under each spelling in any case, the
     erasure of the person's own namespaces, the release, each noted as an access to a
-    restricted namespace where it is one, then what they left in shared ones. Fails when a
-    step is missing or runs out of order: a release before the erasure, or kim's account
-    released before her provisioned namespace, leaves a retry unable to find what is left
-    (the release clears the owner and the contact email that tie it to her)."""
+    restricted namespace where it is one, the revocation after it, the grants and the
+    namespaces read again, then what they left in shared ones. Fails when a step is missing
+    or runs out of order: a release before the erasure, or kim's account released before
+    her provisioned namespace, leaves a retry unable to find what is left (the release
+    clears the owner and the contact email that tie it to her)."""
     _remove()
     assert steps.calls == [
         ("owned_by", tuple(_KIM)),
@@ -261,6 +277,7 @@ def test_each_step_runs_in_order(steps: _Steps) -> None:
         ("note", "person.remove", "kim"),
         ("release", "kim"),
         ("revoke", tuple(_KIM), "human:boss"),
+        ("owned_by", tuple(_KIM)),
         ("written_left", "person.remove", "kim", tuple(_KIM)),
     ]
 
@@ -298,6 +315,71 @@ def test_the_last_revocation_ends_a_sign_in_before_the_release(steps, monkeypatc
     steps.calls.clear()
     out = _remove("lee")
     assert out.released == [] and steps.names().count("revoke") == 1
+
+
+def test_what_a_token_from_the_window_made_is_read_again_and_removed(steps) -> None:
+    """kim signed in again after the first revocation, before her account's release, and
+    the token registered `team-x` and was given `personal-kim-abc123` (the first name is
+    released and stays taken), each with an admin grant. After the last revocation the
+    grants are revoked and the namespaces read once more: the new own namespace is erased
+    under a second id, released and followed by one more revocation, and the shared one is
+    listed. Fails when the removal reads once, which leaves both namespaces and their
+    admin grants live under kim's spelling."""
+    steps.made = [("personal-kim-abc123", "kim"), ("team-x", "kim")]
+    steps.left.append(MemoriesWrittenLeft(namespace="personal-kim-abc123", memories=2))
+    steps.left.append(MemoriesWrittenLeft(namespace="team-x", memories=1))
+    out = _remove()
+    new = "personal-kim-abc123"
+    assert out.erased_namespaces == out.released == [*_OWN, new]
+    assert out.erasure_ids == ["e-own", "e-new"]
+    assert out.shared_owned == ["team-docs", "team-x"]
+    assert out.grants_revoked == 5  # three before, then the two admin grants
+    assert steps.changes()[-6:] == [
+        ("revoke", tuple(_KIM), "human:boss"),
+        ("grants.revoke", "kim"),
+        ("erase_namespaces", (new,)),
+        ("note", "person.remove", new),
+        ("release", new),
+        ("revoke", tuple(_KIM), "human:boss"),
+    ]
+    assert steps.names().count("revoke") == 3
+    assert out.memories_written_left == [
+        MemoriesWrittenLeft(namespace="team-docs", memories=3),
+        MemoriesWrittenLeft(namespace="team-x", memories=1),
+    ]
+
+
+def test_an_own_namespace_made_by_a_person_who_had_none_is_removed(steps) -> None:
+    """kim holds grants and no namespace of her own. Once her grants are revoked, a token
+    an upstream minter issued her after the first revocation is given `personal-kim`
+    (Loom provisions one for a person with no live grant). The second read finds it: it
+    is erased, released and followed by a revocation, and its admin grant is revoked.
+    Fails when the removal reads her namespaces only before its first step."""
+    steps.owned = [("team-docs", "kim")]
+    steps.made = [("personal-kim", "kim")]
+    out = _remove()
+    assert out.erased_namespaces == out.released == ["personal-kim"]
+    assert out.erasure_ids == ["e-own"] and out.grants_revoked == 4
+    assert steps.changes()[-5:] == [
+        ("grants.revoke", "kim"),
+        ("erase_namespaces", ("personal-kim",)),
+        ("note", "person.remove", "personal-kim"),
+        ("release", "personal-kim"),
+        ("revoke", tuple(_KIM), "human:boss"),
+    ]
+    assert steps.names().count("revoke") == 2
+
+
+def test_a_restricted_namespace_from_the_window_is_refused_and_left(steps) -> None:
+    """An own namespace the second read finds, restricted with no grant of the caller's, is
+    refused with 403 as one the first read found would be, and nothing of it is erased or
+    released: the org admin grants itself access, and a repeat finds kim by it."""
+    steps.made = [("personal-kim-abc123", "kim")]
+    steps.hidden = {"personal-kim-abc123"}
+    with pytest.raises(AuthInsufficientError, match="personal-kim-abc123"):
+        _remove()
+    assert steps.changes()[-1] == ("grants.revoke", "kim")
+    assert ("personal-kim-abc123", "kim") in steps.owned
 
 
 def test_a_release_that_fails_still_ends_a_sign_in_before_it(steps, monkeypatch) -> None:
@@ -589,7 +671,7 @@ def test_an_erasure_that_did_not_complete_releases_nothing(steps, status, erasur
 def test_a_dry_run_answers_what_it_would_do_and_changes_nothing(steps: _Steps) -> None:
     """The dashboard's confirmation lists the namespaces before anything is erased."""
     out = _remove(dry_run=True)
-    assert steps.changes() == []
+    assert steps.changes() == [] and steps.names().count("owned_by") == 1
     assert out.erased_namespaces == _OWN and out.shared_owned == ["team-docs"]
     assert out.subjects == _KIM and out.org_admin_revoked
     assert (out.sessions, out.tokens, out.grants_revoked) == (0, 0, 0)

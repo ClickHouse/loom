@@ -151,7 +151,7 @@ async def handle_remove(input: PersonRemoveInput) -> PersonRemoveOutput:
     """Remove a person from the org in one call. Only an org admin of the org on a token
     its principal uses itself removes one (`own_authority`). The org's last org admin is
     refused (409 `PRECONDITION_FAILED`, `reason: "last_org_admin"`), and an erasure that did
-    not complete answers 503 with nothing released."""
+    not complete answers 503 before the namespaces released after it are."""
     org = input.org
     one_org(org)
     own_authority(org)
@@ -178,32 +178,18 @@ async def handle_remove(input: PersonRemoveInput) -> PersonRemoveOutput:
         out.org_admin_revoked = await _revoke_org_admin(org, admin_rows, actor)
         done = await _revoke_up_to_now(org, names, actor)
         out.grants_revoked = await _revoke_grants(org, names, actor)
-        if own:
-            erased = await namespace_purge.erase_namespaces(
-                org, own, requester=actor, external=True, answers_its_id=True
-            )
-            out.erasure_ids.append(_completed(erased.erasure_id, erased.status))
-        if input.erase_rows:
-            erased = await erasure.erase_user(org, person, requester=actor)
-            out.erasure_ids.append(_completed(erased.erasure_id, erased.status))
-        auth = current_auth()
-        unreleased: str | None = None  # the namespace whose release is under way
-        try:
-            for ns in own:
-                unreleased = ns
-                # Releasing revokes every grant on it: an act that administers its access.
-                await note_restricted_access(
-                    auth, op="person.remove", org=org, namespace=ns, transport="op"
-                )
-                if await _release(org, ns, actor):
-                    out.released.append(ns)
-            unreleased = None
-        finally:
-            if own:
-                # Until the release their password and single sign-on link still signed
-                # them in after the first cutoff: a cutoff taken now ends those tokens too.
-                # Taken when a release fails as well, since a retry may find no one.
-                done = await _revoke_after_release(org, names, actor, unreleased)
+        rows_of = person if input.erase_rows else None
+        done = await _remove_own(org, own, names, actor, out, rows_of=rows_of) or done
+        # A token the person got after the first cutoff (a sign-in before the release, or
+        # one an upstream minter issued) may have registered a namespace, been given a
+        # personal one or been granted one since the reads above: revoke and read again.
+        out.grants_revoked += await _revoke_grants(org, names, actor)
+        found, out.shared_owned = await _owned(org, names)
+        new = [ns for ns in found if ns not in own]
+        if new:
+            await _refuse_unread(org, new)
+            out.erased_namespaces = [*own, *new]
+            done = await _remove_own(org, new, names, actor, out) or done
         # The last revocation counts what the first one ended too.
         out.sessions = sum(d.sessions for _, d in done)
         out.tokens = sum(d.tokens for _, d in done)
@@ -212,9 +198,52 @@ async def handle_remove(input: PersonRemoveInput) -> PersonRemoveOutput:
         "person.remove", org, person, spellings=sorted({n.lower() for n in names})
     )
     if left is not None:
-        left = [w for w in left if w.namespace not in own]
+        left = [w for w in left if w.namespace not in out.erased_namespaces]
     out.memories_written_left = left
     return out
+
+
+async def _remove_own(
+    org: str,
+    own: list[str],
+    names: list[str],
+    actor: str,
+    out: PersonRemoveOutput,
+    *,
+    rows_of: str | None = None,
+) -> list[tuple[str, subject_revocation.Revoked]] | None:
+    """Erase the person's own namespaces `own` in one erasure, and with `rows_of` the rows
+    filed under that user id, then release each namespace and revoke `names` again, adding
+    the erasure ids and the released namespaces to `out`. Answers that revocation, None
+    when `own` is empty and nothing was released."""
+    if own:
+        erased = await namespace_purge.erase_namespaces(
+            org, own, requester=actor, external=True, answers_its_id=True
+        )
+        out.erasure_ids.append(_completed(erased.erasure_id, erased.status))
+    if rows_of is not None:
+        erased = await erasure.erase_user(org, rows_of, requester=actor)
+        out.erasure_ids.append(_completed(erased.erasure_id, erased.status))
+    auth = current_auth()
+    done = None
+    unreleased: str | None = None  # the namespace whose release is under way
+    try:
+        for ns in own:
+            unreleased = ns
+            # Releasing revokes every grant on it: an act that administers its access.
+            await note_restricted_access(
+                auth, op="person.remove", org=org, namespace=ns, transport="op"
+            )
+            if await _release(org, ns, actor):
+                out.released.append(ns)
+        unreleased = None
+    finally:
+        if own:
+            # Until the release their password and single sign-on link still signed them
+            # in after the first cutoff: a cutoff taken now ends those tokens too. Taken
+            # when a release fails as well, since a retry may find no one.
+            done = await _revoke_after_release(org, names, actor, unreleased)
+    return done
 
 
 async def _release(org: str, namespace: str, actor: str) -> bool:
@@ -312,10 +341,11 @@ async def _owned(org: str, names: list[str]) -> tuple[list[str], list[str]]:
 
 
 async def _refuse_unread(org: str, namespaces: list[str]) -> None:
-    """Refuse, before any step, a removal whose erasure would cover a namespace the caller's
-    org-wide read does not show: a restricted namespace the org admin holds no grant on.
-    The org admin opens one only through a grant of its own, and an erasure it could not
-    read the receipt of would answer no receipt. With auth off nothing is hidden."""
+    """Refuse a removal whose erasure would cover a namespace the caller's org-wide read
+    does not show: a restricted namespace the org admin holds no grant on. Checked before
+    any step, and for an own namespace the second read finds, before its erasure. The org
+    admin opens one only through a grant of its own, and an erasure it could not read the
+    receipt of would answer no receipt. With auth off nothing is hidden."""
     auth = current_auth()
     if auth is None:
         return
@@ -371,12 +401,13 @@ async def _revoke_org_admin(org: str, rows: list[str], actor: str) -> bool:
 
 def _completed(erasure_id: str, status: str) -> str:
     """`erasure_id`, once its saga completed. One that failed, handed what was left to
-    recovery near its deadline, or could not write its row, answers 503 before anything is
-    released: the release blanks the owner and the address its resumed steps read."""
+    recovery near its deadline, or could not write its row, answers 503 before the
+    namespaces released after it are: the release blanks the owner and the address its
+    resumed steps read."""
     if status != "completed":
         raise BackendUnavailableError(
-            f"erasure {erasure_id} is {status}, so nothing was released: read it with "
-            "erasure.status, then send the removal again",
+            f"erasure {erasure_id} is {status}, so the namespaces released after it were "
+            "not: read it with erasure.status, then send the removal again",
             reason="erasure_unfinished",
             retry_after_s=30,
         )
