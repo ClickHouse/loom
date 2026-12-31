@@ -283,10 +283,11 @@ async def test_the_history_of_a_fenced_record_answers_as_one_never_written(
 ) -> None:
     """Under a scope that withholds set 7 from the audience, a fence that holds alice
     leaves the history of her record, partly searched with no fence, as that of a record
-    never written: no version served or counted, and complete. `b`, withheld and counted
-    with no fence, is still counted under it, and answers so too under a fence over the
-    whole namespace. Fails when the history reads no erasure ledger, drops the versions
-    and counts them, or counts no version under any fence."""
+    never written: no version served or counted, and complete. Under alice's user fence
+    `b`, withheld and counted with no fence, is still counted; under a fence over the
+    whole namespace it too answers as one never written. Fails when the history reads no
+    erasure ledger, drops the versions and counts them, or counts no version under any
+    fence."""
 
     async def history(record_id: str) -> Any:
         ask = MemoryRecordHistoryInput(org=ORG, namespace=NS, record_id=record_id)
