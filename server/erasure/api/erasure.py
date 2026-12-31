@@ -212,7 +212,8 @@ class WaitingOnHold(BaseModel):
     hold_id: str | None
     # The namespace of the hold and its documents.
     namespace: str
-    # Documents of the erasure the hold keeps, not erased yet.
+    # Documents of the erasure the hold keeps, not erased yet; 0 where the receipt's
+    # `counts_withheld` is true, the hold still named.
     documents: int
     # Turns of a speaker erasure the hold keeps.
     turns: int = 0
@@ -261,10 +262,11 @@ class CopyReachedOut(BaseModel):
     store: str
     # The store in words, as the dashboard and the CLI show it.
     label: str = ""
-    # Rows or objects left in the store; `None` when they are not counted (`note` says why).
+    # Rows or objects left in the store; `None` when they are not counted (`note` says why)
+    # and where the receipt's `counts_withheld` is true.
     residue: int | None
     # Rows the owning step removed in this run, when it owns this store alone; for
-    # `mirrors`, how many mirrors the erasure reached.
+    # `mirrors`, how many mirrors the erasure reached. `None` where `counts_withheld` is true.
     rows: int | None = None
     # The saga step that owns the store; `""` when none does.
     step: str = ""
@@ -317,13 +319,14 @@ class ErasureRequestOutput(BaseModel):
     # (`counts_withheld`).
     census: dict[str, int] | None = None
     # Every store the saga reached, with what it left: one entry per census key, then the
-    # document bucket's noncurrent versions, the process caches and the mirrors; `None`
-    # where `counts_withheld` is true and without a complete census, `[]` for a withheld
-    # mirror receipt.
+    # document bucket's noncurrent versions, the process caches and the mirrors, each
+    # without `residue` and `rows` where `counts_withheld` is true; `None` without a
+    # complete census, `[]` for a withheld mirror receipt.
     copies_reached: list[CopyReachedOut] | None = None
     # Documents the erasure skipped because a legal hold covered them, as `erasure.status`
     # answers them; namespace admins of their namespaces and org admins, less the
-    # restricted namespaces and collections an org admin may not read.
+    # restricted namespaces and collections an org admin may not read. `None` where
+    # `counts_withheld` is true.
     held_skipped: int | None = None
     # Those not erased yet, by the hold that keeps them; the same readers.
     waiting_on_holds: list[WaitingOnHold] | None = None
@@ -472,19 +475,19 @@ class ErasureStatusOutput(BaseModel):
     # (`counts_withheld`).
     census: dict[str, int] | None = None
     # Every store the saga reached, with what it left: one entry per census key, then the
-    # document bucket's noncurrent versions, the process caches and the mirrors, `None`
-    # where `counts_withheld` is true. `None` too while the saga runs, without a complete
-    # census, for a receipt written without it or rebuilt from the Postgres ledger, and
-    # when a run of an older build ended the saga after it was written; `[]` for a
-    # withheld mirror receipt.
+    # document bucket's noncurrent versions, the process caches and the mirrors, each
+    # without `residue` and `rows` where `counts_withheld` is true. `None` while the saga
+    # runs, without a complete census, for a receipt written without it or rebuilt from
+    # the Postgres ledger, and when a run of an older build ended the saga after it was
+    # written; `[]` for a withheld mirror receipt.
     copies_reached: list[CopyReachedOut] | None = None
-    # True when the answer leaves the receipt's counts out: its residue, census, stores
-    # reached, `derived_outside_scope`, owner notices' `documents` and a residue failure's
-    # counts. A mirror's and a session erasure's are left out for every caller, a
-    # namespace, namespace-list or user erasure's for a caller with a principal; with auth
-    # off they stay. Those counts take rows no caller is served whole: the org's
-    # idempotency and instance-transfer rows, the derived shadow's rows of every label set,
-    # and rows of other namespaces that quote the scope's.
+    # True when the answer leaves the receipt's counts out: its residue, census, the rows
+    # and residue of each store reached, `derived_outside_scope`, owner notices' and held
+    # documents and a residue failure's counts. A mirror's and a session erasure's are
+    # left out for every caller, a namespace, namespace-list or user erasure's for a caller
+    # with a principal; with auth off they stay. Those counts take rows no caller is served
+    # whole: the org's idempotency and instance-transfer rows, the derived shadow's rows of
+    # every label set, and rows of other namespaces that quote the scope's.
     counts_withheld: bool = False
     # When the rows the saga deleted had left every active ClickHouse part (UTC): the first
     # time the compaction pass found every table the saga deletes rewritten since the saga
@@ -525,7 +528,7 @@ class ErasureStatusOutput(BaseModel):
     memories_written_left_truncated: bool = False
     # Documents the erasure skipped because a legal hold covered them; namespace admins of
     # their namespaces and org admins, less the restricted namespaces and collections an
-    # org admin may not read.
+    # org admin may not read. `None` where `counts_withheld` is true.
     held_skipped: int | None = None
     # Those not erased yet, by the hold that keeps them; the same readers.
     waiting_on_holds: list[WaitingOnHold] | None = None
@@ -867,7 +870,7 @@ class ErasureListRow(BaseModel):
     counts_withheld: bool = False
     # Documents the erasure skipped because a legal hold covered them; namespace admins of
     # their namespaces and org admins, less the restricted namespaces and collections an
-    # org admin may not read.
+    # org admin may not read. `None` where `counts_withheld` is true.
     held_skipped: int | None = None
     # Those not erased yet, by the hold that keeps them; the same readers.
     waiting_on_holds: list[WaitingOnHold] | None = None

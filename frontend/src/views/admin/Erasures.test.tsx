@@ -1132,6 +1132,38 @@ describe("ErasuresPanel", () => {
     expect(navigate).toHaveBeenCalledWith("admin:legal_holds", { query: { hold: "H-7", hold_ns: "ns1" } });
   });
 
+  // Fails when a receipt whose counts are withheld drops its stores reached, shows one as
+  // "not counted" or a hold's wait as 0 documents: the counts are withheld, not zero.
+  it("names the stores and holds of a receipt whose counts are withheld, without a count", async () => {
+    const waiting = [{ hold_id: "H-7", namespace: "ns1", documents: 0, turns: 0 }];
+    const dialog = await openDetails(
+      { ...ROW, counts_withheld: true, waiting_on_holds: waiting },
+      userStatus({
+        scope_type: "namespace",
+        scope_value: "ns1",
+        counts_withheld: true,
+        waiting_on_holds: waiting,
+        copies_reached: [
+          { store: "loom.knowledge_chunks", label: "Knowledge chunks", residue: null, rows: null, step: "x" },
+          { store: "loom.memory", label: "Memory", residue: null, rows: null, step: "y" },
+          {
+            store: "process_caches",
+            label: "Server caches",
+            residue: null,
+            gone_by: "2000-01-01T00:05:09.000Z",
+            note: "ttl",
+          },
+        ],
+      }),
+    );
+    expect(within(dialog).getByText(/^Server caches: withheld · gone by .* · expire by time$/)).toBeInTheDocument();
+    expect(within(dialog).getByText("2 more stores, counts withheld")).toBeInTheDocument();
+    expect(within(dialog).queryByText(/not counted/)).toBeNull();
+    expect(within(dialog).getByText(/documents wait on/)).toBeInTheDocument();
+    expect(screen.getAllByText("On legal hold").length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText(/0 documents|0 on legal hold|finishing/)).toBeNull();
+  });
+
   it("says what it counts when the scope reaches namespaces whose holds the caller can't read", async () => {
     invalidateSharedCollections();
     vi.mocked(api.listErasures).mockResolvedValueOnce({ rows: [USER_ROW] });

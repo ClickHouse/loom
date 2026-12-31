@@ -29916,26 +29916,31 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       not check this rule.
 
 1146. **A namespace, namespace-list or user erasure's receipt holds no count for a caller
-      with a principal, and its audit rows hold none** (no migration, no setting;
-      `receipts.counts_withheld`, `receipts.uncounted`, `receipts.audit_subject`; the
-      field `counts_withheld` on `erasure.request`, `erasure.status` and each
-      `erasure.list` row). N answers such a receipt to a caller with a principal with
-      `residue_count` 0, `residue` `{}`, `census`, `copies_reached` and
-      `derived_outside_scope` null, each step's `rows_affected` 0, each owner notice's
-      `documents` null, `reversals_count` 0, a residue failure as
-      `verify.residue: ErasureResidueError` and `counts_withheld` true, a session
-      erasure's and a mirror's with `counts_withheld` true for every reader, and holds back
-      the store figures of `erasure.request` with a principal. With auth off it answers
-      the counts. N writes the `erasure.completed`, `erasure.failed` and
-      `erasure.abandoned` audit rows of those scopes without their steps' rows, census,
-      the rows and residue of `reach_extra`, residue count or residue failure counts. N
-      cuts a receipt as it reads the ledger row, so an erasure either build ran answers no
-      count from N. While both builds serve, N-1 still answers those counts to every
-      caller without `counts_withheld`, the audit rows it writes and the rows written
-      before the upgrade keep them, and a dashboard N-1 served reads a failed erasure N
-      answered without counts as having left nothing. A rollback needs no step.
-      `tests/unit/test_erasure_receipt_counts.py` checks N's side; the mixed-version gate
-      does not check this rule.
+      with a principal, and its audit rows are cut as such a caller reads them** (no
+      migration, no setting; `receipts.counts_withheld`, `receipts.uncounted`,
+      `receipts.audit_subject`, `failure_reason.caller_audit_subject`; the field
+      `counts_withheld` on `erasure.request`, `erasure.status` and each `erasure.list` row).
+      N answers such a receipt to a caller with a principal with `residue_count` 0,
+      `residue` `{}`, `census`, `derived_outside_scope` and `held_skipped` null, each
+      `copies_reached` record's `residue` and `rows` null, each step's `rows_affected` 0,
+      each owner notice's `documents` null, each `waiting_on_holds` entry's `documents` 0
+      with its hold named, `reversals_count` 0, a residue failure as
+      `verify.residue: ErasureResidueError` and `counts_withheld` true, a session erasure's
+      and a mirror's with `counts_withheld` true for every reader, and holds back the store
+      figures of `erasure.request`, `collection.delete`, `person.remove` with `erase_rows`
+      and `conversation.delete`. With auth off it answers the counts. N writes the
+      `erasure.completed`, `erasure.failed` and `erasure.abandoned` audit rows whole, a
+      session erasure's and a mirror's apart, and `audit.list` and `erasure.export` on N
+      serve a caller with a principal any such row without its steps' rows, census, the rows
+      and residue of `reach_extra`, residue count or residue failure counts, rows N-1 or an
+      older build wrote included. N cuts a receipt as it reads the ledger row, so an erasure
+      either build ran answers no count from N. While both builds serve, N-1 still answers
+      those counts to every caller without `counts_withheld` and serves the stored audit
+      rows whole, as it serves its own answers. A dashboard N-1 served reads a failed
+      erasure N answered without counts as having left nothing, and it and an older `loom`
+      CLI show a hold wait N answered without its count as 0 documents. A rollback needs no
+      step. `tests/unit/test_erasure_receipt_counts.py` checks N's side; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 

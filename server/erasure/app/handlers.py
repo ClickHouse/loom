@@ -377,9 +377,7 @@ async def handle_erasure_request(
                 f"of org {quoted_name(input.org)} signed in itself; principal "
                 f"{quoted_name(auth.subject)} doesn't have it"
             )
-    withheld = counts_withheld(input.scope_type, caller=auth is not None)
-    if withheld:
-        request_work.withhold_store_parts()
+    withheld = _withheld_from_caller(input.scope_type)
     if input.scope_type == "session":
         await require_session_rollout()
     if input.reference:
@@ -410,8 +408,21 @@ async def handle_erasure_request(
             "erasure.request", input.org, [(erasure_id, input.scope_type, input.scope_value)]
         )
     if (fields := held.get(erasure_id)) is not None:
-        _set_hold_fields(out, fields)
+        _set_hold_fields(out, fields, withheld=withheld)
     return out
+
+
+def _withheld_from_caller(scope_type: str) -> bool:
+    """Whether the current caller is answered a receipt of `scope_type` without its counts
+    (`receipts.counts_withheld`), decided by the scope and `current_auth()` before the
+    saga reads a row. Such a request holds its store figures back too
+    (`request_work.withhold_store_parts`): its steps and census read and delete rows the
+    caller is not served. `erasure.request` and each op that runs a saga here
+    (`collection.delete`, `person.remove`, `conversation.delete`) call it first."""
+    withheld = counts_withheld(scope_type, caller=auth_context.current_auth() is not None)
+    if withheld:
+        request_work.withhold_store_parts()
+    return withheld
 
 
 async def _request_speaker(
@@ -500,6 +511,7 @@ async def erase_session(
         scope_value=json.dumps({"namespace": namespace, "session_id": session_id}, sort_keys=True),
         requester=requester,
     )
+    _withheld_from_caller(input.scope_type)
     await require_session_rollout()
     async with saga_session():
         input, row, erasure_id, now = await begin_erasure(input)
@@ -516,6 +528,7 @@ async def erase_namespace(org: str, namespace: str, *, requester: str) -> Erasur
         scope_value=json.dumps({"namespaces": [namespace]}),
         requester=requester,
     )
+    _withheld_from_caller(input.scope_type)
     await hold_waits.require_holds_rollout(org, input.scope_type, input.scope_value)
     async with saga_session():
         detail = await label_reach.plan_detail(org, [namespace])
@@ -535,6 +548,7 @@ async def erase_user(org: str, user_id: str, *, requester: str) -> ErasureReques
     input = ErasureRequestInput(
         org=org, scope_type="user_id", scope_value=user_id, requester=requester
     )
+    _withheld_from_caller(input.scope_type)
     await hold_waits.require_holds_rollout(org, input.scope_type, input.scope_value)
     async with saga_session():
         input, row, erasure_id, now = await begin_erasure(input)
@@ -857,6 +871,8 @@ async def _as_answered(
         ),
     )
     ledger = [scoped_ledger_row(r, readable, org) for r in evt_rows]
+    # An erasure's counts, to a caller from whom no row is hidden (auth off) alone.
+    reads_counts = auth_context.current_auth() is None
     audited = [
         {
             **r,
@@ -868,6 +884,7 @@ async def _as_answered(
                 readable_names=readable | {str(r.get("namespace"))},
                 listed_namespaces=listed,
                 names_admins=str(r.get("namespace")) in admin_of,
+                reads_counts=reads_counts,
             ),
         }
         for r, (event, subject) in zip(aud_rows, events, strict=True)
@@ -1543,9 +1560,10 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
             [(out.erasure_id, scope_type, scope_value)],
         )
     ).get(out.erasure_id)
+    withheld = counts_withheld(scope_type, caller=auth is not None)
     if fields is not None:
-        _set_hold_fields(out, fields)
-    if counts_withheld(scope_type, caller=auth is not None):
+        _set_hold_fields(out, fields, withheld=withheld)
+    if withheld:
         return ErasureStatusOutput.model_validate(uncounted(out.model_dump()))
     return out
 
@@ -1571,13 +1589,20 @@ async def _hold_fields(
 def _set_hold_fields(
     out: ErasureRequestOutput | ErasureStatusOutput | ErasureListRow,
     fields: hold_waits.HoldFields,
+    *,
+    withheld: bool,
 ) -> None:
-    out.held_skipped = fields.held_skipped
-    out.waiting_on_holds = (
-        None
-        if fields.waiting_on_holds is None
-        else [WaitingOnHold(**w) for w in fields.waiting_on_holds]
-    )
+    """The hold fields on `out`; with `withheld` (`counts_withheld`) without their counts
+    (`uncounted`): the held documents count a derived shadow's of every label set."""
+    held: dict[str, Any] = {
+        "held_skipped": fields.held_skipped,
+        "waiting_on_holds": fields.waiting_on_holds,
+    }
+    if withheld:
+        held = uncounted(held)
+    out.held_skipped = held["held_skipped"]
+    waits = held["waiting_on_holds"]
+    out.waiting_on_holds = None if waits is None else [WaitingOnHold(**w) for w in waits]
     out.holds_partial = fields.holds_partial
 
 
@@ -1614,10 +1639,13 @@ async def written_left(
     are listed. Their writers are the user's spellings, `spellings` (lower-cased) when given,
     else each the directory ties to them as a user erasure reads them (`folded_spellings`),
     and every token the person made, directly or below a token of theirs, revoked or expired
-    ones included (`writes_left.memories_written_left`). `(None, False)` when a read failed:
-    never a partial list or "none"."""
+    ones included (`writes_left.memories_written_left`). A caller with a principal is
+    counted the rows its org-wide label scope admits, the request's store figures decided
+    by that scope first (`request_work.decided_scope`): a lapsed removal hides a row from
+    it. `(None, False)` when a read failed: never a partial list or "none"."""
     try:
         shown = erasure_exports.Shown()
+        label = None
         if auth_context.current_auth() is not None:
             hidden = set(await auth_context.org_wide_read_hidden(org))
             if "*" in hidden:
@@ -1627,12 +1655,13 @@ async def written_left(
                 hidden=tuple(sorted(hidden)),
                 collections=None if collections is None else tuple(sorted(set(collections))),
             )
+            label = await request_work.decided_scope(org, None)
         if pg.enabled():
             await mode_steps.ready(pg_service_accounts.STEP)  # the statement reads its tokens
         if spellings is None:
             spellings = await folded_spellings(org, user_id)
         counts, truncated = await writes_left.memories_written_left(
-            org, user_id, spellings, shown=shown
+            org, user_id, spellings, shown=shown, label=label
         )
     except Exception as e:  # noqa: BLE001 — the answer goes out without the counts
         log.warning(
@@ -2271,5 +2300,5 @@ async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:
             included = _included_mirrors(str(r["scope_value"])) if found.lines else ()
             _set_derived_counts(row_out, found, included)
         if (f := fields.get(row_out.erasure_id)) is not None:
-            _set_hold_fields(row_out, f)
+            _set_hold_fields(row_out, f, withheld=row_out.counts_withheld)
     return out

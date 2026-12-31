@@ -419,8 +419,7 @@ async def test_the_terminal_row_keeps_the_last_step_reason_and_the_verify_column
     }
     assert audits[-1]["event_type"] == "erasure.abandoned"
     assert audits[-1]["subject"]["last_error"] == "external.delete_namespace: ErasureBackendError"
-    # The audit row of a namespace erasure keeps no count (`receipts.audit_subject`).
-    assert audits[-1]["subject"]["residue_count"] == 0
+    assert audits[-1]["subject"]["residue_count"] == 41
 
 
 async def test_an_abandoned_row_serves_its_last_runs_stores_under_its_own_time(

@@ -47,11 +47,18 @@ REACHED = [
         "step": "instance_transfers.drop",
     },
 ]
+# The stores reached as a session erasure's receipt answers them: (store, step, residue, rows).
+UNCOUNTED_REACHED = [(r["store"], r["step"], None, None) for r in REACHED]
+
 STEPS = [
     {"step": "conversations.tombstone", "rows_affected": 4},
     {"step": "instance_transfers.drop", "rows_affected": 3},
     {"step": "verify.residue", "rows_affected": 0},
 ]
+
+
+def _uncounted(reached: Any) -> list[tuple[str, str, int | None, int | None]]:
+    return [(c.store, c.step, c.residue, c.rows) for c in reached or []]
 
 
 @pytest.fixture(autouse=True)
@@ -117,7 +124,9 @@ async def test_the_status_of_a_session_erasure_answers_no_count(
         14,
         ENDED,
     )
-    assert (out.residue_count, out.residue, out.census, out.copies_reached) == (0, {}, None, None)
+    assert (out.residue_count, out.residue, out.census) == (0, {}, None)
+    # The stores reached keep their names and steps, which no row sets, and no count.
+    assert _uncounted(out.copies_reached) == UNCOUNTED_REACHED
     head = "max_attempts (5) exceeded; last: " if reason.startswith("max_attempts") else ""
     assert out.failure_reason == f"{head}{CUT_REASON}"
 
@@ -195,7 +204,8 @@ async def test_a_session_erasure_request_answers_no_count(monkeypatch: pytest.Mo
     )
     assert (out.erasure_id, out.status, out.verified_at) == ("e1", "failed", ENDED)
     assert [(s.step, s.rows_affected) for s in out.steps] == [(s["step"], 0) for s in STEPS]
-    assert (out.residue_count, out.residue, out.census, out.copies_reached) == (0, {}, None, None)
+    assert (out.residue_count, out.residue, out.census) == (0, {}, None)
+    assert _uncounted(out.copies_reached) == UNCOUNTED_REACHED
 
 
 @pytest.mark.parametrize(
