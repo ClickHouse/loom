@@ -3499,9 +3499,9 @@ DERIVED_PATH_CEILING: Final = 4
 @dataclass(frozen=True)
 class ProbeTable:
     """`content_probe_table` as read: the lists a lone slice probes by its list count, the
-    slope its probes grow at past those counts, the factor on them by the caller's readable
-    share and by the slices in scope, and the coarse lists each slice probes
-    (docs/architecture/content-shards.md#the-vector-leg)."""
+    slope its probes grow at past the last of those counts, the factor on them by the
+    caller's readable share and by the slices in scope, and the coarse lists each slice
+    probes (docs/architecture/content-shards.md#the-vector-leg)."""
 
     lists: tuple[tuple[float, float], ...]
     slope: float
@@ -4245,10 +4245,11 @@ class KnowledgeSettings(BaseModel):
     content_cutover_page_members: Annotated[int, LIVE] = Field(default=10_000, ge=1, le=100_000)
     # JSON: the IVF lists a search probes in a slice
     # (docs/architecture/content-shards.md#the-vector-leg). `lists`: [lists, probes] for a
-    # lone slice read whole, interpolated in log space and grown at `slope` past its ends;
-    # `shares` and `slices`: [x, factor] on them by the caller's readable share and by the
-    # slices in scope, held at their ends; `coarse`: the coarse lists probed. Measured at
-    # shares down to 0.1; the factors below it are estimates.
+    # lone slice read whole, interpolated in log space, held at the first point's probes
+    # below it and grown at `slope` past the last; `shares` and `slices`: [x, factor] on
+    # them by the caller's readable share and by the slices in scope, held at their ends;
+    # `coarse`: the coarse lists probed. Measured at shares down to 0.1; the factors below
+    # it are estimates.
     content_probe_table: Annotated[str, ProbeTableMap, LIVE] = (
         '{"lists": [[64, 21], [128, 31], [256, 53], [512, 85], [1023, 123]], "slope": 0.75, '
         '"shares": [[1, 1.0], [0.3, 1.08], [0.1, 1.26], [0.01, 1.7], [0.001, 4.0]], '
