@@ -3728,10 +3728,18 @@ same code for any cause. The exceptions are these:
      The answer's `Server-Timing` header carries `app`, `handler` and `provider`, and
      neither store part (`ch`, `pg`).
      The stored argument map keeps only numeric statement/read/injection work fields,
-     a closed outcome status, and the MCP listing the request came from (`toolset`): a
-     label from a closed set, named by the caller's connection or header and never
-     derived from mirrored content. Result identifiers, document tags, argument digests
-     and error prose are omitted.
+     a closed outcome status, `store_parts_withheld` when the request held its store
+     parts back, and the MCP listing the request came from (`toolset`): a label from a
+     closed set, named by the caller's connection or header and never derived from
+     mirrored content. Result identifiers, document tags, argument digests and error
+     prose are omitted. `cost.summary` counts the CPU seconds of its statements
+     (compute) only for an org admin of the org on a token it uses itself, as it counts
+     those of a request that holds its store parts back
+     ([held rows](../guides/debugging.md#1-capture-the-requests-ids)), and its
+     namespace-day totals fold in none of them. That the org admin reads them is
+     accepted: they own the org's bill, so their compute totals must add up to what the
+     org spends, and a call's CPU seconds tell them no more than the response time of
+     their own call, the residual a held request already leaves.
    - Its live legs ([live broker](live-broker.md#private-work)) go further: a leg's
      `live.leg` audit row names its registration and operation alone, with no state,
      reason, count or duration for any reader, and its breaker's transitions leave no
