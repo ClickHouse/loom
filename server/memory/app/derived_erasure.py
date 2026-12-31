@@ -14,7 +14,8 @@ An erased shadow row, a fact a capture drawn from per-item reads stored apart, t
 turns that capture stored beside it (`purge_turns`): the evidence rows its links name and
 the raw-turn chunks that copy them, whether or not each quotes the person, since the fact
 was judged on what it took from them. A turn another fact of the capture links goes with
-it: that fact keeps its links, with no turn text.
+it: that fact keeps its links, with no turn text. A label namespace's erasure deletes the
+turns of a shadow it finds through the rows it takes the same way (`shadow_turns`).
 
 An erased key costs one history lookup per version and one redaction per distinct text:
 a redaction also scrubs the later versions that copy its text, whose lookup then finds
@@ -29,7 +30,7 @@ many rows as a parameter carries.
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 
 import server.memory.store as memory_repo
@@ -189,7 +190,29 @@ async def turns_left(org: str, ends: Sequence[tuple[MemoryKey, int]]) -> dict[st
 async def _turns(org: str, ends: Sequence[tuple[MemoryKey, int]], *, apply: bool) -> dict[str, int]:
     """table -> the rows of the turns the rows of `ends` link (`apart_turns`), deleted with
     `apply`."""
-    found = await apart_turns.linked(org, ends)
+    return await _scrubbed(org, await apart_turns.linked(org, ends), apply=apply)
+
+
+async def shadow_turns(
+    org: str, namespace: str, named: Mapping[str, Collection[tuple[str, str]]], *, apply: bool
+) -> dict[str, int]:
+    """table -> the rows of the turns of the derived shadow `namespace` that `named` names
+    (evidence id -> the session and user of each row that names it), with the chunks that
+    copy them (`apart_turns.copied`), deleted with `apply`, the chunks first: a chunk's user
+    is read from the evidence row of the turn it copies. A label namespace's erasure takes
+    them so (`label_reach`)."""
+    if not named:
+        return {}
+    users = {eid: {user for _session, user in rows} for eid, rows in named.items()}
+    sessions = {session for rows in named.values() for session, _user in rows}
+    found = {namespace: await apart_turns.copied(org, namespace, sessions, users)}
+    return await _scrubbed(org, found, apply=apply)
+
+
+async def _scrubbed(
+    org: str, found: Mapping[str, apart_turns.Turns], *, apply: bool
+) -> dict[str, int]:
+    """table -> the rows of the turns `found`, deleted with `apply`."""
     with sequential_reads():  # a count that misses a row would leave it
         return await memory_repo.run_scrubs(apart_turns.scrubs(org, found), apply=apply)
 
@@ -200,6 +223,7 @@ __all__ = [
     "authority_left",
     "purge_turns",
     "redact",
+    "shadow_turns",
     "tombstone",
     "tombstone_id",
     "turns_left",

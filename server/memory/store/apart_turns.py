@@ -1,5 +1,6 @@
 """The turns a capture stored apart beside the facts it stored apart (`extract.handler._turns`),
-as a person erasure that erases a fact deletes them (`derived_erasure.purge_turns`): the
+as a person erasure that erases a fact deletes them (`derived_erasure.purge_turns`), and a
+label namespace's erasure those the rows it takes name (`derived_erasure.shadow_turns`): the
 evidence rows the links of the fact's versions name (`loom.memory_belief_sources`, by memory
 id), and the raw-turn chunks that copy one of those turns (`loom.memory_chunk_sources`),
 whichever fact a chunk names as its parent. A turn another fact of the capture links goes
@@ -21,7 +22,7 @@ whether it is gone, so each is sequential.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, NamedTuple
 
 from server.core.ch import sequential_reads
@@ -109,23 +110,39 @@ async def linked(
         sessions[namespace].add(session_id)
     # namespace -> evidence id -> the users of the rows that link it
     users: defaultdict[str, defaultdict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
-    out: dict[str, Turns] = {}
     with sequential_reads():
         for part in chunks_multi(sorted(set(ends)), widths=pair_widths):
             params = {"org": org, "keys": [k for k, _ in part], "ends": [int(e) for _, e in part]}
             for r in await client.query_all(_LINKED, params):
                 users[str(r["namespace"])][str(r["eid"])].add(str(r["user_id"]))
-        for ns, by_turn in sorted(users.items()):
-            at, evidence_ids = sorted(sessions[ns]), sorted(by_turn)
-            params = {"org": org, "ns": ns, "sessions": at, "eids": evidence_ids}
-            rows = await query_all_sliced(client, _COPYING, params, "eids")
-            copying = {
-                (str(r["session_id"]), int(r["chunk_index"]), str(r["sha"]), user)
-                for r in rows
-                for user in ((str(r["user_id"]),) if r["user_id"] else by_turn[str(r["eid"])])
-            }
-            out[ns] = Turns(at, evidence_ids, sorted(copying))
-    return out
+    return {
+        ns: await copied(org, ns, sessions[ns], by_turn, ch=client)
+        for ns, by_turn in sorted(users.items())
+    }
+
+
+async def copied(
+    org: str,
+    namespace: str,
+    sessions: Iterable[str],
+    users: Mapping[str, Iterable[str]],
+    *,
+    ch: _CHClient | None = None,
+) -> Turns:
+    """The turns of the shadow `namespace` that `users` names (evidence id -> the users of
+    the rows that name it), in `sessions`, with the chunks that copy them: each under the
+    user of its turn's evidence row, else under each of the turn's `users`. One read, a
+    slice of the turns at a time, sequential."""
+    at, evidence_ids = sorted(set(sessions)), sorted(users)
+    params = {"org": org, "ns": namespace, "sessions": at, "eids": evidence_ids}
+    with sequential_reads():
+        rows = await query_all_sliced(ch or _default_client(), _COPYING, params, "eids")
+    copying = {
+        (str(r["session_id"]), int(r["chunk_index"]), str(r["sha"]), user)
+        for r in rows
+        for user in ((str(r["user_id"]),) if r["user_id"] else users[str(r["eid"])])
+    }
+    return Turns(at, evidence_ids, sorted(copying))
 
 
 def scrubs(org: str, found: Mapping[str, Turns]) -> list[Scrub]:
@@ -147,4 +164,4 @@ def scrubs(org: str, found: Mapping[str, Turns]) -> list[Scrub]:
     return out
 
 
-__all__ = ["Turns", "linked", "scrubs"]
+__all__ = ["Turns", "copied", "linked", "scrubs"]

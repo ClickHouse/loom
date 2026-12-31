@@ -1,14 +1,16 @@
 """The namespace saga's `label_reached.erase` step (docs/architecture/labels.md,
 "Erasure"): an erasure of a label namespace reaches the rows of other namespaces labelled
 with it or carrying a removal entry naming it (`labels.label_reached_rows`), and erases
-those its requester may erase.
+those its requester may erase, with the turns a capture stored apart in a derived shadow
+beside the facts it erases.
 
 Who may erase what is decided at request time, under the request's auth (`plan_detail`),
 since a step runs with no token (a resumed saga runs in the recovery worker): the plan is
 stored in the request row's `detail`, which every checkpoint carries and Postgres's ledger
 row keeps for a replay after a restore (`replay.PG_STEPS`). The step erases the rows the
 plan admits with every version, a thread losing its title alone, the Postgres heads first,
-then the ClickHouse rows, then the documents: one whose latest version it admits through
+then in a derived shadow the turns those rows name (`_turns`), then the ClickHouse rows,
+then the documents: one whose latest version it admits through
 the document steps, which take every version, and one whose latest version stays, or that
 its page finds written again, by the versions read alone, with their vector copies, the
 rows of the revisions only they hold and the originals only they name. In a derived shadow
@@ -102,15 +104,17 @@ async def plan_detail(org: str, names: Sequence[str]) -> str:
     """The request row's `detail` of a namespace erasure of `names`: the current request's
     reach plan (`labels.reach_plan`). A plan that reaches a namespace waits for every live
     build to run the step as this build does, taking a derived shadow's reached episodes
-    (`label_scope.EPISODE_LABEL_MIGRATION`), since a saga an older build resumed would
-    complete without them: 503 `rollout_incomplete` until then, with nothing written. The
-    reach is read from the label state, which outlives the rows an earlier erasure
-    deleted, so a name whose rows are gone waits too."""
+    and the turns a capture stored apart there (`label_scope.LABEL_REACH_TURNS_MIGRATION`),
+    since a saga an older build resumed would complete without them: 503
+    `rollout_incomplete` until then, with nothing written. The reach is read from the label
+    state, which outlives the rows an earlier erasure deleted, so a name whose rows are
+    gone waits too."""
     if not (named := label_names(names)):
         return ""
     with decision_reads():
         reached = await labels.label_reached_rows(org, named, before=time.time_ns())
-        if reached and not await instances.fleet_at_cached(label_scope.EPISODE_LABEL_MIGRATION):
+        gate = label_scope.LABEL_REACH_TURNS_MIGRATION
+        if reached and not await instances.fleet_at_cached(gate):
             raise machines.rollout_refusal()
         return json.dumps(await labels.reach_plan(org, reached))
 
@@ -179,6 +183,9 @@ async def residue(org: str, namespace: str | Sequence[str], row: RequestRow) -> 
                 continue
             sets, entries = r.label_set_ids, r.entries
             counts = await steps_labels.count_reached(org, n, sets, entries, admitted)
+            if is_shadow(n):
+                for table, count in (await _turns(org, n, r, admitted, apply=False)).items():
+                    counts[table] = counts.get(table, 0) + count
             docs = await steps_labels.reached_documents(org, n, sets, entries, admitted)
             held = await legal_holds.held_documents(org, n, [d.uri for d in docs]) if docs else {}
             if versions := sum(len(d.versions) for d in docs if d.uri not in held):
@@ -199,11 +206,16 @@ async def _by_plan(
     """Each namespace the erased `names` reach (`labels.label_reached_rows`, at every
     incarnation below the one the erasure gave them) with what it holds of them and the
     label set ids `plan` (the decoded `PLAN_KEY` of the request's `detail`) admits there:
-    None for every one under an org-wide plan, empty for none."""
+    None for every one under an org-wide plan, empty for none. Sorted by name, so a target
+    comes before its derived shadow: a memory of the target the step takes then keeps no
+    turn of the shadow it links (`_turns`)."""
     reached = await labels.label_reached_rows(
         org, names, before=incarnation_at(recorded().timestamp())
     )
-    return [(n, r, None if plan == "org" else list(plan.get(n) or [])) for n, r in reached.items()]
+    return [
+        (n, r, None if plan == "org" else list(plan.get(n) or []))
+        for n, r in sorted(reached.items())
+    ]
 
 
 async def _erase(
@@ -219,7 +231,8 @@ async def _erase(
     with an admitted version, and in a derived shadow then the reached episodes no version
     left carries the label of (`_erase_episodes`). The Postgres heads go first: their
     delete waits out every publisher that may still land a copy, which the ClickHouse
-    deletes after it then find. A held document's wait row carries `reference`. The rows,
+    deletes after it then find. In a derived shadow the turns those rows name go next,
+    before the rows (`_turns`). A held document's wait row carries `reference`. The rows,
     documents and document versions erased, a held document not one of them, and the
     versions each held document's wait row names."""
     rows = 0
@@ -228,6 +241,8 @@ async def _erase(
             r.label_set_ids, r.entries, None if admitted is None else tuple(admitted)
         )
         rows += await pg_steps.delete_pg_reached(org, n, reach)
+    if is_shadow(n):  # a capture stores its turns apart in a shadow alone
+        rows += sum((await _turns(org, n, r, admitted, apply=True)).values())
     rows += await steps_labels.erase_reached(org, n, r.label_set_ids, r.entries, admitted)
     if rows:
         # The memory index and the memory chunk index still hold vector copies of the rows
@@ -239,6 +254,23 @@ async def _erase(
     if is_shadow(n):  # a target's episodes carry no label
         await _erase_episodes(org, n, r, admitted)
     return rows + taken, waiting
+
+
+async def _turns(
+    org: str, n: str, r: labels.Reached, admitted: Sequence[int] | None, *, apply: bool
+) -> dict[str, int]:
+    """table -> the rows of the turns a capture stored apart in the derived shadow `n` that
+    the step takes (`steps_labels.reached_turns`): those the links of a memory key it takes
+    whole, or a raw-turn chunk it reaches, name, and no memory it leaves links, with the
+    chunks that copy them; deleted with `apply`, chunks first
+    (`derived_erasure.shadow_turns`). Read and taken before the rows that name them go, so a
+    rerun finds them again, and a person erasure that runs in between still finds each
+    chunk's user through its turn."""
+    # The memory writes it loads import the saga's steps, which import this module.
+    from server.memory.app import derived_erasure
+
+    named = await steps_labels.reached_turns(org, n, r.label_set_ids, r.entries, admitted)
+    return await derived_erasure.shadow_turns(org, n, named, apply=apply)
 
 
 async def _erase_episodes(

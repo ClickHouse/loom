@@ -32950,6 +32950,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_label_reached_erase.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1253. **A label namespace's erasure takes the turns a capture stored apart beside the
+      facts it takes, and starts once every live build does** (migration
+      `548_label_reach_turns_gate.sql`, no statement;
+      `label_scope.LABEL_REACH_TURNS_MIGRATION`; no setting, no wire field;
+      `steps_labels.reached_turns`, `derived_erasure.shadow_turns`, `label_reach.residue`). In a derived shadow, N's
+      `label_reached.erase` deletes, before the rows that name them, the evidence rows of
+      the turns that the links of a memory key it takes whole, or a raw-turn chunk it
+      takes, name, unless a memory it leaves in the shadow or its target links them, and
+      the chunks that copy them first. N's census counts the turns the reached rows its
+      plan admits still name, as `label_reached:loom.memory_evidence` and
+      `label_reached:loom.memory_chunks`. N-1 takes the facts and their chunks and leaves
+      the turns, which no memory then links and no read serves, and its census counts
+      none of them. N's plan for a namespace erasure whose reach names another namespace
+      waits for every live process to run migration 548 (503 `rollout_incomplete`, with
+      nothing written), so N-1 resumes no saga N starts. A saga N-1 starts runs N-1's
+      step wherever it completes, and a saga N failed on one of those keys and N-1
+      resumes runs N-1's step again and completes. Such a saga, and every label erasure
+      a build before N completed, leaves those turns: once their facts are gone no census
+      finds them, so `loom erasure-re-verify` does not count them. They stay, served to no
+      one, until an erasure of the target's namespace, of the session they were captured
+      in or of the user they are stored under deletes them. A rollback needs no step.
+      `tests/unit/test_label_reach_turns.py` and `tests/unit/test_label_reached_erase.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

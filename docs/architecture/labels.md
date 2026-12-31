@@ -8094,26 +8094,27 @@ again; the step marks nothing in the ledger row, since its Postgres and ClickHou
 are one step. The step `label_reached.erase`, right after `namespace_incarnations.bump`,
 first deletes the admitted Postgres heads under its authority, each with every revision
 (`steps_pg.delete_pg_reached`), whose delete waits out every publisher that may still land
-a copy in ClickHouse. It then deletes the admitted rows from every table that carries the
-label columns (`steps_labels.REACH_TABLES`), and a key whose latest version is admitted
-goes whole, every version in its head, history and dependent tables
-(`steps_labels.FAMILIES`), as the Postgres head does: deleting the reached version alone
-would serve an older one again. A skill, whose reads fold every act and hide the skill
-while one act is hidden, goes whole once the plan admits one of its acts and leaves none
-of those the erasure reaches. A key whose latest version the plan leaves keeps it: its
-admitted older versions go from ClickHouse, while a Postgres head keeps every revision,
-which the journal holds until its horizon drops them. Each such version carries an entry
-of the erased name's earlier incarnation, which no reader holds. A thread keeps its row:
-the row carries removals for its title alone, the one text it derives from its turns,
-while its metadata and run are the thread's own. So a reached thread's title is blanked
-with its removals (`steps_labels._untitle_threads`): under the ClickHouse authority a
-newer version with no title is written first, a page of threads at a time, then the
-reached versions go; under the Postgres authority the head is blanked in place, in pages,
-whose publication carries that version, and once every publication that may still send a
-titled version read before the blanking has passed its lease, the reached versions of the
-projection go. The titler titles the thread again from the turns left if one of them falls
-within its window (`LOOM_CONVERSATION_TITLER_WINDOW_HOURS`) and enough of them are live
-(`LOOM_CONVERSATION_TITLER_MIN_TURNS`); an older thread stays untitled.
+a copy in ClickHouse. In a derived shadow it then deletes the turns a capture stored apart
+there beside the facts it takes, as told below. It then deletes the admitted rows from
+every table that carries the label columns (`steps_labels.REACH_TABLES`), and a key whose
+latest version is admitted goes whole, every version in its head, history and dependent
+tables (`steps_labels.FAMILIES`), as the Postgres head does: deleting the reached version
+alone would serve an older one again. A skill, whose reads fold every act and hide the
+skill while one act is hidden, goes whole once the plan admits one of its acts and leaves
+none of those the erasure reaches. A key whose latest version the plan leaves keeps it:
+its admitted older versions go from ClickHouse, while a Postgres head keeps every
+revision, which the journal holds until its horizon drops them. Each such version carries
+an entry of the erased name's earlier incarnation, which no reader holds. A thread keeps
+its row: the row carries removals for its title alone, the one text it derives from its
+turns, while its metadata and run are the thread's own. So a reached thread's title is
+blanked with its removals (`steps_labels._untitle_threads`): under the ClickHouse
+authority a newer version with no title is written first, a page of threads at a time,
+then the reached versions go; under the Postgres authority the head is blanked in place,
+in pages, whose publication carries that version, and once every publication that may
+still send a titled version read before the blanking has passed its lease, the reached
+versions of the projection go. The titler titles the thread again from the turns left if
+one of them falls within its window (`LOOM_CONVERSATION_TITLER_WINDOW_HOURS`) and enough
+of them are live (`LOOM_CONVERSATION_TITLER_MIN_TURNS`); an older thread stays untitled.
 
 Documents go last. A document whose latest version the plan admits goes through the
 document steps as a released hold's do (`hold_waits.run_page`), a page at a time, which
@@ -8232,12 +8233,30 @@ and document keys ([content shards](content-shards.md)), which an erasure of ano
 namespace does not take. Such a document stays, served to no one once the incarnation
 moved, until an erasure of its own namespace drops it.
 
-A capture's turns stored apart stay too: their evidence rows (`loom.memory_evidence`)
-carry no label column and are not among the tables the step reaches
-(`steps_labels.REACH_TABLES`), so an erasure of a name their label names erases the facts
-and the raw-turn chunks that copy them and leaves the turns, which no read serves once
-those facts are gone, until an erasure of the target's namespace, the session or the
-person.
+A capture's turns stored apart go with the facts it stored beside them. Their evidence
+rows (`loom.memory_evidence`) carry no label column, so in a derived shadow the step finds
+them through the rows it takes, before it takes them (`steps_labels.reached_turns`): the
+turns that the links of a memory key it takes whole name (`loom.memory_belief_sources`, by
+every memory id the key's versions hold), and those that a raw-turn chunk it takes copies
+(`loom.memory_chunk_sources`). A turn that a memory the step leaves still links stays: a
+key of the shadow whose newest version stays, such as a fact of the same capture whose
+label settled otherwise or a key whose newest version the plan leaves, and a memory of the
+target with a version stored, such as an unlabelled one the capture restated or adopted.
+The target comes before its shadow in the step (the reach is sorted by name), so a target
+memory the same erasure takes keeps no turn. The step deletes the turns as a person
+erasure deletes the turns of a fact it erases (`derived_erasure.shadow_turns`): the chunks
+that copy them first, each bound to the user of its turn's evidence row, then the evidence
+rows. Both go before the facts and chunks that name the turns, so a rerun finds them again
+through those rows, and a person erasure that runs in between still finds each chunk's
+user through its turn. The census counts the turns that the shadow's reached rows the plan
+admits still name, read as the step reads them, as `label_reached:loom.memory_evidence`
+and, for the chunks that copy them, `label_reached:loom.memory_chunks`: a reached fact or
+chunk a late write stored after the step's read fails the try with its turns, and the
+step's next run takes them. A capture whose links land after the step's read, once the
+step took its facts, leaves its turns, which no memory links and no read serves: that
+needs its label check and the insert of its links further apart than the bump and the
+step's read. Such turns stay until an erasure of the target's namespace, of the session or
+of the user they are stored under.
 
 `namespace.delete`, which keeps the data for a restore, moves no incarnation. A user
 erasure deletes the label sets that hold a person entry of the user, plain, kept or in a
@@ -8337,11 +8356,14 @@ link, a facet or a derivation record. Until every live build runs the migration,
 derivation leaves out every row that carries removals, so no derived row needs them. Such
 a build has no `label_reached.erase` step, and a namespace saga it resumed would complete
 without it, as one a build before `label_scope.EPISODE_LABEL_MIGRATION` resumed would
-complete leaving a derived shadow's reached episodes: until every live build runs that
-later migration, a `namespace` or `namespace_list` erasure whose reach names another
-namespace answers 503 `OVERLOADED`, reason `rollout_incomplete`, and starts no saga; one
-that reaches none runs at once. The reach is read from the label state, which outlives the
-rows an earlier erasure deleted, so such a name waits for the rollout too.
+complete leaving a derived shadow's reached episodes, and one a build before
+`label_scope.LABEL_REACH_TURNS_MIGRATION` resumed would complete leaving the turns a
+capture stored apart there, which no census finds once their facts are gone: until every
+live build runs that last migration, a `namespace` or `namespace_list` erasure whose reach
+names another namespace answers 503 `OVERLOADED`, reason `rollout_incomplete`, and starts
+no saga; one that reaches none runs at once. The reach is read from the label state,
+which outlives the rows an earlier erasure deleted, so such a name waits for the rollout
+too.
 
 The build before this one stores a write whose label names an earlier incarnation of a
 namespace, and its census does not count the reached rows, so while it serves a namespace

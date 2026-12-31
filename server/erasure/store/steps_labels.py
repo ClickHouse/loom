@@ -30,7 +30,10 @@ the document steps; one whose latest version stays loses its taken versions alon
 chunks and postings (`delete_version_chunks`), their vector copies (`version_copies`), the
 rows of the revisions only they hold (`taken_revisions`), and last their rows of
 `loom.documents` (`delete_version_documents`), with the originals only they name
-(`taken_originals`). In a derived shadow then go, each with its open row and every
+(`taken_originals`). In a derived shadow the turns a capture stored apart there, which
+carry no label column, go before the rows that name them (`reached_turns`): those the
+links of a memory key it takes whole, or a raw-turn chunk it reaches, name, and no memory
+it leaves links. After its documents then go, each with its open row and every
 version, the episodes with a reached version the plan admits whose label no version left at
 their address carries (`reached_episodes`, `delete_episodes`), and at a release, before the
 taken versions go and again after, those of a taken version's label that no other version
@@ -54,7 +57,8 @@ from server.core.ch import sequential_reads
 from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now_seconds
-from server.core.repo_base import _CHClient, _default_client
+from server.core.naming import target_of
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.store.mutations import DOC_FILTER_KINDS, delete_scoped
 from server.erasure.store.predicates import MIRROR_NS_EQ, NS_EQ
 from server.erasure.store.steps_held import vector_rows_sql
@@ -311,6 +315,133 @@ async def count_reached(
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(counts, {"org": org, **params})
     return {str(r["t"]): int(r["n"]) for r in rows if int(r["n"])}
+
+
+def _key_versions(where: str, hit: str) -> str:
+    """The memory versions of the keys `where` names, in the head table and its history,
+    each with whether it is a hit (`hit`), as `h`."""
+    return " UNION ALL ".join(
+        "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
+        f"({hit}) AS h FROM {table} WHERE org = {{org:String}} AND {where}"
+        for table in ("loom.memory", "loom.memory_versions")
+    )
+
+
+# The turns of the namespace a raw-turn chunk that is a hit copies, by the chunk's links
+# (`loom.memory_chunk_sources`), each with its session and the chunk's user.
+_CHUNK_TURNS: Final = """
+    SELECT assumeNotNull(s.evidence_id) AS evidence_id, s.session_id AS session_id,
+        c.user_id AS user_id
+    FROM (
+        SELECT session_id, chunk_index, content_sha256, evidence_id
+        FROM loom.memory_chunk_sources
+        WHERE org = {{org:String}} AND {ns} AND isNotNull(evidence_id)
+          AND (session_id, chunk_index) IN (SELECT session_id, chunk_index FROM ({chunks}))
+    ) AS s
+    INNER JOIN ({chunks}) AS c USING (session_id, chunk_index, content_sha256)
+"""
+
+
+def _named_turns(hit: str) -> str:
+    """The turns a derived shadow's rows that are hits (`hit`) name, each with the session
+    and user of the row that names it: the turns the links of each memory key whose newest
+    version is a hit name (`erase_reached` takes it whole), by every memory id its versions
+    hold, and the turns a raw-turn chunk that is a hit copies (`_CHUNK_TURNS`)."""
+    at = f"org = {{org:String}} AND {NS_EQ} AND ({hit})"
+    keys = f"SELECT agent, user_id, session_id, memory_key FROM loom.memory WHERE {at}"
+    versions = _key_versions(
+        f"{NS_EQ} AND (agent, user_id, session_id, memory_key) IN ({keys})", hit
+    )
+    chunks = (
+        "SELECT DISTINCT session_id, chunk_index, content_sha256, user_id"
+        f" FROM loom.memory_chunks WHERE {at}"
+    )
+    return f"""
+        SELECT DISTINCT toString(evidence_id) AS eid, session_id, user_id FROM (
+            SELECT l.evidence_id AS evidence_id, g.session_id AS session_id, g.user_id AS user_id
+            FROM (
+                SELECT memory_key, memory_id, evidence_id FROM loom.memory_belief_sources
+                WHERE org = {{org:String}} AND {NS_EQ}
+                  AND memory_key IN (SELECT memory_key FROM ({keys}))
+            ) AS l
+            INNER JOIN (
+                SELECT memory_key, arrayJoin(groupUniqArray(memory_id)) AS memory_id,
+                    user_id, session_id
+                FROM ({versions})
+                GROUP BY agent, user_id, session_id, memory_key
+                HAVING argMax(h, version)
+            ) AS g USING (memory_key, memory_id)
+            UNION ALL
+            {_CHUNK_TURNS.format(ns=NS_EQ, chunks=chunks)}
+        )
+    """
+
+
+# The links of the namespaces `{spaces}` (a shadow and its target) that name one of the
+# turns `{eids}`.
+_TURN_LINKS: Final = (
+    "SELECT namespace, memory_key, memory_id, evidence_id FROM loom.memory_belief_sources"
+    " WHERE org = {org:String} AND namespace IN {spaces:Array(String)}"
+    " AND evidence_id IN {eids:Array(UUID)}"
+)
+
+
+def _kept_turns(hit: str) -> str:
+    """Of the turns `{eids}`, those a memory a step over the shadow `{ns}` leaves links: a
+    link of the shadow or its target (`_TURN_LINKS`) whose memory has a version there and
+    whose key's newest version is not a hit (`hit`) of the shadow, which a row of the
+    target never is."""
+    linked = f"(namespace, memory_key) IN (SELECT namespace, memory_key FROM ({_TURN_LINKS}))"
+    versions = _key_versions(
+        f"namespace IN {{spaces:Array(String)}} AND {linked}", f"{NS_EQ} AND ({hit})"
+    )
+    return f"""
+        SELECT DISTINCT toString(l.evidence_id) AS eid
+        FROM ({_TURN_LINKS}) AS l
+        INNER JOIN (
+            SELECT namespace, memory_key, arrayJoin(groupUniqArray(memory_id)) AS memory_id
+            FROM ({versions})
+            GROUP BY namespace, agent, user_id, session_id, memory_key
+            HAVING NOT argMax(h, version)
+        ) AS s USING (namespace, memory_key, memory_id)
+    """
+
+
+async def reached_turns(
+    org: str,
+    namespace: str,
+    sets: Sequence[int],
+    entries: Sequence[str],
+    admitted: Sequence[int] | None,
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, set[tuple[str, str]]]:
+    """In the derived shadow `namespace`, the turns a capture stored apart that the step
+    takes (`loom.memory_evidence` carries no label column), by evidence id, each with the
+    (session, user) of every row that names it: the turns the links of a memory key it
+    takes whole name, and those a raw-turn chunk it reaches copies, the plan admitting each
+    (`_named_turns`), less those a memory the step leaves links, in the shadow or in its
+    target (`_kept_turns`): a key of another label, or whose newest version stays, or an
+    unlabelled memory of the target. Read before the step takes the rows that name them, so
+    a rerun finds them again. Sequentially consistent: a turn this read misses stays."""
+    client = ch or _default_client()
+    hit = _hit(admitted)
+    params: dict[str, Any] = {"org": org, **_reach_params(namespace, sets, entries, admitted)}
+    named: dict[str, set[tuple[str, str]]] = {}
+    with sequential_reads():
+        for r in await client.query_all(_named_turns(hit), params):
+            named.setdefault(str(r["eid"]), set()).add((str(r["session_id"]), str(r["user_id"])))
+        if named:
+            spaces = [namespace, target_of(namespace)]
+            kept = await query_all_sliced(
+                client,
+                _kept_turns(hit),
+                {**params, "spaces": spaces, "eids": sorted(named)},
+                "eids",
+            )
+            for r in kept:
+                named.pop(str(r["eid"]), None)
+    return named
 
 
 # The columns of a thread's newest version its blank version keeps: all but the title

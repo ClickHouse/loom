@@ -1,0 +1,272 @@
+"""An erasure of a label namespace takes the turns a capture stored apart beside the facts
+it takes (`label_reach`, `steps_labels.reached_turns`), on clickhouse-local over the
+production tables: the evidence rows of a derived shadow that the links of a memory key the
+step takes whole name, or that a raw-turn chunk it reaches copies, with the chunks that copy
+them, unless a memory the step leaves links them, in the shadow or in its target. Its
+census counts those still stored, as the step reads them.
+
+A defect these fail on: a step that takes the facts and their chunks and leaves the turns
+(`loom.memory_evidence` carries no label column); a step that takes a turn a fact of
+another label, a key whose newest version stays, or an unlabelled memory of the target still
+links, or a turn of the target; a step that takes the facts before the turns, so a rerun
+no longer finds them, or the turns before the chunks that copy them, whose user a person
+erasure reads from the turn; a census that misses a turn beside a reached fact stored after
+the step.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+from server.core import pg
+from server.core.naming import shadow_of
+from server.erasure.app import hold_waits, label_reach
+from server.erasure.store import steps_labels
+from server.erasure.store.mutations import recorded_scope
+from server.memory.app import labels
+from server.memory.app.labels import Reached
+from server.memory.store import apart_turns, redaction
+from tests.unit.clickhouse_local import CLICKHOUSE, VECTOR, KeptCH, ddl, view
+
+pytestmark = [
+    pytest.mark.asyncio,
+    pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed"),
+]
+
+TARGET = "eng"
+SHADOW = shadow_of(TARGET)
+REACHED, OTHER = 7, 8
+
+
+def _id(n: int) -> str:
+    return f"00000000-0000-0000-0000-{n:012x}"
+
+
+# (namespace, user, key, memory id, version, label set id) of each memory version: k1 a
+# fact of the erased name; k2 one of another label of the same capture; k3 a key reached at
+# version 1 whose newest version is of another label; k4 a key of another label whose
+# newest version is reached; t1 an unlabelled memory of the target.
+_FACTS = [
+    (SHADOW, "p1", "k1", 1, 1, REACHED),
+    (SHADOW, "p1", "k2", 2, 1, OTHER),
+    (SHADOW, "p1", "k3", 3, 1, REACHED),
+    (SHADOW, "p1", "k3", 3, 2, OTHER),
+    (SHADOW, "p1", "k4", 4, 1, OTHER),
+    (SHADOW, "p1", "k4", 4, 2, REACHED),
+    (TARGET, "p1", "t1", 5, 1, 0),
+]
+# (namespace, key, memory id, turn) of each link.
+_LINKS = [
+    (SHADOW, "k1", 1, 1),  # k1's alone: goes
+    (SHADOW, "k1", 1, 2),
+    (SHADOW, "k2", 2, 2),  # k2 links it too: stays
+    (SHADOW, "k2", 2, 3),  # k2's alone: stays
+    (SHADOW, "k1", 1, 4),
+    (TARGET, "t1", 5, 4),  # an unlabelled memory of the target links it too: stays
+    (SHADOW, "k3", 3, 7),  # k3's newest version stays: stays
+    (SHADOW, "k4", 4, 8),  # k4 goes whole: goes
+]
+# (chunk index, hash character, turn, label set id) of each raw-turn chunk of the shadow:
+# turn 5 no fact links (its link write failed), and a reached chunk copies it.
+_CHUNKS = [(0, "a", 1, REACHED), (1, "b", 5, REACHED), (2, "c", 3, OTHER)]
+# The turns of the shadow, and the target's own turn 6.
+_TURNS = [(SHADOW, n) for n in (1, 2, 3, 4, 5, 7, 8)] + [(TARGET, 6)]
+
+
+def _facts(facts: list[tuple[str, str, str, int, int, int]]) -> str:
+    rows = ", ".join(
+        f"('o', '{ns}', 'a', '{user}', 's1', '{key}', '{_id(mid)}', {version}, {set_id})"
+        for ns, user, key, mid, version, set_id in facts
+    )
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_id, version, label_set_id) VALUES {rows}"
+    )
+
+
+def _links(links: list[tuple[str, str, int, int]]) -> str:
+    rows = ", ".join(f"('o', '{ns}', '{k}', '{_id(m)}', '{_id(e)}')" for ns, k, m, e in links)
+    return (
+        "INSERT INTO loom.memory_belief_sources (org, namespace, memory_key, memory_id,"
+        f" evidence_id) VALUES {rows}"
+    )
+
+
+def _turns(turns: list[tuple[str, int]]) -> str:
+    rows = ", ".join(f"('o', '{ns}', 'a', 'p1', 's1', '{_id(e)}', 'said')" for ns, e in turns)
+    return (
+        "INSERT INTO loom.memory_evidence (org, namespace, agent, user_id, session_id,"
+        f" evidence_id, content) VALUES {rows}"
+    )
+
+
+def _setup() -> list[str]:
+    sources = ", ".join(
+        f"('o', '{SHADOW}', 's1', {i}, repeat('{sha}', 64), '{_id(e)}')"
+        for i, sha, e, _set in _CHUNKS
+    )
+    chunks = ", ".join(
+        f"('o', '{SHADOW}', 'a', 'p1', 's1', {i}, repeat('{sha}', 64), 'said', {VECTOR}, 'm',"
+        f" 'memory.set_from_messages:s1', 'k1', {set_id})"
+        for i, sha, _e, set_id in _CHUNKS
+    )
+    return [
+        "SET enable_quantized_codec = 1",
+        ddl("memory"),
+        ddl("memory_versions"),
+        view("memory_versions_mv"),
+        ddl("memory_embeddings"),
+        ddl("memory_belief_sources"),
+        ddl("memory_evidence"),
+        ddl("memory_chunk_sources"),
+        ddl("memory_chunks"),
+        _facts(_FACTS),
+        _links(_LINKS),
+        _turns(_TURNS),
+        "INSERT INTO loom.memory_chunk_sources (org, namespace, session_id, chunk_index,"
+        f" content_sha256, evidence_id) VALUES {sources}",
+        "INSERT INTO loom.memory_chunks (org, namespace, agent, user_id, session_id, chunk_index,"
+        " content_sha256, content, embedding, embedding_model, source_url, parent_memory_key,"
+        f" label_set_id) VALUES {chunks}",
+    ]
+
+
+@pytest.fixture
+def ch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
+    """The tables, the step's ClickHouse reads and deletes on them, and its other legs
+    (Postgres, documents, episodes, index purges) out of the way. The memory family alone
+    of the tables the step erases from."""
+    client = KeptCH(tmp_path, *_setup())
+
+    async def delete_scoped(table: str, *, org: str, scope_where: str, params: Any, ch: Any) -> int:
+        where = f"org = {{org:String}} AND {scope_where}"
+        (row,) = await ch.query_all(
+            f"SELECT count() AS n FROM {table} WHERE {where}", {"org": org, **params}
+        )
+        await ch.execute(
+            f"ALTER TABLE {table} DELETE WHERE {where} SETTINGS mutations_sync = 2",
+            {"org": org, **params},
+        )
+        return int(row["n"])
+
+    family = steps_labels.FAMILIES[0]
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(steps_labels, "_default_client", lambda: client)
+    monkeypatch.setattr(apart_turns, "_default_client", lambda: client)
+    monkeypatch.setattr(redaction, "_default_client", lambda: client)
+    monkeypatch.setattr(steps_labels, "delete_scoped", delete_scoped)
+    monkeypatch.setattr(steps_labels, "APPENDED", ())
+    monkeypatch.setattr(steps_labels, "FAMILIES", (family,))
+    monkeypatch.setattr(
+        steps_labels, "REACH_TABLES", tuple(t for t, _k in (*family.versions, *family.dependents))
+    )
+    monkeypatch.setattr(steps_labels, "_untitle_threads", AsyncMock(return_value=0))
+    monkeypatch.setattr(steps_labels, "reached_documents", AsyncMock(return_value=[]))
+    monkeypatch.setattr(steps_labels, "reached_episodes", AsyncMock(return_value=[]))
+    monkeypatch.setattr(steps_labels, "count_outside", AsyncMock(return_value=0))
+    monkeypatch.setattr(hold_waits, "record_waits", AsyncMock(return_value=0))
+    monkeypatch.setattr(label_reach.index_state, "request_purge", AsyncMock())
+    monkeypatch.setattr(redaction.index_state, "request_purge", AsyncMock())
+
+    async def label_reached_rows(org: str, names: Any, *, before: int) -> Any:
+        return {SHADOW: Reached((REACHED,), ())}
+
+    monkeypatch.setattr(labels, "label_reached_rows", label_reached_rows)
+    return client
+
+
+def _row(plan: Any) -> dict[str, Any]:
+    return {"detail": json.dumps({"label_reach": plan}), "reference": ""}
+
+
+async def _step(row: dict[str, Any]) -> int:
+    with label_reach.request_scope(row), recorded_scope(datetime(2026, 1, 1, tzinfo=UTC)):
+        return await label_reach.erase_label_reached("o", ["r"])
+
+
+async def _residue(row: dict[str, Any]) -> dict[str, int]:
+    with recorded_scope(datetime(2026, 1, 1, tzinfo=UTC)):
+        return await label_reach.residue("o", ["r"], row)
+
+
+async def _left(ch: KeptCH) -> tuple[list[tuple[str, int]], list[int]]:
+    """The turns (namespace, number) and the shadow's chunks (index) still stored."""
+    turns = await ch.query_all(
+        "SELECT namespace, toString(evidence_id) AS e FROM loom.memory_evidence"
+        " ORDER BY e, namespace"
+    )
+    chunks = await ch.query_all("SELECT chunk_index FROM loom.memory_chunks ORDER BY chunk_index")
+    return (
+        [(r["namespace"], int(r["e"][-12:], 16)) for r in turns],
+        [int(r["chunk_index"]) for r in chunks],
+    )
+
+
+@pytest.mark.parametrize("plan", ["org", {SHADOW: [REACHED]}])
+async def test_the_step_takes_the_turns_only_the_facts_it_takes_link(ch: KeptCH, plan: Any) -> None:
+    await _step(_row(plan))
+    turns, chunks = await _left(ch)
+    # 1 (k1's alone), 5 (a reached chunk copies it) and 8 (k4, taken whole) go; 2 (k2 of
+    # another label), 3 (k2's), 4 (an unlabelled memory of the target), 7 (k3, whose newest
+    # version stays) and the target's own 6 stay.
+    assert turns == [(SHADOW, 2), (SHADOW, 3), (SHADOW, 4), (TARGET, 6), (SHADOW, 7)]
+    # The reached chunks went, the chunk of another label stays.
+    assert chunks == [2]
+    # A rerun finds nothing more, and the census counts nothing.
+    await _step(_row(plan))
+    assert await _left(ch) == (turns, chunks)
+    assert await _residue(_row(plan)) == {}
+
+
+async def test_a_plan_that_leaves_the_set_leaves_its_turns(ch: KeptCH) -> None:
+    await _step(_row({SHADOW: [OTHER]}))
+    turns, _chunks = await _left(ch)
+    assert turns == sorted(_TURNS, key=lambda t: (t[1], t[0]))
+
+
+async def test_the_census_counts_the_turns_beside_a_reached_fact_stored_after_the_step(
+    ch: KeptCH,
+) -> None:
+    """A capture whose label check ran right before the bump stores its fact and its turn
+    after the step read what the name reaches: the census counts the turn with the fact,
+    and the step, run again, takes both."""
+    row = _row("org")
+    await _step(row)
+    await ch.execute(_facts([(SHADOW, "p1", "k5", 9, 1, REACHED)]))
+    await ch.execute(_links([(SHADOW, "k5", 9, 9)]))
+    await ch.execute(_turns([(SHADOW, 9)]))
+    residue = await _residue(row)
+    assert residue["label_reached:loom.memory_evidence"] == 1
+    assert residue["label_reached:loom.memory"] == 1
+    await _step(row)
+    assert await _residue(row) == {}
+    turns, _chunks = await _left(ch)
+    assert (SHADOW, 9) not in turns
+
+
+async def test_a_target_memory_the_erasure_takes_keeps_no_turn_of_the_shadow(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """t1 of the target carries a removal naming the erased name at its newest version, so
+    the step takes it too: the target is erased before its shadow, whatever order the reach
+    lists them in, so turn 4, which only k1 and t1 link, goes."""
+    entry = "r#5:everyone"
+    await ch.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_id, version, reach_removed) VALUES ('o', '{TARGET}', 'a', 'p1', 's1', 't1',"
+        f" '{_id(5)}', 2, ['{entry}'])"
+    )
+
+    async def label_reached_rows(org: str, names: Any, *, before: int) -> Any:
+        return {SHADOW: Reached((REACHED,), ()), TARGET: Reached((), (entry,))}
+
+    monkeypatch.setattr(labels, "label_reached_rows", label_reached_rows)
+    await _step(_row("org"))
+    turns, _chunks = await _left(ch)
+    assert turns == [(SHADOW, 2), (SHADOW, 3), (TARGET, 6), (SHADOW, 7)]
