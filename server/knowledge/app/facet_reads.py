@@ -794,9 +794,7 @@ async def counts(q: search.HybridSearchQuery, ask: FacetAsk, plan: ReadPlan | No
     one statement, whose time is recorded. Every value of a field hidden from the caller
     where it is stored, a mirror's copy as its namespace's, counts under `masked`. A query
     of no namespace, such as one whose source filter selects nothing, counts an empty set
-    and runs none. A role check over the search's namespaces that could not verify counts
-    its fields under `masked`, and its mark reaches the request through the private work
-    a search with a mirror runs in (`fail_closed.keeping_unverified`)."""
+    and runs none."""
     if not q.namespaces:
         return CountsRead(_field_counts((), ask.count_fields))
     cs = await count_set(q, plan)
@@ -1011,8 +1009,6 @@ async def query(input: KnowledgeQueryInput, plan: dict[str, Any]) -> KnowledgeQu
         input.org, input.namespace, dataset.sources or (), dataset.kinds or ()
     )
     known = await declared_of(input.org, sources)
-    # The namespace the query names: an unverified role check hides its columns, and the
-    # mark reaches the request through a synthesis's private work.
     with keeping_unverified():
         masking = await field_masking.masking_for(input.org, [input.namespace])
     fp = facet_query.resolve_facets(plan, known, hidden=masking.names(input.namespace).keys())

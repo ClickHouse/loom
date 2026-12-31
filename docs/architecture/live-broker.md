@@ -733,9 +733,13 @@ its open drafts and legal hold fields, a catalogue's composite cards and admin v
 session's `deletable` flag, a live leg's reach, a memory read's code links, cited
 documents and review roles, the guidance on a document a served memory cites
 (`use_guidance`), a session start's out-of-date slot and repositories, an archive's named
-replacements and the linked trackers. A check over namespaces Loom finds itself keeps it
-when the answer already notes the same unverified check, so the mark depends on nothing
-the answer does not show: the namespaces that hold a page's marks
+replacements, the linked trackers and the namespaces a read names or covers (`readable`).
+So do the role checks that decide which field classes a read shows of the namespaces the
+caller names or is served (`field_access.held`): a search's facet counts, a query's
+columns, a served item's text, a live leg's rows, the served hits whose links a link graph
+reads, and a query's or a calculation's refusal. A check over namespaces Loom finds itself
+keeps it when the answer already notes the same unverified check, so the mark depends on
+nothing the answer does not show: the namespaces that hold a page's marks
 (`mark_namespaces_unverified`), a source's overlaps (`source_overlaps_unverified`), a
 consolidation's opened sources (`source_opens_unverified`), the namespaces of a read's
 entities (`entity_reach_unverified`) and a session start's kept count (`kept_dropped`). A
@@ -743,10 +747,12 @@ document's replacers and dependants, which a link read finds past rows the calle
 read, keep it through their callers: each runs `link_targets.readable_rows` inside
 `item_links_read.uncounted`, which keeps every mark noted in it. The mark stays dropped
 where the namespace comes from rows the caller may not read or the answer does not depend
-on the check: the namespace hint's check, a person's home, which is not the token's to
-learn, a live call's audience cut, which reads nothing either way, the mentor's code
-listing, which keeps its checks' notes off the request, and a vocabulary's admin check,
-whose stale count hides nothing.
+on the check: the namespace hint's check, the masking of a linked item's edge, which is
+masked under the items asserting its link that a link read finds past rows the caller may
+not read (`field_masking._page`), a person's home, which is not the token's to learn, a
+live call's audience cut, which reads nothing either way, the mentor's code listing, which
+keeps its checks' notes off the request, and a vocabulary's admin check, whose stale count
+hides nothing.
 
 A leg run under private work records no metric, opens no span, sends no `traceparent`, and
 its failure and breaker log lines are dropped. Its `live.leg` audit row is its only

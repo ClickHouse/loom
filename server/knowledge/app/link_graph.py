@@ -49,10 +49,7 @@ _RELATIONS = ("contradicts", "corroborates", "extends", "extended_by")
 
 async def _markdown(org: str, hits: Sequence[_SearchHit]) -> dict[Document, list[Addresses]]:
     """Only current parses of the text the search served. An address in masked
-    text must not influence which other documents are returned. A role check over a
-    served hit's namespace that could not verify leaves its links out, and its mark
-    reaches the request through the private work the expansion runs in
-    (`fail_closed.keeping_unverified`).
+    text must not influence which other documents are returned.
     """
     revisions = {stored_at(h): h.revision for h in hits}
     if not revisions:

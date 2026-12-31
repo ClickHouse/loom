@@ -77,10 +77,7 @@ async def _gated(
     `strict` checks them one at a time and raises for the first one the caller may not
     read; otherwise at most `_CHECKS_AT_ONCE` checks run at once, a failed read any of
     them notes is noted for the request (`gather_noted`), and a name refused,
-    unverifiable or unresolvable is left out and counted. Every name is one the read
-    names or covers, so a check that could not verify marks the answer the server's
-    through the private work a request with a mirror runs its page reads in
-    (`fail_closed.keeping_unverified`)."""
+    unverifiable or unresolvable is left out and counted."""
     auth = auth if auth is not None else current_auth()
     out: list[str] = []
     seen: set[str] = set()

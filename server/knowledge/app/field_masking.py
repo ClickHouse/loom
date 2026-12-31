@@ -264,10 +264,7 @@ async def masking_for(org: str, storage: Iterable[str]) -> Masking:
     which of those namespaces had their classes read while a role they rest on could not
     be (`Masking.unverified`): a failed read `field_access.held` noted and answered past,
     with the classes the grant maps list. A mirror's owner or a grant that cannot be read
-    raises `FieldClassesUnavailable`, as the declarations do. A caller that masks what it
-    serves of namespaces the caller names or is served keeps the gate's mark of a role
-    check that could not verify through the private work a request with a mirror runs its
-    page reads in (`fail_closed.keeping_unverified`); `_page` leaves it dropped there."""
+    raises `FieldClassesUnavailable`, as the declarations do."""
     classes = await org_classes(org)
     if not classes.by_namespace:
         return NO_MASKING  # the common case: one cached lookup

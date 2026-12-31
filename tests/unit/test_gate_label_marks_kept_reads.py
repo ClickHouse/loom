@@ -142,6 +142,7 @@ async def _masked_texts(mp: pytest.MonkeyPatch) -> None:
 
 
 async def _live_results(mp: pytest.MonkeyPatch) -> None:
+    from server.core.field_classes import MASKED
     from server.knowledge.app import field_masking
     from server.live.domain.model import LegResult, ResultTable
 
@@ -164,7 +165,7 @@ async def _live_results(mp: pytest.MonkeyPatch) -> None:
         table=table,
     )
     (out,) = await field_masking.mask_live_results([(ORG, leg)])
-    assert out.table is not None and out.table.rows == ((field_masking.MASKED,),)
+    assert out.table is not None and out.table.rows == ((MASKED,),)
 
 
 async def _link_graph_markdown(mp: pytest.MonkeyPatch) -> None:
@@ -215,16 +216,18 @@ async def test_an_edge_masked_under_a_found_item_leaves_the_request_unmarked_whe
     from server.knowledge.app import field_masking
 
     _classed(monkeypatch)
-    edge = GraphEdge(
-        from_="t/1",
-        to="t/2",
-        relation="mentions",
-        direction="out",
-        authority="strong",
-        basis="stated",
-        asserters=["stated:text"],
-        attributes={"note": "ACME-7 called"},
-        hop=1,
+    edge = GraphEdge.model_validate(
+        {
+            "from": "t/1",
+            "to": "t/2",
+            "relation": "mentions",
+            "direction": "out",
+            "authority": "strong",
+            "basis": "stated",
+            "asserters": ["stated:text"],
+            "attributes": {"note": "ACME-7 called"},
+            "hop": 1,
+        }
     )
     edge._masked_under = (("team", "t/1"), *([(HIDDEN, "t/9")] if hidden_asserter else []))
     with private_work():
