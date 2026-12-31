@@ -256,31 +256,23 @@ async def test_wholly_ordinary_page_and_cursor_retain_no_displaced_mirror(world,
     assert plan.check.await_count == count
 
 
-async def test_a_marks_read_that_could_not_verify_marks_a_list_whose_plan_binds_a_mirror(
+async def test_a_label_condition_that_could_not_verify_marks_a_list_whose_plan_binds_a_mirror(
     world, monkeypatch
 ):
     """Fails when the private work a list whose plan binds a mirror runs its row reads in
-    drops the mark of a check it could not verify: the marks read's check of a decision's
-    namespace whose grant could not be read serves the decision unreadable, and the request
-    counted as answered."""
-    from server.auth import authz
+    drops the mark of a label condition that rests on a gate read that could not verify,
+    which keeps no mark of its own (`namespace_labels._scope`): the rows it covers are left
+    out, and the request counted as answered."""
     from server.core import request_work
-    from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.knowledge.app import list_living
-    from server.memory.app import decision_targets
+    from tests.unit._unverified_label import unverified_label_condition
 
-    reach, read_living = authz.row_reach, list_living.read_living
-    ref = ("decisions", "decision:" + "a" * 16)
-
-    async def row_reach(org, namespace, role=authz.Role.VIEWER):
-        return None if namespace == ref[0] else await reach(org, namespace, role)
+    unverified, read_living = unverified_label_condition(monkeypatch), list_living.read_living
 
     async def living(org, rows, selection):
-        views = await decision_targets.reader_view(org, [ref], scope=WHOLE_NAMESPACE)
-        assert not views[ref].readable
+        await unverified()
         return await read_living(org, rows, selection)
 
-    monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(list_living, "read_living", living)
     bag = request_work.RequestWork()
     with request_work.bind(bag):
