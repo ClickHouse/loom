@@ -31634,19 +31634,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       precedent, and stores a precedent for such a window. No statement changes on either
       build: a `user_id` erasure and `memory.redact` delete a cache row and a precedent,
       and a decision purge a precedent, by the keys the row lists, by the same predicates,
-      and the read that serves a precedent compares the keys and content hashes of the
-      window's rows and no other row. So each build reads, serves and deletes the rows the
-      other stored: a cache row is served to the same prompt of its org and model, and a
-      precedent to a repeat whose window rows match by key and hash. A row N-1 stored
-      where N stores none or lists more keys leaves as rule 1099 says. On N an ask that
-      includes superseded rows and whose window holds one that names the row that replaced
-      it, while no hit of the window has that row's key, stores no precedent, so a repeat
-      is synthesized again unless the response cache holds the same prompt. No operator
-      step is needed. After a rollback N-1 stores what it stored before, and reads, serves
-      and deletes the rows N stored by the keys they list; a rollback needs no step.
-      `tests/unit/test_ask_cache_window_keys.py`, `tests/unit/test_superseded_served.py`
-      and `tests/unit/test_memory_ask_precedents.py` check N's side; the mixed-version
-      gate does not check this rule.
+      and the read that serves a precedent compares the keys and hashes of the window's
+      rows (rule 1314 for a superseded row) and no other row. So each build reads, serves
+      and deletes the rows the other stored: a cache row is served to the same prompt of
+      its org and model, and a precedent to a repeat whose window rows match by key and
+      hash. A row N-1 stored where N stores none or lists more keys leaves as rule 1099
+      says. On N an ask that includes superseded rows and whose window holds one that
+      names the row that replaced it, while no hit of the window has that row's key,
+      stores no precedent, so a repeat is synthesized again unless the response cache
+      holds the same prompt. No operator step is needed. After a rollback N-1 stores what
+      it stored before, and reads, serves and deletes the rows N stored by the keys they
+      list; a rollback needs no step. `tests/unit/test_ask_cache_window_keys.py`,
+      `tests/unit/test_superseded_served.py` and
+      `tests/unit/test_memory_ask_precedents.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 1204. **A decision's claims and outcome digests are computed over any text** (no
       migration, setting or wire field; the answer differs by build). A decision record
@@ -34593,7 +34594,59 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       side; the mixed-version gate does not check this rule ([scrubbing
       history](../features/memory/history-and-provenance.md#scrubbing-history-memoryredact)).
 
-1313. **Under the Postgres memory authority the link read of the hits a search annotates,
+1313. **A version a call names is fenced as a read by key of that version** (no migration,
+      no setting, no wire field, no stored form; `app.past_time.read_versions`,
+      `past_time.versions_naming`). N reads each version a call names, a run's revision in
+      `run.reliance` with content and a version the marks of a replaced decision compare,
+      at itself: its key's versions at or below it, up to 256 under each name, as
+      `memory.get` with `version` reads them, in versions statements whose number depends
+      on the versions named alone. N-1 reads every key once at the highest version named,
+      reads a key again at a lower version named where that first page under a name whose
+      head the request may read is full, versions the request may not read counted, and
+      judges each version over what both reads hold at or below it. The erasure fence
+      judges a version over its key's versions under every name, so under a user's
+      unfinished erasure the builds can differ where a page reaches a version a
+      consolidation wrote: N-1 drops a version above a full page whose key it read again
+      at a lower version whose page reaches one, and serves a lower version of a key it
+      did not read again at that version, whose page under a name whose head the request
+      may not read reaches one below that name's first page. N serves the first and drops
+      the second, as `memory.get` of each version does on either build. Neither build
+      stores anything for this, so a rollback restores N-1's answers and needs no step;
+      `tests/unit/test_past_time_guard.py` and `tests/unit/test_past_time_name_lines.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1314. **A `memory.ask` precedent lists a superseded row of its window under a hash of the
+      row's content hash, the row that replaced it and the day it was replaced, and the
+      read of a window's rows leaves out a row past its expiry or its stated validity**
+      (no migration, no setting, no wire field; no stored row changes shape and no key
+      changes; `ask_precedents.evidence_for`, `precedents.row_sha256`). On N the read that
+      hashes a window answers, for a row of status `superseded`, a hash of its
+      `content_sha256`, its `superseded_by` and the day it was replaced (the day of its
+      `invalid_at`, else of its `updated_at`, else of its `created_at`), and that hash is
+      what `window_sha256` of a precedent (`loom.memory_ask_precedents`, rule 1099) holds
+      for the row. A row that is not superseded keeps its content hash, and a row with no
+      content hash stays unhashed. The read leaves out a row past `expires_at` or
+      `valid_to`, as a search does. N-1 lists every row under its content hash, and its
+      read makes neither test of a row's time. N and N-1 hash different keys for one ask
+      (rule 1220) and share no precedent, so neither reads a hash the other stored. A
+      precedent stored without this rule under a key N matches is served while its window
+      holds no superseded row and no row past its `expires_at` or `valid_to`; over a
+      superseded row N reads it as changed, synthesizes the answer once more and stores it
+      over the row. The upgrade rewrites and deletes no stored row. No delete statement
+      reads a hash, so each build deletes the rows the other stored by the keys and
+      namespaces they list, as before. The cost: no statement is added to an ask or to a
+      serve, and an ask stores no precedent where the read answers no row for a key of its
+      window. No operator step is needed. After a rollback N-1 matches none of the
+      precedents N stored, which expire by the table's TTL. A build without this rule that
+      matches N's keys serves those whose window holds no superseded row, reads the others
+      as changed and stores its answer over the row, so while such a build serves beside
+      N, an ask over a superseded row is synthesized again each time its repeat reaches
+      the other build; a rollback needs no step.
+      `tests/unit/test_ask_cache_window_keys.py` and
+      `tests/unit/test_memory_ask_precedents.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1315. **Under the Postgres memory authority the link read of the hits a search annotates,
       a session start lists and `memory.ask` grounds takes the ids of the memories served
       at the hits' identities from the authority's heads** (no migration, no setting, no
       stored form, no wire field; `code_links.live_links` reads them with

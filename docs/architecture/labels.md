@@ -2208,10 +2208,17 @@ The other labelled tables follow the same placement:
   live read serves today. A read at a bound reads a key's versions by the names alone, with
   their label columns, at most `VERSIONS_PER_KEY` under each name, and judges the version
   at the bound (`app.past_time.judge`); a holder's version at the bound is judged where it
-  is resolved, so another identity's version answers. The change feed reduces a key's
-  versions under each name apart, keeps a name only where its head is one the caller may
-  read and passes the head check, and takes at each bound the version a read by key picks
-  there; the name of the head a read by key serves today decides whether the key is listed.
+  is resolved, so another identity's version answers. A read of named versions, such as a
+  run's revisions or the versions the marks of a replaced decision compare, reads each
+  version at its own bound (`app.past_time.read_versions`), with one statement for their
+  versions for each slice of them that fits one form field: a hidden version takes its
+  place in a page as any other version does, and adds no versions statement. The rows
+  those statements read include the hidden versions, and where one of them fences a key
+  the refusal probe's statements follow the answers left, as for `memory.get`. The change
+  feed reduces a key's versions under each name apart, keeps a name only where its head
+  is one the caller may read and passes the head check, and takes at each bound the
+  version a read by key picks there; the name of the head a read by key serves today
+  decides whether the key is listed.
   It reads a change as `restored` only past a delete that ended the key, as a read by key
   dates `since`, and dates a change to another name's version no earlier than when that
   version last began to be picked over the other name's (`ChangedKey.took_effect`). A
