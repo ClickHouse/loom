@@ -245,6 +245,18 @@ def item_channels(items: Iterable[Mapping[str, Any]]) -> list[KnowledgeSourceCha
     return [KnowledgeSourceChannel(id=str(i["id"])) for i in channel_items(items)]
 
 
+def refusal_channels(
+    sent: Sequence[Mapping[str, Any]], beside: Sequence[Mapping[str, Any]] = ()
+) -> list[dict[str, Any]]:
+    """The `channels` a refusal of an update names: `beside`, the channels the source
+    reads that the call did not send, then `sent`, each as given. On a request narrowed
+    to an audience each of `sent` alone, by its id and, where the entry has one, the
+    `reason` that id is refused for."""
+    if not reach.narrowed():
+        return [dict(c) for c in (*beside, *sent)]
+    return [{k: c[k] for k in ("id", "reason") if k in c} for c in sent]
+
+
 def apply_channels(
     channels: Sequence[KnowledgeSourceChannel], view: ItemsView
 ) -> list[KnowledgeSourceChannel]:

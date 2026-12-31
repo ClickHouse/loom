@@ -26,6 +26,7 @@ from server.core import audit_label, label_scope, leases, request_work
 from server.core import ch as ch_module
 from server.core.diagnostics import codes_only
 from server.core.errors import ChecksRequiredError, ValidationError
+from server.core.event_source import STORE_PARTS_WITHHELD
 from server.core.past_time import record_bound_ns
 from server.identity.api.models import NamespaceRollbackInput
 from server.identity.app import namespace_rollback as handler
@@ -1209,7 +1210,7 @@ async def test_a_key_that_goes_out_of_the_callers_reads_answers_as_one_created_s
     assert shown == [None, None if not max_keys else "b/y now"]
     # Every statement column left out, the arguments withheld, and the call's audit row
     # served only to a reader of the caller's set, which `a/x`'s row carries.
-    assert ledger == ({}, True, True)
+    assert ledger == ({STORE_PARTS_WITHHELD: "true"}, True, True)
     mine = {"namespace": _SHADOW, "label_set_id": 1, "input_namespaces": list(_MINE[1])}
     assert [[{k: e[k] for k in mine} for e in r[audit_label.FIELD]] for r in own] == [[mine]]
     assert logged == [

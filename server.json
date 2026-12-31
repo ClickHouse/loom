@@ -3,7 +3,7 @@
   "name": "io.github.ClickHouse/loom",
   "title": "ClickHouse Loom",
   "description": "The context plane for coding agents: memory, code and docs, flagged when code changes.",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "websiteUrl": "https://loom.clickhouse.com/docs/",
   "repository": {
     "url": "https://github.com/ClickHouse/loom",

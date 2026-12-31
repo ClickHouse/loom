@@ -13,7 +13,8 @@ unset KEY NS EXTRA_ENV FAKE_EXIT FAKE_SLEEP NOKEY
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOOK="$HERE/cursor-session-hook.sh"
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/loom-cursor-test.XXXXXX")"
+temp_root="${TMPDIR:-/tmp}"
+WORK="$(mktemp -d "${temp_root%/}/loom-cursor-test.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 TOKEN="test-token-value"

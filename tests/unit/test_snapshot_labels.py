@@ -231,7 +231,8 @@ async def test_a_postgres_snapshot_reads_the_namespace_and_the_shadow_it_may(
     monkeypatch.setattr(pg_memory, "live_heads_in", live_heads_in)
     monkeypatch.setattr(label_scope, "scope", scope)
 
-    def admits(h: Any, s: Any) -> bool:
+    def admits(h: Any, s: Any, *, table: str) -> bool:
+        assert table == "loom.memory"
         ceilings.append(label_scope.lets_in_per_item())
         return True
 

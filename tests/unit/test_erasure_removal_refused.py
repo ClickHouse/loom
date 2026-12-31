@@ -467,6 +467,8 @@ async def test_a_step_whose_removal_is_refused_records_its_step_and_the_kind(
     assert _nothing_written(world)
 
 
+# The runners of a derived and of an added document; that of a person erasure's own rows
+# has its case on the world of its saga, in `tests/unit/test_speaker_release_runner.py`.
 # Fails when a release whose removal is refused marks a row done, or its runner fails
 # with the funnel's refusal as it is.
 @pytest.mark.parametrize(("refusal", "kind"), [(r, k) for r, k, _ in _REFUSALS], ids=_REFUSAL_IDS)

@@ -61,6 +61,7 @@ from server.memory.app.ask.state import (
 )
 from server.memory.domain import ask_attribution as _attr
 from server.memory.domain.ask_definitions import holds_definitions_of_one_name, other_claims
+from server.memory.domain.precedents import row_namespace
 from server.memory.domain.prompt_fence import BLOCK_END_NOTE, FENCE_NOTE, QUOTED_NOTE, has_fence
 
 logger = logging.getLogger(__name__)
@@ -787,13 +788,27 @@ def _rendered_keys(memories: list[Any], omitted: list[Any] | None = None) -> lis
     ]
 
 
+def _listed_outside(omitted: list[Any], default_namespace: str) -> list[tuple[str, str]]:
+    """What a precedent lists for the ranked rows its window leaves out, which the
+    prompt stands for with one line (`rendering.elision_note`): each row's key and the
+    keys of the memories it quotes (`_named_keys`), as `_rendered_keys` lists them for
+    a cache row, with the namespace a window row is identified by
+    (`precedents.row_namespace`). No read that serves a precedent compares them."""
+    return list(
+        dict.fromkeys(
+            (row_namespace(m, default_namespace), k) for m in omitted for k in _named_keys([m])
+        )
+    )
+
+
 def _listed_by_their_own_keys(hits: list[Any]) -> bool:
     """Whether a row that lists each of `hits` under the hit's own key alone lists every
     key a delete finds their text by: each key one of them quotes a memory under
     (`_quoted_keys`) is the key of one of `hits`, and none prints text no memory key names
     (`_unkeyed_hit`). A precedent lists its window that way, since the read that serves it
     compares the listed keys with the fresh window (`precedents.validity`), so an answer
-    over any other window is stored as no precedent (`cascade._audit_answer`)."""
+    over any other window is stored as no precedent (`cascade._audit_answer`). The ranked
+    rows outside the window are listed beside it (`_listed_outside`)."""
     own = set(_keys_of(hits))
     return not any(_unkeyed_hit(m) or set(_quoted_keys(m)) - own for m in hits)
 

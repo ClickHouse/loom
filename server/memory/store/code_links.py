@@ -417,11 +417,12 @@ async def _held_heads_condition(params: dict[str, Any], org: str, stored: Iterab
     """The request's label condition of a read of memory heads at identities stored under
     the names `stored`, its values bound in `params`: the scope of those names' targets
     with no requested version, as `label_scope.where_stored` renders it with `requested`
-    False. The read takes every row at an identity under the names alone and the condition
-    drops one it does not admit after the merge, so the rows and bytes it reads grow with a
-    version of another label set at an identity of the shadow, and a granule at the edge
-    of a target's rows can hold rows of a shadow sorted beside it. The request holds its
-    store figures back by that scope and the org first (`_held_scope`)."""
+    False. The read prunes by the names, and the condition drops a row it does not admit
+    after the merge, so a version of another label set at an identity of the shadow is read
+    with any granule the read takes for a row it may admit, and a granule at the edge of a
+    target's rows can hold rows of a shadow sorted beside it: the rows and bytes it reads
+    grow with them. The request holds its store figures back by that scope and the org
+    first (`_held_scope`), whatever the read finds."""
     label = await _held_scope(org, stored)
     return label_scope.namespaces_sql(label, params, table="loom.memory")
 
