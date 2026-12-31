@@ -22,7 +22,7 @@ from typing import Literal
 
 from server.auth import machines
 from server.core import hosts
-from server.core.ch import get_client, query_tag
+from server.core.ch import get_client, query_tag, uncounted_in_request
 from server.core.datetimes import utc_now
 from server.core.diagnostics import public_diagnostics
 from server.core.ttl_cache import TtlCache
@@ -171,7 +171,8 @@ async def egress_state() -> EgressState:
     """How outbound hosts are checked: `off` or `report` as `outbound_hosts_mode` says;
     under `enforce`, `pending` while a live process runs a release before the gate
     migration (`hosts.egress_gate_migration`; `machines.fleet_at` reads an unreadable fleet
-    as not there), else `enforced`."""
+    as not there), else `enforced`. The fleet's read is the request's private work
+    (`ch.uncounted_in_request`)."""
     mode = settings.outbound_hosts_mode
     if mode != "enforce":
         return mode
@@ -179,7 +180,8 @@ async def egress_state() -> EgressState:
     at = _fleet.get(migration)
     if at is None:
         started = time.monotonic()
-        at = await machines.fleet_at(get_client(), migration)
+        with uncounted_in_request():
+            at = await machines.fleet_at(get_client(), migration)
         _fleet.put(migration, at, started=started)
     _newest.fleet = (migration, at)
     return "enforced" if at else "pending"

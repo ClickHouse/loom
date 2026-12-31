@@ -44,6 +44,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.errors import ProviderUnavailableError, caller_text
 from server.embedding.outage import Outage
 from server.llm import customer
+from server.llm.embedding_route import Stored
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import record_pass, set_worker_identity
@@ -515,7 +516,7 @@ EMPTY_TEXT = "empty text: nothing to embed"
 
 
 async def _vectors_for(
-    embedder: Any, texts: list[str], outage: Outage
+    embedder: Any, texts: list[str], outage: Outage, stored: Stored
 ) -> tuple[dict[int, list[float]], dict[int, str]]:
     """`embed_many` for the batch's non-empty texts, per-text on its failure
     so one poison text cannot fail its neighbours; `(vectors, failures)` by
@@ -561,7 +562,7 @@ async def _vectors_for(
     vectors: dict[int, list[float]] = {}
     for i in todo:
         try:
-            vectors[i] = await embed_shrinking(embedder, texts[i], path="code")
+            vectors[i] = await embed_shrinking(embedder, texts[i], path="code", stored=stored)
             outage.answered()
         except customer.HOLDS:
             raise
@@ -729,7 +730,9 @@ async def _group_vectors(
             if not customer.names_one():
                 failures = dict.fromkeys(todo, customer.NO_CUSTOMER)
             else:
-                got, bad = await _vectors_for(embedder, [texts[i] for i in todo], calls.outage)
+                got, bad = await _vectors_for(
+                    embedder, [texts[i] for i in todo], calls.outage, Stored(org, ns)
+                )
                 vectors.update({todo[j]: vec for j, vec in got.items()})
                 failures = {todo[j]: err for j, err in bad.items()}
     except customer.GROUP_HOLDS:

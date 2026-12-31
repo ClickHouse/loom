@@ -373,6 +373,17 @@ describe("outcomeWords", () => {
       expect(sentence).not.toMatch(banned);
     }
   });
+
+  // Fails when a decision's or another kind's row refused for a label stored apart reads as
+  // a label too wide, whose fix never lets the row through, or does not say what the owner
+  // can do: narrow the rule, or have the default label here cover the source.
+  it("words a kind's row refused for its label otherwise than a label too wide", () => {
+    const kind = outcomeWords("refused", "kind_row_apart");
+    expect(kind).not.toBe(outcomeWords("refused", "label_too_wide"));
+    expect(kind).toMatch(/decision/);
+    expect(kind).toMatch(/Narrow the rule's type, key prefix or tags/);
+    expect(kind).toMatch(/default label cover the source/);
+  });
 });
 
 describe("what a preview and a run say", () => {

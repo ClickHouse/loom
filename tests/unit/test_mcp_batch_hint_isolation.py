@@ -27,6 +27,7 @@ from server.identity.domain.read_scope import (
     bind_request_read_filters,
     request_read_filters,
 )
+from server.llm import cache as llm_cache
 from server.observability import consumer, ledger, run_context, traffic_class
 from server.transport import mcp, mcp_call, mcp_outcome, mcp_primer
 from tests.unit.nesting_transports import IDENT, probe, tool, wire
@@ -277,6 +278,28 @@ def test_a_later_entrys_steps_before_its_dispatch_take_no_earlier_entrys_state()
     assert seen == [("", None, None, "")]
 
 
+def test_a_later_entry_starts_with_none_of_the_memory_keys_an_earlier_entry_published() -> None:
+    """A cached model response lists the memory keys its context has published
+    (`llm.cache.current_window_keys`), and a `memory.ask` publishes those of its window. A
+    batch's later entry starts with none, so a model response it caches lists the keys of
+    its own entry alone."""
+    seen: list[tuple[str, ...]] = []
+
+    async def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
+        if req["id"] == 1:
+            # What a served `memory.ask` whose window lists `k2` leaves on the task.
+            llm_cache.set_window_keys(["k2"])
+        else:
+            # What a model response the entry caches lists.
+            seen.append(llm_cache.current_window_keys())
+        return {"jsonrpc": "2.0", "id": req["id"], "result": {}}
+
+    get = {"name": "loom_memory_get", "arguments": {"memory_key": "k"}}
+    entries = [{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": get} for i in (1, 2)]
+    asyncio.run(mcp._dispatch_batch(entries, dispatch))
+    assert seen == [()]
+
+
 class _Addressed(BaseModel):
     org: str
     namespace: str
@@ -314,3 +337,34 @@ def test_a_batch_entrys_screen_behind_mcp_takes_no_earlier_entrys_tag_or_request
     (first_tag, first_id), _ = served
     assert first_tag == f"{op.name} {first_id}"
     assert screened == [("", None), ("", None)]
+
+
+def test_a_batch_entrys_handler_behind_mcp_starts_with_no_memory_key_an_earlier_one_published(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A two-entry batch sent to `POST /mcp`, each entry a served tool call. The first
+    handler publishes a memory key, as a `memory.ask` publishes those of its window; the
+    second handler starts with none, so a model response it caches lists no key of the
+    first entry."""
+    # The memory keys the second handler started with.
+    started_with: list[tuple[str, ...]] = []
+
+    async def _publishes(_inp: Any) -> _Ran:
+        llm_cache.set_window_keys(["k2"])
+        return _Ran()
+
+    async def _reads(_inp: Any) -> _Ran:
+        started_with.append(llm_cache.current_window_keys())
+        return _Ran()
+
+    first = probe("test.batch_publishes", _Addressed, _Ran, _publishes, writes=False)
+    second = probe("test.batch_reads", _Addressed, _Ran, _reads, writes=False)
+    wired = wire(monkeypatch, [first, second])
+    calls = [{"name": tool(op), "arguments": IDENT} for op in (first, second)]
+    entries = [
+        {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": call}
+        for i, call in enumerate(calls, start=1)
+    ]
+    answers = wired.http.post("/mcp", json=entries).json()
+    assert [a["result"]["isError"] for a in answers] == [False, False], answers
+    assert started_with == [()]

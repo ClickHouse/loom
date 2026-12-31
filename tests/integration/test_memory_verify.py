@@ -208,13 +208,16 @@ async def test_a_set_or_bulk_set_revision_keeps_the_attestation_as_stale(
         async with Agent(
             org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=editor
         ) as bot:
-            await bot.memory.set("via_set", "Deploys on any weekday.", memory_type="semantic")
+            await bot.memory.set(
+                "via_set", "Deploys on any weekday.", memory_type="semantic", labels=[]
+            )
             await bot.memory.bulk_set(
                 [
                     {
                         "memory_key": "via_bulk",
                         "value": "Backups run at 03:30 UTC.",
                         "memory_type": "semantic",
+                        "labels": [],
                     }
                 ]
             )

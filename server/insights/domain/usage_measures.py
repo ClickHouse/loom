@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 from typing import Any
 
 GIB = 2**30
@@ -52,6 +53,29 @@ def estimated_cost(
         if amount is not None and price is not None
     ]
     return round(sum(priced), 6) if priced else None
+
+
+def ledger_kept_from(
+    today: date, *, shortest_days: int, settled_at: datetime | None
+) -> date | None:
+    """The first day whose statements compute may count for a caller who is not an org
+    admin, so that every ledger row that could leave a call out is still kept; None when
+    no row of the org can have left. Compute leaves a marked or held call out by its rows,
+    and the query log keeps its statements after retention drops them.
+
+    A row is kept `shortest_days` (the fewest any row of the org keeps, 0: forever) after
+    its own time at least, so every row of a day X is kept while X + shortest_days is after
+    today. A call's row can fall on the day before its statements, so the statements of a
+    day D count only while the rows of D - 1 are kept: D >= today - shortest_days + 2. Rows
+    written before `settled_at` (a lengthening of the org's retention, plus the time a row
+    stamped before it can still land in) may have followed a shorter retention that is no
+    longer known, so D - 1 must also be a day after the one `settled_at` falls on."""
+    bounds = []
+    if shortest_days > 0:
+        bounds.append(today - timedelta(days=shortest_days - 2))
+    if settled_at is not None:
+        bounds.append(settled_at.date() + timedelta(days=2))
+    return max(bounds) if bounds else None
 
 
 def _zero_row(dims: Sequence[str], namespace: str | None) -> dict[str, Any]:

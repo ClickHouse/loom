@@ -465,15 +465,14 @@ async def test_required_waits_for_every_live_process_at_the_gate_and_the_sync(
     assert await org_backfill.run_pass() == "syncing" and registry.required_at is None
     registry.synced = 10
     assert await org_backfill.run_pass() == "required" and registry.required_at is not None
-    # The workers child reads the heartbeats itself: nothing else fills its cache.
+    # The pass reads the heartbeats itself: this process has no other read of them.
     assert len(reads) == 2
 
 
 async def test_without_its_own_heartbeat_read_the_pass_never_requires(
     registry: _Cell, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The bug the read guards against: in the workers child no loop reads the heartbeats,
-    so `every_live_replica_at` answers no forever."""
+    """With no read of the heartbeats in the process, `every_live_replica_at` answers no."""
     registry.synced = 10
 
     async def _cached_only() -> bool:
