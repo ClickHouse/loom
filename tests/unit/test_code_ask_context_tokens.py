@@ -878,3 +878,24 @@ async def test_an_expanded_definition_can_make_the_pair_ambiguous(
         extra=[other],
     )
     assert prompt.endswith("\n\n".join(map(_text, [*cards, other])))
+
+
+@pytest.mark.parametrize("receiver", ["self.backend.", "super().", "backend->", "Backend::"])
+async def test_a_wrapper_can_call_a_visible_method_with_the_same_name(
+    monkeypatch: pytest.MonkeyPatch, receiver: str
+) -> None:
+    pool = [
+        _ranked_method("Queue::submit", f"def submit(self, job): return {receiver}submit(job)"),
+        _ranked_method("Queue::drain", "self.jobs.clear()"),
+    ]
+    cards, _ = budget_units(pool, 0, bodies="none")
+    delegate = _unit("Backend::submit", "return job.accepted", "backend.py")
+    _, prompt = await _run(
+        monkeypatch,
+        cards,
+        question=_PAIR_QUESTION,
+        budget=200,
+        pool=pool,
+        extra=[delegate],
+    )
+    assert prompt.endswith("\n\n".join(map(_text, [*cards, delegate])))
