@@ -130,10 +130,7 @@ class _Rules:
 
     async def query_all(self, _sql: str, params: dict[str, Any] | None = None) -> list[Any]:
         bound = dict(params or {})
-        # A leaf binds its slice. The schema guard's read of the migration ledger, which
-        # comes through this client once per its TTL, binds nothing and is no leaf.
-        if bound:
-            self.leaves.append(bound)
+        self.leaves.append(bound)
         # No call here touched a labelled row, so none has its arguments withheld.
         if self.trace is None:
             return [{"protected_history": self.protected, "n": 0, "withheld": 0}]
@@ -824,7 +821,7 @@ def test_the_leaves_read_the_agent_and_user_the_calls_row_is_filed_under(
     op, body = _by_id(served, monkeypatch, "memory.get_by_id")
     served.held = _held_row(user_id="u1")  # the pinned user's own row
     _is_refusal(served.send(transport, op, {**body, "agent": "bot"}), op, transport)
-    (leaf,) = rules.leaves
+    (leaf,) = rules.pins()
     assert (leaf["p_org"], leaf["p_ns"], leaf["p_agent"], leaf["p_user"]) == ("o", "n", "bot", "u1")
     (decision,) = rules.decisions
     assert (decision["agent"], decision["user_id"], decision["session_id"]) == ("bot", "u1", "-")
@@ -849,7 +846,7 @@ def test_a_leaf_resolves_the_arguments_the_call_by_id_sent(
 
     over("memory_id", "forbid")
     _is_refusal(served.send(transport, op, body), op, transport)
-    (leaf,) = rules.leaves
+    (leaf,) = rules.pins()
     assert (leaf["p_ak0"], leaf["p_av0"]) == ("memory_id", _MID)
     over("memory_key", "require")
     answer = served.send(transport, op, body)
