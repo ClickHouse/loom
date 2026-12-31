@@ -35059,7 +35059,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_mirror_checked_source_inspect.py` check N's side; the
       mixed-version gate does not check this rule.
 
-1330. **`knowledge.delete` served no document runs as for no document over a head its
+1331. **`knowledge.delete` served no document runs as for no document over a head its
       caller is not served** (no migration, no setting, no stored form, no wire field;
       `writes._delete`, `writes.handle_knowledge_delete`, `writes._may_serve_head`,
       `datasets._ids`). On N, a head at the address, live or deleted, that the request is
