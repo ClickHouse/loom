@@ -498,6 +498,7 @@ async def delete(
     receipt_sha256: str = "",
     due: bool = False,
     reissue: bool = False,
+    version: int | None = None,
 ) -> dict[str, Any]:
     """Delete org `name` as the router's directory does (`server.router.orgs.delete`). It
     waits (503) while a live replica runs a build before DELETE_MIGRATION."""
@@ -524,6 +525,12 @@ async def delete(
             row["state"] in org_names.RETIRED or due or (after is not None and not immediate)
         ):
             return answer(row)
+        if version is not None and row["version"] != version:
+            raise PreconditionFailedError(
+                f"org {quoted_name(name)} is at version {row['version']}, not {version}: "
+                "read it again",
+                reason="version",
+            )
         new = {**row, "version": row["version"] + 1, "updated_at": now}
         if reissue:
             # The earlier receipt stops answering.

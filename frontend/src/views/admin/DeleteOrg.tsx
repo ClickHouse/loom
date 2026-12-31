@@ -10,7 +10,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { deleteOrg, type OrgDeleted } from "../../api/orgs";
+import { deleteOrg, staleVersion, type OrgDeleted } from "../../api/orgs";
 import { humanizeError } from "../../lib/errorWords";
 import { CopyButton } from "../../components/CopyButton";
 import { ListTime } from "../../components/ui/ListTime";
@@ -19,15 +19,18 @@ import { Alert, Panel, SectionHeading } from "../../components/ui";
 
 /** Asks for org `name`'s deletion once its name is typed. `canStartNow` offers a platform
  *  admin the start at once, which needs a reason; `scheduled` asks only for that start, of a
- *  deletion already scheduled, which keeps its receipt. */
+ *  deletion already scheduled, which keeps its receipt. `version` is that of the row the
+ *  page shows: an org changed since, such as one another admin reactivated, is refused. */
 export function DeleteOrgDialog({
   name,
+  version,
   canStartNow,
   scheduled = false,
   onClose,
   onDeleted,
 }: {
   name: string;
+  version?: number;
   canStartNow: boolean;
   scheduled?: boolean;
   onClose: () => void;
@@ -45,9 +48,11 @@ export function DeleteOrgDialog({
     setBusy(true);
     setError(null);
     try {
-      onDeleted(await deleteOrg(name, now, reason.trim()));
+      onDeleted(await deleteOrg(name, now, reason.trim(), version));
     } catch (e) {
-      setError(humanizeError(e));
+      setError(
+        staleVersion(e) ? "This org changed since the page loaded; refresh the list and try again." : humanizeError(e),
+      );
       setBusy(false);
     }
   };

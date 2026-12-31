@@ -10,6 +10,7 @@ import {
   listOrgs,
   orgNameRefusal,
   reissueReceipt,
+  staleVersion,
   updateOrg,
   withoutClaim,
   type Org,
@@ -69,13 +70,6 @@ const ALL = "all";
 const MENU = "Actions for ";
 // How often an org this page deleted is read again until its rows are erased.
 const POLL_MS = 15_000;
-
-/** A row changed since it was read: org.update answers 409 PRECONDITION_FAILED with reason
- *  "version". Its other reason here, "state", refuses a deleting or deleted org, which the
- *  server's words say. */
-function staleVersion(e: unknown): boolean {
-  return e instanceof ApiError && e.code === "PRECONDITION_FAILED" && e.detail.reason === "version";
-}
 
 /** A suspended org whose deletion org.delete scheduled: a reactivation cancels it. */
 function scheduled(o: Org): boolean {
@@ -597,6 +591,7 @@ export function Orgs() {
       {dialog !== null && dialog !== "create" && "remove" in dialog && (
         <DeleteOrgDialog
           name={dialog.remove.name}
+          version={dialog.remove.version}
           canStartNow
           scheduled={scheduled(dialog.remove)}
           onClose={() => setDialog(null)}
