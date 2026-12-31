@@ -165,6 +165,7 @@ def _named(tag_filter: TagFilter | None) -> list[str]:
         limit=100,
         since_s=BOUND // 1_000_000_000,
         margin_s=60,
+        world=None,
     )
     return [r["memory_key"] for r in run(list(HISTORY), sql, params)]
 

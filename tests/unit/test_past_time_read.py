@@ -2856,6 +2856,7 @@ def _reduction(head: Any) -> str:
         limit=11,
         since_s=1_700_000_000,
         margin_s=60,
+        world=None,
     )
     return " ".join(sql.split())
 

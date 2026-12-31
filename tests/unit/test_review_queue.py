@@ -568,12 +568,14 @@ def test_the_owner_inactive_arm_takes_no_high_decision() -> None:
     sql = store.queue_keys_sql(
         _filters(kinds=("owner_inactive", "owner_unadmitted")),
         _NAMES,
+        _KEY_NAMES,
         after=False,
         params={},
         owner_tags=["decision:owner:k1"],
     )
     inactive, unadmitted = _cte(sql, "x", "xe").split("UNION ALL")
-    assert "hasAny(tags, {owner_tags:Array(String)}) AND sensitivity != 'high'" in inactive
+    assert "hasAny(tags, {owner_tags:Array(String)})" in inactive
+    assert "sensitivity != 'high'" in inactive
     assert "sensitivity" not in unadmitted
     assert sql.count("sensitivity != 'high'") == 1
 
