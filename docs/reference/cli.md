@@ -794,7 +794,7 @@ python scripts/codegen/docs_reference.py
 | `loom skill save` | save a folder as a namespace's next draft | `<dir>`, `--namespace`, `--from-memory`, `--name`, `--description`, `--expected-revision`, `--note`, `--source-repo`, `--source-path`, `--source-commit`, `--source-class`, `--evidence`, `--apply`, `--org`, `--json`, `--server`, `--profile` |
 | `loom skill delete` | delete a revision or a whole skill | `<skill>`, `--revision`, `--apply`, `--org`, `--json`, `--server`, `--profile` |
 | `loom skill diff` | compare two revisions, or a revision and a folder | `<skill>`, `<dir>`, `--from`, `--to`, `--org`, `--json`, `--server`, `--profile` |
-| `loom skill publish` | publish a revision to the namespace | `<skill>`, `--revision`, `--sha256`, `--apply`, `--org`, `--json`, `--server`, `--profile` |
+| `loom skill publish` | publish a revision to the namespace | `<skill>`, `--revision`, `--sha256`, `--note`, `--apply`, `--org`, `--json`, `--server`, `--profile` |
 | `loom skill reject` | reject the open draft, with the reason | `<skill>`, `--revision`, `--note`, `--apply`, `--org`, `--json`, `--server`, `--profile` |
 | `loom skill archive` | stop a skill being served | `<skill>`, `--note`, `--apply`, `--org`, `--json`, `--server`, `--profile` |
 | `loom skill pull` | write a published skill to a folder | `<skill>`, `--to`, `--revision`, `--unreviewed`, `--raw`, `--force`, `--org`, `--json`, `--server`, `--profile` |

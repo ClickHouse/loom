@@ -103,7 +103,7 @@ from server.identity.app.skill_approvals import reviews_for
 from server.identity.app.skill_publishers import Publishing, publishing_of
 from server.identity.domain import skill_catalog
 from server.identity.domain.skill_arguments import argument_findings
-from server.identity.domain.skill_decide import evidence_of
+from server.identity.domain.skill_decide import evidence_of, is_restorable
 from server.identity.domain.skill_descriptions import ListedSkill
 from server.identity.domain.skill_drafts import by_skill
 
@@ -141,6 +141,7 @@ from server.identity.domain.skill_state import (
     SkillState,
     fold,
     lineage_of,
+    restored_seqs,
     serving_ended,
 )
 from server.identity.store import skills as repo
@@ -708,6 +709,7 @@ def stored_operations(names: Sequence[str]) -> list[SkillOperation]:
 def _history(rows: Sequence[Row], state: SkillState) -> list[SkillHistoryEntry]:
     """Every act recorded on the skill, oldest first, without the rows a void revision
     left behind: its `delete` row is the record of it."""
+    restores = restored_seqs(rows)
     return [
         SkillHistoryEntry(
             act=str(row["act"]),
@@ -716,6 +718,8 @@ def _history(rows: Sequence[Row], state: SkillState) -> list[SkillHistoryEntry]:
             actor=str(row["actor"]),
             at=row["at"],
             note=str(row["note"]),
+            restored=int(row["seq"]) in restores,
+            replaced_revision=restores.get(int(row["seq"]), 0),
         )
         for row in sorted(rows, key=lambda row: int(row["seq"]))
         if row["act"] in (ARCHIVE, DELETE) or int(row["revision"]) in state.revisions
@@ -936,7 +940,7 @@ async def _team_get(input: SkillGetInput) -> SkillGetOutput:
             input.org, input.namespace, input.name, revision, hides_answer=False
         )
         skill["approvals"] = reviews.approvals
-        if revision.revision == state.open_draft:
+        if revision.revision == state.open_draft or is_restorable(state, revision):
             skill["can_approve"] = reviews.can_approve
             skill["can_publish_approved"] = bool(reviews.approved_by)
     evidence = await _evidence_fields(input.org, revision) if input.include_evidence else {}

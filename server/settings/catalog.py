@@ -1263,7 +1263,12 @@ class ClickHouseSettings(BaseModel):
     # A ClickHouse of more than one replica sets it to the cluster that holds
     # `loom.chunk_vectors`: under a name the server does not know the gate checks only the
     # server each read reaches, and a cluster with a replica that does not answer leaves
-    # every graph cold.
+    # every graph cold. A failed knowledge write waits for its unanswered sends on every
+    # replica of this cluster, and on self-hosted ReplicatedMergeTree reads whether its
+    # document landed on each of them. On a replicated or Shared ClickHouse the write keeps
+    # its chunks, with a warning, when this is '' or a name the server does not know, a
+    # cluster of more than one shard, or on ReplicatedMergeTree one that lists fewer
+    # replicas than Loom's tables have (`default` on ClickHouse Cloud lists every replica).
     ch_cluster: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]*$")] = "default"
     # Connect over HTTPS. Unset infers TLS from the port (8443 on, anything else off).
     ch_secure: bool | None = None
