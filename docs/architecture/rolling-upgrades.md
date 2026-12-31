@@ -30588,6 +30588,41 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_account_reads_apart.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1167. **A decision write judges the values it sets before it writes the row and tells a
+      value its caller sent from one it keeps by the field's name, a decision row carries
+      a success, failure or category tag only for a value its record stores, and a record
+      write judges a value sent with a state other than `value`** (no migration, setting
+      or wire field; the answer to such a write and the tags of a decision row differ by
+      build). N answers the 400 a record write answers for the value (`BAD_FIELD_VALUE`,
+      or `ENUM_VIOLATION` for one outside its enumeration), with neither row nor record
+      stored, to a `decision.record`, a `decision.outcome`, a `decision.review` correction
+      or a version a source states that sends a value its field refuses, also when the
+      value equals the one the stored record holds, where N-1 leaves a sent value that
+      equals the stored one out and stores the version with the field `absent`, or answers
+      an error after the version is written, and for any other refused value writes the
+      memory row and then answers the refusal or an error. A write the row write refuses
+      too, such as one whose label is stored apart (422 `label_too_wide`), answers the
+      value's refusal on N and the row write's on N-1, and stores nothing on either. N
+      judges the record of a proposal the same way before it stores the proposal, where
+      N-1 stores it. A decision row N writes over a stored record whose `success` or
+      `category` its field refuses carries no success, failure or category tag of that
+      value, where N-1 tags the row from the stored value or answers an error for the tag;
+      a row either build writes this way is an ordinary row to the other. N answers the
+      400 it answers for the value sent with `value` (`BAD_FIELD_VALUE`, `ENUM_VIOLATION`
+      or `CONSTRAINT_VIOLATION`), with nothing stored, to a `memory.record.write` whose
+      field in state `unknown`, `rejected` or `absent` carries a value the field's type,
+      enumeration, constraints or encoding refuse, where N-1 stores the value in the
+      record's JSON; a field in such a state with no value or a blank text is stored by
+      both builds, and a record N-1 stored this way is read and rewritten by N as any
+      stored record is. A `memory.record.write` whose read of the field rows it keeps
+      fails writes nothing on N, where N-1 has written the record's row by then.
+      `tests/unit/test_decision_restated_values.py`,
+      `tests/unit/test_decision_revision.py`,
+      `tests/unit/test_decision_review_revisions.py`,
+      `tests/unit/test_decision_narrowing.py` and
+      `tests/unit/test_memory_record_write_validation.py` check N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
