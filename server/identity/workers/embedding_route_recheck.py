@@ -7,20 +7,22 @@ model). A route whose last check failed is due a pass later, then twice as long 
 each failure in a row, up to the interval: a route back up serves again soon, and one
 that stays down is not sent the canaries every pass on its org's key. The check is the
 save's (`embedding_route_verify.verify_spaces`), sent with the route's stored key, with no
-full batch of long canaries for a space the route serves already. A check the endpoint
+full batch of long canaries for a space the route serves already unless a call's failure is
+stored, since a call may fail on a request the size of the batch's. A check the endpoint
 asks to wait, or that this process had no room to send, decides nothing: the row stays as
 it is, and the route is due again a pass later, then twice as long after each such check
 in a row, up to the interval, so an endpoint kept full by its org's own calls is not sent
 the canaries every pass either.
 
-A pass that serves the same spaces writes nothing, or only clears the last error: the
-generation stays, so the org's cached vectors stay read. A failure leaves the spaces the
-route still passes, stores the failure as the last error in Loom's own words and moves the
-generation; the route then serves nothing in a space it failed, which Health names
-(`embedding_route_failing`). The same failure again writes nothing. A route that passes a
-space it did not serve gets it, the generation moving. A row changed since it was read (a
-save, a clear) is left to the next pass. A held route, a key no sealing root opens, and an
-org the cell takes no work from are passed over.
+A pass that serves the same spaces writes nothing, or only clears a check's last failure:
+the generation stays, so the org's cached vectors stay read. A call's failure stays until a
+call is answered or the route is saved, so the route reads failing while its calls fail. A
+failure leaves the spaces the route still passes, stores the failure as the last error in
+Loom's own words and moves the generation; the route then serves nothing in a space it
+failed, which Health names (`embedding_route_failing`). The same failure again writes
+nothing. A route that passes a space it did not serve gets it, the generation moving. A row
+changed since it was read (a save, a clear) is left to the next pass. A held route, a key
+no sealing root opens, and an org the cell takes no work from are passed over.
 """
 
 from __future__ import annotations
@@ -31,7 +33,6 @@ from typing import Any, Final
 
 from server.clients.embedding_route import RouteFailure
 from server.core import embedding_routes, org_registry
-from server.core.datetimes import naive_utc_now
 from server.identity.app import embedding_route_verify
 from server.llm import embedding_route
 from server.settings import settings
@@ -45,6 +46,8 @@ WORKER: Final = "embedding_route_recheck"
 _FIRST_RETRY_S: Final = 60.0
 # not a setting: past this many doublings the wait is longer than any interval
 _MOST_DOUBLINGS: Final = 16
+# How a check's failure begins as the route's last error, which tells it from a call's.
+_CHECK_FAILED: Final = "verification failed for "
 
 # (org, role) -> (monotonic time of its last check, the spaces it was checked for, the
 # checks in a row it failed, the busy checks since its last decided one), for each route
@@ -105,8 +108,12 @@ async def run_pass() -> int:
             if route.key_lost:
                 continue
             _, _, failures, busy = _checked.get((org, role), (0.0, wanted, 0, 0))
+            # While a call's failure is stored, every space takes the full batch, as a save
+            # does: what failed may be a request the size of a routed call's, such as one
+            # an endpoint whose batch limit dropped refuses.
+            light = not _call_failed(str(row["last_error"]))
             try:
-                spaces, why = await embedding_route_verify.verify_spaces(route, want, recheck=True)
+                spaces, why = await embedding_route_verify.verify_spaces(route, want, recheck=light)
             except RouteFailure as failure:
                 # Busy: the endpoint asked to wait, or this process had no room to send.
                 log.info("%s: org %s (%s) waits: %s", WORKER, org, role, failure.why)
@@ -119,6 +126,12 @@ async def run_pass() -> int:
         for gone in _checked.keys() - stored:
             del _checked[gone]
         return checked
+
+
+def _call_failed(last_error: str) -> bool:
+    """Whether `last_error` is a call's failure, not a check's: an answered call clears it
+    (`embedding_route.answered`), and a save does, never a check that passes."""
+    return bool(last_error) and not last_error.startswith(_CHECK_FAILED)
 
 
 async def _keep(read: dict[str, Any], spaces: list[dict[str, Any]], why: str) -> None:
@@ -135,12 +148,16 @@ async def _keep(read: dict[str, Any], spaces: list[dict[str, Any]], why: str) ->
             return
         old = {s.get("space") for s in embedding_route.spaces_of(str(row["spaces"]))}
         kept = {str(s["space"]) for s in spaces}
-        error = f"verification failed for {why}" if why else ""
+        if why:
+            error = _CHECK_FAILED + why
+        else:
+            # A pass clears the last check's failure and keeps a call's.
+            error = str(row["last_error"]) if _call_failed(str(row["last_error"])) else ""
         if kept == old and row["last_error"] == error:
             return  # as the last check left it
         if kept == old and not why:
             # Passed again: the generation stays, so the org's cached vectors stay read.
-            await embedding_routes.write({**row, "last_error": "", "updated_at": naive_utc_now()})
+            await embedding_routes.write({**row, "last_error": error})
         else:
             if why:
                 log.warning("%s: the route of org %s (%s) failed: %s", WORKER, org, role, why)
@@ -152,7 +169,6 @@ async def _keep(read: dict[str, Any], spaces: list[dict[str, Any]], why: str) ->
                     "spaces": embedding_route.spaces_json(spaces),
                     "generation": int(row["generation"]) + 1,
                     "last_error": error,
-                    "updated_at": naive_utc_now(),
                 }
             )
     embedding_route.note_change()

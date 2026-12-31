@@ -105,6 +105,7 @@ READS: dict[str, frozenset[str]] = {
             "live_addresses",
             "live_uris_by_link",
             "live_versions",
+            "live_versions_on_replicas",
             "mark_label_heads",
             "mining_heads",
             "ordinary_live_source_uris",
@@ -235,6 +236,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "holds_hidden_sql",  # a term over the hidden-text columns, no statement
             "insert_many",
             "insert_one",
+            "judged_scope",  # a target's label scope and the store-figure hold, no document
             "list_filters_sql",
             "new_source",
             "not_replaced_sql",
@@ -515,6 +517,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.document_reads.document_counts_by_writer": "count",
     "knowledge.app.document_reads.document_tally": "count",
     "knowledge.app.document_reads.has_shared_document": "count",
+    # which of the addresses its caller's drafts cite the label condition leaves out
+    "knowledge.app.document_reads.hidden_by_label": "count",
     "knowledge.app.document_reads.note_documents": "audit note",
     "knowledge.app.document_reads.own_document_counts": "count",
     "knowledge.app.document_reads.shared_document_count": "count",
@@ -744,6 +748,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._duplicate_of": "writer",
     "knowledge.app.writes._head_after_removing_unserved": "writer",
     "knowledge.app.writes._heads_left_out": "writer",
+    "knowledge.app.writes._live_versions": "writer",
     "knowledge.app.writes._over_unserved": "writer",
     "knowledge.app.writes._prior_counts": "writer",
     "knowledge.app.writes._rebuild": "writer",

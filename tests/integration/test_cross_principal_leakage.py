@@ -54,6 +54,7 @@ from collections.abc import AsyncIterator, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -29108,6 +29109,99 @@ async def test_a_content_move_target_holding_another_orgs_ids_is_refused(
             await content_placement.check_target_shard(target, entry)
     with pytest.raises(ShardRefused, match="dedicated to another org"):
         await content_placement.check_target_shard(content_shards.dedicated, entry)
+
+
+async def test_an_org_moved_off_a_rewound_cell_never_shares_ids_with_a_new_org(
+    content_shards: _content_shards.Shards | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An org created on one cell and moved to another, the old cell's Postgres then
+    rewound to before its creation: a new org created on the old cell gets ids the first
+    org's never are, on the shard the first org used and on one it never used, and a move
+    of it onto a shard whose `placement` holds its ids under the first org and the new
+    cell is refused."""
+    if content_shards is None:
+        return
+    from server.cli import cell_move_content, cell_move_copy
+    from server.core import content_directory, content_placement, pg, pg_generations
+    from server.core.content_directory import ShardRefused
+    from server.settings import settings
+
+    used, unused = content_shards.pooled
+    # The database keeps other tests' shards, whose ClickHouse databases are gone: the
+    # cells hold this test's shards alone.
+    mine = {*content_shards.pooled, content_shards.dedicated}
+    every_shard = content_directory.shards_on
+
+    async def shards_on(conn: Any) -> dict[int, content_directory.Shard]:
+        return {k: s for k, s in (await every_shard(conn)).items() if k in mine}
+
+    monkeypatch.setattr(content_directory, "shards_on", shards_on)
+    start = await content_shards.fetch(
+        "SELECT last_value, is_called FROM loom.content_org_ids UNION ALL "
+        "SELECT last_value, is_called FROM loom.content_ns_ids"
+    )
+    monkeypatch.setattr(settings, "cell_number", 1)
+    first = await _content_place(unique_org("leak-moved"), "team", used)
+    # The move to cell 2, which the one database stands for too: its switch, its take-over
+    # and its removal from cell 1.
+    monkeypatch.setattr(settings, "cell_number", 2)
+    conn = await pg.connect_dedicated()
+    try:
+        source = SimpleNamespace(
+            content_backup_destination="", cell_number=1, acl_watermark_max_stale_seconds=0.0
+        )
+        cells = SimpleNamespace(source_pg=conn, target_pg=conn, source=source)
+        async with conn.transaction():
+            w = content_directory.Writing(conn)
+            await content_directory.next_generation(w, first.org)
+        await pg_generations.notify(w.notices)
+        assert await cell_move_content.take_over(cells, first.org) == 1
+        the = cell_move_copy.Move("m" * 32, "o" * 32, first.org)
+
+        async def no_guard() -> None:
+            return None
+
+        assert await cell_move_content.leave(cells, the, no_guard) == 1
+    finally:
+        await conn.close()
+    content_directory.clear()
+    # The old cell rewound: its sequences issue the first org's ids again, which each pooled
+    # shard refuses, and the next draw differs.
+    monkeypatch.setattr(settings, "cell_number", 1)
+    after = await content_shards.fetch(
+        "SELECT last_value, is_called FROM loom.content_org_ids UNION ALL "
+        "SELECT last_value, is_called FROM loom.content_ns_ids"
+    )
+    names = ("loom.content_org_ids", "loom.content_ns_ids")
+
+    async def rewind() -> None:
+        for name, row in zip(names, start, strict=True):
+            await content_shards.fetch("SELECT setval($1::regclass, $2, $3)", name, row[0], row[1])
+
+    try:
+        rewound = unique_org("leak-rewound")
+        for shard in (unused, used):
+            await rewind()
+            with pytest.raises(ShardRefused, match="issued again"):
+                await _content_place(rewound, "team", shard)
+        second = await _content_place(rewound, "team", unused)
+    finally:
+        for name, row in zip(names, after, strict=True):
+            await content_shards.fetch(
+                f"SELECT setval($1::regclass, greatest($2, (SELECT last_value FROM {name})), true)",
+                name,
+                row[0],
+            )
+    assert second.org_id != first.org_id and second.ns_id != first.ns_id
+    served = await content_placement.served(rewound, ["team"])
+    assert (served.placed["team"].org_id, served.placed["team"].ns_id) == (
+        second.org_id,
+        second.ns_id,
+    )
+    # Had the rewound cell issued the first org's ids, a move onto that shard is refused.
+    reissued = dataclasses.replace(second, org_id=first.org_id, ns_id=first.ns_id)
+    with pytest.raises(ShardRefused):
+        await content_placement.check_target_shard(used, reissued)
 
 
 def _run_rows(ch_client: Any, orgs: Sequence[str]) -> list[tuple[str, str, str]]:

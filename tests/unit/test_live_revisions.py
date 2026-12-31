@@ -62,6 +62,12 @@ async def test_an_empty_list_sends_no_branch_for_it(
     )
     assert scope_and(OWN_U1, {}).strip() in sql
     assert sql.endswith("LIMIT {cap:UInt32}")
+    # A call that names ids alone picks one row an id among the id's keys: at one version
+    # of a row of the namespace's own name and one of its derived shadow's the
+    # namespace's, where a pick by version alone could cite either. The two names' rows
+    # of one key are one row before this pick, by the order a read by key serves.
+    one_an_id = " ORDER BY version DESC, namespace LIMIT 1 BY id LIMIT {cap:UInt32}"
+    assert sql.endswith(one_an_id) == (branches == {"ids"})
     assert sent.params["cap"] == len(ids) + len(identities)
     assert (sent.params["org"], sent.params["ls_t0"], sent.params["scope_uid"]) == ("o", "n", "u1")
 

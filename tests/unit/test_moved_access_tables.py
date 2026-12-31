@@ -211,6 +211,7 @@ SITES = {
     "server/core/content_directory.py::_read_org": (
         "pg: the head, whether a name with no content directory row was created"
     ),
+    "server/core/embedding_routes.py::opted_in_of": "ch_only: pg_registry.select reads the head under Postgres",
     "server/core/governance_replay.py::version_column": "mention: the version column a replay writes for a table not versioned by `version` (VERSION_COLUMNS)",
     "server/core/grant_cache.py::_pg_read_sql": "pg: the heads joined",
     "server/core/grant_cache.py::_read": "ch_only: _read_in_postgres joins the heads under Postgres",
@@ -398,6 +399,7 @@ GRANT_SITES = {
     "server/auth/context.py::_granted_namespaces": "ch_only: the head under Postgres",
     "server/auth/delegation.py::_clickhouse_account": "ch_only: _PG_ACCOUNT reads the heads under Postgres",
     "server/auth/delegation.py::_creator_account": "pg: the heads joined (_PG_ACCOUNT)",
+    "server/auth/identity_index.py::granted": "ch_only: the head under Postgres",
     "server/auth/jit.py::_admission": "ch_only: the head under Postgres",
     "server/auth/jit.py::_ever_granted": "ch_only: the head under Postgres",
     "server/auth/personal_namespace.py::ensure_personal_namespace_cached": "ch_only: the head under Postgres",
@@ -446,7 +448,6 @@ GRANT_SITES = {
     "server/identity/app/admin_users.py::_memberships": "builder: _clickhouse_page",
     "server/identity/app/admin_users.py::_pg_memberships": "pg: the head",
     "server/identity/app/claim_release.py::_release": "ch_only: the head under Postgres",
-    "server/identity/app/grants.py::_invitation_gone": "ch_only: the head under Postgres",
     "server/identity/app/identity_reindex.py::reconcile_org": "ch_only: the head under Postgres",
     "server/identity/app/me_callers.py::caller_admin_of": "ch_only: the head under Postgres",
     "server/identity/app/me_callers.py::caller_role_on": "ch_only: the head under Postgres",

@@ -35,7 +35,7 @@ from server.embedding.compatible import CompatibleEmbedder
 from server.embedding.embedder import get_embedder
 from server.embedding.prefix import PrefixEmbedder
 from server.llm import embedding_route
-from server.llm.embedding_route import Reads
+from server.llm.embedding_route import Reads, Role
 from server.settings import settings
 
 
@@ -52,13 +52,23 @@ def content_space(model: str, base_url: str) -> str:
     return fingerprint(*public_identity(values))
 
 
+def route_role(model: str) -> Role:
+    """The role of an org's route that `content_embedder`'s calls under `model` go through:
+    `content` for the endpoint's model under `content_embedding_provider` compatible, else
+    the served embedder's. Under compatible, ValueError for content settings
+    `settings.content_model` refuses."""
+    if settings.content_embedding_provider == "compatible" and model == settings.content_model():
+        return "content"
+    return embedding_route.ROLE
+
+
 def content_embedder(model: str) -> PrefixEmbedder | CompatibleEmbedder:
     """The embedder of a content namespace's chunks or queries under `model`: the endpoint
     when `model` is its model under `content_embedding_provider` compatible, which must
     answer as that model, else the served embedder cut to `model`, a prefix label of the
     served model. ProviderUnavailableError for a model this process cannot embed with; under
     compatible, ValueError for content settings `settings.content_model` refuses."""
-    if settings.content_embedding_provider == "compatible" and model == settings.content_model():
+    if route_role(model) == "content":
         return CompatibleEmbedder(
             model=model,
             dim=CONTENT_DIMS,

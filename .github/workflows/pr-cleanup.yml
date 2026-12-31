@@ -1,7 +1,7 @@
 name: Cancel unfinished checks on closed pull requests
 
 on:
-  pull_request_target:
+  pull_request:
     types: [closed]
   # Catch reruns and checks that entered the queue after the close event.
   schedule:
@@ -13,7 +13,7 @@ jobs:
   # Each called workflow takes a PR concurrency group without starting a runner.
   # ci-pr-closed.yml already covers ci. A rerun must leave a reopened PR alone.
   retire:
-    if: github.event_name == 'pull_request_target' && github.run_attempt == '1'
+    if: github.event_name == 'pull_request' && github.run_attempt == '1'
     strategy:
       fail-fast: false
       matrix:
@@ -59,17 +59,22 @@ jobs:
       prefix: ${{ matrix.prefix }}
 
   cleanup:
+    name: Cancel checks for closed pull requests
     # A second close must take the check groups even while an earlier API job waits.
     concurrency:
       group: pr-cleanup-${{ github.event.number || 'sweep' }}
       cancel-in-progress: false
-    if: github.repository == 'ClickHouse/loom'
+    # Forks retire their concurrency groups without a token. The sweep catches
+    # late runs and closures where a merge conflict prevented the event.
+    if: >-
+      github.repository == 'ClickHouse/loom' &&
+      (github.event_name == 'schedule' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:
-      actions: write
-      contents: read
-      pull-requests: read
+      actions: write # Cancel unfinished runs after checking that the pull request is still closed.
+      contents: read # Check out the cleanup script from main.
+      pull-requests: read # Confirm that the pull request is still closed.
     steps:
       # Only the cleanup script on the default branch may use the write token.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
