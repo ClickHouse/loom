@@ -23,6 +23,7 @@ registry's head in one statement and copied from ClickHouse at the upgrade's boo
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
@@ -357,7 +358,10 @@ async def _write(
     issuer: str = "",
 ) -> None:
     """Write the link rows through `ch`; the grant watermark goes through the
-    default client (`grant_cache.changed`), as every grant write's does."""
+    default client (`grant_cache.changed`), as every grant write's does. Under
+    ClickHouse-only the email's newest version and, with a journal store, its stored rows
+    are read as private work inside a request: keyed by the email, each read still takes
+    in the rest of its granule, other orgs' links. The writes stay counted."""
     from server.auth.authz import identity_write
 
     if not accounts:
@@ -400,7 +404,8 @@ async def _write(
     ch = ch or get_client()
     # Past the email's newest link row, whichever replica's clock wrote it: under
     # FINAL a later unlink with a lower version would be lost.
-    version = await next_version(ch, TABLE, {"email": email.strip().lower()})
+    with uncounted_in_request():
+        version = await next_version(ch, TABLE, {"email": email.strip().lower()})
     now = datetime.now(UTC)
     # A link verifies the account's email, which ties it to the owner's grants
     # (`server.auth.aliases`): an unlink must not leave a cached tie admitting,
@@ -428,7 +433,11 @@ async def _write(
                 with identity_write(*orgs):
                     await ch.insert(TABLE, rows)
 
-            await governance_journal.governed_write(TABLE, rows, write)
+            async def held() -> Sequence[Mapping[str, Any]]:
+                with uncounted_in_request():
+                    return await governance_journal.stored_rows(TABLE, rows)
+
+            await governance_journal.governed_write(TABLE, rows, write, stored=held)
         finally:
             for org in orgs:
                 aliases.invalidate_org(org)

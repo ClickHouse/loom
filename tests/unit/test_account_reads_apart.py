@@ -3,21 +3,22 @@ as private work inside a request. Under ClickHouse-only `loom.namespaces` is sor
 `(org, namespace)`, `loom.person_aliases` by `(org, person, address)` and `loom.sso_links`
 by `(email, org, namespace)`. So a read of the accounts that hold an address, or of the
 aliases at an address, takes in every such row of the org; a read of an org's links takes
-in every org's links; and a read of one person's aliases takes in the rest of their
-granules. Those reads are the grant folds of `grants.list`, `grants.resolve` and a
-namespace's member count (the statement that folds each granted spelling onto its person),
-a reader's contact rows (`reader_identity.resolve_reader(s)`), the mail guard's person
-stores (`mail_guard.facts_for`), the alias claim check's reads (`server.auth.alias_rows`),
-the addresses an admin mail goes to (`namespaces.login_emails`), the users' contact rows
-of `admin.users` (`admin_users._contacts`), the principal check of `person.export`
-(`aliases.held_by_loom_principal`) and the read of a namespace's links when
-`person.remove` releases its account (`sso_links.forget_account`). The request counts the
-same statements, rows and bytes, the same `ch` and `pg` parts of `Server-Timing` and the
-same figures on its ledger row whether the stores hold other principals' accounts, aliases
-and links, and another org's links, or not, and answers the same. Each statement runs on
-clickhouse-local over the production tables, and its rows read are clickhouse-local's own
-progress; the Postgres authority's reads are checked with reads that note what a store's
-client notes."""
+in every org's links; and a read of one person's aliases, or of one email's links, takes
+in the rest of their granules. Those reads are the grant folds of `grants.list`,
+`grants.resolve` and a namespace's member count (the statement that folds each granted
+spelling onto its person), a reader's contact rows (`reader_identity.resolve_reader(s)`),
+the mail guard's person stores (`mail_guard.facts_for`), the alias claim check's reads
+(`server.auth.alias_rows`), the addresses an admin mail goes to
+(`namespaces.login_emails`), the users' contact rows of `admin.users`
+(`admin_users._contacts`), the principal check of `person.export`
+(`aliases.held_by_loom_principal`), the read of a namespace's links when `person.remove`
+releases its account (`sso_links.forget_account`) and the reads by email before a link
+write (`sso_links._write`). The request counts the same statements, rows and bytes, the
+same `ch` and `pg` parts of `Server-Timing` and the same figures on its ledger row whether
+the stores hold other principals' accounts, aliases and links, and another org's links, or
+not, and answers the same. Each statement runs on clickhouse-local over the production
+tables, and its rows read are clickhouse-local's own progress; the Postgres authority's
+reads are checked with reads that note what a store's client notes."""
 
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 
 import pytest
 
@@ -38,7 +39,7 @@ from server.auth import (
     scim,
     sso_links,
 )
-from server.core import ch, grant_cache, leases, pg, request_work
+from server.core import ch, governance_journal, grant_cache, leases, pg, request_work
 from server.erasure.app import speaker_entries
 from server.identity.api.models_grants import GrantsListInput, GrantsResolveInput
 from server.identity.app import admin_users, grants, namespace_inventory
@@ -47,10 +48,13 @@ from server.identity.store import namespaces
 from server.knowledge.app import mail_guard, org_identity
 from server.knowledge.store import person_addresses
 from server.observability.event_args import request_work_columns
+from server.settings import settings
 from server.transport.http import server_timing_header
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read, run
 
 ORG = "o"
+# A governed write's read of the stored rows, which the unit suite's fakes stand in for.
+_STORED_ROWS = governance_journal._held
 # The query tag of the request, and the op its first word names.
 TAG, OP = "grants.list req-1", "grants.list"
 _TABLES = (
@@ -121,11 +125,18 @@ def worlds(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
 class _Measured:
     """A client over a world: each statement's rows read noted on the bound work, as the
     client notes a statement's summary (64 bytes a row), and the `log_comment` it would
-    send. Rows come back typed as the driver types a grant's time."""
+    send. Rows come back typed as the driver types a grant's time. An insert is noted as a
+    statement that reads nothing and kept here: every case shares the world."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
         self.comments: list[str] = []
+        self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], *_: Any, **__: Any) -> None:
+        request_work.note_ch_summary({"read_rows": 0, "read_bytes": 0, "elapsed_ns": 1_000_000})
+        self.comments.append(str(ch.query_settings().get("log_comment", "")))
+        self.inserted.append((table, rows))
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         rows, read = rows_read(sql, params, path=self.path)
@@ -456,15 +467,42 @@ async def test_another_read_of_every_orgs_links_counts_no_work_on_the_request(
 ) -> None:
     """Fails when another read of an org's SSO links counts on the request: under
     ClickHouse-only it reads every org's links. Those that check a verified email also read
-    every account of the org: the addresses of the admins a `namespace.join` or a source's
-    removal mails, none of them the caller's, and the caller's own address for an org
-    deletion's receipt; the users' contact rows of `admin.users`; and `person.export`'s
-    check of whether an address names a Loom principal, which also reads the org's whole
-    ledger on a false answer. `person.remove` reads the links of the account it
-    releases."""
+    every account of the org: the addresses of the admins a `namespace.join` mails, none of
+    them the caller's, and of the admins a source's removal mails, and the caller's own
+    address for an org deletion's receipt; the users' contact rows of `admin.users`; and
+    `person.export`'s check of whether an address names a Loom principal, which also reads
+    the org's whole ledger on a false answer. `person.remove` reads the links of the
+    account it releases. Under the Postgres authority the addresses' read is private too,
+    for other admins' addresses, which the caller cannot read."""
     alone, crowded = await _apart(monkeypatch, worlds, read)
     assert crowded.answer == answer
     assert crowded.comments and set(crowded.comments) == {OP}
+
+
+async def _linked_released() -> Any:
+    """`person.remove` releasing an account a link names: the link is dropped."""
+    client = cast(_Measured, ch.get_client())
+    await sso_links.forget_account(ORG, "home-eve", "admin", ch=client)
+    written = [r for table, rows in client.inserted if table == sso_links.TABLE for r in rows]
+    return [(r["email"], r["org"], r["namespace"], r["linked"]) for r in written]
+
+
+@pytest.mark.parametrize("journal", [None, "bucket"], ids=["no journal", "journal"])
+async def test_releasing_a_linked_account_counts_its_writes_alone(
+    worlds: dict[str, Path], monkeypatch: pytest.MonkeyPatch, journal: str | None
+) -> None:
+    """Fails when a read before an unlink counts on the request: the email's newest version
+    and, with a journal store, its stored rows are read by the email, and under
+    ClickHouse-only each takes in the rest of its granule, other orgs' links. The request
+    counts the writes alone, the same in both worlds, under its tag."""
+    monkeypatch.setattr(settings, "governance_journal_store", journal)
+    monkeypatch.setattr(governance_journal, "_held", _STORED_ROWS)
+    alone, crowded = await _apart(monkeypatch, worlds, _linked_released)
+    assert crowded.answer == [("eve@example.com", ORG, "home-eve", 0)]
+    # The link's insert and the org's grant watermark; the reads carry the op alone.
+    assert crowded.work == (2, 0, 0)
+    assert crowded.comments.count(TAG) == 2
+    assert crowded.comments.count(OP) == (2 if journal is None else 3)
 
 
 @pytest.fixture
@@ -604,9 +642,9 @@ async def test_a_postgres_registry_read_counts_no_work_on_the_request(
 async def test_the_postgres_contact_rows_of_admin_users_stay_counted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Under the Postgres authority the users' contact rows of `admin.users` come from the
-    registry's and the links' heads by the subjects' keys, which read no other account, so
-    the request counts that statement."""
+    """Under the Postgres authority the users' contact rows of `admin.users` read the
+    registry's head within the caller's org and the links' head by key, so the request
+    counts that statement."""
     bag = request_work.RequestWork()
     counted: list[bool] = []
 
