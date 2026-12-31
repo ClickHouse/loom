@@ -26,8 +26,8 @@ from server.memory.api.models_crud import (
     MemoryUnpinInput,
     MemoryUpdateByIdInput,
 )
+from server.memory.app import after_write, labels, write
 from server.memory.app import handlers as mem
-from server.memory.app import labels, write
 from server.memory.app import update as update_mod
 from server.memory.domain.labels import SUPERSEDED_TRACE, LabelSet
 from tests.unit.memory_store import MemoryStore, wire_memory_store
@@ -390,6 +390,9 @@ async def test_a_set_over_a_hidden_version_answers_as_over_no_version(
     over_hidden = await mem.handle_memory_set(_body("mine"))
     first = await mem.handle_memory_set(_body("mine", key="fresh"))
     assert _reply(over_hidden) == _reply(first)
+    # The hidden version under the other name goes after the answer.
+    await after_write.drain()
+    assert after_write.pending() == 0
     live = _live(store)
     assert list(live) == [NS]
     assert live[NS]["label_set_id"] == 0 and live[NS]["input_namespaces"] == []

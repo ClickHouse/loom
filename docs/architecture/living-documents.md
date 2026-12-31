@@ -2276,7 +2276,7 @@ budget keeps at least one of its pieces. `rendered` ends with the part after a b
 and its token estimate is taken over the whole.
 
 **Marks of the document read.** A read of a repository's Markdown file reads that
-document's open marks with a page read of its own (`_document_marks`), run beside the
+document's open marks with a page read of its own (`_marked_document`), run beside the
 section text and the anchored symbols, and prints each under
 `Marked sections in <path> (Loom):`, with the lines the plugin chooses among once it
 compares the checkout's copy (`mark_notes.checkout_lines`). That page read checks the
