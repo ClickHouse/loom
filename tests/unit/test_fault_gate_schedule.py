@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import ast
 import itertools
+import math
+import zlib
 from dataclasses import replace
 
 import pytest
@@ -104,6 +106,20 @@ def test_f3_keeps_its_sender_stopped_two_lane_ttls_from_its_stop() -> None:
 def test_f4_turns_compaction_on_once_org_d_left_its_wait_never_on_a_time(profile: str) -> None:
     (step,) = [s for s in _phase(profile, "F4").steps if s.name == "restart_bc_reclaim"]
     assert step.after == "org_d_left_wait" and step.at_s == 0
+
+
+@pytest.mark.parametrize("profile", ["postgres", "clickhouse"])
+def test_f4_waits_for_org_d_past_the_last_pass_that_can_end_its_stop_wait(profile: str) -> None:
+    """A cell starts a scheduled deletion one pass later, so its own is immediate."""
+    (step,) = [s for s in _phase(profile, "F4").steps if s.name == "suspend_and_delete_d"]
+    assert step.args == {"immediate": profile == "postgres"}
+    env = schedule.gate_env(profile)
+    interval = int(env["LOOM_ORG_DELETE_INTERVAL_SECONDS"])
+    s, d = int(env["LOOM_JWT_REVOCATION_MAX_STALE_SECONDS"]), 900
+    phase = zlib.crc32(b"org_delete") % 300
+    first = schedule.LEASE_TTL_S + phase + interval
+    last = first + math.ceil((s + d) / interval) * interval
+    assert last < schedule.ORG_D_WAIT_S < _phase(profile, "F4").budget_min * 60
 
 
 @pytest.mark.parametrize("profile", schedule.PROFILES)

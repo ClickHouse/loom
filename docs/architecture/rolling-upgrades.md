@@ -4617,16 +4617,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      it deletes the file, the old path of a rename included, before the file row. After
      a rollback, N-1's ingest leaves the rows of the files it re-indexes as N wrote them,
      and N-1's file delete leaves the rows of the files it deletes or renames live at a
-     path that no longer exists: such a row names a call that is gone. Run
-     `loom code backfill --contract-facets` once N serves again: it re-ingests the
-     contract files at the tip and retires the live rows whose path has no live
-     `code_files` row ([rollback note](../operations/upgrades.md#rollback)). A namespace
+     path that no longer exists: such a row names a call that is gone. Once N serves
+     again, its retirement scan retires the live rows whose path has no live `code_files`
+     row within `LOOM_CODE_RECONCILE_INTERVAL_SECONDS`
+     ([reconciliation](code-index-architecture.md#reconciliation)), and
+     `loom code backfill --contract-facets` re-ingests the contract files at the tip
+     ([rollback note](../operations/upgrades.md#rollback)). A namespace
      erasure or repository retire that N-1 runs purges the table too: `code_index.purge`
      reads the code tables from `system.columns` at run time.
      `tests/unit/test_contract_facets_table.py` checks that no contract kind is a
      `code.tests_for` kind or a closest-test weight, `tests/unit/test_code_tombstone_file.py`
      the delete step and `tests/unit/test_contract_facets_ingest.py` the re-index tombstone
-     and the orphan sweep; the mixed-version gate does not check this rule.
+     and the orphan sweep, and `tests/unit/test_code_retire_scan.py` the scan's step; the
+     mixed-version gate does not check this rule.
 
 215. **Coverage text languages** (no migration): N publishes the namespace's text rows per
      extension as `cov.text_exts` in the shared `coverage` state row. N-1 accepts N's row
@@ -31753,6 +31756,76 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       hold. Both builds answer the same body and write the same rows. A rollback needs no
       step. `tests/unit/test_change_read_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
+
+1209. **A decision write tells a value it keeps from one its caller set by the field's
+      name alone, `decision.record` judges the values its people step does not set before
+      that step, and a success or failure tag is built only for a `success` that is a
+      boolean** (no migration, setting or wire field; the answer to such a write and the
+      tags of a decision row differ by build). A `decision.review` correction or accept,
+      or a version a source states, over a stored record that holds a value its field
+      refuses in another form than the write builds when it keeps it (a category, a
+      person's name or a due text with a blank either side, alternatives that are not in
+      their cleaned form) stores the version on N with that field `absent`, where N-1
+      answers the field's 400 (`BAD_FIELD_VALUE`) for a field its caller did not send. A
+      correction that changes one field and gives another as the stored record holds it
+      answers that 400 on N when the field refuses the value, where N-1 stores the version
+      with the field `absent`. A `decision.record` that sends a value its field refuses
+      answers the 400 on N before it checks its evidence or looks up the people it names,
+      where N-1 does both first: a call the people step refuses too answers the value's
+      400 on N and that step's refusal on N-1 (503 `rollout_incomplete`, or the 422 of the
+      blacklist check before the evidence is read), and a call that holds a refused person
+      field and another refused field names the other field on N, where N-1 names the
+      first of the two in the fields' order (a decision maker before a `run_id`, the
+      alternatives before an owner); both builds store nothing. A `decision.outcome` that
+      sends no verdict over a stored `success` that is not a boolean but a value the field
+      takes (0, 1, `yes` or `no`) writes a row with neither `decision:success` nor
+      `decision:failure` on N, where N-1 tags it a failure for 0 and a success for the
+      others; a row either build writes is an ordinary row to the other. N-1 here holds
+      rule 1181; a build without it answers these writes as that rule says of its N-1.
+      `tests/unit/test_decision_restated_values.py`,
+      `tests/unit/test_decision_review_revisions.py`,
+      `tests/unit/test_decision_revision.py` and `tests/unit/test_decision_narrowing.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1210. **An org's extractor serving index is read in a context of its own, charged to the
+      org** (no migration, no setting, no wire field; no stored row changes shape;
+      `link_audits._shared_read`). N reads an org's serving index in a context of its own
+      whichever caller starts the read: a links read, `knowledge.source.list` or the
+      worklist that misses the index and waits on it, a links read that finds it due, a
+      label, and the governance worker's floor count. The read sends the org's quota key
+      (`<org>:`) under the org's tenant key, under no caller's token or deadline, carries
+      `knowledge.extractor_serving` and no request id in `log_comment`, and counts in no
+      `ch` or `pg` part of a caller's `Server-Timing`, in none of its ledger row's
+      statement figures and in no worker pass's work. As background work it waits up to
+      `LOOM_PG_STATEMENT_TIMEOUT_MS` for each pooled Postgres connection its statements
+      take (the sources, and the mirrors when a source is mirrored, under the Postgres
+      authority). N-1 reads an index a caller misses in that caller's context, as the
+      request's private work (`ch.uncounted_in_request`): it counts in none of the
+      request's figures there either, but sends the caller's quota key and tenant key,
+      runs under the caller's token and deadline, and sheds a Postgres wait at
+      `LOOM_PG_ACQUIRE_WAIT_MS`; the floor count's read counts in the governance pass's
+      work. So under an exhausted Postgres pool a caller that misses the index waits
+      longer on N, and on N-1 alone a miss by a request that holds no tenant slot runs
+      under `-`. While both serve, the index, and so every caller's answer, is the same on
+      both. A rollback needs no step. `tests/unit/test_link_audits_app.py` checks N's side;
+      the mixed-version gate does not check this rule.
+
+1211. **A `memory.for_file` holds the request's store figures back where a row it reads may
+      be one its caller is not served** (no migration, no setting, no stored form, no wire
+      field; `request_work.withhold_store_parts_under`,
+      `request_work.withhold_store_parts_in`). N holds back the statement count, rows and
+      bytes read of a `memory.for_file`, and of a code answer that lists its files' rows
+      through it (`for_file.listing_rows`), under a scope whose condition reads a label
+      column, and of every one in an org that may hold a labelled row, under either memory
+      authority: its reads of the request's namespace and extra ones, the caller's other
+      namespaces, the taken-up namespaces and the caller's private notes hold them by their
+      scope (`for_file._held_terms`), and its read of the file's links by the org. Its
+      `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
+      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so
+      while both builds serve, the figures N-1 reports for such a request still grow with a
+      row the caller is not served. Both builds answer the same body and write the same
+      rows. A rollback needs no step. `tests/unit/test_for_file_store_figures.py` checks N's
+      side; the mixed-version gate does not check this rule.
 
 1209. **A read of memory at a past time counts a key whose head under one name the history
       lacks no more than once, as a read of that key answers it** (no migration, no

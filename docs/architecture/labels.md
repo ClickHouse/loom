@@ -1356,6 +1356,25 @@ close to that cap can be refused with a hidden row and answered without it. A re
 the request ledger's views loads no scope: the ledger keeps no payload of a request that
 touched a labelled row ([the request ledger](#the-request-ledger-of-labelled-rows)).
 
+A `memory.for_file` reads the keys that name the file from `files` by the names alone and
+judges each key's newest version after the merge, so its reads of `loom.memory` decide the
+same way, each by the scope it reads under and before its first statement, under either
+memory authority (`for_file._held_terms`): the request's namespace and each extra one
+(`for_file._rows_for`, through which `for_file.listing_rows` also reads the rows a code
+answer lists for its files), the caller's other namespaces (`_read_own`), and the taken-up
+namespaces and the caller's private notes (`_read_taken_up`). So in an org that may hold a
+labelled row, and under a scope whose condition reads a label column, a `memory.for_file`
+of a file only a hidden row names carries no `ch` or `pg` part in `Server-Timing` and no
+statement figures in its ledger row, as one of a file no row names does; in an org with no
+labelled row both keep them. The read of the file's links to code beside them
+(`for_file._linked`) holds the figures back in an org that may hold a labelled row. The
+link table carries no label column and sorts by code path before memory namespace, so
+`code_links.for_paths` reads the links of every memory namespace linked to the file, a
+shadow's and those of namespaces the caller cannot reach among them: its namespace term
+prunes nothing inside the path's granules. As with the neighbouring namespace above, in an
+org with no labelled row nothing holds those figures back, and the statement's rows and
+bytes grow with the links other namespaces' rows hold to the file.
+
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
 namespace, which `id_namespace.namespace_for_id` and `namespaces_for_ids` resolve an op
