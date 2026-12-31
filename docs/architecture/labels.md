@@ -3221,11 +3221,15 @@ holds, over which a confirm is both offered and judged a repeat), while their wi
 back the record behind it. The review queue folds the same records: where the request reads
 a shadow, it reads them once its heads name the version of each row it serves
 (`review_queue._stored_records`), and otherwise beside its heads
-(`review_queue._heads_and_records`); its page statements count a record of a row stored in
-a shadow toward a filter, the marked view or a count only where made at that row's key on a
-version the request reads (`store.review_queue._counted`), its condition rendered for the
-history as the records read renders it, so a version of the reader's own rows of a set read
-on those rows alone counts in both. The projection a review writes into the row's attestation
+(`review_queue._heads_and_records`). Its page statements count a record toward a filter,
+the marked view or a count only for the row it was made on, matched on that row's name, row
+key and id (`store.review_queue._recorded`), so a record of a person's kept version, which
+keeps the shared row's id at its own row key, counts for no row the queue lists, and a
+withdraw stored there takes back no confirmation of the shared row. A record of a row stored
+in a shadow counts only where made on a version the request reads
+(`store.review_queue._counted`), its condition rendered for the history as the records read
+renders it, so a version of the reader's own rows of a set read on those rows alone counts in
+both. The projection a review writes into the row's attestation
 columns, and the reads behind a review's own writes other than its repeats, read every
 record of the id: the upgrade record a review stores for an attestation no record explains,
 the record a withdraw takes back (`own_standing`), which can be the caller's own on a

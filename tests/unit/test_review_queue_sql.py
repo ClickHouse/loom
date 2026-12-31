@@ -608,3 +608,83 @@ async def test_a_mark_on_the_readers_own_version_is_listed_as_the_answer_folds_i
         "own rows": (["r-reject-9"], [_id(9)], 1),
         "no own rows": ([], [], 0),
     }
+
+
+def _on_kept(action: str, withdraws: str = "") -> str:
+    """The caller's review of the person's kept version of decision 9, made on its version
+    1 and recorded at its own row key, which keeps the decision's id: a withdraw names the
+    record it takes back, which can be one of the shared row's."""
+    return (
+        "INSERT INTO loom.decision_reviews (org, namespace, memory_id, at, review_id, agent,"
+        " user_id, memory_key, action, via, actor, withdraws, reviewed_version) VALUES"
+        f" ('{ORG}', '{SHADOW}', '{_id(9)}', now64(3), 'r-kept-{action}', 'writer',"
+        f" '{PERSON}', 'decision:9', '{action}', 'decision.review', '{CY}', '{withdraws}', 1)"
+    )
+
+
+@pytest.mark.parametrize("action", ["needs_evidence", "confirm"])
+async def test_a_record_at_another_row_key_of_the_id_counts_for_no_listed_row(
+    action: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The shadow's shared decision 9 and a person's kept version of it, which keeps its id
+    at the person's own row key, both under the set the request reads, with a steward's
+    request for evidence or the caller's confirmation made on the kept version. The answer
+    folds that record for the kept version alone, so the shared row's page is the one it
+    has with no record: no filter lists it, and neither `total` nor `participant_items`
+    counts it. The same review made on the shared row is folded, listed and counted, and a
+    withdraw of it stored at the kept version's key, which the shared row's answer does not
+    fold, takes nothing back there. Fails when the page matches a record to the row it
+    lists by name and id alone."""
+    _reads(monkeypatch, READS)
+    kept = _version(9, SHADOW, PERSON, "active", "2026-01-01 00:00:00", kept=True)
+    base = [*SHADOW_SETUP, kept, ddl("decision_reviews")]
+    setups = {
+        "none": base,
+        "on the kept version": [*base, _on_kept(action)],
+        "on the shared row": [*base, _review(action)],
+        "withdrawn at the kept version's key": [
+            *base,
+            _review(action),
+            _on_kept("withdraw", withdraws=f"r-{action}-9"),
+        ],
+    }
+    views = {
+        "evidence": {"needs_evidence": True},
+        "mine": {"participant_mine": True},
+        "all": {},
+    }
+    seen = {}
+    for name, setup in setups.items():
+        ch = KeptCH(tmp_path / name.replace(" ", "-"), *setup)
+        apart = decision_reviews.Apart(SHADOW, "writer", "-", "-", "decision:9", _id(9), 1)
+        read = await decision_reviews.records_of(ORG, [(SHADOW, _id(9))], apart=[apart], ch=ch)
+        pages = {}
+        for view_name, filters in views.items():
+            f = store.QueueFilters(
+                origins=("recorded",), since=None, kinds=("returned",), **filters
+            )
+            page = await store.queue_keys(
+                ORG, NS, f, aliases=(), caller=CY, after=None, limit=10, ch=ch
+            )
+            pages[view_name] = (
+                [k.memory_id for k in page.rows],
+                page.total,
+                page.participant_items,
+            )
+        seen[name] = ([r.review_id for r in read.by_id.get(_id(9), [])], pages)
+    unreviewed = ([], {"evidence": ([], 0, 0), "mine": ([], 0, 0), "all": ([_id(9)], 1, 0)})
+    evidence = action == "needs_evidence"
+    reviewed = (
+        [f"r-{action}-9"],
+        {
+            "evidence": ([_id(9)], 1, 0) if evidence else ([], 0, 0),
+            "mine": ([], 0, 0) if evidence else ([_id(9)], 1, 1),
+            "all": ([_id(9)], 1, 0 if evidence else 1),
+        },
+    )
+    assert seen == {
+        "none": unreviewed,
+        "on the kept version": unreviewed,
+        "on the shared row": reviewed,
+        "withdrawn at the kept version's key": reviewed,
+    }

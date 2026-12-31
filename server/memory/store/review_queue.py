@@ -40,9 +40,13 @@ under the request's namespace condition (`label_scope`) alone, after the merge: 
 request may not read waits for no one there, and a row of the namespace's derived shadow
 it reads is listed, as the worklist counts it. The record fields that name a lead only
 select records among those, and the edge, proposal, review and turn tables hold no label
-column. A review record counts for a decision row stored under the record's own name, the
-name decision.review records it under (the namespace or its derived shadow), as every
-other reader of the records takes it; the records are read under the request's names
+column. A review record counts for the decision row it was made on: the row stored under
+the record's own name, the name decision.review records it under (the namespace or its
+derived shadow), as every other reader of the records takes it, and at the record's row
+key, as `decision_reviews.records_of` folds a shadow's records, since a person's kept
+version keeps the shared row's id at its own row key (`_recorded`). Under the namespace's
+own name an id holds one row key, so there the match is the name and id the records read
+folds by. The records are read under the request's names
 alone (`label_scope.key_sql`), and one of the derived shadow only where made on a version of
 its row the request's namespace condition reads in `loom.memory_versions` (`_counted`),
 rendered for that table as `decision_reviews.records_of` renders it, so a version of the
@@ -139,11 +143,19 @@ def _counted(where: str, narrow: str) -> str:
                   AND memory_id IN (SELECT memory_id {shadow})))"""
 
 
+# A row of `u` by its name, row key and id, as a review record names the row it was made on.
+_ROW: Final = "(row_namespace, agent, user_id, session_id, memory_key, mid)"
+# The same of a record of `loom.decision_reviews`.
+_RECORD_ROW: Final = "namespace, agent, user_id, session_id, memory_key"
+
+
 def _recorded(where: str, narrow: str) -> str:
-    """Whether a row of `u` holds a review record `where` keeps under its own name that the
-    page counts (`_counted`)."""
+    """Whether a row of `u` holds a review record `where` keeps that the page counts
+    (`_counted`), made on that row: under its name and at its row key, so no other row of
+    its id (a person's kept version, which keeps the shared row's id at its own row key)
+    lends it a record."""
     return (
-        "(row_namespace, mid) IN (SELECT namespace, toString(memory_id)"
+        f"{_ROW} IN (SELECT {_RECORD_ROW}, toString(memory_id)"
         f" FROM loom.decision_reviews WHERE {_counted(where, narrow)})"
     )
 
@@ -157,15 +169,16 @@ _TAGGED: Final = "hasAny(tags, {people_tags:Array(String)}) AS tagged"
 _SPOKE: Final = "hasAny(speaker_keys, {person_keys:Array(String)}) AS spoke"
 # The decisions the caller confirmed or corrected and did not withdraw since: a superset,
 # as a confirmation of an earlier text still counts here. The caller's records are counted
-# once (`_counted`), each decision's confirmations against its withdraws.
+# once (`_counted`), each row's confirmations against its withdraws, by the row each was
+# made on (`_recorded`).
 _MINE: Final = "actor = {caller:String} AND action IN ('confirm', 'correct', 'withdraw')"
-_CONFIRMED: Final = f"""(row_namespace, mid) IN (
-              SELECT namespace, toString(memory_id) FROM (
-                  SELECT namespace, memory_id,
+_CONFIRMED: Final = f"""{_ROW} IN (
+              SELECT {_RECORD_ROW}, toString(memory_id) FROM (
+                  SELECT {_RECORD_ROW}, memory_id,
                          groupArrayIf(review_id, action IN ('confirm', 'correct')) AS confirms,
                          groupArrayIf(withdraws, action = 'withdraw') AS taken
                   FROM loom.decision_reviews WHERE {_counted(_MINE, _MINE)}
-                  GROUP BY namespace, memory_id)
+                  GROUP BY {_RECORD_ROW}, memory_id)
               WHERE arrayExists(c -> NOT has(taken, c), confirms))"""
 _AFTER: Final = (
     " AND (item_time < {ct:DateTime64(3, 'UTC')}"
@@ -393,7 +406,8 @@ def _mine_cte(sources: list[str]) -> str:
 
 _K: Final = f"""k AS (
     SELECT m.mid AS mid, m.namespace AS row_namespace, e.memory_key AS memory_key,
-           '{EXTRACTOR_AGENT}' AS agent, e.doc_namespace AS doc_namespace,
+           '{EXTRACTOR_AGENT}' AS agent, '-' AS user_id, '-' AS session_id,
+           e.doc_namespace AS doc_namespace,
            e.source_uri AS source_uri, e.source_name AS source_name, e.origin AS origin,
            ifNull(e.item_time, m.row_time) AS item_time, e.has_flags AS has_flags,
            ((e.doc_namespace, e.source_uri) IN (SELECT namespace, source_uri FROM mine)
@@ -407,7 +421,7 @@ _K: Final = f"""k AS (
 _MINED_XM: Final = f"(xm.agent = '{EXTRACTOR_AGENT}' AND xm.user_id = '-' AND xm.session_id = '-')"
 _XK: Final = f"""xk AS (
     SELECT xm.mid AS mid, xm.namespace AS row_namespace, xm.memory_key AS memory_key,
-           xm.agent AS agent,
+           xm.agent AS agent, xm.user_id AS user_id, xm.session_id AS session_id,
            if({_MINED_XM}, xe.doc_namespace, '') AS doc_namespace,
            if({_MINED_XM}, xe.source_uri, '') AS source_uri,
            if({_MINED_XM}, xe.source_name, '') AS source_name,
@@ -429,8 +443,8 @@ _XK: Final = f"""xk AS (
 def _g(*, confirmed: bool, evidence: bool) -> str:
     """`g`: each decision once, its kinds in REVIEW_KINDS order and its first kind's row;
     with `confirmed`, a decision the caller confirmed counts as theirs, and with
-    `evidence`, whether a steward asked for its evidence. Each record counts for the row
-    stored under its name (`_recorded`)."""
+    `evidence`, whether a steward asked for its evidence. Each record counts for the row it
+    was made on, by its name, row key and id (`_recorded`)."""
     rank = _rank("kind")
     mine = f"max(caller_item) OR max({_CONFIRMED})" if confirmed else "max(caller_item)"
     asked = f",\n           max({_EVIDENCE}) AS evidence" if evidence else ""

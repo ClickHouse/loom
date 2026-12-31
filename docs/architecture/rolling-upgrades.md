@@ -29857,6 +29857,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       confirm again. `tests/unit/test_reads_at_keys_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1143. **The review queue counts a review record only for the row it was made on** (no
+      migration, no setting, no stored form, no wire field; `store.review_queue._recorded`).
+      A person's kept version of a decision stored in the namespace's derived shadow keeps
+      the shared row's id at its own row key. N's `decision.review_queue` matches a record
+      to the row its page lists by that row's name, row key and id, as the records read
+      folds a shadow's records, so a steward's request for evidence or a caller's
+      confirmation made on the kept version neither lists the shared row under
+      `needs_evidence` or `participant_mine` nor counts it in `total` or
+      `participant_items`, and a withdraw stored at the kept version's key takes back no
+      confirmation of the shared row there. N-1 matches by name and id: it lists and counts
+      the shared row by such a record, then drops the row from its page where the row's own
+      records do not hold the filter, so its pages run short and its counts run higher; and
+      it takes such a withdraw as taking back the shared row's confirmation, so its
+      `participant_mine` leaves out a row whose answer folds that confirmation as standing.
+      Both builds store the same records. A rollback needs no step.
+      `tests/unit/test_review_queue_sql.py` checks N's side; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

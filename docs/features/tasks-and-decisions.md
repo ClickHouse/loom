@@ -1157,8 +1157,9 @@ the per-item decisions the caller reviews, none when it holds none, and a reader
 under `owner_inactive` or counted in `decision_owner_inactive`, and its row offers neither `correct` nor `accept`:
 `decision.review` answers either with 404 and writes nothing, so it waits for a confirm, a mark or a decline alone. Its
 review records count toward its row's filters (`needs_evidence`, `participant_mine`), confirmation, actions, marked view
-and `total` only where made on the version it is served or on another version of its row the caller's labels let them
-read, as every other read of the decision folds them ([where a decision came from](#where-a-decision-came-from)). A
+and `total` only where made on that row, never on a person's kept version that keeps its id at the person's own row key,
+and on the version it is served or on another version of its row the caller's labels let them read, as every other
+read of the decision folds them ([where a decision came from](#where-a-decision-came-from)). A
 recorded decision is listed for its people, an owner or decision maker sent with no support (`people_lead`) or an owner
 who left, with `origin` `recorded` and no item or quote; proposed revisions belong to mined decisions. A mined row holds
 the quote the decision was mined from, the turns before and after it, its check flags, its confirmation and the review

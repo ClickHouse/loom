@@ -589,7 +589,11 @@ def test_the_page_parameters_bind_the_privacy_causes_and_the_window() -> None:
         ({"memory_key": "decision:1"}, "memory_key = {memory_key:String}", 3),
         ({"has_check_flags": True}, "AND has_flags", 1),
         ({"has_check_flags": False}, "AND NOT has_flags", 1),
-        ({"needs_evidence": True}, "max((row_namespace, mid) IN (", 1),
+        (
+            {"needs_evidence": True},
+            "max((row_namespace, agent, user_id, session_id, memory_key, mid) IN (",
+            1,
+        ),
         # The records counted, and the shadow's records whose versions they are read at.
         ({"needs_evidence": True}, "action = 'needs_evidence'", 3),
         ({"needs_evidence": True}, "AND evidence", 1),

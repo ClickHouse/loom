@@ -326,15 +326,20 @@ def test_mine_holds_the_decisions_the_caller_confirmed() -> None:
         f, _NAMES, _KEY_NAMES, history_names=_NAMES, after=False, params=params
     )
     g = sql[sql.index("g AS (") :]
-    assert "max(caller_item) OR max((row_namespace, mid) IN (" in g
+    assert (
+        "max(caller_item) OR max((row_namespace, agent, user_id, session_id, memory_key, mid) IN ("
+        in g
+    )
     assert "actor = {caller:String}" in g
     assert "action IN ('confirm', 'correct')" in g and "action = 'withdraw'" in g
-    # Under the names the request reads, each record for the row stored under its name: a
-    # review is recorded under its row's own name. The caller's records are read once.
+    # Under the names the request reads, each record for the row it was made on: a review is
+    # recorded under its row's own name and at its row key. The caller's records are read
+    # once, each row's confirmations against its withdraws.
     assert (
         g.count(f"WHERE org = {{org:String}} AND {_KEY_NAMES} AND actor = {{caller:String}}") == 1
     )
-    assert "SELECT namespace, memory_id," in g and "GROUP BY namespace, memory_id" in g
+    key = "namespace, agent, user_id, session_id, memory_key"
+    assert f"SELECT {key}, memory_id," in g and f"GROUP BY {key}, memory_id" in g
     assert "namespace = {ns:String}" not in g
     nobody = store.queue_keys_params("o", NS, f, aliases=(), caller="", after=None, limit=20)
     assert "caller" not in nobody
