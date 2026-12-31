@@ -77,7 +77,9 @@ PART_NAMES_SQL = """
 # rate (0.1% for `loom.memory.memory_key_bloom`), so about 1e-9 for three.
 BLOOM_PROBES = 3
 
-_INDEX_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# What a probe sends unquoted (a column) or inside a quoted list (an index): match it whole
+# with `fullmatch`.
+NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def index_probe_sql(table: str, expr: str, *, in_partition: bool) -> str:
@@ -99,9 +101,9 @@ def bloom_probe_sql(table: str, expr: str, ignored: list[str]) -> str:
     table's other indexes (`ignored`) are left out, since either can drop granules
     before the bloom filter sees them. `table`, `expr` and `ignored` are never
     request input."""
-    for name in ignored:
-        if not _INDEX_NAME.match(name):
-            raise ValueError(f"unexpected index name {name!r}")
+    for name in (expr, *ignored):
+        if not NAME.fullmatch(name):
+            raise ValueError(f"unexpected name {name!r}")
     # Drawn per probe: a fixed value can be stored, and keeps every part holding it.
     value = "".join(secrets.choice(string.ascii_lowercase) for _ in range(24))
     # ClickHouse refuses an empty list.
@@ -113,35 +115,25 @@ def bloom_probe_sql(table: str, expr: str, ignored: list[str]) -> str:
     )
 
 
-def part_kept_whole(explain: str, index: str) -> bool:
+def part_kept_whole(explain: str, index: str) -> bool | None:
     """Whether the plan of `bloom_probe_sql` kept every granule of the part after
     `index`: a part that lacks the index does, and one that has it does only by
-    chance. A plan that reads no part answers False; one that never consulted
-    the index answers whether it reads some granule."""
+    chance. None when no granule of the part reached the index: the replica that
+    answered does not serve the part, which a merge replaced or which it has not
+    loaded yet. A plan that never consulted the index keeps what it reads."""
     for node in _reads(json.loads(explain)):
-        steps = node.get("Indexes") or []
-        skip = [s for s in steps if s.get("Type") == "Skip" and s.get("Name") == index]
-        if skip:
-            initial = int(skip[-1].get("Initial Granules", 0))
-            return initial > 0 and int(skip[-1].get("Selected Granules", 0)) >= initial
-        if steps:
-            return int(steps[-1].get("Selected Granules", 0)) > 0
-    return False
+        if (step := _index_step(node, index)) is not None:
+            initial = int(step.get("Initial Granules", 0))
+            return int(step.get("Selected Granules", 0)) >= initial if initial else None
+    return None
 
 
 def parts_lacking_index(explain: str, index: str) -> int:
     """How many parts the probe's plan kept after `index`: the parts without
     it. A plan that reads no part answers 0; one that never consulted the
     index counts every part it reads."""
-    lacking = 0
-    for node in _reads(json.loads(explain)):
-        steps = node.get("Indexes") or []
-        skip = [s for s in steps if s.get("Type") == "Skip" and s.get("Name") == index]
-        if skip:
-            lacking += int(skip[-1].get("Selected Parts", 0))
-        elif steps:
-            lacking += int(steps[-1].get("Selected Parts", 0))
-    return lacking
+    steps = (_index_step(node, index) for node in _reads(json.loads(explain)))
+    return sum(int(step.get("Selected Parts", 0)) for step in steps if step is not None)
 
 
 def columns_missing(
@@ -156,6 +148,20 @@ def columns_missing(
         if missing:
             out[partition] = missing
     return out
+
+
+def _index_step(node: dict[str, Any], index: str) -> dict[str, Any] | None:
+    """The step of a read's index analysis that `index` took, or, when the plan
+    never consulted `index`, its last step, which every granule the read keeps
+    passed: as if `index` had dropped none. None for a read with no index step."""
+    steps = node.get("Indexes") or []
+    skip = [s for s in steps if s.get("Type") == "Skip" and s.get("Name") == index]
+    if skip:
+        return dict(skip[-1])
+    if not steps:
+        return None
+    kept = steps[-1]
+    return {**kept, "Initial Granules": kept.get("Selected Granules", 0)}
 
 
 def _reads(plan: Any) -> list[dict[str, Any]]:

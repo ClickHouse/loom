@@ -29432,7 +29432,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       partition's mutation running, and the next run waits for it instead of issuing
       another. N-1's page statement of `decision.review_queue`, which ignores
       `memory_key_ngram` for its large set of keys, checks the new index as N's does, a
-      pass of a few milliseconds for 75,000 keys. A rollback needs no step: the index
+      pass of about 10 ms at most for 75,000 keys. A rollback needs no step: the index
       stays and N-1 reads through it, and a partition's build still running goes on, with
       N-1's mutations of that partition waiting for it.
       `tests/unit/test_memory_key_reads_cost.py` checks what a read by key reads, on a

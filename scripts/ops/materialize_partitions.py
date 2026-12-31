@@ -33,10 +33,11 @@ in partition order (the oldest month first for a monthly key):
    keeps no granule of a part that has the index, bar a bloom filter's false
    positives, `server.core.schema.build_check`), checking again for up to
    `--settle-s`, since a replica can serve the old parts for a few seconds
-   after the mutation is done. A build issued right
-   after its `ADD INDEX` can write nothing on ClickHouse Cloud, so a
-   partition still missing something gets the mutation once more, then fails
-   the run.
+   after the mutation is done. A bloom filter is probed a part at a time, and a
+   listed part the probe does not find counts as unconfirmed until a later
+   check lists the parts again. A build issued right after its `ADD INDEX` can
+   write nothing on ClickHouse Cloud, so a partition still missing something
+   gets the mutation once more, then fails the run.
 
 A rerun skips the finished partitions and waits for a partition's mutation
 that a stopped run left running instead of issuing another, so the run can
@@ -71,7 +72,8 @@ from server.core.schema.table_rebuild import (
 )
 
 MUTATION_FAILED = 8
-_PARTITION_ID = re.compile(r"^[A-Za-z0-9_-]+$")
+# Matched whole (`fullmatch`): `$` also matches before a final newline.
+_PARTITION_ID = re.compile(r"[A-Za-z0-9_-]+")
 
 
 class Refused(Exception):
@@ -110,16 +112,21 @@ class Build:
                 )
         if not self.columns and not self.indexes and not self.blooms:
             raise Refused("name at least one --column or --index")
-        # A bloom filter's probe leaves the table's other indexes out.
+        # A bloom filter's probe names its column and leaves the table's other indexes out.
         names = [str(n) for (n,) in self.q(bc.INDEX_NAMES_SQL, table=self.table)]
         self.others = {i: [n for n in names if n != i] for i in self.blooms}
+        for i, column in self.blooms.items():
+            for name in (column, *self.others[i]):
+                if not bc.NAME.fullmatch(name):
+                    raise Refused(f"loom.{self.table}: {name!r} cannot go into the probe of {i}")
 
     def q(self, sql: str, **params: Any) -> list[Any]:
         return list(self.ch.query(sql, parameters=params, settings=CONSISTENT).result_rows)
 
-    def missing(self, only: str | None = None) -> dict[str, list[str]]:
+    def missing(self, only: str | None = None, *, confirm: bool = False) -> dict[str, list[str]]:
         """partition -> the columns and indexes some of its active parts lack,
-        in every partition, or in `only` when it is given."""
+        in every partition, or in `only` when it is given. With `confirm`, a part
+        a bloom filter's probe does not find counts as lacking it."""
         parts = {str(p): int(n) for p, n in self.q(bc.PARTS_SQL, table=self.table)}
         if only is not None:
             parts = {p: n for p, n in parts.items() if p == only}
@@ -138,17 +145,25 @@ class Build:
                 if str(partition) not in parts:
                     continue
                 for name in self.blooms:
-                    if name not in out.get(str(partition), []) and self.lacks(str(part), name):
+                    if name in out.get(str(partition), []):
+                        continue
+                    if self.lacks(str(part), name, confirm=confirm):
                         out.setdefault(str(partition), []).append(name)
         return out
 
-    def lacks(self, part: str, name: str) -> bool:
+    def lacks(self, part: str, name: str, *, confirm: bool) -> bool:
         """Whether `part` lacks the bloom filter index `name`: each of
-        `bc.BLOOM_PROBES` lookups of a fresh value kept every granule of it."""
+        `bc.BLOOM_PROBES` lookups of a fresh value kept every granule of it. A
+        part the probe does not find, which a merge replaced or the answering
+        replica has not loaded, lacks it only when the build is being `confirm`ed:
+        the check then reads the parts again on its next poll."""
         for _ in range(bc.BLOOM_PROBES):
             sql = bc.bloom_probe_sql(f"loom.{self.table}", self.blooms[name], self.others[name])
             plan = "\n".join(str(r[0]) for r in self.q(sql, part=part))
-            if not bc.part_kept_whole(plan, name):
+            whole = bc.part_kept_whole(plan, name)
+            if whole is None:
+                return confirm
+            if not whole:
                 return False
         return True
 
@@ -156,7 +171,7 @@ class Build:
         """Issue one mutation building `names` in `partition` and wait for it,
         or wait for the partition's mutation a stopped run left running; the
         failure reason, or ''."""
-        if not _PARTITION_ID.match(partition):
+        if not _PARTITION_ID.fullmatch(partition):
             raise Refused(f"unexpected partition id {partition!r}")
         listed = self.mutations(partition)
         running = sorted(m for m, (done, _) in listed.items() if not done)
@@ -213,7 +228,7 @@ class Build:
         parts for a few seconds after the mutation is done."""
         deadline = time.monotonic() + self.args.settle_s
         while True:
-            names = self.missing(partition).get(partition, [])
+            names = self.missing(partition, confirm=True).get(partition, [])
             if not names or time.monotonic() >= deadline:
                 return names
             time.sleep(self.args.poll_s)

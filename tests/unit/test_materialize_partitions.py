@@ -57,7 +57,9 @@ class Mutation:
 class FakeCH:
     """A table whose partitions each hold one part; `built` maps a partition to
     the names its part stores. `lucky` counts the probes of a part with the
-    bloom filter index that keep it whole by chance. `reads` spells what
+    bloom filter index that keep it whole by chance, and `unseen` the probes
+    after each mutation that find no part, as on a replica that has not loaded
+    the mutated part yet. `reads` spells what
     successive reads of system.mutations show of each mutation the script
     issues, its last letter repeating: '-' not listed (a replica that has not
     fetched it, or a killed one), 'r' running, 'd' done, 'f' failing. A
@@ -72,9 +74,11 @@ class FakeCH:
         reads: str = "d",
         stale: int = 0,
         lucky: int = 0,
+        unseen: int = 0,
     ) -> None:
         self.built, self.deaf, self.reads, self.stale = built, deaf or set(), reads, stale
-        self.lucky = lucky
+        self.lucky, self.unseen, self.unseen_left = lucky, unseen, 0
+        self.index_names = ["content_excerpt_cased_text", BLOOM, "memory_key_ngram"]
         self.bloom_probes: list[tuple[str, str]] = []
         self.alters: list[str] = []
         self.mutations: list[Mutation] = []
@@ -99,7 +103,7 @@ class FakeCH:
         if "type = 'bloom_filter'" in sql:
             return self._Result([(BLOOM, "memory_key")])
         if "system.data_skipping_indices" in sql:
-            return self._Result([("content_excerpt_cased_text",), (BLOOM,), ("memory_key_ngram",)])
+            return self._Result([(n,) for n in self.index_names])
         if "SELECT partition_id, name\n" in sql:
             return self._Result([(p, f"{p}_1_1_0") for p in sorted(self.view)])
         if "FROM system.parts\n" in sql:
@@ -119,6 +123,9 @@ class FakeCH:
         if sql.startswith("EXPLAIN") and "part" in parameters:
             p = parameters["part"].split("_")[0]
             self.bloom_probes.append((p, sql))
+            if self.unseen_left:
+                self.unseen_left -= 1
+                return self._Result([(json.dumps([{"Plan": {"Node Type": "ReadNothing"}}]),)])
             if BLOOM not in self.view[p]:
                 return self._Result([(_granules(BLOOM, 8, 8),)])
             whole = self.lucky > 0
@@ -160,6 +167,7 @@ class FakeCH:
             return
         self.old_parts = {p: set(names) for p, names in self.built.items()}
         self.old_checks = self.stale
+        self.unseen_left = self.unseen
         partition = command.split("IN PARTITION ID '")[1].split("'")[0]
         if partition in self.built and partition not in self.deaf:
             for name in ("content_excerpt_cased_text", "content_excerpt_cased", BLOOM):
@@ -357,14 +365,47 @@ def test_an_index_that_is_neither_text_nor_a_bloom_filter_is_refused(
 
 
 def test_the_bloom_probe_judges_a_part_by_its_granules() -> None:
-    assert bc.part_kept_whole(_granules(BLOOM, 63, 63), BLOOM)
-    assert not bc.part_kept_whole(_granules(BLOOM, 63, 4), BLOOM)
-    # A part with no granule to read, and a plan that reads no part.
-    assert not bc.part_kept_whole(_granules(BLOOM, 0, 0), BLOOM)
-    assert not bc.part_kept_whole(json.dumps([{"Plan": {"Node Type": "ReadNothing"}}]), BLOOM)
+    assert bc.part_kept_whole(_granules(BLOOM, 63, 63), BLOOM) is True
+    assert bc.part_kept_whole(_granules(BLOOM, 63, 4), BLOOM) is False
+    # No granule reached the index, and a plan that reads no part: the part is not found.
+    assert bc.part_kept_whole(_granules(BLOOM, 0, 0), BLOOM) is None
+    assert bc.part_kept_whole(json.dumps([{"Plan": {"Node Type": "ReadNothing"}}]), BLOOM) is None
     # A plan that never consulted the index keeps what it reads.
     unconsulted = [{"Type": "PrimaryKey", "Initial Granules": 5, "Selected Granules": 5}]
-    assert bc.part_kept_whole(json.dumps([{"Plan": {"Indexes": unconsulted}}]), BLOOM)
+    assert bc.part_kept_whole(json.dumps([{"Plan": {"Indexes": unconsulted}}]), BLOOM) is True
+
+
+@pytest.mark.parametrize(
+    ("unseen", "code", "alters", "waited"),
+    [
+        (1, 0, 1, 5.0),  # found on the next poll, which lists the parts again
+        (99, 7, 2, 120.0),  # never found: built once more, then the run fails
+    ],
+)
+def test_a_part_the_check_does_not_find_is_not_taken_for_built(
+    clock: ManualClock, unseen: int, code: int, alters: int, waited: float
+) -> None:
+    # After each build the first `unseen` probes find no part, as a replica that has not
+    # loaded the mutated part answers; such a part is unconfirmed, not built.
+    ch = FakeCH({"202401": set()}, unseen=unseen)
+    assert mp.main([*BLOOM_ARGS, "--yes"], ch=ch) == code
+    assert len(ch.alters) == alters
+    assert clock.t == waited
+
+
+def test_a_name_the_probe_cannot_carry_is_refused(capsys: pytest.CaptureFixture[str]) -> None:
+    ch = FakeCH({"202401": set()})
+    ch.index_names.append("memory_key_tokens\n")
+    assert mp.main([*BLOOM_ARGS, "--yes"], ch=ch) == 3
+    assert ch.alters == []
+    assert "cannot go into the probe of memory_key_bloom" in capsys.readouterr().out
+
+
+def test_a_partition_id_with_a_trailing_newline_is_refused() -> None:
+    # `$` matches before a final newline, which would end up inside the ALTER.
+    ch = FakeCH({"202401\n": set()})
+    assert mp.main([*ARGS, "--yes"], ch=ch) == 3
+    assert ch.alters == []
 
 
 def test_each_bloom_probe_looks_up_a_value_of_its_own() -> None:
@@ -374,5 +415,10 @@ def test_each_bloom_probe_looks_up_a_value_of_its_own() -> None:
     assert all(len(value) == 24 for value in values)
     # A table with no other index sends no list, which ClickHouse would refuse empty.
     assert "ignore_data_skipping_indices" not in bc.bloom_probe_sql("loom.t", "k", [])
-    with pytest.raises(ValueError, match="unexpected index name"):
-        bc.bloom_probe_sql("loom.t", "k", ["other', use_skip_indexes = '0"])
+    for column, ignored in [
+        ("k", ["other', use_skip_indexes = '0"]),
+        ("k", ["other\n"]),
+        ("k\n", []),
+    ]:
+        with pytest.raises(ValueError, match="unexpected name"):
+            bc.bloom_probe_sql("loom.t", column, ignored)

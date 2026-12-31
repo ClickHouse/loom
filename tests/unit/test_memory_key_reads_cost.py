@@ -15,7 +15,8 @@ rows.
 - on a table whose rows were stored before migration 535, the migration issues no mutation
   and builds nothing in the stored part, a part inserted after it has the index, and
   `scripts.ops.materialize_partitions` builds it in the stored part with one mutation; the
-  build refuses an index its probe cannot judge.
+  build finds a stored part of one session without the index, whose granules the sort key
+  alone would drop for the probe's value, and refuses an index its probe cannot judge.
 
 A defect these fail on: no index on the exact key, one a FINAL read does not use, or a
 build that leaves a stored part without it.
@@ -151,19 +152,25 @@ class Synced(KeptClient):
         )
 
 
-async def test_stored_parts_get_the_index_from_the_out_of_band_build(tmp_path: Path) -> None:
+def _stored(path: Path, insert: str) -> None:
+    """`loom.memory` as it was before migration 535, holding the rows `insert` writes in
+    `NS`, then the migration."""
     stored = ddl("memory").replace(f",\n    {_INDEX_DDL}", "")
     assert _INDEX_DDL in ddl("memory") and INDEX not in stored
-    run([stored, _INSERT], "SELECT 1", {"ns": NS}, path=tmp_path)
-    run(migration("535_memory_key_bloom.sql"), "SELECT 1", path=tmp_path)
+    run([stored, insert], "SELECT 1", {"ns": NS}, path=path)
+    run(migration("535_memory_key_bloom.sql"), "SELECT 1", path=path)
+
+
+def _issued(path: Path) -> list[str]:
+    """The commands of the mutations the table was given."""
+    found = run([], "SELECT command FROM system.mutations WHERE database = 'loom'", path=path)
+    return [r["command"] for r in found]
+
+
+async def test_stored_parts_get_the_index_from_the_out_of_band_build(tmp_path: Path) -> None:
+    _stored(tmp_path, _INSERT)
     run([_INSERT], "SELECT 1", {"ns": "n2"}, path=tmp_path)
     ch = Measured(tmp_path)
-
-    def issued() -> list[str]:
-        found = run(
-            [], "SELECT command FROM system.mutations WHERE database = 'loom'", path=tmp_path
-        )
-        return [r["command"] for r in found]
 
     async def read(namespace: str) -> int:
         label = LabelScope(targets=(namespace,))
@@ -174,7 +181,7 @@ async def test_stored_parts_get_the_index_from_the_out_of_band_build(tmp_path: P
     # The migration changes metadata alone: it issues no mutation, the stored part is read
     # whole (some rows of it twice, for the columns this read takes after its filter), and
     # the part inserted after it has the index.
-    assert issued() == []
+    assert _issued(tmp_path) == []
     assert await read(NS) >= ROWS
     assert await read("n2") <= 2 * BLOCK
     args = ["--table", "memory", "--index", INDEX, "--poll-s", "0"]
@@ -184,8 +191,28 @@ async def test_stored_parts_get_the_index_from_the_out_of_band_build(tmp_path: P
     assert await read("n2") <= 2 * BLOCK
     # One mutation for the partition; the rerun finds every part built and issues nothing.
     assert mp.main([*args, "--yes"], ch=Synced(tmp_path)) == OK
-    [build] = issued()
+    [build] = _issued(tmp_path)
     assert f"MATERIALIZE INDEX {INDEX} IN PARTITION ID" in build
+
+
+# One identity: the sort key orders the part by key alone, so with the primary key on, a
+# probe's value, which sorts outside every key, would leave no granule for the bloom filter.
+_ONE_SESSION = (
+    "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+    " memory_type, value, version)"
+    f" SELECT '{ORG}', {{ns:String}}, 'a1', 'u1', 's1', {_KEY_SQL}, 'fact', 'v', 1"
+    f" FROM numbers({ROWS})"
+)
+
+
+def test_a_stored_part_of_one_session_is_found_without_the_index(tmp_path: Path) -> None:
+    _stored(tmp_path, _ONE_SESSION)
+    args = ["--table", "memory", "--index", INDEX, "--poll-s", "0"]
+    assert mp.main(args, ch=Synced(tmp_path)) == UNCONFIRMED
+    assert mp.main([*args, "--yes"], ch=Synced(tmp_path)) == OK
+    [build] = _issued(tmp_path)
+    assert f"MATERIALIZE INDEX {INDEX} IN PARTITION ID" in build
+    assert mp.main(args, ch=Synced(tmp_path)) == OK
 
 
 @pytest.mark.parametrize("index", ["memory_key_ngram", "entities_skip"])

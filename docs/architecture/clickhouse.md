@@ -3362,7 +3362,7 @@ column outside the sort key (`status_skip`, `type_skip`) reads back every granul
 key range meets one the indexes kept (`use_skip_indexes_if_final_exact_mode`), which in a
 namespace of many sessions is nearly all of them, so the key's index narrows such a read
 little. The review queue's page statement, which ignores `memory_key_ngram`, keeps
-`memory_key_bloom`: its pass over 75,000 keys costs a few milliseconds.
+`memory_key_bloom`: its pass over 75,000 keys costs about 10 ms at most.
 
 ### The word split
 
