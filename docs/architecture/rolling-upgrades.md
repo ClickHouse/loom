@@ -33505,7 +33505,277 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_code_link_heads_store_figures.py` check N's side; the
       mixed-version gate does not check this rule.
 
-1274. **A name whose first part holds a square bracket is keyed with that part whole and
+1274. **A document rule resolves its address under the caller's label scope** (no
+      migration, no setting, no wire field; no stored row changes shape;
+      `source_set_rules._resolve_documents`, `sources.document_addresses_in`). Of a
+      source whose copies live in its namespace, `knowledge.source.set_rules` on N
+      resolves each `document` rule's address under the caller's label scope, its store
+      figures held back: a copy whose newest row carries a removal entry the caller does
+      not hold is refused as `unknown_document`, as an address that holds nothing, and is
+      neither counted, sampled nor deleted. N-1 resolves every copy: it previews, writes
+      such a rule and deletes the copy at once. So while both serve, the same call can be
+      refused on N and answered on N-1, and a rule N-1 wrote is listed and enforced by
+      both builds. A rule N-1 left unswept is swept by the governance pass on either
+      build, not by sending it again to N. A copy that carries no removal entry is
+      resolved the same on both. A rollback needs no step.
+      `tests/unit/test_source_set_rules.py` and `tests/unit/test_document_address.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1275. **`memory.record.conflicts` serves no conflict row that quotes a record of a user an
+      unfinished erasure names** (no migration, setting, stored form or wire field;
+      `records._unfenced_conflicts`). N reads the erasure ledger after the conflict
+      statement, as `memory.record.query` at a past time does, and while it names a user
+      whose records the statement did not leave out, sends the statement again with that
+      user's records left out of the records a row may quote, before its `LIMIT`; a
+      ledger that names a new user at each of three readings answers 503
+      `BACKEND_UNAVAILABLE`, and an unfinished erasure of the namespace answers no row.
+      N reads the ledger once a request, and while a user erasure is unfinished sends the
+      statement and reads the ledger a second time. N-1 reads no ledger and serves those
+      rows until the erasure deletes them. Wherever SQL compares a stored user id with the
+      fence's names, which the ledger read lowercases in Python, N folds both with
+      `lowerUTF8` (`sql.unfenced_user_sql`): in this read (`record_query._unfenced`),
+      where the record history starts, and in the past-time memory reads' history start
+      and `memory.changes` (`past_time.fenced_and`). N-1 folds ASCII letters alone where a
+      history starts and in `memory.changes`, so it serves there the rows of a fenced user
+      whose id holds a capital letter past ASCII that Python lowers, such as `É`. While
+      both serve, the page and its `truncated` can differ by the replica that serves it
+      while a user erasure in the org is unfinished. Both builds read and write the same
+      rows, so a rollback needs no step, and the upgrade needs no operator step.
+      `tests/unit/test_record_conflicts_label_scope.py` and
+      `tests/unit/test_memory_changes.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1276. **The erasure fence leaves out the decision extractor's keys and typed records from
+      every read of stored history, and `memory.record.history` applies it** (no
+      migration, setting, stored form or wire field; `past_time.Fence.drops_writer`).
+      While an erasure of a person's words whose decision reach covers the namespace is
+      unfinished, or has finished since the read started, N's past-time memory reads that
+      judge keys after their statement (by key, by named version, a list and a ranked
+      read) answer each key of the extractor's identity (its agent with user and session
+      `-`) as one that never existed, as `memory.history` and `memory.changes` did on
+      N-1; N's `memory.record.query` with `known_as_of` or `as_of` drops each record of
+      that identity; and N's `memory.record.conflicts` leaves those records out of the
+      records a conflict row may quote, before its `LIMIT`: it sends the statement again
+      when the ledger read after it holds such an erasure, so such a request sends two
+      statements and reads the ledger twice. N's `memory.record.history` reads the ledger
+      after its statement on every request, one statement more than N-1 sends, and
+      serves and counts no version of a record whose writer the fence holds: a user
+      erasure's user's, the extractor's under such an erasure, and any under an erasure
+      that may cover the namespace. The past-time record statement, the record history
+      statement and its audience count select the record's writer (`identity_agent`,
+      `user_id`, `session_id`), which their rows already hold. N-1 serves those keys,
+      records, versions and conflict rows until the saga's steps delete them. While both
+      serve, those reads, the conflict page and its `truncated`, and a record history's
+      audience count can differ by the replica that serves them while such an erasure is
+      unfinished. Both builds read and write the same rows, so a rollback needs no step,
+      and the upgrade needs no operator step. `tests/unit/test_past_time_speaker_fence.py`,
+      `tests/unit/test_record_conflicts_label_scope.py`,
+      `tests/unit/test_record_query_per_writer.py` and
+      `tests/unit/test_record_reads_for_audience.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1277. **A draft records what its author's write decided about its address, and its publish
+      decides over the address from that record** (`548_document_draft_address.sql`;
+      `DraftRow.unserved_version`, `DraftRow.beside_version`; `drafts.DraftBatch.store`,
+      `writes._publish_under_claim`; no setting, no wire field). The migration adds
+      `unserved_version` and `beside_version` (both UInt64) to `loom.document_drafts`,
+      both defaulting to 0, with no sort-key change, so the `ALTER` changes metadata
+      alone. N stores both on every new draft version its author's write stores: the
+      version of the deleted row the write left under the draft's name when the row there
+      was one the author is not served, and the version of the live document under the
+      other name, one the author is not served, that the write would have removed with its
+      row. A retry of the author's open draft stores no version and keeps the record of
+      the one it repeats. N-1 reads drafts by named columns and never reads them, and a
+      draft version N-1 writes (a retry of the author's write, an outdating, a rejection,
+      a publish's `published` version) stores 0 in both. N publishes a draft that records
+      an address as at an address that holds nothing: a deleted row there no newer than
+      the recorded one is decided over as none, its lineage ended and its held rows
+      retired as private work, and the recorded version under the other name is removed
+      first, as private work, while it is still the live one there. N-1 publishes every
+      draft, and N a draft that records neither or over a row newer than the recorded one,
+      over the address as stored: the published row takes such a row's label and sticky
+      columns and builds on its parse record, and a document under the other name stays
+      live beside it. A draft that N-1 wrote again after N recorded its address keeps no
+      record, and N publishes it as N-1 does. N reads the target's legal holds for every
+      publish, before its claim and under it; N-1 reads them only when the publish drops
+      a source tag of a row there, so holds that cannot be read refuse a publish 503 on N
+      that N-1 lands. Where N's removal under the other name is refused (422
+      `row_key_held` under a hold, 409 for a head moved since), N refuses a publish that
+      N-1 lands; otherwise both builds answer it alike. A rollback keeps the columns, which
+      N-1 neither reads nor writes; no operator step is needed.
+      `tests/unit/test_hidden_head_draft_publish.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1278. **A check of a page's reads that could not verify inside private work marks the
+      answer the server's** (no migration, no setting, no stored form, no wire field;
+      `decision_targets.reader_view`, `reader_states`, `profile._refused_sets`,
+      `id_namespace._live_holders`). On N, the reader's check of a decision's namespace
+      in a page's marks read, a profile render's failed read of the collection limits and
+      a read by id's failed read of the soft-deleted namespaces keep their mark through
+      the private work around them (`fail_closed.keeping_unverified`). So
+      `knowledge.list`, `knowledge.synthesize`, `knowledge.inspect`, a parked page and a
+      search's page whose plan binds a mirror, `memory.stack` and `context.pack` whose
+      plan marks the request,
+      and `decision_mirror.collection_of_id`, which runs as private work in a read by id
+      of a per-item decision, count such a request as the server's failure in its ledger
+      row's `status_class` (the deployment's event views), where N-1 drops the mark and
+      counts it as answered. Both builds answer the same body and write the same data
+      rows: the mentor section of a `context.pack` reads the request's mark outside
+      private work alone, where both builds note it the same, so it does not differ. A
+      rollback needs no step. `tests/unit/test_decision_mark_reads.py`,
+      `tests/unit/test_profile_render_per_item.py` and
+      `tests/unit/test_per_item_decision_reads.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1279. **A completed namespace or namespace-list erasure tells an org admin the counts of
+      the erased namespaces' own rows where the state its run recorded shows none could be
+      hidden** (no migration, no setting, no wire field; `count_readers.cut_for`,
+      `count_readers.NAMESPACE_STEPS`, `count_readers.NAMESPACE_STORES`,
+      `count_state.with_recorded`, `count_state.recorded_again`,
+      `namespace_labels.may_hold_labelled_rows_now`; the key `count_state` of the ledger
+      row's `detail`). N records, before a namespace or namespace-list erasure's steps,
+      whether the org may hold a labelled row, read from the store, and the erased names
+      an org admin's own reach does not open by itself, and the run of N that completes the
+      saga records them again, stamped with its completion time. For a completed saga
+      whose state that run stamped, naming no labelled row, N answers `erasure.status` and
+      `erasure.request` to an org admin on its own token with no narrowed audience who
+      reads each recorded name with the rows and residue of the steps and stores of reach
+      `scope` (and `platform` for one who also wields `platform_admin`), the held documents
+      and the owner notices' documents; every other step `rows_affected` 0 with the note
+      `withheld`, every other store no `residue` or `rows`, the conversation step and
+      stores among them, `census` and `derived_outside_scope` null, and `counts_withheld`
+      true. Its `erasure.list` row keeps the residue, reversals and held documents and
+      answers `counts_withheld` false. A saga N-1 registered holds no state, and one a run
+      of N-1 completed holds none stamped with its completion time, since N-1 keeps the
+      `detail` it read: N answers both without counts, as rule 1265 says, for as long as
+      their rows are kept, and does the same for a state it could not record. While both
+      builds serve, N-1 ignores the key and answers such a receipt by its own rules: a
+      build without rule 1265 tells every caller the counts, and a build with rule 1265
+      tells a caller with a principal none. N's dashboard and `loom` CLI show each count N
+      tells, a hold's waiting documents included, and each store left out as withheld. A
+      dashboard N-1 served shows such a store as not counted without rule 1265 and as
+      withheld with it, where it also names a hold N counts beside withheld counts without
+      its documents. A rollback needs no step: N-1 ignores the key, and a saga it completes
+      tells N's org admin no count.
+      `tests/unit/test_erasure_admin_counts.py` and
+      `tests/unit/test_erasure_count_readers.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1280. **`memory.list`, `memory.proposals` and `memory.history` serve a `high` decision
+      without its people tags, and the filters, tag counts and reports named here keep it
+      under no person** (`549_sql_views_high_row_tags.sql`, which replaces two views and
+      stores nothing; no setting; no wire field added or removed; no stored row changes
+      shape). A decision's row carries one people tag per person key of its owner and of
+      its decision maker (`decision:owner:<key>`, `decision:maker:<key>`), whatever its
+      sensitivity. N serves the `tags` of a `high` row without them in `memory.list` (by
+      recency, by score and at another time) and in `memory.proposals` (`tags` and
+      `kept_tags`), and in `memory.history` on a version returned without its text of a
+      key with a `high` version. The migration replaces `sql_v1_memories` and
+      `sql_v1_memory_history` with the same columns, sources, scope and filters, their
+      `tags` selected without the people tags of a row the view serves as `high`, in the
+      history view on every version of a key with a `high` version. Every SQL user reads
+      the replaced views from the moment the migration applies, whichever build serves,
+      and a grant on a view stays. On N the `owner` and `decision_maker` filters of
+      `memory.list`, of its counts and of `decision.precedents` keep no `high` decision,
+      and neither does a `tags` filter of `memory.list`, today or at another time, or of
+      `memory.proposals` that names a people tag, a `memory.apply` filter whose `tags_any`
+      or `tags_all` names one, a copy rule whose conditions name one, or a
+      `governance.declassify` filter whose `tags` name one, on its dry run and on its
+      confirm; `memory.inspect`'s `top_tags`, `namespace.taxonomy`'s tags and an
+      `insights.query` report that reads the `tags` of `memory` count a `high` row under
+      no people tag; the worklist kind `decision_owner_inactive` counts and names no
+      `high` decision, and the review kind `owner_inactive` lists and counts none and is
+      named in no `high` decision's `kinds` or `review_kinds`, and the review kind
+      `owner_unadmitted` judges the owner of a `high` decision by its item's list at each
+      read, whether or not the owner left; and a memory webhook whose `require_tag` is a
+      people tag takes a write or a revision only when the change states a sensitivity
+      other than `high`. N-1 does not apply this rule, so until every replica runs N an
+      answer can differ by the replica that serves it. Both builds read the same stored
+      rows. Nothing is stored but the `namespace.taxonomy` answer the processes share,
+      which N keeps under a key of its own (`taxonomy.v4`, where N-1's is `taxonomy.v3`),
+      so neither build serves the other's. Rows a `memory.apply` preview of either build
+      listed are applied by key (`target.rows`) on both. A `governance.declassify` confirm
+      hashes the rows the build that serves it selects, so a confirm of a dry run the
+      other build answered can be refused with `preview_changed`, and the caller repeats
+      the dry run, as for a selection that changed. On N an accepted copy of a `high`
+      decision that a condition naming a people tag once matched counts among the copies
+      whose source stopped matching (`stopped_matching`). The process that makes a change
+      announces it to the webhooks, so a delivery follows the rule of the build that made
+      the change, and an event already queued is delivered by either build. On N a call
+      that names a person in one of the filters above reports no store figures (its
+      `Server-Timing` holds no statement count and no bytes read), and
+      [tasks and decisions](../features/tasks-and-decisions.md#who-decided-who-owns-it)
+      lists the other reads that report none. A pager that crosses builds follows, page by
+      page, the rule of the build that serves the page. A `cut.next` of a reply names the
+      digest of its rows (`reply_set`), which holds their tags, so a continuation of a
+      page one build cut may be served by the other with `set_changed: true` though no row
+      changed. A reader that needs the tags reads the decision by key (`memory.get`), an
+      audited read that serves them on both builds. The gauge
+      `loom.decision.owners_inactive` counts `high` decisions on both builds, and on both
+      the review queue lists them under its kinds `proposed_revision`, `returned`,
+      `unconfirmed` and `people_lead`, and its `participant_mine` and `participant_items`
+      take a `high` decision whose people tags hold a person key of the caller's own
+      identity, which no field of the call sets. A rollback needs no step: the replaced
+      views stay in place. The upgrade needs no operator step.
+      `tests/unit/test_decision_filters.py`,
+      `tests/unit/test_high_decision_people_local_ch.py`,
+      `tests/unit/test_high_decision_served_tags.py`, `tests/unit/test_past_time_read.py`,
+      `tests/unit/test_sql_views_high_row_tags.py`, `tests/unit/test_memory_webhooks.py`,
+      `tests/unit/test_decision_owners.py`, `tests/unit/test_proposals_listing.py`,
+      `tests/unit/test_memory_inspect.py`, `tests/unit/test_memory_apply.py`,
+      `tests/unit/test_copy_rule_conditions.py`, `tests/unit/test_insights_reports.py`,
+      `tests/unit/test_memory_for_file.py`, `tests/unit/test_bridge_rows_sql.py`,
+      `tests/unit/test_search_tiers_and_cited_entities.py`,
+      `tests/unit/test_declassify_select.py`, `tests/unit/test_review_queue.py`,
+      `tests/unit/test_review_queue_sql.py`, `tests/unit/test_review_queue_kinds.py`,
+      `tests/unit/test_review_queue_per_item.py`,
+      `tests/unit/test_decision_review_rights.py`,
+      `tests/unit/test_decision_trust_reviews.py` and
+      `tests/unit/test_tag_selector_census.py` check N's side; the mixed-version gate does
+      not check this rule.
+
+1281. **A decision version that leaves out a person's name its field refuses leaves out
+      the person's ref and basis with it** (no migration, setting or wire field; the
+      stored version, the tags of its row and what a read serves of it differ by build). A
+      `decision.outcome`, a `decision.review` correction and a narrowing's copy, written
+      over a stored record whose `owner` or `decision_maker` is a name its field refuses,
+      and an accept of a proposal whose record holds such a name, store the version on N
+      with the name, its `*_ref` and its `*_basis` `absent`: a read serves no such person
+      and the row carries no people tag of theirs. N-1 stores the name `absent` and keeps
+      the ref and the basis, so its reads serve the person from the ref, whose JSON holds
+      the name, and its row keeps the tags of the ref's person keys. A version N-1 stored
+      this way is read the same by both builds, the person served from its ref, until a
+      correction on N writes the next version: it reads the person back from the ref and
+      leaves out all three. An accept on either build writes its proposal's people in
+      place of the version's. A `decision.outcome` and a narrowing's copy on N over such a
+      version keep the ref it stores, since the name beside it is already `absent`. A name
+      the caller sends is judged by the write on both builds, and a ref or a basis its
+      field refuses leaves the name on both. `tests/unit/test_decision_restated_values.py`
+      and `tests/unit/test_decision_review_revisions.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1282. **A rewrite or a copy of a decision record writes a field the record stores
+      `unknown` or `rejected` again in that state, with its evidence id** (no migration,
+      setting or wire field; the field rows of a rewritten or copied record differ by
+      build). A record whose writer sent a field with the state `unknown` or `rejected`
+      beside a value holds the value in its JSON and a field row in that state with no
+      value. When a rewrite in place (such as an erasure's scrub, a review's restamp of
+      the people fields or a backfill) or a copy of a decision between the two stores of
+      its collection writes that record again and its change leaves the field's value as
+      stored, N writes the field row in the stored state with its evidence id and no
+      value, and keeps the value in the JSON; N-1 writes the row as `value` with the value
+      in its columns and no evidence id, so a `memory.record.query` filter on the field
+      matches a record whose writer stated none, and its served state reads `value`. A
+      value the change brings is written `value` with no evidence id on both builds. A
+      field the change empties, one stored in that state with no value, and one whose
+      stored value its field refuses, which both builds write null in the JSON, keep their
+      stored state on both, with the row's evidence id on N and none on N-1. A row N-1
+      rewrote to `value` stays so on N: N reads it as a value its writer stated, and no
+      pass turns it back. The Postgres head and the publish job of a rewrite take the same
+      rows on each build. `tests/unit/test_record_rewrite_stored_values.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
+1283. **A name whose first part holds a square bracket is keyed with that part whole and
       names a host only as an IPv6 address in brackets** (no migration; no stored form:
       the registry stores no key and no id). The rule is about an operator's entry whose
       remote `repo_key` reads no host from (a path, a `file://` URL, or any other text it

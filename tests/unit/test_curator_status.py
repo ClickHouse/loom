@@ -4263,6 +4263,8 @@ def _fact(n: int, key: str, status: str = "active", **kw: Any) -> str:
         "content_sha256": f"'{_sha(n)}'",
         "tombstoned_at": "now()" if kw.get("deleted") else "NULL",
         "pinned": str(int(bool(kw.get("pinned")))),
+        "label_set_id": str(kw.get("label", 0)),
+        "reach_removed": "[" + ", ".join(f"'{r}'" for r in kw.get("removed", ())) + "]",
     }
     return f"INSERT INTO loom.memory ({', '.join(cols)}) VALUES ({', '.join(cols.values())})"
 
@@ -6353,6 +6355,8 @@ _REMOVED = {"namespace": NS, "input_namespaces": [], "label_set_id": 0, "reach_r
 # Labels no reader can read: not a list, and an entry that names no namespace.
 _UNREADABLE = (_SHADOW, [{"label_set_id": _READ_SET}])
 _READS_SET = LabelScope(targets=(NS,), shadows={_SHADOW: (_READ_SET,)})
+# Reads the shadow's name, but under another label set than the one its rows carry.
+_OTHER_SET = LabelScope(targets=(NS,), shadows={_SHADOW: (_READ_SET + 1,)})
 _NO_SHADOW = LabelScope(targets=(NS,))
 _HIDES_REMOVAL = LabelScope(
     targets=(NS,), shadows={_SHADOW: (_READ_SET,)}, unheld={NS: (_REMOVAL,)}
@@ -6557,6 +6561,187 @@ async def test_the_decision_rows_of_people_carry_every_reopen() -> None:
         ("memory.proposal_reject", _id(1)),
         ("memory.proposal_reopen", _id(1)),
     ]
+
+
+def _over_the_tables(monkeypatch: pytest.MonkeyPatch, ch: LocalCH) -> None:
+    """The handler's reads over `ch`: the curator's statements, the status read of the
+    harmed ids and the revision read, with no knowledge report."""
+    monkeypatch.setattr(store, "_default_client", lambda: ch)
+    monkeypatch.setattr(run, "get_client", lambda: ch)
+    _gates(monkeypatch)
+
+    async def statuses_by_ids(
+        org: str, ns: str, ids: list[str], *, scope: Any
+    ) -> list[dict[str, Any]]:
+        return await reads.statuses_by_ids(org, ns, ids, scope=scope, ch=ch)
+
+    async def revisions_for(
+        org: str, ns: str, samples: list[dict[str, Any]], *, scope: Any, **kw: Any
+    ) -> dict[Any, dict[str, Any]]:
+        return await finding_evidence.revisions_for(org, ns, samples, scope=scope, ch=ch, **kw)
+
+    async def no_counts(org: str, ns: str) -> OpenReportCounts:
+        return OpenReportCounts(missing=0, incorrect=0, outdated=0, remove=0, oldest_at=None)
+
+    async def no_targets(org: str, ns: str, cap: int) -> ReportedTargets:
+        return ReportedTargets(targets=(), filled=False)
+
+    monkeypatch.setattr(curator_status, "statuses_by_ids", statuses_by_ids)
+    monkeypatch.setattr(curator_status, "revisions_for", revisions_for)
+    monkeypatch.setattr(curator_status, "open_report_counts", no_counts)
+    monkeypatch.setattr(curator_status, "reported_targets", no_targets)
+
+
+def _kept_copies(hidden: int) -> LocalCH:
+    """Three shared facts, each with a person's kept version in the shadow under the label
+    set `_READ_SET`, which holds the shared row's identity and id, and a pin of the
+    namespace's own with a `used` label. The shared row of fact 1 has 2 harm reports; the
+    kept versions of facts 1 and 2 have `hidden` harm reports and the kept version of the
+    pinned fact 3 `hidden` `used` labels."""
+    return LocalCH(
+        *MEMORY,
+        *USAGE,
+        ddl("agent_runs"),
+        ddl("namespaces"),
+        _fact(1, "harmed"),
+        _fact(1, "harmed", ns=_SHADOW, label=_READ_SET, version=2),
+        _fact(2, "kept-harmed"),
+        _fact(2, "kept-harmed", ns=_SHADOW, label=_READ_SET, version=2),
+        _fact(3, "idle-pin", pinned=True),
+        _fact(3, "idle-pin", ns=_SHADOW, label=_READ_SET, version=2),
+        _fact(4, "used-pin", pinned=True),
+        _usage(1, 2),
+        _usage(1, hidden, ns=_SHADOW),
+        _usage(2, hidden, ns=_SHADOW),
+        _event(4, "used", 1, 3),
+        _event(3, "used", hidden, 3, ns=_SHADOW),
+    )
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("hidden", [0, 5], ids=["no credit", "credited"])
+@pytest.mark.parametrize(
+    "scope",
+    [_OTHER_SET, _NO_SHADOW, _UNREAD, None],
+    ids=["another set", "no shadow set", "labels unread", "no caller"],
+)
+async def test_a_copy_the_caller_is_not_served_adds_no_credit(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope | None, hidden: int
+) -> None:
+    """Over the statements, the handler and `count_sections` under the same scope: fails
+    when a harm report or a `used` label on a person's kept version, which holds the shared
+    row's id under the shadow, counts for a caller whose label scope does not admit it.
+    The `flagged` list, a harm count and the unused pin then change with the kept version's
+    credits, and so do the counts `count_sections` returns, for no caller too, the scope a
+    pass reads under."""
+    _scoped(monkeypatch, scope)
+    _over_the_tables(monkeypatch, _kept_copies(hidden))
+    out = await _status(sections=["flagged", "unpin"])
+    assert out.flagged is not None and out.unpin is not None
+    assert [(i.code, i.memory_id, i.count) for i in out.flagged.items] == [
+        ("harm_reported", _id(1), 2)
+    ]
+    assert [(i.code, i.memory_id) for i in out.unpin.items] == [("unused_pin", _id(3))]
+    assert await curator_status.count_sections(ORG, NS, ["flagged", "unpin"], 20) == {
+        "flagged": (1, ""),
+        "unpin": (1, ""),
+    }
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("scope", "unavailable"),
+    [(_OTHER_SET, ""), (_READS_SET, codes.TOO_LARGE), (None, "")],
+    ids=["kept versions hidden", "kept versions served", "no caller"],
+)
+async def test_the_scan_cap_counts_only_the_harm_reports_the_caller_is_served(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope | None, unavailable: str
+) -> None:
+    """Over the statements, the handler and `count_sections` under the same scope, with a
+    scan cap of one fact: fails when the harm reports on a kept version the caller is not
+    served count toward the cap, which turns the `flagged` section into `too_large` for
+    that caller alone. With no caller, the scope a pass reads under, no kept version is
+    read."""
+    monkeypatch.setattr(store, "SCAN_CAP", 1)
+    _scoped(monkeypatch, scope)
+    _over_the_tables(monkeypatch, _kept_copies(5))
+    out = await _status(sections=["flagged"])
+    assert out.flagged is not None and out.flagged.unavailable == unavailable
+    listed = [] if unavailable else [("harm_reported", _id(1), 2)]
+    assert [(i.code, i.memory_id, i.count) for i in out.flagged.items] == listed
+    assert await curator_status.count_sections(ORG, NS, ["flagged"], 20) == {
+        "flagged": (len(listed), unavailable)
+    }
+
+
+# The rows behind a harm report and a `used` label, and the credits: on a person's kept
+# version of fact 1, on a row of the namespace that carries a removal, on a row whose
+# newest version alone carries one, and on an id with no row; and a `used` label under the
+# target's name for a row only the shadow holds, which counts for no row of the shadow.
+# `test_curator_usage_rows.py` reads the kept version under another set and by its person,
+# the unheld removal, and a harm report under the target's name.
+_CREDITS = {
+    "kept": (
+        _fact(1, "pin", pinned=True),
+        _fact(1, "pin", ns=_SHADOW, label=_READ_SET, version=2),
+        _event(1, "used", 2, 3, ns=_SHADOW),
+        _event(1, "harm", 3, 3, ns=_SHADOW),
+    ),
+    "removed": (
+        _fact(1, "pin", pinned=True, removed=[_REMOVAL]),
+        _event(1, "used", 2, 3),
+        _event(1, "harm", 3, 3),
+    ),
+    "revised": (
+        _fact(1, "pin", pinned=True),
+        _fact(1, "pin", pinned=True, version=2, removed=[_REMOVAL]),
+        _event(1, "used", 2, 3),
+        _event(1, "harm", 3, 3),
+    ),
+    "misnamed": (_fact(1, "pin", ns=_SHADOW, label=_READ_SET), _event(1, "used", 2, 3)),
+    "rowless": (_event(1, "used", 2, 3), _event(1, "harm", 3, 3)),
+}
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("rows", "scope", "counted"),
+    [
+        ("kept", _NO_SHADOW, False),
+        ("kept", _UNREAD, False),
+        ("kept", None, False),
+        ("removed", _READS_SET, True),
+        ("removed", _UNREAD, False),
+        ("revised", _READS_SET, True),
+        ("revised", _HIDES_REMOVAL, False),
+        ("misnamed", _READS_SET, False),
+        ("rowless", _READS_SET, False),
+    ],
+    ids=[
+        "kept version, no shadow set",
+        "kept version, labels unread",
+        "kept version, no caller",
+        "removal, held",
+        "removal, labels unread",
+        "removal on the newest version, held",
+        "removal on the newest version, unheld",
+        "under the target's name",
+        "no row",
+    ],
+)
+async def test_a_credit_counts_only_on_a_row_the_caller_is_served(
+    monkeypatch: pytest.MonkeyPatch, rows: str, scope: LabelScope | None, counted: bool
+) -> None:
+    """Over the statements: fails when a harm report on a row the caller is not served is
+    listed, or a `used` label on one tells the `unpin` section that usage is labelled in
+    the namespace. A credit counts for the newest version of the row of its id under the
+    name it was recorded under, and for no other; a scope whose label state could not be
+    read admits no labelled row."""
+    _scoped(monkeypatch, scope)
+    ch = LocalCH(*MEMORY, *USAGE, *_CREDITS[rows])
+    harmed = await store.harmed(ORG, NS, limit=50, ch=ch)
+    assert [(r["id"], int(r["harm"])) for r in harmed] == ([(_id(1), 3)] if counted else [])
+    assert await store.usage_labelled(ORG, NS, ch=ch) is counted
 
 
 # ---------------------------------------------------------------- the drafts decided
