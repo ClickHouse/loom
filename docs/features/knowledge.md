@@ -1839,7 +1839,8 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   cannot split, because a writer's own edit through `memory.update_by_id` would be lost,
   its copy's key holds another decision or the extractor holds no record of its
   versions, does not hold the copies: the answer's `decisions_left` note names it, by
-  reason (`edited: <key>; unread: <key>`), when the namespace's own rows leave it. It
+  reason (`edited: <key>; unread: <key>`), when the namespace's own rows leave it: one
+  whose split would lose such an edit is named `edited` whatever the mirror holds. It
   names no decision whose copy's key in the mirror holds another decision, nor one left
   waiting on a record at that key, which a rerun splits once the record lands, and
   neither does any later answer: which decisions those are turns on rows of the mirror
