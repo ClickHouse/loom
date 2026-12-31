@@ -30921,8 +30921,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_lineage_labels.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1170. **`cost.summary` joins a call's compute by the call tag the server minted for it**
-      (migration 543: `call_tag` on `loom.agent_events` and
+1178. **`cost.summary` joins a call's compute by the call tag the server minted for it**
+      (migration 544: `call_tag` on `loom.agent_events` and
       `loom.agent_events_private`, a `UUID` that reads the zero UUID where no tag was
       written; no wire field): N mints a call tag of 128 random bits for each call and
       each source turn, sends it as 32 hex digits, the third word of every statement's
