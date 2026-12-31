@@ -735,12 +735,11 @@ token, once, with the setup of every supported MCP client (`clients`) and where 
 
 - **What it reads.** `namespaces: "*"` (the default) reads every namespace and repository
   the person belongs to, now and after they join more, at their sign-in's role (`writer`
-  unless they are an org or platform admin), capped by their grant in each; it takes no
-  `role`, so for a read-only token list the namespaces with `viewer`. A namespace named
-  before `*` is where it saves, when it may write there; restricted namespaces it names
-  are read too, each with a
-  [grant of the token's own](#restricted-namespaces-classificationrestricted) capped at the
-  person's own grant there (a namespace they hold none on is refused). A restricted
+  unless they are an org admin), capped by their grant in each; it takes no `role`, so for a
+  read-only token list the namespaces with `viewer`. A namespace named before `*` is where
+  it saves, when it may write there; restricted namespaces it names are read too, each with
+  a [grant of the token's own](#restricted-namespaces-classificationrestricted) capped at
+  the person's own grant there (a namespace they hold none on is refused). A restricted
   repository includes its bound restricted tracker record for reading by default.
   Set `include_bound_trackers` to `false` on either mint route to omit that extra
   grant. **Connect an agent** does this for a repository. A list without `*`
@@ -933,11 +932,11 @@ after `loom login`, or with `create_token(personal=True)` on the session `loom.l
 stores. A token from `LOOM_API_KEY`, a file or a `/me#token=` link cannot make one.
 
 By default it reads what you read. With no namespaces named, or `*` among them (the
-dashboard's **Everything you belong to**), it covers every namespace you hold a grant
-on, now and later, at your sign-in's role (`writer` unless you are an org or platform
-admin), capped by your grant in each: it reads where you read and writes where you
-write, and the server rechecks your live grant on every request, so a grant you lose
-ends its reach there and one you gain extends it. It also searches your [connected
+dashboard's **Everything you belong to**), it covers every namespace you hold a grant on,
+now and later, at your sign-in's role (`writer` unless you are an org admin), capped by your
+grant in each: it reads where you read and writes where you write, and the server rechecks
+your live grant on every request, so a grant you lose ends its reach there and one you gain
+extends it. It also searches your [connected
 accounts](../architecture/document-sources.md#connected-accounts) live as you, and reads
 the live sources that read upstream as a person ([whom a leg runs
 as](../architecture/live-broker.md#whom-a-leg-runs-as)). Your sign-in session alone
@@ -952,14 +951,12 @@ account live. When it was asked on, the default, a server a release behind answe
 `not applied by this server: live_accounts`, and exits 1, and the SDKs raise
 `NotAppliedError` with the token in its `answer`. The token list does not show which one
 a token is: to change it, make a new token and revoke the old one.
-
-Unless you are an org or platform admin, it administers nothing you did not name. To let
-it manage a namespace's members, settings or erasure, name that namespace at `admin`
-(**Only what you choose** in the dashboard, `--namespace-role app=admin` on the command
-line), so a default token that leaks, or that a prompt injection steers, can neither
-grant, delete nor erase.
-An org or platform admin's sign-in gives a default token `admin`, which acts wherever
-they hold an admin grant; name the namespaces and roles to keep it narrower.
+Unless you are an org admin, it administers nothing you did not name. To let it manage a
+namespace's members, settings or erasure, name that namespace at `admin` (**Only what you
+choose** in the dashboard, `--namespace-role app=admin` on the command line), so a default
+token that leaks, or that a prompt injection steers, can neither grant, delete nor erase. An
+org admin's sign-in gives a default token `admin`, which acts wherever they hold an admin
+grant; name the namespaces and roles to keep it narrower.
 
 An admin's limits still hold. A restricted namespace is read only when the token names it
 and holds a grant there of its own, never above `writer`, and a collection only when its
@@ -1032,19 +1029,19 @@ restricted namespace of its org, with no grant there
 ([what an org admin reaches](../architecture/security.md#what-an-org-admin-reaches)).
 Anyone else decides it from a token the
 [restricted gate](#restricted-namespaces-classificationrestricted) admits at `admin`: one
-whose own role is `admin` or above and whose subject holds an admin grant there, such as
-the sign-in of a platform admin who administers it, or a token an operator mints in that
-admin's name (`loom mint-token --subject <admin> --org <org> --namespace-role <ns>=admin`).
-A `writer` sign-in cannot, and neither can a [delegated token](#delegated-tokens) (one
-with a creator: from `loom token create`, the dashboard or `admin/token.mint`, or a bot's
-under a consent or a [group consent](#group-consent-by-an-org-admin)), whose own role
-counts as `writer` at most there whatever its claim or the bot's roles say. So an admin of
-a restricted namespace who is no org admin asks any org admin of the org, or an operator, to
-decide its requests. The join's answer still names the namespace's admins by grant
-(`pending_admins`) and, when the server sends mail, emails them, saying that only a token
-whose own role there is admin decides the request. To a caller with no grant or request
-there the namespace answers as for an absent name, except a repository (a `code` directory
-row) whose rule resolves to `approval`, which takes their request.
+whose own role is `admin` or above and whose subject holds an admin grant there, such as a
+token an operator mints in that admin's name
+(`loom mint-token --subject <admin> --org <org> --namespace-role <ns>=admin`). A `writer`
+sign-in cannot, and neither can a [delegated token](#delegated-tokens) (one with a creator:
+from `loom token create`, the dashboard or `admin/token.mint`, or a bot's under a consent or
+a [group consent](#group-consent-by-an-org-admin)), whose own role counts as `writer` at
+most there whatever its claim or the bot's roles say. So an admin of a restricted namespace
+who is no org admin asks any org admin of the org, or an operator, to decide its requests.
+The join's answer still names the namespace's admins by grant (`pending_admins`) and, when
+the server sends mail, emails them, saying that only a token whose own role there is admin
+decides the request. To a caller with no grant or request there the namespace answers as for
+an absent name, except a repository (a `code` directory row) whose rule resolves to
+`approval`, which takes their request.
 
 A request waits for an admin of the namespace: `grants.pending_for_me` lists it to each of
 them on a token `grants.approve` admits there (not on a token whose role map does not name
@@ -1108,9 +1105,9 @@ read or write passes only when **all** hold:
    sign-in at once in the server process that made it and within
    `LOOM_ACL_WATERMARK_POLL_SECONDS` (1 s) in every other process;
 3. the token's own role there reaches the op's role, a
-   [delegated token](#delegated-tokens)'s (one with a creator) counting as `writer` at
-   most, so only a token with no creator, such as an org or platform admin's sign-in or a
-   token an operator mints, administers a restricted namespace;
+   [delegated token](#delegated-tokens)'s (one with a creator) counting as `writer` at most,
+   so only a token with no creator, such as an org admin's sign-in or a token an operator
+   mints, administers a restricted namespace;
 4. a live **direct** grant for the token's own subject reaches it (a service account does
    not inherit its creator's grant).
 

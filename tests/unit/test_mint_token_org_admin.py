@@ -78,8 +78,8 @@ def test_a_deployment_that_keeps_no_org_admins_mints_one_audited(
     monkeypatch: pytest.MonkeyPatch,
     _mint_offline: list[tuple[str, str]],
 ) -> None:
-    """Fails when that mode, whose only org-wide authority was a platform admin, has no way
-    to make an org admin once platform_admin reaches no content, or mints one unaudited."""
+    """Fails when that mode, which keeps no org admin rows and whose platform_admin reaches
+    no content, has no way to make an org admin, or mints one unaudited."""
     from server.observability import audit
 
     rows: list[tuple[str, dict[str, Any]]] = []

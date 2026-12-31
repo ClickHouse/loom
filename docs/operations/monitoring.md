@@ -533,22 +533,20 @@ The counts take only the sources every reader of their namespace sees,
 never a mirrored or a person's connected one. They are read under the same rule as the
 request counts, and `sources.read` answers in the same words; it is also `unread` when
 the caller's collection grants could not be read within
-`LOOM_READINESS_CHECK_TIMEOUT_S`. It leaves out the collections the caller holds no
-grant for, since an org admin reaches a collection only through a grant (a platform
-admin reads every one). A failing document source, a waiting channel or a held source
-partition is never an incident and never by itself makes `status` `degraded`: a revoked
-credential is its org's to rotate, a notice its org's to post, a partition's loss its
-org's to accept, and `status` stays Loom's own health. A source
-whose deletion clock is past its contract is: the
-`source_contract` incident above, read beside the failing sources and cached as long, under
-its own `LOOM_READINESS_CHECK_TIMEOUT_S`: a contract read that failed or ran past it is
-named in `degraded` on every answer that serves it, and the failing sources still answer.
-When the caller's collection grants, or whether it reads the org whole, could not be read,
-neither read runs and both are named there. The
-`knowledge_source_sync` worker becomes a `worker` incident after 3 failed passes in a
-row, like any worker. A pass fails when it fails outright (its source list or registry
-unread, or past its deadline), or when a leg of it fails for most of the orgs it
-serves, as
+`LOOM_READINESS_CHECK_TIMEOUT_S`. It leaves out the collections the caller holds no grant
+for, since an org admin reaches a collection only through a grant. A failing document
+source, a waiting channel or a held source partition is never an incident and never by
+itself makes `status` `degraded`: a revoked credential is its org's to rotate, a notice its
+org's to post, a partition's loss its org's to accept, and `status` stays Loom's own health.
+A source whose deletion clock is past its contract is: the `source_contract` incident above,
+read beside the failing sources and cached as long, under its own
+`LOOM_READINESS_CHECK_TIMEOUT_S`: a contract read that failed or ran past it is named in
+`degraded` on every answer that serves it, and the failing sources still answer. When the
+caller's collection grants, or whether it reads the org whole, could not be read, neither
+read runs and both are named there. The `knowledge_source_sync` worker becomes a `worker`
+incident after 3 failed passes in a row, like any worker. A pass fails when it fails
+outright (its source list or registry unread, or past its deadline), or when a leg of it
+fails for most of the orgs it serves, as
 [source failures and the worker's health](../features/knowledge.md#source-failures-and-the-workers-health)
 describes.
 

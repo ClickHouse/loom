@@ -498,11 +498,14 @@ def test_the_hosts_claim_says_where_to_post_it_with_no_public_url(
     ) in out
 
 
+_MINTS_ORG_ADMIN = "`loom mint-token --org <org> --subject <subject> --roles org_admin`"
+
+
 @pytest.mark.parametrize(
     ("cell_name", "authority", "argv", "named"),
     [
-        ("", "postgres", ("--subject", "ann"), "a platform admin (LOOM_PLATFORM_ADMINS) is"),
-        ("", "postgres", ("--claim",), "a platform admin (LOOM_PLATFORM_ADMINS) is"),
+        ("", "postgres", ("--subject", "ann"), _MINTS_ORG_ADMIN),
+        ("", "postgres", ("--claim",), _MINTS_ORG_ADMIN),
         ("eu-1", "postgres", ("--claim",), "pass --subject"),
     ],
 )
@@ -514,6 +517,9 @@ def test_the_host_refuses_where_it_keeps_no_rows_it_could_write(
     argv: tuple[str, ...],
     named: str,
 ) -> None:
+    """Fails when a refusal does not say what to do instead, or names a platform admin as
+    the org-wide authority of a Postgres deployment with no router: platform_admin counts at
+    no tenant check, and there an org admin holds org_admin on a token the host mints."""
     monkeypatch.setattr(settings, "cell", cell_name)
     monkeypatch.setattr(settings, "storage_authority", authority)
 
@@ -522,7 +528,9 @@ def test_the_host_refuses_where_it_keeps_no_rows_it_could_write(
 
     monkeypatch.setattr(org_cli, "run_connected", _no_connect)
     assert org_cli._cmd_admin_add(_parsed("--org", "acme", *argv)) == 2
-    assert named in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert named in err
+    assert "platform admin" not in err
 
 
 def test_the_command_takes_a_subject_or_a_claim_never_both_nor_neither() -> None:

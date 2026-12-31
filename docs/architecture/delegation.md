@@ -265,17 +265,17 @@ as missing.
 
 On a restricted namespace the gate also needs the token's own role at the role asked
 (`authz._check_restricted`), which for a delegation token is its role map's entry, counted
-at `writer` at most (`authz.restricted_own_role`): the most a person's sign-in carries
-there unless they are an org or platform admin. So no delegation token administers a
-restricted namespace, whatever its consent records. A person's consent records at most
-the role their sign-in reaches without an admin's office (`consent.offered`), but one
-approved while the namespace was standard keeps its role after the namespace is
-restricted, and a group consent records the bot's roles
-(`delegation.handle_admin_consent_set`), `admin` where an operator registered the bot at
-`admin`. The cap holds for every token with a creator, service-account and personal
-tokens too, and the listings that report such a token's role (`authz.delegated_role`,
-`grants.pending_for_me`, `namespace.list_mine`) count it the same way. A token an operator
-mints in an admin's name (`loom mint-token`) has no creator and keeps its own role there.
+at `writer` at most (`authz.restricted_own_role`): the most a person's sign-in carries there
+unless they are an org admin. So no delegation token administers a restricted namespace,
+whatever its consent records. A person's consent records at most the role their sign-in
+reaches without an admin's office (`consent.offered`), but one approved while the namespace
+was standard keeps its role after the namespace is restricted, and a group consent records
+the bot's roles (`delegation.handle_admin_consent_set`), `admin` where an operator
+registered the bot at `admin`. The cap holds for every token with a creator, service-account
+and personal tokens too, and the listings that report such a token's role
+(`authz.delegated_role`, `grants.pending_for_me`, `namespace.list_mine`) count it the same
+way. A token an operator mints in an admin's name (`loom mint-token`) has no creator and
+keeps its own role there.
 
 The token is served only where every call is gated by its grants: the op endpoint (over
 HTTP and MCP), downloads, uploads, the assistant's chat route and the task-watch stream,

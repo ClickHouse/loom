@@ -70,19 +70,19 @@ flowchart LR
   already used answers `COLLECTION_NAME_TAKEN`, saying whether a deleted collection held
   it, with a free name to use instead.
 - **Only grants open a collection**, and only one in the tree: a `col-` name that was
-  deleted, or never created, admits no one but a platform admin. A collection is known by
-  its name (`col-…`; the prefix is reserved: `namespace.register` and `namespace.restore`
-  refuse it), so `check_authorized` hands it to `server/auth/sharing.py` before any other
-  rule, with no read, but for the ops that administer access: an org admin's own token
-  passes those on a shared collection the tree holds, never on a personal one or a name in
-  no tree ([what an org admin reaches](security.md#what-an-org-admin-reaches)). A token's
-  namespace claim, an org admin role and the code-namespace rules open no collection to a
-  read or a write; a scoped or delegated token reaches one no further than its own claim
-  names it, and a delegated one no further than its creator's role there, read from the
-  creator's own grants, groups, `everyone` and `public` as the creator's own requests read
-  them ([security](security.md#tokens)). A token with an `ns_write` claim
-  writes no collection outside it (it holds `viewer` there at most), as on any namespace.
-  A platform admin passes, for operator erasure and export.
+  deleted, or never created, admits no one. A collection is known by its name (`col-…`; the
+  prefix is reserved: `namespace.register` and `namespace.restore` refuse it), so
+  `check_authorized` hands it to `server/auth/sharing.py` before any other rule, with no
+  read, but for the ops that administer access: an org admin's own token passes those on a
+  shared collection the tree holds, never on a personal one or a name in no tree
+  ([what an org admin reaches](security.md#what-an-org-admin-reaches)). A token's namespace
+  claim, an org admin role and the code-namespace rules open no collection to a read or a
+  write; a scoped or delegated token reaches one no further than its own claim names it, and
+  a delegated one no further than its creator's role there, read from the creator's own
+  grants, groups, `everyone` and `public` as the creator's own requests read them
+  ([security](security.md#tokens)). A token with an `ns_write` claim writes no collection
+  outside it (it holds `viewer` there at most), as on any namespace. `platform_admin` opens
+  none, and neither does a platform grant.
 - **Principals.** A request holds its subject, every group whose members include it, the
   agent its end-user token signs in, `everyone` and `public`. A grant names any of them: a
   login handle or email, an `sa:` service account, `user:<id>`, `group:<id>`,
@@ -472,31 +472,30 @@ audience in its `audience` argument, and a request that sends the header, a sess
 into a `loom_search` that names none is the caller's own, which a group, `everyone` or
 `public` audience never reads, so under such an audience the search is addressed, among
 the namespaces of its knowledge fan-out that both read, to the one named after the
-caller, else the first of them the caller reads by its own claims and grants rather than
-a platform or org admin's reach (`caller_home.first_home`), and is refused as having
-nothing to search when there is none. A `loom_fetch` of `items` that names no namespace,
-each item naming its own, is addressed to the first item's namespace both the caller and
-the audience read, asked in the gate's order, else the first item's, which the gate
-decides as any other: its refusal is the same whether or not the audience reads a
-namespace the caller does not. On the `assistant` toolset the connection sets the
-namespace, and no audience moves it. A grants-only bot's content read, which the gate
-refuses whatever it names, reads for no audience on either transport: its audience is
-not looked up, so no `audience_unresolved` tells it whether a group has a member or a
-person exists, and over MCP the audience does not address the call. The gate refuses it
-on the namespace it names or the one filled in, in the words of a namespace that does
-not exist (`AUTH_INSUFFICIENT`), never as having nothing to search. The person erasure's
-preview and export are refused 403 `grants_only` by name instead. A token pinned
-to one user's rows is served on any content read and on the download only under
-`user:<the person it reads as>`, spelled as the request names that person (the token's
-subject, or `X-Loom-On-Behalf-Of`); any other audience is refused `audience_user_rows`
-before it is looked up, so the refusal is the same whether whom it names exists. Another
-spelling of the same person, which only the directory could tell, is refused as well. A
-pinned token that reads as no person (an end-user token, a service account's token
-pinned with `--read-user-id`, or a caller acting for a person by attribution) is refused
-under every audience. A token bound to an audience gets its `initialize` and
-`server/discover` instructions without the caller's profile, and the primer's other
-surfaces (the `loom` prompt, `resources/read` and the `loom_activate` tool) refuse it
-with `audience_unsupported`: the primer is the caller's own. A bot registered with
+caller, else the first of them the caller reads by its own claims and grants rather than an
+org admin's reach (`caller_home.first_home`), and is refused as having nothing to search
+when there is none. A `loom_fetch` of `items` that names no namespace, each item naming its
+own, is addressed to the first item's namespace both the caller and the audience read, asked
+in the gate's order, else the first item's, which the gate decides as any other: its refusal
+is the same whether or not the audience reads a namespace the caller does not. On the
+`assistant` toolset the connection sets the namespace, and no audience moves it. A
+grants-only bot's content read, which the gate refuses whatever it names, reads for no
+audience on either transport: its audience is not looked up, so no `audience_unresolved`
+tells it whether a group has a member or a person exists, and over MCP the audience does not
+address the call. The gate refuses it on the namespace it names or the one filled in, in the
+words of a namespace that does not exist (`AUTH_INSUFFICIENT`), never as having nothing to
+search. The person erasure's preview and export are refused 403 `grants_only` by name
+instead. A token pinned to one user's rows is served on any content read and on the download
+only under `user:<the person it reads as>`, spelled as the request names that person (the
+token's subject, or `X-Loom-On-Behalf-Of`); any other audience is refused
+`audience_user_rows` before it is looked up, so the refusal is the same whether whom it
+names exists. Another spelling of the same person, which only the directory could tell, is
+refused as well. A pinned token that reads as no person (an end-user token, a service
+account's token pinned with `--read-user-id`, or a caller acting for a person by
+attribution) is refused under every audience. A token bound to an audience gets its
+`initialize` and `server/discover` instructions without the caller's profile, and the
+primer's other surfaces (the `loom` prompt, `resources/read` and the `loom_activate` tool)
+refuse it with `audience_unsupported`: the primer is the caller's own. A bot registered with
 `require_audience` gets each of these surfaces without its profile.
 
 The stored answer of a keyed call is kept for the audience it was answered for. A call
@@ -1032,21 +1031,20 @@ request there, or a member's request for a higher role, with a link to the page 
 shows the namespace. The email is sent once the grant's claim is released.
 `namespaces.login_emails` finds the account an admin's grant names, by handle or by a
 verified email, and each mailbox, as the limits below fold an address, gets one email.
-On a restricted namespace the email also says that the request is approved or declined
-only from a token whose own role there is admin: the sign-in of an org admin or platform
-admin, or a token an operator mints in the admin's name. The join counts every admin by
-grant there, since each decides on such a token, and the server cannot tell which of them
-signs in as an org admin: an org sign-in connection's admin group gives that role at
-sign-in and stores it nowhere.
-The same request again, or one made with no token, tells no one. At most four mailboxes
-are asked, the first in address order (one past its limit is not replaced by the next),
-one per mail thread, so no send queues behind another of the request and one request
-spends a bounded share of the org's hourly mail; any other admin sees the request in the
-dashboard. A request that reads its admins' addresses answers once its emails are sent or
-past `smtp_timeout_seconds`, held to a `mail` budget of 3,000 ms whether or not any admin
-holds one. It counts none of what finding whom to mail reads or writes, the attempts it
-records under the limits included, so its figures are the same whatever the other admins
-hold ([read cost](#read-cost)).
+On a restricted namespace the email also says that the request is approved or declined only
+from a token whose own role there is admin: an org admin's sign-in, or a token an operator
+mints in the admin's name. The join counts every admin by grant there, since each decides on
+such a token, and the server cannot tell which of them signs in as an org admin: an org
+sign-in connection's admin group gives that role at sign-in and stores it nowhere. The same
+request again, or one made with no token, tells no one. At most four mailboxes are asked,
+the first in address order (one past its limit is not replaced by the next), one per mail
+thread, so no send queues behind another of the request and one request spends a bounded
+share of the org's hourly mail; any other admin sees the request in the dashboard. A request
+that reads its admins' addresses answers once its emails are sent or past
+`smtp_timeout_seconds`, held to a `mail` budget of 3,000 ms whether or not any admin holds
+one. It counts none of what finding whom to mail reads or writes, the attempts it records
+under the limits included, so its figures are the same whatever the other admins hold
+([read cost](#read-cost)).
 
 A namespace with no live admin grant (registered by a first write, which writes no grant,
 or left by an erased account's revoked grants) has no admin to decide a request. Its
