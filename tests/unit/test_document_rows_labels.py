@@ -192,21 +192,40 @@ async def test_audit_list_serves_no_document_row_to_a_reader_whose_scope_hides_a
     assert all(_LEFT_OUT in sql for sql in log.statements)
 
 
+# Filters of one namespace's listing that admit no row of one document.
+_NO_DOCUMENT_ROW = {
+    "event_type": {"event_type": EDIT},
+    "term_kind": {"term_kind": "entity_type"},
+    "resolver_memory_ids": {"resolver_memory_ids": ["m-1"]},
+    "the org's own rows": {"namespace": "-"},
+}
+
+
+@pytest.mark.parametrize("filters", list(_NO_DOCUMENT_ROW.values()), ids=list(_NO_DOCUMENT_ROW))
 async def test_a_cut_listing_whose_filters_admit_no_document_row_is_not_marked(
+    viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch, filters: dict[str, Any]
+) -> None:
+    """Fails when a listing whose scope leaves a row out answers `documents_withheld`
+    though its filters admit no row of one document, so none was left out: another event
+    type, a vocabulary term, resolver memory ids, or `-`, under which no writer files such
+    a row. Decided from the input and the scope, as the mark of a listing that admits them
+    is; the statement still leaves those rows out."""
+    log = _installed(monkeypatch, await _written(monkeypatch, "hidden"))
+    _scoped(monkeypatch, hides={HOME, "-"})
+    out = await handler.handle_audit_list(AuditListInput(org=ORG, **{"namespace": HOME, **filters}))
+    assert out.documents_withheld is None
+    assert not {r.event_type for r in out.rows} & set(DOCUMENT_ROWS)
+    assert all(_LEFT_OUT in sql for sql in log.statements)
+
+
+async def test_a_cut_listing_of_one_document_event_is_marked(
     viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a listing of another event type answers `documents_withheld`: its filters
-    admit no row of one document, so none was left out. Decided from the input and the
-    scope, as the mark of a listing that admits them is."""
     _installed(monkeypatch, await _written(monkeypatch, "hidden"))
     _scoped(monkeypatch, hides={HOME})
-    other = await handler.handle_audit_list(
-        AuditListInput(org=ORG, namespace=HOME, event_type=EDIT)
-    )
     removed = await handler.handle_audit_list(
         AuditListInput(org=ORG, namespace=HOME, event_type=removal_audit.REMOVED)
     )
-    assert (_events(other.rows), other.documents_withheld) == ([EDIT], None)
     assert (removed.rows, removed.documents_withheld) == ([], True)
 
 

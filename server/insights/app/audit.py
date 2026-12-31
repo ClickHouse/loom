@@ -523,9 +523,12 @@ def _withheld(
     document (`per_document`) or left them out: true when it left them out and its filters
     admit such a row, null otherwise. Decided from the input and the scope alone: an
     `event_type` of another event, `resolver_memory_ids` or a vocabulary `term` admit none,
-    so nothing was left out."""
+    so nothing was left out, and neither does `-`, the org's own rows, under which no
+    writer files a row of one document (each files it under the document's namespace);
+    its statement still leaves them out."""
     admitted = (
-        (input.event_type is None or input.event_type in audit_repo.PER_DOCUMENT_EVENTS)
+        input.namespace != "-"
+        and (input.event_type is None or input.event_type in audit_repo.PER_DOCUMENT_EVENTS)
         and input.resolver_memory_ids is None
         and term is None
     )

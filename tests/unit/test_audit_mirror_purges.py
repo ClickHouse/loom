@@ -22,7 +22,7 @@ import pytest
 from loom import cli_audit
 
 from server.auth import authz
-from server.core import ch_params, label_scope
+from server.core import ch_params, label_scope, request_work
 from server.core.errors import AuthInsufficientError, CursorInvalidError, ValidationError
 from server.core.label_scope import LabelScope
 from server.insights.api.models_audit import (
@@ -368,6 +368,37 @@ async def test_a_mirror_the_scope_leaves_a_row_of_out_is_not_read_and_the_answer
     expected = {**_stored(store, FORGOTTEN, OLD_COPY), "namespace": NS, "mirror": True}
     assert (_answered(out), out.documents_withheld) == ([expected], True)
     assert _mirrors_read(store) and all(m == [FORGOTTEN] for m in _mirrors_read(store))
+
+
+@needs_clickhouse
+async def test_the_answer_notes_the_platform_access_of_the_whole_mirror_alone(
+    auth_on: None, store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A platform grant admits the caller on each mirror, which a real scope notes each
+    time a read takes it (`namespace_labels._note_taken`). MIRROR's scope leaves a row
+    out; FORGOTTEN's leaves none. Fails when the answer leaves a `namespace.platform_access`
+    row for MIRROR, whose rows it neither reads nor serves, or none for FORGOTTEN, whose
+    purge it serves."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        access = frozenset((org, t) for t in targets or ())
+        for pair in sorted(access):
+            request_work.note_platform_access(*pair)
+        unheld = {MIRROR: ("e-1",)} if targets == (MIRROR,) else {}
+        return LabelScope(targets=targets, unheld=unheld, platform_access=access)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    request_work.begin()
+    try:
+        with acting_as(PLATFORM):
+            out = await handler.handle_audit_mirror_purges(
+                AuditMirrorPurgesInput(org=ORG, namespace=NS)
+            )
+        noted = request_work.take_platform_access()
+    finally:
+        request_work._current.set(None)
+    assert (len(out.rows), out.documents_withheld) == (1, True)
+    assert noted == [(ORG, FORGOTTEN)]
 
 
 @needs_clickhouse
