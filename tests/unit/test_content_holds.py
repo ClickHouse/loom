@@ -684,6 +684,29 @@ async def test_an_org_a_move_between_cells_fences_keeps_its_holds_for_the_next_c
     assert (again.holds, again.erased) == (1, 1) and let_go.keys == []
 
 
+@pytest.mark.parametrize("before", [0, 1])
+async def test_the_release_leg_lets_go_of_no_hold_while_the_cell_gate_is_shut(
+    let_go: _LetGo, monkeypatch: pytest.MonkeyPatch, before: int
+) -> None:
+    """Fails when the release leg lets go of a hold while this process's gate is shut, when
+    its listing may be older than a move's fence, or marks the pass behind for the full page
+    it ends: the holds after the gate shut keep their keys for a pass whose gate is open."""
+    monkeypatch.setattr(settings, "content_hold_release_page", 2)
+    monkeypatch.setattr(content_holds.secrets, "randbits", lambda _bits: 0)
+    # The gate shuts before the walk, or once it took its first hold's leases.
+    shut = True
+    monkeypatch.setattr(org_registry, "gate_shut", lambda: shut and len(let_go.leased) >= before)
+    let_go.keys = [("acme", "team", 1), ("zeta", "docs", 1)]
+    result = content_holds.Released()
+    await content_holds.release_holds(result, FOREVER)
+    assert (result.holds, result.failed, result.left) == (before, [], False)
+    assert len(let_go.keys) == 2 - before and len(let_go.leased) == before
+    shut = False
+    again = content_holds.Released()
+    await content_holds.release_holds(again, FOREVER)
+    assert again.holds == 2 - before and let_go.keys == []
+
+
 async def test_a_page_of_holds_that_never_finish_leaves_the_later_holds_to_be_let_go(
     let_go: _LetGo, monkeypatch: pytest.MonkeyPatch
 ) -> None:

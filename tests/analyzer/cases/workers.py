@@ -28,14 +28,14 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.llm.cache import read_sql
     from server.memory.app import chunk_links as cl
     from server.memory.app import sensitivity_sweep as sw
-    from server.memory.app.reinforcement import reinforcement_lookup_sql
+    from server.memory.app.reinforcement import folds_by_memory_sql, reinforcement_lookup_sql
     from server.memory.store import integrity as ir
     from server.memory.store import sensitivity_sweep_sql as sweep_sql
     from server.memory.store.sweeps import entity_vectors_live_sql
     from server.memory.workers.orphan_vector_reconcile import orphan_identities_sql
     from server.memory.workers.usage_fold import (
         ACTED_STATEMENT,
-        FOLDED_FOR_STATEMENT,
+        FOLDED_STATEMENT,
         IDENTITY_STATEMENT,
     )
 
@@ -77,12 +77,13 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
         ),
         sw.HIGH_WITH_EMBEDDING_SQL,
         reinforcement_lookup_sql(),
+        folds_by_memory_sql(),
         REGISTRY_CLASS_SQL,
         entity_vectors_live_sql(),
         orphan_identities_sql(),
         ACTED_STATEMENT,
         IDENTITY_STATEMENT,
-        FOLDED_FOR_STATEMENT,
+        FOLDED_STATEMENT,
         RECOUNT_SQL,
     ):
         await ch.query_all(sql, {})

@@ -1810,6 +1810,11 @@ async def _retire_other_names(
     return counts
 
 
+# What a failure judging the summaries of versions a delete's caller is not served logs
+# where the request's diagnostics withhold lines (`diagnostics.log_apart`).
+_SUMMARIES_UNJUDGED_WITHHELD = "summaries of versions a request is not served were left unjudged"
+
+
 async def _delete_unserved(
     rows: Sequence[Any], asked: Any, *, judge: bool = True, beside: bool = False
 ) -> bool:
@@ -1881,6 +1886,7 @@ async def _delete_each_unserved(
             log_apart(
                 log,
                 logging.WARNING,
+                _SUMMARIES_UNJUDGED_WITHHELD,
                 "memory.delete: summaries of versions the caller is not served unjudged: %s",
                 error_summary(e),
             )
@@ -1897,6 +1903,7 @@ async def _judge_unserved_apart(row: Any) -> None:
         1,
         functools.partial(_judge_unserved_summaries, row),
         left="summaries of versions the caller is not served unjudged",
+        withheld=_SUMMARIES_UNJUDGED_WITHHELD,
     )
 
 
