@@ -1184,6 +1184,20 @@ def _check_offered(
         raise ValidationError(ERROR_COPY[why], reason=why)
 
 
+async def _head_reads(
+    memory_id: str, row: MemoryRow, collection: str
+) -> tuple[_ReviewReads, MemoryRow]:
+    """The reads a review of `row` decides on, made under the lease, and the head they
+    hold. The records, edges and source rights belong to the row selected before the
+    lease, so a head that is gone or sits under another name of the namespace's key (it
+    is another row) answers as a missing decision."""
+    reads = await _review_reads(row, collection)
+    head = reads.head
+    if head is None or _row_key(head) != _row_key(row):
+        raise _not_found(memory_id)
+    return reads, head
+
+
 async def _review(
     input: DecisionReviewInput, row: MemoryRow, actor: str, collection: str
 ) -> tuple[DecisionReviewOutput, decision_review_rights.ReviewRule]:
@@ -1197,12 +1211,7 @@ async def _review(
     (`_per_item_rights`); the answer comes with the rule that let the caller review it ('' for
     a decision of the namespace). A correction's dry run stores nothing, an upgrade record
     included, and answers once its checks pass (`_dry_correct`)."""
-    reads = await _review_reads(row, collection)
-    head = reads.head
-    # The records, edges and source rights above belong to the row selected before the
-    # lease: a head under another name of the namespace's key is another row.
-    if head is None or _row_key(head) != _row_key(row):
-        raise _not_found(input.memory_id)
+    reads, head = await _head_reads(input.memory_id, row, collection)
     action = input.action
     sha, active = await _checked_inputs(input, head)
     facts = row_facts(head, current_sha256=sha)
