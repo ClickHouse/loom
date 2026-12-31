@@ -32010,7 +32010,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       those records, which N-1 reads so. `tests/unit/test_restore_under_shadow.py` checks
       N's side; the mixed-version gate does not check this rule.
 
-1216. **A revision that sends content stores the writer's label joined with its row's**
+1218. **A revision that sends content stores the writer's label joined with its row's**
       (no migration, setting or wire field; the label a revised row stores, where it is
       stored, the audit receipt and the refusals of `memory.update`,
       `memory.update_by_id`, `memory.amend` and `memory.move` differ by build). On N a
