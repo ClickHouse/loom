@@ -447,7 +447,8 @@ async def test_a_row_wave_rolls_back_unless_every_name_landed(rows: FakeLeaseRow
 
 
 # The modules that address a lease table themselves instead of through
-# `server.core.leases`, each a KeeperMap key in both modes or no lease at all.
+# `server.core.leases`, each a KeeperMap key in both modes, no lease at all, or
+# an org move's or an org deletion's own work on the lease rows.
 _DIRECT_USERS = {
     "server/boot.py": "the boot's check that the KeeperMap table exists, and the `keeper` "
     "readiness check's read of a key no lease takes",

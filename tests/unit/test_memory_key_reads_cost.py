@@ -10,8 +10,8 @@ rows.
   every row of the namespace;
 - `reads.rows_at_keys` (FINAL, by key), `usage.newest_key_ids` (FINAL, by namespace and
   key, with and without a label condition), `usage.live_memories_by_key` (FINAL, the
-  newest live copy) and `private_notes.keys_held` (by key) answer the key's row and read
-  at most two of `memory_key_bloom`'s blocks of four granules;
+  newest live copy) and `private_notes.keys_held` (by key) answer the key's row and, on one
+  thread, read at most two of `memory_key_bloom`'s blocks of four granules;
 - on a table whose rows were stored before migration 542, the migration issues no mutation
   and builds nothing in the stored part, a part inserted after it has the index, and
   `scripts.ops.materialize_partitions` builds it in the stored part with one mutation; the

@@ -42,6 +42,15 @@ ROOT = Path(__file__).resolve().parents[2]
 SERVER = ROOT / "server"
 KINDS = ("copy", "org_deletion", "ch_only", "classification")
 
+# The sites that send the statement `grant_sql.org_links_sql` returns. The census below lists
+# the function and not its callers, so each is here with its kind.
+ORG_LINKS_CALLERS = {
+    "server/auth/reader_identity.py:<module>": "pg:server.auth.pg_sso_links.reader_rows_many",
+    "server/auth/sso_links.py:forget_account": "pg:server.auth.pg_sso_links.forget",
+    # VERIFIED_EMAIL_SQL, which only the ClickHouse statements read.
+    "server/core/grant_sql.py:<module>": "ch_only",
+}
+
 MOVED: dict[str, dict[str, str]] = {
     "audit_keys": {
         # _READ_SQL, every process's read of the table.
@@ -659,9 +668,27 @@ def test_every_site_naming_a_moved_table_is_listed() -> None:
         assert not stale, f"{table}: MOVED lists sites that no longer name it: {stale}"
 
 
-@pytest.mark.parametrize("table", sorted(MOVED))
+def test_every_caller_of_the_org_links_statement_is_listed() -> None:
+    """Fails when a site calls `org_links_sql` and names no Postgres function for it."""
+    found = {
+        f"{path.relative_to(ROOT).as_posix()}:{site}"
+        for path in sorted(SERVER.rglob("*.py"))
+        if "org_links_sql" in (text := path.read_text(encoding="utf-8"))
+        for site, node in _site_nodes(ast.parse(text)).items()
+        for call in ast.walk(node)
+        if isinstance(call, ast.Call) and _called(call) == "org_links_sql"
+    }
+    assert found == set(ORG_LINKS_CALLERS)
+
+
+def _called(call: ast.Call) -> str:
+    func = call.func
+    return func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+
+
+@pytest.mark.parametrize("table", [*sorted(MOVED), "org_links_sql"])
 def test_each_kind_is_known_and_each_postgres_function_exists(table: str) -> None:
-    for site, kind in MOVED[table].items():
+    for site, kind in (MOVED | {"org_links_sql": ORG_LINKS_CALLERS})[table].items():
         if not kind.startswith("pg:"):
             assert kind in KINDS, (site, kind)
             continue
