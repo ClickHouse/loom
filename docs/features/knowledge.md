@@ -7304,8 +7304,10 @@ every scope:
   summaries on. A summary stored without that `derived_from` link, because the link failed
   after the text was committed, is linked by the same look, up to 100 of them a look and
   each costing one document of the pass: its text is not written, embedded or asked for
-  again. A link that fails 24 times at one transcript revision is given up and logged,
-  until the summary is built from another revision. A new summary takes room under the
+  again. A link a person confirmed at a later transcript revision is left as it is. A
+  link that fails is tried again at most once an hour; after 24 tries at one transcript
+  revision it is given up and logged, until the summary is built from another revision. A
+  new summary takes room under the
   source's document bound and the org's documents limit as a new transcript does, and
   waits unread past either. Judging a meeting's summary costs one document of the sync
   pass's bound: a stored transcript's summary waits for a later turn once the pass is

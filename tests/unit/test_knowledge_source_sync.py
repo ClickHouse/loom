@@ -296,11 +296,12 @@ class _World:
         for d in sorted(copies, key=lambda d: d["source_uri"]):
             uri, built = d["source_uri"], int(d["transcript_revision"] or 0)
             transcript = self.docs[uri]["metadata"].get("source_transcript_uri", "")
+            linked, at = self.links.get(uri, ("", 0))
             if (
                 d["ingested_format"] == "meeting_summary"
                 and uri > after
                 and 0 < built <= live.get(transcript, 0)
-                and self.links.get(uri) != (transcript, built)
+                and not (linked == transcript and at >= built)
             ):
                 unlinked.append(
                     {
