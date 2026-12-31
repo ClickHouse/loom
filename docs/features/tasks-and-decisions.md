@@ -1204,14 +1204,17 @@ review records count toward its row's filters (`needs_evidence`, `participant_mi
 and `total` only where made on the version it is served or on another version of its row the caller's labels let them
 read, as every other read of the decision folds them ([where a decision came from](#where-a-decision-came-from)). A
 recorded decision is listed for its people, an owner or decision maker sent with no support (`people_lead`) or an owner
-who left, with `origin` `recorded` and no item or quote; proposed revisions belong to mined decisions. A mined row holds
-the quote the decision was mined from, the turns before and after it, its check flags, its confirmation and the review
-actions the caller may take. A viewer reads it. `total` counts the namespace's own decisions over every page, an upper
-bound since a page drops the rows its reviews settle, and on a collection the per-item decisions the mirror rows that
-page read admit, a floor that can change from page to page. `participant_items` counts the decisions from items the
-caller took part in, matched by their verified emails, verified aliases and person keys as for a confirm, those whose
-owner or decision maker is linked to the caller (the row's `decision:owner:` or `decision:maker:` tag holds a person key
-of one of their verified emails or verified aliases), and those the caller confirmed or corrected and did not withdraw.
+who left, with `origin` `recorded` and no item or quote; proposed revisions belong to mined decisions. A decision waits
+for `people_lead` or `returned` only by an active record the caller reads, judged by its own label and by its writer's
+memory row, as decision trust serves it: a record whose writer's row took a removal the caller does not hold after the
+record was written names neither kind, in the list, `total` or the worklist's count. A mined row holds the quote the
+decision was mined from, the turns before and after it, its check flags, its confirmation and the review actions the
+caller may take. A viewer reads it. `total` counts the namespace's own decisions over every page, an upper bound since a
+page drops the rows its reviews settle, and on a collection the per-item decisions the mirror rows that page read admit,
+a floor that can change from page to page. `participant_items` counts the decisions from items the caller took part in,
+matched by their verified emails, verified aliases and person keys as for a confirm, those whose owner or decision maker
+is linked to the caller (the row's `decision:owner:` or `decision:maker:` tag holds a person key of one of their
+verified emails or verified aliases), and those the caller confirmed or corrected and did not withdraw.
 `participant_mine`, `origin` (`meeting`, `chat`, `email`, `issue` or `document`, which leaves out the recorded
 decisions), `source`, `source_uri` (each of which also leaves out the recorded decisions), `has_check_flags` and
 `needs_evidence` narrow the list, and `include_quotes` adds up to five other quotes of each decision.
