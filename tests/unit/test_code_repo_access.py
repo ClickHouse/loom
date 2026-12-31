@@ -26,6 +26,7 @@ from server.settings import settings
 from server.tracker.app import binding
 from tests.unit.claims_fake import MemoryClaims
 from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public, unfiltered_lines
+from tests.unit.principals import acting_as, principal
 
 
 @pytest.fixture(autouse=True)
@@ -41,6 +42,10 @@ def _no_audience_grants(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 ORG = "clickhouse"
+
+
+def _maintainer(subject: str) -> Any:
+    return principal(org=ORG, namespaces=("*",), subject=subject, service_account=False)
 
 
 def _cfg(
@@ -261,17 +266,20 @@ async def test_set_access_writes_registry_and_directory_and_needs_confirm_to_wid
             }
         )
 
+    async def alone(org: str, subject: str, **_: Any) -> list[str]:
+        return [subject]
+
     resets: list[str] = []
     monkeypatch.setattr(reg, "refresh_db_repos", refresh)
     monkeypatch.setattr(reg, "read_registry", _registry_read)
     monkeypatch.setattr(reg, "upsert_access", upsert)
+    monkeypatch.setattr("server.auth.aliases.subject_aliases", alone)
     monkeypatch.setattr(
         "server.code.domain.index.repos.repo_for_namespace",
         lambda org, ns: cfg if ns == "code-weave" else None,
     )
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(nc, "reset", lambda: resets.append("reset"))
-    monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
     inp = CodeRepoSetAccessInput(
         org=ORG, namespace="code-weave", classification="standard", join_policy="open", confirm=""
     )
@@ -279,7 +287,8 @@ async def test_set_access_writes_registry_and_directory_and_needs_confirm_to_wid
         await h.handle_code_repo_set_access(inp)
     assert e.value.to_detail()["code"] == "CONFIRM_REQUIRED" and written == []
     inp.confirm = "code-weave"
-    out = await h.handle_code_repo_set_access(inp)
+    with acting_as(_maintainer("alice")):
+        out = await h.handle_code_repo_set_access(inp)
     assert written == [
         {"ns": "code-weave", "classification": "standard", "join_policy": "open", "by": "alice"}
     ]
@@ -360,7 +369,6 @@ async def test_set_access_on_a_removed_page_branch_writes_nothing(monkeypatch) -
     monkeypatch.setattr(reg, "read_registry", _registry_read)
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda o, n: cfg)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
-    monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
     inp = CodeRepoSetAccessInput(
         org=ORG, namespace="code-weave-dev", classification="restricted", join_policy="approval"
     )
@@ -435,7 +443,6 @@ async def test_set_source_writes_the_binding_state_and_the_override_is_read_firs
         raising=False,
     )
     binding.reset_overrides_for_tests()
-    monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
     assert (
         binding.tracker_namespace_for(ORG, "code-weave") == "tracker-clickhouse"
     )  # the config glob
@@ -699,7 +706,6 @@ async def test_restricting_a_page_branch_revokes_the_copy_a_sibling_gave_it(monk
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda org, ns: mine)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(nc, "note_restricted", lambda org, ns: None)
-    monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
     monkeypatch.setattr(h, "restrict_entry", lambda cfg: None)
     maintainers.reset_for_tests()
     inp = CodeRepoSetAccessInput(
@@ -765,7 +771,6 @@ async def test_a_page_branch_with_no_directory_row_gets_its_first_one(
     monkeypatch.setattr(reg, "upsert_access", upsert)
     monkeypatch.setattr(maintainers, "sync_quietly", sync)
     monkeypatch.setattr(h, "restrict_entry", lambda cfg: None)
-    monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
     monkeypatch.setattr(
         "server.code.domain.index.repos.repo_for_namespace",
         lambda org, ns: _cfg("code-weave-rc", classification=snapshot, source=source),
@@ -821,7 +826,6 @@ async def test_widening_needs_confirm_when_the_row_read_now_says_restricted(monk
     )
     ch = _CH({"org": ORG, "namespace": "code-weave", "classification": "restricted"})
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
-    monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
     with pytest.raises(ValidationError) as e:
         await h.handle_code_repo_set_access(
             CodeRepoSetAccessInput(
@@ -859,23 +863,35 @@ _STRAY = {
     "revoked_at": None,
     "granted_by": "repo-maintainers:code-weave-dev",
 }
+_OWN = {**_STRAY, "subject": "mallory", "granted_by": "alice"}
+_MALLORY = _maintainer("mallory")
+# An operator of another org, whose handle the member mallory of ORG shares.
+_OPS_MALLORY = principal(
+    "platform_admin", org="ops", namespaces=("*",), subject="mallory", service_account=False
+)
+_SPELLINGS = ["mallory", "mallory@corp.example"]
 
 
 @pytest.mark.parametrize(
-    ("rows", "allowed"),
+    ("caller", "rows", "allowed", "spellings"),
     [
-        ([_STRAY], False),  # a stray copy only
-        ([], False),  # the copy revoked since the gate passed: no live admin row left
-        ([_STRAY, {**_STRAY, "subject": "mallory", "granted_by": "alice"}], True),
-        ([{**_STRAY, "granted_by": "repo-maintainers:code-weave"}], True),  # an operator copy
+        (_MALLORY, [_STRAY], False, _SPELLINGS),  # a stray copy only
+        # the copy revoked since the gate passed: no live admin row left
+        (_MALLORY, [], False, _SPELLINGS),
+        (_MALLORY, [_STRAY, _OWN], True, _SPELLINGS),
+        # an operator copy
+        (_MALLORY, [{**_STRAY, "granted_by": "repo-maintainers:code-weave"}], True, _SPELLINGS),
+        # the operator is `platform:mallory` in ORG: the member's grant is not its own
+        (_OPS_MALLORY, [_OWN], False, ["platform:mallory"]),
     ],
 )
 @pytest.mark.asyncio
 async def test_only_an_own_admin_grant_widens_a_restricted_branch(
-    monkeypatch, rows: list[dict[str, Any]], allowed: bool
+    monkeypatch, caller: Any, rows: list[dict[str, Any]], allowed: bool, spellings: list[str]
 ) -> None:
     """A stray copy's holder could otherwise widen the branch before the next sync revokes
-    the copy, and keep it for good. Every spelling of the caller counts."""
+    the copy, and keep it for good. Every spelling of the caller counts, and only the
+    caller's: an operator of another org reads under its own spelling there."""
     from server.code.app import repo_admin as h
     from server.core.errors import AuthInsufficientError
 
@@ -901,17 +917,16 @@ async def test_only_an_own_admin_grant_widens_a_restricted_branch(
     class _Grants(_CH):
         async def query_all(self, sql, params=None):
             seen.append(params["subs"])
-            return [r | {"namespace": "code-weave-rc"} for r in rows]
+            held = [r for r in rows if r["subject"].lower() in params["subs"]]
+            return [r | {"namespace": "code-weave-rc"} for r in held]
 
     async def aliases(org: str, subject: str, **_: Any) -> list[str]:
-        return [subject, "Mallory@corp.example"]
+        # The directory ties the member's email to the member alone.
+        return [subject, "Mallory@corp.example"] if subject == "mallory" else [subject]
 
     monkeypatch.setattr("server.auth.aliases.subject_aliases", aliases)
-    monkeypatch.setattr(h, "current_auth", lambda: object())  # auth on
-    monkeypatch.setattr(h, "_require_same_org", lambda org: None)
     ch = _Grants({"org": ORG, "namespace": "code-weave-rc", "classification": "restricted"})
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
-    monkeypatch.setattr(h, "current_caller", lambda: ("mallory", ORG))
     widen = CodeRepoSetAccessInput(
         org=ORG,
         namespace="code-weave-rc",
@@ -919,14 +934,15 @@ async def test_only_an_own_admin_grant_widens_a_restricted_branch(
         join_policy="approval",
         confirm="code-weave-rc",
     )
-    if allowed:
-        await h.handle_code_repo_set_access(widen)
-        assert [t for t, _ in ch.inserts] == ["loom.namespaces"]
-    else:
-        with pytest.raises(AuthInsufficientError):
+    with acting_as(caller):
+        if allowed:
             await h.handle_code_repo_set_access(widen)
-        assert ch.inserts == []
-    assert seen == [["mallory", "mallory@corp.example"]]
+            assert [t for t, _ in ch.inserts] == ["loom.namespaces"]
+        else:
+            with pytest.raises(AuthInsufficientError):
+                await h.handle_code_repo_set_access(widen)
+            assert ch.inserts == []
+    assert seen == [spellings]
 
 
 def test_the_default_code_namespace_never_lands_on_a_member_branch(monkeypatch) -> None:
@@ -1111,7 +1127,6 @@ async def test_under_postgres_a_restriction_runs_every_step_then_waits_once(monk
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(nc, "note_restricted", lambda org, ns: steps.append("noted"))
     monkeypatch.setattr(h, "restrict_entry", lambda c: steps.append("host mirror"))
-    monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
     inp = CodeRepoSetAccessInput(
         org=ORG,
         namespace="code-weave",

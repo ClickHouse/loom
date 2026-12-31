@@ -67,7 +67,10 @@ SAID: dict[str, Any] = {
 
 def _field_rows(record: dict[str, Any]) -> dict[str, StoredField]:
     """The field rows a stored write of `record` holds, by field: each value's text."""
-    return {name: StoredField(str(value), "value", None) for name, value in record.items()}
+    return {
+        name: StoredField(str(value), "value", None, "string", 0.0, False)
+        for name, value in record.items()
+    }
 
 
 @dataclass
@@ -252,6 +255,28 @@ async def test_the_erasure_form_completes_over_a_value_a_refused_write_left(
     assert rows["owner_ref"] == ("value", _ref([]), 0.0, False)
     assert sorted(rows) == sorted({*SAID, name})
     assert held.rows(GOOD)["confidence"] == ("value", "0.5", 0.5, True)
+    assert held.deleted == [([GOOD, OTHER], PKEYS)]
+
+
+async def test_the_erasure_form_completes_over_a_text_python_cannot_parse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key holds a good record and one whose stored text Python cannot parse, with a
+    field row for each value. The erasure form rewrites both: the unparsed record is
+    written again with no value, its text an empty JSON object and each field row it held
+    `absent`, the good one loses the person's keys alone, and the lower rows of both go.
+    Fails when the unparsed text refuses the rewrite of the key's records, or when the
+    record is stored again with the text or a field row it held."""
+    held = _install(monkeypatch, SAID, _field_rows(SAID))
+    held.texts[OTHER] = _text(SAID)[:-1]
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(held.texts[OTHER])
+    assert await sd.restamp_kept(ORG, DECISION, [], person_keys=PKEYS) == 0
+    assert sorted(held.restamped) == [GOOD, OTHER]
+    _holds_no_key(held)
+    assert held.record(OTHER) == {}
+    assert held.rows(OTHER) == {name: ("absent", "", 0.0, False) for name in SAID}
+    assert held.record(GOOD) == {**SAID, "confidence": 0.5, "owner_ref": _ref([])}
     assert held.deleted == [([GOOD, OTHER], PKEYS)]
 
 

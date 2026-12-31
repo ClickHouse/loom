@@ -220,6 +220,34 @@ async def test_a_shares_dry_run_over_a_locked_row_is_refused_as_its_write_is(
     assert world.recorded == [] and world.superseded == []
 
 
+# Fails when the dry run of a share of a kept decision, or a kept row tagged a decision, in
+# the shadow answers a count the share's write refuses: a share revises the row where it is
+# stored, and a revision of a kind's row stored in a shadow is refused, so the dashboard
+# offers no Share on it.
+@pytest.mark.parametrize(
+    ("memory_type", "tags"), [("decision", []), ("fact", ["decision"])], ids=["kind", "tagged"]
+)
+async def test_a_shares_dry_run_of_a_kind_row_in_the_shadow_is_refused(
+    world: World,
+    unwritten: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    memory_type: str,
+    tags: list[str],
+) -> None:
+    from server.core.errors import LabelTooWideError
+    from server.memory.app import update
+
+    monkeypatch.setattr(update, "get_client", lambda: None)
+    unwritten["row"] = SimpleNamespace(**{**vars(_row()), "memory_type": memory_type, "tags": tags})
+    body = MemoryUpdateByIdInput(
+        org=ORG, memory_id="m-kept", per_item_outcome="labelled", dry_run=True
+    )
+    with pytest.raises(LabelTooWideError) as raised:
+        await update.handle_memory_update_by_id(body)
+    assert (raised.value.extra["cause"], raised.value.extra["namespaces"]) == ("record", [])
+    assert world.recorded == [] and world.superseded == []
+
+
 @pytest.mark.parametrize("sent", [None, 9000])
 async def test_a_share_keeps_the_rows_cap_unless_it_sends_one(
     world: World, sent: int | None
