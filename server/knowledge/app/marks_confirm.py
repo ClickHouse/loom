@@ -98,11 +98,14 @@ class ConfirmPlan:
 
 async def _sections(doc: DocumentRow) -> list[DocSection]:
     """The keyed sections of the live revision: its parse record's when that is current,
-    else the text keyed from the record (the one rule a parse keys by)."""
+    else the text keyed from the record (the one rule a parse keys by), or as over no
+    record when no parse carries on from it (`document_parses.left_behind`)."""
     with sequential_reads():
         rec = (await document_parses.records(doc.org, doc.namespace, [doc.source_uri])).get(
             doc.source_uri
         )
+    if rec is not None and not document_parses.carried_on(rec):
+        rec = None
     held = from_record(rec["sections"]) if rec is not None else []
     if document_parses.is_current(rec, content_sha256=doc.content_sha256, version=doc.version):
         return held

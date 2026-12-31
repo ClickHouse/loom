@@ -33,7 +33,7 @@ from server.core.vectors import codes_state
 from server.embedding import get_embedder
 from server.identity.app.namespace_autoregister import ownerless_advisory
 from server.identity.app.request_scope import request_scope
-from server.llm import customer
+from server.llm import customer, embedding_route
 from server.memory.api.models_common import proposal_next_hint
 from server.memory.api.models_crud import (
     MemorySetInput,
@@ -1681,9 +1681,12 @@ async def _set_decided(
     # Searchable: prepare the embedding too, validating its width before calling
     # the embedder. Memory commits before its embedding row is published.
     await codes_state.refuse_width("memory_embeddings", get_embedder().dim)
-    if set_after_answer.answers_before_verdict(w):
+    if set_after_answer.answers_before_verdict(w) and not await embedding_route.holds_writes(
+        w.input.org
+    ):
         # An ordinary new memory, or under ClickHouse alone a key's next value: its vectors
-        # and verdict follow the answer.
+        # and verdict follow the answer. An org whose embedding route holds its text when it
+        # fails embeds first, so a held call refuses the write with nothing stored.
         return await finished(w, set_after_answer.insert_then_judge(w, ch, _cfg_task, embedder))
     await _set_embed(w, embedder)
 

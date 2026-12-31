@@ -45,7 +45,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Protocol
 
-from server.core.ch import query_tag, shared_context, statement_timeout
+from server.core.ch import query_tag, shared_context, statement_timeout, uncounted_in_request
 from server.core.ch_errors import error_code
 from server.core.ch_names import split_table
 from server.core.error_summary import error_summary
@@ -242,11 +242,16 @@ async def replicas(*, ch: _Reader | None = None) -> tuple[ReplicaStart, ...] | N
 
 
 async def _read_replicas(ch: _Reader) -> tuple[ReplicaStart, ...] | None:
-    """Read the replica list and keep the answer (`replicas`)."""
+    """Read the replica list and keep the answer (`replicas`). The read is of every replica,
+    so inside a request it is the request's private work (`ch.uncounted_in_request`)."""
     started = time.monotonic()
     found: tuple[ReplicaStart, ...] | None = None
     try:
-        with query_tag(REPLICAS_TAG), statement_timeout(_REPLICAS_WAIT_SECONDS):
+        with (
+            uncounted_in_request(),
+            query_tag(REPLICAS_TAG),
+            statement_timeout(_REPLICAS_WAIT_SECONDS),
+        ):
             rows = await on_every_replica(
                 ch,
                 REPLICAS_SQL,

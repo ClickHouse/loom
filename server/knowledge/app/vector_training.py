@@ -49,7 +49,15 @@ from typing import Final
 
 import numpy as np
 
-from server.core import ch, content_directory, file_lock, leases, rmt_carry, runtime_files
+from server.core import (
+    ch,
+    content_directory,
+    file_lock,
+    leases,
+    rmt_carry,
+    runtime_files,
+    tenant_pool,
+)
 from server.core.vectors.index import ivf
 from server.knowledge.domain import vector_lists
 from server.knowledge.domain.vector_lists import COARSE, FINE, UNTRAINED, Centres
@@ -107,8 +115,11 @@ def _models(entry: content_directory.Entry) -> list[str]:
 async def run(t: Trainer) -> None:
     """One training check of `t`'s slice and the trainings it starts, as a background task
     of the bucket: a failure is logged, and the next check, after a later batch, tries
-    again."""
+    again. It counts under the org's key in the pools' tenant reserve and sends no quota
+    key, as a writer's batch sends none: a content shard meters a select with one as that
+    org's search CPU."""
     ch.set_query_tag("content_training")
+    tenant_pool.set_key(t.entry.org)
     try:
         await check(t)
     except Stopped:

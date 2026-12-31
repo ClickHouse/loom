@@ -148,7 +148,11 @@ POSTGRES: Mapping[str, Table] = {
     "record_fields": Table("fenced", parent="records"),
     "shared_sources": Table("fenced", parent="shared_current"),
     # Values sealed under the cell's root, which the target opens only once re-sealed.
-    **_all("fenced", "code_repos knowledge_sources knowledge_source_push", rule="reseal"),
+    **_all(
+        "fenced",
+        "code_repos knowledge_sources knowledge_source_push org_embedding_endpoints",
+        rule="reseal",
+    ),
     **_all("fenced", "content_keys content_key_retirements", rule="reseal"),
     "content_key_wraps": Table("fenced", rule="reseal", parent="content_key_retirements"),
     # Rows naming objects in the cell's bucket, whose locations the copy rewrites. An
@@ -197,14 +201,14 @@ POSTGRES: Mapping[str, Table] = {
         "mcp_worker_accounts mcp_worker_approvals mcp_worker_enrollment_challenges "
         "mcp_worker_source_readers org_oidc_connections org_token_issuers",
     ),
-    # The content directory, its shard keys, its shards' restores and its mirrored sources'
-    # permission feeds: an org whose documents live in content shards, which a move does not
-    # carry.
+    # The content directory, its shard keys, its shards' restores and namespace moves and its
+    # mirrored sources' permission feeds: an org whose documents live in content shards, which
+    # a move does not carry.
     **_all(
         "refused",
-        "content_hold_keys content_hold_source_keys content_namespaces content_orgs "
-        "content_restores content_shards content_source_keys content_speaker_keys "
-        "permission_feeds",
+        "content_hold_keys content_hold_source_keys content_moves content_namespaces "
+        "content_orgs content_restores content_shards content_source_keys "
+        "content_speaker_keys permission_feeds",
     ),
     "content_warehouses": Table("cell", finder=_CELL),
 }
@@ -512,7 +516,12 @@ CLICKHOUSE: Mapping[str, Table] = {
     },
     **{
         f"loom.{n}": Table("fenced", rule="reseal")
-        for n in ("connected_accounts", "query_history_sources", "qa_sources")
+        for n in (
+            "connected_accounts",
+            "query_history_sources",
+            "qa_sources",
+            "org_embedding_endpoints",
+        )
     },
     **{f"loom.{n}": Table("fenced", rule="objects") for n in ("blob_uploads", "document_blobs")},
     **{
