@@ -21,6 +21,7 @@ from server.core.errors import (
     NotFoundError,
     PreconditionFailedError,
     ValidationError,
+    caller_text,
 )
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
@@ -239,20 +240,23 @@ def _resend(names: list[str]) -> str:
 
 async def _erase_own(org: str, own: list[str], actor: str, again: str) -> str:
     """Erase the person's own namespaces `own` in one erasure: its id, once it completed
-    (`_completed`). A failure before the erasure answered answers 503 ending with `again`,
-    and a refusal, such as its authorization's 403, as it is."""
+    (`_completed`). Any failure before the erasure answered answers 503 ending with `again`,
+    a refusal too: its authorization reads what `_refuse_unread` just read, so it refuses
+    only when that read changed, and a resend reads it again."""
     try:
         erased = await namespace_purge.erase_namespaces(
             org, own, requester=actor, external=True, answers_its_id=True
         )
     except Exception as e:  # re-raised as 503 naming the removal that finishes it
-        if isinstance(e, LoomServerError) and e.status_code < 500:
-            raise
         log.exception("person.remove: the erasure in org %s failed", log_value(org))
+        why, wait = "", 1
+        if isinstance(e, LoomServerError):  # written for the caller: its code, text and wait
+            why, wait = f" ({caller_text(e)})", e.extra.get("retry_after_s") or 1
         # The dashboard shows this message as it is, so it names no wire field.
         raise BackendUnavailableError(
-            f"the erasure of {', '.join(map(quoted_name, own))} failed before it answered, "
-            f"so the release after it did not run: {again}"
+            f"the erasure of {', '.join(map(quoted_name, own))} failed before it "
+            f"answered{why}, so the release after it did not run: {again}",
+            retry_after_s=wait,
         ) from e
     return _completed(erased.erasure_id, erased.status, again)
 
@@ -398,17 +402,22 @@ async def _refuse_unread(org: str, namespaces: list[str], again: str) -> None:
         return
     gate = authz.CachedGate(auth, org)
     for ns in namespaces:
-        unread = f"whether this caller reads {quoted_name(ns)} could not be read; {again}"
         try:
             shown = await org_wide_read_shows(gate, ns)
         except ClassificationUnavailable as e:
             raise BackendUnavailableError(
                 f"the repository registry could not be read; {again}", operation="code_repos"
             ) from e
-        except BackendUnavailableError as e:  # a grant map or the label state
-            raise BackendUnavailableError(unread) from e
+        except BackendUnavailableError:  # a grant map or the label state
+            # The 503 below drops the cause, so the log keeps it.
+            log.exception(
+                "person.remove: the read check of %s/%s failed", log_value(org), log_value(ns)
+            )
+            shown = None
         if shown is None:
-            raise BackendUnavailableError(unread)
+            raise BackendUnavailableError(
+                f"whether this caller reads {quoted_name(ns)} could not be read; {again}"
+            )
         if not shown:
             raise AuthInsufficientError(
                 f"the person's own namespace {quoted_name(ns)} is restricted: grant yourself "

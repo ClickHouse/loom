@@ -1203,8 +1203,7 @@ one more erasure id, released and followed by one more revocation; a shared one 
 email from them, so a retry of their handle no longer finds a namespace or a grant held
 under the email: each 503 of this round, from its grant pass and read on, and the 403 of a
 hidden namespace name a removal to send again for each spelling, in one letter case each: a
-removal finds its subject in any case. A refusal from the erasure's own authorization goes
-out as it is: a resend does not change it.
+removal finds its subject in any case.
 
 The spellings are those a verified email or a verified alias ties to the person
 (`aliases.verified_tie`), never one only an unverified email ties. A revocation by an
