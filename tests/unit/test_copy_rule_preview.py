@@ -410,13 +410,13 @@ async def _serves_team_set_7(org: str, targets: Any) -> label_scope.LabelScope:
 
 
 @needs_clickhouse
-async def test_a_copy_the_caller_does_not_read_answers_as_a_collision(
+async def test_a_copy_the_caller_does_not_read_is_no_copy_for_its_preview(
     preview: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The destination's shadow holds copies of label set 8, which the caller does not
-    read, and one of set 7, which it reads. Each copy still decides its candidate; the
-    caller is answered a collision with no id for an outcome a hidden copy decided, a write
-    over a hidden copy names no id, and no reason or count says what the hidden copy is.
+    read, and one of set 7, which it reads. A copy of set 8 is no copy for the caller's
+    preview: each of its candidates is `would_apply` with no id, as beside no copy, so no
+    reason or count says what the hidden copy is. The copy of set 7 decides its candidate.
     The audit row keeps that answer and carries the label of set 7 alone. Fails when the
     answer or the audit row names a hidden copy's id or state, in a row, a reason, a count
     or a label."""
@@ -441,22 +441,17 @@ async def test_a_copy_the_caller_does_not_read_answers_as_a_collision(
     )
     monkeypatch.setattr(label_scope, "_loader", _serves_team_set_7)
     out = await run()
-    collision = ("refused", "collision", "")
+    new = ("would_apply", "", "")
     assert {r.memory_key: (r.status, r.reason, r.target_memory_id) for r in out.rows} == {
-        "a/pending": collision,
-        "b/rejected": collision,
-        "c/removed": collision,
-        "d/copied": collision,
-        "e/diverged": collision,
+        **dict.fromkeys(hidden, new),
         "f/served-pending": (
             "noop",
             "pending",
             str(uuid.uuid5(uuid.NAMESPACE_URL, f"{TEAM}/f/served-pending")),
         ),
-        "g/edited-over-removed": ("would_apply", "", ""),
     }
     counts = (out.matched, out.would_apply, out.noop, out.refused, out.already_copied)
-    assert (counts, out.reasons) == ((7, 1, 1, 5, 0), {"collision": 5, "pending": 1})
+    assert (counts, out.reasons) == ((7, 6, 1, 0, 0), {"pending": 1})
     text = out.model_dump_json()
     for key in hidden:
         assert str(uuid.uuid5(uuid.NAMESPACE_URL, f"{TEAM}/{key}")) not in text
@@ -469,11 +464,11 @@ async def test_a_copy_the_caller_does_not_read_answers_as_a_collision(
     kept = ("matched", "would_apply", "noop", "refused", "already_copied", "reasons")
     assert {name: subject[name] for name in kept} == {
         "matched": 7,
-        "would_apply": 1,
+        "would_apply": 6,
         "noop": 1,
-        "refused": 5,
+        "refused": 0,
         "already_copied": 0,
-        "reasons": {"collision": 5, "pending": 1},
+        "reasons": {"pending": 1},
     }
     shadow = {"namespace": naming.shadow_of(TEAM), "input_namespaces": [], "reach_removed": []}
     assert subject[audit_label.FIELD] == [{**shadow, "label_set_id": 7}]
@@ -484,10 +479,10 @@ async def test_the_copy_that_answers_decides_what_the_caller_is_told(
     preview: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A copy a run wrote again under the other name keeps its id and leaves a tombstone
-    behind it. The live copy answers for the candidate, and whether the caller reads that
-    row decides the answer: a served copy over a hidden tombstone is named, and a hidden
-    copy over a served tombstone is a collision. Fails when the caller is judged by the
-    id, which both rows carry."""
+    behind it. Of the two, a row the caller does not read is no copy for it: a served copy
+    over a hidden tombstone answers for the candidate and is named, and beside a hidden
+    copy the served tombstone answers, `removed` while the source is unchanged. Fails when
+    the caller is judged by the id, which both rows carry, or a hidden copy answers."""
     served, hidden = "p/served-over-hidden-tombstone", "q/hidden-over-served-tombstone"
     preview.ch = LocalCH(
         *_setup(
@@ -503,7 +498,7 @@ async def test_the_copy_that_answers_decides_what_the_caller_is_told(
     out = await run()
     assert {r.memory_key: (r.status, r.reason, r.target_memory_id) for r in out.rows} == {
         served: ("noop", "pending", str(uuid.uuid5(uuid.NAMESPACE_URL, f"{TEAM}/{served}"))),
-        hidden: ("refused", "collision", ""),
+        hidden: ("refused", "removed", str(uuid.uuid5(uuid.NAMESPACE_URL, f"{TEAM}/{hidden}"))),
     }
 
 

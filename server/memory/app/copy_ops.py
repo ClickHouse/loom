@@ -13,8 +13,10 @@ import json
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
+from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from server.auth.context import current_auth
 from server.core import label_scope, naming, pg, pg_lease
 from server.core.datetimes import naive_utc_now
 from server.core.errors import AuthInsufficientError, ValidationError
@@ -36,13 +38,15 @@ from server.memory.api.models_lifecycle import (
 from server.memory.app import after_write, labels, pin_guard
 from server.memory.app.provenance import acting_actor
 from server.memory.domain import labels as label_rules
-from server.memory.domain import lock, protection, trust
+from server.memory.domain import lock, protection, review_policy, trust
 from server.memory.domain.copy_outcome import (
     Outcome,
     deciding_copy,
     outcome_with,
     source_exclusion,
+    without_hidden_copies,
 )
+from server.memory.domain.copy_rules import UNATTENDED_TRIGGERS
 from server.memory.domain.delete_marks import copied_trace, copy_rule_of, set_aside_marked
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.grounding import CITED
@@ -234,6 +238,28 @@ class Proposed(NamedTuple):
     everyone: bool = False
 
 
+def judged_as_served(trigger: str) -> bool:
+    """Whether a copy rule's call started by `trigger` judges the destination as its
+    caller is served it, so that a copy of a candidate the caller is not served is no copy
+    for it (`copy_outcome.without_hidden_copies`): a person's call, a preview or the
+    owner's run, which answers that person. A run with nobody present judges every copy: a
+    scheduled run has no caller, and a requested run's service account is no writer of the
+    run, which writes on the owner's standing, so its label scope would have each requested
+    run write again over every copy the account does not read, a rejected or accepted one
+    included. A call with auth off has no caller to hide a row from."""
+    return trigger not in UNATTENDED_TRIGGERS and current_auth() is not None
+
+
+async def caller_served(org: str, namespace: str) -> Callable[[Any], bool]:
+    """Whether the caller is served a row at a copy's identity in `namespace` or its
+    derived shadow, as a test of one stored row: the request's label scope of `namespace`
+    (`label_scope.admits`), which the run's evaluation read. A worker, and a request with
+    auth off, has no caller to hide a row from, and is served every row."""
+    if current_auth() is None:
+        return lambda _row: True
+    return partial(label_scope.admits, scope=await label_scope.scope(org, [namespace]))
+
+
 async def copy_one(
     read: MemoryRow,
     *,
@@ -255,8 +281,8 @@ async def copy_one(
     stored under `actor`, the rule's owner, and the audit row is written under
     `audit_actor`, the subject that asked for the run, with `trigger`, what started it.
     The one request state read here is the label scope of the destination the run's
-    evaluation read (`label_scope.scope`), which says whether the caller is served a
-    version the copy supersedes.
+    evaluation read (`caller_served`), which says whether the caller is served a copy at
+    the key.
 
     The source is read again in that scope: one that is gone, is another row than the
     one evaluated (another id, or the same id in another namespace), holds another text,
@@ -264,13 +290,18 @@ async def copy_one(
     label is computed from the source as the owner's copy (`labels.label_for_copy`): a copy
     that names a namespace is stored in the destination's derived shadow, its label
     entries first. The heads at the copy's identity under both names are read with
-    sequential consistency and judged again (`copy_outcome.outcome_with`), and the insert
-    holds the key to the head under the name it is stored in, so two runs at once write one
-    copy; a live version under the other name is superseded, as private work when the
-    caller is not served it (`labels.supersede_unserved`), so the run sends and counts
-    what it does with no such version; a run with no caller supersedes it as its own work.
-    A lock on a row the copy would replace answers `refused` with `held` beside that row.
-    The destination's blacklist, a label that cannot be stored and the fences of the insert
+    sequential consistency and judged again (`copy_outcome.outcome_with`), the owner's run
+    less the copies its caller is not served (`judged_as_served`), and the insert holds the
+    key to the head under the name it is stored in, so two runs at once write one copy. The
+    copy keeps the id of the source's undecided or rejected copy it replaces when the
+    caller is served that copy, and otherwise takes a new one, so no answer or audit row
+    names a copy the caller is not served. A live version under the other name is
+    superseded, as private work when the caller is not served it
+    (`labels.supersede_unserved`), so the run sends and counts what it does with no such
+    version; a run with no caller supersedes it as its own work. An accepted one, which
+    the caller is not served, stays live beside the copy: a proposal retires no fact. A lock
+    on a row the copy would replace answers `refused` with `held` beside that row. The
+    destination's blacklist, a label that cannot be stored and the fences of the insert
     funnel refuse by raising."""
     import server.memory.store as memory_repo
     from server.memory.app.blacklist_guard import enforce_on_insert
@@ -306,23 +337,33 @@ async def copy_one(
         keys, ch=ch, sequential=True, include_tombstoned=True
     )
     head, other = heads.get(keys[0]), heads.get(keys[1])
+    served = await caller_served(src.org, namespace)
     at_key = [h.model_dump() for h in (head, other) if h is not None]
+    if judged_as_served(trigger):
+        at_key = without_hidden_copies(src, at_key, served)
     copy = deciding_copy(src, at_key)
     outcome = outcome_with(src, at_key, copy)
     if outcome.status != "would_apply":
         return Proposed(outcome, copy)
     value = json.dumps(src.value)
     await enforce_on_insert(org=src.org, namespace=namespace, value=value)
+    # A proposal retires no fact: a live accepted version under the other name, which a
+    # judgement above leaves only when the caller is not served it, stays beside the copy.
+    beside = other is not None and other.tombstoned_at is None and review_policy.holds_fact(other)
     # A live head the copy replaces, under either name, is this source's undecided or
-    # rejected copy: the new row keeps its id, as a write to a held key does. The copy
-    # resets the lock columns, so it never lands over a locked row.
-    live = [h for h in (head, other) if h is not None and h.tombstoned_at is None]
-    replaced = live[0] if live else None
+    # rejected copy. The copy resets the lock columns, so it never lands over a locked row.
+    live = [
+        h for h in (head, None if beside else other) if h is not None and h.tombstoned_at is None
+    ]
     # A lock on the copy the write would replace decides the outcome, as the copy's state
     # does: the write is `held`, beside that row.
     locked = next((h for h in live if lock.refuses(h, "value")), None)
     if locked is not None:
         return Proposed(Outcome("refused", "held", str(locked.memory_id)), locked.model_dump())
+    # The new row keeps the id of the copy it replaces that the caller is served, as a write
+    # to a held key does; over a copy the caller is not served it takes a new one, as over
+    # none.
+    replaced = next((h for h in live if served(h)), None)
     memory_id = str(replaced.memory_id) if replaced is not None else str(uuid.uuid4())
     if labels.carries_label(label):
         await labels.record_write(src.org, namespace, label, actor=actor)
@@ -346,8 +387,8 @@ async def copy_one(
     # `exact`: the key is held to the head read, under the fences every memory insert
     # takes (a deleted value's refusal, an unfinished erasure, the review fence).
     await memory_repo.insert_versions_over_heads([row], [head], ch=ch, exact=True)
-    superseded = _superseded(label, other)
-    if superseded and label_scope.admits(other, await label_scope.scope(src.org, [namespace])):
+    superseded = [] if beside else _superseded(label, other)
+    if superseded and served(other):
         await labels.supersede_other_name(superseded, "memory.copy_rule.run")
     else:
         await labels.supersede_unserved(superseded, "memory.copy_rule.run")

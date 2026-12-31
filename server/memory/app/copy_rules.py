@@ -78,7 +78,7 @@ from server.memory.api.models_copy_rules import (
     MemoryCopyRuleSetOutput,
 )
 from server.memory.app.apply import _REFUSED_STATUS
-from server.memory.app.copy_ops import Proposed, copy_one
+from server.memory.app.copy_ops import Proposed, copy_one, judged_as_served
 from server.memory.app.copy_rule_standing import standing
 from server.memory.app.labels import hold_store_figures
 from server.memory.app.provenance import acting_actor
@@ -89,6 +89,7 @@ from server.memory.domain.copy_outcome import (
     deciding_copy,
     outcome_with,
     source_exclusion,
+    without_hidden_copies,
 )
 from server.memory.domain.copy_rules import (
     MAX_CANDIDATES,
@@ -688,11 +689,23 @@ async def evaluated(
     names who the run is for: the source is read in `scope`, each proposal is stored
     under `actor`, and each proposal's audit row is written under `audit_actor` with
     `trigger`. The request's label scope decides what the caller is answered of the
-    destination."""
+    destination: a preview and the owner's run judge it less the copies the caller is not
+    served, which are no copies for them (`copy_ops.judged_as_served`), and a run with
+    nobody present judges every copy and answers what one its caller is not served decided
+    as a collision (`_as_served`)."""
     org, namespace = str(stored["org"]), str(stored["namespace"])
     rule_id, source = str(stored["rule_id"]), str(stored["from_namespace"])
     judged = await _evaluate(
-        org, namespace, rule_id, source, conditions, dry_run=dry_run, scope=scope, now=now, ch=ch
+        org,
+        namespace,
+        rule_id,
+        source,
+        conditions,
+        dry_run=dry_run,
+        scope=scope,
+        caller_view=judged_as_served(trigger),
+        now=now,
+        ch=ch,
     )
     # Each outcome the evaluation judged, with the copy that decided it: the copy that
     # answers for the candidate, but for a new match and a deferral. An excluded candidate
@@ -919,13 +932,15 @@ async def _evaluate(
     *,
     dry_run: bool,
     scope: ReadFilters,
+    caller_view: bool,
     now: datetime,
     ch: Any,
 ) -> _Evaluation:
-    """The one evaluation a preview and a run share, reading the source in `scope`. A
-    run that would cover only a part of what the rule selects is refused before the
-    destination is read. A rule that holds `served_to` is refused before any statement
-    while read receipts are off, and otherwise keeps the candidates whose current
+    """The one evaluation a preview and a run share, reading the source in `scope`, and
+    judging the destination less the copies the caller is not served when `caller_view`
+    (`_outcomes`). A run that would cover only a part of what the rule selects is refused
+    before the destination is read. A rule that holds `served_to` is refused before any
+    statement while read receipts are off, and otherwise keeps the candidates whose current
     content enough readers besides the writer were served (`_served`). The destination's
     rows at the candidates' keys are read under both names whatever the caller reads, so
     the request's store figures are held back (`labels.hold_store_figures`)."""
@@ -988,7 +1003,7 @@ async def _evaluate(
     # The bound counts every undecided proposal of the rule, the ones the caller does not
     # read too, so an outcome shows it when the bound is full, as a write's draft limits
     # do; the answer counts only the ones the caller reads in `pending`.
-    judged, deciding = _outcomes(rows, excluded, held)
+    judged, deciding = _outcomes(rows, excluded, held, caller_view=caller_view)
     outcomes = _bounded(judged, MAX_PENDING - mine["undecided"])
     return _Evaluation(
         rows,
@@ -1086,11 +1101,18 @@ async def _propose(row: Any, judged: Outcome, **write: Any) -> Proposed:
 
 
 def _outcomes(
-    rows: list[Any], excluded: Sequence[str | None], held: list[dict[str, Any]]
+    rows: list[Any],
+    excluded: Sequence[str | None],
+    held: list[dict[str, Any]],
+    *,
+    caller_view: bool,
 ) -> tuple[list[Outcome], list[Mapping[str, Any] | None]]:
     """Each candidate's outcome, in candidate order, and the row of `held` that answers for
-    it (`deciding_copy`), None for none. Of two candidates with one key the first a run
-    would write keeps the key, and every later one collides with it."""
+    it (`deciding_copy`), None for none. With `caller_view` a copy of the candidate the
+    caller is not served is no copy (`copy_outcome.without_hidden_copies`): it answers for
+    nothing and holds the key against nothing, so the outcome is the one beside no such
+    copy. Of two candidates with one key the first a run would write keeps the key, and
+    every later one collides with it."""
     at_key: dict[str, list[dict[str, Any]]] = {}
     for h in held:
         at_key.setdefault(str(h["memory_key"]), []).append(h)
@@ -1103,6 +1125,8 @@ def _outcomes(
             deciding.append(None)
             continue
         rows_at_key = at_key.get(row.memory_key, [])
+        if caller_view:
+            rows_at_key = without_hidden_copies(row, rows_at_key, _admitted)
         copy = deciding_copy(row, rows_at_key)
         outcome = outcome_with(row, rows_at_key, copy)
         deciding.append(copy)
@@ -1112,6 +1136,12 @@ def _outcomes(
             taken.add(row.memory_key)
         outcomes.append(outcome)
     return outcomes, deciding
+
+
+def _admitted(row: Mapping[str, Any]) -> bool:
+    """Whether the caller's label scope of the destination admits `row`, as the read of
+    the rows at the candidates' keys says (`memory_repo.rows_at_keys`)."""
+    return bool(row["served"])
 
 
 def _row(row: Any, outcome: Outcome) -> CopyRuleRow:

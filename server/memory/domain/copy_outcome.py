@@ -2,15 +2,16 @@
 
 A selected memory is first checked against the rows a rule never copies
 (`source_exclusion`). One that passes is judged against the destination's rows at its
-key (`outcome_with`), beside the copy that answers for it (`deciding_copy`). The copy of
-a source memory is the destination's namespace-wide row under the source's key whose
-lineage names that memory, whoever made it: a rule's run and a copy made by hand are
-told apart nowhere.
+key (`outcome_with`), beside the copy that answers for it (`deciding_copy`); a caller's
+call judges them less the copies it is not served (`without_hidden_copies`). The copy of a
+source memory is the destination's namespace-wide row under the source's key whose lineage
+names that memory, whoever made it: a rule's run and a copy made by hand are told apart
+nowhere.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
@@ -85,6 +86,15 @@ def _is_copy_of(source: Any, held: Mapping[str, Any]) -> bool:
         and str(held.get("cross_promoted_from_memory_id") or "") == str(source.memory_id)
         and held.get("cross_promoted_from_namespace") == source.namespace
     )
+
+
+def without_hidden_copies[R: Mapping[str, Any]](
+    source: Any, rows_at_key: Sequence[R], served: Callable[[R], bool]
+) -> list[R]:
+    """`rows_at_key` as a caller judges them: less each copy of `source` the caller is not
+    served (`served`), which is no copy for its call, so the copy decides no outcome and
+    holds the key against none. Every other row stays, served or not."""
+    return [r for r in rows_at_key if served(r) or not _is_copy_of(source, r)]
 
 
 def deciding_copy(

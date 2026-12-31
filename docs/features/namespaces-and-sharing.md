@@ -979,7 +979,10 @@ match) and lists each one that is not already copied with a `status` and a `reas
 | `refused`     | `is_a_copy`        | The source memory is itself a copy from another namespace.                                   |
 
 A memory the destination already holds an unchanged copy of is counted in `already_copied`
-and not listed. A copy made with `memory.copy_to` counts as the rule's own. The answer
+and not listed. A copy made with `memory.copy_to` counts as the rule's own. A copy you are
+not served, such as one stored under a label you do not read, is no copy for your preview
+or run: the memory is judged as with no copy at its key, and a run proposes it under a new
+id. The answer
 holds keys, ids and content hashes of source memories, and no memory text. `pending` is
 the number of the rule's undecided proposals you read; the bound of 25 counts the ones you
 do not read too.
