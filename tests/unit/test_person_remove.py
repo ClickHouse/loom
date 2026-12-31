@@ -21,6 +21,7 @@ import pytest
 
 from server.auth import alias_rows, aliases, revocation, subject_revocation
 from server.auth.context import set_current_auth
+from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import mint_token, verify_token
 from server.core import org_admins
 from server.core.errors import (
@@ -61,6 +62,13 @@ _OWNED = [
 _KIM = ["kim", "kim@acme.example"]
 # The account last: its release clears the contact email a retry ties kim's address with.
 _OWN = ["personal-kim", "kim"]
+# What the 503 of a failed last revocation of kim names: a removal for each spelling, since
+# her account's release untied her email from her, and a platform admin's revocation.
+_RESEND = "send the removal again for each of 'kim', 'kim@acme.example'"
+_BY_PLATFORM_ADMIN = (
+    "if a removal answers 404, a platform admin revokes the spelling it was sent for in org "
+    "'acme' with loom revoke-token --subject --org"
+)
 
 
 class _Steps:
@@ -432,38 +440,81 @@ def test_an_erasure_from_the_window_that_did_not_complete_names_the_owner(steps,
     assert out.erased_namespaces == out.released == [new]
 
 
-def test_a_failed_release_in_the_second_round_still_revokes_after_it(steps, monkeypatch) -> None:
-    """The release of the own namespace the second read found fails: its 503 names the
-    namespace and the release that finishes it, and the revocation after it runs all the
-    same, as in the first round. Fails when the second round skips that revocation."""
-    new = "personal-kim-abc123"
-    steps.made = [(new, "kim")]
+def test_a_failed_release_in_the_second_round_names_the_owner(steps, monkeypatch) -> None:
+    """The window token's subject was kim's verified email, it was given two namespaces,
+    and the release of the first fails before it rewrote the row: the 503 names that
+    namespace, the release that finishes it and the email to send the removal again for,
+    and the revocation after it runs all the same, as in the first round. A removal of the
+    email then releases both: the second was erased but never released. Fails when the 503
+    says only to send the removal again, since a removal of kim no longer reaches them, or
+    when the second round skips that revocation."""
+    first, second = "personal-kim-abc123", "personal-kim-def456"
+    steps.made = [(first, "kim@acme.example"), (second, "kim@acme.example")]
     release = person_remove.release_claim
+    failed: list[str] = []
 
     async def release_claim(*, org: str, namespace: str, **kw: Any) -> Any:
-        if namespace == new:
+        if namespace == first and not failed:
+            failed.append(namespace)
             raise BackendUnavailableError("the release did not finish")
         return await release(org=org, namespace=namespace, **kw)
 
     monkeypatch.setattr(person_remove, "release_claim", release_claim)
     with pytest.raises(BackendUnavailableError) as e:
         _remove()
-    assert f"release of '{new}' in org 'acme' did not finish" in e.value.message
-    assert "/v1/admin/claim_release" in e.value.message
+    assert e.value.message.startswith(
+        f"the release of '{first}' in org 'acme' did not finish: send the removal again for "
+        f"'kim@acme.example', and unless its answer names '{first}' among the namespaces it "
+        f"released, release '{first}' with /v1/admin/claim_release"
+    )
     assert steps.changes()[-3:] == [
-        ("erase_namespaces", (new,)),
-        ("note", "person.remove", new),
+        ("erase_namespaces", (first, second)),
+        ("note", "person.remove", first),
         ("revoke", tuple(_KIM), "human:boss"),
     ]
     assert steps.names().count("revoke") == 3
+    steps.calls.clear()
+    assert _remove("kim@acme.example").released == [first, second]
+
+
+@pytest.mark.parametrize(
+    "unread", [None, ClassificationUnavailable("the repository registry could not be read")]
+)
+def test_a_read_check_from_the_window_that_fails_names_the_owner(
+    steps, monkeypatch, unread
+) -> None:
+    """The window token's subject was kim's verified email, and whether the caller reads
+    `personal-kim-abc123`, owned under it, could not be read: the 503 comes before its
+    erasure and names the email to send the removal again for, which erases and releases
+    it. Fails when the 503 says only to retry, since a removal of kim no longer reaches it."""
+    new = "personal-kim-abc123"
+    steps.made = [(new, "kim@acme.example")]
+    shows = person_remove.org_wide_read_shows
+
+    async def unread_shows(gate: Any, ns: str) -> bool | None:
+        if ns != new:
+            return await shows(gate, ns)
+        if unread is not None:
+            raise unread
+        return None
+
+    monkeypatch.setattr(person_remove, "org_wide_read_shows", unread_shows)
+    with pytest.raises(BackendUnavailableError) as e:
+        _remove()
+    assert e.value.message.endswith("; send the removal again for 'kim@acme.example'")
+    assert steps.changes()[-1] == ("grants.revoke", "kim@acme.example")
+    monkeypatch.setattr(person_remove, "org_wide_read_shows", shows)
+    steps.calls.clear()
+    out = _remove("kim@acme.example")
+    assert out.erased_namespaces == out.released == [new]
 
 
 def test_a_failed_last_revocation_in_the_second_round_names_the_spellings(
     steps, monkeypatch
 ) -> None:
-    """The revocation after the second round's release fails: the 503 names kim's spellings
-    and a platform admin's revocation, as the first round's does. Fails when the store's
-    error is answered as it is."""
+    """The revocation after the second round's release fails: the 503 names a removal for
+    each of kim's spellings and a platform admin's revocation, as the first round's does.
+    Fails when the store's error is answered as it is."""
     new = "personal-kim-abc123"
     steps.made = [(new, "kim")]
     fake = subject_revocation.revoke_spellings
@@ -476,7 +527,7 @@ def test_a_failed_last_revocation_in_the_second_round_names_the_spellings(
     monkeypatch.setattr(subject_revocation, "revoke_spellings", revoke_spellings)
     with pytest.raises(BackendUnavailableError, match="revocation after the release") as e:
         _remove()
-    assert "'kim', 'kim@acme.example' in org 'acme'" in e.value.message
+    assert e.value.message.endswith(f"{_RESEND}, and {_BY_PLATFORM_ADMIN}")
     assert steps.changes()[-1] == ("release", new)
 
 
@@ -505,10 +556,12 @@ def test_a_release_that_fails_still_ends_a_sign_in_before_it(steps, monkeypatch)
 
 
 def test_a_last_revocation_that_fails_names_who_ends_the_tokens(steps, monkeypatch) -> None:
-    """When the revocation after the release fails, the 503 names kim's spellings and a
-    platform admin's revocation: a retry finds no one once the release took all she held.
-    Fails when the store's error is answered as it is, which leaves the org admin no way
-    to end a token from a sign-in in between."""
+    """When the revocation after the release fails, the 503 names a removal for each of
+    kim's spellings and a platform admin's revocation of each that answers 404. Her
+    account's release untied her email from her, and she still owns `team-docs`: a removal
+    of kim revokes kim alone, and one of her email answers 404. Fails when the store's error
+    is answered as it is, which leaves the org admin no way to end a token from a sign-in in
+    between, or when the 503 names one removal, after which nothing revokes the email."""
     fake = subject_revocation.revoke_spellings
 
     async def revoke_spellings(org: str, names: list[str], **kw: Any) -> Any:
@@ -517,10 +570,14 @@ def test_a_last_revocation_that_fails_names_who_ends_the_tokens(steps, monkeypat
         return await fake(org, names, **kw)
 
     monkeypatch.setattr(subject_revocation, "revoke_spellings", revoke_spellings)
-    with pytest.raises(BackendUnavailableError, match="loom revoke-token") as e:
+    with pytest.raises(BackendUnavailableError) as e:
         _remove()
-    assert "'kim', 'kim@acme.example' in org 'acme'" in e.value.message
+    assert e.value.message.endswith(f"{_RESEND}, and {_BY_PLATFORM_ADMIN}")
     assert steps.names()[-1] == "release"
+    monkeypatch.setattr(subject_revocation, "revoke_spellings", fake)
+    assert _remove("kim").subjects == ["kim"]
+    with pytest.raises(NotFoundError):
+        _remove("kim@acme.example")
 
 
 def test_a_release_and_a_last_revocation_that_both_fail_name_both_steps(steps, monkeypatch) -> None:
@@ -548,9 +605,10 @@ def test_a_release_and_a_last_revocation_that_both_fail_name_both_steps(steps, m
         _remove()
     message = e.value.message
     assert "release of 'kim' in org 'acme' did not finish" in message
-    assert "unless its answer names 'kim' among the namespaces it released" in message
+    assert "unless a removal's answer names 'kim' among the namespaces it released" in message
     assert "/v1/admin/claim_release" in message
-    assert "revokes 'kim', 'kim@acme.example' in org 'acme' with loom revoke-token" in message
+    assert f"may still work: {_RESEND}; unless" in message
+    assert message.endswith(f"; and {_BY_PLATFORM_ADMIN}")
     assert steps.changes()[-1] == ("release", "kim")
 
 
