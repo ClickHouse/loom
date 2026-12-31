@@ -439,13 +439,14 @@ def _timed_row(key: str, sha: str, *, n: int, **columns: Any) -> dict[str, Any]:
 def test_evidence_for_reads_a_rows_state_and_time_from_its_columns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """On the table's own columns: an active row is listed under its content hash; a
-    superseded row under the hash of its content hash, the row that replaced it and the
-    day it became invalid; a superseded row that names neither under the day it was
-    updated; a row past its expiry or its stated validity is absent, and one with both
-    ahead is listed. Fails when the statement reads no state, reads the day from another
-    column than the first of `invalid_at`, `updated_at` and `created_at` the row holds,
-    or drops the test of a row's time."""
+    """On the table's own columns: an active or conflicted row is listed under its
+    content hash; a superseded row under the hash of its content hash, the row that
+    replaced it and the day it became invalid; a superseded row that names neither under
+    the day it was updated; a row past its expiry or its stated validity is absent, and
+    one with both ahead is listed. Fails when the statement reads no state, reads one
+    for a row that is not superseded, reads the day from another column than the first
+    of `invalid_at`, `updated_at` and `created_at` the row holds, or drops the test of a
+    row's time."""
     from server.core.label_scope import LabelScope
 
     past, ahead = "2020-01-01 00:00:00", "2099-01-01 00:00:00"
@@ -459,6 +460,7 @@ def test_evidence_for_reads_a_rows_state_and_time_from_its_columns(
         _timed_row("expired", H1, n=4, expires_at=past),
         _timed_row("ended", H1, n=5, valid_to=past),
         _timed_row("timed", H2, n=6, expires_at=ahead, valid_to=ahead),
+        _timed_row("both", H2, n=7, status="conflicted"),
     ]  # fmt: skip
     idents = [("n", str(row["memory_key"])) for row in rows]
     ev = _evidence_under(monkeypatch, LabelScope(targets=("n",)), rows, idents)
@@ -467,6 +469,7 @@ def test_evidence_for_reads_a_rows_state_and_time_from_its_columns(
         ("n", "old"): pure.row_sha256(H2, _STATE),
         ("n", "older"): pure.row_sha256(H1, " 2026-02-03"),
         ("n", "timed"): H2,
+        ("n", "both"): H2,
     }
 
 

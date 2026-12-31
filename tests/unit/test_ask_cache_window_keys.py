@@ -1459,18 +1459,23 @@ async def test_a_precedent_is_stored_when_the_window_holds_the_row_that_replaced
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("no_rows_beside_the_search")
 @pytest.mark.parametrize("read", ["after_retrieval", "before_retrieval"])
-@pytest.mark.parametrize("move", ["replaced_by_another_row", "successor_superseded", "superseded"])
+@pytest.mark.parametrize(
+    "move", ["another_day", "replaced_by_another_row", "successor_superseded", "superseded"]
+)
 async def test_a_stored_answer_is_synthesized_again_once_the_state_of_a_window_row_moves(
     fast_env: Any, move: str, read: str
 ) -> None:
     """A stored answer is served again only while each row of its window has the hash it
-    was stored with. `superseded`: a row of the window is superseded. The other two start
-    from a window of a superseded row and the row that replaced it:
-    `replaced_by_another_row`, the superseded row names another row, and
-    `successor_superseded`, the row that replaced it is superseded in turn. The same ask
-    is then synthesized again, by the read before retrieval and, once a write has marked
-    the namespace, by the check after it. Fails when a row of a window is compared by its
-    content hash alone."""
+    was stored with. `superseded`: a row of the window is superseded. The other three
+    start from a window of a superseded row and the row that replaced it: `another_day`,
+    the superseded row names another day, `replaced_by_another_row`, the superseded row
+    names another row, and `successor_superseded`, the row that replaced it is superseded
+    in turn. The same ask is then synthesized again, by the read before retrieval and,
+    once a write has marked the namespace, by the check after it. Under `another_day` the
+    window holds the row that replaced the superseded row, so the new answer is stored
+    over the precedent, with the hash of the superseded row's state on that day. Fails
+    when a row of a window is compared by its content hash alone, or a superseded row
+    without the day it names."""
     if move != "superseded":
         _a_replaced_row_and_the_row_that_replaced_it(fast_env)
     first = await _ask(include_superseded=True)
@@ -1478,6 +1483,8 @@ async def test_a_stored_answer_is_synthesized_again_once_the_state_of_a_window_r
     [stored] = fast_env.inserts
     if move == "successor_superseded":
         fast_env.hits[2] = _replaced("m7", "lives in Bergen", "m8")
+    elif move == "another_day":
+        fast_env.hits[1].superseded_at = "2026-02-03 00:00:00"
     else:
         by = "m7" if move == "superseded" else "m8"
         fast_env.hits[1] = _replaced("m2", "lives in Oslo", by)
@@ -1486,7 +1493,11 @@ async def test_a_stored_answer_is_synthesized_again_once_the_state_of_a_window_r
     again = await _ask(include_superseded=True)
     assert again.source == "synthesized"
     assert len(fast_env.llm.calls) == 2 and fast_env.searches == 2
-    assert fast_env.inserts == [stored]
+    if move == "another_day":
+        [_first, newest] = fast_env.inserts
+        assert newest["window_sha256"] == [H1, row_sha256(H2, "m7 2026-02-03"), "c" * 64]
+    else:
+        assert fast_env.inserts == [stored]
 
 
 @pytest.mark.asyncio
@@ -1525,8 +1536,10 @@ async def test_no_precedent_is_stored_over_a_window_key_the_read_answers_no_row_
     the same ask sent again is synthesized again. Fails when the store lists the pairs
     its read answered alone."""
     del prec_env.hashes["m2"]
+    degradations.begin()
     out = await _ask()
     assert (out.source, out.memory_keys) == ("synthesized", ["m1"])
+    assert degradations.current() == [], "no read of the ask fell back"
     assert prec_env.inserts == []
     again = await _ask()
     assert again.source == "synthesized" and len(prec_env.llm.calls) == 2
