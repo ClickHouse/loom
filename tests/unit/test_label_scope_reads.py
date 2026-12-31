@@ -1130,6 +1130,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     "server.knowledge.domain.docset:facet_sql": _FACET_TERM,
     "server.memory.app.evidence_transfer:read_chunks": _BUILDER,
+    "server.memory.store.curator:_read_rows": _BUILDER,
     "server.memory.app.evidence_transfer:read_admitted": (
         "reads the hashes of the chunks at a page's positions under the label condition "
         "the export took from label_scope for its page (`where`); it serves no row, the "
@@ -1358,6 +1359,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.reads:label_heads_by_identity_keys",
         ),
         _LABEL_HEADS,
+    ),
+    "server.memory.store.record_query:_hidden_by_writer": (
+        "the writers' rows in `loom.memory` that carry a removal the request's scope leaves "
+        "out, read to leave out the records they wrote (`record_history_start`, "
+        "`record_conflicts`): a decision statement that serves no memory row, and a row it "
+        "left out would serve a record its writer's removal hides"
     ),
     **dict.fromkeys(
         (

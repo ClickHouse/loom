@@ -123,7 +123,9 @@ async def list_conflicted(
         # too (`by_version`): a person's kept version shares the shared row's id, and a row
         # under the other name, one the caller may not read among them, can hold the same
         # id at the same version, so the fetch keeps one row per name and the match drops
-        # any not located. A name in the IN set instead would cost the set test about
+        # any not located. Two rows share a version only where each write took the version
+        # two above one row (`rows.version_over`), while that row's version was ahead of
+        # the writer's clock. A name in the IN set instead would cost the set test about
         # three times the time over the same rows read.
         fetch: dict[str, Any] = {
             "org": org,

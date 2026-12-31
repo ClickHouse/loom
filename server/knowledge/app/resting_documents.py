@@ -97,14 +97,22 @@ async def _known_resting(
     any of `keys` and that the caller may know of: reads of RESTING_COUNTED rows, then
     twice as many each time up to `document_links.NAMING_MAX`, each from the last
     document the one before read, until they hold that many or the rows end, so a
-    document the caller may not read takes no place among them."""
+    document the caller may not read takes no place among them. Each read's checks hold
+    what they note (`link_targets.notes_held`) and give it back for the documents up to
+    the last one counted, or for every document read while fewer are counted."""
     known: list[link_targets.Address] = []
     after: link_targets.Address | None = None
     take = RESTING_COUNTED
     while len(known) < RESTING_COUNTED:
         pages = await document_links.resting_pages(org, namespace, keys, limit=take, after=after)
-        readable = await link_targets.readable_rows(org, pages) if pages else set()
+        with link_targets.notes_held() as held:
+            readable = await link_targets.readable_rows(org, pages) if pages else set()
         known += [p for p in pages if p in readable]
+        # Every read before the one that holds the last document counted holds fewer, so
+        # it gives back every document, and that read those up to it: documents the caller
+        # may not read decide how far past it the read goes.
+        last = known[RESTING_COUNTED - 1] if len(known) >= RESTING_COUNTED else None
+        held.give_back(p for p in pages if last is None or p <= last)
         if len(pages) < take:
             break
         after, take = pages[-1], min(take * 2, document_links.NAMING_MAX)
