@@ -904,6 +904,32 @@ async def test_a_lock_or_a_pin_on_a_copy_the_owner_is_not_served_still_refuses_i
     assert (one.inserts, gone, one.proposed.decided_by["memory_id"]) == ([], [], mid("the-copy"))
 
 
+async def test_a_pin_on_a_copy_the_owner_is_served_refuses_its_proposal_by_name(
+    writes: Any, one: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The source's undecided copy of an earlier text, which the owner reads, is pinned.
+    The owner's run refuses the proposal over it, `held` with the copy's id, as it is
+    told of a lock on a copy it reads, and a scheduled run refuses it as well. Fails when
+    a run writes over the pinned copy, which the proposal's reset of the pin column would
+    undo, or answers the owner as for a copy it does not read."""
+    from server.memory.app import copy_ops
+
+    monkeypatch.setattr(copy_rules, "copy_one", copy_ops.copy_one)
+    writes.read = [_memory("a")]
+    writes.held = [
+        _held_copy(
+            "a", memory_id=mid("the-copy"), status="proposed", content_sha256=H2, tombstoned_at=None
+        )
+    ]
+    one.head = _held(status="proposed", content_sha256=H2, pinned=True)
+    out = await real()
+    assert [(r.memory_key, r.status, r.reason, r.target_memory_id) for r in out.rows] == [
+        ("a", "refused", "held", mid("the-copy"))
+    ]
+    scheduled = await one.copy(trigger="schedule", caller=None)
+    assert (scheduled, one.inserts) == (Outcome("refused", "held", mid("the-copy")), [])
+
+
 @needs_clickhouse
 async def test_a_copy_a_publication_request_lets_in_keeps_its_id_in_the_preview_and_the_write(
     preview: Any, one: Any, monkeypatch: pytest.MonkeyPatch
