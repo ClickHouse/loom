@@ -305,16 +305,18 @@ def _marked(monkeypatch: pytest.MonkeyPatch, hidden: bool) -> Read:
 
 
 # Each read that finds memories by their links or refs and then reads their heads, built
-# over a link or ref read that finds the hidden memory's row or none, and the answer it
-# gives in both worlds.
-CALLERS: dict[str, tuple[Callable[[pytest.MonkeyPatch, bool], Read], Any]] = {
-    "symbol lessons": (_symbol_lessons, []),
-    "path hints": (_path_hints, set()),
-    "memory.for_file links": (_for_file_links, {}),
-    "out-of-date marks": (_marked, ([], False)),
+# over a link or ref read that finds the hidden memory's row or none; the answer it gives
+# in both worlds; and the statements its request counts where nothing holds them back. The
+# links reads of a symbol's lessons, of a path hint and of `memory.for_file` take the links
+# of every memory namespace linked to the file, so they count in no figure of the request
+# (`ch.uncounted_in_request`) and those entries count the heads read alone; the ref read
+# of out-of-date marks counts beside its heads read.
+CALLERS: dict[str, tuple[Callable[[pytest.MonkeyPatch, bool], Read], Any, int]] = {
+    "symbol lessons": (_symbol_lessons, [], 1),
+    "path hints": (_path_hints, set(), 1),
+    "memory.for_file links": (_for_file_links, {}, 1),
+    "out-of-date marks": (_marked, ([], False), 2),
 }
-# The callers whose links read counts in no figure of the request.
-UNCOUNTED_LINKS = frozenset({"symbol lessons", "path hints", "memory.for_file links"})
 
 
 @pytest.mark.parametrize("name", sorted(CALLERS))
@@ -337,7 +339,7 @@ async def test_a_link_or_ref_of_a_hidden_memory_leaves_the_figures_as_none(
     `Server-Timing` and ledger row, with no store figures."""
     scope_of(scope)
     org_labels(possible)
-    make, answer = CALLERS[name]
+    make, answer, _ = CALLERS[name]
     figures = {}
     for hidden in (False, True):
         ch = _world(monkeypatch, hidden)
@@ -356,16 +358,15 @@ async def test_in_an_org_that_holds_no_labelled_row_a_caller_keeps_its_figures(
     """No row there is hidden from any reader, so the heads read after a link or ref read
     that finds a row counts, though it finds none, and so does the ref read. The links read
     of a symbol's lessons, of a path hint and of `memory.for_file` takes the links of every
-    memory namespace linked to the file and counts in no figure of the request in any org
-    (`ch.uncounted_in_request`): only its heads read counts."""
+    memory namespace linked to the file, so it counts in no figure of the request in any
+    org (`ch.uncounted_in_request`): those callers count their heads read alone."""
     scope_of(PLAIN)
     asked = org_labels(False)
-    make, answer = CALLERS[name]
+    make, answer, counted = CALLERS[name]
     _world(monkeypatch, False)
     found, timing, ledger = await _figures(make(monkeypatch, True))
     assert found == answer
-    counted = "1" if name in UNCOUNTED_LINKS else "2"
-    assert "ch;" in timing and ledger["out_ch_statements"] == counted
+    assert "ch;" in timing and ledger["out_ch_statements"] == str(counted)
     assert set(asked) == {ORG}
 
 
