@@ -139,12 +139,11 @@ async def prepare(input: MemoryUpdateByIdInput, existing: MemoryRow) -> Share:
     `personal_collection`); its items are within `write_label_max_items` (422
     `per_item_label_over_limit`, cause `share_width`); its label carries no person entry
     from an audience read (422 `audience_person_entry`).
-    Then, over any row, no version it replaces that the request is served is one a person
-    stands behind, as memory.set refuses (`protection_gate`); one it is not served is judged
-    by its own tombstone, after the answer (`finished`). The label set the next version of a
-    kept row carries is stored last, before the row. A row that carries items and no kept
-    entry is shared already: the share replaces what the other name still holds of its key,
-    and writes it again under its own label."""
+    Then, over any row, no version it replaces is one a person stands behind, as
+    memory.set refuses (`protection_gate`). The label set the next version of a kept row
+    carries is stored last, before the row. A row that carries items and no kept entry is
+    shared already: the share replaces what the other name still holds of its key, and
+    writes it again under its own label."""
     revised, item_set = await labels.revised_with_set(input.org, existing)
     if not (revised.kept or revised.items) or not await labels.serves(input.org, existing):
         raise NotShared()
@@ -165,8 +164,8 @@ async def prepare(input: MemoryUpdateByIdInput, existing: MemoryRow) -> Share:
         identity_of(existing), existing.memory_key, scope=WHOLE_NAMESPACE, own_actor=own
     )
     others = pair.others(existing.namespace)
+    await protection_gate.refuse_early(others, "text")
     replaced, hidden = pair.admitted(others), pair.hidden_of(others)
-    await protection_gate.refuse_early(replaced, "text")
     # A row shared already names no person: its answer is the caller's.
     person = revised.person or labels.request_person()
     resolved = await labels.shared_outcome(input.org, revised.home, revised.items, person)
@@ -194,10 +193,10 @@ def _refuse_unshareable(revised: RevisedRow, existing: MemoryRow) -> None:
 
 async def finished(share: Share, op: str) -> dict[str, Any]:
     """Once the shared version is stored: the key's versions under the other name retired,
-    those the request is not served after the answer, as the process's work
-    (`labels.supersede_hidden`), and the answer's per-item parts (`answer`)."""
+    those the request is not served as private work (`labels.supersede_unserved`), and
+    the answer's per-item parts (`answer`)."""
     await labels.supersede_other_name(share.replaced, op)
-    labels.supersede_hidden(share.hidden, op)
+    await labels.supersede_unserved(share.hidden, op)
     return answer(share)
 
 

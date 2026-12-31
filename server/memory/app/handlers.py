@@ -41,7 +41,7 @@ from server.core.ch import (
     query_step_tag,
 )
 from server.core.datetimes import naive_utc_now
-from server.core.diagnostics import private_work
+from server.core.diagnostics import log_apart, private_work
 from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
@@ -1526,17 +1526,17 @@ async def handle_memory_delete(
     instead of it when that user holds no row the caller is served, whether or not the
     client made the call on its own (`X-Loom-Read: automatic`). That row is a kept version,
     so it goes alone, as above. When the user holds no row the caller is served, the delete
-    also takes the versions of the user's key the caller is not served, as a delete of a
-    missing key does, and the kept row's removal judges the key, and the summaries that
-    cite it, once, as if they were gone. A delete made in process (the forget step of
+    first takes the versions of the user's key the caller is not served, as a delete of a
+    missing key does, so the kept row's removal judges the key, and the summaries that cite
+    it, once by what stays. A delete made in process (the forget step of
     memory.set_from_messages, a session's superseded procedures, memory.apply) reaches no
     kept row.
 
-    A version of the key the caller is not served, under either name, goes after the
-    answer, as the process's work (`labels.hidden_work`, `_delete_unserved`): the request
-    sends, counts and waits for what the same delete over none of them does, and judges
-    the summaries that cite the key as if those versions were gone. A delete that raises
-    leaves them for the next delete or keyed write of the key.
+    A version of the key the caller is not served, under either name, goes on the request
+    and before the answer, as private work (`_delete_unserved`): the request sends and
+    counts what the same delete over none of them does, and only its time grows with
+    them. No refusal judges such a version: one only a person may delete stays, unnamed,
+    and so does one whose removal fails, logged for the operator from no request.
 
     Every refusal (a 4xx: the head at another version, a lock, a row that is not the
     caller's, a memory only a person may delete) is raised before the first tombstone is
@@ -1605,8 +1605,8 @@ async def handle_memory_delete(
         # the versions the delete removes with the served one are its identity's.
         pair = await labels.key_pair(held_by, input.memory_key, scope=delete_scope, own_actor=own)
     if existing is None:
-        if expected_version is None:
-            _unserved_after(_Unserved(tuple(unserved), asked), judge=True)
+        if expected_version is None and unserved:
+            await _delete_unserved(unserved, asked)
         held = (
             ""
             if expected_version is not None
@@ -1618,28 +1618,16 @@ async def handle_memory_delete(
         assert_head_at(existing, expected_version)
     # Every refusal, of either row, before the first tombstone. The caller's own kept row
     # holds its person's kept entry (`_own_kept_row`): a kept version, which goes alone.
-    # The versions the caller is not served go after the answer: those under the other name
-    # beside the served one, or, where the user serves none, the user's.
-    hidden = (
-        _Unserved(tuple(unserved), asked)
-        if user_serves_none
-        else _Unserved(
-            pair.hidden_of(pair.others(existing.namespace, kept=served_kept)), existing, existing
-        )
-    )
-    removals = [
-        _Removal(
-            existing,
-            pair,
-            served_kept,
-            await _removable(existing, pair, kept=served_kept),
-            hidden,
-        )
-    ]
+    removals = [(existing, pair, served_kept, await _removable(existing, pair, kept=served_kept))]
     if kept_row is not None:
-        others = await _removable(kept_row, _ALONE, kept=True)
-        removals.append(_Removal(kept_row, _ALONE, True, others, _Unserved((), kept_row)))
-    done = await _tombstone_removals(removals, only_its_chunks=expected_version is not None)
+        removals.append((kept_row, _ALONE, True, await _removable(kept_row, _ALONE, kept=True)))
+    unserved_gone = False
+    if user_serves_none and unserved:
+        # Before the kept row's tombstone, so its removal judges the key by what stays.
+        unserved_gone = await _delete_unserved(unserved, asked, judge=False)
+    done = await _tombstone_removals(
+        removals, only_its_chunks=expected_version is not None, unserved_gone=unserved_gone
+    )
     return MemoryDeleteOutput(
         tombstoned=True,
         version=done[0][0],
@@ -1648,50 +1636,19 @@ async def handle_memory_delete(
     )
 
 
-class _Unserved(NamedTuple):
-    """Live versions of a key a delete leaves to the process, since its caller is not
-    served them (`_unserved_after`): their rows, the identity their removals are filed
-    under (the one the key was looked up under, or the served version), and the served
-    version the delete removed beside them, if any."""
-
-    rows: tuple[Any, ...]
-    asked: Any
-    beside: Any = None
-
-
-class _Removal(NamedTuple):
-    """One row a delete tombstones on the request (`_tombstone_key`): the row, its key's
-    pair, whether it is a kept version, the versions under the other name that go with it
-    (`_removable`), and the versions it leaves to the process (`_Unserved`)."""
-
-    row: Any
-    pair: Pair[Any]
-    kept: bool
-    others: list[Any]
-    hidden: _Unserved
-
-
-def _unserved_after(hidden: _Unserved, *, judge: bool) -> None:
-    """The removal of `hidden`'s versions after the answer, as the process's work
-    (`labels.hidden_work`, `_delete_unserved`), with the summaries that cite their key
-    judged there when `judge`, those the caller reads left as they are; without it, the
-    request judged them as if the versions were gone."""
-    rows, asked, beside = hidden
-    labels.hidden_work(
-        "memory.delete",
-        len(rows),
-        lambda: _delete_unserved(rows, asked, judge=judge, beside=beside),
-    )
-
-
 async def _tombstone_removals(
-    removals: Sequence[_Removal], *, only_its_chunks: bool
+    removals: Sequence[tuple[Any, Pair[Any], bool, list[Any]]],
+    *,
+    only_its_chunks: bool,
+    unserved_gone: bool,
 ) -> list[tuple[int, int, int]]:
-    """Tombstone each of `removals` in turn (`_tombstone_key`), and return each one's
-    version and counts. A refusal or a refused record met once an earlier row went (the
-    caller's own kept row's, after the served version) answers `_partly_removed`."""
+    """Tombstone each of `removals` (its row, its key's pair, whether it is a kept version,
+    and the versions under the other name that go with it) in turn (`_tombstone_key`), and
+    return each one's version and counts. A refusal or a refused record met once an earlier
+    row went (the caller's own kept row's, after the served version) answers
+    `_partly_removed`."""
     done: list[tuple[int, int, int]] = []
-    for row, row_pair, kept, others, hidden in removals:
+    for row, row_pair, kept, others in removals:
         try:
             done.append(
                 await _tombstone_key(
@@ -1700,7 +1657,7 @@ async def _tombstone_removals(
                     row_pair,
                     only_its_chunks=only_its_chunks,
                     kept=kept,
-                    hidden=hidden,
+                    unserved_gone=unserved_gone,
                 )
             )
         except Exception as e:
@@ -1711,20 +1668,21 @@ async def _tombstone_removals(
 
 
 async def _removable(existing: Any, pair: Pair[Any], *, kept: bool) -> list[Any]:
-    """The versions of `existing`'s key under the other name (`pair`) that the caller is
-    served and that a delete of it removes with it on the request, once every refusal of
-    the delete is raised: a lock, a row that is not the caller's, a memory only a person
-    may delete. Every other version stays when `existing` is a `kept` one. No refusal
-    judges a version the caller is not served: it goes after the answer, and one only a
-    person may delete stays there, unnamed (`_delete_unserved`)."""
+    """The versions of `existing`'s key under the other name (`pair`) that a delete of it
+    removes with it, once every refusal of the delete is raised: a lock, a row that is not
+    the caller's, a memory only a person may delete. Every other version stays when
+    `existing` is a `kept` one. No refusal or rule read judges a version the caller is not
+    served here: it goes with `existing` as private work, where one only a person may
+    delete stays, unnamed (`_retire_other_names`)."""
     _lock.assert_unlocked(existing, "delete", op="memory.delete")
     assert_own_row(existing, op="memory.delete")
     # Before the removal's record: replayed, it would delete a row this call may not.
     # A delete of a kept version removes that one alone: the shared version stays for
     # every other reader.
-    others = list(pair.admitted(pair.others(existing.namespace, kept=kept)))
-    await protection_gate.refuse_early([existing, *others], "delete")
-    return await protection_gate.left_to(others, "delete")
+    others = list(pair.others(existing.namespace, kept=kept))
+    served = pair.admitted(others)
+    await protection_gate.refuse_early([existing, *served], "delete")
+    return [*await protection_gate.left_to(served, "delete"), *pair.hidden_of(others)]
 
 
 async def _tombstone_key(
@@ -1734,59 +1692,67 @@ async def _tombstone_key(
     *,
     only_its_chunks: bool,
     kept: bool,
-    hidden: _Unserved,
+    unserved_gone: bool,
 ) -> tuple[int, int, int]:
     """Tombstone `existing` and `others` (`_removable`) inside the key's governance removal:
     the tombstone's version, and the summaries citing the key it retired and downgraded.
     A person's `kept` version takes only its own vectors and chunks while its key stays
-    live. The key, and the summaries that cite it, are judged as if the versions of
-    `hidden`, those the caller is not served, were gone: they go once the removal is in,
-    after the answer (`_unserved_after`), and stay when it raises."""
+    live. With `unserved_gone`, versions of the key the caller is not served went just
+    before and left the summaries to this removal (`_delete_unserved`), which judges each
+    once: every one when no version of the key stays, and otherwise, or when the removal
+    raises, those the caller is not served, as private work."""
     # The version is drawn here, right before the insert: the vector retire skips rows at
     # or above it, so the later it is drawn the fewer late vector writes it leaves live.
     version = version_over(existing)
-    # The record names this version; one of `others` with another id is named by a record
-    # of its own, written only when its tombstone goes (`_retire_other_names`).
-    async with _removal("memory.delete", existing, {"ids": [str(existing.memory_id)]}):
-        with _no_record_unless_sent():
-            await _write_tombstone_row(existing, version=version, refuse_value=True)
-        # A kept version deleted beside a live version of its key leaves the key's own
-        # state, its run ledger, its record and the summaries built from it, to that one.
-        key_live = kept and await _key_still_live(existing, hidden.rows)
-        try:
-            await _retire_followers(
-                existing,
-                version=version,
-                op="memory.delete",
-                only_its_chunks=only_its_chunks,
-                key_live=key_live,
-            )
-        finally:
-            # The tombstone is in: a retry finds no live row and returns found=False, so
-            # the event is recorded whatever fails while retiring what was derived from it.
-            if await webhooks.announce([("memory.tombstoned", memory_change(existing, version))]):
-                note_webhook_shape()
-        # A kept delete removes nothing else (`others` is empty).
-        tombstoned = downgraded = 0
-        if not key_live:
-            tombstoned, downgraded = await _retire_other_names(existing, others, hidden.rows)
-    # While the key stays live the request judged nothing, so their removal judges the
-    # summaries the caller does not read, as a delete of a missing key does.
-    _unserved_after(hidden, judge=key_live)
+    try:
+        # The record names this version; one of `others` with another id is named by a
+        # record of its own, written only when its tombstone goes (`_retire_other_names`).
+        async with _removal("memory.delete", existing, {"ids": [str(existing.memory_id)]}):
+            with _no_record_unless_sent():
+                await _write_tombstone_row(existing, version=version, refuse_value=True)
+            # A kept version deleted beside a live version of its key leaves the key's own
+            # state, its run ledger, its record and the summaries built from it, to that one.
+            key_live = kept and await _key_still_live(existing)
+            try:
+                await _retire_followers(
+                    existing,
+                    version=version,
+                    op="memory.delete",
+                    only_its_chunks=only_its_chunks,
+                    key_live=key_live,
+                )
+            finally:
+                # The tombstone is in: a retry finds no live row and returns found=False, so
+                # the event is recorded whatever fails while retiring what was derived from it.
+                if await webhooks.announce(
+                    [("memory.tombstoned", memory_change(existing, version))]
+                ):
+                    note_webhook_shape()
+            # A kept delete removes nothing else (`others` is empty).
+            tombstoned = downgraded = 0
+            if not key_live:
+                tombstoned, downgraded = await _retire_other_names(existing, others, pair)
+            elif unserved_gone:
+                # Those the caller reads stay, as the unserved versions' own removal leaves them.
+                await _judge_unserved_apart(existing)
+    except Exception:
+        if unserved_gone:
+            # A retry finds no unserved version, so the summaries they left are judged here.
+            await _judge_unserved_apart(existing)
+        raise
     return version, tombstoned, downgraded
 
 
-async def _key_still_live(existing: Any, leaving: Sequence[Any] = ()) -> bool:
+async def _key_still_live(existing: Any) -> bool:
     """Whether the key of `existing`, a kept version just tombstoned, still has a live
-    version under its target or the target's shadow, whoever it is stored under, other
-    than those `leaving` after the answer: the shared one every other reader reads. A
-    failed read answers that it has, so nothing the key still rests on is retired on a
-    guess."""
+    version under its target or the target's shadow, whoever it is stored under: the
+    shared one every other reader reads. A failed read answers that it has, so nothing
+    the key still rests on is retired on a guess."""
     import server.memory.store as memory_repo
 
     try:
         live = await memory_repo.live_source_keys(
-            existing.org, existing.namespace, [existing.memory_key], leaving=leaving
+            existing.org, existing.namespace, [existing.memory_key]
         )
     except Exception as e:  # noqa: BLE001 — the tombstone stands; the key's state stays
         log.warning(
@@ -1797,13 +1763,15 @@ async def _key_still_live(existing: Any, leaving: Sequence[Any] = ()) -> bool:
 
 
 async def _retire_other_names(
-    existing: Any, others: Sequence[Any], leaving: Sequence[Any]
+    existing: Any, others: Sequence[Any], pair: Pair[Any]
 ) -> tuple[int, int]:
-    """Tombstone `others`, the versions of the key under the other name than the deleted
-    `existing` that go with it, then judge the summaries that cite the key as if the
-    versions `leaving` after the answer were gone. One whose id the removal of `existing`
-    does not name goes in a removal of its own, filed as that one is, whose record goes
-    only with its tombstone."""
+    """Tombstone `others`, the versions of the key's `pair` under the other name than the
+    deleted `existing` that go with it: those the caller is served, then those it is not,
+    as private work (`_delete_unserved`), inside the removal of `existing`; then judge the
+    summaries that cite the key by what stays. One whose id the removal of `existing` does
+    not name goes in a removal of its own, filed as that one is, whose record goes only
+    with its tombstone. A failure over a served version raises once the rest is done:
+    reads would serve it next."""
     named = str(existing.memory_id)
 
     def removal(row: Any) -> AbstractAsyncContextManager[Any] | None:
@@ -1811,22 +1779,20 @@ async def _retire_other_names(
         return None if rid == named else _removal("memory.delete", existing, {"ids": [rid]})
 
     left: Exception | None = None
-    try:
-        if others:
+    if served := pair.admitted(others):
+        try:
             await tombstone_unannounced(
-                others,
+                served,
                 trace=DELETED_LABEL_TRACE,
                 op="memory.delete",
                 key_retired={existing.memory_type},
                 recorded=removal,
             )
-    except Exception as e:  # noqa: BLE001 — the summaries are judged whatever stays
-        left = e
+        except Exception as e:  # noqa: BLE001 — the summaries are judged whatever stays
+            left = e
+    await _delete_unserved(pair.hidden_of(others), existing, judge=False, beside=True)
     counts = await _retire_summaries(
-        existing,
-        op="memory.delete",
-        served=await _admits(existing.org, existing.namespace),
-        leaving=leaving,
+        existing, op="memory.delete", served=await _admits(existing.org, existing.namespace)
     )
     if left is not None:
         # Reads now serve that version: the caller deletes again. `existing` went, so the
@@ -1839,65 +1805,89 @@ async def _retire_other_names(
 
 
 async def _delete_unserved(
-    rows: Sequence[Any], asked: Any, *, judge: bool, beside: Any = None
-) -> None:
-    """Delete `rows`, live versions of a key the caller is not served, after the delete's
-    answer (`_unserved_after`), inside the key's governance removal, filed under `asked`
-    (the identity the key was looked up under, or the version served `beside` them), so a
-    restore takes them out again. With `judge` the summaries that cite the key and that
-    the caller reads are left as they are, so nothing the caller reads says the versions
-    existed, and the rest are judged here; without it the request judged them all as if
-    the versions were gone. Each version goes in a removal of its own, whose record names
-    it alone and goes only with its tombstone, so a version whose tombstone is refused is
-    named by no record; one with the id of the version served `beside` them takes none, as
-    the record of that one's removal names it, and the run ledger and record of `beside`'s
-    type went with that one. When a record cannot be written its version and those after
-    it stay, and when a write fails what it did not remove stays; those that went before
-    are judged as above all the same. What stays is logged and goes with the next delete
-    or keyed write. A version only a person may delete stays the same way, and no record
-    names it."""
+    rows: Sequence[Any], asked: Any, *, judge: bool = True, beside: bool = False
+) -> bool:
+    """`_delete_each_unserved` of `rows` on the request and before the answer, as private
+    work (`labels.remove_unserved`), so the delete sends and counts what it does over none
+    of them: whether a version went. A failure leaves what did not go, for the key's next
+    delete or keyed write, and is logged for the operator from no request; the answer is
+    the one over none of them, which an error would tell apart."""
     gone: list[Any] = []
-    named = "" if beside is None else str(beside.memory_id)
+    await labels.remove_unserved(
+        "memory.delete",
+        len(rows),
+        functools.partial(_delete_each_unserved, rows, asked, gone, judge=judge, beside=beside),
+    )
+    return bool(gone)
+
+
+async def _delete_each_unserved(
+    rows: Sequence[Any], asked: Any, gone: list[Any], *, judge: bool, beside: bool
+) -> None:
+    """Delete `rows`, the live versions of a key the caller is not served, inside the key's
+    governance removal, filed under `asked` (the identity the key was looked up under, or
+    with `beside` the version served beside them), so a restore takes them out again, each
+    that went appended to `gone`: for a delete that answers as for a missing key, for one
+    served a version beside them, and, without `judge`, for one that tombstones the caller's
+    own kept row of the key next, the user named holding no row the caller is served. With
+    `judge` the summaries that cite the key and that the caller reads are left as they are,
+    so nothing the caller reads says the versions existed, and the rest are judged here.
+    Without it none is: the removal they go with judges them (`_tombstone_key`). Each
+    version goes in a removal of its own, whose record names it alone and goes only with its
+    tombstone, so a version whose tombstone is refused is named by no record; one with the
+    id of the version served `beside` them goes in that one's removal, whose record names
+    it, and the run ledger and record of that one's type went with it. When a record cannot
+    be written its version and those after it stay, and when a write fails what it did not
+    remove stays; those that went before are judged as above all the same, and the failure
+    is raised. A version only a person may delete stays, and no record names it."""
+    named = str(asked.memory_id) if beside else ""
 
     def removal(row: Any) -> AbstractAsyncContextManager[Any] | None:
         rid = str(row.memory_id)
         return None if rid == named else _removal("memory.delete", asked, {"ids": [rid]})
 
+    rows = await protection_gate.left_to(rows, "delete")
+    if not rows:
+        return
+    left: Exception | None = None
     try:
-        rows = await protection_gate.left_to(rows, "delete")
-        if not rows:
-            return
-        left: Exception | None = None
+        await tombstone_unannounced(
+            rows,
+            trace=DELETED_LABEL_TRACE,
+            op="memory.delete",
+            key_retired={asked.memory_type} if beside else (),
+            recorded=removal,
+            gone=gone,
+        )
+    except Exception as e:  # noqa: BLE001 — what went is judged whatever stays
+        left = e
+    # What went is judged, every version or those before a failure, on the path of the
+    # versions' records, as quorum writes. A cancel is not caught and goes on unjudged, so
+    # the delete stops where it was cancelled.
+    if gone and judge:
         try:
-            await tombstone_unannounced(
-                rows,
-                trace=DELETED_LABEL_TRACE,
-                op="memory.delete",
-                key_retired=() if beside is None else {beside.memory_type},
-                recorded=removal,
-                gone=gone,
+            with governance_journal.journalled_by("memory.delete"):
+                await _judge_unserved_summaries(gone[0])
+        except Exception as e:
+            if left is None:
+                raise
+            # The held error goes on: it says why a version stays.
+            log_apart(
+                log,
+                logging.WARNING,
+                "memory.delete: summaries of versions the caller is not served unjudged: %s",
+                error_summary(e),
             )
-        except Exception as e:  # noqa: BLE001 — what went is judged whatever stays
-            left = e
-        # What went is judged, every version or those before a failure, on the path of the
-        # versions' records, as quorum writes. A cancel is not caught and goes on unjudged,
-        # so the delete stops where it was cancelled.
-        if gone and judge:
-            try:
-                with governance_journal.journalled_by("memory.delete"):
-                    await _judge_unserved_summaries(gone[0])
-            except Exception as e:
-                if left is None:
-                    raise
-                # The held error goes on: it says why a version stays.
-                log.warning(
-                    "memory.delete: summaries of versions the caller is not served unjudged: %s",
-                    error_summary(e),
-                )
-        if left is not None:
-            raise left
-    except Exception as e:  # noqa: BLE001 — the process's work; what stays goes with the next
-        log.warning("memory.delete: versions the caller is not served stay: %s", error_summary(e))
+    if left is not None:
+        raise left
+
+
+async def _judge_unserved_apart(row: Any) -> None:
+    """`_judge_unserved_summaries` of `row`'s key, once versions the caller is not served
+    went, as private work on the request (`labels.remove_unserved`)."""
+    await labels.remove_unserved(
+        "memory.delete", 1, functools.partial(_judge_unserved_summaries, row)
+    )
 
 
 async def _judge_unserved_summaries(row: Any) -> None:
@@ -2994,7 +2984,6 @@ async def _retire_summaries(
     op: str,
     served: Callable[[Any], bool] | None = None,
     leave_served: bool = False,
-    leaving: Sequence[Any] = (),
 ) -> tuple[int, int]:
     """Judge the summaries built from `existing`'s key, read under its target and the
     target's derived shadow, once the key's versions are tombstoned: one none of whose
@@ -3002,9 +2991,9 @@ async def _retire_summaries(
     their evidence no longer supports, so each is downgraded to `conflicted` (review
     queue) with a `stale-source:<key>` tag. `served`, the request's label condition
     (`label_scope.admits`), picks the summaries counted; with `leave_served` those are
-    left as they are (`downgrade_consolidated_dependents`). A version `leaving` after the
-    delete's answer counts as gone. Best effort, as the delete never fails on it: returns
-    how many it tombstoned and downgraded, none when it failed."""
+    left as they are (`downgrade_consolidated_dependents`). Best effort, as the delete
+    never fails on it: returns how many it tombstoned and downgraded, none when it
+    failed."""
     import server.memory.store as memory_repo
 
     try:
@@ -3015,7 +3004,6 @@ async def _retire_summaries(
             ch=get_client(),
             served=served,
             leave_served=leave_served,
-            leaving=leaving,
         )
     except Exception as e:  # noqa: BLE001 — the tombstone stands
         log.warning(

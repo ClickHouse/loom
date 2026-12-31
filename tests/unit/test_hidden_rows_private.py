@@ -1,11 +1,12 @@
 # ruff: noqa: F811 — the fixtures are imported and named in signatures
-"""knowledge.upsert, the working-memory writes and memory.record.write over rows their caller
-is not served (a document at the address under the other name, a block's row under the
-other name, a record of the key under the derived shadow) remove them as the process's
-work after the answer (`labels.hidden_work`), so the request sends, counts and answers
-what the same call over none of them does. The harness is `test_hidden_removals_private`'s:
-each call runs in an HTTP request whose bag counts its statements, and each statement the
-fakes take is noted with whether the request counted it."""
+"""knowledge.upsert and knowledge.delete, the working-memory writes and memory.record.write
+over rows their caller is not served (a document at the address under the other name, a
+block's row under the other name, a record of the key under the derived shadow) remove
+them on the request and before the answer, as private work (`labels.remove_unserved`), so
+the request sends, counts and answers what the same call over none of them does. The
+harness is `test_hidden_removals_private`'s: each call runs in an HTTP request whose bag
+counts its statements, and each statement the fakes take is noted with whether the request
+counted it."""
 
 from __future__ import annotations
 
@@ -30,9 +31,9 @@ async def test_a_write_over_a_hidden_document_under_the_other_name_counts_as_one
     """Fails when a published knowledge.upsert stored in the namespace, whose address holds
     a document under the derived shadow that the caller is not served, removes that
     document on the request (the address's claim, the reads of both heads and the
-    tombstone counted for it), or answers, notes or logs otherwise than a write at an
-    address with no such document. The document is still removed once the call's tasks
-    ran."""
+    tombstone counted for it), or leaves it for after the answer, or answers, notes or
+    logs otherwise than a write at an address with no such document. The document is
+    removed before the answer."""
     from server.knowledge.api.models_knowledge import KnowledgeUpsertInput, KnowledgeUpsertOutput
     from server.knowledge.app import writes
     from server.knowledge.store import documents as documents_repo
@@ -106,6 +107,58 @@ async def test_a_write_over_a_hidden_document_under_the_other_name_counts_as_one
     assert (f"tombstone {docs.SHADOW}", False) in hidden.sent
 
 
+# ------------------------------------------------------------------------ knowledge.delete
+
+
+@pytest.mark.parametrize("served", [False, True], ids=["hidden alone", "beside a served one"])
+async def test_a_document_delete_over_a_hidden_document_counts_as_one_over_none(
+    world: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, served: bool
+) -> None:
+    """Fails when knowledge.delete, at an address that holds a document under the derived
+    shadow the caller is not served, alone or beside the target's document it is served,
+    removes that document as statements the request counts (its reads and its tombstone),
+    or leaves it for after the answer, or answers, notes or logs otherwise than the same
+    delete at an address with no such document. The document is removed before the
+    answer."""
+    from server.knowledge.store import documents as documents_repo
+    from tests.unit import test_label_one_document as docs
+
+    caplog.set_level(logging.WARNING)
+    docs._scope(monkeypatch, served=False)
+    running = _Running()
+    get_one, delete_found = documents_repo.get_one, docs.writes._delete_found
+
+    async def noted_get_one(org: str, namespace: str, uri: str, **kw: Any) -> Any:
+        running.note(f"read {namespace}")
+        return await get_one(org, namespace, uri, **kw)
+
+    async def noted_delete(input: Any, namespace: str, *a: Any, **kw: Any) -> Any:
+        running.note(f"tombstone {namespace}")
+        return await delete_found(input, namespace, *a, **kw)
+
+    monkeypatch.setattr(documents_repo, "get_one", noted_get_one)
+    monkeypatch.setattr(docs.writes, "_delete_found", noted_delete)
+
+    async def delete() -> Any:
+        return (await docs._delete()).model_dump()
+
+    def address(*names: str) -> None:
+        world.live.clear()
+        for name in names:
+            world.put(docs._doc(name, 2 if name == docs.SHADOW else 1))
+
+    target = [docs.NS] if served else []
+    address(*target)
+    await _call(running, delete, caplog)
+    address(*target, docs.SHADOW)
+    hidden = await _call(running, delete, caplog)
+    assert world.live == {} and (f"tombstone {docs.SHADOW}", False) in hidden.sent
+    address(*target)
+    none = await _call(running, delete, caplog)
+    assert hidden.answer == none.answer and hidden.answer["deleted"] is served
+    _same_request(hidden, none)
+
+
 # ------------------------------------------------------------- working memory, ClickHouse
 
 
@@ -131,9 +184,10 @@ async def test_a_block_write_over_a_hidden_row_under_the_other_name_counts_as_on
 ) -> None:
     """Fails when a working-memory write or delete of a block whose only live row is under
     the derived shadow and hidden from the caller sends that row's tombstone as a statement
-    the request counts (on a write, a second insert; on a delete, its only one), or answers
-    otherwise than the same call over a block with no row. The row is still tombstoned,
-    above its version, once the call's tasks ran."""
+    the request counts (on a write, a second insert; on a delete, its only one), or leaves
+    it for after the answer, or answers otherwise than the same call over a block with no
+    row. The row is tombstoned, above its version, before the answer, under the lease the
+    call holds."""
     from server.memory.api.models_working_memory import (
         WorkingMemoryDeleteInput,
         WorkingMemorySetInput,
@@ -180,8 +234,8 @@ async def test_under_postgres_a_block_write_over_a_hidden_shadow_row_counts_as_o
     """Fails when a working-memory write stored under the namespace, or a delete, of a
     block whose only row is under the derived shadow and hidden from the caller deletes
     that row in the request's transaction (a statement a block with no row does not
-    send), or answers otherwise than the same call over no row. The row is still deleted,
-    in a transaction of its own, once the call's tasks ran."""
+    send), or leaves it for after the answer, or answers otherwise than the same call over
+    no row. The row is deleted, in a transaction of its own, before the answer."""
     from server.memory.api.models_working_memory import (
         WorkingMemoryDeleteInput,
         WorkingMemorySetInput,
@@ -234,8 +288,9 @@ async def test_a_record_write_over_a_hidden_shadow_record_counts_as_one_over_non
 ) -> None:
     """Fails when a keyed record write, whose key holds an active record under the derived
     shadow that the caller is not served, supersedes that record as a statement the
-    request counts, or answers otherwise than a write at a key with no such record. The
-    record is still superseded once the call's tasks ran."""
+    request counts, or leaves it for after the answer, or answers otherwise than a write at
+    a key with no such record. The record is superseded before the answer, ahead of the
+    record the write stores."""
     from server.memory.app import records
     from server.memory.store import records as records_store
     from server.memory.store.records import ActiveRecord

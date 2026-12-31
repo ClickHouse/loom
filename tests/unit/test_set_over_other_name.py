@@ -5,8 +5,8 @@ same statements counted for the request, the same steps in its trace, the same a
 and the same `degraded` notes, whichever store holds the memory. The version is tombstoned
 after the answer, as the process's work (`labels.supersede_hidden`): the request does not
 wait for it, a tombstone that fails is an operator's warning and nothing of the request's,
-one over a version written since stays out, and past the process's bound a version is left
-live. The worlds are those of `test_set_over_hidden_head.py`, run inside an HTTP request as
+one over a version written since stays out, and past the process's bound the write
+tombstones it before it answers, as private work. The worlds are those of `test_set_over_hidden_head.py`, run inside an HTTP request as
 the transport runs a call, on a clock that moves only while every task waits."""
 
 from __future__ import annotations
@@ -310,34 +310,38 @@ async def test_a_version_written_before_the_tombstone_runs_stays_live(
 
 
 @pytest.mark.asyncio
-async def test_past_the_bound_a_hidden_version_is_left_live(
+async def test_past_the_bound_a_hidden_version_is_tombstoned_on_the_request(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Fails when a process runs more tombstones of hidden versions at once than its bound,
-    when one past it is not left live with an operator's warning and a count by op, or when
-    the bound counts tombstones that ended."""
+    """Fails when a process runs more tombstones of hidden versions at once after the
+    answer than its bound, when one past it is left live, logged, or tombstoned otherwise
+    than before the write answers, as private work the request does not count, and counted
+    by op, or when the bound counts tombstones that ended."""
+    caplog.set_level(logging.WARNING)
     monkeypatch.setattr(labels, "_HIDDEN_SUPERSEDES_MAX", 1)
-    left: list[tuple[str, int]] = []
+    on_request: list[tuple[str, int]] = []
     monkeypatch.setattr(
-        metrics, "count_labels_supersede_left_live", lambda op, n: left.append((op, n))
+        metrics, "count_labels_supersede_on_request", lambda op, n: on_request.append((op, n))
     )
     release = asyncio.Event()
-    ran: list[str] = []
+    ran: list[tuple[str, bool]] = []
 
-    async def held(rows: Any, op: str) -> None:
-        await release.wait()
-        ran.extend(r.memory_key for r in rows)
+    async def tombstone(rows: Any, op: str) -> None:
+        if rows[0].memory_key == "release_day":
+            await release.wait()
+        ran.extend((r.memory_key, request_work.current() is not None) for r in rows)
 
-    monkeypatch.setattr(labels, "supersede_other_name", held)
+    monkeypatch.setattr(labels, "_tombstone_superseded", tombstone)
     first, second = _other_name_version(), _other_name_version(memory_key="other")
-    labels.supersede_hidden([first], "memory.set")
-    labels.supersede_hidden([second], "memory.set")
+    await labels.supersede_hidden([first], "memory.set")
+    with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
+        await labels.supersede_hidden([second], "memory.set")
+    assert ran == [("other", False)] and on_request == [("memory.set", 1)]
     release.set()
     await after_write.drain()
-    assert ran == ["release_day"]
-    assert any("left live" in r.getMessage() for r in caplog.records)
-    assert left == [("memory.set", 1)]
-    labels.supersede_hidden([second], "memory.set")
+    assert ran == [("other", False), ("release_day", False)]
+    await labels.supersede_hidden([second], "memory.set")
+    assert ran == [("other", False), ("release_day", False)]
     await after_write.drain()
-    assert ran == ["release_day", "other"] and after_write.pending() == 0
-    assert left == [("memory.set", 1)]
+    assert ran[2:] == [("other", False)] and after_write.pending() == 0
+    assert on_request == [("memory.set", 1)] and caplog.records == []

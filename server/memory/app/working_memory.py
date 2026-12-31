@@ -21,6 +21,7 @@ from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import partial
 from html import escape
 from typing import Any, Final
 
@@ -40,7 +41,6 @@ from server.core import (
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now as _now
 from server.core.datetimes import to_naive_utc
-from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -225,8 +225,8 @@ def _deleted(pair: Pair[dict[str, Any]]) -> tuple[dict[str, Any], ...]:
     """The rows a delete removes: the served row alone when it is a person's kept one, so
     the shared block stays for every other reader; else every live row but the kept side,
     a row hidden from the caller included, since the namespace's writer asked the block
-    gone, and a person's kept block stays theirs. With no row served, those go after the
-    answer (`_retire_hidden`)."""
+    gone, and a person's kept block stays theirs. With no row served, those go as private
+    work (`_delete_block`)."""
     if pair.serves_kept and pair.served is not None:
         return (pair.served,)
     return tuple(r for r in pair.live if not pair.kept_version(r))
@@ -462,14 +462,15 @@ async def _write_block(
     and for any row beside a kept one (`Pair.others`). The row goes first: ClickHouse
     commits each partition of an insert on its own, so a send that fails between them
     leaves two live rows, the newer served, and never a block with neither. A row under the
-    other name the caller is not served is tombstoned after the answer, as the process's
-    work (`_retire_hidden`), so the write sends and counts what it does over no such row.
-    Returns the row written and the label it carries (`_stored_over`; `ctx`, the write's
-    label context), whose set is stored first when it is new.
+    other name the caller is not served is tombstoned next, under the same lease, as
+    private work (`_tombstone_unserved`), so the write sends and counts what it does over
+    no such row. Returns the row written and the label it carries (`_stored_over`; `ctx`,
+    the write's label context), whose set is stored first when it is new.
 
     A write whose send may have landed answers 503 with `outcome_unknown` and leaves the
     lease to expire, so nothing reads the block before that send has landed or stopped.
     Every earlier refusal wrote nothing. Under the Postgres authority, `_write_pg`."""
+    await labels.hold_store_figures(input.org)
     if pg.enabled():
         return await _write_pg(input, change, label, keeps_text=keeps_text, ctx=ctx)
     scope = await _scope(input)
@@ -494,68 +495,47 @@ async def _write_block(
         others = pair.others(row["namespace"], kept=labels.is_kept(stored))
         retired = [_tombstone(input, r, row["version"], now) for r in pair.admitted(others)]
         await _insert(uncertain, [row], retired)
-    _retire_hidden(input, pair.hidden_of(others), ctx.op.name, deleting=False)
-    return row, stored
+        hidden = [_tombstone(input, r, row["version"], now) for r in pair.hidden_of(others)]
+        await _tombstone_unserved(ctx.op.name, hidden)
+        return row, stored
 
 
-async def _delete_block(input: Any) -> None:
+async def _delete_block(input: Any) -> bool:
     """Tombstone the block's rows the delete removes (`_deleted`), each at one version
-    above every row of the block, with the lease held as a write holds it. Raises
-    `_NoBlock`, writing nothing, when no head is served to the caller: the rows it would
-    remove go after the answer (`_retire_hidden`), so the delete sends and counts what it
-    does over a missing block. Under the Postgres authority, the rows are deleted in one
-    transaction."""
+    above every row of the block, with the lease held as a write holds it; whether a head
+    was served to the caller. Raises `_NoBlock`, writing nothing, when it removes none.
+    With no head served, the rows it removes are tombstoned as private work
+    (`_tombstone_unserved`), so the delete sends and counts what it does over a missing
+    block. Under the Postgres authority, the rows are deleted in one transaction."""
+    await labels.hold_store_figures(input.org)
     if pg.enabled():
-        await _delete_pg(input)
-        return
+        return await _delete_pg(input)
     scope = await _scope(input)
     async with _block_lease(input) as uncertain:
         with traced("working_memory.head"):
             rows = await _block_rows(input)
         pair = await _pair(input.org, rows, scope)
         gone = _deleted(pair)
-        if pair.served is not None:
-            _note_served(pair.served)
-            version, now = _version_over(rows), _now()
-            await _insert(uncertain, [_tombstone(input, r, version, now) for r in gone])
-            return
-    _retire_hidden(input, gone, "working_memory.delete", deleting=True)
-    raise _NoBlock
+        if not gone:
+            raise _NoBlock
+        version, now = _version_over(rows), _now()
+        tombstones = [_tombstone(input, r, version, now) for r in gone]
+        if pair.served is None:
+            await _tombstone_unserved("working_memory.delete", tombstones)
+            return False
+        _note_served(pair.served)
+        await _insert(uncertain, tombstones)
+        return True
 
 
-def _retire_hidden(input: Any, rows: Sequence[dict[str, Any]], op: str, *, deleting: bool) -> None:
-    """Retire `rows`, live rows of the block a write or a delete of `op` leaves that its
-    caller is not served, after the answer, as the process's work (`labels.hidden_work`):
-    under the block's lease, each one still live at its version is tombstoned above every
-    row of the block, or, under the Postgres authority, deleted in a transaction of its
-    own (`_drop_hidden_pg`). One that moved since stays, and so does one the work could
-    not remove, logged, for the block's next write or delete. A delete's removal is the
-    one its record names (`deleting`); a write's is a replace, with none."""
-    at = {_at(r) for r in rows}
-
-    async def retire() -> None:
-        journal = (
-            governance_journal.journalled_by("working_memory.delete")
-            if deleting
-            else governance_journal.not_journalled("working_memory.write")
-        )
-        try:
-            with journal:
-                if pg.enabled():
-                    await _drop_hidden_pg(input, at)
-                    return
-                async with _block_lease(input) as uncertain:
-                    held = await _block_rows(input)
-                    still = [r for r in held if not _tombstoned(r) and _at(r) in at]
-                    if still:
-                        version, now = _version_over(held), _now()
-                        await _insert(
-                            uncertain, [_tombstone(input, r, version, now) for r in still]
-                        )
-        except Exception as e:  # noqa: BLE001 — the process's work: the row goes with the block's next write
-            log.warning("%s: a row the caller is not served stays: %s", op, error_summary(e))
-
-    labels.hidden_work(op, len(rows), retire)
+async def _tombstone_unserved(op: str, tombstones: list[dict[str, Any]]) -> None:
+    """Insert `tombstones`, of rows of the block a write or delete by `op` removes that its
+    caller is not served, under the block's lease the caller holds, as private work
+    (`labels.remove_unserved`). The insert stands apart from the lease's uncertainty
+    (`_insert`): a tombstone that may have landed leaves no row a reader is served."""
+    await labels.remove_unserved(
+        op, len(tombstones), partial(get_client().insert, "loom.working_memory", tombstones)
+    )
 
 
 @asynccontextmanager
@@ -618,14 +598,14 @@ async def _write_pg(
     keeps_text: bool,
     ctx: labels.WriteContext,
 ) -> tuple[dict[str, Any], LabelSet]:
-    """The write under the Postgres authority: one transaction that locks the block's row
-    from the read to the commit, stores the next row under the name its label selects and
-    deletes the block's row under the other but a person's kept row and, for a kept row,
-    the shared one, which it spares (`Decided.spared`), with no lease and no ClickHouse
-    statement (`pg_working_memory.write`). A row under the shadow the caller is not served
-    is spared too when the write is stored under the namespace, and deleted after the
-    answer, as the process's work (`_retire_hidden`), so the write sends what it does over
-    no such row; one stored under the shadow deletes the namespace's name whatever it holds
+    """The write under the Postgres authority: one transaction that locks the block's row from
+    the read to the commit, stores the next row under the name its label selects and deletes
+    the block's row under the other but a person's kept row and, for a kept row, the shared
+    one, which it spares (`Decided.spared`), with no lease and no ClickHouse statement
+    (`pg_working_memory.write`). A row under the shadow the caller is not served is spared
+    too when the write is stored under the namespace, and deleted next, in a transaction of
+    its own, as private work (`_drop_unserved_pg`), so the write sends what it does over no
+    such row; one stored under the shadow deletes the namespace's name whatever it holds
     (its lock's placeholder), a hidden row there included. A label set the label state may
     lack commits with the row, and is announced once stored or made live again, or when the
     commit's answer was lost (`labels.set_stored`). A failure before the commit wrote
@@ -643,7 +623,7 @@ async def _write_pg(
     identity = _identity_storable(input)
     scope = await _scope(input)
     new_sets: list[bool] = []
-    # The rows under the shadow the last decision spared for after the answer.
+    # The rows under the shadow the last decision spared, which go next as private work.
     later: list[dict[str, Any]] = []
     # The label settled outside, by the place of the head it was settled over (None for a
     # write that replaces the text, which stores its own label over any head).
@@ -670,7 +650,7 @@ async def _write_pg(
         # A kept row leaves the shared block as it was, and no row removes a kept one.
         others = pair.others(row["namespace"], kept=labels.is_kept(stored))
         later[:] = pair.hidden_of(others) if row["namespace"] == input.namespace else ()
-        retired = _names_of(others) - _names_of(later)
+        retired = {r["namespace"] for r in others} - {r["namespace"] for r in later}
         spared = tuple(
             r["namespace"] for r in rows if r["namespace"] not in {row["namespace"], *retired}
         )
@@ -706,7 +686,7 @@ async def _write_pg(
     assert decided.row is not None  # `decide` always stores a row
     if decided.set_stored:
         await labels.set_stored(input.org, input.namespace)
-    _retire_hidden(input, later, ctx.op.name, deleting=False)
+    await _drop_unserved_pg(input, later, ctx.op.name)
     return decided.row, decided.out
 
 
@@ -720,54 +700,58 @@ class _Unsettled(Exception):
         self.head = head
 
 
-def _names_of(rows: Sequence[dict[str, Any]]) -> set[str]:
-    return {str(r["namespace"]) for r in rows}
-
-
 def _at(head: dict[str, Any] | None) -> tuple[str, int] | None:
     """A served head's place: its name and version; None for none."""
     return None if head is None else (str(head["namespace"]), int(head["version"]))
 
 
-async def _delete_pg(input: Any) -> None:
+async def _delete_pg(input: Any) -> bool:
     """`_delete_block` under the Postgres authority: the rows it removes deleted in one
-    transaction; with no head served, none, and those rows after the answer."""
+    transaction; with no head served, that transaction writes nothing, and those rows go
+    next as private work (`_drop_unserved_pg`)."""
     identity = _identity_storable(input)
     scope = await _scope(input)
-    hidden: list[dict[str, Any]] = []
+    unserved: list[dict[str, Any]] = []
 
-    def decide(rows: list[dict[str, Any]]) -> pg_working_memory.Decided[None]:
+    def decide(rows: list[dict[str, Any]]) -> pg_working_memory.Decided[bool]:
         pair = labels.held_block_pair(rows, scope)
         gone = _deleted(pair)
         if pair.served is None:
-            hidden[:] = gone
+            unserved[:] = gone
             raise _NoBlock
         _note_served(pair.served)
         names = {r["namespace"] for r in gone}
         spared = tuple(r["namespace"] for r in rows if r["namespace"] not in names)
-        return pg_working_memory.Decided(None, None, spared=spared)
+        return pg_working_memory.Decided(None, True, spared=spared)
 
-    # A delete writes no text: an erasure deletes the same rows, so none holds it.
     try:
-        await _pg_write(identity, input, decide, held=False)
+        # A delete writes no text: an erasure deletes the same rows, so none holds it.
+        return (await _pg_write(identity, input, decide, held=False)).out
     except _NoBlock:
-        _retire_hidden(input, hidden, "working_memory.delete", deleting=True)
-        raise
+        if not unserved:
+            raise
+    await _drop_unserved_pg(input, unserved, "working_memory.delete")
+    return False
 
 
-async def _drop_hidden_pg(input: Any, at: set[tuple[str, int] | None]) -> None:
-    """Delete the block's rows still at the places `at` (`_retire_hidden`) in a transaction
-    of their own; none when every one moved."""
+async def _drop_unserved_pg(input: Any, rows: Sequence[dict[str, Any]], op: str) -> None:
+    """Delete `rows`, rows of the block a write or delete by `op` leaves that its caller is
+    not served, in a transaction of their own, as private work (`labels.remove_unserved`):
+    those still at the place they were read, one that moved since staying."""
+    at = {_at(r) for r in rows}
 
-    def decide(rows: list[dict[str, Any]]) -> pg_working_memory.Decided[None]:
-        gone = {r["namespace"] for r in rows if _at(r) in at}
+    def decide(held: list[dict[str, Any]]) -> pg_working_memory.Decided[None]:
+        gone = {r["namespace"] for r in held if _at(r) in at}
         if not gone:
             raise _NoBlock
-        spared = tuple(r["namespace"] for r in rows if r["namespace"] not in gone)
+        spared = tuple(r["namespace"] for r in held if r["namespace"] not in gone)
         return pg_working_memory.Decided(None, None, spared=spared)
 
-    with suppress(_NoBlock):
-        await _pg_write(_identity_storable(input), input, decide, held=False)
+    async def drop() -> None:
+        with suppress(_NoBlock):
+            await _pg_write(_identity_storable(input), input, decide, held=False)
+
+    await labels.remove_unserved(op, len(rows), drop)
 
 
 async def _pg_write[T](
@@ -1519,10 +1503,10 @@ async def handle_working_memory_delete(
     """Remove the block under both names (`_deleted`), but for the shared block when the
     caller is served their own kept one, and a person's kept block, which stays theirs.
     `deleted` is false when no head was served to the caller, the answer for a missing
-    block, a hidden head removed after the answer or not. On ClickHouse an unfinished
-    erasure that may reach the block refuses before the removal's record, which is written
-    before the tombstone (`refusals.hold_stored`; the lease reads it again). A Postgres
-    delete writes no text, so no erasure holds it."""
+    block, a hidden head removed or not. On ClickHouse an unfinished erasure that may
+    reach the block refuses before the removal's record, which is written before the
+    tombstone (`refusals.hold_stored`; the lease reads it again). A Postgres delete writes
+    no text, so no erasure holds it."""
     if not pg.enabled():
         await refusals.hold_stored(
             input.org, input.namespace, what="A working-memory delete", ch=get_client()
@@ -1538,8 +1522,7 @@ async def handle_working_memory_delete(
             user_id=input.user_id,
             session_id=input.session_id,
         ):
-            await _delete_block(input)
-        deleted = True
+            deleted = await _delete_block(input)
     except _NoBlock:
         deleted = False
     return WorkingMemoryDeleteOutput(deleted=deleted, block_key=input.block_key)

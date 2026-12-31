@@ -310,7 +310,7 @@ async def test_under_postgres_a_scoped_judgement_reads_the_authority(
     async def _heads(org, ns, key):
         return _scan(held)
 
-    async def _live(org, ns, keys, *, leaving=None):
+    async def _live(org, ns, keys):
         asked.append((org, ns, list(keys)))
         return {"k2"}
 
@@ -470,7 +470,7 @@ async def test_under_postgres_the_summaries_and_their_sources_are_read_on_the_au
         asked.append(("heads", org, ns, key))
         return _scan(held)
 
-    async def _live(org, ns, keys, *, leaving=None):
+    async def _live(org, ns, keys):
         asked.append(("live", org, ns, list(keys)))
         return {"k2"}
 
@@ -519,7 +519,7 @@ def _wire_postgres(
     async def _heads(org, ns, key):
         return _scan(*heads)
 
-    async def _live(org, ns, keys, *, leaving=None):
+    async def _live(org, ns, keys):
         return {"k2"}
 
     async def _by_keys(keys, **_):
@@ -687,7 +687,7 @@ async def test_a_summary_held_under_two_keys_is_written_under_each(
         async def _heads(org, ns, key):
             return _scan(one, other)
 
-        async def _live(org, ns, keys, *, leaving=None):
+        async def _live(org, ns, keys):
             return {"k2"}
 
         monkeypatch.setattr("server.core.pg.enabled", lambda: True)

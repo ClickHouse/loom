@@ -264,13 +264,14 @@ async def copy_one(
     label is computed from the source as the owner's copy (`labels.label_for_copy`): a copy
     that names a namespace is stored in the destination's derived shadow, its label
     entries first. The heads at the copy's identity under both names are read with
-    sequential consistency and judged again (`copy_outcome.outcome_with`), and the insert holds
-    the key to the head under the name it is stored in, so two runs at once write one
-    copy; a live version under the other name is superseded, after the answer, as the
-    process's work, when the caller is not served it (`labels.supersede_hidden`), so the
-    run sends and counts what it does with no such version. A lock on a row the copy would
-    replace answers `refused` with `held` beside that row. The destination's blacklist, a
-    label that cannot be stored and the fences of the insert funnel refuse by raising."""
+    sequential consistency and judged again (`copy_outcome.outcome_with`), and the insert
+    holds the key to the head under the name it is stored in, so two runs at once write one
+    copy; a live version under the other name is superseded, as private work when the
+    caller is not served it (`labels.supersede_unserved`), so the run sends and counts
+    what it does with no such version; a run with no caller supersedes it as its own work.
+    A lock on a row the copy would replace answers `refused` with `held` beside that row.
+    The destination's blacklist, a label that cannot be stored and the fences of the insert
+    funnel refuse by raising."""
     import server.memory.store as memory_repo
     from server.memory.app.blacklist_guard import enforce_on_insert
     from server.memory.app.embed_queue import queue_written
@@ -347,7 +348,7 @@ async def copy_one(
     if superseded and label_scope.admits(other, await label_scope.scope(src.org, [namespace])):
         await labels.supersede_other_name(superseded, "memory.copy_rule.run")
     else:
-        labels.supersede_hidden(superseded, "memory.copy_rule.run")
+        await labels.supersede_unserved(superseded, "memory.copy_rule.run")
     # The copy is stored without a vector: its stub queues it for the embedding worker.
     await queue_written([row], ch=ch)
     await audit.emit(
@@ -656,7 +657,7 @@ async def _shared_row(
     the caller asked for by `op`, stored in the namespace's derived shadow with its label
     columns when `label` names a namespace, with its label's removals otherwise, and filed
     under `user`. Also the live versions of its key under the other name, which the write
-    supersedes once the row is in, those the caller is not served after the answer
+    supersedes once the row is in, those the caller is not served as private work
     (`labels.supersede_others`): none for a kept copy, and never a kept version
     (`Pair.others`); and the key's pair they were read in. A copy whose row would land on a
     version of its row key it does not revise, a kept copy over the shared version or a copy

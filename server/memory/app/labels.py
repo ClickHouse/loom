@@ -89,7 +89,8 @@ from server.core import (
     request_work,
 )
 from server.core.background import bounded_gather, gather_or_cancel
-from server.core.ch import uncounted_in_request
+from server.core.ch import op_named, uncounted_in_request
+from server.core.diagnostics import codes_only, log_apart, private_work
 from server.core.error_summary import error_summary
 from server.core.errors import (
     RUN_INCOMPLETE_NEXT_STEP,
@@ -2740,9 +2741,12 @@ async def key_pair(
     """The key's live versions under its target and the target's derived shadow, split by
     the request's label scope of the target: the version it is served, and the rest.
     `own_actor`, a write's writer (`memory.update_by_id`, `memory.delete`,
-    `memory.unpin`), is served its own shadow versions too."""
+    `memory.unpin`), is served its own shadow versions too. The read takes the versions
+    whatever the caller reads, so the request holds its store figures back where the org
+    may hold one it is not served (`hold_store_figures`)."""
     import server.memory.store as memory_repo
 
+    await hold_store_figures(identity.org)
     rows = await memory_repo.live_heads_of_key(
         identity, memory_key, scope=scope, strong=strong, own_actor=own_actor
     )
@@ -2801,9 +2805,11 @@ async def record_pair(
 ) -> Pair[ActiveRecord]:
     """The key's active records under its target and the target's derived shadow (the
     writer `identity`'s alone when given), split by the request's label scope of the
-    target as `key_pair` splits a memory key's versions."""
+    target as `key_pair` splits a memory key's versions, the request's store figures held
+    back as `key_pair` holds them (`hold_store_figures`)."""
     from server.memory.store import records as records_store
 
+    await hold_store_figures(org)
     rows = await records_store.active_records_of_key(
         org, namespace, schema_name, memory_key, identity=identity, ch=ch
     )
@@ -2815,7 +2821,10 @@ async def document_pair[D](org: str, namespace: str, rows: Sequence[D]) -> Pair[
     """The live documents of one address under `namespace`'s target and its derived
     shadow (`rows`), split by the request's label scope of the target as `key_pair` splits
     a memory key's versions, a person's kept version on the kept side. The served one is
-    noted for the request's audit rows that name it (`audit_label.note`)."""
+    noted for the request's audit rows that name it (`audit_label.note`). The read of
+    `rows` took them whatever the caller reads, so the request's store figures are held
+    back as `key_pair` holds them (`hold_store_figures`)."""
+    await hold_store_figures(org)
     current = await label_scope.scope(org, [naming.target_of(namespace)])
     pair = await pair_versions(org, rows, current)
     if pair.served is not None:
@@ -2825,46 +2834,126 @@ async def document_pair[D](org: str, namespace: str, rows: Sequence[D]) -> Pair[
 
 async def supersede_other_name(rows: Sequence[MemoryRow], op: str) -> None:
     """Tombstone `rows`, a key's live versions under the other name than the row a keyed
-    write or a copy by `op` stored, with their vectors and chunks
-    (`handlers.tombstone_unannounced`, `SUPERSEDED_TRACE`): the key lives on in that row,
-    so nothing else derived from it goes. A failure is logged and left: the row stands,
-    and reads resolve the two names by the served version."""
+    write or a copy by `op` stored, with their vectors and chunks (`_tombstone_superseded`):
+    the key lives on in that row, so nothing else derived from it goes. A failure is logged
+    and left: the row stands, and reads resolve the two names by the served version."""
     if not rows:
         return
-    from server.memory.app.handlers import tombstone_unannounced
-
     try:
-        await tombstone_unannounced(rows, trace=SUPERSEDED_TRACE, op=op, superseded=True)
+        await _tombstone_superseded(rows, op)
     except Exception as e:  # noqa: BLE001 — the stored row stands; reads resolve the pair
         log.warning("%s: a version under the other name was left: %s", op, error_summary(e))
 
 
-# Not a setting: how many removals of rows a request is not served a process runs at once
-# (`hidden_work`). Past it the rows are left live, as a removal that fails leaves them,
-# for the key's or the block's next write or delete.
+async def _tombstone_superseded(rows: Sequence[MemoryRow], op: str) -> None:
+    """`handlers.tombstone_unannounced` of `rows`, superseded under `SUPERSEDED_TRACE`."""
+    from server.memory.app.handlers import tombstone_unannounced
+
+    await tombstone_unannounced(rows, trace=SUPERSEDED_TRACE, op=op, superseded=True)
+
+
+async def hold_store_figures(org: str) -> None:
+    """Hold the request's store figures back (`request_work.withhold_store_parts`) for a
+    write's or delete's read of a key's, a block's or an address's rows under both names,
+    which takes them whatever its caller reads, when `org` may hold a row not every reader
+    of its namespace reads (`namespace_labels.may_hold_labelled_rows`, a yes when its label
+    state cannot be read). Decided by the org alone, before the read and whatever it finds:
+    the rows and bytes that read and the reads after it take grow with a row there the
+    caller is not served, and with its removal (`remove_unserved`), so `Server-Timing` and
+    the ledger row would tell such a row from none. An org with no label set and no removal
+    entry holds no such row, and its requests keep their figures. Outside a request and
+    inside private work there is nothing to hold back and nothing is read."""
+    if codes_only() or not request_work.in_request():
+        return
+    if await namespace_labels.may_hold_labelled_rows(org):
+        request_work.withhold_store_parts()
+
+
+@contextmanager
+def _unserved_apart() -> Iterator[None]:
+    """The block as `remove_unserved` runs its work: inside a request, private work under
+    the op's name with copies of the request's memos; outside one, as written. Its notes
+    never reach a `degraded`."""
+    with degradations.scoped():
+        if codes_only() or not request_work.in_request():
+            yield
+            return
+        with private_work(), op_named(), request_work.memos_apart():
+            yield
+
+
+async def remove_unserved(op: str, count: int, work: Callable[[], Awaitable[Any]]) -> bool:
+    """Run `work()`, the removal of `count` rows that a write or delete by `op` leaves and
+    that its request is not served (a version or a document under the other name, a key's
+    versions a delete is not served, a block's row, an active record), which the same call
+    over none of them never sends, on the request and before its answer, as private work.
+    Its statements, under Postgres its commits included, count in no `ch` or `pg` part of
+    `Server-Timing`, no figure of the ledger row and no step of the write trace, carry the
+    op alone in `log_comment` (`ch.op_named`) and no request id, and record no span. Its
+    notes reach no `degraded` (`degradations.scoped`), what it logs is dropped, and the
+    request's memos it reads and fills are copies (`request_work.memos_apart`), so no later
+    read of the request runs fewer statements for it. The request's time still includes
+    it. A failure leaves what was not removed, for the key's next write or delete, and is
+    logged for the operator from no request (`diagnostics.log_apart`); returns whether the
+    work ran to its end. Outside a request (a worker's pass, the CLI) it runs as written,
+    for no caller."""
+    if not count:
+        return True
+    failure: str | None = None
+    try:
+        with _unserved_apart():
+            await work()
+    except Exception as e:  # noqa: BLE001 — the caller's own work stands; the rows stay
+        failure = error_summary(e)
+    if failure is None:
+        return True
+    log_apart(
+        log, logging.WARNING, "%s: %d row(s) the request is not served stay: %s", op, count, failure
+    )
+    return False
+
+
+async def supersede_unserved(rows: Sequence[MemoryRow], op: str) -> None:
+    """`_tombstone_superseded` of `rows`, versions under the other name that the request
+    is not served, on the request as private work (`remove_unserved`)."""
+    await remove_unserved(op, len(rows), partial(_tombstone_superseded, rows, op))
+
+
+async def supersede_others(pair: Pair[MemoryRow], rows: Sequence[MemoryRow], op: str) -> None:
+    """Tombstone `rows`, versions of `pair` under the other name than the row `op` stored:
+    those the request is served (`supersede_other_name`), then the rest as private work
+    (`supersede_unserved`), so the request sends and counts what the same write with none
+    of them does."""
+    await supersede_other_name(pair.admitted(rows), op)
+    await supersede_unserved(pair.hidden_of(rows), op)
+
+
+# Not a setting: how many tombstones of hidden versions under the other name a process runs
+# at once after the answer (`supersede_hidden`). Past it a write tombstones them on the
+# request (`supersede_unserved`).
 _HIDDEN_SUPERSEDES_MAX = 64
 _superseding: set[asyncio.Task[Any]] = set()
 
 
-def hidden_work(op: str, rows: int, work: Callable[[], Awaitable[Any]]) -> None:
-    """Run `work()`, the removal of `rows` rows a write or delete by `op` leaves behind that
-    its request is not served (a version or a document under the other name, a block's row,
-    a record), which the same call over none of them never sends, as the process's work
-    after the answer rather than the request's. It is a task the request does not wait for
-    (`after_write.schedule`, whose `drain` lets it land at shutdown), queued with no request
-    bag bound, so it is no step of the request (`write_trace.timed_step`), and run uncounted
-    (`ch.uncounted_in_request`) with a note list of its own (`degradations.scoped`): its
-    statements, under Postgres its commit and the wait for its publication included, count
-    for no request and add nothing to its time, carry the op and no request id in
-    `system.query_log`, and record no span, and no note of it reaches the request's
-    `degraded`. Its log lines, a failure's warning included, are logged once it ends, for
-    the operator. The caller's own write is done first; a crash or a failure before the
-    removal lands leaves the rows live, which reads resolve by the served one. At most
-    `_HIDDEN_SUPERSEDES_MAX` run at once on a process: past it the rows are left live, with
-    an operator's warning and a count by op (`loom.labels.supersede_left_live`), and `work`
-    is never called. The bound is the process's alone, never the verdict steps'
-    (`set_after_answer.answers_before_verdict`), which a later write would then wait for and
-    answer."""
+async def supersede_hidden(rows: Sequence[MemoryRow], op: str) -> None:
+    """`supersede_other_name` of `rows`, versions under the other name that the request is
+    not served, which a write at a new key has none of, as the process's work after the
+    answer rather than the request's. It is a task the request does not wait for
+    (`after_write.schedule`, whose `drain` lets it land at shutdown), queued with no
+    request bag bound, so it is no step of the request (`write_trace.timed_step`), and run
+    uncounted (`ch.uncounted_in_request`) with a note list of its own
+    (`degradations.scoped`): its statements, under Postgres its commit and the wait for
+    its publication included, count for no request and add nothing to its time, carry the
+    op and no request id in `system.query_log`, and record no span, and no note of it
+    reaches the request's `degraded`. Its log lines, a failure's warning included, are
+    logged once it ends, for the operator. The caller's row is stored first; a crash or a
+    failure before the tombstone lands leaves two live versions, which reads resolve by
+    the served one. At most `_HIDDEN_SUPERSEDES_MAX` run at once on a process: past it
+    the write tombstones the versions on the request before it answers, as private work
+    (`supersede_unserved`), so no bound leaves one live, and counts them by op
+    (`loom.labels.supersede_on_request`). The bound is the process's alone, never the
+    verdict steps' (`set_after_answer.answers_before_verdict`), which a later write would
+    then wait for and answer."""
     if not rows:
         return
     loop = asyncio.get_running_loop()
@@ -2873,41 +2962,20 @@ def hidden_work(op: str, rows: int, work: Callable[[], Awaitable[Any]]) -> None:
         [t for t in _superseding if t.done() or t.get_loop() is not loop]
     )
     if len(_superseding) >= _HIDDEN_SUPERSEDES_MAX:
-        log.warning(
-            "%s: %d row(s) the request is not served left live, %d removals running",
-            op,
-            rows,
-            len(_superseding),
-        )
-        metrics.count_labels_supersede_left_live(op, rows)
+        metrics.count_labels_supersede_on_request(op, len(rows))
+        await supersede_unserved(rows, op)
         return
     with request_work.bind(None):
-        task = after_write.schedule(_uncounted(work), name=f"{op}.supersede-hidden")
+        task = after_write.schedule(_supersede_uncounted(rows, op), name=f"{op}.supersede-hidden")
     # Only narrows the type: `schedule` returns None with no running loop, and there is one.
     if task is not None:
         _superseding.add(task)
         task.add_done_callback(_superseding.discard)
 
 
-async def _uncounted(work: Callable[[], Awaitable[Any]]) -> None:
+async def _supersede_uncounted(rows: Sequence[MemoryRow], op: str) -> None:
     with degradations.scoped(), uncounted_in_request():
-        await work()
-
-
-def supersede_hidden(rows: Sequence[MemoryRow], op: str) -> None:
-    """`supersede_other_name` of `rows`, versions under the other name that the request is
-    not served, which a write at a new key has none of, as the process's work after the
-    answer (`hidden_work`)."""
-    hidden_work(op, len(rows), lambda: supersede_other_name(rows, op))
-
-
-async def supersede_others(pair: Pair[MemoryRow], rows: Sequence[MemoryRow], op: str) -> None:
-    """Tombstone `rows`, versions of `pair` under the other name than the row `op` stored:
-    those the request is served on the request (`supersede_other_name`), and the rest
-    after the answer (`supersede_hidden`), so the request sends, counts and waits for what
-    the same write with none of them does."""
-    await supersede_other_name(pair.admitted(rows), op)
-    supersede_hidden(pair.hidden_of(rows), op)
+        await supersede_other_name(rows, op)
 
 
 # The label sets and removal entries this process stored or found live, so a later write

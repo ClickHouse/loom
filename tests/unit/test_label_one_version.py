@@ -249,10 +249,9 @@ def _row(namespace: str, memory_type: str = "semantic", **cols: Any) -> mr.Memor
 async def test_a_delete_judges_the_summaries_once_the_key_is_gone_under_both_names(
     store: MemoryStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a delete judges the summaries that cite the key other than as if the
-    version of it the caller is not served were gone, judges them more than once, or
-    counts those the caller cannot read: its reply's counts would then depend on rows it
-    cannot read. That version goes after the answer, judged by none of it."""
+    """Fails when a delete judges the summaries that cite the key while a version of it
+    the caller is not served is still live, judges them more than once, or counts those
+    the caller cannot read: its reply's counts would then depend on rows it cannot read."""
     _scope(monkeypatch, served=True)
     await mem.handle_memory_set(_body("built from r1", label=LABELLED))
     hidden = _live(store)[SHADOW]
@@ -271,8 +270,7 @@ async def test_a_delete_judges_the_summaries_once_the_key_is_gone_under_both_nam
     judged: list[tuple[str, list[str], Any]] = []
 
     async def downgrade(org: str, namespace: str, key: str, **kw: Any) -> tuple[int, int]:
-        leaving = [(r.namespace, str(r.memory_id)) for r in kw["leaving"]]
-        judged.append((namespace, sorted(_live(store)), leaving, kw["served"]))
+        judged.append((namespace, sorted(_live(store)), kw["served"]))
         return 2, 3
 
     monkeypatch.setattr(mr, "downgrade_consolidated_dependents", downgrade)
@@ -280,13 +278,11 @@ async def test_a_delete_judges_the_summaries_once_the_key_is_gone_under_both_nam
         MemoryDeleteInput(org=ORG, namespace=NS, memory_key=KEY, **WHO)
     )
     assert (out.tombstoned, out.dependents_tombstoned, out.dependents_downgraded) == (True, 2, 3)
-    [(namespace, live, leaving, admits)] = judged
-    assert (namespace, live, leaving) == (NS, [SHADOW], [(SHADOW, hidden["memory_id"])])
+    [(namespace, live, admits)] = judged
+    assert (namespace, live) == (NS, [])
     # The summaries are counted by what the caller reads: the target's rows, and not
     # the shadow's label set it is not served.
     assert admits(served) and not admits(hidden)
-    await after_write.drain()
-    assert _live(store) == {} and len(judged) == 1
 
 
 async def test_a_kind_record_goes_under_the_target_with_a_row_deleted_in_the_shadow(
@@ -488,8 +484,7 @@ async def test_a_delete_of_a_hidden_only_key_answers_as_for_a_missing_key(
     store: MemoryStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a delete over a key whose only version the caller is not served answers
-    otherwise than over a key with none, or leaves that version live once the call's tasks
-    ran."""
+    otherwise than over a key with none, or leaves that version live."""
     _scope(monkeypatch, served=True)
     await mem.handle_memory_set(_body("built from r1", label=LABELLED))
     _scope(monkeypatch, served=False)
@@ -501,7 +496,6 @@ async def test_a_delete_of_a_hidden_only_key_answers_as_for_a_missing_key(
     )
     assert hidden.model_dump(exclude={"version"}) == missing.model_dump(exclude={"version"})
     assert hidden.tombstoned is False
-    await after_write.drain()
     assert _live(store) == {}
 
 
@@ -542,7 +536,6 @@ async def test_a_delete_of_a_hidden_only_key_is_a_recorded_removal(
     out = await mem.handle_memory_delete(
         MemoryDeleteInput(org=ORG, namespace=NS, memory_key=KEY, **WHO)
     )
-    await after_write.drain()
     assert out.tombstoned is False and _live(store) == {}
     assert ledger == [NS] and governance_journal.bypasses() == []
     [change] = records
@@ -572,7 +565,6 @@ async def test_a_hidden_only_key_whose_removal_is_not_recorded_answers_as_missin
         MemoryDeleteInput(org=ORG, namespace=NS, memory_key="never", **WHO)
     )
     assert hidden.model_dump(exclude={"version"}) == missing.model_dump(exclude={"version"})
-    await after_write.drain()
     assert list(_live(store)) == [SHADOW]
 
 
@@ -612,10 +604,9 @@ async def test_a_delete_whose_other_name_tombstone_fails_still_judges_the_summar
 ) -> None:
     """Fails when a failure to tombstone the version under the other name skips the
     summaries that cite the key, which a retry would not judge once only a hidden version
-    is left, or reaches a caller not served that version, telling it the version exists:
-    that one goes after the answer, and stays when its tombstone fails. A version the
-    caller is served stays and reads serve it next, so its failure is raised for the
-    caller to delete again."""
+    is left, or reaches a caller not served that version, telling it the version exists.
+    A version the caller is served stays and reads serve it next, so its failure is
+    raised for the caller to delete again."""
     from server.core.errors import BackendUnavailableError
 
     _scope(monkeypatch, served=True)
@@ -636,7 +627,6 @@ async def test_a_delete_whose_other_name_tombstone_fails_still_judges_the_summar
             await delete
     else:
         assert (await delete).tombstoned is True
-        await after_write.drain()
     assert ("summaries", NS) in retired
     assert list(_live(store)) == [SHADOW]
 
@@ -906,7 +896,6 @@ async def test_a_hidden_only_key_whose_tombstone_fails_answers_as_missing(
         MemoryDeleteInput(org=ORG, namespace=NS, memory_key="never", **WHO)
     )
     assert hidden.model_dump(exclude={"version"}) == missing.model_dump(exclude={"version"})
-    await after_write.drain()
     assert list(_live(store)) == [SHADOW]
 
 

@@ -32,6 +32,7 @@ from contextlib import (
 )
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
+from functools import partial
 from itertools import islice
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
@@ -2320,11 +2321,12 @@ def _cut_short(source_uri: str) -> leases.ClaimExpired:
 
 
 async def _retire_beside(body: KnowledgeAddInput, unpublished: PublicationPending | None) -> None:
-    """`_supersede_other_name` for a write not yet published, under the claim it holds: a
+    """`_retire_other_name` for a write not yet published, under the claim it holds: a
     send without an answer keeps the claim past the write. A published write's caller
     retires the document after the claim (`_write_labelled`)."""
     if unpublished is not None and getattr(body, "_retires_other_name", False):
-        retire = _supersede_other_name(body.org, body.namespace, body.source_uri)
+        unserved = getattr(body, "_other_name_unserved", False)
+        retire = _retire_other_name(body.org, body.namespace, body.source_uri, unserved=unserved)
         await _beside(unpublished, retire)
 
 
@@ -2813,15 +2815,15 @@ class _Labelled:
     """A document write with its label computed: the body to store (in the target's
     derived shadow for a label that names a namespace), the label, where the body is
     stored, the authorship of a label that holds a person's entry (None for the caller's
-    own), and the documents at its address under the other name than that one, which it
-    replaces: those its caller is served (`elsewhere`) and the rest (`hidden`)."""
+    own), the documents at its address under the other name than that one, which it
+    replaces, and whether its caller is served none of them (`unserved`)."""
 
     body: KnowledgeUpsertInput
     label: LabelSet
     stored_in: str
     stamp: dict[str, str] | None
     elsewhere: tuple[DocumentRow, ...]
-    hidden: tuple[DocumentRow, ...]
+    unserved: bool
 
 
 def _refs(
@@ -2876,8 +2878,8 @@ async def _labelled(
     body = _apart(input, label) if store_in != input.namespace else input.model_copy()
     body._label_columns = write_labels.label_columns(label)
     body._replaced = served
-    hidden = pair.hidden_of(elsewhere)
-    return _Labelled(body, label, store_in, stamp if person else None, served, hidden)
+    unserved = bool(elsewhere) and not served
+    return _Labelled(body, label, store_in, stamp if person else None, elsewhere, unserved)
 
 
 async def _write_labelled(
@@ -2886,21 +2888,19 @@ async def _write_labelled(
     """Store `w` as `op` stores a labelled write: its label set and removal entries once
     the write is judged and prepared, before anything of it is stored
     (`labels.record_write`); once it is published, the documents it replaces under the
-    other name go (`_supersede_other_name`), one its caller is not served after the
-    answer, as the process's work (`labels.hidden_work`), so the write sends and counts
-    what it does with no such document; a write not yet published leaves that one to its
-    repeat. A stored write is counted
-    (`labels.count_stored`) and leaves one audit row with the label's fields and the
-    documents it cites. A write committed but not yet published does all of it, its
-    retirement under its own claim (`commit_text`), then answers its refusal, or the
-    failure of the links it sent (`PublicationPending.unapplied`), which a repeat
-    applies."""
+    other name go (`_retire_other_name`), as private work when its caller is served none of
+    them. A stored write is counted (`labels.count_stored`) and leaves one audit row with
+    the label's fields and the documents it cites. A write committed but not yet published
+    does all of it, its retirement under its own claim (`commit_text`), then answers its
+    refusal, or the failure of the links it sent (`PublicationPending.unapplied`), which a
+    repeat applies."""
     org, target = w.body.org, naming.target_of(w.body.namespace)
 
     async def record() -> None:
         await write_labels.record_write(org, target, w.label, actor=writer_actor() or "")
 
     w.body._retires_other_name = bool(w.elsewhere)
+    w.body._other_name_unserved = w.unserved
     try:
         out = await handle_knowledge_upsert(
             w.body,
@@ -2918,13 +2918,7 @@ async def _write_labelled(
         raise
     if out.written or out.outcome == "draft":
         if out.outcome == "published" and w.elsewhere:
-            await _supersede_other_name(org, w.stored_in, w.body.source_uri)
-        elif out.outcome == "published":
-            write_labels.hidden_work(
-                op,
-                len(w.hidden),
-                lambda: _supersede_other_name(org, w.stored_in, w.body.source_uri),
-            )
+            await _retire_other_name(org, w.stored_in, w.body.source_uri, unserved=w.unserved)
         await _after_labelled(op, w, out.revision)
     return out
 
@@ -2963,11 +2957,9 @@ async def handle_knowledge_upsert_op(input: KnowledgeUpsertInput) -> KnowledgeUp
     replaces each document under the other name than the one it is stored under. Each of
     those the caller is served is judged first, as this write over it (`_judge_removed`);
     once the write is published, they go (`_supersede_other_name`, which reads them again
-    under the claim), one the caller is not served after the answer, as the process's
-    work (`labels.hidden_work`). A document under the name the write lands in that the
-    caller is not served is written over as none (`commit_text`). The target's legal holds
-    are read beside the address's documents (`_target_holds`), whatever the address
-    holds."""
+    under the claim). A document under the name the write lands in that the caller is not
+    served is written over as none (`commit_text`). The target's legal holds are read
+    beside the address's documents (`_target_holds`), whatever the address holds."""
     # A list past its setting is refused before the label reads each of its sources.
     entry = link_targets.LinkEntry(input.source_uri, input.derived_from, input.replaces)
     link_targets.check_lengths([entry], bulk=False)
@@ -3022,7 +3014,29 @@ async def _judge_removed(org: str, docs: Sequence[DocumentRow], route: str) -> N
             raise document_rules.review_required(route, target)
 
 
+async def _retire_other_name(org: str, stored_in: str, source_uri: str, *, unserved: bool) -> None:
+    """`_supersede_other_name`, or, when the write's caller is served no document at the
+    address under the other name (`unserved`), `_replace_other_name` on the request as
+    private work (`labels.remove_unserved`), so the write sends and counts what it does
+    with no such document."""
+    if not unserved:
+        await _supersede_other_name(org, stored_in, source_uri)
+        return
+    await write_labels.remove_unserved(
+        KNOWLEDGE_UPSERT, 1, partial(_replace_other_name, org, stored_in, source_uri)
+    )
+
+
 async def _supersede_other_name(org: str, stored_in: str, source_uri: str) -> None:
+    """`_replace_other_name`, whose failure is logged and left: the published revision
+    stands."""
+    try:
+        await _replace_other_name(org, stored_in, source_uri)
+    except Exception as e:  # noqa: BLE001 — the published revision stands; reads resolve the pair
+        log.warning("knowledge.upsert: the other name's document was left: %s", error_summary(e))
+
+
+async def _replace_other_name(org: str, stored_in: str, source_uri: str) -> None:
     """Remove the live document at `source_uri` under the other name than `stored_in`, a
     target or its derived shadow, once a write published its revision under `stored_in`:
     the address has one current document across both names. Under the address's claim, the
@@ -3030,7 +3044,7 @@ async def _supersede_other_name(org: str, stored_in: str, source_uri: str) -> No
     (`_remove_unserved`) when it is older than the head under `stored_in`, so a write since
     under the other name stays and reads resolve the two by the served one; one the caller
     is served is judged again, from the head read there (`_judge_removed`), and stays when
-    refused. A failure is logged and left: the published revision stands."""
+    refused. A hold or a newer head keeps it, as designed; any other failure raises."""
     # not served: a write's prior rows; the write serves no text
     target, shadow = naming.key_names(stored_in)
     other = shadow if stored_in == target else target
@@ -3059,8 +3073,6 @@ async def _supersede_other_name(org: str, stored_in: str, source_uri: str) -> No
                 await _remove_unserved(org, head)
     except STORE_REFUSALS as e:  # a hold or a newer head keeps it, as designed
         log.info("knowledge.upsert: the other name's document was left: %s", error_summary(e))
-    except Exception as e:  # noqa: BLE001 — the published revision stands; reads resolve the pair
-        log.warning("knowledge.upsert: the other name's document was left: %s", error_summary(e))
 
 
 async def _upsert_screened(
@@ -3401,17 +3413,19 @@ async def handle_knowledge_delete(
     fails it, since reads would serve it next: a hold placed since the check (423),
     holds that cannot be read (503), a head that moved, or one ClickHouse does not hold
     (409). With none served it removes the ones it is not served, a hold on one of those
-    keeping it, and then runs as for a missing document: the namespace's orphan chunks
-    at the address go, unless a hidden document there holds them. A failure removing a
-    document the caller is not served is logged and leaves it (`_remove_hidden`), so no
-    answer tells it from none. A head the caller is not served that a writer taking no
-    claim stored since the address was read is left, and the delete runs as for a
-    deleted one: it answers as none and removes the other name's document. The
-    namespace's legal holds cover the address under both names. They are checked before
-    the claim on the address and the namespace's own head, read through the request's
-    label scope, so a head the caller is not served reads as none and no refusal says
-    more of it than of none; a served document under the shadow, deleted or removed with
-    the one deleted, is checked again under the claim on its own source tags.
+    keeping it, and then runs as for a missing document: the namespace's orphan chunks at
+    the address go, unless a hidden document there holds them, a case whose statements
+    differ from a missing document's. The removal of a document the caller is not served
+    runs as private work (`_remove_hidden`), and a failure removing one is logged and
+    leaves it, so no answer tells it from none and its removal counts in no figure of the
+    request. A head the caller is not served that a writer taking no claim stored since the
+    address was read is left, and the delete runs as for a deleted one: it answers as none
+    and removes the other name's document. The namespace's legal holds cover the address
+    under both names. They are checked before the claim on the address and the namespace's
+    own head, read through the request's label scope, so a head the caller is not served
+    reads as none and no refusal says more of it than of none; a served document under the
+    shadow, deleted or removed with the one deleted, is checked again under the claim on
+    its own source tags.
     """
     require_live_card_writer(input.source_uri, writer_actor())
     org, uri = input.org, input.source_uri
@@ -3455,17 +3469,16 @@ async def handle_knowledge_delete(
 
 async def _remove_hidden(org: str, docs: Sequence[DocumentRow]) -> None:
     """`_remove_unserved` of `docs`, documents a delete's caller is not served, each on its
-    own: a failure leaves the document and is logged, never raised, since an error would
-    tell the caller the address holds a document it cannot read. What stays goes with the
-    next delete or write of the address; reads resolve the two names by the served one."""
+    own, on the request and before the answer, as private work (`labels.remove_unserved`),
+    so the delete sends and counts what it does over none of them: a failure leaves the
+    document and is logged for the operator from no request, never raised, since an error
+    would tell the caller the address holds a document it cannot read. What stays goes
+    with the next delete or write of the address; reads resolve the two names by the
+    served one."""
     for doc in docs:
-        try:
-            await _remove_unserved(org, doc)
-        except Exception as e:  # noqa: BLE001 — the answer must not reveal a hidden document
-            log.warning(
-                "knowledge.delete: a document the caller is not served stays: %s",
-                error_summary(e),
-            )
+        await write_labels.remove_unserved(
+            "knowledge.delete", 1, partial(_remove_unserved, org, doc)
+        )
 
 
 async def _remove_unserved(org: str, doc: DocumentRow, *, held: HeldSet | None = None) -> None:

@@ -7,7 +7,7 @@ import logging
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 
 from opentelemetry.instrumentation.utils import suppress_instrumentation
 
@@ -53,6 +53,15 @@ def private_work(*, logs_after: bool = False) -> Iterator[None]:
         _codes_only.reset(token)
         for record in held or ():
             logging.getLogger(record.name).handle(record)
+
+
+def log_apart(logger: logging.Logger, level: int, msg: str, *args: object) -> None:
+    """Log `msg` from an empty context (`Context`), as a line of the process
+    and of no request: it carries no request id and no trace id, whatever request logs it,
+    and it is logged however private the work around it is. For an operator's line about
+    work a request's caller may not learn of, such as a failed removal of a row it is not
+    served."""
+    Context().run(logger.log, level, msg, *args)
 
 
 def public_only[**P](function: Callable[P, None]) -> Callable[P, None]:

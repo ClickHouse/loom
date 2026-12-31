@@ -1,25 +1,28 @@
 # ruff: noqa: F811 — the fixtures are imported and named in signatures
-"""A write or delete over rows its caller is not served removes them as the process's work
-after the answer (`labels.hidden_work`), never as the request's: the request sends, counts
-and waits for what the same call over none of them does, so its answer, the statements it
-counts (which `Server-Timing`, its ledger row and its trace report), its `degraded` notes,
-its audit rows and its logs are those of that call. Each case runs the same call twice,
-inside an HTTP request whose work bag counts its statements: over a key, block, record or
-address whose other rows the caller is not served, and over one with none of them. Every
-statement the fakes take is noted with whether the request counted it
-(`request_work.current`, which private work hides); the hidden rows are still removed once
-the call's tasks ran."""
+"""A write or delete over rows its caller is not served removes them on the request and
+before its answer, as private work (`labels.remove_unserved`): the request sends and counts
+what the same call over none of them does, and leaves nothing for after its answer, so its
+answer, the statements it counts (which `Server-Timing`, its ledger row and its trace
+report), its `degraded` notes, its audit rows and the log lines that carry its request id
+are those of that call. Each case runs the same call twice, inside an HTTP request whose
+work bag counts its statements and whose request id its log lines carry: over a key, block,
+record or address whose other rows the caller is not served, and over one with none of
+them. Every statement the fakes take is noted with whether the request counted it
+(`request_work.current`, which private work hides)."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
 
 from server.core import ch, governance_journal, request_work
+from server.core.logging_config import request_id_var
 from server.memory import store as mr
 from server.memory.api.models_crud import MemoryDeleteInput
 from server.memory.app import after_write
@@ -38,6 +41,7 @@ from tests.unit.test_label_one_version import (
     _beside,
     _body,
     _live,
+    _procedure,
     _scope,
     store,  # noqa: F401 — fixture reuse
 )
@@ -45,14 +49,17 @@ from tests.unit.test_label_one_version import (
 
 class _World:
     """One call: each statement the fakes took, with whether the request counted it, its
-    answer, the request's `degraded` notes once it answered and the warnings logged
-    before it answered."""
+    answer, the request's `degraded` notes once it answered, the steps it left for after
+    its answer (`after_write.schedule`), and the warnings logged while it ran, with its
+    request id (`logs`) or with none (`apart`)."""
 
     def __init__(self) -> None:
         self.sent: list[tuple[str, bool]] = []
         self.answer: Any = None
         self.notes: list[str] = []
+        self.scheduled: list[str] = []
         self.logs: list[str] = []
+        self.apart: list[str] = []
 
     def note(self, what: str) -> None:
         self.sent.append((what, request_work.current() is not None))
@@ -72,34 +79,62 @@ class _Running:
         self.world.note(what)
 
 
+class _Lines(logging.Handler):
+    """The warnings logged, each with the request id its line carries (None for none)."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.lines: list[tuple[str, str | None]] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append((record.getMessage(), request_id_var.get()))
+
+
 async def _call(
     running: _Running, call: Callable[[], Awaitable[Any]], caplog: pytest.LogCaptureFixture
 ) -> _World:
     """`call()` in a task of its own, inside an HTTP request whose bag counts its
-    statements, then every task it left; returns its world."""
+    statements and whose request id its log lines carry, once every earlier task ended;
+    then every task it left. Returns its world."""
     world = running.world = _World()
+    await after_write.drain()
+    lines = _Lines()
+    schedule = after_write.schedule
+
+    def noted_schedule(coro: Any, *, name: str, **kw: Any) -> Any:
+        world.scheduled.append(name)
+        return schedule(coro, name=name, **kw)
 
     async def in_request() -> None:
-        with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
-            degradations.begin()
-            seen = len(caplog.records)
-            world.answer = await call()
-            world.notes = list(degradations.current())
-            world.logs = [
-                r.getMessage() for r in caplog.records[seen:] if r.levelno >= logging.WARNING
-            ]
+        token = request_id_var.set("req-1")
+        try:
+            with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
+                degradations.begin()
+                world.answer = await call()
+                world.notes = list(degradations.current())
+        finally:
+            request_id_var.reset(token)
 
-    await asyncio.create_task(in_request())
+    logging.getLogger().addHandler(lines)
+    after_write.schedule = noted_schedule
+    try:
+        await asyncio.create_task(in_request())
+    finally:
+        after_write.schedule = schedule
+        logging.getLogger().removeHandler(lines)
+    world.logs = [m for m, rid in lines.lines if rid]
+    world.apart = [m for m, rid in lines.lines if not rid]
     await after_write.drain()
-    assert after_write.pending() == 0
     return world
 
 
 def _same_request(hidden: _World, none: _World) -> None:
-    """The two calls reached their callers alike."""
+    """The two calls reached their callers alike, and left alike: nothing of the hidden
+    rows waits for after the answer."""
     assert hidden.counted() == none.counted()
     assert hidden.notes == none.notes == []
     assert hidden.logs == none.logs == []
+    assert hidden.scheduled == none.scheduled
 
 
 # ------------------------------------------------------------------------ memory.delete
@@ -108,8 +143,7 @@ def _same_request(hidden: _World, none: _World) -> None:
 def _noted_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore, running: _Running) -> None:
     """Every statement of the in-process store and of what a delete retires with a
     version, noted on the running world. The summaries that cite a key are judged by
-    whether a version of it stays live once the versions the delete removes are gone,
-    those it names as leaving included: (1, 0) when none stays, else (0, 1)."""
+    whether a version of it stays live: (1, 0) when none stays, else (0, 1)."""
     client = ch.get_client()
     insert, query_all, query_one = client.insert, client.query_all, client.query_one
 
@@ -136,15 +170,9 @@ def _noted_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore, running: _
 
         return noted
 
-    async def summaries(org: str, namespace: str, key: str, **kw: Any) -> tuple[int, int]:
+    async def summaries(org: str, namespace: str, key: str, **_kw: Any) -> tuple[int, int]:
         running.note("summaries")
-        leaving = {(r.namespace, r.agent, r.user_id, r.session_id) for r in kw.get("leaving", ())}
-        live = [
-            r
-            for r in _live(store, key).values()
-            if (r["namespace"], r["agent"], r["user_id"], r["session_id"]) not in leaving
-        ]
-        return (0, 1) if live else (1, 0)
+        return (0, 1) if _live(store, key) else (1, 0)
 
     monkeypatch.setattr(client, "insert", noted_insert)
     monkeypatch.setattr(client, "query_all", noted_all)
@@ -181,8 +209,9 @@ async def test_a_delete_of_a_key_whose_versions_are_all_hidden_counts_as_one_of_
     that version's tombstone, its governance record, what retires with it or the judging
     of the summaries that cite the key as statements the request counts (its
     `Server-Timing`, ledger row and trace would show work a delete of a missing key does
-    not do), or when its answer, notes or logs differ from that delete's. The version is
-    still removed, under its record, once the call's tasks ran."""
+    not do), when it leaves them for after its answer, or when its answer, notes or logs
+    differ from that delete's. The version is removed, under its record, before the
+    answer."""
     caplog.set_level(logging.WARNING)
     _scope(monkeypatch, served=True)
     await mem.handle_memory_set(_body("built from r1", label=LABELLED))
@@ -207,9 +236,8 @@ async def test_a_delete_served_a_version_beside_a_hidden_one_counts_as_one_besid
     name that the caller is not served, sends that version's tombstone or what retires
     with it as statements the request counts, or when its answer differs from the delete
     of a key that holds the served version alone: the summaries that cite the key are
-    judged, and counted in the answer, as with no hidden version, so one that is still
-    live then is judged as gone. The hidden version is still tombstoned once the call's
-    tasks ran."""
+    judged, and counted in the answer, once the hidden version is gone too, as with no
+    hidden version. The hidden version is tombstoned before the answer."""
     caplog.set_level(logging.WARNING)
     _scope(monkeypatch, served=True)
     await mem.handle_memory_set(_body("built from r1", label=LABELLED))
@@ -227,6 +255,125 @@ async def test_a_delete_served_a_version_beside_a_hidden_one_counts_as_one_besid
     assert _live(store) == {} and _live(store, "alone") == {}
     [tombstone] = _tombstoned(store, SHADOW)
     assert tombstone["source_trace"] == DELETED_LABEL_TRACE
+
+
+def _noted_removals(monkeypatch: pytest.MonkeyPatch, running: _Running) -> list[list[str]]:
+    """Each governance removal of a delete noted on the running world as it opens and as
+    it closes; returns the ids each one's record names, in order."""
+    removal = mem._removal
+    named: list[list[str]] = []
+
+    @asynccontextmanager
+    async def noted(path: str, row: Any, body: dict[str, Any]) -> AsyncIterator[Any]:
+        named.append(list(body["ids"]))
+        running.note("removal opens")
+        async with removal(path, row, body) as rids:
+            yield rids
+        running.note("removal closes")
+
+    monkeypatch.setattr(mem, "_removal", noted)
+    return named
+
+
+async def test_a_hidden_version_with_the_served_ones_id_goes_inside_its_removal(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a delete served a version, beside a version of its key under the other
+    name that carries the same id and that the caller is not served, tombstones that
+    version outside the governance removal of the served one, whose record names that
+    id and whose writes are quorum writes, or in a removal of its own, or as a statement
+    the request counts, or answers otherwise than the delete of the served version
+    alone."""
+    caplog.set_level(logging.WARNING)
+    _scope(monkeypatch, served=True)
+    await mem.handle_memory_set(_body("built from r1", label=LABELLED))
+    same_id = _live(store)[SHADOW]["memory_id"]
+    _beside(store, memory_id=same_id)
+    await mem.handle_memory_set(_body("built from nothing", key="alone"))
+    _scope(monkeypatch, served=False)
+    running = _Running()
+    _noted_store(monkeypatch, store, running)
+    named = _noted_removals(monkeypatch, running)
+    hidden = await _call(running, _delete(KEY), caplog)
+    assert named == [[same_id]]
+    none = await _call(running, _delete("alone"), caplog)
+    assert hidden.answer == none.answer and hidden.answer["tombstoned"] is True
+    _same_request(hidden, none)
+    assert _live(store) == {}
+    opens = hidden.sent.index(("removal opens", True))
+    closes = hidden.sent.index(("removal closes", True))
+    tombstones = [i for i, sent in enumerate(hidden.sent) if sent == ("insert loom.memory", False)]
+    assert tombstones and all(opens < i < closes for i in tombstones)
+
+
+async def test_a_run_recorded_once_a_delete_of_a_hidden_only_key_answered_stays(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the delete of a procedure's key whose only version the caller is not
+    served leaves that version's removal, with the run ledger cascade that goes with it
+    (`delete_procedure_runs_by_key`, a delete of every run of the key under its name,
+    bound to no version), for after its answer: the caller, told the key holds nothing,
+    sets the key again and records a run, which the cascade would then delete. The
+    cascade runs before the answer, so the run stays."""
+    _scope(monkeypatch, served=True)
+    await mem.handle_memory_set(_procedure("roll back", "redeploy", label=LABELLED))
+    assert _live(store)[SHADOW]["memory_type"] == "procedural"
+    _scope(monkeypatch, served=False)
+    await after_write.drain()
+    runs: list[str] = []
+    recorded = asyncio.Event()
+
+    async def delete_runs(org: str, namespace: str, key: str, **_kw: Any) -> None:
+        # A cascade that runs after the answer meets the run recorded since; one before it
+        # waits for no run and finds none.
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(0.5):
+                await recorded.wait()
+        runs.clear()
+
+    monkeypatch.setattr(mr, "delete_procedure_runs_by_key", delete_runs)
+
+    async def in_request() -> Any:
+        with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
+            return await mem.handle_memory_delete(
+                MemoryDeleteInput(org=ORG, namespace=NS, memory_key=KEY, **WHO)
+            )
+
+    out = await asyncio.create_task(in_request())
+    assert out.tombstoned is False
+    await mem.handle_memory_set(_procedure("roll back", "redeploy again"))
+    runs.append("recorded after the answer")
+    recorded.set()
+    await after_write.drain()
+    assert runs == ["recorded after the answer"]
+    assert [(n, r["memory_type"]) for n, r in _live(store).items()] == [(NS, "procedural")]
+
+
+async def test_a_failed_removal_of_a_hidden_version_is_logged_from_no_request(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a delete whose removal of a version the caller is not served fails
+    answers, counts, notes or logs under its request id otherwise than the delete of a
+    missing key, or when the failure is not logged for the operator: the warning carries
+    no request id."""
+    caplog.set_level(logging.WARNING)
+    _scope(monkeypatch, served=True)
+    await mem.handle_memory_set(_body("built from r1", label=LABELLED))
+    _scope(monkeypatch, served=False)
+    running = _Running()
+    _noted_store(monkeypatch, store, running)
+
+    async def refused(rows: Any, **_kw: Any) -> list[Any]:
+        running.note("tombstone refused")
+        raise RuntimeError("the store refused the tombstone")
+
+    monkeypatch.setattr(mem, "tombstone_unannounced", refused)
+    hidden = await _call(running, _delete(KEY), caplog)
+    none = await _call(running, _delete("never"), caplog)
+    assert hidden.answer == none.answer and hidden.answer["tombstoned"] is False
+    _same_request(hidden, none)
+    assert list(_live(store)) == [SHADOW] and ("tombstone refused", False) in hidden.sent
+    assert hidden.apart == ["memory.delete: 1 row(s) the request is not served stay: RuntimeError"]
 
 
 # ------------------------------------------------------------------------- the copy ops
@@ -279,8 +426,8 @@ async def test_a_copy_over_a_hidden_version_under_the_other_name_counts_as_one_o
 ) -> None:
     """Fails when a copy into `b`, whose key holds a version under `b`'s derived shadow
     that the caller is not served, tombstones that version as a statement the request
-    counts, or answers, notes, audits or logs otherwise than a copy at a key with none.
-    The version is still tombstoned once the call's tasks ran."""
+    counts, or leaves it for after the answer, or answers, notes, audits or logs otherwise
+    than a copy at a key with none. The version is tombstoned before the answer."""
     from server.memory.app import labels
     from server.memory.domain.labels import Pair
     from tests.unit.test_copy_embeds_in_the_call import _row
@@ -314,9 +461,9 @@ async def test_a_copy_rule_proposal_over_its_hidden_copy_counts_as_one_over_none
 ) -> None:
     """Fails when a copy rule's proposal, written over the source's earlier copy that
     holds the key under the destination's other name and that the run's caller is not
-    served, tombstones that copy as a statement the request counts, or answers otherwise
-    than a proposal at a key with no copy. The copy is still tombstoned once the run's
-    tasks ran."""
+    served, tombstones that copy as a statement the request counts, or leaves it for after
+    the answer, or answers otherwise than a proposal at a key with no copy. The copy is
+    tombstoned before the answer."""
     from datetime import UTC, datetime
 
     from server.core import label_scope
@@ -403,11 +550,13 @@ async def test_a_share_over_a_hidden_version_under_the_other_name_counts_as_one_
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Fails when the share of a kept row, whose key holds a shared version under the
-    other name that the caller is not served, judges that version's protection (a person
-    standing behind it would refuse the share, naming it) or tombstones it as a statement
-    the request counts, or answers otherwise than a share at a key with no shared
-    version. The version is still tombstoned once the call's tasks ran."""
+    other name that the caller is not served, tombstones it as a statement the request
+    counts, or leaves it for after the answer, or answers otherwise than a share at a key
+    with no shared version. The version is tombstoned before the answer. Its protection is
+    judged as `memory.set` judges a hidden version's, which reads a rule only for a version
+    a person stands behind: this one has none, so the gate sends nothing."""
     from server.memory.app import labels, share
+    from server.memory.domain import protection
     from server.memory.domain.labels import Pair
     from server.memory.store import protection_gate
     from tests.unit import test_kept_share as kept
@@ -433,8 +582,10 @@ async def test_a_share_over_a_hidden_version_under_the_other_name_counts_as_one_
         running.note("label set")
 
     async def refuse_early(heads: Any, action: str) -> None:
+        # The gate reads the namespace's rule only for a head a person stands behind.
         for head in heads:
-            running.note(f"protection of {head.namespace}")
+            if protection.held_by(head):
+                running.note(f"protection of {head.namespace}")
 
     async def serves(org: str, row: Any) -> bool:
         return True

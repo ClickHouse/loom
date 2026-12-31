@@ -1191,41 +1191,26 @@ async def consolidated_dependents_of(
 
 
 async def live_source_keys(
-    org: str,
-    namespace: str,
-    keys: list[str],
-    *,
-    ch: _CHClient | None = None,
-    leaving: Sequence[Any] = (),
+    org: str, namespace: str, keys: list[str], *, ch: _CHClient | None = None
 ) -> set[str]:
     """Which of `keys` have a live head under `namespace`'s target or the target's derived
-    shadow, read from the authority: a key is one across both names. A head of `leaving`,
-    stored rows a delete removes after its answer, counts as gone. The statement is the
-    same whatever `leaving` holds."""
+    shadow, read from the authority: a key is one across both names."""
     if not keys:
         return set()
     names = key_names(namespace)
-    gone = [_head_of(row) for row in leaving]
     if pg.enabled():
-        return await pg_memory.live_keys(org, names, keys, leaving=gone)
+        return await pg_memory.live_keys(org, names, keys)
     ch = ch or _default_client()
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT memory_key FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace IN {{names:Array(String)}}
           AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL
-          AND (namespace, agent, user_id, session_id, memory_key)
-              NOT IN {{leaving:Array(Tuple(String, String, String, String, String))}}
         {_SEQUENTIAL}
         """,
-        params={"org": org, "names": names, "keys": keys, "leaving": gone},
+        params={"org": org, "names": names, "keys": keys},
     )
     return {str(r["memory_key"]) for r in rows}
-
-
-def _head_of(row: Any) -> tuple[str, str, str, str, str]:
-    """The authority's key of `row`'s head: its namespace, identity and memory key."""
-    return (row.namespace, row.agent, row.user_id, row.session_id, row.memory_key)
 
 
 def _sources(tags: Sequence[Any] | None) -> frozenset[str]:
@@ -1240,7 +1225,6 @@ async def downgrade_consolidated_dependents(
     ch: _CHClient | None = None,
     served: Callable[[Any], bool] | None = None,
     leave_served: bool = False,
-    leaving: Sequence[Any] = (),
 ) -> tuple[int, int]:
     """A source memory was deleted. Every live summary built from it either goes with it
     (none of its sources survive, and no person stands behind it where only people change
@@ -1259,8 +1243,7 @@ async def downgrade_consolidated_dependents(
     delete that answered as for a missing key, for a delete of the caller's own kept row,
     which answers `tombstoned: true`, that took such versions first while a version of the
     key stays live, and for a delete that took such versions first and whose removal of
-    the kept row then raised, whatever stays live. A version of `leaving`, one its delete
-    removes after the answer, counts as gone (`live_source_keys`).
+    the kept row then raised, whatever stays live.
     Returns (tombstoned, downgraded), the rows written (with `served`, those it keeps).
     Best effort; the caller never fails on it."""
     ch = ch or _default_client()
@@ -1268,14 +1251,7 @@ async def downgrade_consolidated_dependents(
     tombstoned = downgraded = 0
     for _ in range(settings.pg_admission_rounds):
         gone, flagged, counted, moved = await _judge_dependents(
-            org,
-            namespace,
-            source_key,
-            written,
-            ch=ch,
-            served=served,
-            leave_served=leave_served,
-            leaving=leaving,
+            org, namespace, source_key, written, ch=ch, served=served, leave_served=leave_served
         )
         written |= gone | flagged
         tombstoned += len(gone & counted)
@@ -1296,7 +1272,6 @@ async def _judge_dependents(
     ch: _CHClient,
     served: Callable[[Any], bool] | None,
     leave_served: bool,
-    leaving: Sequence[Any],
 ) -> tuple[set[IdentityKey], set[IdentityKey], set[IdentityKey], bool]:
     """One round of `downgrade_consolidated_dependents` over the summaries not `done`:
     the keys tombstoned, the keys downgraded, the keys `served` keeps (every one without
@@ -1311,9 +1286,7 @@ async def _judge_dependents(
     }
     if not judged:
         return set(), set(), counted, False
-    live = await live_source_keys(
-        org, namespace, sorted(set().union(*judged.values())), ch=ch, leaving=leaving
-    )
+    live = await live_source_keys(org, namespace, sorted(set().union(*judged.values())), ch=ch)
     orphaned = [k for k, srcs in judged.items() if not srcs & live]
     stale = [k for k, srcs in judged.items() if srcs & live]
 
