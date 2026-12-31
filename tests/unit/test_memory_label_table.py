@@ -100,9 +100,13 @@ NO_TABLE: frozenset[str] = frozenset(
         # One condition for the decision rows and their records (`loom.memory_records`),
         # which name no writer and would fail on the own-row term's column, so it is
         # rendered for neither. No own row is left out: a set read on the reader's own rows
-        # alone carries items, and a decision's row and record carry none (a kind's row
-        # stored apart is refused, `write.KIND_ROW_ITEMS_TEXT`, and so is a decision's or
-        # record's text drawn from items, `labels.refuse_drawn_from_items`).
+        # alone carries items, and a decision's row and record carry none. A record is
+        # stored in its namespace, with no label set or its writer's row's there
+        # (`pg_records._WRITER_LABEL`), and a row there carries no items. A kind's or a
+        # decision's row stored apart is refused (`write.KIND_ROW_ITEMS_TEXT`): memory.set's,
+        # memory.move's, which marks the row it writes a kind's (`move._renamed`), and a
+        # copy's (`labels._copied_kind_row`); so is a decision's or a record's text drawn
+        # from items (`labels.refuse_drawn_from_items`).
         "server.memory.store.review_queue:queue_keys",
         # The consolidation candidates are read under per-item `none` (`Rows.NONE`), which
         # reads no row whose label carries items, the reader's own included: a summary's

@@ -22,7 +22,7 @@ from server.auth import namespace_labels, reach, sharing
 from server.auth.context import caller_in, current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import NamespaceLabelFacts, ReviewNames
-from server.core import label_scope, naming
+from server.core import label_scope, naming, per_item_scope
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -1183,20 +1183,46 @@ async def test_a_cited_document_is_titled_by_the_classes_every_party_of_the_requ
 
 
 # The caller, another writer, and the label set the caller reads on its own rows alone in
-# each shadow of a `rows` page (`LabelScope.own_only`).
+# each shadow it is read in.
 ME, OTHER, OWN_SET = "sa:ana", "sa:ben", 7
+# How the caller reads set 7 on its own rows alone: as a set read on those rows alone
+# (`LabelScope.own_only`), or as a readable set that carries items, under per-item `own`
+# (`LabelScope.per_item`, `Rows.OWN`).
+OWN_ROWS = ["own_only", "per_item_own"]
 
 
-def _own_rows_page(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+def _own_rows_scope(kind: str, targets: tuple[str, ...], *shadows: str) -> LabelScope:
+    """A scope of `targets` that reads set 7 of each of `shadows` on the caller's own rows
+    alone, as `kind` says."""
+    own = {s: frozenset({OWN_SET}) for s in shadows}
+    if kind == "own_only":
+        return LabelScope(targets=targets, own_only=own, own_actor=ME, loaded=own, org="acme")
+    readable = {s: (OWN_SET,) for s in shadows}
+    return LabelScope(
+        targets=targets, shadows=readable, per_item=own, own_actor=ME, loaded=own, org="acme"
+    )
+
+
+async def _served(kind: str, view: str, namespace: str = "legal") -> Any:
+    """The list's answer, the request serving per-item rows as `kind` reads them: its own
+    alone under per-item `own`."""
+    if kind == "own_only":
+        return await HANDLE(_list(view, namespace=namespace))
+    facts = per_item_scope.RequestFacts(
+        op="governance.labelled_list", transport="http", own_actor=ME
+    )
+    own = per_item_scope.resolve(per_item_scope.CensusClass.READ, "own", facts)
+    with per_item_scope.bound(own):
+        return await HANDLE(_list(view, namespace=namespace))
+
+
+def _own_rows_page(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
     """A `rows` page of `legal` under a scope that reads set 7 of each shadow on the
     caller's own rows alone: its rows of `team~derived` under set 7, the first written by
     the caller and the second by another writer, the first citing a memory of each writer
     stored in `cited~derived` under set 7, whose heads are read on clickhouse-local."""
-    own = {"team~derived": frozenset({OWN_SET}), "cited~derived": frozenset({OWN_SET})}
     _holder(world, "legal", "team", "cited")
-    world["scope"] = LabelScope(
-        targets=("cited", "team"), own_only=own, own_actor=ME, loaded=own, org="acme"
-    )
+    world["scope"] = _own_rows_scope(kind, ("cited", "team"), "team~derived", "cited~derived")
 
     def head(key: str, actor: str) -> dict[str, Any]:
         return {
@@ -1228,35 +1254,106 @@ def _own_rows_page(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> No
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("kind", OWN_ROWS)
 async def test_a_listed_row_the_caller_wrote_under_a_set_read_on_its_own_rows_is_titled(
-    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     """Fails when a listed memory row is judged with no writer, which leaves out the row the
     caller wrote under a set it reads on its own rows alone, or titles another writer's row
     of that set."""
-    _own_rows_page(world, monkeypatch)
-    first, second = (await HANDLE(_list("rows"))).rows
+    _own_rows_page(world, monkeypatch, kind)
+    first, second = (await _served(kind, "rows")).rows
     assert (first.title, second.title) == ("title 1", None)
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("kind", OWN_ROWS)
 async def test_a_cited_memory_the_caller_wrote_under_a_set_read_on_its_own_rows_is_named(
-    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     """Fails when the cited memories' heads are read under a condition that names no table,
     which counts the memory the caller wrote under a set it reads on its own rows alone as
     unread, or when another writer's memory of that set is named."""
-    _own_rows_page(world, monkeypatch)
-    first, _ = (await HANDLE(_list("rows"))).rows
+    _own_rows_page(world, monkeypatch, kind)
+    first, _ = (await _served(kind, "rows")).rows
     assert [(d.kind, d.namespace, d.id, d.title) for d in first.derived_from] == [
         ("memory", "cited", "mine", "mine")
     ]
     assert first.derived_from_unreadable == 1
 
 
-@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_a_declared_write_of_the_callers_own_row_of_a_set_read_on_its_own_rows_is_titled(
+@pytest.mark.parametrize("kind", OWN_ROWS)
+async def test_a_lapsed_row_the_caller_wrote_under_a_set_read_on_its_own_rows_is_titled(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """A `removal_lapsed` page of `legal` lists two rows of `ops~derived` under set 7, which
+    the caller reads on its own rows alone, each carrying the lapsed `legal#0:everyone`: the
+    row the caller wrote is titled, and another writer's row of that set is not. Fails when
+    a listed row is judged with no writer, which leaves the caller's own row untitled."""
+    for ns in ("legal", "ops"):
+        world["reach"][(ns, Role.VIEWER)] = True
+    world["reach"][("legal", Role.ADMIN)] = True
+    world["scope"] = _own_rows_scope(kind, ("ops",), "ops~derived")
+    everyone = "legal#0:everyone"
+    entries = (SummaryEntry(target="ops", namespace="legal", incarnation=0, rule="everyone"),)
+    rows = [
+        replace(
+            _row(i, ("legal#0",), OWN_SET),
+            key=("ops~derived", "-", "-", "-", f"k{i}"),
+            reach_removed=(everyone,),
+            writer=writer,
+        )
+        for i, writer in ((1, ME), (2, OTHER))
+    ]
+
+    async def entries_naming(org: str, names: Any) -> tuple[SummaryEntry, ...]:
+        return entries
+
+    async def primitives(org: str, names: Any) -> None:
+        return None
+
+    async def page(org: str, r: store.Rows, **kw: Any) -> list[store.Selected]:
+        return rows
+
+    monkeypatch.setattr(namespace_labels, "entries_naming", entries_naming)
+    monkeypatch.setattr(namespace_labels, "primitives", primitives)
+    monkeypatch.setattr(label_scope, "grant_facts", lambda target, names, p: target)
+    monkeypatch.setattr(label_scope, "lapsed", lambda rs, target: frozenset({everyone}))
+    monkeypatch.setattr(label_scope, "lapse_reason", lambda r, facts, p: "everyone_revoked")
+    monkeypatch.setattr(store, "page", page)
+    out = await _served(kind, "removal_lapsed")
+    assert [(r.id, r.title) for r in out.rows] == [("m1", "title 1"), ("m2", None)]
+
+
+async def test_a_listed_row_of_a_capped_shadow_is_judged_by_its_entries(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shadow whose label sets the loader could not read whole is judged by each row's
+    entries (`LabelScope.capped`), as the cited items' condition judges it: a listed row of
+    `legal` alone is titled, and one that also names `hr`, which the caller does not hold,
+    is not. Fails when a listed row is judged without its entries, which leaves every row
+    of a set the scope does not name untitled."""
+    _holder(world, "legal", "team")
+    admit = label_scope.AdmitContext(allowed=frozenset({"legal#0"}))
+    world["scope"] = LabelScope(
+        targets=("team",), capped=frozenset({"team~derived"}), admit=admit, org="acme"
+    )
+    legal, both = ("legal#0",), ("hr#0", "legal#0")
+    _rows_page(
+        monkeypatch,
+        [
+            _row(1, legal, label_scope.label_identity(list(legal), 0)),
+            _row(2, both, label_scope.label_identity(list(both), 0)),
+        ],
+    )
+    first, second = (await HANDLE(_list("rows"))).rows
+    assert (first.title, second.title) == ("title 1", None)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("kind", OWN_ROWS)
+async def test_a_declared_write_of_the_callers_own_row_of_a_set_read_on_its_own_rows_is_titled(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     """A `declared_complete` page whose writes' heads are read on clickhouse-local, under a
     scope that reads set 7 of `team~derived` on the caller's own rows alone: the memory the
@@ -1266,10 +1363,7 @@ async def test_a_declared_write_of_the_callers_own_row_of_a_set_read_on_its_own_
     for ns in ("legal", "team"):
         world["reach"][(ns, Role.VIEWER)] = True
         world["reach"][(ns, Role.ADMIN)] = True
-    own = {"team~derived": frozenset({OWN_SET})}
-    world["scope"] = LabelScope(
-        targets=("team",), own_only=own, own_actor=ME, loaded=own, org="acme"
-    )
+    world["scope"] = _own_rows_scope(kind, ("team",), "team~derived")
     mine, theirs = "00000000-0000-0000-0000-00000000000a", "00000000-0000-0000-0000-00000000000b"
 
     def head(memory_id: str, key: str, actor: str) -> dict[str, Any]:
@@ -1290,5 +1384,5 @@ async def test_a_declared_write_of_the_callers_own_row_of_a_set_read_on_its_own_
     _declared_page(monkeypatch, writes, {})
     # The heads are read on clickhouse-local, not stood in for.
     monkeypatch.setattr(store, "write_heads", _REAL_WRITE_HEADS)
-    out = await HANDLE(_list("declared_complete", namespace="team"))
+    out = await _served(kind, "declared_complete", namespace="team")
     assert [(d.id, d.title) for d in out.declared] == [(mine, "k-mine"), (theirs, None)]

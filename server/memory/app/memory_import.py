@@ -183,10 +183,12 @@ async def _key_heads(input: MemoryImportInput, keys: list[str], scope: Any) -> l
     its own rows alone (`LabelScope.own_only`) among them, judged by the head's writer. A
     key with no live version the request is served answers the namespace's deleted head,
     if any: a version the request is not served is never compared, so no entry is skipped
-    against text its writer cannot read. The derived shadow is read only when the request
-    may read a row there (`label_scope.reads_shadows`), its own rows included, since no
-    version under it is served otherwise."""
-    label = await label_scope.scope(input.org, [input.namespace])
+    against text its writer cannot read, nor one an open publication request lets in
+    (`label_scope.without_requested`), whose head names no memory id or content hash a
+    request names. The derived shadow is read only when the request may read a row there
+    (`label_scope.reads_shadows`), its own rows included, since no version under it is
+    served otherwise."""
+    label = label_scope.without_requested(await label_scope.scope(input.org, [input.namespace]))
     shadows = label_scope.reads_shadows(label, [input.namespace], table="loom.memory")
     names = [input.namespace, *shadows]
     held = await asyncio.gather(

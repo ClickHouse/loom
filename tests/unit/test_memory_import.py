@@ -1883,15 +1883,18 @@ async def test_a_key_is_judged_under_a_capped_shadow_as_a_read_admits_it(
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("kind", ["own_only", "per_item_own"])
 async def test_a_key_is_judged_against_the_writers_own_row_of_a_set_read_on_its_own_rows(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     """The keys' heads read on clickhouse-local under a scope that reads set 7 of the shadow
-    on the writer's own rows alone (`LabelScope.own_only`): the writer's own row there is
-    the version its entry is compared with, as the bulk write's pair read serves it
-    (`labels.key_pairs`), and another writer's row of that set is never compared. Fails
-    when the shadow is left out, or its heads are judged with no writer, which compares a
-    re-run with no version and writes it again over the writer's own row."""
+    on the writer's own rows alone, as a set read on those rows alone
+    (`LabelScope.own_only`) or as a readable set that carries items under per-item `own`:
+    the writer's own row there is the version its entry is compared with, as the bulk
+    write's pair read serves it (`labels.key_pairs`), and another writer's row of that set
+    is never compared. Fails when the shadow is left out, or its heads are judged with no
+    writer, which compares a re-run with no version and writes it again over the writer's
+    own row."""
     from server.core import label_scope, per_item_scope
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store import reads
@@ -1907,16 +1910,28 @@ async def test_a_key_is_judged_against_the_writers_own_row_of_a_set_read_on_its_
         ddl("memory"), insert_sql("loom.memory", [head("mine", "sa:x"), head("theirs", "sa:y")])
     )
     own = {"c~derived": frozenset({7})}
+    held = (
+        label_scope.LabelScope(targets=("c",), own_only=own, own_actor="sa:x", loaded=own)
+        if kind == "own_only"
+        else label_scope.LabelScope(
+            targets=("c",),
+            shadows={"c~derived": (7,)},
+            per_item=own,
+            own_actor="sa:x",
+            loaded=own,
+        )
+    )
 
     async def scope(org: str, targets: Any) -> label_scope.LabelScope:
-        return label_scope.LabelScope(targets=("c",), own_only=own, own_actor="sa:x", loaded=own)
+        return held
 
     monkeypatch.setattr(reads, "_default_client", lambda: ch)
     monkeypatch.setattr(reads.pg, "enabled", lambda: False)
     monkeypatch.setattr(label_scope, "scope", scope)
     facts = per_item_scope.RequestFacts(op="memory.import", transport="http", own_actor="sa:x")
+    sent = None if kind == "own_only" else "own"
     body = MemoryImportInput(org="acme", namespace="c", agent="a", entries=[{"value": "x"}])
-    with per_item_scope.bound(per_item_scope.resolve(per_item_scope.CensusClass.READ, None, facts)):
+    with per_item_scope.bound(per_item_scope.resolve(per_item_scope.CensusClass.READ, sent, facts)):
         got = await _import_mod._key_heads(body, ["mine", "theirs"], WHOLE_NAMESPACE)
     assert [(h["memory_key"], h["namespace"], h["version"]) for h in got] == [
         ("mine", "c~derived", 2)
