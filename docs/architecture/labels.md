@@ -4736,8 +4736,8 @@ no labelled row (`label_scope.may_hold_labelled_rows`, decided before the erasur
 label set, and the evidence turns and chunks a capture stored there, so a count would tell
 the caller how many rows the session held that they cannot read. `memory.clear` answers its
 counts the same way: it tombstones every live head of its filter, and leaves the locked and
-protected ones, whatever its caller is served. `conversation.undo_import` reads, counts and tombstones a batch
-under both names, a page of whole turns a call, which holds at most
+protected ones, whatever its caller is served. `conversation.undo_import` reads, counts and
+tombstones a batch under both names, a page of whole turns a call, which holds at most
 `UNDO_PAGE_KEYS_PER_CALL` threads under a name and label set, each reconciling its vector
 rows apart. The removed turns a transcript's extraction leaves out are read under both
 names too (`removed_msg_ids`), so a kept turn an undo removed is not extracted again.

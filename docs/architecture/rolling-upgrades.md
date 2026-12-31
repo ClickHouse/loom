@@ -29759,30 +29759,6 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       of the id that the caller is not served. A rollback needs no step.
       `tests/unit/test_keyed_read_store_figures.py` checks N's side; the mixed-version gate
       does not check this rule.
-1141. **The conversation reads hold the request's store figures back, and a session delete
-      and a clear answer no counts, where a row the caller is not served can count** (no
-      migration, no setting, no stored form, no wire field; `request_work.decided_scope`,
-      `request_work.withhold_store_parts_in`, `label_scope.may_hold_labelled_rows`). N
-      holds back the statement count, rows and bytes read of a request that reads turns or
-      threads under a scope whose condition reads a label column, and, in an org that may
-      hold a labelled row, under any scope or at a thread's or a turn's key:
-      `conversation.get`, `conversation.list`, `conversation.threads`,
-      `conversation.search`, `conversation.search_saved_messages`,
-      `conversation.list_saved_messages`, `conversation.saved_status`,
-      `conversation.compact`, `conversation.update`, the writes that look a turn up by its
-      msg_id (`conversation.append`, `conversation.import`, `conversation.save_message`,
-      `conversation.unsave_message`) and the reads of turns other ops make, such as a
-      search's conversation leg, among them. Its `Server-Timing` carries no `ch` or `pg`
-      part and its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
-      `out_pg_wait_ms`. In an org that may hold a labelled row, N answers
-      `conversation.delete` with `rows_affected` `{}` and `total` 0, and `memory.clear`
-      with `rows_affected` `{}` and `total`, `locked_skipped` and `skipped_protected` 0.
-      While both builds serve, what N-1 reports and answers for such a request still counts
-      a turn or a row the caller is not served. A rollback needs no step.
-      `tests/unit/test_conversation_reads_store_figures.py`,
-      `tests/unit/test_conversation_delete.py` and `tests/unit/test_memory_clear.py` check
-      N's side; the mixed-version gate does not check this rule.
-
 1141. **A links read asks no reach for a row its label scope drops and keeps a check's
       notes only for a row it keeps, and an issue's keys take the aliases of the item at
       its address only where the caller may read it** (no migration, no setting, no wire
@@ -29862,6 +29838,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       same body and write the same rows. A rollback needs no step.
       `tests/unit/test_reads_at_keys_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
+
+1143. **The conversation reads hold the request's store figures back, and a session delete
+      and a clear answer no counts, where a row the caller is not served can count** (no
+      migration, no setting, no stored form, no wire field; `request_work.decided_scope`,
+      `request_work.withhold_store_parts_in`, `label_scope.may_hold_labelled_rows`). N
+      holds back the statement count, rows and bytes read of a request that reads turns or
+      threads under a scope whose condition reads a label column, and, in an org that may
+      hold a labelled row, under any scope or at a thread's or a turn's key:
+      `conversation.get`, `conversation.list`, `conversation.threads`,
+      `conversation.search`, `conversation.search_saved_messages`,
+      `conversation.list_saved_messages`, `conversation.saved_status`,
+      `conversation.compact`, `conversation.update`, the writes that look a turn up by its
+      msg_id (`conversation.append`, `conversation.import`, `conversation.save_message`,
+      `conversation.unsave_message`) and the reads of turns other ops make, such as a
+      search's conversation leg, among them. Its `Server-Timing` carries no `ch` or `pg`
+      part and its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
+      `out_pg_wait_ms`. In an org that may hold a labelled row, N answers
+      `conversation.delete` with `rows_affected` `{}` and `total` 0, and `memory.clear`
+      with `rows_affected` `{}` and `total`, `locked_skipped` and `skipped_protected` 0.
+      While both builds serve, what N-1 reports and answers for such a request still counts
+      a turn or a row the caller is not served. A rollback needs no step.
+      `tests/unit/test_conversation_reads_store_figures.py`,
+      `tests/unit/test_conversation_delete.py` and `tests/unit/test_memory_clear.py` check
+      N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
