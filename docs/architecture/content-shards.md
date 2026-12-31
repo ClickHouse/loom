@@ -2193,10 +2193,10 @@ and Loom Lite have no content shard:
    run that stopped: a lease TTL for the run's rows to go stale, then a take's wait. A take
    of a row that a live run still holds fails at the same bound, which counts a round. The
    first namespace the step reaches in a pass, of whichever org, leads it: its abort or drop
-   has no bound, since a later pass would reach that namespace no earlier. The orgs go
+   has no bound, since a later pass would reach that namespace no earlier. So an abort
+   longer than a whole pass starts there instead of waiting at every pass. The orgs go
    oldest deletion first, so an org deleted later never takes the lead from one deleted
-   earlier. So an abort longer than a whole pass starts there instead of waiting at every
-   pass. Then one Postgres transaction deletes the org's source keys, hold keys and held
+   earlier. Then one Postgres transaction deletes the org's source keys, hold keys and held
    source keys, and records the org's content id and, the first time, the commit's time as
    the deletion's `unreadable_at`; the job's record takes them only once that transaction
    committed. From that commit no sealed byte of the org opens, in a shard, a batch log or a
