@@ -1,21 +1,23 @@
-"""The keyed reads beside the point reads of `test_keyed_read_store_figures.py`: reads at
-keys, ids or a block's identity that prune by the names alone and judge the rows after, over
-memory (`reads.kind_heads`, `rows_at_keys`, `heads_at_keys`, `actors_by_key` and the others
-below), its history (`history.list_history`, `versions_by_hashes`, `key_versions`) and at a
-past time (`past_time.scope_filled`, `heads_filled`, `ladder`, `holders_at`, `key_of_id`,
-`_authority_heads`), the upstream rule's ladder and change reads (`upstream_reads._ladder`,
-`pg_head_versions`, `changed_upstreams`), decision rows, records and run records
-(`records._in_scope`, `active_decision_records`, `_run_records`), working memory
-(`working_memory._block_rows`, `_render_rows`, `_pg_write`), a knowledge write's pair
-(`source_claims.document_pair`), the curator's usage credits (`curator.harmed`,
-`usage_labelled`, `used_since`), which count a credit by the rows of its id the caller is
-served, and the curator's other reads of memory (`curator.rows_by_key`, `rows_by_identity`,
-`unpinned_ids`, `shown_chars`, `cited_evidence`, the capped `failed_keys`, `served_days` and
-`receipt_reads.broad_readers`, and the scans `rows_tagged`, `pinned_rows` and `citing_rows`)
-and of the served-read log by id (`curator.served_days_of`), each before an empty list too. The rows and bytes such a read takes grow with a row at the
-key its caller is not served, so a request whose label scope reads a label column holds its
-store figures back (`request_work.withhold_store_parts_under`). Under the plain filter the
-request holds them back in an org that may hold a labelled row
+"""The reads of memory beside the point reads of `test_keyed_read_store_figures.py`: reads
+at keys, ids or a block's identity, and scans of a namespace, that prune by the names alone
+and judge the rows after, over memory (`reads.kind_heads`, `rows_at_keys`, `heads_at_keys`,
+`actors_by_key` and the others below), its history (`history.list_history`,
+`versions_by_hashes`, `key_versions`) and at a past time (`past_time.scope_filled`,
+`heads_filled`, `ladder`, `holders_at`, `key_of_id`, `_authority_heads`), the upstream
+rule's ladder and change reads (`upstream_reads._ladder`, `pg_head_versions`,
+`changed_upstreams`), decision rows, records and run records (`records._in_scope`,
+`active_decision_records`, `_run_records`), working memory (`working_memory._block_rows`,
+`_render_rows`, `_pg_write`), a knowledge write's pair (`source_claims.document_pair`), the
+curator's usage credits (`curator.harmed`, `usage_labelled`, `used_since`), which count a
+credit by the rows of its id the caller is served, and the curator's other reads of memory
+(`curator.rows_by_key`, `rows_by_identity`, `unpinned_ids`, `shown_chars`, `cited_evidence`,
+the capped `failed_keys`, `served_days` and `receipt_reads.broad_readers`, and the scans
+`rows_tagged`, `pinned_rows` and `citing_rows`) and of the served-read log by id
+(`curator.served_days_of`), each before an empty list too. The rows and bytes such a read
+takes grow with a row under the names it reads (at its keys, for a keyed read) that its
+caller is not served, so a request whose label scope reads a label column holds its store
+figures back (`request_work.withhold_store_parts_under`). Under the plain filter the request
+holds them back in an org that may hold a labelled row
 (`request_work.withhold_store_parts_in`): a table sorts by namespace name, so once the parts
 merge, a granule at the edge of a namespace's rows can hold rows of a derived shadow sorted
 beside it, which a read at any key there reads too. A read or a write that takes the rows

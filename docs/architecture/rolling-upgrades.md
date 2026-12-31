@@ -30593,22 +30593,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       before the read looks at what it was asked for. So under a label scope whose
       condition reads a label column, and under any scope in an org that may hold a
       labelled row, a `curator.status` call that asks for `flagged`, `stale`, `pin`,
-      `primer` or `unpin`, and a `namespace.worklist` call that counts the changed-evidence
-      kind, carries no `ch` part in `Server-Timing` on N, and its ledger row no statement
-      figures ([store figures](curator.md#store-figures)). N-1 held them back only where a
-      section listed a fact, whose revisions it read by the scope, or where its harm read
-      or its read of usage labels did. N's statements of the failed-run keys, the served
-      days and the read record add a lookup of the live rows of `loom.memory` the scope
-      admits, and count a key or an id only where such a row holds it. A key or a fact that
-      only rows the caller is not served hold no longer counts toward their scan caps, so
-      N-1 can answer `too_large` for `flagged` or `pin`, or carry
-      `partial: breadth_unread` on `pin`, where N lists. The facts listed under the caps
-      are the same on both. A scheduled pass reads them under the namespace's plain filter,
-      so its `count_sections` on N-1 can store `too_large` for `flagged` or `pin` where a
-      pass on N stores a count. While both serve, the same call can carry the part on one
-      replica and not on the other, and answer `too_large` on one where the other lists,
-      and two passes can store a count and `too_large` for the same section. A rollback
-      needs no step. `tests/unit/test_reads_at_keys_store_figures.py` and
+      `primer` or `unpin`, and a `namespace.worklist` call that counts the
+      changed-evidence kind, carry no `ch` part in `Server-Timing` on N, and their ledger
+      rows carry no statement figures ([store figures](curator.md#store-figures)). N-1
+      held them back only where a section listed a fact, whose revisions it read by the
+      scope, or where its harm read or its read of usage labels did. N's statements of the
+      failed-run keys, the served days and the read record add a lookup of the live rows
+      of `loom.memory` the scope admits, and count a key or an id only where such a row
+      holds it. A key or a fact that only rows the caller is not served hold no longer
+      counts toward their scan caps, so N-1 can answer `too_large` for `flagged` or `pin`,
+      or carry `partial: breadth_unread` on `pin`, where N lists. The facts listed under
+      the caps are the same on both. A scheduled pass sends these reads under the
+      namespace's plain filter, so its `count_sections` on N-1 can store `too_large` for
+      `flagged` or `pin` where a pass on N stores a count. While both serve, the same call
+      can carry the part on one replica and not on the other, and answer `too_large` on
+      one where the other lists, and two passes can store a count and `too_large` for the
+      same section. A rollback needs no step.
+      `tests/unit/test_reads_at_keys_store_figures.py` and
       `tests/unit/test_curator_status.py` check N's side; the mixed-version gate does not
       check this rule.
 
