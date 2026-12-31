@@ -754,35 +754,56 @@ async def test_a_read_looks_for_a_value_as_stored_with_single_spaces_and_in_its_
 
 
 @pytest.mark.parametrize(
-    ("stored", "written"),
+    ("stored", "written", "form"),
     [
-        pytest.param("Soci\u00e9t\u00e9 Corp", "Socie\u0301te\u0301 Corp", id="stored composed"),
+        pytest.param(
+            "Soci\u00e9t\u00e9 Corp", "Socie\u0301te\u0301 Corp", None, id="stored composed"
+        ),
         pytest.param(
             "Socie\u0301te\u0301\u00a0Corp",
             "Soci\u00e9t\u00e9\u00a0Corp",
+            None,
             id="stored decomposed, its space kept",
         ),
         pytest.param(
             "\uac00\ub098\ub2e4 Corp",
             "\u1100\u1161\u1102\u1161\u1103\u1161 Corp",
+            None,
             id="syllables as their jamo",
+        ),
+        pytest.param(
+            "Soci\u00e9t\u00e9\u00a0Corp",
+            "Socie\u0301te\u0301 Corp",
+            "Soci\u00e9t\u00e9 Corp",
+            id="stored composed, its space written as one space",
+        ),
+        pytest.param(
+            "**Soci\u00e9t\u00e9** Corp",
+            "Socie\u0301te\u0301 Corp",
+            "Soci\u00e9t\u00e9 Corp",
+            id="stored composed inside emphasis",
         ),
     ],
 )
 async def test_a_read_looks_for_a_value_composed_and_decomposed(
-    monkeypatch: pytest.MonkeyPatch, stored: str, written: str
+    monkeypatch: pytest.MonkeyPatch, stored: str, written: str, form: str | None
 ) -> None:
     """Fails when a text that spells a value with its letters composed where the value is
     stored decomposed, or decomposed where it is stored composed, does not read `masked`
     there, by whole words and as a text that spells cleaned headings, or is counted more
-    than once."""
+    than once; so also when only the stored spelling is composed and decomposed. `form`
+    is the form of the value the text spells that way where that is not the stored
+    spelling: the value with single spaces, or as a heading is cleaned."""
     world = classed_world(
         monkeypatch,
         [Declaration("a", "customer", "customer_id", facet_origin("plans", "customer"))],
     )
     item = ("a", "doc://made-up/one")
     assert written != stored
-    assert unicodedata.normalize("NFC", written) == unicodedata.normalize("NFC", stored)
+    composed = unicodedata.normalize("NFC", written)
+    assert composed == unicodedata.normalize("NFC", form or stored)
+    # The stored spelling, composed or decomposed, is the text's only where no form is named.
+    assert (composed == unicodedata.normalize("NFC", stored)) is (form is None)
     world.value(item[1], stored, ns="a")
 
     (m,) = await field_masking.masked_texts("org-a", [(item, f"Call {written} now")], "search")
