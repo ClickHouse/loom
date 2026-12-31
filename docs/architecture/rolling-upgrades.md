@@ -33259,6 +33259,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needs no step. `tests/unit/test_me_sharing_summary.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1264. **The sharing summary lists no namespace whose default label its caller does not
+      hold, and a summary's served figure sums only the reads of rows its caller may
+      read** (no migration, no setting, no wire field; no stored row changes). N leaves
+      such a namespace out of `/v1/me/sharing-summary` and reads nothing of it, as
+      `namespace.list_mine` lists none; N-1 lists it with its role, members, writes,
+      recalls, served figure and agents. Under a label scope that is not plain, N's
+      `served_7d` (`namespace.summary` and each Flow row) matches each read to a stored
+      row of the namespace or its derived shadow that the caller may read
+      (`served.read_sum`, `read_sums`); N-1 sums every read the ledger holds under the
+      namespace's own name, a row's under a removal the caller does not hold included,
+      and none of the shadow's. While both serve, the same request can be answered other
+      namespaces and figures on each build; a request whose scope is plain, every request
+      of an org with no label set and no removal entry among them, is answered the same
+      by both, from the ledger alone. N's matched sum reads `loom.memory` and the
+      window's ledger twice: on clickhouse-local over 5M rows in the namespace, 1M in its
+      shadow and 43.5M ledger rows it read 65-78M rows (1.6-1.9 GiB, 152-180 MiB
+      compressed) and peaked at 425-489 MiB in 0.95-1.41 s, where the ledger sum read 30M
+      rows (344 MiB, 1 MiB compressed) and peaked at 4 MiB in 77-125 ms, and N prices such
+      a `namespace.summary` call as its `matched_served` shape. A rollback needs no step.
+      `tests/unit/test_me_sharing_summary.py`, `tests/unit/test_served_reads_sql.py` and
+      `tests/unit/test_namespace_summary_served.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

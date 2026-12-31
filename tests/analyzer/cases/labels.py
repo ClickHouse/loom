@@ -105,6 +105,7 @@ _BASES = (
     "memory_repo.finders",
     "handlers.namespace_inventory",
     "handlers.namespace_worklist",
+    "served.sums",
     "handlers.memory_curation",
     "handlers.memory_query",
     "handlers.memory_ops",

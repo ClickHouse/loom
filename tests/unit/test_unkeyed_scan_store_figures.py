@@ -1,6 +1,6 @@
 """A read that scans a namespace, with no key or id to locate (`memory.list`'s page and its
 counts, a search's candidate legs, a count of a namespace's rows, the worklist's citing
-read, ranking and served sum), prunes by the namespace names alone and applies the label
+read, ranking and served sum, the summaries' served sums), prunes by the namespace names alone and applies the label
 condition after it reads, so the rows and bytes it reads grow with a row the caller is not
 served: another label set's row in the derived shadow, or a row of the namespace carrying a
 removal the caller does not hold. Those figures reach the caller in the `ch` and `pg` parts
@@ -256,6 +256,8 @@ READERS: dict[str, Read] = {
         ORG, NS, SINCE, 5, scope=WHOLE_NAMESPACE, ch=ch
     ),
     "worklist served sum": lambda ch: served.read_sum(ORG, NS, SINCE, ch=ch),
+    # namespace.summary's and the sharing summary's served figures
+    "summaries' served sums": lambda ch: served.read_sums(ORG, [NS], SINCE, ch=ch),
     "namespace.worklist, count_only": lambda ch: _worklist_count(),
     # memory.search's legs
     "vector legs": lambda ch: retrieval.vector_search(

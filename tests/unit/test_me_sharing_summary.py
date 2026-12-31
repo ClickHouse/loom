@@ -4,6 +4,7 @@ is a read that actually fanned out."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 
@@ -289,11 +290,15 @@ class _EventsCH:
 
 
 def _summary(
-    monkeypatch: pytest.MonkeyPatch, token: AuthInfo, calls: list[dict[str, str]]
+    monkeypatch: pytest.MonkeyPatch,
+    token: AuthInfo,
+    calls: list[dict[str, str]],
+    ch: Any = None,
 ) -> tuple[int, Any, list[str], dict[str, str], list[str]]:
     """One `/v1/me/sharing-summary` request by `token` through the caller API's layer
-    over `calls`: its status, its body, the parts its `Server-Timing` names, the store
-    figures of its ledger row, and the statements it sent."""
+    over `calls` (`ch` answers its statements when given): its status, its body, the parts
+    its `Server-Timing` names, the store figures of its ledger row, and the statements it
+    sent."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -305,7 +310,7 @@ def _summary(
 
     rows: list[Any] = []
     monkeypatch.setattr(ledger, "get_emitter", lambda: SimpleNamespace(emit=rows.append))
-    ch = _EventsCH(calls)
+    ch = ch or _EventsCH(calls)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
 
     async def verified(authorization: str | None, **_: Any) -> AuthInfo:
@@ -364,3 +369,104 @@ def test_a_whole_namespace_token_counts_every_users_calls(
     assert (team["writes_7d"], team["recalls_7d"], team["served_7d"]) == (2, 3, 5)
     assert body["totals"]["writes"] == 2 and body["totals"]["recalls"] == 3
     assert figures["out_ch_read_rows"] == str(3 * len(_BESIDE))
+
+
+# `payroll` carries a default label naming `hr`, which the caller does not read: the gate
+# answers `payroll` to it as missing, and `namespace.list_mine` does not list it.
+_HIDDEN, _OPEN = "payroll", "team"
+
+
+class _WorldCH:
+    """The summary's statements answered over a world of `grants` held by the caller and
+    calls (with the memories each served) in `team` and `payroll`: each read answers the
+    namespaces it binds, the activity read over the grant subquery every granted one, and
+    reports the rows it read. Records each statement with its bound values."""
+
+    calls = {_OPEN: 3, _HIDDEN: 5}
+    served = {_OPEN: 2, _HIDDEN: 7}
+
+    def __init__(self, grants: list[str]) -> None:
+        self.grants = grants
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    @property
+    def sql(self) -> list[str]:
+        return [sql for sql, _ in self.sent]
+
+    def _bound(self, params: dict[str, Any]) -> list[str]:
+        """The namespaces the statement names: those it binds, else every granted one."""
+        named = {v for value in params.values() if isinstance(value, list) for v in value}
+        bound = [ns for ns in (_OPEN, _HIDDEN) if ns in named]
+        return bound if "mine" in params or "ns" in params or bound else list(self.grants)
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        from server.core import request_work
+
+        params = dict(params or {})
+        self.sent.append((" ".join(sql.split()), params))
+        if "SELECT namespace, role, granted_at" in sql:
+            return [
+                {"namespace": ns, "role": "writer", "granted_at": "2026-01-01"}
+                for ns in self.grants
+            ]
+        bound = self._bound(params)
+        if "uniqExact(subject)" in sql:
+            return [{"namespace": ns, "members": 2} for ns in bound]
+        if "toString(visibility)" in sql:
+            return [{"namespace": ns, "visibility": "private"} for ns in bound]
+        n = sum(self.calls[ns] for ns in bound)
+        request_work.note_ch_summary(
+            {"read_rows": str(n), "read_bytes": str(64 * n), "elapsed_ns": "1000000"}
+        )
+        if "AS cross_ns" in sql:
+            return [_row("claude-code", ns, self.calls[ns], self.calls[ns]) for ns in bound]
+        if "loom.memory_served_daily" in sql:
+            return [{"namespace": ns, "served": self.served[ns]} for ns in bound]
+        if "sum(if(operation IN" in sql:
+            return [
+                {"namespace": ns, "writes": self.calls[ns], "recalls": self.calls[ns]}
+                for ns in bound
+            ]
+        raise AssertionError(f"unanswered statement: {sql}")
+
+
+@pytest.fixture
+def labelled_payroll(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The org's label state: `payroll`'s default label names `hr`, which no caller reads."""
+    from server.auth import authz, namespace_labels
+    from server.core import grant_cache
+
+    rows = [{"namespace": _HIDDEN, "default_label": ["hr"]}]
+
+    async def load(org: str) -> Any:
+        return namespace_labels._state_of(rows)
+
+    async def claims_reach(auth: Any, org: str, namespace: str, *_: Any) -> bool:
+        return namespace != "hr"
+
+    grant_cache.clear()
+    monkeypatch.setattr(namespace_labels, "_load", load)
+    monkeypatch.setattr(authz, "claims_reach", claims_reach)
+    yield
+    grant_cache.clear()
+
+
+@pytest.mark.usefixtures("labelled_payroll")
+def test_a_namespace_whose_label_the_caller_does_not_hold_is_listed_nowhere(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the summary lists a namespace the caller holds a grant on whose default
+    label it does not hold, which `namespace.list_mine` leaves out and the gate answers as
+    missing, or counts its activity, agents or served memories: the answer, its ledger
+    row's store figures and the statements it sends, with their bound values, are those of
+    a caller without that grant."""
+    hidden, plain = _WorldCH([_OPEN, _HIDDEN]), _WorldCH([_OPEN])
+    with_grant = _summary(monkeypatch, _WHOLE, [], hidden)
+    without = _summary(monkeypatch, _WHOLE, [], plain)
+    status, body, _, figures, _ = without
+    assert status == 200, body
+    assert [n["namespace"] for n in body["namespaces"]] == [_OPEN]
+    assert body["totals"]["namespaces"] == 1 and figures["out_ch_read_rows"] == "9"
+    assert with_grant[:4] == without[:4]
+    # Nothing is read of the hidden namespace.
+    assert hidden.sent == plain.sent
