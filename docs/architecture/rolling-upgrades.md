@@ -31245,7 +31245,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_label_checked_reads_held.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1148. **A whole-namespace search refused past the scope ceiling names its count only to a
+1188. **A whole-namespace search refused past the scope ceiling names its count only to a
       caller whose labels hide no row of the namespace** (no migration, no setting, no
       stored form; one field of an error left out). Both builds refuse the same requests on
       the same kept count with 422 `SCOPE_TOO_LARGE`, the same message and `ceiling`. N-1
