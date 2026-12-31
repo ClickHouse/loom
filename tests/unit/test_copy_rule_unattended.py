@@ -25,6 +25,7 @@ from server.core import request_work
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
+    LabelTooWideError,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
@@ -1116,9 +1117,9 @@ async def test_a_run_that_wrote_only_labelled_proposals_is_recorded_ran_with_non
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The rule has room for one more proposal: a scheduled run writes `a`'s copy under a
-    label set and defers `b`. The outcome is decided on every proposal written, as the
-    bound is, so the run is `ran`, not `waiting`, and the record every viewer reads counts
-    no proposal: as a run that matched nothing new does. Fails when the outcome follows
+    label set and defers `b`. The outcome follows the bound, which counts every undecided
+    proposal and had room, so the run is `ran`, not `waiting`, and the record every viewer
+    reads counts no proposal: as a run that matched nothing new does. Fails when the outcome follows
     the record's count, or the record counts the labelled proposal."""
 
     async def copy_one(row: Any, **_: Any) -> copy_ops.Proposed:
@@ -1138,6 +1139,43 @@ async def test_a_run_that_wrote_only_labelled_proposals_is_recorded_ran_with_non
     assert (done.output.applied, done.output.reasons) == (1, {"deferred": 1})
     (row,) = world.runs
     assert (row["outcome"], row["reason"], row["applied"], row["pending"]) == ("ran", "", 0, 0)
+
+
+async def test_an_unattended_run_whose_places_all_went_to_refusals_is_recorded_ran(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rule has room for two proposals. A scheduled run's copies of the kind rows `d0`
+    and `d1` are refused, their labels storing them apart, and no place is handed on, so
+    `k0` stays deferred. The run proposed nothing while the bound had room: deciding
+    proposals would not let the next run propose more, so it is recorded `ran` and its
+    reasons say why. Fails when such a run is recorded `waiting`, `deferred`."""
+    monkeypatch.setattr(copy_rules, "HANDED_ON_MAX", 0)
+
+    async def copy_one(row: Any, **_: Any) -> copy_ops.Proposed:
+        if row.memory_key.startswith("d"):
+            raise LabelTooWideError("apart", namespaces=["k"], limit=0, cause="record")
+        return copy_ops.Proposed(Outcome("applied", "", f"copy-of-{row.memory_key}"))
+
+    async def emit(event: str, **named: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(copy_rules, "copy_one", copy_one)
+    monkeypatch.setattr("server.observability.audit.emit", emit)
+    world.read = [_memory(key) for key in ("d0", "d1", "k0")]
+    held = MAX_PENDING - 2
+    world.copies.update(undecided=held, pending=held, shared=held)
+    done = await run_unattended(
+        world.rules["runbooks"], trigger="schedule", requester="process:x", now=NOW
+    )
+    assert (done.state, done.outcome, done.reason) == ("recorded", "ran", "")
+    assert done.output is not None
+    assert (done.output.applied, done.output.refused, done.output.reasons) == (
+        0,
+        2,
+        {"kind_row_apart": 2, "deferred": 1},
+    )
+    (row,) = world.runs
+    assert _recorded(row) == ("ran", "", 0, 0, held)
 
 
 async def test_the_owners_run_of_a_scheduled_rule_is_its_last_run(

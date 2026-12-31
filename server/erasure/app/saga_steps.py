@@ -3098,8 +3098,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # exact-prompt cache, the precedents and code.ask's answer cache, by the keys each
     # row was shown. After the summaries' tombstone, so no new answer can quote one. The
     # cache and the precedents match the user's memory and summary keys and the
-    # current-state observation of each; a step that deletes a row an answer lists under
-    # the row's own key (a copy, a chunk, a digest, an entity summary, a record) deletes
+    # current-state observation of each, and the cache step then deletes the org's
+    # responses that list no key; a step that deletes a row an answer lists under the
+    # row's own key (a copy, a chunk, a digest, an entity summary, a record) deletes
     # those answers itself.
     ("llm_response_cache.delete", graph_steps.delete_llm_response_cache_by_user),
     ("ask_precedents.delete", graph_steps.delete_ask_precedents_by_user),

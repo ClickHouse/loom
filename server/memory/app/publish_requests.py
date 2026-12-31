@@ -398,7 +398,8 @@ async def _with_kept_row(
     that says so cannot be read, which the worklist answers as a kind it could not read. A
     request whose id a second namespace the caller reaches holds live is listed, though the
     op finds no one row of it (`id_namespace.namespace_for_id`): this list reads `namespace`
-    alone.
+    alone. An id a restore left under two keys of one name is judged by that name's newest
+    head of it alone, though the read by id reads the older one too.
 
     One read of the shadow's heads, then, for the heads kept for `person`, the scope, and
     one read of the namespace's own heads for those the scope admits."""

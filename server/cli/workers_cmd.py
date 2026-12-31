@@ -245,6 +245,13 @@ def count_lines(row: dict[str, Any]) -> list[str]:
                 f"{'decision' if kept == 1 else 'decisions'} left for a person, {unasked} "
                 f"{'document' if unasked == 1 else 'documents'} left unasked to be mined again"
             )
+        unrecorded = _n(counts, "narrowed_unrecorded")
+        if unrecorded:
+            lines.append(
+                f"last pass, narrowed sources: {unrecorded} kept "
+                f"{'decision' if unrecorded == 1 else 'decisions'} waiting for a record at "
+                f"{'its' if unrecorded == 1 else 'their'} copy's key in the mirror"
+            )
     if isinstance(reading, dict):
         since = f" since {reading['first_pass_at']}" if reading.get("first_pass_at") else ""
         lines.append(

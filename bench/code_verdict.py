@@ -173,6 +173,37 @@ def _eligible(rows: list[Row]) -> Counter[str]:
     return gaps
 
 
+def _paired_quality(pairs: Sample, scores: dict[str, Card], design: Design) -> Row:
+    """Check each task and repetition before gains elsewhere can offset a loss."""
+    missing = []
+    losses = []
+    for control, candidate in pairs:
+        a, b = control["attempt"], candidate["attempt"]
+        lost_solve = control["resolved"] and not candidate["resolved"]
+        change: Row = {"control": a, "candidate": b, "lost_solve": lost_solve}
+        if a not in scores or b not in scores:
+            missing.extend(key for key in (a, b) if key not in scores)
+            if lost_solve:
+                losses.append(change)
+            continue
+        before, after = scores[a], scores[b]
+        # Use the frozen order so the report need not repeat the grader's text.
+        lost = [
+            i
+            for i, claim in enumerate(design.rubric[control["task"]], 1)
+            if before.claims[claim] and not after.claims[claim]
+        ]
+        extra = max(0, after.unsupported - before.unsupported)
+        if lost_solve or lost or extra:
+            losses.append(dict(change, lost_claims=lost, extra_unsupported=extra))
+    return {
+        "pairs": len(pairs),
+        "missing_scorecards": missing,
+        "losses": losses,
+        "passed": not missing and not losses,
+    }
+
+
 def _contrast(pairs: Sample, design: Design, draws: int, scored: bool, shipped: bool) -> Row:
     def measure(stat: Metric) -> Row:
         return _estimate(pairs, stat, design, draws)
@@ -290,6 +321,7 @@ def verdict(
     if gaps:
         return result
     estimates = {}
+    quality = {}
     for arm in "ADE":
         pairs = []
         for key in sorted(groups):
@@ -299,7 +331,8 @@ def verdict(
                 if card := scores.get(r["attempt"]):
                     r.update(correct=mean(card.claims.values()), unsupported=card.unsupported)
             pairs.append((a, b))
-        scored = all(r["attempt"] in scores for pair in pairs for r in pair)
+        quality[arm] = _paired_quality(pairs, scores, design)
+        scored = not quality[arm]["missing_scorecards"]
         estimates[arm] = _contrast(pairs, design, draws, scored, arm == "D")
         if arm == "A":
             cohorts = {}
@@ -315,8 +348,10 @@ def verdict(
                 }
             result["cohorts"] = cohorts
     result["estimates"] = estimates
+    result["paired_quality"] = quality
     result["criteria_met"] = (
-        estimates["D"]["no_cost_increase"]
+        all(check["passed"] for check in quality.values())
+        and estimates["D"]["no_cost_increase"]
         and all(estimates[a][k] for a in "AE" for k in ("lower_cost", "faster", "better_answers"))
         and all(group["passed"] for group in result["cohorts"].values())
     )

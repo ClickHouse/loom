@@ -34,6 +34,7 @@ from server.knowledge.domain.sources import same_address_copies
 from server.knowledge.store import mirrors as mirrors_repo
 from server.knowledge.store import source_access as access_repo
 from server.knowledge.store import vector_copy as copy_repo
+from server.llm import embedding_route
 from server.observability import metrics
 
 if TYPE_CHECKING:
@@ -113,7 +114,8 @@ async def embed_reusing(
     without it. `reuse` says whether a stored vector may stand for an input, of every
     input at once (False for a writer that must re-derive) or of each in turn: an input it
     is False for is embedded, with every input of the same text. Identical inputs are
-    embedded once. The embedder's errors propagate; its answer ends a hold of it
+    embedded once, by the org's embedding route when it carries the namespace's text. The
+    embedder's errors propagate; the deployment embedder's answer ends a hold of it
     (`dependency_holds.answered`)."""
     if not texts:
         return Embedded([], 0, 0)
@@ -130,10 +132,12 @@ async def embed_reusing(
     vectors = dict(stored)
     if missing:
         text_of = dict(zip(digests, texts, strict=True))
-        fresh = await embedder.embed_many([text_of[d] for d in missing])
-        # The embedder answered: a hold of it ends. A write whose vectors were all reused
-        # asked it nothing, so it ends none.
-        dependency_holds.answered("embedder")
+        with embedding_route.storing(org, namespace), embedding_route.noting() as routed:
+            fresh = await embedder.embed_many([text_of[d] for d in missing])
+        # The deployment's embedder answered: a hold of it ends. A write whose vectors were
+        # all reused, or that its org's route embedded, asked it nothing, so it ends none.
+        if not routed:
+            dependency_holds.answered("embedder")
         vectors.update(zip(missing, fresh, strict=True))
     reused = sum(d in stored for d in digests)
     if (counted := _tally.get()) is not None:
