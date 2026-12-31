@@ -155,11 +155,11 @@ class _Copy:
 
 # The rows copied by the decision's key: its lexical statistics and its pending
 # re-derivations (an ended one stays with its removal's counts at the source), and its
-# reinforcement row, which names no session.
+# folded rows, one per memory id the key held, which name no session.
 _BY_KEY: Final = (
     _Copy("loom.memory_doc_stats", _OWN_KEY),
     _Copy(
-        "loom.memory_reinforcement",
+        "loom.memory_folds",
         f"{_FROM} AND agent = '{EXTRACTOR_AGENT}' AND user_id = '-'"
         " AND memory_key = {key:String}",
     ),

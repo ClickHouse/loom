@@ -2120,21 +2120,19 @@ and shared duplicate selection by phrase completion.
    (`fact_rank.py`, `_fact_mode_rank_score`) adds the capped prior group (confidence,
    soft tags, categories) and the correctness tail (demotions, reinforcement, provenance
    trust) from `_fact_rank_tail`. `rrf` mode fuses the lexical and semantic orders by
-   reciprocal rank instead. Reinforcement is read from `memory_reinforcement` after the
-   fetch, and is not read at all for a query that takes no priors
-   (`personalization="none"`, or `semantic` mode). The rows' pins, locks and attestations,
-   and the memory each row holds, are read beside it, as one read with it. The table keeps
-   one row an agent, user and key, with no session and no label column. A row of the
-   namespace takes the folded row written for the memory it holds, so a copy of the key in
-   another session lends it none. A row of the derived shadow takes none and ranks by its
-   write-time base, so a pool stored in the shadow alone sends the holds read alone, and
-   the fold read it does not send names no degradation. Neither is read unless the
-   ClickHouse pool has a free slot for each read sent, and the holds read takes at most
-   0.25 s. When the pool has no slot for them, either read fails, or the holds read takes
-   longer, every row keeps its write-time base, a pinned row is boosted and a locked one
-   decays, and `degraded` names `reinforcement_unread`. A configured reranker reorders the
-   pool and fails open: identifier-pinned rows keep their slots and are not sent to it,
-   and a changed order hands out the pool's own scores in the new order.
+   reciprocal rank instead. Reinforcement is read from `memory_folds` after the fetch, and
+   is not read at all for a query that takes no priors (`personalization="none"`, or
+   `semantic` mode). The rows' pins, locks and attestations, and the memory each row holds,
+   are read beside it, as one read with it. The table keeps one row per memory, under the
+   name it is stored in, with no session and no label column. Each row takes the folded row
+   of the memory it holds, a row of the derived shadow too, so a copy of the key in another
+   session or under another label set lends it none. Neither is read unless the ClickHouse
+   pool has a free slot for each read sent, and the holds read takes at most 0.25 s. When
+   the pool has no slot for them, either read fails, or the holds read takes longer, every
+   row keeps its write-time base, a pinned row is boosted and a locked one decays, and
+   `degraded` names `reinforcement_unread`. A configured reranker reorders the pool and
+   fails open: identifier-pinned rows keep their slots and are not sent to it, and a changed
+   order hands out the pool's own scores in the new order.
 7. **Verdict** (`verdict.py`, `_finalize_abstain`): empty is `no_match`, a weak top hit
    is `below_threshold`, then the calibrator's `low_calibrated_confidence`. After a
    reranker, these gates read the served rows in fused order (`gate_order`), not the
@@ -2394,7 +2392,7 @@ that drives them are in [entity identity](entity-identity.md).
 | Worker                    | Reads                                                        | Writes                                                                                                        | LLM |
 | ------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- | --- |
 | `embedding_worker`        | Stubs and memories without an embedding row                  | Embedding rows at stub version + 1                                                                            | No  |
-| `usage_fold`              | `memory_usage_totals`, `memory_exposures`, `memory_versions` | `memory_reinforcement`, and under the Postgres authority `memory_usage_counters`                              | No  |
+| `usage_fold`              | `memory_usage_totals`, `memory_exposures`, `memory_versions` | `memory_folds`, and under the Postgres authority `memory_usage_counters`                                      | No  |
 | `entity_extractor`        | Memories with empty `entities`                               | Entities on `memory` and `memory_embeddings`; missed graph rows                                               | Yes |
 | `projection_repair`       | `memory_projection_failures` (Postgres: its jobs)            | The failed chunk, evidence and graph projections, triple follow-up and expiry mirror left over                | No  |
 | `orphan_vector_reconcile` | Live embedding rows whose memory is tombstoned or gone       | Tombstones on `memory_embeddings` and `entity_vectors` (no mutation)                                          | No  |

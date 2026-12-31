@@ -484,11 +484,11 @@ async def _gc_run(
 def _cmd_erasure_re_verify(args: argparse.Namespace) -> int:
     """Re-verify the sagas the ledger holds as `failed`, or with `--completed-since`
     instead the `completed` ones verified since then: the orphan row links, the event
-    refs, the rows of the history of shared copies, the parse records, anchors and
-    marks of documents, the lineage edges of mined decisions and the centroids of
-    clustered document copies a rollout left (rules 14, 158, 202, 247, 253, 296 and 730
-    of docs/architecture/rolling-upgrades.md) and the read receipts that landed after
-    their census (docs/architecture/read-receipts.md). For a saga whose steps name
+    refs, the folded rows, the rows of the history of shared copies, the parse records,
+    anchors and marks of documents, the lineage edges of mined decisions and the
+    centroids of clustered document copies a rollout left (rules 14, 158, 202, 247, 253,
+    296, 730 and 1302 of docs/architecture/rolling-upgrades.md) and the read receipts that
+    landed after their census (docs/architecture/read-receipts.md). For a saga whose steps name
     `chunk_ivf.delete` it counts the clustered copies that erasure may have left computed
     from erased vectors, and `--resume` re-centres each under its namespace's clusters
     lease, then deletes the scope's copy rows written before the census. With `--purge`,
@@ -1697,10 +1697,11 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         "the previous build ran, and any erasure whose census a read receipt or citation "
         "credit landed after. "
         "Ten things are counted: their orphan row links (entity_triple_rows, "
-        "entity_edge_rows, entity_type_rows and memory_event_refs rows whose memory has no "
-        "live row and no row written since the census); the read receipts and citation "
-        "credits that landed after the census (a namespace's stamped before the second the "
-        "census finished in, a user's stamped up to the second the erasure was recorded in); "
+        "entity_edge_rows, entity_type_rows, memory_event_refs and memory_folds rows whose "
+        "memory has no live row and no row written since the census); the read receipts "
+        "and citation credits that landed after the census (a namespace's stamped before "
+        "the second the census finished in, a user's stamped up to the second the erasure "
+        "was recorded in); "
         "the shared_versions rows of the scope stamped before that second; the "
         "document_parses, document_anchors, document_open_marks, document_marks, "
         "document_mark_events, document_links and document_link_targets rows of the scope "

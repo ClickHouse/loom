@@ -8832,9 +8832,10 @@ async def test_a_stored_answer_is_filed_under_the_org_its_call_acted_in(
             return await c.post("/v1/memory.set", json=body, headers=headers)
 
     async def _filed() -> list[tuple[str, str]]:
+        # An operator is named in another org by the platform spelling its grants there use.
         rows = await pg_conn.fetch(
             "SELECT org, state FROM loom.idempotency WHERE subject = $1 ORDER BY created_at",
-            subject,
+            f"platform:{subject}",
         )
         return [(r["org"], r["state"]) for r in rows]
 
