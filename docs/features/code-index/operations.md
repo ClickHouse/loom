@@ -1106,8 +1106,8 @@ results. Use `bodies: "auto"` for the regular page and its cursor.
 
 Over MCP a `code.search` reply lists places unless the call passes
 `bodies: "auto"`, `bodies: "paths"` or `bodies: "preview"`.
-A place has `path`, `start_line`, `end_line`, `symbol`, `kind`, a `reason` and up to
-two matching `lines` of at most 120 characters:
+A place has `path`, `start_line`, `end_line`, `symbol`, `kind` and a `reason`.
+It normally shows up to two matching `lines` of at most 120 characters each.
 
 ```json
 {
@@ -1124,11 +1124,31 @@ two matching `lines` of at most 120 characters:
 - `reason` is the unit's rank in the lexical leg's pool (`words`) and the vector
   leg's (`meaning`), or the leg that proposed it: `exact name` for a symbol-table
   match, `named in the query` for a definition the query names.
-- `lines` are the lines that hold most of the query's words. Each has its line number
-  when the indexed body covers the span line for line; a class skeleton's lines have none.
+- `lines` are the lines that hold most of the query's words. A line has its file
+  number when the index can map it to source. A comment prepended to a function
+  has no number. The source after it keeps its file numbers. Class skeletons and
+  chunks marked with `… line continues` have no line numbers. A number locates
+  the matching text even when the index holds only the end of a long line.
 - The first place has `body` in place of `lines` when the source is at most 30 lines
   and it is the only result or its score is at least twice the second's. The body
-  must fit alongside every place before MCP adds matching lines.
+  must cover the source span line for line and fit alongside every place before
+  MCP adds matching lines.
+- A question about one function's behavior, such as `How does Account.apply_quota reject a request?`,
+  can use the space for matching lines to show more of that function. The name
+  must pick out one result and any written owner must match. A class name can
+  distinguish two methods. MCP keeps the locations in order and tries the
+  indexed source span first, up to 30 lines. A large definition can span chunks.
+  If the span does not fit, MCP can show up to 14 numbered `lines` around a matching branch,
+  assignment or return. A separate option or comment can bring its neighbors too.
+  The lines keep their indentation and source order. A jump in numbers means
+  lines were omitted. Use `code.read` for the surrounding code.
+- Caller questions keep the ordinary matches. For a behavior question, MCP
+  reserves matching lines in possible helpers before expanding the source.
+  Other results can still show matching lines that mention the function by name.
+  A mention alone does not establish a call.
+- This choice fits within the ordinary page's estimated cost. It applies only
+  with a finite budget, one namespace in the results and no `cursor` or `bodies`
+  option. `LOOM_CODE_SEARCH_PLACES_SOURCE_MAX_LINES` caps both forms of extra source.
 - A place also has `description` on the first three results when the index holds one,
   `lessons` when memories are linked to it, `lessons_unread` when the read of them did
   not finish, and `namespace` in a search across repositories. They count toward the
@@ -1138,8 +1158,8 @@ two matching `lines` of at most 120 characters:
 - The places fit 600 tokens by the server's estimate of four characters a token.
   Matching lines leave the last places first, then the last places leave and
   `has_more` is true. A call's `token_budget` replaces the 600; `0` is no limit.
-  The budget bounds the places alone: the op reads every body without one, so a place
-  that fits keeps its lines, and `LOOM_CODE_SEARCH_TOKEN_BUDGET` does not apply.
+  The budget bounds the places alone. The op reads every body without a budget,
+  and `LOOM_CODE_SEARCH_TOKEN_BUDGET` does not apply.
 - The reply has no `next_cursor` unless the call passes `cursor`, a fresh index is
   `as_of.commit` alone, and `abstain` and `matched_files` appear when set. A stale or
   lagging index keeps every `as_of` field.

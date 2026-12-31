@@ -807,7 +807,7 @@
           "default": "default",
           "pattern": "^[A-Za-z0-9_.-]*$",
           "type": "string",
-          "description": "The cluster `clusterAllReplicas` reads on every node (`default` on ClickHouse Cloud): a stopped Loom process's queries, and the replicas that must each hold a document vector index's graphs before a search reads them. A content search kills a hedge's losing statement on every replica of its content warehouse's cluster of this name, and an org deletion reads every replica's cache of a dedicated warehouse it drops there, waiting on a service that does not know the name rather than read one replica. A server without it answers for itself; '' reads only the connected server. A ClickHouse of more than one replica sets it to the cluster that holds `loom.chunk_vectors`: under a name the server does not know the gate checks only the server each read reaches, and a cluster with a replica that does not answer leaves every graph cold."
+          "description": "The cluster `clusterAllReplicas` reads on every node (`default` on ClickHouse Cloud): a stopped Loom process's queries, and the replicas that must each hold a document vector index's graphs before a search reads them. A content search kills a hedge's losing statement on every replica of its content warehouse's cluster of this name, and an org deletion reads every replica's cache of a dedicated warehouse it drops there, waiting on a service that does not know the name rather than read one replica. A server without it answers for itself; '' reads only the connected server. A ClickHouse of more than one replica sets it to the cluster that holds `loom.chunk_vectors`: under a name the server does not know the gate checks only the server each read reaches, and a cluster with a replica that does not answer leaves every graph cold. A failed knowledge write waits for its unanswered sends on every replica of this cluster, and on self-hosted ReplicatedMergeTree reads whether its document landed on each of them. On a replicated or Shared ClickHouse the write keeps its chunks, with a warning, when this is '' or a name the server does not know, a cluster of more than one shard, or on ReplicatedMergeTree one that lists fewer replicas than Loom's tables have (`default` on ClickHouse Cloud lists every replica)."
         },
         "ch_database": {
           "default": "loom",
@@ -3627,7 +3627,7 @@
         "content_probe_table": {
           "default": "{\"lists\": [[64, 21], [128, 31], [256, 53], [512, 85], [1023, 123]], \"slope\": 0.75, \"shares\": [[1, 1.0], [0.3, 1.08], [0.1, 1.26], [0.01, 1.7], [0.001, 4.0]], \"slices\": [[1, 1.0], [3, 0.89], [6, 0.85], [12, 0.81]], \"coarse\": 64}",
           "type": "string",
-          "description": "JSON: the IVF lists a search probes in a slice (docs/architecture/content-shards.md#the-vector-leg). `lists`: [lists, probes] for a lone slice read whole, interpolated in log space and grown at `slope` past its ends; `shares` and `slices`: [x, factor] on them by the caller's readable share and by the slices in scope, held at their ends; `coarse`: the coarse lists probed. Measured at shares down to 0.1; the factors below it are estimates."
+          "description": "JSON: the IVF lists a search probes in a slice (docs/architecture/content-shards.md#the-vector-leg). `lists`: [lists, probes] for a lone slice read whole, interpolated in log space, held at the first point's probes below it and grown at `slope` past the last; `shares` and `slices`: [x, factor] on them by the caller's readable share and by the slices in scope, held at their ends; `coarse`: the coarse lists probed. Measured at shares down to 0.1; the factors below it are estimates."
         },
         "content_quota_read_seconds": {
           "default": 3600.0,
@@ -6156,7 +6156,7 @@
           "default": 1000,
           "minimum": 10,
           "type": "integer",
-          "description": "A page of a mirrored Drive source's permission feed in a content namespace gives each corpus the source reads (each shared drive item's, and the account's own for its other items) an even share of this many changes, at least 1, and reads it up to the request that passes the share: at most the share and one request's 1,000 from each corpus."
+          "description": "A page of a mirrored Drive source's permission feed in a content namespace gives each corpus the source reads (each shared drive item's, and the account's own for its other items) an even share of this many changes, at least 1. Each request asks for one more than the share, at most 1,000, so a corpus gives at most twice its share and one more. A drain whose first page's own list reads do not fit its time halves the feed's page size, down to one change for each corpus, and one that applies pages with none cut doubles it back toward this."
         },
         "knowledge_source_feed_listing_max_age_seconds": {
           "default": 604800,
@@ -8328,7 +8328,7 @@
         "memory_search_abstain_top_sim_scope": {
           "default": "first",
           "type": "string",
-          "description": "Which cosine the abstain gate reads: \"first\" = the fused rank-1 row, \"window\" = the best cosine among returned rows."
+          "description": "The abstain gate reads the first cosine in fused order (\"first\") or the highest cosine (\"window\"). With no cosine, both use the first row's score."
         },
         "memory_search_asserted_boost_scale": {
           "default": 0.03,

@@ -7,9 +7,10 @@ a refusal gives a namespace a move or a drop runs on, the target a whole shard's
 restores into and what it drops there, the lost shard's database it drops, told from every
 serving shard's by its UUID, clears of this cell's rows where another cell's namespaces
 serve from it, or keeps whole where its `placement` does not read, a run on a replaced shard
-that does that step again, a per-org run's scratch database and the tables it leaves, its
-refusal of an org with no namespace on the shard, the backups a run refuses, what the runs
-mean for the backups, and a restore whose status row is gone.
+that does that step again, a per-org run's scratch database, the tables it leaves and the
+namespaces it hands the org lists, its refusal of an org with no namespace on the shard, the
+backups a run refuses, what the runs mean for the backups, and a restore whose status row is
+gone.
 tests/integration/test_content_restore_pg.py restores on ClickHouse and Postgres."""
 
 from __future__ import annotations
@@ -96,7 +97,7 @@ def _segment(doc: bytes, chunk: int) -> dict[str, Any]:
 def _log(bucket: int, epoch: int, batch: int, at: datetime, **rows: Any) -> Log:
     kind = batch_logs.CLOSING if rows.pop("closing", False) else batch_logs.BATCH
     hv = cb.head_version(epoch, batch)
-    return Log(7, 9, bucket, hv, kind, True, cb.payload(rows), at)
+    return Log(7, 9, "acme", bucket, hv, kind, True, cb.payload(rows), at)
 
 
 async def _stream(batches: Iterable[Batch]) -> AsyncIterator[Batch]:
@@ -673,6 +674,7 @@ async def test_a_cloud_restore_drops_only_the_other_shards_it_brought(
         [LOST, other, target, beside, held], old="svc-old", new="svc-new"
     )
     fenced: list[list[Entry]] = []
+    restored: list[list[Entry]] = []
 
     async def nothing(*_a: Any, **_kw: Any) -> Any:
         return 0
@@ -686,6 +688,9 @@ async def test_a_cloud_restore_drops_only_the_other_shards_it_brought(
     async def fence(_c: Any, entries: list[Entry]) -> None:
         fenced.append(entries)
 
+    async def after_shard_restore(_orgs: Any, _c: Any, _shard: int, entries: list[Entry]) -> None:
+        restored.append(entries)
+
     async def finish(run: store.Run, step: str) -> store.Run:
         return run
 
@@ -697,15 +702,17 @@ async def test_a_cloud_restore_drops_only_the_other_shards_it_brought(
     monkeypatch.setattr(content_directory, "writer_client", nothing)
     monkeypatch.setattr(restore, "_on", on)
     monkeypatch.setattr(content_placement, "every", no_rows)
-    monkeypatch.setattr(org_lists, "after_shard_restore", nothing)
+    monkeypatch.setattr(org_lists, "after_shard_restore", after_shard_restore)
     monkeypatch.setattr(restore, "_keep_placed", nothing)
     monkeypatch.setattr(restore, "_fence", fence)
     monkeypatch.setattr(store, "finish", finish)
     report = restore.Report("r", 5)
     await restore._restore_database(_run(target=9), LOST, "new", "shard_5", report)
     assert warehouses["dropped"] == [("new", "shard_6")]
-    # The namespaces it restores are fenced there, as on the lost shard.
+    # The namespaces it restores are fenced there, as on the lost shard, and lose their org
+    # list rows on their other shards.
     assert [[e.state for e in f] for f in fenced] == [["restoring"]]
+    assert [[e.state for e in r] for r in restored] == [["restoring"]]
 
 
 def _replace_lost(warehouses: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -923,9 +930,14 @@ async def test_the_restored_copy_keeps_only_the_namespaces_the_run_restores(
     named: list[set[int]] = []
     sets: list[dict[int, str]] = []
 
-    async def after_shard_restore(orgs: dict[int, str]) -> None:
-        # Before any row of the copy changes, while each names its org.
+    async def after_shard_restore(
+        orgs: dict[int, str], c: str, shard: int, restored: list[Entry]
+    ) -> None:
+        # Before any row of the copy changes, while each names its org; their org list
+        # rows go from the copy, standing in for the lost shard, and the namespaces it
+        # restores lose theirs on their other shards.
         assert lost_database["deleted"] == [] and lost_database["finished"] == []
+        assert (c, shard, restored) == ("new.shard_5", 5, [entry])
         sets.append(orgs)
 
     @contextlib.asynccontextmanager
@@ -1173,11 +1185,72 @@ def test_each_per_org_run_has_a_scratch_database_of_its_own() -> None:
 
 def test_a_per_org_run_keeps_the_orgs_epochs_and_usage_rows() -> None:
     # Its `metering` rows count the usage since the backup too, which the backup's would
-    # lose; the running counts among them are moved to exact reads after the replay.
+    # lose; the running counts among them are moved to exact reads after the replay. Its
+    # org list rows are not copied back: the restore deletes them once its sets go.
     assert set(restore._COPIED) == set(content_masking.DROPPED_TABLES) - {
         "writer_epochs",
         "metering",
+        "vector_codes_org",
     }
+
+
+async def test_a_per_org_run_hands_the_org_lists_every_namespace_it_restores(
+    warehouses: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run resumed once fenced copies back each namespace but the sole copy, and hands
+    `after_shard_restore` the shard and every namespace it restores, the sole copy
+    included."""
+    warehouses["registry"] = _registry([LOST])
+    run = store.Run("acme", uuid.UUID(int=2), 5, "fenced", AT, "b1", AT - timedelta(hours=2))
+    docs = _entry()
+    split = Entry(
+        "acme", "split", 7, 10, (ShardRange(0, 0, 5), ShardRange(1, 1, 6)), "restoring", 3, 2
+    )
+    sole = Entry("acme", "moved", 7, 11, (ShardRange(0, 1, 5),), "restoring", 3, 2)
+    copied: list[list[Entry]] = []
+    dropped: list[tuple[dict[int, str], str, int, list[Entry]]] = []
+
+    async def open_run(_shard: int, _org: str) -> store.Run:
+        return run
+
+    async def on(_shard: int, _org: str = "") -> list[Entry]:
+        return [docs, split, sole]
+
+    async def sole_copies(_shard: int, _org: str, _started: datetime) -> dict[int, str]:
+        return {sole.ns_id: "acme/moved"}
+
+    async def writer_client(shard: int) -> str:
+        return f"shard_{shard}"
+
+    async def copy_back(_c: str, _shard: Shard, _run: store.Run, entries: list[Entry]) -> None:
+        copied.append(entries)
+
+    async def after_shard_restore(
+        orgs: dict[int, str], c: str, shard: int, restored: list[Entry]
+    ) -> None:
+        dropped.append((orgs, c, shard, restored))
+
+    async def nothing(*_a: Any, **_kw: Any) -> Any:
+        return 0
+
+    async def finish(run: store.Run, step: str) -> store.Run:
+        return dataclasses.replace(run, step=step)
+
+    monkeypatch.setattr(store, "open_run", open_run)
+    monkeypatch.setattr(store, "finish", finish)
+    monkeypatch.setattr(restore, "_on", on)
+    monkeypatch.setattr(restore, "set_back", nothing)
+    monkeypatch.setattr(restore, "_sole_copies", sole_copies)
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(restore._Leases, "take", nothing)
+    monkeypatch.setattr(restore, "_copy_back", copy_back)
+    monkeypatch.setattr(restore, "_drop_unowned", nothing)
+    monkeypatch.setattr(org_lists, "after_shard_restore", after_shard_restore)
+    monkeypatch.setattr(restore, "_bring_back_all", nothing)
+    report = await restore.restore_org(5, "acme")
+    assert report.sole_copies == ["acme/moved"]
+    assert copied == [[docs, split]]
+    assert dropped == [({7: "acme"}, "shard_5", 5, [docs, split, sole])]
 
 
 async def test_an_org_with_no_namespace_on_the_shard_is_refused_by_its_quoted_name(
@@ -1274,6 +1347,30 @@ async def test_the_runs_mark_the_shards_backups_skip_and_when_each_was_restored(
     # Shard 2 is `replaced` in the registry, which leaves it out of every pass.
     assert found.skipped == {1, 7, 4}
     assert found.ended == {8: AT, 3: AT + SECOND}
+
+
+@pytest.mark.parametrize("own_first", [True, False])
+async def test_a_shard_both_cells_restored_is_replaced_by_this_cells_own_run(
+    monkeypatch: pytest.MonkeyPatch, own_first: bool
+) -> None:
+    """Pooled shard 2, which cells 1 and 2 hold, was restored at each: cell 2's run into a
+    shard it drew, and cell 1's run into its own one, which came to cell 2 with an org's
+    move. Cell 2's backups of 2 wait on the shard its own run restored them into, in
+    whichever order the runs are read; each target keeps its run's end."""
+    own, theirs = (2 << content_directory.ID_BITS) | 8, (1 << content_directory.ID_BITS) | 9
+    runs = [
+        {"org": "", "shard": 2, "target": own, "step": "done", "ended_at": AT},
+        {"org": "", "shard": 2, "target": theirs, "step": "done", "ended_at": AT + SECOND},
+    ]
+
+    async def fetch(_sql: str, *_args: Any) -> list[dict[str, Any]]:
+        return runs if own_first else runs[::-1]
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(settings, "cell_number", 2)
+    found = await store.restores()
+    assert found.replaced == {2: own}
+    assert found.ended == {own: AT, theirs: AT + SECOND}
 
 
 # -- a restore's status and the postings' presence read -------------------------------------

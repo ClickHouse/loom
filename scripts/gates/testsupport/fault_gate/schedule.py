@@ -20,11 +20,11 @@ from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
 PROFILES = ("postgres", "clickhouse", "lite", "content")
-# The gate's cases: the faults, the invariants (I4 on content shards alone) and the
+# The gate's cases: the faults, the invariants (I4 and I5 on content shards alone) and the
 # two-store reconciliation.
 CASES = (
     *("F1a", "F1b", "F2", "F3", "F4", "F5", "F6", "F7", "F8a", "F8b"),
-    *("I1", "I2", "I3", "I4", "R"),
+    *("I1", "I2", "I3", "I4", "I5", "R"),
 )
 
 # Each profile's job timeout in .github/workflows/fault-gate.yml, past its budget.
@@ -93,7 +93,7 @@ CHECKS = {
     "postgres": ("I1", "I2", "I3", "R"),
     "clickhouse": ("I1", "I2", "I3", "R"),
     "lite": ("I1", "I2", "I3"),
-    "content": ("I1", "I2", "I3", "I4", "R"),
+    "content": ("I1", "I2", "I3", "I4", "I5", "R"),
 }
 
 ORGS = ("fg-a", "fg-b", "fg-c", "fg-d")

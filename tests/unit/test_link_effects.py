@@ -32,7 +32,7 @@ from typing import Any
 
 import pytest
 
-from server.core import ch, governance_journal, label_scope, leases, naming
+from server.core import ch, governance_journal, label_scope, leases, naming, pg
 from server.core.ch import sequential_reads_active
 from server.core.diagnostics import codes_only
 from server.knowledge.api.models_anchors import MarkRef
@@ -594,7 +594,7 @@ async def test_two_effects_on_one_page_compose_into_one_version(
             ObserveEdges(frozenset({"e2"}), {"e2": TargetHead(5, "h5", "-", True)}),
         ]
     }
-    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR)
+    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR, judged=False)
     (plan,) = waves.plans
     assert {(r["edge_id"], r["state"]) for r in plan.links} == {
         ("e1", "revised"),
@@ -621,7 +621,7 @@ async def test_effects_past_the_inline_limit_or_kept_by_another_holder_go_to_the
     effects = {
         p: [ObserveEdges(frozenset({f"e{i}"}), {f"e{i}": head})] for i, p in enumerate(pages)
     }
-    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR)
+    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR, judged=False)
     assert [len(w) for w in waves.waves] == [99]
     assert (result.left, result.busy, result.written) == (50, 1, 99)
     assert waves.focused == pages[100:] + [pages[7]]
@@ -636,7 +636,7 @@ async def test_an_observation_of_a_page_that_is_not_live_is_skipped(
     waves = _Waves()
     waves.install(monkeypatch)
     effects = {PAGE: [ObserveEdges(frozenset({"e1"}), {"e1": TargetHead(4, "h4", "-", False)})]}
-    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR)
+    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR, judged=False)
     assert waves.plans[0].links == [] and result.written == 0
 
 
@@ -648,7 +648,7 @@ async def test_an_observation_of_a_page_a_live_document_replaces_is_skipped(
     waves = _Waves()
     waves.install(monkeypatch)
     effects = {PAGE: [ObserveEdges(frozenset({"e1"}), {"e1": TargetHead(4, "h4", "-", False)})]}
-    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR)
+    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR, judged=False)
     assert waves.plans[0].links == [] and waves.plans[0].marks.transitions == []
     assert result.written == 0
 
@@ -839,7 +839,7 @@ async def test_effects_insert_once_per_table_per_wave(store: _Store) -> None:
     pages = _pages(250)
     store.edges = [_edge(f"e{i}", A, page) for i, page in enumerate(pages)]
     effects = await link_effects.source_changes(ORG, [_revised()])
-    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR)
+    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR, judged=False)
     assert store.reads.count("naming derived_from") == 1
     (take,) = store.leases.taken()
     assert take == sorted(_claim(p) for p in pages[:100])
@@ -857,7 +857,7 @@ async def test_bulk_add_source_and_its_page(store: _Store) -> None:
     store.edges = [_edge("e1", A)]
     async with source_claims.holding_sources(ORG, NS, [A, PAGE[1]]):
         effects = await link_effects.source_changes(ORG, [_revised()])
-        result = await link_effects.write_effects(ORG, effects, actor="human:ada")
+        result = await link_effects.write_effects(ORG, effects, actor="human:ada", judged=True)
     assert len(store.leases.takes) == 1  # the route's own
     assert (result.written, result.raised, result.busy) == (1, 1, 0)
     assert store.edge("e1")["state"] == "revised"
@@ -876,7 +876,7 @@ async def test_bulk_delete_pages_built_from_each_other(store: _Store) -> None:
     deleted = [LinkItem(k, _doc(k[1], revision=3, sha="h3"), None, None, *ADA) for k in (one, two)]
     async with source_claims.holding_sources(ORG, NS, [one[1], two[1]]):
         effects = await link_effects.source_changes(ORG, deleted)
-        result = await link_effects.write_effects(ORG, effects, actor="human:ada")
+        result = await link_effects.write_effects(ORG, effects, actor="human:ada", judged=True)
     assert sorted(effects) == [live, one, two]
     assert store.leases.taken()[1:] == [[_claim(live)]]
     assert result.written == 1
@@ -1111,7 +1111,7 @@ async def test_a_new_replaces_link_closes_every_open_mark_of_its_target_naming_t
     store.edges.append(row)  # the wave's insert
     waves = _Waves()
     waves.install(monkeypatch)
-    result = await link_effects.write_effects(ORG, wave.effects, actor="human:ada")
+    result = await link_effects.write_effects(ORG, wave.effects, actor="human:ada", judged=True)
     (plan,) = waves.plans
     closed = {t.after.cause: t.after for t in plan.marks.transitions}
     assert sorted(closed) == ["code", "source"]
@@ -1132,7 +1132,7 @@ async def test_a_replaced_document_whose_link_ended_keeps_its_marks(
     waves = _Waves()
     waves.install(monkeypatch)
     effects = {OLD: [link_effects.CloseReplaced("r9", close)]}
-    result = await link_effects.write_effects(ORG, effects, actor="human:ada")
+    result = await link_effects.write_effects(ORG, effects, actor="human:ada", judged=True)
     assert waves.plans[0].marks.transitions == [] and result.closed == 0
 
 
@@ -1952,6 +1952,9 @@ def _store_failure(how: str) -> BaseException:
         "not-sent": RuntimeError("the insert was refused before it was sent"),
         "refused-postgres": PostgresUnavailableError("the commit was refused"),
         "sent": RuntimeError("the insert's answer was lost"),
+        "sent-absent": RuntimeError("the insert's answer was lost"),
+        "sent-unread": RuntimeError("the insert's answer was lost"),
+        "cancelled-absent": asyncio.CancelledError(),
         "commit-unanswered": PostgresUnavailableError(
             "the commit's answer was lost", outcome_unknown=True
         ),
@@ -1969,6 +1972,9 @@ def _store_failure(how: str) -> BaseException:
         ("not-sent", False, True),
         ("refused-postgres", True, True),
         ("sent", False, False),
+        ("sent-absent", False, True),
+        ("sent-unread", False, False),
+        ("cancelled-absent", False, True),
         ("commit-unanswered", True, False),
         ("head-moved", True, False),
         ("publication-pending", True, False),
@@ -1982,11 +1988,13 @@ async def test_a_write_whose_row_does_not_land_gives_back_the_sources_a_hidden_d
     document's derived_from edges and then stores nothing, and leaves them ended: a
     restore of that document would come back with no sources, though nothing was written
     over it. They come back live under their own identity, a version above the end's, as
-    private work, and a restore observes them. Fails too when they come back after a
-    store that may have landed or did: an insert sent under the ClickHouse authority and
-    answered by a failure, a commit whose answer was lost, a row in that is still to
-    publish or whose older chunks were not retired; or after a moved head, whose version
-    holds the address: the new document would take them."""
+    private work, and a restore observes them; so they do after an insert sent under the
+    ClickHouse authority and answered by a failure, or cut by a cancel the store marks in
+    flight, whose row the read that settles it finds absent. Fails too when they come
+    back after a store that may have landed or did: such an insert whose row that read
+    finds, or that the read failed for, a commit whose answer was lost, a row in that is
+    still to publish or whose older chunks were not retired; or after a moved head, whose
+    version holds the address: the new document would take them."""
     from server.knowledge.store import documents as documents_repo
     from tests.unit.ch_fake import write_attempt
     from tests.unit.document_store_fake import DocumentWrites
@@ -1996,13 +2004,25 @@ async def test_a_write_whose_row_does_not_land_gives_back_the_sources_a_hidden_d
     hidden = _deleted_hidden(docs, store)
     failure = _store_failure(how)
 
+    sent: dict[str, Any] = {}
+
     async def fails(row: Any, **_: Any) -> None:
-        if how == "sent":
+        if how.startswith(("sent", "cancelled")):
+            sent.update(row)
             with write_attempt():
+                if isinstance(failure, asyncio.CancelledError):  # as `insert_many` marks it
+                    pg.mark_commit_in_flight(failure)
                 raise failure
         raise failure
 
+    async def settled(org: str, namespace: str, uris: list[str], **_: Any) -> dict[str, int]:
+        """The read that settles a sent insert: it finds the row, finds none, or fails."""
+        if how == "sent-unread":
+            raise RuntimeError("the read was cut off")
+        return {sent["source_uri"]: int(sent["version"])} if how == "sent" else {}
+
     monkeypatch.setattr(documents_repo, "insert_one", fails)
+    monkeypatch.setattr(documents_repo, "live_versions", settled)
     private: list[bool] = []
     landed_rows = store._landed
 
@@ -2036,6 +2056,8 @@ async def test_a_write_whose_row_does_not_land_gives_back_the_sources_a_hidden_d
         ("not-sent", False, True),
         ("refused-postgres", True, True),
         ("sent", False, False),
+        ("sent-absent", False, True),
+        ("sent-unread", False, False),
         ("commit-unanswered", True, False),
         ("head-moved", True, False),
         ("head-moved-elsewhere", True, True),
@@ -2054,7 +2076,10 @@ async def test_a_batch_whose_rows_do_not_land_gives_back_the_sources_a_hidden_do
     have landed or did, or after a head moved at that address, whose version holds it,
     the entry guarded and left out of the commit sent again (`guarded-then-refused`) or
     not. A head moved at the other entry's address refuses the whole commit, this entry's
-    row included, so its sources come back."""
+    row included, so its sources come back. Under the ClickHouse authority a commit sent
+    and answered by a failure gives them back once the read that settles it finds none of
+    its rows (`sent-absent`), and leaves them ended when that read finds them (`sent`) or
+    fails (`sent-unread`)."""
     from server.knowledge.api.models_knowledge import KnowledgeBulkAddInput
     from server.knowledge.store import documents as documents_repo
     from server.knowledge.store.pg_documents import HeadMoved
@@ -2074,6 +2099,7 @@ async def test_a_batch_whose_rows_do_not_land_gives_back_the_sources_a_hidden_do
         "guarded-then-refused": RuntimeError("the commit sent again was refused"),
     }.get(how) or _store_failure(how)
     commits: list[int] = []
+    sent: dict[str, int] = {}
 
     async def loader(org: str, targets: Any) -> label_scope.LabelScope:
         return label_scope.LabelScope(targets=targets, unheld={NS: (removal,)})
@@ -2087,12 +2113,20 @@ async def test_a_batch_whose_rows_do_not_land_gives_back_the_sources_a_hidden_do
         commits.append(len(rows))
         if how == "guarded-then-refused" and len(commits) == 1:
             raise HeadMoved(page[1])  # the guarded entry is left out, the rest sent again
-        if how == "sent":
+        if how.startswith("sent"):
+            sent.update({r["source_uri"]: int(r["version"]) for r in rows})
             with write_attempt():
                 raise failure
         raise failure
 
+    async def settled(org: str, namespace: str, uris: list[str], **_: Any) -> dict[str, int]:
+        """The read that settles a sent commit: it finds its rows, finds none, or fails."""
+        if how == "sent-unread":
+            raise RuntimeError("the read was cut off")
+        return dict(sent) if how == "sent" else {}
+
     monkeypatch.setattr(label_scope, "_loader", loader)
+    monkeypatch.setattr(documents_repo, "live_versions", settled)
     monkeypatch.setattr(legal_holds, "held_set", held_set)
     monkeypatch.setattr(documents_repo, "insert_many", fails)
     private: list[bool] = []

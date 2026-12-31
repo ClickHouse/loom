@@ -775,7 +775,9 @@ recorded, was deleted or is out of reach.
   promoted it, the supporting rows, the learnings candidate it came from when one matches
   (`match_confidence` `exact` or `inferred`), and the audit events. `mechanism` is
   `review`, `import`, `auto` or `unknown`.
-- `memory.backlinks` is the inverse: what points at a row.
+- `memory.backlinks` is the inverse: what points at a row. Its `evidence_count` counts
+  the live source links of the key's live memories that the caller reads, and none of a
+  deleted memory or of another row of the key the caller does not read.
 
 `memory.delete` retires a consolidated summary whose sources are all gone and downgrades
 one with surviving sources to `conflicted`.
@@ -1240,23 +1242,22 @@ live head of that time. The redacted version row stays as the marker. A record a
 its record op writes with it are stored in the namespace itself: a write of a decision's
 or another kind's row under a label apart from the namespace is refused
 (`label_too_wide`), and so is a copy of one (`memory.copy_to`, `memory.cross_promote`, a
-copy rule's run) whose label would store it apart. A correction plan's item, a
-disclosure's copy of a kept row or a `namespace.restore` can still store such a row in the
-derived shadow, where it pairs with no record. A record goes with the version it was
-written with among the key's versions under the target, found by its stamp and the text it
-states, once that version is redacted, by this call or an earlier one, and is not of the
-live head's run of copies. The record of a version no
-redaction scrubbed stays even when it states the redacted text. A record that could be
-either of two versions with its text, an earlier one and a later one, goes only once both
-are redacted. A record whose text no version under the target holds, written beside a
-version stored in the derived shadow, goes only with a redaction of that version. A version stored in the derived shadow keeps no
-record, so the count does not depend on one the caller is not served. The
-key's other records keep every field; a conflict row that named the deleted record goes
-with it, and so does a decision proposal built on it (`loom.decision_proposals`), which
-holds the record with the changes its source stated. A decision's lineage edges stay:
-their quotes are the source document's words, which the decision cascade empties once the
-document is removed for privacy, and so does an erasure of the document's writer or
-namespace.
+copy rule's run) whose label would store it apart. A `memory.consolidate` summary or a
+`namespace.restore` can still store such a row in the derived shadow, where it pairs with no
+record. A record goes with the version it was written with among the key's versions under
+the target, found by its stamp and the text it states, once that version is redacted, by
+this call or an earlier one, and is not of the live head's run of copies. The record of a
+version no redaction scrubbed stays even when it states the redacted text. A record that
+could be either of two versions with its text, an earlier one and a later one, goes only
+once both are redacted. A record whose text no version under the target holds, written
+beside a version stored in the derived shadow, goes only with a redaction of that version. A
+version stored in the derived shadow keeps no record, so the count does not depend on one
+the caller is not served. The key's other records keep every field; a conflict row that
+named the deleted record goes with it, and so does a decision proposal built on it
+(`loom.decision_proposals`), which holds the record with the changes its source stated. A
+decision's lineage edges stay: their quotes are the source document's words, which the
+decision cascade empties once the document is removed for privacy, and so does an erasure of
+the document's writer or namespace.
 
 A record under a schema named `requirement`, `hypothesis`, `experiment` or `decision` is
 that kind's record here, whether Loom or a caller registered the schema
@@ -1336,20 +1337,21 @@ while the live head holds the redacted text too (an edit reverted byte for byte)
   compressed it, a derived aggregate that lists a fact derived from it, the note on code
   that moved, changed or went
   ([memories linked to code](../../concepts/memory.md#memories-linked-to-code)) where a
-  line of it names the memory, or a session passage whose extraction served that memory
-  first. No answer is cached from an entity summary, which restates memories and carries
-  none of their keys. A precedent lists the key when a hit of its window had the memory's
-  key, or when a ranked row its window leaves out had it or quotes the memory, as a cached
-  answer lists such a row; none is stored for a window that holds an entity summary, or a
-  hit that quotes or names a memory under another key (a chunk with a parent memory, a
+  line of it names the memory, a superseded row it replaced, in an ask that includes
+  superseded rows, or a session passage whose extraction served that memory first. No
+  answer is cached from an entity summary, which restates memories and carries none of
+  their keys. A precedent lists the key when a hit of its window had the memory's key, or
+  when a ranked row its window leaves out had it, or quotes or names the memory, as a
+  cached answer lists such a row; none is stored for a window that holds an entity summary,
+  or a hit that quotes or names a memory under another key (a chunk with a parent memory, a
   digest of memories it names, an observation, a derived aggregate, the note on code that
-  moved, changed or went) while no hit of the window has that memory's key. For a profile
-  key it reaches, the deletion is org-wide: every user's profile has the same key, so it
-  clears every cached answer and precedent in the org that lists that key, in every
-  namespace. `cache_rows_deleted` and `precedent_rows_deleted` count the deleted rows of
-  the memory's own namespace alone (the `memory.ask` answers and precedents asked there and
-  the `code.ask` answers written from its memory): a row of another namespace that listed
-  the key is deleted and not counted.
+  moved, changed or went, a superseded row that names the row that replaced it) while no
+  hit of the window has that memory's key. For a profile key it reaches, the deletion is
+  org-wide: every user's profile has the same key, so it clears every cached answer and
+  precedent in the org that lists that key, in every namespace. `cache_rows_deleted` and
+  `precedent_rows_deleted` count the deleted rows of the memory's own namespace alone (the
+  `memory.ask` answers and precedents asked there and the `code.ask` answers written from
+  its memory): a row of another namespace that listed the key is deleted and not counted.
 - The namespace is checked after the fetch, at `ADMIN`, the target's for a version stored
   in its [derived shadow](../../architecture/labels.md#one-current-version-per-key); a
   refusal answers `redacted=false`, not 403.

@@ -886,7 +886,7 @@ _SIGN_IN_PROBE = (
     "memory.get",
     {"org": "dev", "namespace": "local", "agent": "-", "memory_key": "loom/installer-check"},
 )
-_SIGN_IN_PROBE_S = 10.0
+_SIGN_IN_PROBE_S = 10.0  # not a setting: caps one local read by the installer before sign-in
 
 
 def _needs_token(server_url: str) -> str:

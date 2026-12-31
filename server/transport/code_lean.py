@@ -48,6 +48,7 @@ from server.code.domain.units import estimate_json_tokens
 from server.core import request_work
 from server.core.invisible_chars import json_literal
 from server.settings import settings
+from server.transport import code_place_source
 from server.transport.weak_search import weak_search_note
 
 # Accounting counters and ranking internals no agent acts on.
@@ -686,61 +687,10 @@ _PLACE_KEYS: tuple[str, ...] = (
     "lessons",
     "lessons_unread",
 )
-PLACE_MATCHING_LINES = 2
-PLACE_LINE_CHARS = 120
-# The first place carries its source when no other result competes with it (it is
-# the only one, or its score is this many times the second's) and the source is
-# short: a body costs its lines on every later request, a missing one a read.
-TOP_SOURCE_LEAD = 2.0
-_QUERY_WORD = re.compile(r"\w{3,}")
-# A three-letter word is common inside longer ones (`set` in `offset`, `for` in
-# `format`): it matches a whole word or one part of an identifier (`set_quota`,
-# `setQuota`). A longer word matches anywhere, so `symbol` finds `free_symbols`.
-_CAMEL_HUMP = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
-_IDENTIFIER_PART = re.compile(r"[^\W_]+")
-# A line the chunker wrote, not source: a continued piece's header, an elided body,
-# a window's pointer to the next, after the language's comment leader if it has one.
-_CHUNK_MARKER = re.compile(r"(?:\S+ )?… (?:continued |body elided )")
 # A leg that proposes a unit neither content leg ranked.
 _VIA_REASON = {"symbol": "exact name", "definition": "named in the query"}
 # What `_compact_as_of` keeps of a fresh index with no warnings.
 _FRESH_AS_OF = {"branch", "status", "commit"}
-
-
-def _source_lines(row: dict[str, Any]) -> tuple[list[str], int]:
-    """The body's lines and the line number of the first, 0 when the body is not the
-    span line for line (a class skeleton, a continued chunk)."""
-    body, start, end = row.get("body"), row.get("start_line"), row.get("end_line")
-    if not isinstance(body, str) or not body:
-        return [], 0
-    lines = body.splitlines()
-    whole = isinstance(start, int) and isinstance(end, int) and len(lines) == end - start + 1
-    return lines, start if whole and isinstance(start, int) else 0
-
-
-def _query_words(query: Any) -> list[str]:
-    words = {word.lower() for word in _QUERY_WORD.findall(str(query or ""))}
-    return sorted(words, key=lambda word: (-len(word), word))[
-        : settings.code_search_places_query_max_words
-    ]
-
-
-def _matching_lines(row: dict[str, Any], words: list[str]) -> list[str]:
-    """The lines holding most of the query's words by length, in source order, each
-    with its line number when the body maps onto the span."""
-    lines, first = _source_lines(row)
-    hits = []
-    for offset, line in enumerate(lines):
-        text = line.strip()
-        if _CHUNK_MARKER.match(text):
-            continue
-        low = text.lower()
-        parts = set(_IDENTIFIER_PART.findall(_CAMEL_HUMP.sub(" ", text).lower()))
-        weight = sum(len(word) for word in words if word in (low if len(word) > 3 else parts))
-        if weight:
-            hits.append((-weight, offset, text[:PLACE_LINE_CHARS]))
-    shown = sorted(sorted(hits)[:PLACE_MATCHING_LINES], key=lambda hit: hit[1])
-    return [f"{first + offset}: {text}" if first else text for _, offset, text in shown]
 
 
 def _place_reason(row: dict[str, Any]) -> str:
@@ -752,23 +702,6 @@ def _place_reason(row: dict[str, Any]) -> str:
     ]
     via = str(row.get("via") or "")
     return ", ".join(ranks) or _VIA_REASON.get(via, via)
-
-
-def _top_source(rows: list[dict[str, Any]]) -> bool:
-    lines, first = _source_lines(rows[0])
-    if not first or len(lines) > settings.code_search_places_source_max_lines:
-        return False
-    if len(rows) == 1:
-        return True
-    lead, second = rows[0].get("score"), rows[1].get("score")
-    return (
-        isinstance(lead, (int, float))
-        and isinstance(second, (int, float))
-        and second > 0
-        and lead >= TOP_SOURCE_LEAD * second
-        # scores of two namespaces are not on one scale
-        and rows[0].get("namespace") == rows[1].get("namespace")
-    )
 
 
 def search_as_places(arguments: dict[str, Any] | None) -> bool:
@@ -816,7 +749,7 @@ def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) 
     rows = [row for row in served or [] if isinstance(row, dict)]
     paging = bool(arguments.get("cursor"))
     if rows:
-        words = _query_words(arguments.get("query"))
+        words = code_place_source.query_words(arguments.get("query"))
         places = []
         for row, lean_row in zip(rows, out["results"], strict=True):
             place = {key: lean_row[key] for key in _PLACE_KEYS if key in lean_row}
@@ -826,12 +759,12 @@ def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) 
         budget = _places_budget(arguments)
         # Keep every place ahead of the first definition, and the definition ahead
         # of matching lines. Numbering a single match can cost more than its body.
-        if _top_source(rows):
+        if code_place_source.top_source(rows):
             places[0]["body"] = rows[0]["body"]
             if budget and estimate_json_tokens(places) > budget:
                 del places[0]["body"]
         for row, place in zip(rows, places, strict=True):
-            if "body" not in place and (lines := _matching_lines(row, words)):
+            if "body" not in place and (lines := code_place_source.matching_lines(row, words)):
                 place["lines"] = lines
         for place in reversed(places):
             if not budget or estimate_json_tokens(places) <= budget:
@@ -840,6 +773,10 @@ def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) 
         while not paging and budget and len(places) > 1 and estimate_json_tokens(places) > budget:
             places.pop()
             out["has_more"] = True
+        if budget and not paging and not arguments.get("bodies") and not out.get("abstain"):
+            places = code_place_source.focus_named_function(
+                rows, places, arguments.get("query"), words
+            )
         out["results"] = places
         carried = {"results": (0, len(places), len(rows))} if len(places) < len(rows) else {}
         if arguments.get("token_budget") is not None and budget:

@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from server.core.ch_params import FIELD_BYTES, format_bind_value
-from server.core.naming import NAMESPACE_MAX_LEN
+from server.core.naming import NAMESPACE_MAX_LEN, shadow_of, target_of
 from server.memory.app import id_liveness
 from server.memory.app.id_liveness import MERGE_HOPS_MAX, live_or_merged
 from server.memory.store import IdHead, consolidation_runs
@@ -86,7 +86,9 @@ class _Ledger:
 
 class _Stores:
     """The two reads `live_or_merged` makes: heads from a list, the ledger from
-    clickhouse-local. Records each head read's ids and namespaces."""
+    clickhouse-local. Records each head read's ids and namespaces. A head read answers a
+    name's heads and its derived shadow's, each under the name it is stored in, as
+    `live_heads` reads the targets it is given."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, heads: Sequence[IdHead], *runs: str):
         self.heads = list(heads)
@@ -99,7 +101,9 @@ class _Stores:
             assert org == "o" and strong
             self.head_reads.append((list(ids), list(namespaces or [])))
             return [
-                h for h in self.heads if h.memory_id in ids and h.namespace in (namespaces or [])
+                h
+                for h in self.heads
+                if h.memory_id in ids and target_of(h.namespace) in (namespaces or [])
             ]
 
         async def _merged_into(org: str, triples: Any, *, strong: bool) -> dict[Any, str]:
@@ -130,6 +134,28 @@ async def test_a_merged_memory_exists_through_its_successor(
     assert not await _exists(1)
     _Stores(monkeypatch, [_head(1, deleted=_T), _head(9)], _run_row([1], 9, org="p"))
     assert not await _exists(1)
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_labelled_memory_is_judged_under_its_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A labelled memory is stored in its target's derived shadow, and the head read of the
+    target answers it under that name: it exists for a pair that names the target. A run
+    that merged it is recorded under the target, and its summary may be stored in the
+    shadow too."""
+    shadow = shadow_of("n")
+    _Stores(monkeypatch, [_head(1, namespace=shadow)])
+    assert await _exists(1)
+    _Stores(monkeypatch, [_head(1, deleted=_T, namespace=shadow)])
+    assert not await _exists(1)
+    _Stores(
+        monkeypatch,
+        [_head(1, deleted=_T, namespace=shadow), _head(9, namespace=shadow)],
+        _run_row([1], 9),
+    )
+    assert await _exists(1)
 
 
 @needs_clickhouse
