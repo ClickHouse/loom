@@ -106,7 +106,7 @@ SERVED_ROWS = f"tombstoned_at IS NULL AND {served_status_sql()}"
 
 # A row inside its time, as memory.search's fact leg reads it (`search.sql._live_window_where`):
 # not past its expiry (a TTL the sweep has not applied yet), even with `on_expire = 'demote'`,
-# nor its stated validity. `_CURRENT_SQL` differs: it serves a kind's demoted head past expiry.
+# nor its stated validity. `_KIND_HEADS_SQL` differs: it serves a kind's demoted head past expiry.
 CURRENT_ROWS = (
     "(expires_at IS NULL OR expires_at > now()) AND (valid_to IS NULL OR valid_to > now())"
 )
@@ -2019,6 +2019,8 @@ KIND_HEADS_PER_KEY = 100  # not a setting: the scale bound of one key's identiti
 # The decoded value's characters a kind head carries, and the stored characters read for
 # them: a JSON-encoded value spends escapes on its text.
 KIND_HEAD_TEXT_CHARS = 400
+# The live, served rows at the keys: a served row has neither expired (a demoted one still
+# serves) nor passed its validity (Postgres: `pg_memory._CURRENT`).
 _KIND_HEADS_SQL = """
 SELECT agent, user_id, session_id, memory_key, toString(memory_id) AS memory_id,
        memory_type, tags, actor, created_at, version, toString(sensitivity) AS sensitivity,
@@ -2028,15 +2030,12 @@ FROM loom.memory FINAL
 WHERE org = {org:String} AND /*label*/
   AND memory_key IN {keys:Array(String)}
   AND tombstoned_at IS NULL
-  AND status IN {statuses:Array(String)}/*current*//*scope*/
+  AND status IN {statuses:Array(String)}
+  AND (expires_at IS NULL OR expires_at > now() OR on_expire = 'demote')
+  AND (valid_to IS NULL OR valid_to > now())/*scope*/
 ORDER BY memory_key, /*first*/agent, user_id, session_id
 LIMIT {per:UInt32} BY memory_key
 LIMIT {lim:UInt32}"""
-# A served row has neither expired (a demoted one still serves) nor passed its validity
-# (Postgres: `pg_memory._CURRENT`).
-_CURRENT_SQL = """
-  AND (expires_at IS NULL OR expires_at > now() OR on_expire = 'demote')
-  AND (valid_to IS NULL OR valid_to > now())"""
 # The identity whose row leads its key, before the cut.
 _FIRST_SQL = "(agent, user_id, session_id) != {first:Tuple(String, String, String)}, "
 
@@ -2161,7 +2160,6 @@ async def _kind_heads(
         }
         sql = (
             label_scope.fill(_KIND_HEADS_SQL, label, params, table="loom.memory")
-            .replace("/*current*/", _CURRENT_SQL)
             .replace("/*scope*/", scope_and(scope, params))
             .replace("/*first*/", _FIRST_SQL if first else "")
         )

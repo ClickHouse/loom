@@ -1,14 +1,14 @@
 """A read that scans a namespace, with no key or id to locate (`memory.list`'s page and its
-counts, a search's candidate legs, a count of a namespace's rows), prunes by the namespace
-names alone and applies the label condition after it reads, so the rows and bytes it reads
-grow with a row the caller is not served: another label set's row in the derived shadow,
-or a row of the namespace carrying a removal the caller does not hold. Those figures reach
-the caller in the `ch` and `pg` parts of `Server-Timing` and the request's ledger row. So a
-request whose label scope can leave such a row out holds its store figures back
-(`request_work.withhold_store_parts_under`), decided by the scope and the org before the
-read. The plain filter holds them back too where the org may hold a labelled row: a
-namespace's merged granule holds its shadow's first rows beside its own last. In an org
-that holds none, a scan under the plain filter keeps them.
+counts, a search's candidate legs, a count of a namespace's rows, the worklist's ranking and
+its served sum), prunes by the namespace names alone and applies the label condition after
+it reads, so the rows and bytes it reads grow with a row the caller is not served: another
+label set's row in the derived shadow, or a row of the namespace carrying a removal the
+caller does not hold. Those figures reach the caller in the `ch` and `pg` parts of
+`Server-Timing` and the request's ledger row. So a request whose label scope can leave such
+a row out holds its store figures back (`request_work.withhold_store_parts_under`), decided
+by the scope and the org before the read. The plain filter holds them back too where the org
+may hold a labelled row: a namespace's merged granule holds its shadow's first rows beside
+its own last. In an org that holds none, a scan under the plain filter keeps them.
 
 A defect these fail on: a scan under a scope that reads a label set of the shadow, or that
 leaves rows of the namespace out by their removals, whose figures differ between a world
@@ -27,6 +27,7 @@ import tempfile
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -59,7 +60,8 @@ from server.memory.app.search.anchor_pool import _run_anchor_pool
 from server.memory.app.search.digest_descent import _run_digest_descent
 from server.memory.app.search.key_match import _key_match_rows
 from server.memory.domain.search_types import Looked, SearchQuery
-from server.memory.store import pg_memory, reads
+from server.memory.store import pg_memory, reads, served
+from server.memory.store import worklist as worklist_store
 from server.memory.store.entities import held_entity_spellings
 from server.observability.event_args import request_work_columns
 from server.transport.http import server_timing_header
@@ -69,6 +71,8 @@ ORG, NS = "acme", "team"
 SHADOW = shadow_of(NS)
 ANY_AGENT = memory_repo.Identity(org=ORG, namespace=NS, agent="*")
 VECTOR = [0.1] * 4
+# The first day after the window the worklist's served reads are read over.
+SINCE = date(2025, 1, 1)
 
 # The scopes a reader of NS may hold: its shadow's label set 1, the namespace's rows less
 # those that carry the removal `other` the reader does not hold, and neither.
@@ -226,6 +230,11 @@ READERS: dict[str, Read] = {
         _list_input(sort_by="score", applies="ended")
     ),
     "memory.list, a poll nothing moved for": lambda ch: _poll(ch),
+    # namespace.worklist's ranking and its served sum
+    "worklist ranking": lambda ch: worklist_store.ranked(
+        ORG, NS, SINCE, 5, scope=WHOLE_NAMESPACE, ch=ch
+    ),
+    "worklist served sum": lambda ch: served.read_sum(ORG, NS, SINCE, ch=ch),
     # memory.search's legs
     "vector legs": lambda ch: retrieval.vector_search(
         SearchQuery(

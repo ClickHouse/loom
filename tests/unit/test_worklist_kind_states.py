@@ -2,9 +2,9 @@
 items' heads by their whole identity under the name each row is stored in
 (`reads.kind_state_heads`), none for a page without them, and a failed read leaves the field
 unset and the answer partial. The read takes the head whatever its status, as the ranking
-lists a proposal or an expired row too; `reads.kind_heads`' default read takes the served
-rows alone, under both authorities, at most a hundred a key, the row of an identity named
-first among them."""
+lists a proposal or an expired row too; `reads.kind_heads` reads the served rows alone,
+under both authorities, at most a hundred a key, the row of an identity named first among
+them."""
 
 from __future__ import annotations
 
@@ -136,11 +136,10 @@ def _hypothesis(
     )
 
 
-@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_a_proposed_or_expired_hypothesis_item_carries_its_kind_state(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    ch = LocalCH(
+def _hypotheses() -> LocalCH:
+    """A clickhouse-local memory table holding a hypothesis at HYP's key in each status and
+    time a head can have, each under its own agent, one of them another user's."""
+    return LocalCH(
         ddl("memory"),
         _hypothesis("proposed", 1, status="proposed"),
         _hypothesis("expired", 2, expires_at="now() - 86400"),
@@ -152,6 +151,13 @@ async def test_a_proposed_or_expired_hypothesis_item_carries_its_kind_state(
         _hypothesis("demoted", 8, expires_at="now() - 86400", on_expire="demote"),
         _hypothesis("unexpired", 9, expires_at="now() + 86400", valid_to="now() + 86400"),
     )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_proposed_or_expired_hypothesis_item_carries_its_kind_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _hypotheses()
     monkeypatch.setattr(reads, "_default_client", lambda: ch)
     pairs = [
         _pair("hypothesis", _id(1), agent="proposed", user_id="u1"),
@@ -160,10 +166,17 @@ async def test_a_proposed_or_expired_hypothesis_item_carries_its_kind_state(
     await worklist.apply_kind_states("o", pairs)  # type: ignore[arg-type]
     assert [i.kind_state and i.kind_state.status for i, _r in pairs] == ["refuted", "refuted"]
 
-    # `kind_heads` reads the served rows in the scope alone, as the Postgres statement
-    # keeps them too: no proposal, duplicate, superseded, expired or ended row, and not u2's.
-    key = [HYP["memory_key"]]
-    served = await reads.kind_heads("o", "n", key, scope=USER)
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_kind_heads_read_the_served_rows_alone_in_the_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`kind_heads` reads the served rows in the scope alone, as the Postgres statement
+    keeps them too: no proposal, duplicate, superseded, expired or ended row, and not u2's.
+    A demoted row past its expiry still serves."""
+    ch = _hypotheses()
+    monkeypatch.setattr(reads, "_default_client", lambda: ch)
+    served = await reads.kind_heads("o", "n", [HYP["memory_key"]], scope=USER)
     assert [h.agent for h in served] == ["demoted", "live", "unexpired"]
 
 

@@ -5802,7 +5802,7 @@ async def live_key_heads(
 
 
 # A served head has neither expired (a demoted one still serves) nor passed its validity:
-# `reads._CURRENT_SQL` over a head's `row`.
+# `reads._KIND_HEADS_SQL`'s condition over a head's `row`.
 _CURRENT = (
     f" AND (NOT {_EXPIRED} OR row->>'on_expire' = 'demote')"
     " AND coalesce((row->>'valid_to')::timestamp > (now() AT TIME ZONE 'UTC'), true)"
@@ -5819,7 +5819,7 @@ async def readable_key_heads(
     per: int,
 ) -> list[dict[str, Any]]:
     """`reads.kind_heads` from the authority, as its ClickHouse statement reads it: the
-    live, served heads of `keys` (`SERVED_STATUSES`, `reads._CURRENT_SQL`) in the names
+    live, served heads of `keys` (`SERVED_STATUSES`, `reads._KIND_HEADS_SQL`) in the names
     `label` reads, kept by its condition rendered on `loom.memory`, of every identity
     `scope` may read, so a key's kept version and its shared one are two heads. At most
     `per` a key, by (agent, user_id, session_id), the identity `first` names leading its
