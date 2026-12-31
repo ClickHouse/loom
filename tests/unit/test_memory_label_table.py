@@ -139,7 +139,6 @@ HELPERS_NO_TABLE: dict[str, tuple[str, ...]] = {
         "server.memory.store.past_time:bounds_and_heads",
         "server.memory.store.past_time:rows_today",
         "server.memory.store.past_time:version_rows",
-        "server.memory.store.past_time:versions_at",
         "server.memory.store.upstream_reads:holds_state_rows",
         "server.memory.store.upstream_reads:keys_of_ids",
     ),

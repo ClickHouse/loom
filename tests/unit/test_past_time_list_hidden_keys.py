@@ -1230,24 +1230,167 @@ async def test_a_read_by_key_holds_a_key_whose_readable_version_is_below_its_hid
     assert with_hidden == without
 
 
-async def test_a_read_past_the_rows_one_read_returns_is_refused_as_too_broad(
+def _key_of(count: int, hidden: int, *, key: str = "m") -> tuple[str, ...]:
+    """`count` versions of `key` the reader reads, the lowest stated to hold from its first
+    write, below `hidden` versions kept for another person that start after the time
+    asked, `_STEP` stamps apart."""
+    readable = tuple(
+        _values(
+            NS, key, _SHARED, version=_LONG_FROM + i * _STEP, valid_at=None if i == 0 else _LATER
+        )
+        for i in range(count)
+    )
+    above = tuple(
+        _hidden(
+            "kept-for-another", key=key, version=_LONG_FROM + (count + i) * _STEP, valid_at=_LATER
+        )
+        for i in range(hidden)
+    )
+    return readable + above
+
+
+async def _read_keys(clickhouse: Any, versions: tuple[str, ...], keys: list[str]) -> Any:
+    """What a read by key of `keys` at the time asked, about that time, answers over a
+    namespace whose history holds `versions` and whose heads are the same rows."""
+    clickhouse(_setup(*versions))
+    instants = resolve_instants(known_as_of=_ASKED, as_of=_ASKED, now=_NOW)
+    assert instants is not None
+    with request_work.http_owner({}):
+        read = await past_time.read_keys(ORG, NS, ("a", "-", "-"), keys, instants)
+    return {
+        k: (a.verdict, None if a.row is None else a.row.version) for k, a in read.answers.items()
+    }
+
+
+async def test_a_walk_past_its_rows_is_refused_as_too_broad(
     clickhouse: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A read by key whose versions, with the hidden ones above the lowest it walks, pass
-    the most rows one read returns is refused with the 422 of a request too broad. Fails
+    the most rows a walk returns is refused with the 422 of a request too broad. Fails
     when the read returns them all, or when its overflow surfaces as a server fault."""
-    store = past_time.store
-    monkeypatch.setattr(store, "VERSION_ROWS_MAX", 3)
-    monkeypatch.setattr(
-        store, "_READABLE_VERSIONS_SQL", store._readable_per_key(store._READABLE_TEXT)
-    )
-    way = "kept-for-another"
-    held = _readable(way, version=_LONG_FROM)
-    hidden = tuple(
-        _hidden(way, version=_LONG_FROM + (i + 1) * _STEP, valid_at=_LATER) for i in range(3)
-    )
-    today = _values(NS, "m", _SHARED, at=_LATER)
+    monkeypatch.setattr(past_time.store, "WALK_ROWS_MAX", 3)
     with pytest.raises(ValidationError, match=r"narrow it \(fewer keys\)"):
-        await _read_key(
-            clickhouse, (held, *hidden, today), (today, held, hidden[-1]), _ASKED, _ASKED
-        )
+        await _read_keys(clickhouse, _key_of(1, 3), ["m"])
+
+
+async def test_the_statements_of_a_walk_share_its_rows(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read by key of two keys sent as one statement a key, each returning three rows,
+    answers under a walk of six rows and is refused under one of five, which each
+    statement alone fits. Fails when each statement is bounded alone: neither passes
+    five rows, so the walk returns six."""
+    monkeypatch.setattr(past_time.store, "chunks", lambda values: ([v] for v in values))
+    versions = (*_key_of(1, 2, key="m1"), *_key_of(1, 2, key="m2"))
+    monkeypatch.setattr(past_time.store, "WALK_ROWS_MAX", 6)
+    answers = await _read_keys(clickhouse, versions, ["m1", "m2"])
+    assert answers == {"m1": ("value", _LONG_FROM), "m2": ("value", _LONG_FROM)}
+    monkeypatch.setattr(past_time.store, "WALK_ROWS_MAX", 5)
+    with pytest.raises(ValidationError, match=r"narrow it \(fewer keys\)"):
+        await _read_keys(clickhouse, versions, ["m1", "m2"])
+
+
+async def test_the_rows_of_a_walk_are_those_its_statements_return(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With two versions a key walked and a walk of three rows, a key of five readable
+    versions answers with its newest: the statement reads five rows of the history and
+    returns two. Fails when the bound counts the rows the statement reads before it keeps
+    each key's list, which the label condition and the window count over."""
+    monkeypatch.setattr(past_time.store, "VERSIONS_PER_KEY", 2)
+    monkeypatch.setattr(past_time.store, "WALK_ROWS_MAX", 3)
+    versions = tuple(_values(NS, "m", _SHARED, version=_LONG_FROM + i * _STEP) for i in range(5))
+    answers = await _read_keys(clickhouse, versions, ["m"])
+    assert answers == {"m": ("value", _LONG_FROM + 4 * _STEP)}
+
+
+async def test_a_read_of_named_versions_and_its_reads_again_share_its_rows(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With two versions a key walked, a read of the newest and the lowest of four
+    readable versions reads the key a second time below its full list: two rows and then
+    one. It answers under a walk of three rows and is refused under one of two. Fails
+    when the second read takes rows of a budget of its own."""
+    monkeypatch.setattr(past_time.store, "VERSIONS_PER_KEY", 2)
+    versions = tuple(_values(NS, "m", _SHARED, version=_LONG_FROM + i * _STEP) for i in range(4))
+    asked = [(_KEY_M, _LONG_FROM + 3 * _STEP), (_KEY_M, _LONG_FROM)]
+
+    async def read() -> list[str]:
+        clickhouse(_setup(*versions))
+        with request_work.http_owner({}):
+            out = await past_time.read_versions(ORG, NS, asked, started_s=int(_NOW.timestamp()))
+        return [out.answers[t].verdict for t in asked]
+
+    monkeypatch.setattr(past_time.store, "WALK_ROWS_MAX", 3)
+    assert await read() == ["value", "value"]
+    monkeypatch.setattr(past_time.store, "WALK_ROWS_MAX", 2)
+    with pytest.raises(ValidationError, match=r"narrow it \(fewer keys\)"):
+        await read()
+
+
+# Every column of a version that comes of its content, and a value for each.
+_CONTENT = (
+    "value_json, entities, concepts, files, evidence, grounding, rejection_reason,"
+    " lock_reason, expire_reason, content_sha256, verified_sha256, capture_sha256"
+)
+_CONTENT_VALUES = (
+    "'{\"said\": \"v\"}', ['Ada'], ['ledger'], ['notes.md'], 'quoted', 'cited', 'refused',"
+    " 'held', 'lapsed', 'c0ffee', 'beef', 'cafe'"
+)
+
+
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_hidden_version_comes_without_its_text_and_content(
+    clickhouse: Any, way: str
+) -> None:
+    """A version the reader may not read comes, in a read of a key's versions with their
+    text and in a read that names it, with its value, stored text and JSON text empty
+    and every other column of its content at its type's default, while the readable
+    version below it keeps them. Fails when the read gives a hidden version its text or
+    its content."""
+    readable_v, hidden_v = _LONG_FROM, _LONG_FROM + _STEP
+    rows = (_readable(way, version=readable_v), _hidden(way, version=hidden_v))
+    filled = ", ".join(f"{row[:-1]}, {_CONTENT_VALUES})" for row in rows)
+    ch = clickhouse(
+        [
+            ddl("memory"),
+            ddl("memory_versions"),
+            ddl("namespaces"),
+            ddl("org_retention"),
+            f"INSERT INTO loom.memory_versions ({_COLUMNS}, {_CONTENT}) VALUES {filled}",
+            f"INSERT INTO loom.memory ({_COLUMNS}) VALUES {', '.join(rows)}",
+        ]
+    )
+    answered: list[dict[str, Any]] = []
+    query_all = ch.query_all
+
+    async def keeping(sql: str, params: Any = None, **kw: Any) -> Any:
+        out = await query_all(sql, params, **kw)
+        answered.extend(out)
+        return out
+
+    ch.query_all = keeping  # type: ignore[method-assign]
+    bound = _LONG_FROM + 2 * _STEP
+    store = past_time.store
+    await store.versions_at(ORG, NS, [_KEY_M], bound, scope=WHOLE_NAMESPACE)
+    await store.versions_naming(
+        ORG, NS, [(_KEY_M, hidden_v), (_KEY_M, readable_v)], bound, scope=WHOLE_NAMESPACE
+    )
+    content = [c.strip() for c in _CONTENT.split(",")]
+
+    def columns(row: dict[str, Any]) -> list[Any]:
+        sha = str(row["content_sha256"]).rstrip("\x00")
+        return [
+            row["value"],
+            row["value_text"],
+            *(row[c] for c in content[:-3]),
+            sha,
+            *(row[c] for c in content[-2:]),
+        ]
+
+    hidden = [columns(r) for r in answered if r["version"] == hidden_v]
+    readable = [columns(r) for r in answered if r["version"] == readable_v]
+    empty = ["", "", "", [], [], [], "", "", "", "", "", "", "", ""]
+    assert len(hidden) == len(readable) == 2
+    assert hidden == [empty, empty]
+    assert all(r[1] == "v" and r[3:6] == [["Ada"], ["ledger"], ["notes.md"]] for r in readable)

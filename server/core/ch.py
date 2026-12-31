@@ -526,7 +526,7 @@ def _is_caller_cap(e: BaseException) -> bool:
     return code in _CALLER_CAP_CODES
 
 
-def breadth_refusal(narrow: str) -> Exception:
+def breadth_refusal(narrow: str = _NARROW) -> Exception:
     """The 422 of a read past a ceiling of one request: the request's breadth, not a
     server fault. It says to narrow the request as the active `caller_shaped()` block
     says, and outside one as `narrow` says."""
@@ -543,7 +543,7 @@ def _raise_if_caller_cap(e: BaseException) -> None:
     """A caller-shaped read that hit its row, time or memory cap is the request's
     breadth, not a server fault: a 422 that says how to narrow it."""
     if caller_shaped_var.get() and _is_caller_cap(e):
-        raise breadth_refusal(_NARROW) from None
+        raise breadth_refusal() from None
 
 
 # Read-your-writes for whole read paths. The point lookups append `SETTINGS

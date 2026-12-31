@@ -45,6 +45,7 @@ A read of the past writes nothing: no touch, no recall count, no usage event.
 from __future__ import annotations
 
 import time
+from bisect import bisect_left
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -377,11 +378,46 @@ def judge(
     fields of the answer, the version a list judges a key the rule served nothing of by
     (`newest`), and whether the versions read may leave out one below them (`cut`) are
     read from the versions `label` admits alone."""
-    judged = sorted(
+    return _judge_sorted(
+        key,
+        _by_label(rows, label),
+        bounds,
+        head,
+        instants,
+        window=window,
+        fence=fence,
+        label=label,
+        stated_dates_only=stated_dates_only,
+        now=now,
+        rule=rule,
+    )
+
+
+def _by_label(rows: Iterable[MemoryRow], label: LabelScope) -> list[tuple[MemoryRow, bool]]:
+    """`rows` newest first, each with whether `label` admits it: of rows that share a
+    version, those it admits first, and otherwise in the order given."""
+    return sorted(
         ((r, label_scope.admits(r, label)) for r in rows),
         key=lambda pair: (pair[0].version, pair[1]),
         reverse=True,
     )
+
+
+def _judge_sorted(
+    key: KeyId,
+    judged: Sequence[tuple[MemoryRow, bool]],
+    bounds: KeyBounds | None,
+    head: Head | None,
+    instants: Instants,
+    *,
+    window: Window | None,
+    fence: Fence,
+    label: LabelScope,
+    stated_dates_only: bool,
+    now: datetime,
+    rule: ReadRule,
+) -> KeyAnswer:
+    """`judge` over `judged`, the versions read as `_by_label` orders and judges them."""
     rows = [r for r, _ in judged]
     readable = [r for r, admitted in judged if admitted]
     newest = readable[0] if readable else None
@@ -925,8 +961,13 @@ async def _content(
     ids = {k: (agent, user_id, session_id, k) for k in memory_keys}
     record_ns = instants.record_ns
 
+    # The reads of the asked identities and of those a read widens to share one budget.
+    budget = store.RowBudget()
+
     async def versions_of(held: Iterable[KeyId]) -> dict[KeyId, list[MemoryRow]]:
-        return await store.versions_at(org, namespace, list(held), record_ns, scope=scope)
+        return await store.versions_at(
+            org, namespace, list(held), record_ns, scope=scope, budget=budget
+        )
 
     if agent == "*":
         user, session = (named(v, wildcard=True) for v in (user_id, session_id))
@@ -1181,17 +1222,24 @@ async def _guarded[K](
 
     def judged(fence: Fence) -> dict[K, KeyAnswer]:
         out: dict[K, KeyAnswer] = {}
+        # Each key's versions are ordered and judged by the label once, though a read of
+        # named versions asks a key at many versions.
+        by_key: dict[KeyId, list[tuple[MemoryRow, bool]]] = {}
         for key, key_id in content.ids.items():
-            rows = content.versions.get(key_id, [])
+            pairs = by_key.get(key_id)
+            if pairs is None:
+                pairs = by_key[key_id] = _by_label(content.versions.get(key_id, []), label)
             asked = instants
             if not isinstance(asked, Instants):
                 # A key asked at its own version is judged over its versions at or
-                # below it, the rows a read by key at that version holds.
+                # below it, the rows a read by key at that version holds: the end of the
+                # list from the first of them.
                 asked = asked(key)
-                rows = [r for r in rows if r.version <= asked.record_ns]
-            out[key] = judge(
+                bound = asked.record_ns
+                pairs = pairs[bisect_left(pairs, -bound, key=lambda pair: -pair[0].version) :]
+            out[key] = _judge_sorted(
                 key_id,
-                rows,
+                pairs,
                 content.bounds.get(key_id),
                 content.heads.get(key_id),
                 asked,
@@ -1295,9 +1343,13 @@ async def read_versions(
         # A key read for its guards alone names no version to read whole.
         return [(key, 0 if (key, version) in bare else version) for key, version in targets]
 
+    # The first read and each read of keys again below it share one budget of rows.
+    budget = store.RowBudget()
     with sequential_reads():
         versions = (
-            await store.versions_naming(org, namespace, named(asked), highest, scope=scope)
+            await store.versions_naming(
+                org, namespace, named(asked), highest, scope=scope, budget=budget
+            )
             if asked
             else {}
         )
@@ -1321,7 +1373,9 @@ async def read_versions(
             # Every version asked of these keys is named again: one this read holds
             # below its bound keeps its text whichever read reaches it first.
             again = named([target for target in asked if target[0] in keys])
-            lower = await store.versions_naming(org, namespace, again, version, scope=scope)
+            lower = await store.versions_naming(
+                org, namespace, again, version, scope=scope, budget=budget
+            )
             for key, held in lower.items():
                 seen = {r.version for r in versions[key]}
                 versions[key] = sorted(
@@ -1362,8 +1416,8 @@ _FURTHER_READ_GROWTH = 4
 # the first read of the largest page memory.list takes.
 # not a setting: bounds the versions one walk holds in this process: `VERSIONS_PER_KEY`
 # a key that the request may read, with the hidden ones above the lowest of them, and at
-# most `store.VERSION_ROWS_MAX` rows (1,048,576), past which the read is refused as too
-# broad
+# most `store.WALK_ROWS_MAX` rows (2,097,152) over all the walk's statements, twice what
+# a walk of full readable lists holds, past which the walk is refused as too broad
 _READ_KEYS_MAX = store.WALK_KEYS_MAX
 # The most keys one page judges and does not list: as many as the largest page lists.
 # A key the guards drop is not counted, so a dropped key moves no page's end.
