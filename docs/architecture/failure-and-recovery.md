@@ -1245,7 +1245,9 @@ shards and, as a writer's batch, send none, since a shard meters a select with a
 as that org's search CPU ([metering](content-shards.md#metering)). The catalogue index
 refresh, the card probe, the cards run and the graph settle name their org as a job does
 (`customer.for_org`), which sends no quota key under ClickHouse alone; the reads before
-them send it under either authority.
+them send it under either authority, as they take both keys in one call
+(`set_org_keys` in `server/auth/context.py`). `tests/unit/test_org_keys_census.py` fails
+on a function that sets either key by hand unless it lists the function with why.
 
 A write a request moves off its path runs in a task with none of the request's context
 but its tenant key and quota key (`callers_keys` in `server/core/background.py`), so it

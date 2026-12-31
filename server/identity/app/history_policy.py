@@ -16,7 +16,6 @@ import time
 from datetime import datetime
 from typing import Any
 
-from server.core import tenant_pool
 from server.core.background import detached_task
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
@@ -289,15 +288,12 @@ async def _cached_namespace_rows(org: str, namespace: str, ch: Any) -> int:
 
 
 async def _count_rows(org: str, namespace: str, ch: Any) -> int:
-    from server.auth.context import org_quota_key
-    from server.core.ch import set_query_tag, set_quota_key
+    from server.auth.context import set_org_keys
+    from server.core.ch import set_query_tag
     from server.memory.app.query import live_row_count
 
     set_query_tag("policy.namespace_rows")
-    # The org's work, as a call's own statement is: its quota key and its key in the pools'
-    # tenant reserve.
-    set_quota_key(org_quota_key(org))
-    tenant_pool.set_key(org)
+    set_org_keys(org)
     return await live_row_count(org, namespace, ch=ch)
 
 
