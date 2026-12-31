@@ -1315,15 +1315,31 @@ async def memory_rows_by_identity_keys(
     sequential: bool = False,
     include_tombstoned: bool = False,
     max_value_chars: int | None = None,
+    judged_under: LabelScope | None = None,
 ) -> dict[IdentityKey, MemoryRow]:
     """`get_by_key` for N exact identity keys, in statements whose keys each fit one form
     field (`query_all_sliced`): the same projection under FINAL, the full sort key in
     PREWHERE, tombstones filtered after the merge (kept with `include_tombstoned`). Keyed
     by the six-tuple; a key with no such row is absent. `sequential` reads with
     sequential consistency (a write decides on the answer). Under Postgres, the
-    authority's heads (`pg_memory.heads_by_keys`)."""
+    authority's heads (`pg_memory.heads_by_keys`).
+
+    The rows are read whatever any label scope admits, and the caller decides what it
+    serves. Each key names its own namespace, a derived shadow's too, and a key of a target
+    can share a granule with a shadow's rows, so in an org that may hold a labelled row the
+    request holds its store figures back (`request_work.withhold_store_parts_in`). A caller
+    that judges the rows by the request's scope passes it as `judged_under`, which decides
+    as a read under that scope does (`request_work.withhold_store_parts_under`): the same
+    check of the org, or, for a scope whose condition reads a label column, a hold whatever
+    this replica knows yet of the org's labels. Decided before the read, whatever it
+    finds."""
     if not keys:
         return {}
+    for org in sorted({str(k[0]) for k in keys}):
+        if judged_under is None:
+            await request_work.withhold_store_parts_in(org)
+        else:
+            await request_work.withhold_store_parts_under(org, judged_under)
     if pg.enabled():
         heads = await pg_memory.heads_by_keys(
             keys, include_tombstoned=include_tombstoned, max_value_chars=max_value_chars
@@ -1412,9 +1428,14 @@ async def live_ids_by_identity_keys(
 ) -> dict[IdentityKey, str]:
     """The memory id of the live head of each of N exact identity keys, read as
     `label_heads_by_identity_keys` reads the head, and nothing else of it. Keyed by the
-    six-tuple; a key with no live head is absent. Under Postgres, the authority's heads."""
+    six-tuple; a key with no live head is absent. Under Postgres, the authority's heads.
+    The heads are read whatever any label scope admits, so where one may be a row its
+    caller is not served the request holds its store figures back
+    (`request_work.withhold_store_parts_in`)."""
     if not keys:
         return {}
+    for org in sorted({str(k[0]) for k in keys}):
+        await request_work.withhold_store_parts_in(org)
     if pg.enabled():
         return await pg_memory.live_ids_by_keys(keys)
     rows = await query_all_sliced(
@@ -1622,9 +1643,13 @@ async def clickhouse_head_versions(
 ) -> dict[IdentityKey, int]:
     """ClickHouse's head version per identity key, a tombstone included, read with
     sequential consistency: what the projections derived from `loom.memory` judge from,
-    whichever store is the authority. A key with no row is absent."""
+    whichever store is the authority. A key with no row is absent. The heads are read
+    whatever any label scope admits, so where one may be a row its caller is not served the
+    request holds its store figures back (`request_work.withhold_store_parts_in`)."""
     if not keys:
         return {}
+    for org in sorted({str(k[0]) for k in keys}):
+        await request_work.withhold_store_parts_in(org)
     rows = await query_all_sliced(
         ch or _default_client(),
         f"""
@@ -2440,11 +2465,15 @@ async def session_writers(
     session is for. FINAL, so a deleted memory or a replaced version names no one, and
     by `version`, which every write stamps (an update keeps `created_at`). A pipeline's
     own actor names no principal and is passed over; a session whose memories record
-    none is absent."""
+    none is absent. Every row of each session is read whatever any label scope admits, so
+    where one may be a row its caller is not served the request holds its store figures
+    back (`request_work.withhold_store_parts_in`)."""
     from server.memory.domain.provenance import CLI_ACTOR_PREFIX, PIPELINE_ACTORS
 
     if not keys:
         return {}
+    for org in sorted({str(k[0]) for k in keys}):
+        await request_work.withhold_store_parts_in(org)
     ch = ch or _default_client()
     out: dict[tuple[str, str, str, str, str], str] = {}
     for part in chunks(sorted({tuple(str(x) for x in k) for k in keys})):
