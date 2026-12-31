@@ -841,6 +841,31 @@ async def test_a_user_step_that_a_flip_moved_since_its_read_writes_nothing_and_r
     assert len(sent) == 2
 
 
+async def test_a_user_step_whose_namespace_turned_restoring_since_its_read_writes_nothing(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page writes after a restore of its namespace started: the restore keeps
+    the shards and the generation until it ends, and its leases would refuse the writes at
+    the writer, after their waits and with a reason that does not name the restore."""
+    sent: list[Any] = []
+    restoring = Directory(**{**TEAM.__dict__, "state": "restoring"})
+
+    async def naming(*_a: Any, **_kw: Any) -> list[shard_erasure.Naming]:
+        fakes.entries = [restoring]
+        return [_naming(1)]
+
+    async def submit(entry: Directory, entries: Any) -> list[None]:
+        sent.append(entries)
+        return [None] * len(entries)
+
+    monkeypatch.setattr(shard_erasure, "naming", naming)
+    monkeypatch.setattr(content_writer, "submit", submit)
+    with pytest.raises(BackendUnavailableError) as e:
+        await ce.erase_user("acme", "ann", ["ann"])
+    assert (e.value.extra["reason"], e.value.extra["retry_after_s"]) == ("namespace_restoring", 30)
+    assert sent == []
+
+
 async def test_a_user_step_waits_out_a_restore_of_any_namespace_of_the_org(
     fakes: _Fakes,
 ) -> None:

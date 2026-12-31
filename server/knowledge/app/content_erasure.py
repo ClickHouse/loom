@@ -81,8 +81,9 @@ async def erase_user(org: str, user_id: str, spellings: Sequence[str], *, saga: 
     head of every other version that is not erased, a page of
     `content_erasure_page_versions` versions of a shard at a time; a document an active hold
     names is skipped, with a `hold_waits` row naming the erasure `saga`. The heads written.
-    A namespace being dropped is left to its own erasure; one being restored, or moved since
-    a page read it (`_check_unmoved`), fails the step, which runs again."""
+    A namespace being dropped is left to its own erasure; one being restored, as the step
+    starts or since a page read it, or moved since a page read it (`_check_unmoved`), fails
+    the step, which runs again."""
     entries = await content_directory.org_entries(org)
     if any(e.state == "restoring" for e in entries):
         raise BackendUnavailableError(
@@ -177,12 +178,22 @@ async def _erase_versions(
 
 
 async def _check_unmoved(entry: Entry) -> None:
-    """BackendUnavailableError when `entry`'s namespace is no longer on the shards and at
-    the generation the step read it: a shard a flip since took documents from no longer
-    decides them (`Entry.owned`), so the step runs again on the row as it is now. A row
-    renumbered or gone since is the namespace step's."""
+    """BackendUnavailableError when `entry`'s namespace is being restored, or is no longer
+    on the shards and at the generation the step read it: a restore keeps both until it
+    ends, and its leases would refuse the page's writes at the writer; a shard a flip since
+    took documents from no longer decides them (`Entry.owned`). The step runs again on the
+    row as it is then. A row renumbered or gone since is the namespace step's."""
     for now in await content_directory.org_entries(entry.org, [entry.namespace]):
-        if now.ns_id == entry.ns_id and not now.placed_like(entry):
+        if now.ns_id != entry.ns_id:
+            continue
+        if now.state == "restoring":
+            raise BackendUnavailableError(
+                f"content namespace {quoted_name(entry.namespace)} is being restored: the "
+                "erasure runs again after",
+                reason="namespace_restoring",
+                retry_after_s=30,
+            )
+        if not now.placed_like(entry):
             raise BackendUnavailableError(
                 f"content namespace {quoted_name(entry.namespace)} moved while an erasure "
                 "read it: the erasure runs again",
