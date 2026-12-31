@@ -171,9 +171,13 @@ async def test_one_distinct_term_cannot_match_any_implementation() -> None:
 
 
 async def test_skip_weak_expansions_for_a_named_definition_both_searches_rank_first() -> None:
-    for target in ("load_data()", "module.load_data", "api.load_data with read()"):
+    for q in (
+        "How does load_data() parse the payload?",
+        "How does module.load_data parse the payload?",
+        "How does api.load_data with read() parse the payload?",
+        "I call load_data(). How does it parse the payload?",
+    ):
         files = _Files(["a.py"])
-        q = f"How does {target} parse the payload?"
         assert await _expand_primary(files, q, _first()) == []
         assert not files.reads
 
@@ -252,6 +256,8 @@ async def test_keep_expansion_for_overloads_and_stronger_matches() -> None:
     [
         "Where is load_data() used to parse the payload?",
         "Which functions use load_data() to parse the payload?",
+        "Which functions call load_data() to parse the payload?",
+        "Which functions call module.load_data() to parse the payload?",
         "Does invoking load_data() parse the payload?",
         "How does calling load_data() parse the payload?",
     ],

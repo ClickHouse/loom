@@ -115,6 +115,13 @@ def primary_covers_names(
     name = _leaf(first)
     if not name.isidentifier() or any(_leaf(u) == name for u in seeds[1:]):
         return False
+    # "Which functions call f()" needs the caller. "I call f()" describes an input.
+    if re.search(
+        r"(?<!\bi )(?<!\bwe )\bcall\s+['`\"]?(?:\w+(?:\.|::|->))*" + re.escape(name) + r"\b",
+        question,
+        re.IGNORECASE,
+    ):
+        return False
     # A short first chunk can omit calls from the rest of the function.
     # Only an unambiguous declaration with the same extent can rule that out.
     matches = [
