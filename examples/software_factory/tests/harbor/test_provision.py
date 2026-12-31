@@ -542,9 +542,9 @@ class ProvisioningContracts(unittest.TestCase):
         self.assertIn("FROM py-builder AS local-models\n", dockerfile)
         # The production builder takes the pinned toolchain image instead of its apt step.
         builder = dockerfile.split("FROM py-builder AS local-models\n")[0]
-        stage = builder.split("FROM " + PYTHON_IMAGE + " AS py-builder\n", 1)
-        self.assertEqual(len(stage), 2)
-        self.assertNotIn("apt-get", stage[1])
+        _, toolchain, steps = builder.partition("FROM " + PYTHON_IMAGE + " AS py-builder\n")
+        self.assertTrue(toolchain)
+        self.assertNotIn("apt-get", steps)
         self.assertIn("FROM local-models AS factory-runtime\n", dockerfile)
         contents = "".join(path.read_text() for path in context.rglob("*") if path.is_file())
         self.assertNotIn("credential-sentinel", contents)
