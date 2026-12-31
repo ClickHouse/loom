@@ -1203,14 +1203,30 @@ and `decision_rows_in_scope`, through `records._in_scope`, `active_decision_reco
 a block not yet sent reads the same with and without hidden decisions) and a render of
 working-memory blocks (`working_memory._render_rows`). A write that passes one of them the
 plain filter of the names it decides on has the figures held back where labels may be, as a
-read does. The namespaces a decision part's bare key is hinted in are found by an org-wide
-lookup (`records.namespaces_holding`) that holds nothing back: its statement counts, and the
-rows and bytes it reads grow with the active decision records at the key that the caller's
-labels admit in namespaces the caller does not read. By the same sort as above, a read under
-the plain filter at a key in a granule at the edge of its namespace's rows reads the rows
-there of a neighbouring namespace (`team-eu` beside `team`), which the caller may not reach.
-In an org that may hold a labelled row the org check holds the read's figures back anyway;
-in an org that holds none, nothing holds them back for those rows.
+read does. The memory heads read at their stored identities beside a code answer, a search
+hit's code links and the out-of-date marks decide the same way under the request's scope
+(`code_links.heads_by_identity`, `served_heads` and `path_hint_heads`), and so do the reads
+that find those heads' memories by their code links or event refs, before the link or ref
+read: it takes the rows of memories the caller is not served, so whether the heads read runs
+after it tells nothing either. Those are a symbol's lessons and a code answer's path hints
+(`code_plane_reads.lesson_names`), the links `memory.for_file` reads (`for_file._linked`),
+and the out-of-date memories that `namespace.validate`, `memory.health`, a session start's
+slot and an instructions plan list (`event_ref_reads.marked_memories`). The link read of a
+search hit's annotation, of the hits a session start lists and of `memory.ask`'s code
+grounding (`code_links.live_links`, through `code_link_reads._hit_links`) runs before any
+hold. It reads at the identities of served hits, so it takes no row a label hides, but the
+links it finds into repositories the caller may not read, and those of another memory id at
+the same identity, which the answer leaves out, decide whether `served_heads` runs after it:
+where `served_heads` holds the request's figures back, the answer's `Server-Timing` and
+ledger row tell such a link from none. The namespaces a decision part's bare key is hinted
+in are found by an org-wide lookup (`records.namespaces_holding`) that holds nothing back:
+its statement counts, and the rows and bytes it reads grow with the active decision records
+at the key that the caller's labels admit in namespaces the caller does not read. By the
+same sort as above, a read under the plain filter at a key in a granule at the edge of its
+namespace's rows reads the rows there of a neighbouring namespace (`team-eu` beside `team`),
+which the caller may not reach. In an org that may hold a labelled row the org check holds
+the read's figures back anyway; in an org that holds none, nothing holds them back for those
+rows.
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no

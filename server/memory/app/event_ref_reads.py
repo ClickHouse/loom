@@ -41,6 +41,7 @@ from server.code.domain.index.repos import (
     configured_repos,
     derived_once,
 )
+from server.core import label_scope, request_work
 from server.core.ascii_case import ascii_lower
 from server.identity.app.request_scope import request_narrowed, request_scope
 from server.memory.api.models_admin import EventStaleSample
@@ -236,8 +237,13 @@ async def marked_memories(
     repositories the caller may read count. The bool is True when more may exist: the
     refs read was full, or memories were left unread past `limit`. A failed read raises,
     `RegistryUnread` included, and so does a read scope that does not resolve, before any
-    ref or memory is read."""
+    ref or memory is read. The refs of memories the caller is not served are read too, and
+    whether the heads read after them runs follows them (`link_store.heads_by_identity`),
+    so the request holds its store figures back by the namespace's label scope and the org
+    before the refs are read (`request_work.withhold_store_parts_under`)."""
     scope = request_scope()
+    label = label_scope.without_requested(await label_scope.scope(org, [ns]))
+    await request_work.withhold_store_parts_under(org, label)
     refs = await store.cued_in_namespace(
         org, ns, scope=scope, cns=cns, keys=keys, limit=_NAMESPACE_REFS
     )
