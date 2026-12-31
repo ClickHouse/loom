@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from unittest import TestCase, mock
 
 from examples.software_factory.harbor import one_shot, study
-from examples.software_factory.harbor.spending import PER_ATTEMPT_HIGH_USD
+from examples.software_factory.harbor.pricing import PER_ATTEMPT_HIGH_USD
 
 ROOT = Path(__file__).resolve().parents[4]
 OWNER = "a" * 32
@@ -119,9 +119,12 @@ class SpendCap(TestCase):
         summary = self.output / "spending-summary.json"
         seen = {}
 
+        def start_gateway():
+            # No provider request can go out before the gateway starts.
+            seen["before_gateway"] = summary.exists()
+            return 9001
+
         async def live(protocol_path, kind, *, spend_check, publish, **kwargs):
-            # The run published before any provider request.
-            seen["early"] = summary.exists()
             summary.unlink()
             publish()
             seen["published"] = summary.exists()
@@ -148,11 +151,11 @@ class SpendCap(TestCase):
             redirect_stdout(io.StringIO()),
         ):
             os.environ.pop("HTTPS_PROXY", None)
-            gateway.return_value.start.return_value = 9001
+            gateway.return_value.start.side_effect = start_gateway
             provisioner.return_value.cleanup.return_value = {}
             with self.assertRaisesRegex(one_shot.SpendCapReached, "could pass --max-spend-usd 4"):
                 one_shot.execute(args)
-        self.assertEqual(seen, {"early": True, "published": True})
+        self.assertEqual(seen, {"before_gateway": True, "published": True})
         self.assertEqual(stat.S_IMODE(summary.stat().st_mode), 0o644)
         self.assertEqual(json.loads(summary.read_text())["native_solver"]["observed_attempts"], 0)
 

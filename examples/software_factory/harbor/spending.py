@@ -20,10 +20,6 @@ USAGE = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_crea
 PRICE_BASIS = (
     "Frozen standard list prices including prompt caching; not an invoice or infrastructure cost"
 )
-# The planning figure for one attempt: solver $3 plus Loom roles $0.6. The spend cap
-# counts the next attempt or judge pair at it, so the last one it admits can pass the
-# cap by what it costs over this figure.
-PER_ATTEMPT_HIGH_USD = 3.60
 # A provider request id as the journal keeps it.
 REQUEST_ID = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 

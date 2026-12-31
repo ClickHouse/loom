@@ -26,6 +26,7 @@ from .conventions import ConventionsMissing, conventions_path
 from .corrections_report import Refused, earlier_launch, summary_lines
 from .host_tunnel import HostTunnel
 from .native_environment import MCP_SCHEMA_PROFILES, claude_code_options
+from .pricing import PER_ATTEMPT_HIGH_USD
 from .project_guidance import guidance
 from .workspace import BINDINGS_ENV, MANIFEST_ENV
 from .workspace import manifest as workspace_manifest
@@ -598,9 +599,6 @@ def execute(
             "--repeats, --repeats-from and --qualified-from apply to --study corrections"
         )
     if action == "run":
-        # Imported here: the launcher's host-side imports stay light.
-        from .spending import PER_ATTEMPT_HIGH_USD
-
         if max_spend_usd is None:
             raise LaunchError("A run needs --max-spend-usd, the controller's stop between attempts")
         if float(max_spend_usd) < PER_ATTEMPT_HIGH_USD:

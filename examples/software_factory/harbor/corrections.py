@@ -61,9 +61,9 @@ from .corrections_report import (
     report_text,
     summary_lines,
 )
+from .pricing import PER_ATTEMPT_HIGH_USD
 from .runtime import read, write
 from .scopes import binding_for, series_subject
-from .spending import PER_ATTEMPT_HIGH_USD
 
 SOLVER_MODEL = "claude-sonnet-5-5"
 CORRECTIONS_MIN_EFFECT = 0.30

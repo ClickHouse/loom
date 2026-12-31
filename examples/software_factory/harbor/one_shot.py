@@ -16,10 +16,11 @@ from pathlib import Path
 from .catalog import load_evaluation
 from .gateway import Gateway
 from .launch import native_model
+from .pricing import PER_ATTEMPT_HIGH_USD
 from .profiles import load_profile
 from .provision import Provisioner
 from .runtime import read, write
-from .spending import PER_ATTEMPT_HIGH_USD, Spending
+from .spending import Spending
 from .workspace import BINDINGS_ENV, Workspace
 
 
