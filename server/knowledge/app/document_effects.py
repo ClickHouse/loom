@@ -426,7 +426,7 @@ async def _effects_on_others(
     for k, found in (await link_effects.source_changes(org, items)).items():
         effects.setdefault(k, []).extend(found)
     if effects:
-        await link_effects.write_effects(org, effects, actor=items[0].actor)
+        await link_effects.write_effects(org, effects, actor=items[0].actor, judged=True)
 
 
 def _merged(anchor: AnchorOutcome, link: LinkOutcome | None) -> AnchorOutcome:

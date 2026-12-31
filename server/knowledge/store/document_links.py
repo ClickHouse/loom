@@ -186,6 +186,7 @@ async def naming(
     limit: int | None,
     per_target: int | None = None,
     include_ended: bool = False,
+    declared_under: Sequence[label_scope.LabelScope] | None = None,
     ch: _CHClient | None = None,
 ) -> list[LinkRow]:
     """S2: the live edges of `kind` whose newest version names one of `targets` (or every
@@ -195,13 +196,28 @@ async def naming(
     bound the read): keys from those point ranges, decided on this table's newest
     versions, the exact address matched (a key collision names nothing). With
     `per_target`, at most that many of each target's, the first by declaring address, so
-    one target cannot take another's share of `limit`."""
+    one target cannot take another's share of `limit`. With `declared_under`, only the
+    edges whose declaring document, read at the addresses of those ranges and judged on
+    its newest version, one of those scopes admits: an edge they leave out takes no place
+    of `limit`."""
     wanted = [(t, (t[0], rules.target_key(org, *t))) for t in sorted(set(targets))]
     live = "" if include_ended else " AND tombstoned_at IS NULL"
+    ranges = _ranges(live)
     each, bound = "", {}
     if per_target is not None:
         each = " ORDER BY namespace, source_uri LIMIT {each:UInt32} BY target_namespace, target_uri"
         bound = {"each": per_target}
+    declared = ""
+    if declared_under is not None:
+        admitted = " OR ".join(
+            label_scope.namespaces_sql(scope, bound, prefix=f"dc{i}")
+            for i, scope in enumerate(declared_under)
+        )
+        declared = f"""AND (namespace, source_uri) IN (
+                  SELECT namespace, source_uri FROM loom.documents FINAL
+                  WHERE org = {{org:String}}
+                    AND (namespace, source_uri) IN (SELECT namespace, source_uri {ranges})
+                    AND ({admitted or "0"}))"""
     cap = "" if limit is None else "LIMIT {limit:UInt32}"
     out: list[LinkRow] = []
     for part in ch_params.chunks_multi(wanted, widths=_naming_widths):
@@ -211,11 +227,9 @@ async def naming(
             SELECT * FROM {TABLE} FINAL
             WHERE org = {{org:String}} AND kind = {{kind:String}}
               AND (org, namespace, source_uri, kind, edge_id) IN (
-                  SELECT org, namespace, source_uri, kind, edge_id FROM {TARGETS_TABLE}
-                  WHERE org = {{org:String}}
-                    AND (target_namespace, target_key) IN {{keys:Array(Tuple(String, UInt64))}}
-                    AND kind = {{kind:String}}{live})
+                  SELECT org, namespace, source_uri, kind, edge_id {ranges})
               AND (target_namespace, target_uri) IN {{targets:Array(Tuple(String, String))}}{live}
+              {declared}
               {each}
             {cap}
             """,
@@ -240,12 +254,38 @@ def _naming_widths(pair: tuple[tuple[str, str], tuple[str, int]]) -> tuple[int, 
     return ch_params.rendered_width(key), ch_params.rendered_width(target)
 
 
-async def replaced(
-    org: str, docs: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
-) -> set[tuple[str, str]]:
-    """S2 for replaces: those of `docs` a live replaces edge names."""
-    edges = await naming(org, docs, kind="replaces", limit=NAMING_MAX, ch=ch)
-    return {(e["target_namespace"], e["target_uri"]) for e in edges}
+def _ranges(live: str) -> str:
+    """S2's point ranges: the reverse table's rows of the statement's `kind` at the keys
+    of `keys`, those of live edges unless `live` is empty."""
+    return f"""FROM {TARGETS_TABLE}
+                  WHERE org = {{org:String}}
+                    AND (target_namespace, target_key) IN {{keys:Array(Tuple(String, UInt64))}}
+                    AND kind = {{kind:String}}{live}"""
+
+
+async def declaring_namespaces(
+    org: str, targets: Sequence[tuple[str, str]], *, kind: Kind, ch: _CHClient | None = None
+) -> set[str]:
+    """S2's point ranges: the namespaces of the documents that declare a live edge of
+    `kind` naming one of `targets`, read from the reverse table's rows alone, so they may
+    hold one whose edge has since ended or names another target with the same key. Each
+    statement, one per chunk of `targets`, keeps the first `NAMING_MAX` by name: a
+    namespace past them is not returned, so a caller that judges the declaring documents
+    by the namespaces returned (`link_targets.replacing`) counts that namespace's as
+    hidden, with no mark on its answer."""
+    keys = sorted({(t[0], rules.target_key(org, *t)) for t in targets})
+    out: set[str] = set()
+    for part in ch_params.chunks(keys):
+        rows = await (ch or _default_client()).query_all(
+            f"""
+            SELECT DISTINCT namespace {_ranges(" AND tombstoned_at IS NULL")}
+            ORDER BY namespace
+            LIMIT {{limit:UInt32}}
+            """,
+            {"org": org, "kind": kind, "keys": part, "limit": NAMING_MAX},
+        )
+        out |= {r["namespace"] for r in rows}
+    return out
 
 
 # S5's edges: the live replaces edges naming a document of the names a list reads, from

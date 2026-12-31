@@ -1328,11 +1328,15 @@ async def _read_entity_types(
     out: MemoryGetOutput | MemoryGetByIdOutput, org: str, row: MemoryRow, *, op: str
 ) -> None:
     """`out.entity_types`: the served type of each entity of `row.entities` that has one,
-    in the namespace that holds the row, from one vote (`facts.memory_entity_types`)."""
+    in the namespace that holds the row, from one vote (`facts.memory_entity_types`). A
+    labelled row's is its target: its derived shadow registers no type, and a vote there
+    would read the shadow's rows past the request's label scope."""
     from server.memory.app.facts import memory_entity_types
 
     entities = public_entities(row.entities)
-    out.entity_types = await memory_entity_types(org, row.namespace, entities, op=op)
+    out.entity_types = await memory_entity_types(
+        org, naming.target_of(row.namespace), entities, op=op
+    )
     out._entity_types_read = True
 
 

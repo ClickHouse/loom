@@ -438,7 +438,7 @@ async def test_a_pooled_row_is_scoped_by_its_target(
     await dedup.status_by_rows(ORG, [row], scope=WHOLE_NAMESPACE, ch=ch)
     await dedup.superseded_successors(ORG, [row], scope=WHOLE_NAMESPACE, ch=ch)
     await dedup.canonical_rows_by_ids(ORG, [shadow], [MID], scope=WHOLE_NAMESPACE, ch=ch)
-    await dedup.live_ids_in_scope(ORG, [shadow], [MID], scope=WHOLE_NAMESPACE, ch=ch)
+    await dedup.read_ids_in_scope(ORG, [shadow], [MID], scope=WHOLE_NAMESPACE, ch=ch)
     assert hiding == [(ORG, (NS,))] * 4
 
 
@@ -450,7 +450,7 @@ async def test_a_postgres_read_of_pooled_ids_is_scoped_by_their_target(
 
     monkeypatch.setattr(pg, "fetch", fetch)
     shadow = naming.shadow_of(NS)
-    await pg_memory.keys_by_ids(ORG, [shadow], [MID], scope=WHOLE_NAMESPACE)
+    await pg_memory.successor_heads(ORG, [shadow], [MID], scope=WHOLE_NAMESPACE)
     await pg_memory.active_heads_by_ids(ORG, [shadow], [MID], scope=WHOLE_NAMESPACE)
     assert hiding == [(ORG, (NS,))] * 2
 
