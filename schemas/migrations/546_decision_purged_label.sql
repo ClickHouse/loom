@@ -4,9 +4,10 @@
 -- purge records it on the decision's edges and its `deleted` edge keeps it. The cascade's
 -- `deleted` count takes that edge, for a reader whose labels leave rows of the namespace
 -- out, only while the reader's condition on the namespace's own rows admits it, and for no
--- reader when it names another namespace; a decision move's `deleted` edge (cause `moved`)
--- counts for none (docs/architecture/decision-lineage.md#the-cascade).
+-- reader when it names another namespace; a `deleted` edge a decision move's own clean-up
+-- writes (cause `moved`) counts for none (docs/architecture/decision-lineage.md#the-cascade).
 -- ('', []) means the label is not known: an edge written before this column or by an older
--- build, or an earlier incarnation's edge. Such an edge counts only for a reader whose
--- labels leave no row of the namespace out, as an edge whose decision has no row does.
+-- build, an earlier incarnation's edge, or that of a key whose purge found no row under
+-- either name (the retention window removed them). Such an edge counts only for a reader
+-- whose labels leave no row of the namespace out, as an edge whose decision has no row does.
 ALTER TABLE loom.decision_sources ADD COLUMN IF NOT EXISTS `purged_label` Tuple(namespace String, reach_removed Array(String));

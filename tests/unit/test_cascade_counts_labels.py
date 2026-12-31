@@ -122,6 +122,14 @@ _MOVED = (
     _row("decision:moved", 8, label_set=2),
     _edge("decision:moved", 8, "h.md", "kept"),
 )
+# A decision a move stored in the shadow's set 2 whose tombstone under `NS` the memory
+# retention window removed (each row goes by the window of its own name), with a kept and
+# a retired edge.
+_EXPIRED_TOMBSTONE = (
+    _row("decision:expired", 14, label_set=2),
+    _edge("decision:expired", 14, "j.md", "kept"),
+    _edge("decision:expired", 14, "k.md", "retired"),
+)
 # Purged decisions whose `deleted` edge records the plain label of `NS`, one carrying
 # `REMOVED`, and the key's other name, which a move's tombstone records.
 _PURGED_PLAIN = _edge("decision:purged-plain", 9, "", "deleted", label=(NS, ()))
@@ -346,6 +354,26 @@ async def test_a_purged_decision_counts_by_the_label_its_purge_recorded(
     world = _World(monkeypatch, *_SERVED, *_ROWLESS, *purged, holds=True, labelled_org=False)
     got = await _seen(world, decision_lineage.cascade_counts("o", NS))
     assert got[0] == CascadeTally(retired=2, deleted=4, kept=2)
+
+
+async def test_a_decision_whose_move_s_tombstone_expired_counts_for_no_reader_of_another_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The retention window removed the tombstone a move left under `NS` while the row the
+    move stored in the shadow's set 2 stays, so the decision has no row under `NS` at all.
+    Fails when a caller who reads every row of `NS` but not that set counts its kept or
+    retired edge as an edge with no row, or when the answer, the statements or the hold
+    differ from a world without the decision. A reader of set 2 counts both."""
+    seen = []
+    for setup in ((*_SERVED, *_EXPIRED_TOMBSTONE), _SERVED):
+        world = _World(monkeypatch, *setup, holds=True)
+        seen.append(await _seen(world, decision_lineage.cascade_counts("o", NS)))
+    assert seen[0][0] == CascadeTally(retired=1, deleted=0, kept=2)
+    assert seen[0][2] and _held_at_statements(seen[0]) == {True}
+    assert seen[1] == seen[0]
+    world = _World(monkeypatch, *_SERVED, *_EXPIRED_TOMBSTONE, holds=True, sets=(2,))
+    got = await _seen(world, decision_lineage.cascade_counts("o", NS))
+    assert got[0] == CascadeTally(retired=2, deleted=0, kept=3)
 
 
 @pytest.mark.parametrize(

@@ -109,9 +109,10 @@ KEPT_BY: Final = ("pinned", "attested", "edited", "outcome", RESTORED)
 # The cause an erasure step stamps on an edge holding text of an erased document; no
 # extractor write or backfill replaces it.
 ERASURE_CAUSE: Final = "erasure"
-# The cause of the `deleted` edges a decision move writes, at the decision's key in the
-# namespace it left and at a stray copy's key (`decision_moves`): the decision lives on
-# where the move took it, so no cascade count takes such an edge.
+# The cause of the `deleted` edges a decision move's own clean-up writes (`decision_moves`):
+# at the key a decision left, at a stray copy's key, and at the leftovers of a decision
+# whose rows were gone. The decision lives on in another namespace, or held no row
+# there already, so it was not deleted for good and no cascade count takes such an edge.
 MOVED_CAUSE: Final = "moved"
 # The cause `decision.purge_orphaned` stamps on a retired edge of a per-item decision no one
 # can read: the cascade deletes the whole key (`decide`), whatever its head, under the
@@ -147,11 +148,12 @@ def is_served(tombstoned_at: datetime | None, status: str | None) -> bool:
 
 def purged_label(head: Any) -> PurgedLabel:
     """What a purged decision's edges record of its label (`PurgedLabel`) from `head`, its
-    newest row under its namespace's name as the purge reads it: that name and the head's
-    removal entries, which decide the namespace's own rows for a reader. The tombstone a
-    move leaves there (`labels.left_by_a_move`) carries no label whatever label the moved
-    row carries, so it records the key's other name, where the move stored the row, with
-    no entry: no reader's condition on the namespace's own rows admits it."""
+    newest row as the purge reads it, under the namespace's name or, where that holds
+    none, under the key's other name: the name that holds it and its removal entries,
+    which decide the namespace's own rows for a reader. The tombstone a move leaves
+    (`labels.left_by_a_move`) carries no label whatever label the moved row carries, so it
+    records the key's other name, where the move stored the row, with no entry. No
+    reader's condition on the namespace's own rows admits the other name."""
     namespace = str(column(head, "namespace"))
     if left_by_a_move(head):
         return (next(n for n in key_names(namespace) if n != namespace), ())

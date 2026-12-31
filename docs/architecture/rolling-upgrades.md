@@ -31128,25 +31128,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       scope admits its decision's row by key and id, never by the plain tombstone a move
       into the shadow leaves; an edge whose decision has no row (an earlier incarnation's)
       counts for no such caller. A caller whose scope leaves no row out counts every other
-      edge, but in an org that may hold a labelled row not that of a decision it is served
-      only a move's tombstone of. N's purge records on the key's edges the label of the
-      head it reads, before its deletes and again inside its fence, and its `deleted` edge
-      keeps it. N counts that edge for a caller whose scope leaves rows out while its
-      condition on the namespace's own rows admits the label, and for no caller where the
-      label names another namespace, as a move's tombstone records the key's other name. A
-      label not known counts only for a caller whose scope leaves no row out. N counts a
-      decision move's `deleted` edge (cause `moved`) for no caller. N-1 counts every edge
-      for every caller, so while both serve, one report can count differently by the
-      replica that answers it. N-1 records no label: its purge writes `deleted` rows with
-      none, and a rewrite through its edge store names its columns and so drops the label
-      N recorded on that edge. N's confirming write keeps the label the decision's other
-      edges record, so a decision's label is lost only where N-1 purged it, where it was
-      purged before the migration, or where N-1 rewrote every edge of it between N's
-      record and N's confirm. N holds back the store figures of these counts, of a
-      source's `decisions` and of the curator's citing check (`Server-Timing` has no `ch`
-      and no `pg` part, and the ledger row carries no statement count, rows or bytes read)
-      where the caller's scope reads a label column or the org may hold a labelled row;
-      N-1 sends them. N's `loom reconcile` after a Postgres restore also stores the
+      edge, but in an org that may hold a labelled row not that of a decision with a row
+      it is not served, a move's tombstone aside: one a move stored in a set of the shadow
+      it does not read, whether the tombstone stays or the retention window removed it.
+      N's purge fills in on the key's edges that record no known label the label of the
+      head it reads, under the key's other name where the namespace holds none, before its
+      fence, and records it over any other inside its fence; its `deleted` edge keeps it.
+      N counts that edge for a caller whose scope leaves rows out while its condition on
+      the namespace's own rows admits the label, and for no caller where the label names
+      another namespace, as a move's tombstone records the key's other name. A label not
+      known counts only for a caller whose scope leaves no row out. N counts a `deleted`
+      edge a decision move's own clean-up writes (cause `moved`) for no caller. N-1 counts
+      every edge for every caller, so while both serve, one report can count differently
+      by the replica that answers it. N-1 records no label: its purge writes `deleted`
+      rows with none, and a rewrite through its edge store names its columns and so drops
+      the label N recorded on that edge. N's confirming write keeps the label the
+      decision's other edges record, so a decision's label is lost only where N-1 purged
+      it, where it was purged before the migration, or where N-1 rewrote every edge of it
+      between N's record and N's confirm. N holds back the store figures of these counts,
+      of a source's `decisions` and of the curator's citing check (`Server-Timing` has no
+      `ch` and no `pg` part, and the ledger row carries no statement count, rows or bytes
+      read) where the caller's scope reads a label column or the org may hold a labelled
+      row; N-1 sends them. N's `loom reconcile` after a Postgres restore also stores the
       removal entries a recorded label carries (`label_sets.carried_removals`); N-1's does
       not, so run it from N. A rollback needs no step: N-1 ignores the column and counts
       every edge again. `tests/unit/test_cascade_counts_labels.py` and

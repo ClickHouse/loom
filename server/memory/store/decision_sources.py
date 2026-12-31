@@ -31,6 +31,7 @@ from server.core.ch import own_write_reads
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import to_naive_utc
 from server.core.errors import PreconditionFailedError
+from server.core.naming import key_names
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.memory.domain.decision_filters import edge_rows_sql
@@ -647,8 +648,8 @@ async def _delete_keys(org: str, edges: Sequence[LineageEdge], ch: _CHClient) ->
 # version in {vers}.
 _RECORD_LABELS: Final = _rewrite_sql({"purged_label": _LABEL, "version": "version + 1"})
 # not a setting: the writes a purge's label record makes in all, its first included, while
-# rewrites take edges from it between its read and its write; past them the purge stops,
-# and its next call records
+# rewrites take edges from it between its read and its write; past them the purge stops
+# before its deletes, and its caller's next call records again
 _RECORD_ROUNDS: Final = 3
 
 
@@ -663,20 +664,24 @@ def _label_widths(item: tuple[EdgeKey, int, PurgedLabel]) -> tuple[int, int, int
 
 
 async def record_purged_labels(
-    org: str, heads: Mapping[MemoryKey, tuple[str, PurgedLabel]], *, ch: _CHClient | None = None
+    org: str,
+    heads: Mapping[MemoryKey, tuple[str, PurgedLabel]],
+    *,
+    overwrite: bool,
+    ch: _CHClient | None = None,
 ) -> None:
     """Record on each edge of these decisions but a deleted one the label its purge's
     deleted edge keeps (`set_edge_state`'s `recorded_label`): `heads` maps a key to its
     head's memory id and label, which an edge of that id records; an edge of another id,
     an earlier incarnation's, records the label as not known (`UNKNOWN_LABEL`). Each edge
     that records another label is written from its stored head at the version read + 1,
-    so a purge's later call over the same heads writes nothing. The edges are read back:
-    a rewrite between the read and the write keeps the label the edge recorded, so such
-    an edge is written again from its new head. After `_RECORD_ROUNDS` writes in all, the
-    first included, an edge that still records another label raises
-    PreconditionFailedError, which stops the purge before its deletes. The purge records
-    the labels before any delete, since the call that confirms a key may find its rows
-    gone."""
+    so a purge's later call over the same heads writes nothing; without `overwrite`, only
+    an edge that records no known label is (the record before a purge's fence, whose head
+    another purge call of the key may have read since it changed; the record inside the
+    fence overwrites). The edges are read back: a rewrite between the read and the write
+    keeps the label the edge recorded, so such an edge is written again from its new
+    head. After `_RECORD_ROUNDS` writes in all, the first included, an edge still to write
+    raises PreconditionFailedError, which stops the purge before its deletes."""
     if not heads:
         return
     client = ch or _default_client()
@@ -687,7 +692,7 @@ async def record_purged_labels(
         ):
             head_id, head_label = heads[key[:5]]
             wanted = head_label if memory_id == head_id else UNKNOWN_LABEL
-            if label != wanted:
+            if label != wanted and (overwrite or label == UNKNOWN_LABEL):
                 left.append((key, version, wanted))
         if not left:
             return
@@ -1390,8 +1395,9 @@ async def candidates(
 
 
 _COUNTED_STATES: Final = ("retired", "deleted", "kept")
-# The edges the counts take: those of their states but a decision move's `deleted` edges
-# (`lineage.MOVED_CAUSE`), whose decision lives on where the move took it.
+# The edges the counts take: those of their states but the `deleted` edges a decision
+# move's own clean-up writes (`lineage.MOVED_CAUSE`): the decision lives on in another
+# namespace, or held no row here already.
 _COUNTED: Final = (
     "state IN {states:Array(String)} AND NOT (state = 'deleted' AND cause = {moved:String})"
 )
@@ -1402,21 +1408,27 @@ _MOVE_TOMBSTONE: Final = "tombstoned_at IS NOT NULL AND source_trace = {supersed
 # The decisions the caller is served a row of at its key and id, a move's tombstone aside.
 _SERVED_ROWS: Final = f"""SELECT memory_key, memory_id FROM loom.memory FINAL
                   WHERE {_SERVED_PREFIX} AND NOT ({_MOVE_TOMBSTONE})"""
-# The decisions the caller is served no row of but a move's tombstone: one a move stored in
-# a set of the shadow the caller does not read.
-_MOVED_AWAY: Final = f"""SELECT memory_key, memory_id FROM loom.memory FINAL
-                  WHERE {_SERVED_PREFIX}
-                  GROUP BY memory_key, memory_id
-                  HAVING countIf(NOT ({_MOVE_TOMBSTONE})) = 0"""
+
+
+def _stored_rows(namespace: str, params: dict[str, Any]) -> str:
+    """The decisions with a row at their key and id under either name of `namespace`, read
+    without the label condition, as `labels.key_pair` reads a key's two names: the cascade
+    counts tell a decision whose rows the caller is not served from one with no row left.
+    It serves no row: a key and id it finds only leaves edges out of a count."""
+    params["key_names"] = key_names(namespace)
+    return f"""SELECT memory_key, memory_id FROM loom.memory FINAL
+                  WHERE org = {{org:String}} AND namespace IN {{key_names:Array(String)}}
+                    AND {EXTRACTOR_ROWS_SQL}"""
 
 
 def _admitted_purges(scope: label_scope.LabelScope, params: dict[str, Any]) -> str:
     """The request's condition over the label a purged decision's edge records
     (`purged_label`, a tuple of a name and removal entries, read as a row's columns under
-    that name): the condition on the namespace's own rows, since a purge records the head
-    it reads under that name alone. A label not known names no namespace, and one that
-    names another (a move's into the shadow, one a move of decisions copied from another
-    namespace, whose removals are that namespace's) is admitted by none."""
+    that name): the condition on the namespace's own rows, since a purge records the name
+    of the head it reads and that name's removal entries. A label not known names no
+    namespace, and one that names another (the key's other name, a move's into the shadow,
+    one a move of decisions copied from another namespace, whose removals are that
+    namespace's) is admitted by none."""
     own = label_scope.without_shadows(scope)
     return label_scope.namespaces_sql(own, params, alias="purged_label", prefix="lp")
 
@@ -1436,9 +1448,13 @@ async def _served_edges(
       one whose row the retention window removed) and a label not known count for no such
       caller.
     - Under one that leaves no row of the namespace out, in an org that may hold a
-      labelled row, every edge counts but that of a decision the caller is served only a
-      move's tombstone of (`_MOVED_AWAY`), and a `deleted` edge whose label names another
-      namespace than its own. An edge with no row counts, and so does a label not known.
+      labelled row, an edge counts while `scope` admits such a row of its decision, or
+      while the decision has no row at its key and id under either name (`_stored_rows`),
+      so an edge with no row counts. One the caller is served no such row of is left out:
+      a move stored the row in a set of the shadow the caller does not read, whether the
+      tombstone it left here stays or the retention window removed it. A `deleted` edge
+      counts unless its label names another namespace than its own; a label not known
+      counts.
     - Elsewhere no row is in a shadow and no label names one, so the read is left as it is.
 
     Each version of the rows read carries its label, so the condition is applied after the
@@ -1448,7 +1464,10 @@ async def _served_edges(
         served = f"(memory_key, memory_id) IN ({_SERVED_ROWS})"
     elif scope.reads_labels or await label_scope.may_hold_labelled_rows(org):
         purges = f"(empty(purged_label.namespace) OR {_admitted_purges(scope, params)})"
-        served = f"(memory_key, memory_id) NOT IN ({_MOVED_AWAY})"
+        served = (
+            f"((memory_key, memory_id) IN ({_SERVED_ROWS})"
+            f" OR (memory_key, memory_id) NOT IN ({_stored_rows(namespace, params)}))"
+        )
     else:
         return sql.replace("/*served*/", "")
     params["superseded"] = SUPERSEDED_TRACE
