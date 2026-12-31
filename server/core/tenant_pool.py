@@ -2,7 +2,8 @@
 held slots, body and upload bytes and uploads (`server.core.admission`), ClickHouse
 statement and stream slots (`server.core.ch`), Postgres connections (`server.core.pg`), the
 document bucket's slots (`server.core.object_store`), the code index status slots, the turns
-of `curator.status` and the auth check slots (`server.auth.attempts`).
+of `curator.status`, the embedding route reply buffers and the auth check slots
+(`server.auth.attempts`).
 
 A pool of S units keeps R of them in reserve, ceil(S x LOOM_TENANT_POOL_RESERVE) unless the
 pool says otherwise. Any key takes units while the pool, with them, holds at most S - R;
@@ -15,8 +16,9 @@ heavy keys there are (docs/architecture/failure-and-recovery.md#tenant-reserve).
 
 The key is the org of the running request's tenant slot (`current_key`), "-" for a request
 that holds none and outside a request. A route or a task that works for one org may take
-that org's key (`set_key`), and a write a request moves off its path keeps the request's
-(`server.core.background.callers_keys`);
+that org's key (`set_key`), a read or task of one org's data that no request holds takes it
+together with the org's quota key (`server.auth.context.set_org_keys`), and a write a
+request moves off its path keeps the request's (`server.core.background.callers_keys`);
 docs/architecture/failure-and-recovery.md#tenant-reserve lists those that do. A code index
 status counts under the org of its namespace, whichever call started it, and the auth check
 of a token exchange under the org of its trust. A unit taken before its request's key is

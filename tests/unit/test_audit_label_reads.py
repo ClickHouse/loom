@@ -206,8 +206,8 @@ async def test_a_kind_read_notes_the_rows_it_serves_and_a_write_read_notes_none(
 async def test_under_postgres_a_kind_read_notes_the_heads_it_serves(
     bag: request_work.RequestWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The Postgres heads are filtered by the label scope in Python; each one kept is
-    noted, under the org the read was asked for."""
+    """The Postgres heads are read under the label scope; each one served is noted, under
+    the org the read was asked for, and none the condition leaves out."""
     from server.core import pg
 
     head = _kind_row(
@@ -216,17 +216,15 @@ async def test_under_postgres_a_kind_read_notes_the_heads_it_serves(
         label_set_id=0,
         reach_removed=[REMOVAL],
         value="text",
-        status="active",
-        expires_at=None,
-        valid_to=None,
     )
     hidden = {**head, "memory_key": "old", "memory_id": OTHER_ID, "reach_removed": ["x#0:y"]}
 
-    async def live(*_: Any, **__: Any) -> list[dict[str, Any]]:
-        return [head, hidden]
+    async def readable(*_: Any, label: LabelScope, **__: Any) -> list[dict[str, Any]]:
+        # The statement's label condition keeps a head as `admits` keeps a fetched row.
+        return [r for r in (head, hidden) if label_scope.admits(r, label)]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(reads.pg_memory, "live_key_heads", live)
+    monkeypatch.setattr(reads.pg_memory, "readable_key_heads", readable)
     _scope(monkeypatch, LabelScope(targets=(TARGET,), unheld={TARGET: ("x#0:y",)}))
     kept = await reads.kind_heads(ORG, TARGET, ["plan", "old"], scope=WHOLE_NAMESPACE)
     assert [h.memory_key for h in kept] == ["plan"]

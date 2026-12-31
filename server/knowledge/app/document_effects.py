@@ -34,9 +34,8 @@ from typing import Final
 from server.auth.context import uncounted_apart
 from server.core import audit_label, naming
 from server.core.background import bounded_gather
-from server.core.ch import op_named
 from server.core.datetimes import naive_utc_now_ms
-from server.core.diagnostics import private_work
+from server.core.diagnostics import log_apart
 from server.core.shielded import finish_cleanup
 from server.knowledge.api.models_anchors import (
     AnchorWarningOut,
@@ -74,11 +73,15 @@ from server.knowledge.store.document_links import LinkRow
 from server.knowledge.store.document_marks import DocIdentity
 from server.knowledge.store.document_parses import ParseRow
 from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, row_of
+from server.memory.app.labels import unserved_apart
 from server.observability import audit
 from server.observability.budget_shape import note_budget_shape
 from server.observability.metrics import record_document_anchoring
 
 log = logging.getLogger("loom.knowledge.document_effects")
+# A failed take-back over a document its writer is not served, the whole line where the
+# request's diagnostics withhold lines: no error, whose type can tell what the rows are.
+_TAKE_BACK_FAILED = "what a write over a hidden document ended stays"
 
 EFFECTS_CONCURRENCY = 8  # not a setting: documents planned at once (index reads and CPU)
 WAVE_MAX = 100  # not a setting: documents one write wave inserts
@@ -371,8 +374,9 @@ async def _planned_wave(
     return shared, items
 
 
-# The name under which every document wave of a request run apart keeps the request's
-# memos apart (`context.uncounted_apart`): none of them counts, so they share one set.
+# The name under which every document wave of a request run apart, and the effects of
+# each of its waves on other documents, keep the request's memos apart
+# (`context.uncounted_apart`): none of them counts, so they share one set.
 _APART: Final = "knowledge.document_wave"
 
 
@@ -402,17 +406,30 @@ async def _write_effects(
 ) -> None:
     """The effects on other documents: the source marks of the pages built from the wave's
     documents with a new revision or that went, and the marks the wave's new replaces
-    edges close, written in claim waves of their own."""
+    edges close, written in claim waves of their own, apart from the request
+    (`context.uncounted_apart`) under the name its document waves share. The reverse read
+    returns the edges of every page built from the wave's documents, in any namespace and
+    any derived shadow, and each effect wave reads the replaces edges naming its documents
+    whatever declares them, so what the waves read, claim, write and leave to the
+    reconcile includes documents the caller may not read: none of it adds to the
+    request's counted work or leaves a fact in its memos. A check it could not verify
+    still marks the answer the server's."""
     try:
-        effects: dict[DocKey, list[Effect]] = {k: list(v) for k, v in replacing.items()}
-        for k, found in (await link_effects.source_changes(org, items)).items():
-            effects.setdefault(k, []).extend(found)
-        if effects:
-            await link_effects.write_effects(org, effects, actor=items[0].actor)
+        await uncounted_apart(_effects_on_others(org, items, replacing), _APART)
     except ClaimNested:
         raise
     except Exception as e:  # noqa: BLE001 — other documents' marks must not fail a stored write; the links leg repairs them
         log.warning("documents linked from a write in %s deferred: %s", org, type(e).__name__)
+
+
+async def _effects_on_others(
+    org: str, items: Sequence[LinkItem], replacing: Mapping[DocKey, Sequence[Effect]]
+) -> None:
+    effects: dict[DocKey, list[Effect]] = {k: list(v) for k, v in replacing.items()}
+    for k, found in (await link_effects.source_changes(org, items)).items():
+        effects.setdefault(k, []).extend(found)
+    if effects:
+        await link_effects.write_effects(org, effects, actor=items[0].actor, judged=True)
 
 
 def _merged(anchor: AnchorOutcome, link: LinkOutcome | None) -> AnchorOutcome:
@@ -564,17 +581,28 @@ class EndedLineage:
     async def take_back(self) -> None:
         """Each edge live again, a version above the one the end wrote, with its identity
         and actor, and each record one its document's next parse carries on from again
-        (`document_parses.carried_again`), as private work. A failure is logged and leaves
-        them as the end wrote them: the caller answers its own failure. Its callers start
-        it only when it holds either."""
+        (`document_parses.carried_again`), as private work apart from the request
+        (`labels.unserved_apart`), as the end ran. A failure is logged for the operator
+        from no request (`diagnostics.log_apart`), as `_TAKE_BACK_FAILED` with the error's
+        type, or that text alone where the request's diagnostics withhold lines, and leaves
+        them as the end wrote them: the caller answers its own failure, which a write at an
+        address with no hidden document answers too. Its callers start it only when it
+        holds either."""
         live = [document_links.link_row(e, tombstoned_at=None) for e in self.edges]
         at = naive_utc_now_ms()
         parses = [document_parses.carried_again(m, v, at=at) for m, v in self.records]
         try:
-            with private_work(logs_after=True), op_named():
+            with unserved_apart():
                 await mark_writes.write_wave(WavePlan(links=live, parses=parses))
         except Exception as e:  # noqa: BLE001 — the write's own failure is what its caller answers
-            log.warning("what a write over a hidden document ended stays: %s", type(e).__name__)
+            log_apart(
+                log,
+                logging.WARNING,
+                _TAKE_BACK_FAILED,
+                "%s: %s",
+                _TAKE_BACK_FAILED,
+                type(e).__name__,
+            )
 
 
 async def end_left_behind(priors: Sequence[DocumentRow], *, actor: str) -> EndedLineage:
@@ -592,12 +620,15 @@ async def end_left_behind(priors: Sequence[DocumentRow], *, actor: str) -> Ended
     outdating finds none of their drafts (`_outdate_drafts`). One wave ends them all: one
     outdating of their drafts, one read of their parse records and open marks, their plans
     made a few at a time, one plan of their edges and one insert per table. Each version
-    keeps its document's identity and names `actor`. Its statements run as private work,
-    so the request's counted work, spans and metrics leave them out, and its logs come
-    after it. Its wave answers no one: it closes every open mark each of `priors` left,
-    those its writer is not served too, and reads no episode beside them. Any failure
-    raises: nothing is stored over state a new document would take, or whose cost the
-    request would count, and the derived_from edges it may have ended are taken back
+    keeps its document's identity and names `actor`. It runs as private work apart from
+    the request (`labels.unserved_apart`): its statements count in no figure of the
+    request, its spans and metrics are not recorded, the request's memos it reads and fills
+    are copies, its notes reach no `degraded`, and its lines are logged once it ends from
+    no request, so a write at an address with no such document counts, notes and logs the
+    same. Its wave answers no one: it closes every open mark each of `priors` left, those
+    its writer is not served too, and reads no episode beside them. Any failure raises:
+    nothing is stored over state a new document would take, or whose cost the request would
+    count, and the derived_from edges it may have ended are taken back
     (`EndedLineage.take_back`). The markers go in on their own, once the rest of the wave
     is in, as a parse record lands last: a failure before them leaves each record
     as it was, live when its delete's effects never ran, so the reconcile still runs them;
@@ -613,7 +644,7 @@ async def end_left_behind(priors: Sequence[DocumentRow], *, actor: str) -> Ended
     if not ctxs:
         return EndedLineage()
     at = naive_utc_now_ms()
-    with private_work(logs_after=True), op_named():
+    with unserved_apart():
         # Not best effort, as the wave's is: a draft left open would cost the write's own
         # outdating a read and an insert. A draft it stores outdated already reads so: its
         # document is deleted.
@@ -643,7 +674,7 @@ async def end_left_behind(priors: Sequence[DocumentRow], *, actor: str) -> Ended
         tuple(r for r in edges.links if r["kind"] == "derived_from" and r["tombstoned_at"])
     )
     try:
-        with private_work(logs_after=True), op_named():
+        with unserved_apart():
             await anchoring.write_plans(plans, links=edges)
             if records:
                 await document_parses.insert([marker for marker, _ in records])

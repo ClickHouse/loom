@@ -736,7 +736,18 @@ def export(protocol: dict, job_name="live") -> dict:
     return summary
 
 
-async def run(protocol_path: Path, kind: str, *, meter=None, cache_quiet_since=None, workspaces=()):
+async def run(
+    protocol_path: Path,
+    kind: str,
+    *,
+    meter=None,
+    cache_quiet_since=None,
+    workspaces=(),
+    spend_check=None,
+    publish=None,
+):
+    """Run one job's trials. In the live job, `spend_check` runs before each attempt and
+    blind judgment and may stop the run; `publish` runs at the start and after each."""
     protocol = read(protocol_path)
     verify(protocol)
     output = Path(protocol["output_root"])
@@ -746,6 +757,9 @@ async def run(protocol_path: Path, kind: str, *, meter=None, cache_quiet_since=N
         )
     if kind == "live":
         verify_qualifications(protocol)
+    else:
+        # Only the live job spends: base and reference run the oracle.
+        spend_check = publish = None
     config = JobConfig.model_validate(read(output / (kind + "-job.json")))
     if kind == "live":
         load_credentials(protocol)
@@ -769,6 +783,8 @@ async def run(protocol_path: Path, kind: str, *, meter=None, cache_quiet_since=N
             if meter.blocked:
                 raise PermissionError("Unsettled provider billing stops the cohort")
             meter.set_phase(f"{kind}:{order}")
+        if spend_check:
+            spend_check()
         if not next_orders or order != next_orders.pop(0):
             raise PermissionError("Harbor changed the frozen trial order")
         scopes = selected_scopes(protocol, protocol["schedule"][order]) if kind == "live" else []
@@ -833,6 +849,8 @@ async def run(protocol_path: Path, kind: str, *, meter=None, cache_quiet_since=N
             )
             await asyncio.to_thread(capture_or_report, protocol, order)
             summary = export(protocol, kind)
+            if publish:
+                publish()
         print(
             json.dumps(
                 {
@@ -851,6 +869,9 @@ async def run(protocol_path: Path, kind: str, *, meter=None, cache_quiet_since=N
         if workspaces and next_orders:
             workspaces[next_orders[0]].activate()
         if wait_for_cache and next_orders:
+            if spend_check:
+                # Stop before waiting out the cache for an attempt the cap refuses.
+                spend_check()
             entry = next(
                 row for row in read(output / "live-attempts.json") if row["order"] == order
             )
@@ -864,7 +885,12 @@ async def run(protocol_path: Path, kind: str, *, meter=None, cache_quiet_since=N
         job.on_trial_started(start).on_trial_ended(end)
         if kind == "live":
             export(protocol, kind)
+            if publish:
+                publish()
         if wait_for_cache:
+            if spend_check:
+                # Stop before waiting out the cache for an attempt the cap refuses.
+                spend_check()
             elapsed = time.monotonic() - cache_quiet_since if cache_quiet_since is not None else 0
             await wait_for_expiry(DEFAULT_CACHE_TTL_S - elapsed, next_orders[0])
         await job.run()
@@ -881,12 +907,19 @@ async def run(protocol_path: Path, kind: str, *, meter=None, cache_quiet_since=N
             raise PermissionError(
                 "A trial failed the configuration audit. See fairness-audit.json."
             )
+
+        def judged():
+            export(protocol)
+            if publish:
+                publish()
+
         await asyncio.to_thread(
             run_judging,
             protocol,
             read(output / "live-attempts.json"),
             meter=meter,
-            on_update=lambda: export(protocol),
+            on_update=judged,
+            before_pair=spend_check,
         )
         summary = export(protocol)
     if kind != "live":
@@ -928,7 +961,19 @@ def main():
                     native_model=native_model(Path(launch["source_root"])),
                 )
             ) as meter:
-                run_judging(protocol, entries, meter=meter, on_update=lambda: export(protocol))
+                from .one_shot import check_spend_cap, publish_spending, spending_summary
+
+                def judged():
+                    export(protocol)
+                    publish_spending(root / "spending-summary.json", spending_summary(meter, root))
+
+                run_judging(
+                    protocol,
+                    entries,
+                    meter=meter,
+                    on_update=judged,
+                    before_pair=lambda: check_spend_cap(meter, root, launch["max_spend_usd"]),
+                )
         print(json.dumps(export(protocol), indent=2))
     else:
         print(json.dumps(asyncio.run(run(args.protocol.resolve(), args.command)), indent=2))

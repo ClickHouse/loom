@@ -1,11 +1,12 @@
 """The reinforcement fold ranks within the pool, pool-centred: the pool's net
-lift is zero, and a chunk row joins the fold through its parent fact's key."""
+lift is zero, and the row folded most leads."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
 
 from server.memory.app.reinforcement import Folded, apply_folded_reinforcement
+from server.memory.store.reads import Hold, hold_key
 
 NOW = datetime(2026, 9, 16, tzinfo=UTC)
 W = 0.15
@@ -13,8 +14,10 @@ W = 0.15
 
 def _fact(key: str, score: float, base: int = 1) -> dict:
     return {
+        "namespace": "n",
         "agent": "a",
         "user_id": "-",
+        "session_id": "-",
         "memory_key": key,
         "reinforcement_base": base,
         "created_at": NOW,
@@ -23,23 +26,19 @@ def _fact(key: str, score: float, base: int = 1) -> dict:
     }
 
 
-def _chunk(key: str, parent: str, score: float) -> dict:
-    return {
-        "plane": "chunk",
-        "memory_key": key,
-        "parent_memory_key": parent,
-        "rank_score": score,
-        "reinforcement_sql": 0.0,
-        "created_at": NOW,
-    }
-
-
 def _folded(**counts: int) -> dict:
-    return {("a", "-", k): Folded(n, NOW, "") for k, n in counts.items()}
+    """Each key folded for the memory its row holds (`_apply`), in the row's namespace."""
+    return {("n", "a", "-", k, f"memory-{k}"): Folded(n, NOW) for k, n in counts.items()}
 
 
 def _apply(rows: list[dict], folded: dict) -> int:
-    return apply_folded_reinforcement(rows, folded, weight=W, half_life_days=90.0, now=NOW)
+    holds = {
+        hold_key(r): Hold(pinned=False, held=False, memory_id=f"memory-{r['memory_key']}")
+        for r in rows
+    }
+    return apply_folded_reinforcement(
+        rows, folded, weight=W, half_life_days=90.0, holds=holds, now=NOW
+    )
 
 
 def test_net_lift_is_zero_and_the_hottest_row_leads() -> None:
@@ -71,19 +70,3 @@ def test_the_sql_absolute_term_is_replaced() -> None:
     assert abs(hot["reinforcement_sql"] - W / 2) < 1e-12
     assert abs(hot["rank_score"] - (0.60 + W / 2)) < 1e-12
     assert abs(cold["rank_score"] - (0.65 - W / 2)) < 1e-12
-
-
-def test_a_chunk_inherits_its_parent() -> None:
-    rows = [_fact("f1", 0.70), _chunk("c1", "f1", 0.60), _chunk("c2", "orphan", 0.60)]
-    _apply(rows, _folded(f1=50))
-    # Parent and chunk share the pool maximum; the orphan sits at the pool's zero.
-    assert abs(rows[0]["reinforcement_sql"] - rows[1]["reinforcement_sql"]) < 1e-12
-    assert rows[0]["reinforcement_sql"] > 0 > rows[2]["reinforcement_sql"]
-
-
-def test_chunk_lookup_takes_the_largest_count_over_agents() -> None:
-    rows = [_fact("p", 0.5), _chunk("c1", "p", 0.5)]
-    folded = {("a", "-", "p"): Folded(3, NOW, ""), ("b", "u", "p"): Folded(30, NOW, "")}
-    _apply(rows, folded)
-    # fact row ("a","-","p") = 3, chunk via by-key = 30 → chunk holds the max
-    assert rows[1]["reinforcement_sql"] > rows[0]["reinforcement_sql"]

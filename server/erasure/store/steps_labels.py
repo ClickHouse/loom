@@ -21,20 +21,23 @@ erasure leaves it. The user predicate is the census's too
 An erasure of a label namespace reaches the rows of other namespaces labelled with it or
 carrying a removal entry naming it (`labels.label_reached_rows`): `erase_reached` deletes
 those its plan admits from every table that carries the label columns but the document
-tables, whose rows go with their documents (`reached_documents`), and `count_outside`
-counts the rest. A key whose latest version it takes goes whole, every version in its
-head, history and dependent tables, and so does a skill, whose reads fold every act
-(`FAMILIES`), so no older version is served again. A thread keeps its row and loses its
-title (`_untitle_threads`). A document whose latest version it takes goes whole through
-the document steps; one whose latest version stays loses its taken versions alone: their
-chunks and postings (`delete_version_chunks`), their vector copies (`version_copies`), the
-rows of the revisions only they hold (`taken_revisions`), and last their rows of
-`loom.documents` (`delete_version_documents`), with the originals only they name
-(`taken_originals`). In a derived shadow then go, each with its open row and every
-version, the episodes with a reached version the plan admits whose label no version left at
-their address carries (`reached_episodes`, `delete_episodes`), and at a release, before the
-taken versions go and again after, those of a taken version's label that no other version
-carries (`labelled_episodes`).
+tables, whose rows go with their documents (`reached_documents`), and the document drafts,
+which stay; `count_outside` counts the rest. A draft whose label carries a removal of the
+erased name stays with its text; its publish stores that removal of the erased
+incarnation, which no reader holds, and a later erasure of the name reaches the row. A key
+whose latest version it takes goes whole, every version in its head, history and dependent
+tables, and so does a skill, whose reads fold every act (`FAMILIES`), so no older version
+is served again. A thread keeps its row and loses its title (`_untitle_threads`). A
+document whose latest version it takes goes whole through the document steps; one whose
+latest version stays loses its taken versions alone: their chunks and postings
+(`delete_version_chunks`), their vector copies (`version_copies`), the rows of the
+revisions only they hold (`taken_revisions`), and last their rows of `loom.documents`
+(`delete_version_documents`), with the originals only they name (`taken_originals`). In a
+derived shadow then go, each with its open row and every version, the episodes with a
+reached version the plan admits whose label no version left at their address carries
+(`reached_episodes`, `delete_episodes`), and at a release, before the taken versions go
+and again after, those of a taken version's label that no other version carries
+(`labelled_episodes`).
 
 A publication request (`loom.publication_requests`) names the shadow of the row it asks
 about, its person and the people it asks: it goes with the shadow's namespace, and with any
@@ -134,8 +137,9 @@ async def delete_label_settings_by_namespace(
     )
 
 
-# Every table whose rows carry the label columns, but the document tables: a reached
-# document goes with its chunks, vectors, terms and original through the document steps.
+# Every table whose rows carry the label columns, but the document tables, as a reached
+# document goes with its chunks, vectors, terms and original through the document steps,
+# and the document drafts (`label_sets.CARRYING_TABLES` names them), which stay.
 REACH_TABLES: Final = tuple(
     sorted(
         {

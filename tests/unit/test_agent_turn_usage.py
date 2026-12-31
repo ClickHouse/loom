@@ -283,8 +283,12 @@ def test_agent_summary_groups_and_totals_from_the_ledger() -> None:
             )
         )
     assert "FROM loom.agent_turn_usage FINAL" in captured["sql"]
-    # FINAL reads no skip index without it (`reserved_namespace_minmax`).
-    assert captured["settings"] == {"use_skip_indexes_if_final": 1}
+    # FINAL reads no skip index without the first (`reserved_namespace_minmax`); exact mode
+    # would read the reserved granules again wherever a small part spans them.
+    assert captured["settings"] == {
+        "use_skip_indexes_if_final": 1,
+        "use_skip_indexes_if_final_exact_mode": 0,
+    }
     assert "GROUP BY model" in captured["sql"] and "consumer = {consumer:String}" in captured["sql"]
     assert captured["params"]["ns"] == "n" and captured["params"]["consumer"] == "claude-code"
     assert [r.model for r in out.rows] == ["claude-fable-5-1", "mystery"]

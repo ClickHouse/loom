@@ -11,6 +11,7 @@ own (LOOM_PG_DSN) as the cell's, and takes the chance out of placement's draw
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import os
 import random
@@ -275,7 +276,18 @@ async def writer_shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards
             yield found
         finally:
             await cw.shut_down()
+            await _end_org_checks()
             await cell.disconnect()
+
+
+async def _end_org_checks() -> None:
+    """End the org list checks the test's batches started (`org_lists.start_check`): one left
+    running opens this process's Postgres pool again, on the shared database, while the next
+    test makes its own."""
+    checks = [t for t in asyncio.all_tasks() if t.get_name().startswith("content-org-lists:")]
+    for task in checks:
+        task.cancel()
+    await asyncio.gather(*checks, return_exceptions=True)
 
 
 async def vector_leg_search(

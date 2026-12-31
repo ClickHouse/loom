@@ -76,7 +76,8 @@ class _FakeCH:
 
 
 class _Existing:
-    """The live row `write_versions_by_ids` hands the update: identity and confidence."""
+    """The live row `write_versions_by_ids` hands the update: identity, confidence, and
+    the tags and sensitivity its webhook event states."""
 
     def __init__(self, confidence: float) -> None:
         self.confidence = confidence
@@ -84,6 +85,7 @@ class _Existing:
         self.agent, self.user_id, self.session_id = "a", "-", "-"
         self.memory_key = "fact"
         self.tags = ["review"]
+        self.sensitivity = ""
         self.version = 1
 
 

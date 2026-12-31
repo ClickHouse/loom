@@ -11,7 +11,7 @@ import asyncio
 import json
 import subprocess
 import time
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -275,6 +275,13 @@ class _LedgerlessRepo:
         self.stored: dict[str, Any] | None = None
         self.symbol_stamp = stage_stamps()["symbol"]
         self.stamp_detail = ""
+        self.items: dict[int, dict[str, Any]] = {}
+
+    async def items_by_number(
+        self, org: str, ns: str, numbers: list[int], *, within_head: bool = True
+    ) -> dict[int, dict[str, Any]]:
+        assert not within_head  # an open one is no part of the indexed head
+        return {n: self.items[n] for n in numbers if n in self.items}
 
     async def all_state(self, org: str, ns: str) -> dict[str, Any]:
         # the rows are the running parser's unless a test says otherwise
@@ -462,6 +469,30 @@ async def test_ledger_miss_builds_from_the_mirror_discloses_it_and_stores_by_def
     out2 = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=74989))
     assert out2.source == "precomputed" and out2.ledger == "absent" and out2.stored is False
     assert out2.provenance["reviewers"] == ["oliver", "amir"] and len(repo.inserted) == 1
+
+
+@pytest.mark.parametrize(
+    ("opened", "source"),
+    [(datetime(2030, 1, 2), "missing"), (datetime(2029, 12, 31), "built_from_mirror")],
+    ids=["opened_after_the_merge", "opened_before_it"],
+)
+@pytest.mark.asyncio
+async def test_a_merge_older_than_the_pull_request_of_its_number_is_another_repositorys(
+    wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch, opened: datetime, source: str
+) -> None:
+    """Fails when a fork's own pull request is briefed from the merge of that number which
+    the fork's history has from the repository it was made from."""
+    from server.code.app.index import gitrepo
+
+    async def commit_time(_git_dir: str, sha: str) -> int:
+        assert sha == MIRROR_SHA
+        return int(datetime(2030, 1, 1, tzinfo=UTC).timestamp())
+
+    monkeypatch.setattr(gitrepo, "commit_time", commit_time)
+    wired["repo"].items[74989] = {"number": 74989, "is_pr": 1, "opened_at": opened}
+    out = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=74989))
+    assert out.source == source
+    assert bool(wired["repo"].inserted) is (source == "built_from_mirror")
 
 
 @pytest.mark.asyncio

@@ -462,11 +462,7 @@ class LinkWorld:
         monkeypatch.setattr(read, "load_relations", self.load_relations)
         monkeypatch.setattr(link_audits, "downgrade_for", downgrade_for)
         monkeypatch.setattr(read, "namespaces_to_search", self.namespaces_to_search)
-        monkeypatch.setattr(
-            read,
-            "current_auth",
-            lambda: SimpleNamespace(subject=subject, wields_platform_admin=False),
-        )
+        monkeypatch.setattr(read, "caller_in", lambda _org: subject)
         monkeypatch.setattr(read, "is_end_user", lambda _auth: False)
         monkeypatch.setattr(read.label_scope, "scope", scope)
         monkeypatch.setattr(read.source_access, "prepare", self.prepare)

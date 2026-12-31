@@ -4,19 +4,29 @@ A kind of live memory rows is read by the ranking statement, the most served key
 with the proposals `memory.proposals` lists the caller: the captures of others are left
 out as `capture_review.visible_to` reads them, once a call. Three statements make that part
 of the answer: the ranking read, the listed rows' own usage totals, and the sum of the
-served reads the namespace recorded in the window; while a conflicted row waits, a fourth
-counts the open conflicts as `conflicts.list` counts them. A
-failed statement fails the call: a list ordered without its counts would be a wrong
-answer, and a zero for a sum that failed would say no read was recorded. The rows of the
-changed-evidence kind are those the curator's citing rule names (`stale_citing`), read
-before the ranking statement on every call that counts the kind; that read failing makes
-its own kind unavailable and the other kinds answer. The runs the
-listed keys were served to are read next, from the read receipts, where the deployment
-records them; that read failing leaves the run numbers unread and the list whole. A kind
-that is not a memory row is read by its lister, after the statements and one lister
-after another; a lister that fails makes its own kind unavailable and the others answer.
-A kind above the caller's role is not read at all. Nothing is written, except that listing
-change requests closes the ones their memories settled, after the response.
+served reads in the window of the rows the caller may read; while a conflicted row waits, a
+fourth counts the open conflicts as `conflicts.list` counts them. Each listed row is keyed
+by the name it is stored in, a labelled row's derived shadow, where a person's kept version
+shares the shared row's identity and id: its served reads, kind state and trust fields are
+its own row's, and the reads beside the ranking take no version an open publication
+request lets in, as a report on the namespace reads none; a version only such a request
+lets the caller read, which a review kind lists, takes no kind state or trust field. A
+failed ranking or usage read fails the call: a list ordered without its counts would be a
+wrong answer. The served sum is read apart, within its own 2 seconds: one that fails
+answers no total and names `served_total_unread` in `degraded`, never a zero that would
+say no read was recorded. The rows of the changed-evidence kind are those the curator's
+citing rule names (`stale_citing`), read before the ranking statement on every call that
+counts the kind; that read failing makes its own kind unavailable and the other kinds
+answer. The runs the listed keys were served to are read next, from the read receipts,
+where the deployment records them; that read failing leaves the run numbers unread and
+the list whole. A kind that is not a memory row is read by its lister, after the
+statements and one lister after another; a lister that fails makes its own kind
+unavailable and the others answer. A kind above the caller's role is not read at all.
+The citing read, the ranking and the served sum each read by name and apply the label
+condition after the read, so a call that makes any of them holds the request's store
+figures back under its label scope before the first (`request_work.scope_and_withhold`).
+Nothing is written, except that listing change requests closes the ones their memories
+settled, after the response.
 
 A count-only call, as a badge makes, answers for the kinds it names alone and lists none:
 it reads the citing rule and the ranking statement only when it counts their kinds, each
@@ -30,11 +40,20 @@ A call holds one ClickHouse statement at a time, whatever kinds the table has: a
 calls as the pool has slots run at once with none waiting for a slot, and a kind added
 to the table takes none from the calls beside it.
 
-A lister's read runs once at a time for one kind, namespace, limit, upstream key and read
-scope, and for whether the call reads sequentially (`_shared`): the calls that ask for it
-while it runs share the read after it, whoever makes them (`ANY_CALLER`), so forty of them
-at once cost two reads of each kind and not forty. A note the read made (`degradations`)
-is listed in each call it answers. Nothing is kept once they are answered.
+A lister's read runs once at a time for one kind, namespace, limit, upstream key, read
+scope and label scope, and for whether the call reads sequentially (`_shared`): the calls
+that ask for it while it runs share the read after it, whoever makes them (`ANY_CALLER`),
+so forty of them at once cost two reads of each kind and not forty. The read of any other
+kind is shared only by the calls of one caller under one principal, token, org host,
+per-item scope and reach. The rows the read served are noted for each call it answers, as
+the call's own read would note them, whether the read answers or fails: on the run's record
+of reads, with their labels for the request's audit rows, and with the mark that a read of
+a mirror served the answer. So are the degradations of a read that answers. What the
+read's checks noted (the platform grants that admitted the caller, the namespaces the
+audience cut, a check that could not be verified) is noted for each call of a kind read
+per caller, whose checks are that call's own; a read every caller shares ran its checks as
+another caller, and they stay with the request it ran under. Nothing is kept once they are
+answered.
 """
 
 from __future__ import annotations
@@ -46,18 +65,20 @@ import logging
 from collections.abc import Awaitable, Callable, Hashable, Sequence
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
-from typing import Any
+from typing import Any, Final, NamedTuple
 
 from server.assistant.app.feedback import answer_reports_waiting
-from server.auth import namespace_labels, reach
-from server.core import label_scope
+from server.auth import fail_closed, namespace_labels, org_host, reach
+from server.auth.context import current_auth
+from server.auth.jwt import AuthInfo
+from server.core import label_scope, request_work
 from server.core.ch import own_write_reads, sequential_reads_active
 from server.core.datetimes import naive_utc_now, to_naive_utc, utc_now
 from server.core.errors import LoomServerError, OverloadedError
 from server.core.naming import SENTINEL
 from server.identity.app.ontology_worklist import stale_terms
 from server.identity.app.request_scope import request_scope
-from server.identity.app.skill_worklist import waiting_drafts
+from server.identity.app.skill_worklist import stale_published_skills, waiting_drafts
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app.worklist import (
     accountable_people_needed,
@@ -140,6 +161,7 @@ from server.memory.domain.worklist import (
     PUBLICATION_DECLINED,
     PUBLICATION_REQUESTED,
     RUNS_EXAMINED,
+    SKILL_EVIDENCE_CHANGED,
     STALE_SECTION,
     STALE_TERM,
     UPSTREAM_CHANGED,
@@ -164,13 +186,19 @@ from server.memory.store import review_queue as decision_queue
 from server.memory.store import worklist as store
 from server.memory.store.curator import SCAN_CAP
 from server.memory.store.lifecycle import served_rows
-from server.memory.store.reads import kind_heads
+from server.memory.store.reads import kind_state_heads
 from server.memory.store.rows import key_in_namespace, version_time
 from server.observability import degradations
+from server.observability.budget_shape import note_costlier_budget_shape
 from server.settings import settings
 from server.tasks.app.questions import open_questions_for
 
 log = logging.getLogger(__name__)
+
+# The budget shape of a call whose served total is matched to the rows the caller may read
+# (`served.read_sum` under a label scope that is not plain), which reads `loom.memory` and
+# the window's ledger twice after the ranking (`OP_SHAPE_BUDGETS_P99_MS`).
+MATCHED_TOTAL_SHAPE: Final = "matched_served_total"
 
 # What a lister answers for `(org, namespace, limit, caller)`: the kind's whole count,
 # whether its read stopped at a scan cap, and at most `limit` entries in the kind's own
@@ -556,6 +584,7 @@ LISTERS: dict[str, Lister] = {
     "report": open_reports,
     "review": _reviews,
     "skill_draft": waiting_drafts,
+    SKILL_EVIDENCE_CHANGED: stale_published_skills,
     "suite_draft": suite_drafts_waiting,
     "user_contradicted": contradicted_by_users,
     STALE_SECTION: stale_sections,
@@ -579,8 +608,11 @@ LISTERS: dict[str, Lister] = {
 # `DECISION_OWNER_INACTIVE` counts and names only the decisions the caller's label
 # condition admits and those of a private item's list they review, `DISCUSSION_DECISION`
 # and `DECISION_OWNER_UNADMITTED` count the private decisions the caller's item lists
-# admit, `LABEL_ITEM_GONE` lists a person the rows kept for them, and
-# `KEPT_PERSON_INACTIVE` answers a bot's token nothing.
+# admit, `LABEL_ITEM_GONE` lists a person the rows kept for them,
+# `KEPT_PERSON_INACTIVE` answers a bot's token nothing, and `SKILL_EVIDENCE_CHANGED`
+# judges each memory a skill cites under the caller's label scope of the namespace it is
+# cited in, which the label scope of the worklist's namespace in the read's key does not
+# hold.
 ANY_CALLER: frozenset[str] = frozenset(
     {
         ACCOUNTABLE_PERSON_NEEDED,
@@ -690,6 +722,7 @@ async def _rows(
                 kind=str(r["kind"]),
                 memory_key=str(r["memory_key"]),
                 memory_id=str(r["id"]),
+                namespace=str(r["namespace"]),
                 version=int(r["version"]),
                 agent=str(r["agent"]),
                 user_id=str(r["user_id"]),
@@ -710,6 +743,7 @@ async def _rows(
                     else ""
                 ),
                 memory_type=str(r.get("memory_type") or ""),
+                requested_only=bool(r.get("requested_only")),
             )
         )
     return totals, items, open_conflicts
@@ -745,25 +779,43 @@ async def _with_runs(
 
 
 # What one read of a lister answers for: the kind, the arguments the lister's answer
-# depends on (the caller, with the request's principal and the per-item scope and audience
-# its item checks run under, only for a kind outside `ANY_CALLER`, and the upstream key),
-# the request's read scope, its label scope over the namespace (`LabelScope.cache_key`)
-# and whether the request reads sequentially. Two calls with the same key are answered the
-# same.
+# depends on (the caller, with the request's principal, its token, its org host, the
+# per-item scope its item checks run under and the reach it reads for, only for a kind
+# outside `ANY_CALLER`, and the upstream key), the request's read scope, its label scope
+# over the namespace (`LabelScope.cache_key`) and whether the request reads sequentially.
+# Two calls with the same key are answered the same.
 _ReadKey = tuple[
     str,
     str,
     str,
     int,
-    tuple[Caller, str, Hashable, bool] | None,
+    tuple[Caller, str, AuthInfo | None, str, Hashable, reach.Reach | None] | None,
     str | None,
     ReadFilters,
     tuple[Any, ...],
     bool,
 ]
-# What one read answers the calls that share it: the lister's answer and the notes the
-# read made.
-_Noted = tuple[_Read, list[degradations.Entry]]
+
+
+class _Noted(NamedTuple):
+    """What one read answers the calls that share it: the lister's answer, or the error
+    its read raised, and what the read noted, which each call notes for its own request
+    (`_note`): the degradations of an answer (a failed read keeps none: its kind is
+    unavailable), the rows it read and served (`request_work.rows_apart`), and what its
+    checks noted for the request it ran under: the platform grants that admitted the
+    caller (`request_work.platform_access_seen`), the namespaces the audience cut
+    (`reach.cuts_seen`) and whether a check could not be verified
+    (`fail_closed.noting_unverified`). A failed read keeps all but its degradations, as a
+    call's own read would have left them noted."""
+
+    answer: _Read | Exception
+    degraded: list[degradations.Entry]
+    rows: request_work.RowsNoted
+    platform: set[tuple[str, str]]
+    cuts: reach.Cuts
+    unverified: bool
+
+
 # The read of a key that has not started: the calls that ask for it are answered by it.
 _next: dict[_ReadKey, asyncio.Task[_Noted]] = {}
 # The read of a key that runs: the one in `_next` starts when it ends.
@@ -820,11 +872,47 @@ def _turn_ended(key: _ReadKey, ended: asyncio.Task[_Noted]) -> None:
 
 
 async def _noted(lister: Lister, org: str, namespace: str, limit: int, caller: Caller) -> _Noted:
-    """A lister's answer with the notes its read made. The read runs under the request
-    of one of the calls it answers, so the notes are kept out of that request's list:
-    each call lists them when it takes the answer. A read that fails keeps none."""
-    with degradations.scoped() as notes:
-        return await lister(org, namespace, limit, caller), notes
+    """A lister's answer, or the error its read raised, with what the read noted. The read
+    runs under the request of one of the calls it answers, so the rows it served are kept
+    out of that request, and each call notes them for its own when it takes the answer
+    (`_note`). What its checks noted is noted for that request as well as kept, so what
+    the read decides from it stands."""
+
+    async def read() -> _Read | Exception:
+        try:
+            return await lister(org, namespace, limit, caller)
+        except Exception as e:  # noqa: BLE001 — a failed read's notes still reach each call
+            return e
+
+    with (
+        degradations.scoped() as degraded,
+        request_work.rows_apart() as rows,
+        request_work.platform_access_seen() as platform,
+        reach.cuts_seen() as cuts,
+    ):
+        answer, unverified = await fail_closed.noting_unverified(read())
+    failed = isinstance(answer, Exception)
+    return _Noted(answer, [] if failed else degraded, rows, platform, cuts, unverified)
+
+
+def _note(noted: _Noted, *, own_checks: bool) -> _Read:
+    """The answer of a read another call may share, once what the read noted is noted for
+    this call's request, as its own read would have noted it; the read's error raised.
+    With `own_checks`, for a read only calls of one caller under one token and reach
+    share, what its checks noted is noted too: the read's checks are the call's. A read
+    every caller shares ran its checks as the caller of another call, whose grants and
+    cuts are not this call's."""
+    request_work.note_rows(noted.rows)
+    if own_checks:
+        for org, namespace in noted.platform:
+            request_work.note_platform_access(org, namespace)
+        reach.note_cuts(noted.cuts)
+        if noted.unverified:
+            fail_closed.note_answered_unverified()
+    if isinstance(noted.answer, Exception):
+        raise noted.answer
+    degradations.restore(noted.degraded)
+    return noted.answer
 
 
 async def _entries(
@@ -835,9 +923,10 @@ async def _entries(
     caller: Caller,
     upstream_key: str | None = None,
 ) -> _Read | NotListed:
-    """One lister's answer with its read's notes listed in this call, or the kind as
-    unavailable when its read fails. `upstream_key` narrows the `UPSTREAM_CHANGED` kind
-    to the rows resting on that key."""
+    """One lister's answer, once what its read noted is noted for this call's request
+    (`_note`), or the kind as unavailable when its read fails. `upstream_key` narrows the
+    `UPSTREAM_CHANGED` kind to the rows resting on that key."""
+    own_checks = kind.kind not in ANY_CALLER
     try:
         lister: Lister = (
             LISTERS[kind.kind]
@@ -850,13 +939,25 @@ async def _entries(
             namespace,
             limit,
             # A lister that reads its caller may read the request's principal: one
-            # subject is two principals under a person's token and an agent's. It may
-            # check items' lists too (`decision_mirror.admit`), whose answer the request's
-            # per-item scope and audience move: a call without `include_per_item` is
-            # served no item.
+            # subject is two principals under a person's token and an agent's. It reads
+            # under the request's token, whose claims bound what it reads past the
+            # namespace, on the request's org host, off which alone a token's
+            # `platform_admin` counts and its checks act across orgs
+            # (`AuthorizationClaims.wielded_roles`, `authz.may_act_in_org`), and for its
+            # audience, which moves the label scope of every other namespace it reads.
+            # It may check items' lists too (`decision_mirror.admit`), whose answer the
+            # request's per-item scope and audience move: a call without
+            # `include_per_item` is served no item.
             None
-            if kind.kind in ANY_CALLER
-            else (caller, acting_actor(), namespace_labels.item_view(), reach.narrowed()),
+            if not own_checks
+            else (
+                caller,
+                acting_actor(),
+                current_auth(),
+                org_host.current(),
+                namespace_labels.item_view(),
+                reach.current(),
+            ),
             upstream_key,
             request_scope(),
             # A lister reads the namespace's rows under the request's label scope, which
@@ -867,11 +968,29 @@ async def _entries(
             # shares no read with a call that reads plain.
             sequential_reads_active(),
         )
-        answer, notes = await _shared(key, lambda: _noted(lister, org, namespace, limit, caller))
-        degradations.restore(notes)
-        return answer
+        noted = await _shared(key, lambda: _noted(lister, org, namespace, limit, caller))
+        return _note(noted, own_checks=own_checks)
     except Exception as e:  # noqa: BLE001 — one kind's read must not hide the others
         return _unavailable(kind, e)
+
+
+async def _served_total(org: str, namespace: str, since: date) -> int | None:
+    """Every served read since `since` of a row the caller may read, of any key
+    (`served.read_sum`): what a row's served count is a share of, and what tells an
+    unserved list from a namespace that records nothing. It is read apart from the
+    ranking, after it, within its own 2 s; a read that fails answers None and names
+    `namespace.worklist: served_total_unread` in `degraded`. A call whose sum is matched to
+    the rows the caller may read, under a label scope that is not plain, is priced as
+    `MATCHED_TOTAL_SHAPE`, noted in the request's own context: the handler awaits this
+    read."""
+    try:
+        if not (await served.sum_scope(org, namespace)).plain:
+            note_costlier_budget_shape("namespace.worklist", MATCHED_TOTAL_SHAPE)
+        return await served.read_sum(org, namespace, since)
+    except Exception as e:  # noqa: BLE001 — the served total never fails the worklist
+        log.warning("worklist served total could not be read: %s", type(e).__name__)
+        degradations.partial("namespace.worklist", "served_total_unread", e)
+        return None
 
 
 async def waiting(
@@ -905,6 +1024,9 @@ async def waiting(
     # The citing read, the memory rows, the served sum, then the listers: one statement
     # at a time. The citing read runs whenever its kind is counted: the kind's total
     # needs it. A failed row statement fails the call before any lister reads.
+    if any(k.row for k in readable) or not count_only:
+        # Held before the first of the citing read, the ranking and the served sum.
+        await request_work.scope_and_withhold(org, [namespace])
     read: dict[str, _Read | NotListed] = {}
     evidence: dict[store.EvidenceRow, str] = {}
     # Whether the citing rule's scan stopped at its cap.
@@ -922,9 +1044,7 @@ async def waiting(
         if any(k.row for k in readable)
         else ({}, [], 0)
     )
-    # Every served read of the window, of any key: what a row's served count is a share
-    # of, and what tells an unserved list from a namespace that records nothing.
-    served_total = 0 if count_only else await served.served_sum(org, namespace, since)
+    served_total = 0 if count_only else await _served_total(org, namespace, since)
     runs_evidence, items = await _with_runs(org, namespace, since, items)
     for k in listers:
         read[k.kind] = await _entries(
@@ -1010,26 +1130,28 @@ async def waiting(
     )
 
 
-async def apply_kind_states(
-    org: str, namespace: str, items: Sequence[Any], scope: ReadFilters
-) -> None:
-    """Set `kind_state` on each item of a requirement, hypothesis or experiment row, from
-    one read of their keys' rows. A decision item serves its stage as `stage`, and the
-    ranking statement reads no tags, so a page without those items reads nothing more. The
-    read takes every row that holds its value, as the ranking lists a proposal or an expired
-    row too. An item whose row the read did not return keeps none; a failed read leaves
-    every one without it."""
-    kinds = [i for i in items if i.memory_type in NON_DECISION_KINDS]
+async def apply_kind_states(org: str, pairs: Sequence[tuple[Any, Listed]]) -> None:
+    """Set `kind_state` on each item of a requirement, hypothesis or experiment row, paired
+    with the row it was made from, from one read of those rows' heads by their whole
+    identity under the name each is stored in (`reads.kind_state_heads`): a person's kept
+    version and the shared row beside it, with one identity and id, each take their own
+    row's state. A decision item serves its stage as `stage`, and the ranking statement
+    reads no tags, so a page without those items reads nothing more. The read takes the
+    head whatever its status, as the ranking lists a proposal or an expired row too, and
+    only one the request may read, with no version an open publication request lets in.
+    An item whose head is gone or another row's (another id) keeps none; a failed read
+    leaves every one without it."""
+    kinds = [(i, r) for i, r in pairs if r.memory_type in NON_DECISION_KINDS]
     if not kinds:
         return
-    keys = sorted({i.memory_key for i in kinds})
+    keys = [(org, r.namespace, r.agent, r.user_id, r.session_id, r.memory_key) for _i, r in kinds]
     try:
-        heads = await kind_heads(org, namespace, keys, scope=scope, held=True)
+        heads = await kind_state_heads(sorted(set(keys)))
     except Exception as e:  # noqa: BLE001 — kind state never fails the worklist
         log.warning("worklist kind state could not be read: %s", type(e).__name__)
         degradations.partial("namespace.worklist", "kind_state_unread")
         return
-    by_id = {h.memory_id: h for h in heads}
-    for i in kinds:
-        if (head := by_id.get(str(i.memory_id))) is not None:
-            i.kind_state = kind_state(head.memory_type, head.tags)
+    for (item, row), key in zip(kinds, keys, strict=True):
+        head = heads.get(key)
+        if head is not None and str(head["memory_id"]) == row.memory_id:
+            item.kind_state = kind_state(str(head["memory_type"]), head["tags"] or ())

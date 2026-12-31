@@ -424,7 +424,8 @@ def _shadow_rollback(
 ) -> None:
     """A rollback whose plan reinstates, by name, the value of each key: in the shadow, a
     key starting `mine` is the caller's kept row and any other key another person's. Each
-    key's head now holds the text "head" and the columns of `head`."""
+    key's head now is the one the plan read (`_plan`'s `version_from`), holding the text
+    "head" and the columns of `head`."""
 
     def version(name: str, key: str, value: str) -> store.MemoryRow:
         found = keyed(key, value)
@@ -442,7 +443,9 @@ def _shadow_rollback(
 
     async def reinstated(org: str, namespace: str, actions: Any, **_: Any) -> list[Any]:
         found = [version(namespace, a.memory_key, plans[namespace][a.memory_key]) for a in actions]
-        return [(r, r.model_copy(update={"value": "head", **head})) for r in found]
+        # At the version the plan read, or the rollback leaves a shadow's key.
+        now = {"value": "head", "version": 2, **head}
+        return [(r, r.model_copy(update=now)) for r in found]
 
     readable = label_scope.LabelScope(targets=("n",), shadows={SHADOW: (MINE,)})
     monkeypatch.setattr(namespace_rollback, "_reinstated", reinstated)

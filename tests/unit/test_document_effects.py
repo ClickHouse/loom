@@ -21,7 +21,13 @@ from server.core import ch as ch_client
 from server.core import label_scope, naming, request_work
 from server.core.label_scope import LabelScope
 from server.knowledge.api.models_anchors import MarkRef
-from server.knowledge.app import anchoring, code_readers, document_effects, mark_writes
+from server.knowledge.app import (
+    anchoring,
+    code_readers,
+    document_effects,
+    link_targets,
+    mark_writes,
+)
 from server.knowledge.app.anchoring import AnchorOutcome, RevisionPlan
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.mark_writes import MarkWrites
@@ -30,7 +36,7 @@ from server.knowledge.domain import marks
 from server.knowledge.domain.anchor_grammar import AnchorWarning
 from server.knowledge.domain.anchor_rows import anchor_row
 from server.knowledge.domain.marks import Mark
-from server.knowledge.store import document_anchors, document_links, document_marks, document_parses
+from server.knowledge.store import document_anchors, document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.document_marks import DocIdentity, DocRow, EpisodeLabel
 from server.knowledge.store.document_parses import ParseRow
@@ -765,9 +771,11 @@ async def _cited_after_its_loss(
 def _noting(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     """The world's fake of `name` (a parse record, anchor row or replaced read), noting
     each of its reads on the bound work."""
-    owner = {"records": document_parses, "for_documents": document_anchors}.get(
-        name, document_links
-    )
+    owner = {
+        "records": document_parses,
+        "for_documents": document_anchors,
+        "replaced": link_targets,
+    }[name]
     read = getattr(owner, name)
 
     async def noted(*a: Any, **kw: Any) -> Any:

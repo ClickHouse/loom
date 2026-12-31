@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
+from collections.abc import Callable
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -25,6 +27,7 @@ from server.memory.domain import durable_facts as df
 from server.memory.domain.extracted_facts import keep_latest_per_key
 from server.memory.domain.prompt_fence import FENCE_NOTE
 from server.memory.store import MemoryRow
+from server.observability import degradations
 from server.settings import settings
 
 
@@ -647,6 +650,7 @@ class _StoredWorld:
     `rows` an exception fails the read."""
 
     model_name = "fake"
+    dim = 1
 
     def __init__(
         self, monkeypatch: pytest.MonkeyPatch, rows: object, policy: str = "auto_reinforce"
@@ -822,6 +826,48 @@ async def test_an_append_only_or_unread_policy_keeps_every_restatement(
     assert len(st.extracted_facts) == 3
     assert not world.batches and not world.searches and not world.events
     assert "<<memory" not in client.calls[0]
+
+
+_Vectors = list[list[float]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("dim", "malformed"),
+    [
+        (2, lambda vectors: vectors),  # of another width than the embedder's
+        (1, lambda vectors: [[math.nan] for _ in vectors]),
+        (1, lambda vectors: vectors + vectors[:1]),  # one vector more than its inputs
+    ],
+    ids=["width", "nan", "longer"],
+)
+async def test_a_malformed_embedding_keeps_every_fact_and_reads_nothing(
+    monkeypatch: pytest.MonkeyPatch, dim: int, malformed: Callable[[_Vectors], _Vectors]
+) -> None:
+    """The capture's own write refuses such an answer at its embed. Fails when the check
+    reads the stored rows with it anyway: the row it finds is shown, and fact 0 is dropped
+    as already stored."""
+    world = _StoredWorld(monkeypatch, [_row("m1", "The list now has an entry.", ["repo:r1"])])
+    world.dim = dim
+    embed = world.embed_many
+
+    async def answer(texts: list[str]) -> list[list[float]]:
+        return malformed(await embed(texts))
+
+    monkeypatch.setattr(world, "embed_many", answer)
+    client = _Scripted({**_answer(n=3), "stored": [{"i": 0, "s": 0}]})
+    monkeypatch.setattr(mp, "_verify_clients", lambda state: [client])
+    degradations.begin()
+    st = await mp._REGISTRY["loom.verify_durable"](
+        _state(["source:claude-code", "repo:r1"], _RESTATED), {}
+    )
+    assert len(st.extracted_facts) == 3 and world.batches == [_RESTATED]
+    assert not world.searches and not world.events
+    assert "<<memory" not in client.calls[0]
+    assert any(
+        n.startswith("memory.set_from_messages: durable_check_skipped")
+        for n in degradations.current()
+    )
 
 
 @pytest.mark.asyncio

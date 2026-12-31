@@ -53,7 +53,6 @@ from server.core.background import TaskSet
 from server.core.errors import LoomServerError, caller_text, unverified_class
 from server.core.listed_names import quoted_scope
 from server.core.logging_config import request_id_var
-from server.core.principals import subject_in
 from server.identity.app import history_policy as _policy
 from server.identity.domain import policy_rules
 from server.operations.base import Operation, Role
@@ -240,10 +239,9 @@ def context_for(
 ) -> policy_rules.CallContext:
     """The context a rule's leaves and the decision row read for a call of `op`: the org
     and namespace asked, and the agent, user and session of `identity` (`_label`)."""
-    from server.auth.context import current_auth
+    from server.auth.context import caller_in
     from server.observability.event_args import project_args
 
-    auth = current_auth()
     return policy_rules.CallContext(
         org=str(identity.get("org", _SENTINEL)),
         namespace=str(identity.get("namespace", _SENTINEL)),
@@ -252,7 +250,7 @@ def context_for(
         session_id=_label(identity, "session_id"),
         operation=op.name,
         args=project_args(raw_args or {}, op.input_model),
-        actor=subject_in(auth, str(identity.get("org", _SENTINEL))) if auth else "",
+        actor=caller_in(str(identity.get("org", _SENTINEL))),
         exposed_as=identity.get("exposed_as"),
     )
 

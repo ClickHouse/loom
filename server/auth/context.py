@@ -26,7 +26,7 @@ from server.auth.fail_closed import (
     reset,
 )
 from server.auth.reader_identity import live_accounts_subject, reader_subject
-from server.core import label_scope, request_work
+from server.core import label_scope, request_work, tenant_pool
 from server.core.ch import set_quota_key, uncounted_in_request
 from server.core.ch_params import chunks, none_of, one_of
 from server.core.label_scope import LabelScope
@@ -51,19 +51,19 @@ def current_auth() -> AuthInfo | None:
     return current_auth_var.get()
 
 
+def reads_every_copy() -> bool:
+    """Whether the request reads every row a count may take: it has no principal (auth
+    off) and its read is not narrowed to an audience. A count of rows each reader reads
+    through its own grants (a source purge's copies at a mirror, an erasure's rows) goes
+    to such a request alone, since any other reader may not read every row it counts."""
+    return current_auth() is None and not reach.narrowed()
+
+
 def caller_in(org: str) -> str:
     """Who the request's token is in `org` (`subject_in`), as the rows it writes there name
     it; '' with no token or one that names no subject."""
     auth = current_auth()
     return subject_in(auth, org) if auth is not None and auth.subject else ""
-
-
-def current_caller() -> tuple[str, str | None]:
-    """(subject, org) of the current principal; auth-off gives ("", None)."""
-    auth = current_auth()
-    if auth is None:
-        return "", None
-    return auth.subject or "", auth.org
 
 
 def caller_org(auth: Any) -> str | None:
@@ -179,6 +179,17 @@ def org_quota_key(org: str) -> str:
     """The ClickHouse quota key of a read the org's callers share, `<org>:`: it carries no
     subject, so the read is charged to the org rather than to the caller who started it."""
     return f"{org}:"
+
+
+def set_org_keys(org: str) -> None:
+    """Make the running task's work `org`'s own, as a call's statements are: they send the
+    quota key the org's callers share (`org_quota_key`), and their units of the pools count
+    under the org's key in the tenant reserve (`tenant_pool.set_key`). For a read or task
+    of one org's data that no request holds, run in a context of its own: with one key and
+    not the other it would be charged or pooled under another tenant, the caller that
+    started it or `-` (docs/architecture/failure-and-recovery.md#tenant-reserve)."""
+    set_quota_key(org_quota_key(org))
+    tenant_pool.set_key(org)
 
 
 def set_current_auth(auth: AuthInfo | None) -> None:
@@ -539,18 +550,21 @@ def _granted_from(maps: Iterable[GrantMap]) -> set[str]:
 async def _granted_namespaces(org: str, subjects: list[str]) -> set[str]:
     """Namespaces of `org` where any of `subjects`, in any case, holds a live grant, read
     from ClickHouse: under Postgres the grants' head holds the rows, and its callers take
-    the grant maps instead."""
-    from server.core.ch import get_client
+    the grant maps instead. The table is sorted by `(org, namespace, subject)`, so the read
+    takes in every grant row of the org, whoever holds it: inside a request it is private
+    work (`ch.uncounted_in_request`), and a failed read still raises."""
+    from server.core.ch import get_client, uncounted_in_request
     from server.core.grant_sql import LIVE_GRANT
 
-    rows = await get_client().query_all(
-        """
-        SELECT DISTINCT namespace
-        FROM (SELECT * FROM loom.namespace_grants FINAL)
-        WHERE org = {org:String} AND lower(subject) IN {subs:Array(String)} AND {live}
-        """.replace("{live}", LIVE_GRANT),
-        params={"org": org, "subs": [s.lower() for s in subjects]},
-    )
+    with uncounted_in_request():
+        rows = await get_client().query_all(
+            """
+            SELECT DISTINCT namespace
+            FROM (SELECT * FROM loom.namespace_grants FINAL)
+            WHERE org = {org:String} AND lower(subject) IN {subs:Array(String)} AND {live}
+            """.replace("{live}", LIVE_GRANT),
+            params={"org": org, "subs": [s.lower() for s in subjects]},
+        )
     return {str(r["namespace"]) for r in rows if r.get("namespace")}
 
 
@@ -631,7 +645,7 @@ async def listing_hidden_from(org: str) -> list[str]:
 async def restricted_hidden(org: str) -> tuple[list[str], bool]:
     """(`restricted_namespaces_hidden_from`'s list, whether a grant among them could not
     be read), for a caller that answers differently when it could not tell."""
-    from server.auth.authz import restricted_verdict
+    from server.auth.authz import held_grants, restricted_verdict
     from server.observability import degradations
     from server.operations.base import Role
 
@@ -648,10 +662,13 @@ async def restricted_hidden(org: str) -> tuple[list[str], bool]:
         note_answered_unverified()
         return ["*"], False
     # A listing the caller did not scope: a namespace left out does not mark the request
-    # the server's, and one whose grant could not be read is noted.
+    # the server's, and one whose grant could not be read is noted. Each verdict takes the
+    # caller's grant map, read once, and when the map is read, reads no namespace's grant
+    # rows.
     hidden, unverified = [], False
+    grants = await held_grants(auth, org) if names else None
     for ns in sorted(names):
-        verdict = await restricted_verdict(auth, Role.VIEWER, org, ns)
+        verdict = await restricted_verdict(auth, Role.VIEWER, org, ns, grants=grants)
         unverified |= verdict is None
         if not verdict:
             hidden.append(ns)
@@ -895,14 +912,15 @@ async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
     `ClassificationUnavailable` when the repository registry cannot be read and
     `BackendUnavailableError` when a grant map or the label state cannot."""
     from server.auth import sharing
-    from server.auth.authz import note_admitted, restricted_verdict
+    from server.auth.authz import held_grants, note_admitted, restricted_verdict
     from server.operations.base import Role
 
     org = gate.org
     try:
         restricted = await directory().is_restricted(org, ns)
         if restricted:
-            verdict = await restricted_verdict(gate.auth, Role.VIEWER, org, ns)
+            grants = await held_grants(gate.auth, org)
+            verdict = await restricted_verdict(gate.auth, Role.VIEWER, org, ns, grants=grants)
             if not verdict:
                 return verdict
     except ClassificationUnavailable:
@@ -1147,6 +1165,7 @@ __all__ = [
     "org_wide_read_shows",
     "readable_collections",
     "readable_named_claims",
+    "reads_every_copy",
     "reads_every_namespace",
     "reads_past_claims",
     "resolve_my_namespaces",

@@ -68,6 +68,9 @@ class ValidationError(LoomServerError):
     run or add answers it with that reason for a facet rule's `field_class`, and with
     `field_class_conflict`, with `field` and `classes`, for a field two rules, or another
     source of the namespace, give two classes.
+    `insights.query` answers it with `reason` `labels_leave_rows_out` and the `table` for a
+    report over `memory_usage_totals` or `memory_record_conflicts` by a caller whose labels
+    leave out rows of the namespace.
     `memory.reject` answers it with `reason` `use_decision_review` for a decision the
     decision extractor mined, which `decision.review` marks wrong. `decision.record`
     answers it with `reason` `supersedes_proposed` for `supersedes` sent with stage
@@ -462,10 +465,13 @@ class ValidationError(LoomServerError):
     per-item decision, only for reads of an item other than the one it is read through,
     with `items` naming those items, at most `write_label_max_items`, and `items_total`
     counting them, to a caller every one of their lists admits.
-    `knowledge.source.worker.put` answers `derivation_required` (cause `derived_source`)
-    for an upload its derived source needs a declaration for, `derived_from_mirror` for a
-    mirror's copy whose label names or drops a namespace, and `label_too_wide` (cause
-    `source_copy`) for a namespace source's copy whose label names one; the turn goes on.
+    `knowledge.source.worker.put` answers `derivation_required` with cause `derived_source`
+    for an upload its derived source needs a declaration for, and with cause
+    `run_incomplete` for one under the person rules, into a namespace that labels people's
+    writes, whose run, a run it continues or the run it cites lost reads;
+    `derived_from_mirror` for a mirror's copy whose label names or drops a namespace; and
+    `label_too_wide` (cause `source_copy`) for a namespace source's copy whose label names
+    one; the turn goes on.
     `memory.bulk_set`, `memory.import` and `knowledge.bulk_add` answer each of these
     reasons on the entry it refuses, the others stored, and `labelled_entries_over_limit`
     on each entry past the first 200 of a `memory.bulk_set` or `knowledge.bulk_add` call to
@@ -495,8 +501,10 @@ class DerivationRequiredError(ValidationError):
     namespace that labels people's writes, names that setting in `setting`
     (`label_person_writes`). An entry of a source that carries content built from Loom
     reads that sends neither `labels` nor `derived_from_run` names `cause`
-    `derived_source`. Over MCP the message is `mcp_message`, which names only the fields
-    MCP lists."""
+    `derived_source`. A source's upload under the person rules, into a namespace that
+    labels people's writes, whose run, a run it continues or the run it cites lost reads,
+    names `cause` `run_incomplete`, with its own `next_step`: no resend of that document
+    passes. Over MCP the message is `mcp_message`, which names only the fields MCP lists."""
 
     def __init__(
         self,
@@ -506,10 +514,13 @@ class DerivationRequiredError(ValidationError):
         mcp_message: str = "",
         setting: str = "",
         cause: str = "",
+        next_step: str = "",
     ) -> None:
         extra: dict[str, Any] = {"setting": setting} if setting else {}
         if cause:
             extra["cause"] = cause
+        if next_step:
+            extra["next_step"] = next_step
         super().__init__(
             message, reason="derivation_required", namespaces=list(namespaces), **extra
         )
@@ -535,7 +546,8 @@ class DerivedFromMirrorError(ValidationError):
     documents review text of a decision stored in a mirror drew on beside the decision's
     own, named as `derived_from` names them, at most `write_label_max_items` of them, and
     the count of them all: sent as `items` and `items_total`, and given only for a caller
-    every one of their lists admits."""
+    every one of their lists admits. `next_step` replaces the reason's step for a refusal
+    whose remedy is another (a source's upload whose run lost item reads)."""
 
     def __init__(
         self,
@@ -543,11 +555,14 @@ class DerivedFromMirrorError(ValidationError):
         *,
         namespaces: Sequence[str],
         items: tuple[Sequence[str], int] | None = None,
+        next_step: str = "",
     ) -> None:
         named: dict[str, Any] = {}
         if items is not None:
             names, total = items
             named = {"items": list(names), "items_total": total}
+        if next_step:
+            named["next_step"] = next_step
         super().__init__(
             message, reason="derived_from_mirror", namespaces=list(namespaces), **named
         )
@@ -795,22 +810,26 @@ class KeyTakenError(LoomServerError):
 class ScopeTooLargeError(ValidationError):
     """422 — the scope is too large: a search, a coding-agent report, a source's retention
     preview or a cost summary by group would read past its bound. A memory.search or
-    memory.search_trace of a namespace past `search_scope_ceiling_rows` vector rows: narrow
-    it with read_scope (own_user with user_id, own_session with session_id), user_id,
-    session_id or session_ids, or an agent under scope private. A `code.agent_use` or
-    `code.agent_sessions` read past its budget: fewer days (since_days), one branch or one
-    client. A `knowledge.source.set_retention` whose preview would read more than 200,000
-    of the source's documents or chat threads in scope past the cut-off: set a longer
-    retention first and shorten it in steps. A `cost.summary` grouped by `idp_group` under
-    the Postgres authority, for an org whose groups hold more than
-    `cost_group_members_ceiling_rows` member rows (`field` `group_by`, with `ceiling`):
-    group by other dimensions. A content read by a bot that can write whose answer holds
-    more items than Loom reads to record which namespaces its run read (`reason`
-    `answer_too_large`), which was not sent: ask for fewer items. A search's `facets` or
-    `facet_counts` (`field` `facets`) over namespaces whose live sources are more than one
-    read takes: narrow the namespaces. A `knowledge.query` facets dataset (`field`
-    `datasets`) over a namespace whose live sources are more than one read takes, which
-    its `sources` and `kinds` do not narrow."""
+    memory.search_trace of a namespace past `search_scope_ceiling_rows` vector rows (`field`
+    `read_scope`, with `ceiling`, and with `vector_rows` only for a caller whose labels were
+    read and hide no row of the namespace): narrow it with read_scope (own_user with
+    user_id, own_session with session_id), user_id, session_id or session_ids, or an agent
+    under scope private. A `code.agent_use` or `code.agent_sessions` read past its budget:
+    fewer days (since_days), one branch or one client. A `knowledge.source.set_retention`
+    whose preview would read more than 200,000 of the source's documents or chat threads in
+    scope past the cut-off: set a longer retention first and shorten it in steps. A
+    `cost.summary` grouped by `idp_group` under the Postgres authority, for an org whose
+    groups hold more than `cost_group_members_ceiling_rows` member rows (`field` `group_by`,
+    with `ceiling`): group by other dimensions. A content read by a bot that can write whose
+    answer holds more items than Loom reads to record which namespaces its run read
+    (`reason` `answer_too_large`), which was not sent: ask for fewer items. A search's
+    `facets` or `facet_counts` (`field` `facets`) over namespaces whose live sources are
+    more than one read takes: narrow the namespaces. A `knowledge.query` facets dataset
+    (`field` `datasets`) over a namespace whose live sources are more than one read takes,
+    which its `sources` and `kinds` do not narrow. A `knowledge.source.held` list whose
+    page, read for a caller whose labels hide documents of the namespace, would read more
+    than `knowledge_source_held_max_rows_to_read` rows (`reason` `held_list_too_large`): an
+    operator raises the setting."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422
@@ -1560,8 +1579,10 @@ class PreconditionFailedError(LoomServerError):
     "cluster_too_large"` when the names' clusters are larger than one identity read
     gathers, which no retry changes.
     `knowledge.draft_decide` answers it with `reason: "draft_decided"` and the `state` of
-    a draft already decided the other way, and with `reason: "draft_live"` for a draft
-    whose text the live revision already holds: reject it with a note.
+    a draft already decided the other way, with `reason: "draft_live"` for a draft
+    whose text the live revision already holds: reject it with a note, and with `reason:
+    "draft_label_unknown"` for a draft that does not record the label of what its author
+    read: reject it, or ask its author to send the same text again.
     `knowledge.legal_hold.place`, and `update` with `add_targets`, answer it from a
     server of an older release that cannot place holds (`reason:
     "holds_not_in_release"`): it reads and releases holds; a later release places them.
@@ -1573,6 +1594,10 @@ class PreconditionFailedError(LoomServerError):
     "preview_stale"`, a fresh `would_run`, no hash): show the new counts and preview again.
     `decision.review` answers it to a confirm whose `if_match_sha256` is not the
     decision's content: read the decision again and confirm what it says.
+    `org.set_embedding_endpoint` answers it with `reason: "embedding_route_changed"` for a
+    route no longer at the `expected_generation` sent, or one that moved while the save
+    verified the endpoint; nothing is saved: read the route again and save with its
+    `generation`.
     `knowledge.source.set_retention` answers it with `reason` `preview_stale` (a fresh
     `would_delete`, no hash), `change_pending` (with `pending_change`), `change_applied`
     or `change_unreadable` (with `change_ids`: cancel each with `cancel_pending`): show
@@ -2159,11 +2184,11 @@ class OrgExistsError(LoomServerError):
     wrote or a `backfill` row the host's `loom org admin add` wrote, whose owner claim
     `org.update reissue_owner_claim` issues. Or the org was placed before the directory
     registered it, a placed org has the name under another spelling, or with no router a
-    sign-up names an org in use. Any create or sign-up, and the host's command, also refuse
-    an org that an absorb begun here and not landed brings
-    (docs/architecture/deployment-moves.md). Nothing was written: `org.get` reads an org the
-    directory holds, though not one an absorb brings until it lands; or create the org under
-    another name."""
+    sign-up names an org in use. Any create or sign-up, the host's command and, with no
+    router, an org admin grant also refuse an org that an absorb begun here and not landed
+    brings (docs/architecture/deployment-moves.md). Nothing was written: `org.get` reads an
+    org the directory holds, though not one an absorb brings until it lands; or create the
+    org under another name."""
 
     code = "ORG_EXISTS"
     status_code = 409
@@ -2484,7 +2509,10 @@ class OverloadedError(LoomServerError):
     (`retry_after_s` 30); a `conversation.delete`
     while the caller has three session deletes unfinished (`retry_after_s` 60); a write of a
     knowledge document whose source's claim another write held past its 10 s wait (`reason:
-    "source_busy"`, `retry_after_s` 2; nothing was written); a `knowledge.grep` call while
+    "source_busy"`, `retry_after_s` 2; nothing was written); the reindex of a
+    `knowledge.update_metadata` that committed its metadata and whose own write, not
+    answered yet, keeps that claim (`reason: "source_busy"`, `committed: true`,
+    `retry_after_s` up to 60: send `reindex: true` again then); a `knowledge.grep` call while
     every grep slot of the process stayed busy past `ch_pool_wait_ms` (`reason:
     "grep_busy"`); an agent's document change while its namespace's review rules cannot be
     read (`reason: "rules_unread"`, `retry_after_s` 5; nothing was written); turning
@@ -2862,7 +2890,10 @@ class BackendUnavailableError(LoomServerError):
     With no router, every call in an org answers it while this process has not read the
     deployment's org directory within `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, and
     org.update answers it, with a 30 s wait, for a suspension while a live replica runs a
-    build that would still serve the org: resend once the rollout ends.
+    build that would still serve the org: resend once the rollout ends. Under the ClickHouse
+    authority, in an org that an absorb begun here brings and has not landed, a sign-up
+    with no invitation link and a private save by a person with no own namespace yet
+    answer it with a 60 s wait: send it again once the org lands.
     `live.source.check` answers it, with a 30 s wait, under `outbound_hosts_mode=enforce`
     with `outbound_hosts_implicit` true while its process has not read the approved live
     source hosts: nothing was checked.
@@ -2986,7 +3017,18 @@ class BackendUnavailableError(LoomServerError):
 
     Any request answers it with `reason: "label_state_unavailable"` and a 5 s wait when its
     org's namespace label settings could not be read, or hold more rows than one read takes
-    (docs/architecture/labels.md): nothing was decided, so resend the call.
+    (docs/architecture/labels.md): nothing was decided, so resend the call. A labelled
+    memory write (`memory.set`, a `memory.bulk_set` entry written alone, an update, a
+    restore, a copy, a share of a kept row with `memory.update_by_id` and
+    `per_item_outcome: labelled`, its dry run too, a labelled row's disclosure by id, its
+    preview too, and a kept row's disclosure preview by its person to its own target while
+    `memory.set` is served that row) answers it so when the label sets of its target's
+    derived shadow, or a grant one of them or the write's own set names, could not be read
+    and the request's label scope does not read the write's own set: its pin guard cannot
+    tell whether the caller reads that set, so nothing was written, whatever pinned
+    memories the set holds. An update or a restore of a row whose label carries items
+    answers it so too where the request's check of the item sets could not be verified and
+    neither read nor refused that row's set.
 
     A write filed under a person's login handle (docs/architecture/labels.md) answers it
     when the directory's read of that handle ended at its bound with no handle that is
@@ -3024,7 +3066,14 @@ class BackendUnavailableError(LoomServerError):
     refusal is `retryable`. `person.remove` answers it with `reason: "erasure_unfinished"`
     and a 30 s wait when an erasure it started failed, or handed what was left to recovery
     near its deadline: the message names the erasure, whose receipt erasure.status reads,
-    and no namespace was released. Send the removal again; each step repeats harmlessly.
+    and the release after it did not run. It answers `reason: "removal_unfinished"` when
+    another of its steps did not finish: whether the caller reads one of the person's own
+    namespaces could not be read, its erasure failed or refused before it answered (with the
+    refusal's own wait, or 1 s), or the release of one of those namespaces, the second
+    revocation of their grants or read of their namespaces, or the revocation after the
+    releases did not finish; the message names the namespace to release and the revocation a
+    platform admin runs where either is needed. Send the removal again, for each spelling
+    the message names when it names them; each step repeats harmlessly.
 
     A call whose rate limiter failed answers it with `reason: "rate_limiter_unavailable"`
     and a 5 s wait while `ratelimit_on_error` refuses such calls (its default): nothing ran.
@@ -3125,20 +3174,22 @@ RUN_INCOMPLETE_NEXT_STEP = (
 class DerivationPendingError(BackendUnavailableError):
     """503 `BACKEND_UNAVAILABLE`, reason `derivation_pending`: what the write's label is
     built from could not be read (the record of the run's reads, the label state of a
-    namespace the write read, an item it names, a grant to everyone, a personal
-    collection's owner or the writer's reach on a namespace), so the write's label is
-    unknown and nothing was stored. Retryable after `retry_after_s`, but not when reads a
-    run lost hold it (`run_incomplete`): any content write, a bot's too, whose run, a run
-    it continues, the run it cites or its MCP session's run lost item reads, or read a
-    mirror while items may have gone unrecorded; and a person's write, into a namespace
-    that labels people's writes, whose run, a run it continues or the run it cites lost
-    reads. That one passes only from a new run that neither continues nor cites such a
-    run, and from a new MCP session when the session's own run lost them (its `next_step`,
-    `RUN_INCOMPLETE_NEXT_STEP`), so it carries no retry hint and is classed
-    `configuration`, which no SDK resends. A write held by its writer's reads within
-    `labels_token_run_window_s` that were not all recorded passes, from any run, only once
-    they have left that window: its retry hint is how long that may take (`held_s`), and
-    its `next_step` says so."""
+    namespace the write read, an item it names, a grant to everyone, a personal collection's
+    owner or the writer's reach on a namespace), so the write's label is unknown and nothing
+    was stored. Retryable after `retry_after_s`, but not when reads a run lost hold it
+    (`run_incomplete`): any content write, a bot's too, whose run, a run it continues, the
+    run it cites or its MCP session's run lost item reads, or read a mirror while items may
+    have gone unrecorded (a source's upload is refused as that one document instead, 422
+    `derived_from_mirror`, so its source's sync goes on); and a person's write, into a
+    namespace that labels people's writes, whose run, a run it continues or the run it cites
+    lost reads (a source's upload under the person rules is refused as that one document,
+    422 `derivation_required` with cause `run_incomplete`). That one passes only from a new
+    run that neither continues nor cites such a run, and from a new MCP session when the
+    session's own run lost them (its `next_step`, `RUN_INCOMPLETE_NEXT_STEP`), so it carries
+    no retry hint and is classed `configuration`, which no SDK resends. A write, a source's
+    upload among them, held by its writer's reads within `labels_token_run_window_s` that
+    were not all recorded passes, from any run, only once they have left that window: its
+    retry hint is how long that may take (`held_s`), and its `next_step` says so."""
 
     def __init__(
         self, message: str, *, run_incomplete: bool = False, held_s: int | None = None

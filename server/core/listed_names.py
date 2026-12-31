@@ -25,13 +25,6 @@ from urllib.parse import quote
 
 from server.core.invisible_chars import backslash_escape_invisible
 
-# The bytes of names an answer lists. A response head then fits one 4,096-byte page for an
-# answer that lists 2,046 bytes of unread names after 900 of the op's own unapplied fields:
-# measured with the headers the app and the ASGI server set on every answer, the
-# `Content-Encoding` and `Vary` of a compressed answer, and the transport's own at their
-# largest (`tests/unit/test_argument_names_listed.py`).
-_LISTED_NAME_BYTES = 2048
-
 
 def bounded_json_string_size(value: str, budget: int) -> int | None:
     """The value's escaped JSON size, or None if it cannot be echoed."""
@@ -45,26 +38,31 @@ def bounded_json_string_size(value: str, budget: int) -> int | None:
     return size if size <= budget else None
 
 
-# The ", " between echoed names, counted for each name.
+# The ", " between listed names.
 _NAME_SEPARATOR_BYTES = 2
 
-# The bytes of the longest list of names as it is written, one name alone included: the
-# last name of a list writes no separator.
-LISTED_BYTES = _LISTED_NAME_BYTES - _NAME_SEPARATOR_BYTES
+# The bytes of the longest list of names an answer lists, as it is written: the names and
+# the separators between them, one name alone included. A response head then fits one
+# 4,096-byte page for an answer that lists 2,046 bytes of unread names after 900 of the
+# op's own unapplied fields: measured with the headers the app and the ASGI server set on
+# every answer, the `Content-Encoding` and `Vary` of a compressed answer, and the
+# transport's own at their largest (`tests/unit/test_argument_names_listed.py`).
+LISTED_BYTES = 2046
 
 
 def names_fit(names: Iterable[str]) -> bool:
-    """Whether `names` can be listed: none is empty, each encodes as UTF-8, and together
-    they stay within `_LISTED_NAME_BYTES`, a name counted as the longer of its escaped JSON
-    form and its percent-encoded header form. An empty name has no header form: a header
-    of it alone is no header. It reads no name after the first that does not fit."""
-    budget = _LISTED_NAME_BYTES
+    """Whether `names` can be listed: none is empty, each encodes as UTF-8, and written
+    with the separators between them they stay within `LISTED_BYTES`, a name counted as the
+    longer of its escaped JSON form and its percent-encoded header form. An empty name has
+    no header form: a header of it alone is no header. It reads no name after the first
+    that does not fit."""
+    budget = LISTED_BYTES
     for name in names:
-        size = bounded_json_string_size(name, budget - _NAME_SEPARATOR_BYTES) if name else None
+        size = bounded_json_string_size(name, budget) if name else None
         if size is None:
             return False
         size = max(size, len(quote(name, safe="")))
-        if size > budget - _NAME_SEPARATOR_BYTES:
+        if size > budget:
             return False
         budget -= size + _NAME_SEPARATOR_BYTES
     return True
@@ -176,10 +174,14 @@ def quoted_names(names: Iterable[Any]) -> str | None:
     it, with `, ` between them. None when one of them is written `NAME_NOT_SHOWN`, when
     they cannot be listed together (`names_fit`) or when the list as written is past the
     bound `quoted_name` holds one name to: names are listed together or not at all, and
-    an answer that cannot list them counts them."""
+    an answer that cannot list them counts them. Names that cannot be listed together are
+    not quoted."""
     named = list(names)
+    # A value that is no string is written `NAME_NOT_SHOWN`, and `names_fit` reads strings.
+    if not all(isinstance(name, str) for name in named) or not names_fit(named):
+        return None
     quoted = [quoted_name(name) for name in named]
-    if NAME_NOT_SHOWN in quoted or not names_fit(named):
+    if NAME_NOT_SHOWN in quoted:
         return None
     listed = ", ".join(quoted)
     fits = len(listed.encode()) <= LISTED_BYTES
