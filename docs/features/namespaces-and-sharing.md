@@ -813,8 +813,9 @@ label](../architecture/labels.md#default-label) and every label and removal the 
 ([labels](../architecture/labels.md#lapsed-removals)). A copy keeps the source's type and tags, so a copy of a
 decision's, requirement's, hypothesis's or experiment's row, or of one tagged a decision, whose label names a namespace
 or a person is refused 422 `label_too_wide` with `detail.cause` `record`: such a row is stored in its namespace, beside
-its typed record ([typed records](../architecture/labels.md#typed-records)). The Python SDK reaches it through
-`agent.client`:
+its typed record ([typed records](../architecture/labels.md#typed-records)). So is a copy of any row not kept for one
+person whose label stores it apart to a `target_key` that holds such a row you read: copy it under another key, one
+that holds no such row. The Python SDK reaches it through `agent.client`:
 
 ```python
 from loom import Agent

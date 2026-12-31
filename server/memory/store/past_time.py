@@ -931,15 +931,16 @@ def fenced_and(
     users: Sequence[str], params: dict[str, Any], *, label: LabelScope, namespace: str
 ) -> str:
     """The predicate that leaves out what the fence of a user erasure drops
-    (`app.past_time.Fence.drops`): the versions of `users`, lowercased
-    (`sql.unfenced_user_sql`), and every key of the namespace that holds a version a
-    consolidation wrote, which may hold any user's text, whatever version a reader may
-    see. Its parameters are set in `params`, which name the org; the namespace is the
-    caller's `/*key*/`, the names alone of its label condition (`label_scope.fill`), less
-    the kept sets of `label`, the request's label scope of `namespace`, that the request
-    does not read (`label_scope.unkept_and`): the read by key judges the versions it read,
-    which leave out another person's kept versions, so a consolidated one of those drops
-    no key here either. Empty for no user, which binds none of those parameters."""
+    (`app.past_time.Fence.drops`): the versions of `users`, which the fence lowercases,
+    through the term `sql.unfenced_user_sql`; and every key of the namespace that holds a
+    version a consolidation wrote, which may hold any user's text, whatever version a
+    reader may see. Its parameters are set in `params`, which name the org; the namespace
+    is the caller's `/*key*/`, the names alone of its label condition
+    (`label_scope.fill`), less the kept sets of `label`, the request's label scope of
+    `namespace`, that the request does not read (`label_scope.unkept_and`): the read by
+    key judges the versions it read, which leave out another person's kept versions, so a
+    consolidated one of those drops no key here either. Empty for no user, which binds
+    none of those parameters."""
     if not users:
         return ""
     params["fenced"] = list(users)
