@@ -1338,6 +1338,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "a narrowing's read of every memory version of an extractor's decision key, whatever "
         "its labels, which tells a writer's own edit from the extractor's text: it serves no row"
     ),
+    "server.memory.store.decision_moves:key_citations": (
+        "a narrowing's read of what every memory version of an extractor's decision key at "
+        "the mirror cites, whatever its labels, which tells a mining's review records from a "
+        "copy's: it serves no row"
+    ),
     **dict.fromkeys(
         (
             "server.memory.store.decision_moves:keys_of_ids",

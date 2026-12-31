@@ -18,8 +18,10 @@ prefix change). It prints:
      "replica_noncurrent_left": 0}
 
 `bound` is the receipt's `gone_by` for the bucket's earlier versions, or `completed_at`
-when its record says the bucket keeps none to wait for (`not_versioned`, or no expiry and
-none left at the census). A receipt without that record names no bound, and nothing is
+when its record says the bucket keeps none to wait for (`not_versioned`, or no expiry: a
+saga that leaves an earlier version on such a bucket fails, so a completed one left none).
+The record's counts are not read, since the receipt withholds them from a caller with a
+principal (`counts_withheld`). A receipt without that record names no bound, and nothing is
 measured: `copies_reached` is null when a run of an older build ended the saga, and `[]`
 on a mirror's receipt read by anyone but a platform admin. An original a legal hold keeps
 stays: the scope's holds are read as the erasure's census reads them
@@ -83,15 +85,15 @@ def _when(value: str) -> datetime:
 
 
 def _bound(record: dict[str, Any] | None, completed: datetime) -> datetime | None:
-    """When the scope's earlier versions are gone at the latest, from the receipt's record
-    of them: its `gone_by`, or `completed` for a bucket that keeps none to wait for; None
-    when the receipt names no bound."""
+    """When a completed erasure's earlier versions are gone at the latest, from the
+    receipt's record of them: its `gone_by`, or `completed` for a bucket that keeps none to
+    wait for, unversioned or without a noncurrent expiry (where an earlier version left
+    fails the saga); None when the receipt names no bound."""
     if record is None:
         return None
     if record.get("gone_by"):
         return _when(record["gone_by"])
-    note = record.get("note")
-    if note == "not_versioned" or (note == "no_noncurrent_expiry" and record.get("residue") == 0):
+    if record.get("note") in ("not_versioned", "no_noncurrent_expiry"):
         return completed
     return None
 

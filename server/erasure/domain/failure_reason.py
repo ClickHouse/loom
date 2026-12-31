@@ -104,6 +104,9 @@ def _uncounted_one(reason: str) -> str:
 # The subject field of each audit event that carries an erasure's failure reason. A
 # build before the error-kind rule wrote the driver's text there.
 _REASON_FIELDS = {"erasure.failed": "error", "erasure.abandoned": "last_error"}
+# The audit events whose subject carries a saga's counts: a completed one's steps' rows,
+# census and stores reached, a failed or abandoned one's residue.
+_COUNTED_EVENTS = frozenset({"erasure.completed", *_REASON_FIELDS})
 
 
 def caller_audit_subject(
@@ -116,6 +119,7 @@ def caller_audit_subject(
     names_admins: bool = False,
     counted_sources: frozenset[str] = frozenset(),
     withhold_items: bool = False,
+    reads_counts: bool = False,
 ) -> str:
     """An audit row's subject as `audit.list`, `erasure.export` and a snapshot's audit
     tail return it: without the labels of the rows it names (`audit_label.without_labels`;
@@ -159,8 +163,16 @@ def caller_audit_subject(
     `readable_names`, which for these rows are the ones the caller's read of the whole
     org shows, and counts the others (`audit_naming.Naming.org_read`). A group edit's
     subject, and a trunk access change's, names only the namespaces in
-    `listed_namespaces` and counts the others (`scoped_audit_subject`). Each default
-    withholds."""
+    `listed_namespaces` and counts the others (`scoped_audit_subject`).
+
+    An erasure's `erasure.completed`, `erasure.failed` and `erasure.abandoned` subjects
+    keep its counts only for a caller who `reads_counts`, one with no principal (auth off,
+    a host command), from whom no row is hidden, and a completed saga's also for a caller
+    with one where its scope keeps them (`receipts.counts_withheld`). For any other the
+    subject is cut as its receipt is (`receipts.uncounted`): no step's rows, census, rows
+    or residue of a store reached, residue count or residue failure counts. A failed or an
+    abandoned saga's subject names no scope, so a caller with a principal reads it without
+    them whatever the scope. Each default withholds."""
     subject = without_labels(subject)
     if withhold_items:
         subject = without_items(subject)
@@ -172,19 +184,35 @@ def caller_audit_subject(
         return scoped_label_subject(subject, readable_names, admins=names_admins)
     if event_type in NAMING_EVENTS:
         return scoped_naming_subject(event_type, subject, readable_names, org)
-    field = _REASON_FIELDS.get(event_type)
-    if field is None:
+    if event_type not in _COUNTED_EVENTS:
         return subject
     try:
         parsed = json.loads(subject)
     except ValueError:
         return subject
-    if not isinstance(parsed, dict) or not isinstance(parsed.get(field), str):
+    if not isinstance(parsed, dict):
         return subject
-    cut = shown_reason(parsed[field])
-    if cut == parsed[field]:
-        return subject
-    return json.dumps({**parsed, field: cut}, sort_keys=True)
+    cut = _counted_subject(event_type, parsed, reads_counts=reads_counts)
+    field = _REASON_FIELDS.get(event_type)
+    if field is not None and isinstance(cut.get(field), str):
+        cut = {**cut, field: shown_reason(cut[field])}
+    return subject if cut == parsed else json.dumps(cut, sort_keys=True)
+
+
+def _counted_subject(
+    event_type: str, parsed: dict[str, Any], *, reads_counts: bool
+) -> dict[str, Any]:
+    """An erasure audit row's subject with its counts for a caller who `reads_counts`, or
+    where a completed saga's scope keeps them for a caller with a principal; without them
+    otherwise (`caller_audit_subject`)."""
+    from server.erasure.domain import receipts  # it imports this module
+
+    if event_type == "erasure.completed":
+        scope_type = str(parsed.get("scope_type") or "")
+        withheld = receipts.counts_withheld(scope_type, caller=not reads_counts)
+    else:
+        withheld = not reads_counts
+    return receipts.uncounted(parsed) if withheld else parsed
 
 
 def kept_as_stored(stored: str, answered: str) -> str:

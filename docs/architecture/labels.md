@@ -948,7 +948,13 @@ request's org-wide scope leaves rows out; otherwise that one scope keeps them al
 caller with nothing to leave out in its org sends no label column and loads no other
 scope. `id_liveness.live_or_merged` matches each head `live_heads` returns to the id asked
 under the head's target (`naming.target_of`), so an id whose head the derived shadow holds
-reads live while the scope admits that head.
+reads live while the scope admits that head. It reads under the request's scope less the
+versions a publication request lets in (`label_scope.without_requested`), and a skill's
+evidence state (`evidence_states.memory_states`) reads the head it resolves under the same
+scope (`reads.heads_by_ids`), so a labelled memory the scope reads answers its own state
+and one it leaves out reads `gone`, with the statements of a memory no row holds. A shadow
+head's contradiction is read from the corrections of its target, where a session records
+them, and its marks are answered for the pair asked.
 
 The conflict check, the dedupe reads and the pinned-peer statement take the condition too,
 so a write is judged only against the rows its caller may read, and a hidden row reads as
@@ -1500,13 +1506,18 @@ statement figures in its ledger row, as one of a file no row names does; in an o
 labelled row both keep them. The read of the file's links to code beside them
 (`for_file._linked`) holds the figures back by the scope of the namespaces it reads and the
 org, before it reads (`request_work.withhold_store_parts_under`): under a scope whose
-condition reads a label column, and in an org that may hold a labelled row. The
-link table carries no label column and sorts by code path before memory namespace, so
+condition reads a label column, and in an org that may hold a labelled row, since whether
+the heads read after it runs follows the links it finds. Its own statement counts in none
+of the request's figures, in any org (`ch.uncounted_in_request`). The link table carries no
+label column and sorts by code path, then by symbol, before memory namespace, so
 `code_links.for_paths` reads the links of every memory namespace linked to the file, a
 shadow's and those of namespaces the caller cannot reach among them: its namespace term
-prunes nothing inside the path's granules. As with the neighbouring namespace above, in an
-org with no labelled row nothing holds those figures back, and the statement's rows and
-bytes grow with the links other namespaces' rows hold to the file.
+prunes nothing inside the path's granules, and the statement's rows and bytes grow with the
+links other namespaces' rows hold to the file. So a `memory.for_file` reports the same
+statement count, rows and bytes whether or not another namespace's rows link to the file;
+only the request's time (`app` and `handler` in `Server-Timing`, the ledger row's latency)
+grows with the links the read takes. An operator finds the links read in
+`system.query_log` under the op's name, with no request id.
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
@@ -8357,6 +8368,18 @@ reaches it. `erasure.status` answers the count as `derived_outside_scope`. An or
 later erasure of the name erases those rows. A rerun recomputes the same rows whatever
 merged since, and the residue census counts the scope alone, since those rows live outside
 it.
+
+An erasure's counts take rows no reader is served whole: the shadow's rows of every label
+set, which each namespace and user step deletes and each census counts, the reached rows
+`derived_outside_scope` counts, the shadow's documents a legal hold keeps, and the org's
+idempotency and transfer rows. So a caller with a principal reads a namespace,
+namespace-list or user erasure's receipt without its counts, and every reader a session
+erasure's, decided by the scope and the caller before any count is read
+(`receipts.counts_withheld`, which withholds for a scope it does not name). The answer sets
+`counts_withheld`, the request that runs the saga holds its store figures back, and the
+audit rows of those scopes are cut as such a caller reads them ([counts
+withheld](../features/memory/retention-and-erasure.md#counts-withheld)). With auth off no
+reader is hidden a row, and the counts stay.
 
 `namespace.delete`, which keeps the data for a restore, moves no incarnation. A user
 erasure deletes the label sets that hold a person entry of the user, plain, kept or in a

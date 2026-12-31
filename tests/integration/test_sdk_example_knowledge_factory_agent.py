@@ -6,6 +6,7 @@ Skips without LOOM_BASE_URL."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shlex
 import sys
@@ -16,6 +17,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._resources import past_rate_limit
 from tests.integration.test_sdk_example_knowledge_factory import OWN, TEAM, Setup, read
 from tests.knowledge_factory_example import EXAMPLE, comparable, load_example
@@ -138,7 +140,14 @@ async def test_cleanup_after_an_agent_run_leaves_nothing(
     code, record = await agent_run.cleanup(example)
     assert (code, record["cleanup"]) == (0, "completed")
     assert [e["namespace"] for e in record["erasures"]] == [TEAM, OWN]
-    assert all((e["status"], e["residue_count"]) == ("completed", 0) for e in record["erasures"])
+    # The tokens are answered without counts, which each entry records; each erasure's
+    # ledger row holds a census that found nothing.
+    assert all(
+        (e["status"], e["counts_withheld"], e["residue_count"]) == ("completed", True, None)
+        for e in record["erasures"]
+    )
+    for e in record["erasures"]:
+        assert await asyncio.to_thread(erasure_counts.nothing_left, None, e["erasure_id"]), e
     # The cleanup keeps the run's own record, with what each turn's command answered.
     assert record["mode"] == "agent" and record["stages"] == result["stages"]
     definition = {"agent": "-", "memory_key": example.DEFINITION_KEY}
