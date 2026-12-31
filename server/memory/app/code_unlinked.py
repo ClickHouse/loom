@@ -149,7 +149,7 @@ async def unlinked(
     # row lives in: a served row of the namespace's derived shadow under the shadow's.
     with derived_once():  # each memory is asked for its trunk, and the gate for each trunk
         named = {
-            store.place_of(h): code_namespace_for(
+            store.stored_at(h): code_namespace_for(
                 org, str(h["namespace"]), list(h.get("tags") or [])
             )
             for h in heads
@@ -159,18 +159,18 @@ async def unlinked(
     for h in heads:
         of_name[str(h["namespace"])].append(h)
     in_reach = sorted({mid for (_, mid), c in named.items() if c in readable})
-    made = store.by_place(await store.link_states(org, sorted(of_name), in_reach))
+    made = store.by_stored(await store.link_states(org, sorted(of_name), in_reach))
     # The pass's progress, read once it is asked about: under Postgres one per namespace.
     passed: _Pass | None = None
     revisions: dict[str, _Revisions] = {}
     for h in heads:
-        cns = named[store.place_of(h)]
+        cns = named[store.stored_at(h)]
         row = {"memory_key": str(h["memory_key"]), "memory_id": str(h["mid"])}
         if cns not in readable:
             out[NO_REPOSITORY].append(row)
             continue
         want = memory_inputs(h, cns)
-        mine = [a for a in made.get(store.place_of(h), []) if a["inputs_hash"] == want]
+        mine = [a for a in made.get(store.stored_at(h), []) if a["inputs_hash"] == want]
         if any(a["state"] != "pending" for a in mine):
             continue  # linked
         if mine:

@@ -183,14 +183,14 @@ async def _event_flags(org: str, rows: Sequence[Mapping[str, Any]]) -> dict[int,
     refs = [
         r
         for r in await store.cued_for_memories(org, sorted(inputs_of))
-        if r["cue"] in CUE_CLASSES and r["inputs_hash"] == inputs_of.get(link_store.place_of(r))
+        if r["cue"] in CUE_CLASSES and r["inputs_hash"] == inputs_of.get(link_store.stored_at(r))
     ]
     if not refs:
         return {}
     readable = await readable_namespaces(org, {str(r["code_namespace"]) for r in refs})
     refs = [r for r in refs if r["code_namespace"] in readable]
     items = await item_states_of(org, refs)
-    refs_of = link_store.by_place(refs)
+    refs_of = link_store.by_stored(refs)
     flags: dict[int, EventFlag] = {}
     for i, (mid, ns, _, inputs) in candidates.items():
         mine = refs_of.get((ns, mid), [])
@@ -247,7 +247,7 @@ async def marked_memories(
 
     # Each memory's refs whose item closed after its text was written, newest event
     # first, and the memories by their newest such event. The heads decide the rest.
-    by_memory = link_store.by_place(r for r in refs if closed_after_write(r, _item_of(items, r)))
+    by_memory = link_store.by_stored(r for r in refs if closed_after_write(r, _item_of(items, r)))
     candidates = [
         sorted(rs, key=lambda r: _event_at(r, items), reverse=True) for rs in by_memory.values()
     ]
@@ -259,11 +259,11 @@ async def marked_memories(
         heads = await link_store.heads_by_identity(
             org, [link_store.linked_memory(rs[0]) for rs in page], scope=scope
         )
-        head_at = {link_store.place_of(h): h for h in heads}
+        head_at = {link_store.stored_at(h): h for h in heads}
         with derived_once():  # each head is asked for its trunk
             # `walked`: the candidates read so far, this one included
             for walked, rs in enumerate(page, start + 1):
-                head = head_at.get(link_store.place_of(rs[0]))
+                head = head_at.get(link_store.stored_at(rs[0]))
                 if head is None or (where is not None and not where(head)):
                     continue
                 now = inputs_now(org, head)

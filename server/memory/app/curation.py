@@ -1792,12 +1792,12 @@ async def _live_link_inputs(org: str, head: MemoryRow | None) -> str:
 
     if head is None:
         return ""
-    # in the head shape the link worker hashes, so the two can only agree; at its place
-    place = (head.namespace, str(head.memory_id))
+    # in the head shape the link worker hashes, so the two can only agree; where it is stored
+    at = (head.namespace, str(head.memory_id))
     rows = [
         h
         for h in await code_links.memory_heads(org, [head.memory_id])
-        if code_links.place_of(h) == place
+        if code_links.stored_at(h) == at
     ]
     return inputs_now(org, rows[0]) if rows else ""
 

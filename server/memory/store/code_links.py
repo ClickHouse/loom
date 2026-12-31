@@ -1045,30 +1045,32 @@ def linked_memory(a: Mapping[str, Any]) -> LinkedMemory:
     )
 
 
-# Where the link table tells a memory apart: the name it is stored under, then its id. The
-# sort keys of the links and the refs hold no writer, user, session or key, so the rows of
-# one id under one name (a copy restored into the namespace under another agent) share
-# their links, while a person's kept version in the derived shadow holds its own.
-MemoryPlace = tuple[str, str]
+# Where the link table tells a memory's rows apart: the name a row is stored under, then
+# its id. The sort keys of the links and the refs hold no writer, user, session or key, so
+# the rows of one id under one name (a copy restored into the namespace under another
+# agent) share their links, while a person's kept version in the derived shadow holds its
+# own.
+StoredAt = tuple[str, str]
 
 
-def place_of(row: Mapping[str, Any]) -> MemoryPlace:
-    """The place of a link or a ref (its `memory_id`), or of a stored row (its `mid`)."""
+def stored_at(row: Mapping[str, Any]) -> StoredAt:
+    """The (namespace, memory id) a link or a ref (its `memory_id`), or a stored row (its
+    `mid`), is stored at."""
     return str(row["namespace"]), str(row["mid"] if "mid" in row else row["memory_id"])
 
 
-def by_place[R: Mapping[str, Any]](rows: Iterable[R]) -> dict[MemoryPlace, list[R]]:
-    """`rows` by their place (`place_of`)."""
-    out: dict[MemoryPlace, list[R]] = defaultdict(list)
+def by_stored[R: Mapping[str, Any]](rows: Iterable[R]) -> dict[StoredAt, list[R]]:
+    """`rows` by where they are stored (`stored_at`)."""
+    out: dict[StoredAt, list[R]] = defaultdict(list)
     for r in rows:
-        out[place_of(r)].append(r)
+        out[stored_at(r)].append(r)
     return out
 
 
-def other_place(place: MemoryPlace) -> MemoryPlace:
-    """The place of the same id under the other name of its namespace: a target's derived
-    shadow, or a shadow's target."""
-    namespace, mid = place
+def other_name(at: StoredAt) -> StoredAt:
+    """The same id under the other name of its namespace: a target's derived shadow, or a
+    shadow's target."""
+    namespace, mid = at
     [other] = (n for n in naming.key_names(namespace) if n != namespace)
     return other, mid
 
@@ -1252,8 +1254,8 @@ async def link_states(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The live links of these memories of `namespaces`, the names their rows live in (a
-    shadow row's links carry the shadow's), each as its `namespace` and `mid`, its place
-    (`place_of`), code_namespace, qualified_name, state and inputs_hash."""
+    shadow row's links carry the shadow's), each as its `namespace` and `mid` (where it is
+    stored, `stored_at`), code_namespace, qualified_name, state and inputs_hash."""
     if not memory_ids:
         return []
     return await query_all_sliced(

@@ -95,7 +95,7 @@ from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
 
 if TYPE_CHECKING:
-    from server.memory.store.code_links import LinkRow, MemoryPlace
+    from server.memory.store.code_links import LinkRow, StoredAt
 
 log = logging.getLogger(__name__)
 
@@ -195,7 +195,7 @@ ORDER BY has(tags, '{CONSTRAINT_TAG}') DESC, pinned DESC, confidence DESC, updat
 _ORDER = f"{_ORDER_BY}LIMIT {{lim:UInt32}}\n"
 # The tail of a read's statement: which of its namespaces' rows it keeps, their order and
 # their limit. `_naming_file` keeps those naming the file; this, those its code links name,
-# each by the name it is stored under and its id (`code_links.place_of`): a person's kept
+# each by the name it is stored under and its id (`code_links.stored_at`): a person's kept
 # version in the derived shadow holds the id of the row beside it, and links of its own.
 _LINKED = f"  AND (namespace, memory_id) IN {{linked:Array(Tuple(String, UUID))}}{_ORDER}"
 # Rows that name no repository, or one the request's `repo:` tags name.
@@ -1242,7 +1242,7 @@ async def _rows_for(
     namespace: str,
     path: str,
     tags: list[str],
-    linked: asyncio.Task[dict[MemoryPlace, list[LinkRow]] | None],
+    linked: asyncio.Task[dict[StoredAt, list[LinkRow]] | None],
     *,
     line: ServeLine,
     whole_only: bool = False,
@@ -1252,7 +1252,7 @@ async def _rows_for(
     requested: bool = True,
 ) -> list[dict[str, Any]]:
     """One namespace's rows on `line` naming the file or linked to code still in it
-    (`linked`: place -> its links here, read alongside the files match; None when that
+    (`linked`: name and id -> its links here, read alongside the files match; None when that
     read failed), each with the namespace it is stored under (`_select`), those links
     (`links`), their worst state and the commit that put it there.
     `whole_only` keeps decisions and constraints only (the rows printed whole);
@@ -1283,13 +1283,13 @@ async def _rows_for(
     links_of = read or {}
     if include_source_links:
         # A restored copy can retain an ID without owning the original link.
-        links_of = {place: links for place, links in links_of.items() if place[0] == namespace}
-    places = _shown_places(links_of)
+        links_of = {at: links for at, links in links_of.items() if at[0] == namespace}
+    shown = _shown_at(links_of)
     # a hot file's links are bound a slice at a time; the best of the files match and
     # of each slice's own top `lim` are the namespace's
-    if places:
+    if shown:
         found = found + await query_all_sliced(
-            ch, _namespace_sql(names, _LINKED), params | {"linked": places}, "linked"
+            ch, _namespace_sql(names, _LINKED), params | {"linked": shown}, "linked"
         )
     unique = {
         (
@@ -1305,7 +1305,7 @@ async def _rows_for(
     }
     out = []
     for r in sorted(unique.values(), key=_order_key):
-        links = links_of.get(code_links.place_of(r), [])
+        links = links_of.get(code_links.stored_at(r), [])
         source_links = []
         if include_source_links:
             links = [
@@ -1405,10 +1405,10 @@ async def _documents(input: MemoryForFileInput, path: str) -> covering.HookDocum
 
 async def _linked(
     input: MemoryForFileInput, path: str, nss: list[str]
-) -> dict[MemoryPlace, list[LinkRow]] | None:
-    """Each place (`code_links.place_of`) -> the links of the `nss` memories there to code
-    in `path`, read from the trunk links of the repository the call is about
-    (`_request_trunks`). None named: no links. None when the read failed."""
+) -> dict[StoredAt, list[LinkRow]] | None:
+    """(namespace, memory id) (`code_links.stored_at`) -> the links of the `nss` memories
+    stored there to code in `path`, read from the trunk links of the repository the call is
+    about (`_request_trunks`). None named: no links. None when the read failed."""
     from server.memory.app.code_link_reads import current_links, readable_namespaces
 
     try:
@@ -1424,13 +1424,15 @@ async def _linked(
         degradations.partial("memory.for_file", "code_links_dropped", e)
         log.debug("memory.for_file: code links skipped: %s", e)
         return None
-    return code_links.by_place(a for a in links if a["code_namespace"] in seen)
+    return code_links.by_stored(a for a in links if a["code_namespace"] in seen)
 
 
-def _shown_places(links_of: dict[MemoryPlace, list[LinkRow]]) -> list[MemoryPlace]:
-    """The places whose links bring their rows into the read: all but those whose every
-    link is `missing`."""
-    return sorted(p for p, links in links_of.items() if {a["state"] for a in links} != {"missing"})
+def _shown_at(links_of: dict[StoredAt, list[LinkRow]]) -> list[StoredAt]:
+    """The (namespace, memory id) of each row its links bring into the read: all but those
+    whose every link is `missing`."""
+    return sorted(
+        at for at, links in links_of.items() if {a["state"] for a in links} != {"missing"}
+    )
 
 
 async def _readable_extras(input: MemoryForFileInput) -> list[str]:
@@ -1624,17 +1626,17 @@ async def _read_own(
         links_of = links or {}
         # a hot file's links are bound a slice at a time
         found = found + await query_all_sliced(
-            ch, _own_sql(names, _LINKED), params | {"linked": _shown_places(links_of)}, "linked"
+            ch, _own_sql(names, _LINKED), params | {"linked": _shown_at(links_of)}, "linked"
         )
     rows = []
     # One row a key in a namespace (`_namespace_of`), the best first, as the request's own
     # rows are told apart; a copy restored into another namespace keeps its id, and a
-    # row's links are those of its place.
+    # row's links are those stored at its name and id.
     best: dict[tuple[str, str], dict[str, Any]] = {}
     for r in sorted(found, key=_order_key):
         best.setdefault((_namespace_of(r), str(r["memory_key"])), r)
     for r in best.values():
-        held = links_of.get(code_links.place_of(r), [])
+        held = links_of.get(code_links.stored_at(r), [])
         rows.append(
             r
             | {

@@ -2548,27 +2548,30 @@ changed](#called-code-that-changed) and runs the policies
 ([following code](living-documents.md#following-code)).
 
 A link stores the name its row is stored under and the memory id, and every read and
-pass that joins links to memory heads matches them on that pair, the row's place
-(`store.code_links.place_of`). A person's kept version in the derived shadow holds the
+pass that joins links to memory heads matches them on that pair
+(`store.code_links.stored_at`). A person's kept version in the derived shadow holds the
 shared row's id and, with the same text, files, repository and user, the same inputs hash,
 and keeps links of its own. `memory.get`, `memory.list`, `memory.bulk_get`,
 `memory.get_by_id` and `memory.for_file` serve the code state of each row they read from
-the links of its place alone, a symbol's lessons and the path lessons take a served row's
-state and times from them, and a pass over a rewritten or deleted row writes or
-tombstones the links of its place and leaves those of the other name as they are. A
-relabel in place keeps the place, so the links stay. A served row with no link under its
-name, whose id holds live links under the other name of its namespace all made from the
-same inputs (a row moved there with its text, a write into the derived shadow or a
-declassification back to the target, or a kept version written with the shared row's
-text), takes copies of those links with their state, baseline, `changed_since` and changed
-callees, left uncovered so the follow engine checks them at the next head; the pass over
-a moved row's tombstone drops the old ones. A row moved with another text is linked anew.
-The backfill reads rows by identity, so it can read a moved row's tombstone first: the old
-links go, and the moved row is linked anew. Two rows of one id under one name, a copy
-restored into the namespace under another agent, share the links of that place, since
-the sort keys of `memory_code_links` and `memory_event_refs` hold no writer, user,
-session or key: both rows read those links, and a pass over either writes them. Telling
-them apart needs those keys to hold the row's identity.
+the links stored at its name and id alone, a symbol's lessons and the path lessons take a
+served row's state and times from them, and a pass over a rewritten or deleted row writes
+or tombstones those links and leaves the other name's as they are. A relabel in place
+keeps the name, so the links stay. A served row with no link under its name, whose id
+holds live links under the other name of its namespace all made from the same inputs (a
+row moved there with its text, a write into the derived shadow or a declassification back
+to the target, or a kept version written with the shared row's text), takes copies of
+those links with their state, baseline, `changed_since` and changed callees. Each copy
+takes a fresh version, so it outlasts the tombstone of an earlier copy at its key, and is
+left uncovered so the follow engine checks it at the next head; the pass reads the row
+again after the insert, as it does a row it links, and links a text rewritten meanwhile.
+The pass over a moved row's tombstone drops the old links. A row moved with another text
+is linked anew. The backfill reads rows by identity, so it can read a moved row's
+tombstone first: the old links go, and the moved row is linked anew. Two rows of one id
+under one name, a copy restored into the namespace under another agent, share the links
+stored there, since the sort keys of `memory_code_links` and `memory_event_refs` end at
+the namespace and the id, with no writer, user, session or key: both rows read those
+links, and a pass over either writes them. Telling them apart needs those keys to hold the
+row's identity.
 
 `memory_code_links` calls the model only under a namespace's `revise` policy. It is the
 one worker that revises a memory's text unasked: when a link follows a definition

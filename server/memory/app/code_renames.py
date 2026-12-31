@@ -255,7 +255,7 @@ async def _relinked(
     cns = links[0]["code_namespace"]
     revised["inputs"] = code_link_reads.memory_inputs(revised, cns)
     made, gone, unparsed = await code_links.link_each(
-        org, cns, [revised], {store.place_of(revised): list(links)}, files
+        org, cns, [revised], {store.stored_at(revised): list(links)}, files
     )
     if unparsed:
         raise code.ParseFailed(unparsed[0][1], "did not parse")

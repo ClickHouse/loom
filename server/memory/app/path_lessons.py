@@ -40,7 +40,7 @@ from server.memory.domain.lemmatize import snowball_stem_tokens
 from server.memory.domain.recall import query_tokens
 from server.memory.domain.use_guidance import UseGuidance, at_code_state
 from server.memory.store import code_links
-from server.memory.store.code_links import MemoryPlace
+from server.memory.store.code_links import StoredAt
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -273,11 +273,12 @@ async def _confirmed_omissions(
     focused: set[str],
     timeout_s: float | None,
     source: SourceSpans | None,
-) -> set[tuple[str, MemoryPlace]]:
+) -> set[tuple[str, StoredAt]]:
     """Path reads miss pending links. Check only the rows being considered for omission,
-    each (path, place) by the links of its place (`code_links.place_of`)."""
+    each (path, row) by the links stored at the row's name and id
+    (`code_links.stored_at`)."""
     omitted = {
-        (path, code_links.place_of(hit))
+        (path, code_links.stored_at(hit))
         for path, hit in candidates
         if path in focused
         and hit.get("memory_id")
@@ -291,25 +292,24 @@ async def _confirmed_omissions(
     except Exception as error:  # noqa: BLE001 — without confirmation, keep the lessons
         logger.debug("Scope check unavailable for code lessons: %s", type(error).__name__)
         return set()
-    resolved: dict[tuple[str, MemoryPlace], list[str]] = defaultdict(list)
-    uncertain: set[MemoryPlace] = set()
+    resolved: dict[tuple[str, StoredAt], list[str]] = defaultdict(list)
+    uncertain: set[StoredAt] = set()
     for link in links:
         if link["code_namespace"] != trunk_ns:
             continue
-        place = code_links.place_of(link)
+        at = code_links.stored_at(link)
         if not link["complete"] or not code_change.located(link):
-            uncertain.add(place)
+            uncertain.add(at)
         elif source is not None and not source.excludes(
             link["path"], link["checked_commit"], link["start_line"], link["end_line"]
         ):
-            uncertain.add(place)
+            uncertain.add(at)
         else:
-            resolved[(link["path"], place)].append(link["qualified_name"])
+            resolved[(link["path"], at)].append(link["qualified_name"])
     return {
-        (path, place)
-        for path, place in omitted
-        if place not in uncertain
-        and _outside_scope(resolved.get((path, place), []), path, symbols[path])
+        (path, at)
+        for path, at in omitted
+        if at not in uncertain and _outside_scope(resolved.get((path, at), []), path, symbols[path])
     }
 
 
@@ -409,7 +409,7 @@ async def lessons_for_paths(
         key = (label_scope.present(str(hit["namespace"])), str(hit["memory_key"]))
         if key in seen:
             continue
-        if hit.get("memory_id") and (path, code_links.place_of(hit)) in omitted:
+        if hit.get("memory_id") and (path, code_links.stored_at(hit)) in omitted:
             left.add(key)
             continue
         stale = str(hit.get("memory_id")) in superseded

@@ -1,11 +1,12 @@
-"""A memory's code links are joined to the stored row they were made from by its place:
-the name the row is stored under and its memory_id, which the link table's sort key holds
-(`store.place_of`). A shared row and a person's kept version in the derived shadow hold
+"""A memory's code links are joined to the stored row they were made from by where it is
+stored: the name the row is stored under and its memory_id, which the link table's sort
+key holds (`store.stored_at`). A shared row and a person's kept version in the derived shadow hold
 one memory_id with the same text, files, repository and user, so the same inputs hash.
 Each two-worlds test reads a world with the shared row's links alone and one with the
 kept version's beside them: a reader served the shared row alone gets the same answer,
 and the worker makes the same writes, in both. A copy restored into the namespace under
-another agent is at the shared row's place, so the two share one set of link rows."""
+another agent is stored at the shared row's name and id, so the two share one set of link
+rows."""
 
 from __future__ import annotations
 
@@ -84,11 +85,11 @@ def _head(who: dict[str, str], **over: Any) -> dict[str, Any]:
 # ---- memory.get: the code state of the row a read serves ----------------------------------
 
 
-def _served_row() -> Any:
+def _served_row(who: dict[str, str]) -> Any:
     return _hydrate(
         {
             "org": "o",
-            **_SHARED,
+            **who,
             "memory_id": _MID,
             "memory_type": "semantic",
             "value": '"v"',
@@ -123,8 +124,9 @@ def _code_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(code_state, "code_namespace_for", lambda org, ns, tags: _CNS)
 
 
-async def _get_state() -> Any:
-    states = await code_state.read_states("memory.get", "o", [_served_row()], within_s=None)
+async def _get_state(who: dict[str, str] = _SHARED) -> Any:
+    """`memory.get`'s code state of the row `who` names."""
+    states = await code_state.read_states("memory.get", "o", [_served_row(who)], within_s=None)
     return {
         mid: (s.code_state, s.changed_since, [(a["path"], a["state"]) for a in s.links])
         for mid, s in states.items()
@@ -204,8 +206,8 @@ async def _symbol_lessons(limit: int = 3) -> list[dict[str, Any]]:
 async def test_a_symbol_lesson_is_read_from_the_links_of_its_own_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The shared row's link saw its code change; the kept version's, made later at the
-    same place, reads fresh, and comes first in the stored order."""
+    """The shared row's link saw its code change; the kept version's, made later to the
+    same definition, reads fresh, and comes first in the stored order."""
 
     async def served(org, nss, memories, *, limit, changed):
         row = {
@@ -288,8 +290,8 @@ async def test_a_kept_versions_changed_code_ranks_no_lesson_of_its_shared_row(
 async def test_a_file_read_serves_the_code_state_of_the_row_it_read_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The file read, and the path lessons built on its rows, take a row's code state from
-    the links of its place: the kept version's changed link is not the shared row's."""
+    """The file read takes a row's code state from the links stored at its name and id: the
+    kept version's changed link is not the shared row's."""
     from tests.unit.ch_fake import RecordingCH
 
     row = {
@@ -348,6 +350,35 @@ async def test_a_file_read_serves_the_code_state_of_the_row_it_read_alone(
     assert await hit([theirs, mine]) == ("fresh", "k")
 
 
+@pytest.mark.asyncio
+async def test_a_path_lesson_is_left_out_by_the_links_of_its_own_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row whose chunk names another definition of the file is left out of a symbol's
+    path lessons once its links confirm it: the shared row's link resolves to that other
+    definition. The kept version's link of the same id is incomplete, which leaves its own
+    row in, never the shared row."""
+    from server.memory.app import path_lessons
+
+    hit = {"namespace": "n", "memory_id": _MID, "code_symbols": ["src.a::Writer::write"]}
+    mine = _link(_SHARED, "fresh", qualified_name="src.a::Writer::write")
+    theirs = _link(_KEPT, "fresh", complete=0)
+
+    async def omitted(stored: list[store.LinkRow]) -> set[tuple[str, store.StoredAt]]:
+        async def for_memories(org: str, ids: list[str]) -> list[store.LinkRow]:
+            return [dict(a) for a in stored if a["memory_id"] in ids]  # type: ignore[misc]
+
+        monkeypatch.setattr(path_lessons.code_links, "for_memories", for_memories)
+        return await path_lessons._confirmed_omissions(
+            "o", _CNS, [("src/a.py", hit)], {"src/a.py": {"Reader.read"}}, {"src/a.py"}, 5, None
+        )
+
+    alone = await omitted([mine])
+    beside = await omitted([theirs, mine])
+    assert beside == alone
+    assert alone == {("src/a.py", ("n", _MID))}
+
+
 # ---- the link worker -------------------------------------------------------------------------
 
 
@@ -368,14 +399,26 @@ async def _worker_writes(
     stored: list[store.LinkRow],
     *,
     page: bool,
+    now: list[dict[str, Any]] | None = None,
 ) -> tuple[list[tuple[Any, ...]], list[list[str]], list[store.LinkRow]]:
     """What one pass over `heads` writes (`_summary` of each row), the memories it asks to
-    link by namespace and agent, and the rows written."""
+    link by namespace and agent, and the rows written. `now` is what a read of the rows
+    after the pass's insert finds, `heads` unless given."""
     written: list[store.LinkRow] = []
     linking: list[list[str]] = []
+    again = heads if now is None else now
 
     async def for_memories(org, ids):
         return [dict(a) for a in stored if a["memory_id"] in ids]
+
+    async def for_memories_in(pairs):
+        return [dict(a) for a in stored if (a["org"], a["memory_id"]) in pairs]
+
+    async def memory_heads(org, ids):
+        return [dict(h) for h in again if h["mid"] in ids]
+
+    async def memory_heads_in(keys):
+        return [dict(h) for h in again if (h["org"], h["namespace"], h["mid"]) in keys]
 
     async def insert(rows):
         written.extend(rows)
@@ -395,6 +438,9 @@ async def _worker_writes(
         return None
 
     monkeypatch.setattr(store, "for_memories", for_memories)
+    monkeypatch.setattr(store, "for_memories_in", for_memories_in)
+    monkeypatch.setattr(store, "memory_heads", memory_heads)
+    monkeypatch.setattr(store, "memory_heads_in", memory_heads_in)
     monkeypatch.setattr(store, "insert", insert)
     monkeypatch.setattr(code_links, "_link_repository", link_repository)
     monkeypatch.setattr(code_links, "_build", build)
@@ -443,7 +489,21 @@ async def test_a_status_write_of_the_shared_row_keeps_its_links_beside_its_kept_
     assert beside[:2] == alone[:2]
 
 
-_MARKED = {"changed_since": "c" * 40, "covered": 1, "body_hash": "h0", "anchored_commit": "1" * 40}
+# a changed callee the link recorded
+_CALLEE = {
+    "path": "src/b.py",
+    "name": "src.b::limit",
+    "commit": "d" * 40,
+    "at": datetime(2026, 9, 1),
+}
+_MARKED = {
+    "changed_since": "c" * 40,
+    "covered": 1,
+    "body_hash": "h0",
+    "anchored_commit": "1" * 40,
+    "deps_changed": [_CALLEE],
+    "deps_more": 2,
+}
 
 
 @pytest.mark.asyncio
@@ -453,8 +513,8 @@ async def test_a_row_moved_to_the_other_name_with_its_text_keeps_its_links_state
 ) -> None:
     """A labelled restatement stores the key in the derived shadow and tombstones its
     version under the target, both in one pass. The shadow's row takes the target's
-    links, their state, baseline and `changed_since` as they were, left for the follow
-    engine to check (`covered` 0), and the target's links are tombstoned. Run again over
+    links, their state, baseline, `changed_since` and changed callees as they were, left
+    for the follow engine to check (`covered` 0), and the target's links are tombstoned. Run again over
     what the pass wrote, the pass writes nothing more."""
     left = _head(_SHARED, tombstoned_at=datetime(2026, 9, 20))
     moved = _head(_KEPT)
@@ -467,9 +527,17 @@ async def test_a_row_moved_to_the_other_name_with_its_text_keeps_its_links_state
         ],
         [],
     )
-    (carried,) = [r for r in written if r["namespace"] == "n~derived"]
-    same = ("body_hash", "anchored_commit", "anchored_path", "anchored_name", "inputs_hash")
-    assert {c: carried[c] for c in same} == {c: was[c] for c in same}  # type: ignore[literal-required]
+    (copied,) = [r for r in written if r["namespace"] == "n~derived"]
+    same = (
+        "body_hash",
+        "anchored_commit",
+        "anchored_path",
+        "anchored_name",
+        "inputs_hash",
+        "deps_changed",
+        "deps_more",
+    )
+    assert {c: copied[c] for c in same} == {c: was[c] for c in same}  # type: ignore[literal-required]
     live = [r for r in written if r["tombstoned_at"] is None]
     assert await _worker_writes(monkeypatch, [left, moved], live, page=page) == ([], [], [])
 
@@ -488,6 +556,25 @@ async def test_a_moved_row_read_before_its_old_names_tombstone_keeps_its_links_s
     left = _head(_SHARED, tombstoned_at=datetime(2026, 9, 20))
     after = await _worker_writes(monkeypatch, [left], [was, *first[2]], page=page)
     assert after[:2] == ([("n", "src/a.py", "changed", "c" * 40, 1, True)], [])
+
+
+@pytest.mark.asyncio
+@_PASSES
+async def test_a_row_rewritten_while_its_links_were_copied_is_linked_again(
+    monkeypatch: pytest.MonkeyPatch, page: bool
+) -> None:
+    """The kept version is rewritten after the pass read it and before its copies of the
+    shared row's links landed: the pass reads the row again, as it reads the rows it
+    links, and links the new text."""
+    was = _link(_SHARED, "changed", **_MARKED)
+    rewritten = _head(_KEPT, sha="b" * 64)
+    rows, linking, _ = await _worker_writes(
+        monkeypatch, [_head(_KEPT)], [was], page=page, now=[rewritten]
+    )
+    assert (rows, linking) == (
+        [("n~derived", "src/a.py", "changed", "c" * 40, 0, False)],
+        [["n~derived/a"]],
+    )
 
 
 @pytest.mark.asyncio
@@ -512,20 +599,21 @@ async def test_a_row_moved_with_another_text_is_linked_anew(
 async def test_a_pass_over_a_restored_copy_leaves_the_shared_rows_code_state(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The copy has the shared row's place, text and inputs, and the link table keeps one
-    row a place, path and name: the pass over the copy finds the shared row's links holding
-    and writes none of its own, so the shared row reads the code state it had."""
+    """The copy has the shared row's name, id, text and inputs, and the link table keeps one
+    row a name, id, path and qualified name: the pass over the copy finds the shared row's
+    links holding and writes none of its own, so the shared row reads the code state it
+    had."""
     ch = KeptCH(tmp_path, ddl("memory"), ddl("memory_code_links"))
     monkeypatch.setattr(store, "_default_client", lambda: ch)
     linked: list[str] = []
 
     async def link_repository(org, cns, memories, existing, result):
-        # a relink makes each memory's link fresh at the head, at the same place and name
+        # a relink makes each memory's link fresh at the head, at the same path and name
         linked.extend(m["agent"] for m in memories)
         await store.insert(
             [code_links._link_row(m, cns, "src/a.py", _QN, "h" * 40) for m in memories]
         )
-        return [], [store.place_of(m) for m in memories]
+        return [], [store.stored_at(m) for m in memories]
 
     monkeypatch.setattr(code_links, "_link_repository", link_repository)
     monkeypatch.setattr(code_links, "code_namespace_for", lambda org, ns, tags: _CNS)
@@ -535,3 +623,30 @@ async def test_a_pass_over_a_restored_copy_leaves_the_shared_rows_code_state(
     await code_links._link_org("o", [_head(_RESTORED)], code_link_pass.PassResult(), rereads=0)
     assert linked == []
     assert await _get_state() == before == {_MID: ("changed", "c" * 40, [("src/a.py", "changed")])}
+
+
+@local_sql
+@pytest.mark.asyncio
+async def test_a_kept_version_written_again_after_its_delete_reads_its_copied_links(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A kept version written with the shared row's text takes copies of its links; its
+    delete tombstones the copies; written again with that text, it takes new copies, which
+    the link table keeps over those tombstones, so `memory.get` of it reads the shared
+    row's code state."""
+    ch = KeptCH(tmp_path, ddl("memory_code_links"), ddl("erasure_requests"))
+    monkeypatch.setattr(store, "_default_client", lambda: ch)
+
+    async def link_repository(*_: Any) -> Any:
+        raise AssertionError("each write of the kept version holds the shared row's text")
+
+    monkeypatch.setattr(code_links, "_link_repository", link_repository)
+    monkeypatch.setattr(code_links, "code_namespace_for", lambda org, ns, tags: _CNS)
+    _code_reads(monkeypatch)
+    await store.insert([store.link_row(_link(_SHARED, "changed", **_MARKED))])
+    deleted = _head(_KEPT, tombstoned_at=datetime(2026, 9, 20))
+    for head in (_head(_KEPT), deleted, _head(_KEPT)):
+        await code_links._link_org("o", [head], code_link_pass.PassResult(), rereads=0)
+    held = {_MID: ("changed", "c" * 40, [("src/a.py", "changed")])}
+    assert await _get_state(_KEPT) == held
+    assert await _get_state() == held

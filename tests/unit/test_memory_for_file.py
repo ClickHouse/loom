@@ -210,6 +210,29 @@ def test_the_file_read_reads_a_fraction_of_a_namespace_where_few_rows_name_the_f
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_linked_read_keeps_the_rows_stored_at_each_linked_name_and_id() -> None:
+    """The linked read binds each (namespace, memory id) its links are stored at: a person's
+    kept version in the derived shadow holds the shared row's id, and each of the two is
+    read only where links stored at its own name name it."""
+    mid = "00000000-0000-0000-0000-000000000001"
+    params = _file_params("src/a.py") | {"nss": ["n", "n~derived"]}
+    scope = "namespace IN {nss:Array(String)}"
+    setup = [
+        ddl("memory"),
+        _stored("shared", 1, [], memory_id=mid),
+        _stored("kept", 1, [], namespace="n~derived", memory_id=mid),
+    ]
+
+    def read(*linked: tuple[str, str]) -> set[tuple[str, str]]:
+        sql = mff._namespace_sql(scope, mff._LINKED)
+        rows = run(setup, sql, params | {"linked": list(linked)})
+        return {(r["namespace"], r["memory_key"]) for r in rows}
+
+    assert read(("n", mid)) == {("n", "shared")}
+    assert read(("n~derived", mid)) == {("n~derived", "kept")}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_the_file_read_judges_the_label_scope_on_each_keys_newest_version() -> None:
     """The keys are read by the namespace names alone, so a removal the request does not
     hold is judged on each key's newest version: a key whose newer version carries it is not
