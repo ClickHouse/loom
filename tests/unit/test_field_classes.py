@@ -799,7 +799,7 @@ async def test_a_read_looks_for_a_value_composed_and_decomposed(
         [Declaration("a", "customer", "customer_id", facet_origin("plans", "customer"))],
     )
     item = ("a", "doc://made-up/one")
-    assert written != stored
+    assert written not in (stored, form)
     composed = unicodedata.normalize("NFC", written)
     assert composed == unicodedata.normalize("NFC", form or stored)
     # The stored spelling, composed or decomposed, is the text's only where no form is named.
