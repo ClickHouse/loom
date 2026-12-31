@@ -317,10 +317,10 @@ EXEMPT: dict[str, str] = {
 PG_EXEMPT: dict[str, str] = {
     "loom.governance_outbox": _GOVERNANCE_OUTBOX,
     "loom.permission_feeds": (
-        "a mirrored source's permission feed (a cursor and times, no content): each row names "
-        "the registry source id it was written for and every read passes the id of the source "
-        "it holds, so a later owner of the name reads none of an earlier source's row, and the "
-        "erasure of a content namespace deletes them"
+        "a mirrored source's permission feed (a cursor, times and a page size, no content): "
+        "each row names the registry source id it was written for and every read passes the "
+        "id of the source it holds, so a later owner of the name reads none of an earlier "
+        "source's row, and the erasure of a content namespace deletes them"
     ),
     "loom.cursors": (
         "a document source's sync state (stamps, statuses, counters, upstream ids) and the "
@@ -392,6 +392,11 @@ PG_EXEMPT: dict[str, str] = {
         "id (`content_directory.renumber`) is not built yet and must exist before that "
         "switch. The row outlives the name's content, so reading it would keep every placed "
         "name in use"
+    ),
+    "loom.content_moves": (
+        "a content namespace's moves between shards: ids, shards, steps and times, no "
+        "content. An ended move's row outlives the move, so reading it would keep every "
+        "moved name in use"
     ),
     "loom.suites_backfill": "the boot copy's one row: the last namespace its walk copied",
     "loom.chunk_vector_state": (

@@ -267,7 +267,11 @@ async def _under_cap(org: str, namespace: str) -> bool:
     """Whether the step may spend more in the namespace (`gates.under_cap`). The calls
     finished so far are flushed first, so the read sees them."""
     await get_emitter().flush_now()
-    return await gates.under_cap(org, namespace)
+    try:
+        return await gates.under_cap(org, namespace)
+    except Exception as e:  # noqa: BLE001 — an unreadable budget must stop model calls
+        pass_context.note_failure(e, "prerequisite")
+        return False
 
 
 async def _eligible(org: str, namespace: str, guide_revision: int) -> list[dict[str, Any]]:

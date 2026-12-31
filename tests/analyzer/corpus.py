@@ -194,9 +194,11 @@ class RecordingCH:
         *,
         settings: dict[str, Any] | None = None,
         external_data: ExternalData | None = None,
+        form_params: bool = False,
         dedup: bool = True,
-    ) -> None:
+    ) -> int:
         self.calls.append(("execute", sql, dict(params or {}), external_data))
+        return 0
 
     async def command(self, sql: str, params: dict[str, Any] | None = None) -> None:
         self.calls.append(("command", sql, dict(params or {}), None))
@@ -258,7 +260,7 @@ def _client_patched(ch: RecordingCH) -> Iterator[None]:
         if not (name == "server" or name.startswith("server.")) or mod is None:
             continue
         if getattr(mod, "get_client", None) is original:
-            mod.get_client = _stub
+            vars(mod)["get_client"] = _stub
             patched.append(mod)
     try:
         yield
@@ -270,7 +272,7 @@ def _client_patched(ch: RecordingCH) -> Iterator[None]:
         for name, mod in list(sys.modules.items()):
             if (name == "server" or name.startswith("server.")) and mod is not None:
                 if getattr(mod, "get_client", None) is _stub:
-                    mod.get_client = original
+                    vars(mod)["get_client"] = original
 
 
 @contextlib.contextmanager
@@ -548,7 +550,9 @@ def placeholders(sql: str) -> dict[str, str]:
 
 
 def _split_top(s: str) -> list[str]:
-    parts, depth, cur = [], 0, []
+    parts: list[str] = []
+    depth = 0
+    cur: list[str] = []
     for ch in s:
         if ch == "(":
             depth += 1
@@ -651,7 +655,9 @@ def _fits(value: Any, ch_type: str) -> bool:
 
 # --------------------------------------------------------------------------- analyzer
 
-_LEAD = re.compile(r"^\s*(?:--[^\n]*\n\s*|/\*.*?\*/\s*)*([A-Za-z]+)", re.S)
+_LEAD = re.compile(
+    r"^\s*(?:--[^\n]*\n\s*|/\*.*?\*/\s*)*(?:\(\s*(?=SELECT\b))?([A-Za-z]+)", re.I | re.S
+)
 _INSERT_SELECT = re.compile(
     r"^\s*INSERT\s+INTO\s+\S+\s*(?:\([^)]*\)\s*)?(?:SETTINGS\s+[^\n]*?\s+)?(SELECT|WITH)\b(.*)$",
     re.I | re.S,

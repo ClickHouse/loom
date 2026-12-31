@@ -9,7 +9,8 @@ seo:
 Loom deletes no memory unless its writer, the namespace owner or the operator asks. Memory
 has no default lifetime. Data leaves in three ways: a writer's expiry or delete, retention
 an owner or operator configured, and an erasure that removes a scope everywhere Loom keeps
-it.
+it. How a code change flags a memory without deleting it, and how a review fits before
+that, is in [memory lifecycle](./lifecycle.md).
 
 ## What is kept, and for how long
 
@@ -126,8 +127,11 @@ suggestion and the capture by id and holds none of its reason or quote, so the e
 adds nothing the erasure of a user must reach. A redaction of a memory's version
 (`memory.redact`) drops the pending suggestions bound to that version at either end, with
 their reason and quote blanked, and deletes every stored version of a suggestion bound to
-it that still holds either, unless the live row still holds the same text. A redaction
-whose scrub fails is not done, and answers an error.
+it that still holds either, unless the live row still holds the same text. Two versions
+stored without a content hash do not hold the same text, and a suggestion is bound to such
+a version by the placeholder they share: a redaction of one drops the pending suggestions
+bound to any of the memory's, the live row's included. A redaction whose scrub fails is
+not done, and answers an error.
 
 A [change an agent asked for](conflicts-and-refusal.md#asking-for-a-change)
 (`loom.memory_change_requests`) holds the suggested text, the reason, who asked and in which
@@ -172,12 +176,19 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
 - `memory.clear` (admin) tombstones every memory for an agent or user in a namespace;
   `confirm_subject` must repeat the concrete `user_id` or `agent` (neither `'*'` nor `'-'`
   confirms). `agent="*"` with a `user_id` clears that user's rows under every agent, and
-  `user_id="*"` with an `agent` that agent's rows for every user. A scope that names nobody
-  but `'-'` is refused, as a namespace-wide clear is. Locked rows stay and are counted in
-  `locked_skipped`, and so do
-  [protected memories](./conflicts-and-refusal.md#protected-memories), in
-  `skipped_protected`, unless a person clears them on their own call. Cleared values
-  receive the same permanent refusal as a point deletion.
+  `user_id="*"` with an `agent` that agent's rows for every user. A scope that names
+  nobody but `'-'` is refused, as a namespace-wide clear is. Locked rows stay and are
+  counted in `locked_skipped`, and so do [protected
+  memories](./conflicts-and-refusal.md#protected-memories), in `skipped_protected`, unless
+  a person clears them on their own call. Where the caller's [label
+  scope](../../architecture/labels.md#reading-labelled-rows) leaves out a row of the
+  namespace (a removal they do not hold, or removals that could not be read), the answer
+  leaves its counts out (`rows_affected` `{}`, and `total`, `locked_skipped` and
+  `skipped_protected` 0): a count would include rows the caller cannot read, and the
+  dashboard then says the memories were forgotten without a count. In an org with more
+  than `label_removals_max` removal entries, every caller's scope treats the removals as
+  unread, so a clear there answers no counts. Cleared values receive the same permanent
+  refusal as a point deletion.
 - A decision the extractor mined only from documents that have all been deleted, moved
   or retired is tombstoned by the decision cascade with no refusal. Restoring its
   document within 14 days brings it back; `memory.restore` brings it back alone, and it
@@ -215,7 +226,9 @@ row's `on_expire` and `expire_reason` with it, and so does a `memory.restore` of
 memory. With `memory_keys`, an agent's touch leaves each
 [protected memory](conflicts-and-refusal.md#protected-memories) it would end sooner, and
 lists it in `skipped_protected`. `memory.sweep_expired` (admin) runs one sweep for a
-namespace on demand, with `dry_run`. An edit to other fields keeps a live expiry.
+namespace on demand, with `dry_run`, over the namespace's rows its caller is served: a row
+a removal entry hides from the caller waits for the `memory_expiry_sweep` worker, and the
+answer neither counts nor names it. An edit to other fields keeps a live expiry.
 
 `memory.apply` previews an expiry of every row a filter selects, up to `limit`, and then
 expires the previewed rows. Its dry run marks each row that is pinned, verified or carries
@@ -677,15 +690,24 @@ under the row's own key deletes those answers with it: a verbatim chunk
 and a namespace-wide copy (its key). Such a step first stamps its rows as deleted
 (`tombstoned_at`), so the retrieval of a `memory.ask` sent after that reads none of them,
 then reads their keys, deletes the answers that list one, deletes the rows, and deletes
-those answers once more. The match is by key within the org.
+those answers once more. The match is by key within the org. A `user_id` erasure also
+deletes every cached model response of the org that lists no key (an empty `window_keys`;
+[which calls store one](../../architecture/llm-architecture.md#response-cache)): such a
+row names no user, so the step that deletes the cached answers by key deletes them after
+those, and the step that deletes the user's memory rows does so again. The census counts
+the ones stored up to the second the erasure was requested in. A replay of the erasure
+after a ClickHouse restore runs the step that deletes the cached answers by key whatever
+the restored checkpoint names ([restoring one
+store](../../operations/backup-and-recovery.md#restoring-one-store)).
 
 A `namespace` erasure deletes the `memory.ask` precedents asked in the namespace and those
-whose window names a memory row of it or of its derived namespace, and the cached
-`memory.ask` answers asked in it. A `user_id` and a `namespace` erasure each move the
-org's write mark before their first step and again once the steps that delete what an
-answer can quote have run, so an answer stored before then is served only after a fresh
-retrieval ([stored answers](search-and-ask.md#memoryask)). A mark is best effort: a failed
-write of one is logged and does not fail the erasure.
+that list a row of it or of its derived namespace (a memory row of their window, or a
+ranked row their window leaves out), and the cached `memory.ask` answers asked in it. A
+`user_id` and a `namespace` erasure each move the org's write mark before their first step
+and again once the steps that delete what an answer can quote have run, so an answer
+stored before then is served only after a fresh retrieval
+([stored answers](search-and-ask.md#memoryask)). A mark is best effort: a failed write of
+one is logged and does not fail the erasure.
 
 ### Removing a person
 
@@ -712,9 +734,9 @@ order:
    anything changes: make another one first.
 2. Every spelling of the person is revoked in the org up to the current time, as an org
    admin's `/v1/admin/revoke_subject` does: their sign-in sessions, every token they made,
-   the service accounts they created and their connected accounts. The revocation is never
-   outright, since no request lifts one: whether the person signs in to the org again stays
-   with its identity provider and sign-in settings.
+   the service accounts they created and their connected accounts, all in the org alone.
+   The revocation is never outright, since no request lifts one: whether the person signs
+   in to the org again stays with its identity provider and sign-in settings.
 3. Every grant a spelling holds in the org is revoked, whatever its letter case.
 4. Their own namespaces are erased in one `namespace_list` erasure, external backends
    included: the account namespace named after them, the `personal-…` namespace Loom made

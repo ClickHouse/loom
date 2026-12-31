@@ -20,6 +20,8 @@ from server.knowledge.app.search import (
     lexical_search,
 )
 from server.knowledge.domain.date_range import DateRange
+from server.llm import embedding_route
+from server.llm.embedding_route import Reads
 from server.observability import degradations, provider_health
 
 
@@ -241,17 +243,27 @@ async def test_shared_only_reads_no_user_document(monkeypatch: pytest.MonkeyPatc
     async def served_search(org: str, fetch: Any, k: int) -> tuple[list[Any], int]:
         return await fetch(k), 0
 
+    reads: list[Any] = []
+
     class Embedder:
         model_name = "fake"
 
         async def embed(self, text: str) -> list[float]:
+            reads.append(embedding_route._searching(True))
             return [0.5]
 
     monkeypatch.setattr(search_legs, "collect", collect)
     monkeypatch.setattr(pg_serving, "served_search", served_search)
     monkeypatch.setattr(knowledge_search, "get_embedder", Embedder)
+
+    async def bounded(*_a: Any, **_kw: Any) -> list[float]:
+        raise AssertionError("a worker's search waits on the embedder, not a request's bound")
+
+    monkeypatch.setattr(knowledge_search, "embed_query", bounded)
     hits = await knowledge_search.shared_passages("o", "ns", "what is the refund window", 3)
     assert [h.content for h in hits] == ["close", "key"]
+    # The query names its namespace to an org's embedding route.
+    assert reads == [Reads.of("o", ["ns"])]
     (query,) = asked
     assert query.shared_only and (query.org, query.namespaces, query.top_k) == ("o", ("ns",), 3)
 

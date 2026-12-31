@@ -15,7 +15,8 @@ import math
 from typing import ClassVar
 
 from server.core.embedding_space import served_label
-from server.embedding import _provider
+from server.embedding import _provider, routed
+from server.embedding._cache import cached_embed
 from server.embedding.normalize import query_text
 from server.llm import customer
 
@@ -29,22 +30,46 @@ class FakeNGramEmbedder:
     # The module that reports this client's usage (usage meter); "": it sends no provider
     # request.
     usage_reporter: ClassVar[str] = ""
+    # A route's answers are kept as the endpoint sends them (`routed`).
+    route_unit: ClassVar[bool] = False
+    # The role of the route that stands in for it: the deployment's embedder.
+    route_role: str = "served"
     # Not a setting: the most tokens one input may hold, a hosted model's.
     max_input_tokens: ClassVar[int] = 8191
 
-    def __init__(self, *, dim: int = 1024) -> None:
+    def __init__(self, *, dim: int = 1024, space: str = "") -> None:
         self.dim = dim
         self.model_name = fake_model_name(dim)
+        # The embedding space it serves, for an org's route (`routed`); '' for none.
+        self.space = space
 
     def count_tokens(self, text: str) -> int:
         return _provider.count_tokens(text)
+
+    def route_model(self) -> str:
+        return self.model_name
+
+    def route_dimensions(self) -> int | None:
+        return None  # the width is in the model's name
 
     async def embed(self, text: str) -> list[float]:
         # Queries are whitespace-normalised like the real providers';
         # `embed_many` (the write path) is raw. It checks the call's customer
         # as a metered provider would, so a path that names none fails in tests.
+        # It caches nothing of its own; a routed call caches under its route's model.
         await customer.require()
-        return self._embed_raw(query_text(_provider.fit_query(self, text)))
+        text = query_text(_provider.fit_query(self, text))
+        async with routed.call(self, query=True) as model:
+            if model is None:
+                return self._embed_raw(text)
+            vec, _ = await cached_embed(model, text, self._send_one, dim=self.dim)
+            return vec
+
+    async def _send_one(self, text: str) -> list[float]:
+        return (await routed.send(self, [text], self._vectors))[0]
+
+    async def _vectors(self, texts: list[str]) -> list[list[float]]:
+        return [self._embed_raw(t) for t in texts]
 
     def _embed_raw(self, text: str) -> list[float]:
         text = text.lower().strip()
@@ -70,7 +95,10 @@ class FakeNGramEmbedder:
             _provider.check_size(
                 text, self.max_input_tokens, self.model_name, count=self.count_tokens
             )
-        return [self._embed_raw(t) for t in texts]
+        async with routed.call(self, query=False) as model:
+            if model is None:
+                return await self._vectors(texts)
+            return await routed.cached_many(self, model, texts, self._vectors)
 
     async def _embed_document_raw(self, text: str) -> list[float]:
         """One document's vector, raw, as `embed_many` stores it: a rebuild embeds with it."""

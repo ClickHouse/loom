@@ -410,8 +410,6 @@ What these checks leave unproven:
   a worker whose first send comes later is not seen.
 - **What the checks do not call.** A sender behind an op, a worker or a dashboard page
   that no check reaches is not exercised.
-- **Loom Lite, until the Pillow release it pins is on PyPI.** Until then the `lite`
-  workflow skips its smoke, and the job from source is the evidence.
 - **macOS and Windows.** The fence is a Linux firewall.
 
 ## Related

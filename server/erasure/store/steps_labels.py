@@ -30,7 +30,11 @@ the document steps; one whose latest version stays loses its taken versions alon
 chunks and postings (`delete_version_chunks`), their vector copies (`version_copies`), the
 rows of the revisions only they hold (`taken_revisions`), and last their rows of
 `loom.documents` (`delete_version_documents`), with the originals only they name
-(`taken_originals`).
+(`taken_originals`). In a derived shadow then go, each with its open row and every
+version, the episodes with a reached version the plan admits whose label no version left at
+their address carries (`reached_episodes`, `delete_episodes`), and at a release, before the
+taken versions go and again after, those of a taken version's label that no other version
+carries (`labelled_episodes`).
 
 A publication request (`loom.publication_requests`) names the shadow of the row it asks
 about, its person and the people it asks: it goes with the shadow's namespace, and with any
@@ -47,7 +51,7 @@ from typing import Any, Final, NamedTuple
 
 from server.core import label_scope, pg
 from server.core.ch import sequential_reads
-from server.core.ch_params import chunks
+from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client
@@ -56,6 +60,7 @@ from server.erasure.store.predicates import MIRROR_NS_EQ, NS_EQ
 from server.erasure.store.steps_held import vector_rows_sql
 from server.knowledge.domain.chunk_terms import CHUNK_ROWS, TERM_ROWS
 from server.knowledge.domain.item_links import ENDS_TABLE
+from server.knowledge.domain.marks import EpisodeKey
 from server.knowledge.domain.vector_copy import CopyRows
 
 LABEL_SETS: Final = "loom.label_sets"
@@ -144,6 +149,8 @@ REACH_TABLES: Final = tuple(
 )
 DOCUMENTS: Final = "loom.documents"
 THREADS: Final = "loom.conversation_threads"
+EPISODES: Final = "loom.document_marks"
+OPEN_MARKS: Final = "loom.document_open_marks"
 # The head and derived tables `count_outside` counts: the link ends are the links again,
 # by end, written by their view, so each link is counted once, in `item_links`.
 _OUTSIDE_TABLES: Final = tuple(
@@ -581,6 +588,138 @@ async def taken_revisions(
                 side.setdefault(uri, set()).add(int(r["revision"]))
     out = {uri: sorted(revs - kept.get(uri, set())) for uri, revs in sorted(taken.items())}
     return {uri: revs for uri, revs in out.items() if revs}
+
+
+# A version's label at its address: (source_uri, label_set_id, reach_removed).
+_LABELS: Final = "{labels:Array(Tuple(String, UInt64, Array(String)))}"
+_EPISODE_KEYS: Final = "(source_uri, cause, mark_id) IN {keys:Array(Tuple(String, String, UUID))}"
+
+
+async def reached_episodes(
+    org: str,
+    namespace: str,
+    sets: Sequence[int],
+    entries: Sequence[str],
+    admitted: Sequence[int] | None,
+    *,
+    ch: _CHClient | None = None,
+) -> list[EpisodeKey]:
+    """In a derived shadow, read after its documents step: each episode with a reached
+    version the plan admits (`admitted` None: every reached one) whose label no row of
+    `loom.documents` at its address carries (`_unborne`)."""
+    params = _reach_params(namespace, sets, entries, admitted)
+    return await _unborne(ch or _default_client(), org, _hit(admitted), params)
+
+
+async def labelled_episodes(
+    org: str,
+    namespace: str,
+    labels: Sequence[tuple[str, int, Sequence[str]]],
+    *,
+    leaving: Mapping[str, Sequence[int]],
+    ch: _CHClient | None = None,
+) -> list[EpisodeKey]:
+    """In a derived shadow: each episode with a version of one of `labels` (address, label
+    set id, removals) at its address whose label no row of `loom.documents` there carries
+    but those of the versions `leaving` names (address -> versions), which the caller takes
+    after (`_unborne`). An address's labels and versions are bound in one statement, the
+    addresses a slice at a time."""
+    client = ch or _default_client()
+    at: dict[str, tuple[list[Any], list[tuple[str, int]]]] = {}
+    for uri, set_id, removed in sorted((u, s, list(r)) for u, s, r in labels):
+        at.setdefault(uri, ([], []))[0].append((uri, set_id, removed))
+    for uri, version in _version_pairs(leaving):
+        if uri in at:
+            at[uri][1].append((uri, version))
+
+    def widths(uri: str) -> tuple[int, int]:
+        labelled, pairs = at[uri]
+        return sum(map(rendered_width, labelled)), sum(map(rendered_width, pairs))
+
+    out: list[EpisodeKey] = []
+    term = f"(source_uri, label_set_id, reach_removed) IN {_LABELS}"
+    for part in chunks_multi(sorted(at), widths=widths):
+        params = {
+            "ns": namespace,
+            "labels": [row for uri in part for row in at[uri][0]],
+            "pairs": [pair for uri in part for pair in at[uri][1]],
+        }
+        out += await _unborne(client, org, term, params, kept=_LEFT)
+    return out
+
+
+# The rows of `loom.documents` a subquery reads: none of the versions `pairs` names.
+_LEFT: Final = f" AND (source_uri, version) NOT IN {_PAIRS}"
+
+
+async def _unborne(
+    ch: _CHClient, org: str, hit: str, params: dict[str, Any], *, kept: str = ""
+) -> list[EpisodeKey]:
+    """Each episode of the namespace with a `hit` version whose label (its label set and
+    removals) no row of `loom.documents` at its address carries, of the rows `kept` (a term
+    of the subquery, `_LEFT` for a release) leaves in: no version that holds it is left (the
+    erasure took it, a tombstone or retired-version purge did, or a merge kept a newer one),
+    or none once the caller takes the versions `kept` leaves out. Each episode version this
+    build writes carries the label of the document version it describes, withheld or
+    served, so the version a merge keeps still names it; an older build's carries none.
+    `hit` is a term of the label columns alone, so a row the subquery leaves out carries no
+    label the term matches. Read sequentially consistent: a version written on another
+    replica keeps the episodes of its label."""
+    at = f"org = {{org:String}} AND {NS_EQ} AND {hit}"
+    with sequential_reads():
+        rows = await ch.query_all(
+            "SELECT DISTINCT source_uri, cause, toString(mark_id) AS mark "
+            f"FROM {EPISODES} WHERE {at} AND (source_uri, label_set_id, reach_removed) "
+            f"NOT IN (SELECT source_uri, label_set_id, reach_removed FROM {DOCUMENTS} "
+            f"WHERE {at}{kept}) ORDER BY source_uri, cause, mark",
+            {"org": org, **params},
+        )
+    ns = str(params["ns"])
+    return [(org, ns, str(r["source_uri"]), str(r["cause"]), str(r["mark"])) for r in rows]
+
+
+async def delete_episodes(
+    org: str, namespace: str, keys: Sequence[EpisodeKey], *, ch: _CHClient | None = None
+) -> None:
+    """The open row of each episode of `keys`, the namespace's, a tombstoned one too, then
+    every version of it, one an older build wrote with no label included. The open row
+    holds the episode's section and parts, and one left with no episode would be served as
+    the document's open mark, so it goes first: the versions, which a rerun finds the
+    episodes by, go last. Each open row goes by its episode's id: at its key the rows of an
+    earlier episode end with its tombstone, written below the next episode's first row, so
+    none of them is served again."""
+    client = ch or _default_client()
+    for table in (OPEN_MARKS, EPISODES):
+        for part in chunks(sorted(k[2:] for k in keys)):
+            await delete_scoped(
+                table,
+                org=org,
+                scope_where=f"{NS_EQ} AND {_EPISODE_KEYS}",
+                params={"ns": namespace, "keys": list(part)},
+                ch=client,
+            )
+
+
+async def version_labels(
+    org: str, namespace: str, versions: Mapping[str, Sequence[int]], *, ch: _CHClient | None = None
+) -> list[tuple[str, int, list[str]]]:
+    """The labels of the documents' `versions`, each with its address, read before they
+    go, sequentially consistent, as `taken_revisions` reads."""
+    client = ch or _default_client()
+    out: set[tuple[str, int, tuple[str, ...]]] = set()
+    with sequential_reads():
+        for part in chunks(_version_pairs(versions)):
+            rows = await client.query_all(
+                "SELECT DISTINCT source_uri, label_set_id, reach_removed "
+                f"FROM {DOCUMENTS} WHERE org = {{org:String}} AND {NS_EQ} "
+                f"AND (source_uri, version) IN {_PAIRS}",
+                {"org": org, "ns": namespace, "pairs": list(part)},
+            )
+            out |= {
+                (str(r["source_uri"]), int(r["label_set_id"]), tuple(r["reach_removed"]))
+                for r in rows
+            }
+    return [(uri, set_id, list(removed)) for uri, set_id, removed in sorted(out)]
 
 
 async def delete_version_documents(

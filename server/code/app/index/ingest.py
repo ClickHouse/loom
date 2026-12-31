@@ -71,6 +71,7 @@ from server.code.domain.extract.treesitter import ParsedFile
 from server.code.domain.git_blob import blob_sha
 from server.code.store.index import CodeRepo, build_row
 from server.llm import customer
+from server.llm.embedding_route import Stored
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -81,7 +82,7 @@ logger = logging.getLogger("loom.code_index.ingest")
 _EMBED_BATCH = 100
 
 
-async def _embed_texts(texts: list[str], embedder: Any) -> EmbedResult:
+async def _embed_texts(texts: list[str], embedder: Any, stored: Stored) -> EmbedResult:
     """Batch embed with per-text fallback so one poison text can't fail the
     batch (embedding_worker convention); a batch whose credentials the provider
     refused is stubbed whole, since every text would get the same answer."""
@@ -123,7 +124,9 @@ async def _embed_texts(texts: list[str], embedder: Any) -> EmbedResult:
 
         for i, text in enumerate(batch):
             try:
-                result.vectors[start + i] = await embed_shrinking(embedder, text, path="code")
+                result.vectors[start + i] = await embed_shrinking(
+                    embedder, text, path="code", stored=stored
+                )
             except customer.HOLDS:
                 raise
             except Exception as e:  # noqa: BLE001 — a failed chunk becomes a stub, not a failed ingest
@@ -856,7 +859,7 @@ async def _embed_new_chunks(
             if vec is not None:
                 embed_res.vectors[i] = list(vec)
         todo = [i for i in todo if i not in embed_res.vectors]
-        fresh = await _embed_texts([clipped[i] for i in todo], embedder)
+        fresh = await _embed_texts([clipped[i] for i in todo], embedder, Stored(org, ns))
         for j, i in enumerate(todo):
             if j in fresh.vectors:
                 embed_res.vectors[i] = fresh.vectors[j]
