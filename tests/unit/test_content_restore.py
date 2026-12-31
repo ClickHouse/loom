@@ -673,6 +673,7 @@ async def test_a_cloud_restore_drops_only_the_other_shards_it_brought(
         [LOST, other, target, beside, held], old="svc-old", new="svc-new"
     )
     fenced: list[list[Entry]] = []
+    restored: list[list[Entry]] = []
 
     async def nothing(*_a: Any, **_kw: Any) -> Any:
         return 0
@@ -686,6 +687,9 @@ async def test_a_cloud_restore_drops_only_the_other_shards_it_brought(
     async def fence(_c: Any, entries: list[Entry]) -> None:
         fenced.append(entries)
 
+    async def after_shard_restore(_orgs: Any, _c: Any, _shard: int, entries: list[Entry]) -> None:
+        restored.append(entries)
+
     async def finish(run: store.Run, step: str) -> store.Run:
         return run
 
@@ -697,15 +701,17 @@ async def test_a_cloud_restore_drops_only_the_other_shards_it_brought(
     monkeypatch.setattr(content_directory, "writer_client", nothing)
     monkeypatch.setattr(restore, "_on", on)
     monkeypatch.setattr(content_placement, "every", no_rows)
-    monkeypatch.setattr(org_lists, "after_shard_restore", nothing)
+    monkeypatch.setattr(org_lists, "after_shard_restore", after_shard_restore)
     monkeypatch.setattr(restore, "_keep_placed", nothing)
     monkeypatch.setattr(restore, "_fence", fence)
     monkeypatch.setattr(store, "finish", finish)
     report = restore.Report("r", 5)
     await restore._restore_database(_run(target=9), LOST, "new", "shard_5", report)
     assert warehouses["dropped"] == [("new", "shard_6")]
-    # The namespaces it restores are fenced there, as on the lost shard.
+    # The namespaces it restores are fenced there, as on the lost shard, and lose their org
+    # list rows on their other shards.
     assert [[e.state for e in f] for f in fenced] == [["restoring"]]
+    assert [[e.state for e in r] for r in restored] == [["restoring"]]
 
 
 def _replace_lost(warehouses: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -923,11 +929,14 @@ async def test_the_restored_copy_keeps_only_the_namespaces_the_run_restores(
     named: list[set[int]] = []
     sets: list[dict[int, str]] = []
 
-    async def after_shard_restore(orgs: dict[int, str], c: str) -> None:
+    async def after_shard_restore(
+        orgs: dict[int, str], c: str, shard: int, restored: list[Entry]
+    ) -> None:
         # Before any row of the copy changes, while each names its org; their org list
-        # rows go from the copy.
+        # rows go from the copy, standing in for the lost shard, and the namespaces it
+        # restores lose theirs on their other shards.
         assert lost_database["deleted"] == [] and lost_database["finished"] == []
-        assert c == "new.shard_5"
+        assert (c, shard, restored) == ("new.shard_5", 5, [entry])
         sets.append(orgs)
 
     @contextlib.asynccontextmanager
@@ -1175,10 +1184,12 @@ def test_each_per_org_run_has_a_scratch_database_of_its_own() -> None:
 
 def test_a_per_org_run_keeps_the_orgs_epochs_and_usage_rows() -> None:
     # Its `metering` rows count the usage since the backup too, which the backup's would
-    # lose; the running counts among them are moved to exact reads after the replay.
+    # lose; the running counts among them are moved to exact reads after the replay. Its
+    # org list rows are not copied back: the restore deletes them once its sets go.
     assert set(restore._COPIED) == set(content_masking.DROPPED_TABLES) - {
         "writer_epochs",
         "metering",
+        "vector_codes_org",
     }
 
 

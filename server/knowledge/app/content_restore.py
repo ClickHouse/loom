@@ -44,9 +44,11 @@ it would bring the moved buckets back from the backup in place of the copy a set
    before its flip; the rest are fenced as on the lost shard. One org: the backup restored
    into a scratch database of the run's own on the shard's service, the org's rows deleted
    from the shard and copied back from it, but for its `writer_epochs` and `metering` rows,
-   which stay. Either way the org lists' sets of this cell's orgs with rows in the backup
-   go, since their sums may count members the restored rows lack, then those orgs' org list
-   rows on the restored shard, and each org trains again (`org_lists.after_shard_restore`).
+   which stay, and its org list rows, which go below. Either way the org lists' sets of this
+   cell's orgs with rows in the backup go, since their sums may count members the restored
+   rows lack, then those orgs' org list rows on the restored shard and the restored
+   namespaces' on their other shards, and each org trains again
+   (`org_lists.after_shard_restore`).
 3. Each namespace in turn, smallest first: its writer buckets' batch logs since an hour
    before the backup started, or the flip (`_since`), are replayed a page at a time, every
    bucket's in the order they were logged (`content_replay`), and a user erasure that may
@@ -1247,13 +1249,16 @@ async def _restore_database(
             content_placement.check_target(kept[(p.org_id, p.ns_id)], p)
     # Before any other row of the copy changes, the org lists' sets of the orgs it restores
     # and of this cell's other orgs with a row here go, which waits out every writer and
-    # search of the cell, then those orgs' org list rows on the copy. A run started again
-    # on a copy it does not restore again (a Cloud service's) reads no org of a row an
-    # earlier attempt turned `dropped`, so this comes first.
+    # search of the cell, then those orgs' org list rows on the copy and the restored
+    # namespaces' on their other shards. A run started again on a copy it does not restore
+    # again (a Cloud service's) reads no org of a row an earlier attempt turned `dropped`,
+    # so this comes first.
     here = {
         p.org_id: p.org for p in placed if p.cell == settings.cell_number and p.state != "dropped"
     }
-    await org_lists.after_shard_restore({e.org_id: e.org for e in entries} | here, c)
+    orgs = {e.org_id: e.org for e in entries} | here
+    restoring = [e for e in entries if e.state == "restoring"]
+    await org_lists.after_shard_restore(orgs, c, lost.shard, restoring)
     report.dropped = await _keep_placed(c, lost.shard, placed, kept)
     await _drop_unowned(c, lost.shard, entries)
     # A backup taken while a move copied onto the lost shard holds rows of the namespace
@@ -1266,7 +1271,7 @@ async def _restore_database(
     report.dropped += len(unplaced)
     # The backup's `placement` rows say `active`: until the namespace serves again, the
     # passes that read them leave it alone.
-    await _fence(c, [e for e in entries if e.state == "restoring"])
+    await _fence(c, restoring)
     return await store.finish(run, "restored")
 
 
@@ -1390,7 +1395,8 @@ async def restore_org(shard_id: int, org: str, *, backup: str = "") -> Report:
             if copied:
                 await _copy_back(c, shard, run, copied)
                 await _drop_unowned(c, shard_id, copied)
-                await org_lists.after_shard_restore({e.org_id: e.org for e in copied}, c)
+                orgs = {e.org_id: e.org for e in copied}
+                await org_lists.after_shard_restore(orgs, c, shard_id, entries)
             run = await store.finish(run, "restored")
         await _bring_back_all(c, run, entries, leases, report, lost=shard_id, into=shard_id)
     finally:
@@ -1401,9 +1407,13 @@ async def restore_org(shard_id: int, org: str, *, backup: str = "") -> Report:
 
 # Every table a per-org restore deletes and copies back. A namespace's `writer_epochs` stay,
 # so its next epoch is above every one its buckets had, and so do its `metering` rows: they
-# count the usage that happened, and its running counts are moved to exact reads.
+# count the usage that happened, and its running counts are moved to exact reads. Its
+# `vector_codes_org` rows are not copied: the restore deletes every row of the org there
+# (`org_lists.after_shard_restore`).
 _KEPT: Final = frozenset({"writer_epochs", "metering"})
-_COPIED: Final = tuple(t for t in content_masking.DROPPED_TABLES if t not in _KEPT)
+_COPIED: Final = tuple(
+    t for t in content_masking.DROPPED_TABLES if t not in _KEPT and t != "vector_codes_org"
+)
 
 
 async def _copy_back(

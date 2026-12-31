@@ -299,8 +299,8 @@ async def _epochs(c: ch.ContentShardClient, p: content_placement.Placed) -> int:
 
 
 async def _code_org_row(c: ch.ContentShardClient, entry: content_directory.Entry) -> None:
-    """A `vector_codes_org` row of `entry` on the shard behind `c`, under a list of
-    generation 1, as a set the backup predates left it."""
+    """A `vector_codes_org` row of `entry` under a generation-1 list, on the shard behind
+    `c`."""
     first, _ = org_lists_store.generation_range(1)
     key = (doc_address(FIRST), 1, 0)
     row = org_lists_store.code_row(

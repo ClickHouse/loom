@@ -23,8 +23,9 @@ they cover every namespace it reads, and its own lists elsewhere or when the org
 fails; a writer and a search look under `content_org_tree_beam` nodes of the tree, and the
 org arm asks for `knowledge_content_org_lists_min_share` of the org's rows; the masking run
 reads its versions a page at a time; a restore drops every set under the Postgres authority
-alone, and a shard's restore deletes its orgs' rows there once their sets went.
-tests/integration/test_org_lists_pg.py runs them on ClickHouse and Postgres."""
+alone, and a shard's restore deletes its orgs' rows there, and its namespaces' on their
+other shards, once their sets went. tests/integration/test_org_lists_pg.py runs them on
+ClickHouse and Postgres."""
 
 from __future__ import annotations
 
@@ -1210,6 +1211,7 @@ async def test_a_default_page_of_keys_is_bound_one_form_fields_worth_a_parameter
     await store.drop_namespace_model(c, ORG, many, "m")
     await store.forget_namespaces("o", ORG, "m", SHARD, many, client=c)
     await store.drop_restored(c, many)
+    await store.drop_restored_namespaces(c, ORG, many)
     for sql, params, kw in c.sent:
         for name, value in params.items():
             if isinstance(value, list):
@@ -1228,7 +1230,8 @@ async def test_a_default_page_of_keys_is_bound_one_form_fields_worth_a_parameter
     assert sorted(_bound(by_comment["org_namespace_versions"], "ns")) == many
     assert sorted(_bound(by_comment["org_lists_drop"], "ns")) == many
     assert sorted(_bound(by_comment["org_restore_delete"], "org_ids")) == many
-    assert len(c.sent) == 16
+    assert sorted(_bound(by_comment["org_restore_ns_delete"], "ns")) == many
+    assert len(c.sent) == 17
 
 
 class _Codes:
@@ -1698,10 +1701,10 @@ async def test_a_shard_restore_drops_the_sets_of_the_orgs_it_names_that_hold_one
         await drop_orgs(orgs, levels)
 
     monkeypatch.setattr(store, "drop_orgs", dropped)
-    await app.after_shard_restore({ORG + 1: "q"}, _Sent())
+    await app.after_shard_restore({ORG + 1: "q"}, _Sent(), SHARD, [])
     assert waits == [] and await store.holders([ORG, ORG + 2], client=cell) == {ORG, ORG + 2}
     app._STATES.put(ORG, before)
-    await app.after_shard_restore({ORG: "o", ORG + 1: "q"}, _Sent())
+    await app.after_shard_restore({ORG: "o", ORG + 1: "q"}, _Sent(), SHARD, [])
     assert waits == [0.0] and steps == [[GENERATION, COMPLETE], ()]
     assert await store.holders([ORG, ORG + 2], client=cell) == {ORG + 2}
     left = await cell.query_all("SELECT DISTINCT org_id FROM loom.content_org_lists")
@@ -1711,17 +1714,25 @@ async def test_a_shard_restore_drops_the_sets_of_the_orgs_it_names_that_hold_one
 async def test_a_shard_restore_deletes_the_restored_orgs_rows_after_their_sets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """ORG holds a set and ORG + 1 none: the restored shard's `vector_codes_org` rows of
-    both go in one statement once both deletes of ORG's set ran. A training that reuses the
-    dropped set's generation number deletes other generations' rows only on the shards that
-    serve, which the restored namespaces do not until the run ends. With no set held the
-    rows go at once: a set dropped before the backup leaves rows of no generation too."""
+    """ORG holds a set and ORG + 1 none. Once both deletes of ORG's set ran, the restored
+    shard's `vector_codes_org` rows of both orgs go in one statement, then the restored
+    namespaces' rows on their other shards, one statement an org and shard. With no set
+    held the rows go at once."""
     steps: list[str] = []
 
     class Restored(_Sent):
+        def __init__(self, shard: int) -> None:
+            super().__init__()
+            self.shard = shard
+
         async def execute(self, sql: str, params: Any = None, **kw: Any) -> int:
-            steps.append(sql.split(" */")[0].removeprefix("/* content:"))
+            steps.append(f"{sql.split(' */')[0].removeprefix('/* content:')} {self.shard}")
             return await super().execute(sql, params, **kw)
+
+    others = {s: Restored(s) for s in (SHARD + 1, SHARD + 2)}
+
+    async def writer_client(shard: int) -> Any:
+        return others[shard]
 
     async def holders(org_ids: Any, **_kw: Any) -> set[int]:
         return {ORG} & set(org_ids)
@@ -1730,20 +1741,46 @@ async def test_a_shard_restore_deletes_the_restored_orgs_rows_after_their_sets(
         assert orgs == {ORG: "o"}
         steps.append(f"drop_orgs {list(levels)}")
 
+    def restoring(org_id: int, ns_id: int, *shards: int) -> Entry:
+        ranges = tuple(ShardRange(b, b, s) for b, s in enumerate(shards))
+        return Entry("o", f"ns{ns_id}", org_id, ns_id, ranges, "restoring", 1, len(shards))
+
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
     monkeypatch.setattr(store, "holders", holders)
     monkeypatch.setattr(store, "drop_orgs", drop_orgs)
     monkeypatch.setattr(app, "_wait_s", lambda: 0.0)
-    c = Restored()
-    await app.after_shard_restore({ORG: "o", ORG + 1: "q"}, c)
-    assert steps == [f"drop_orgs {[GENERATION, COMPLETE]}", "drop_orgs []", "org_restore_delete"]
+    restored = [
+        restoring(ORG, NS, SHARD, SHARD + 1),
+        restoring(ORG, NS + 1, SHARD),
+        restoring(ORG + 1, NS + 2, SHARD + 2, SHARD, SHARD + 1),
+        restoring(ORG, NS + 3, SHARD + 1, SHARD),
+    ]
+    c = Restored(SHARD)
+    await app.after_shard_restore({ORG: "o", ORG + 1: "q"}, c, SHARD, restored)
+    assert steps == [
+        f"drop_orgs {[GENERATION, COMPLETE]}",
+        "drop_orgs []",
+        f"org_restore_delete {SHARD}",
+        f"org_restore_ns_delete {SHARD + 1}",
+        f"org_restore_ns_delete {SHARD + 1}",
+        f"org_restore_ns_delete {SHARD + 2}",
+    ]
     [(sql, params, kw)] = c.sent
     assert sql.startswith("/* content:org_restore_delete */ DELETE FROM vector_codes_org WHERE ")
     assert sorted(_bound(params, "org_ids")) == [ORG, ORG + 1] and kw == {"form_params": True}
+    deleted = [
+        (shard, p["org_id"], sorted(_bound(p, "ns")))
+        for shard, client in sorted(others.items())
+        for sql, p, _ in client.sent
+    ]
+    assert deleted == [
+        (SHARD + 1, ORG, [NS, NS + 3]),
+        (SHARD + 1, ORG + 1, [NS + 2]),
+        (SHARD + 2, ORG + 1, [NS + 2]),
+    ]
     steps.clear()
-    c = Restored()
-    await app.after_shard_restore({ORG + 1: "q"}, c)
-    assert steps == ["org_restore_delete"]
-    assert _bound(c.sent[0][1], "org_ids") == [ORG + 1]
+    await app.after_shard_restore({ORG + 1: "q"}, Restored(SHARD), SHARD, [])
+    assert steps == [f"org_restore_delete {SHARD}"]
 
 
 def test_the_cells_rows_are_the_levels_the_state_reads() -> None:
