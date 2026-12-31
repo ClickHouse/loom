@@ -144,13 +144,15 @@ async def _link_org(
     """Link one org's memories, parking those of an unreadable repository behind the `*`
     marker; relink, up to `rereads` times, the ones rewritten while they were linked."""
     existing = store.by_stored(await store.for_memories(org, [r["mid"] for r in rows]))
-    todo, stale, copied = _sort_out(org, rows, existing)
-    out = store.tombstones(stale) + [a for _, links in copied for a in links]
-    result.unlinked += len(stale)
-    result.linked += sum(len(links) for _, links in copied)
-    # a copy is written at a fresh version, as a link made here is: both are read again
-    linked: list[StoredAt] = [store.stored_at(r) for r, _ in copied]
-    for cns, memories in todo.items():
+    sort = _sort_out(org, rows, existing)
+    others = sort.other_names()
+    heads = await store.memory_heads(org, sorted({m for *_, m in others})) if others else []
+    copies, copied = sort.settle(_live(heads))
+    out = store.tombstones(sort.stale) + copies
+    result.unlinked += len(sort.stale)
+    result.linked += len(copies)
+    linked: list[StoredAt] = [store.stored_at(r) for r in copied]
+    for cns, memories in sort.todo.items():
         waiting, made = await _link_repository(org, cns, memories, existing, result)
         out += waiting
         linked += made
@@ -158,28 +160,63 @@ async def _link_org(
     if linked and rereads:
         read = {
             store.stored_at(r): r["inputs"]
-            for r in [*(r for r, _ in copied), *(r for ms in todo.values() for r in ms)]
+            for r in [*copied, *(r for ms in sort.todo.values() for r in ms)]
         }
         await _relink_rewritten(org, linked, read, result, rereads - 1)
 
 
+def _live(heads: Sequence[Mapping[str, Any]]) -> set[tuple[str, str, str]]:
+    """The org, name and id each of `heads` that is not deleted is stored at."""
+    return {(str(h["org"]), *store.stored_at(h)) for h in heads if h["tombstoned_at"] is None}
+
+
+@dataclass
+class _Sorted:
+    """One org's memories as `_sort_out` sorts them: those to link, by code namespace; the
+    links that no longer hold; and those that may take copies of their id's links under
+    the other name of their namespace, each with its code namespace and those copies
+    (`_copied_across`)."""
+
+    org: str
+    todo: dict[str, list[dict[str, Any]]] = field(default_factory=lambda: defaultdict(list))
+    stale: list[LinkRow] = field(default_factory=list)
+    across: list[tuple[str, dict[str, Any], list[LinkRow]]] = field(default_factory=list)
+
+    def other_names(self) -> set[tuple[str, str, str]]:
+        """The org, name and id each row the copies of `across` come from is stored at."""
+        return {(self.org, *store.other_name(store.stored_at(r))) for _, r, _ in self.across}
+
+    def settle(
+        self, live: Collection[tuple[str, str, str]]
+    ) -> tuple[list[LinkRow], list[dict[str, Any]]]:
+        """The copies of the memories of `across` that moved, whose row under the other
+        name is no longer `live`, and those memories. A move tombstones the old name's row
+        as it writes the new one. A memory beside a live row of its id under the other
+        name, a shared row and a person's kept version of it, holds a code state of its
+        own: it goes to `todo`, to be linked anew."""
+        copies: list[LinkRow] = []
+        copied: list[dict[str, Any]] = []
+        for cns, r, links in self.across:
+            if (self.org, *store.other_name(store.stored_at(r))) in live:
+                self.todo[cns].append(r)
+            else:
+                copies += links
+                copied.append(r)
+        return copies, copied
+
+
 def _sort_out(
     org: str, rows: list[dict[str, Any]], existing: Mapping[StoredAt, list[LinkRow]]
-) -> tuple[
-    dict[str, list[dict[str, Any]]], list[LinkRow], list[tuple[dict[str, Any], list[LinkRow]]]
-]:
-    """Of one org's memories, whose live links `existing` holds by name and id (each name
-    of their ids): those to link, by code namespace, each with its inputs hash; the links
-    that no longer hold; and the memories that take copies of the links of their id under
-    the other name of their namespace, with those copies (`_copied_across`)."""
-    todo: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    stale: list[LinkRow] = []
-    copied: list[tuple[dict[str, Any], list[LinkRow]]] = []
+) -> _Sorted:
+    """Sort one org's memories (`_Sorted`), whose live links `existing` holds by name and
+    id, each name of their ids. Each memory to link or to copy for carries its inputs
+    hash."""
+    out = _Sorted(org)
     for r in rows:
         links = existing.get(store.stored_at(r), [])
         if r.get("tombstoned_at") is not None or link_pass.is_observation(r):
             # tombstoned with the pass's other links; the sweep deletes them a page at a time
-            stale.extend(links)
+            out.stale.extend(links)
             continue
         tags = [str(t) for t in r.get("tags") or []]
         cns = code_namespace_for(org, str(r["namespace"]), tags)
@@ -189,15 +226,14 @@ def _sort_out(
         served = r["status"] in SERVED
         if served and links and all(a["inputs_hash"] == r["inputs"] for a in links):
             continue  # a status or usage write: the links still hold
-        if served and not links and (across := _copied_across(r, existing)):
-            copied.append((r, across))
-            continue
         names_code = bool(r.get("files")) or bool(mentions(link_pass.text_of(r["value"])))
-        if cns and names_code and served:
-            todo[cns].append(r)
+        if not (cns and names_code and served):
+            out.stale.extend(links)
+        elif not links and (copies := _copied_across(r, existing)):
+            out.across.append((cns, r, copies))
         else:
-            stale.extend(links)
-    return todo, stale, copied
+            out.todo[cns].append(r)
+    return out
 
 
 def _copied_across(
@@ -205,13 +241,14 @@ def _copied_across(
 ) -> list[LinkRow]:
     """The links of `memory`, which holds none under its name, copied from the other name
     of its namespace (`store.other_name`) when every live link its id holds there was made
-    from the same inputs: a row moved between a target and its derived shadow with its
-    text, or a person's kept version of a shared row's text, says what those links say of
-    the code. Each keeps its state, baseline, `changed_since` and changed callees; the
-    pass of the row left behind drops the old ones. Each takes a fresh version, as a link
-    made here does, so it outlasts a tombstone of an earlier copy at its own key.
-    Inserted under no lease, each is left uncovered, so the follow engine checks it at
-    the head it was not checked at."""
+    from the same inputs. A pass writes them only for a row moved there with its text, a
+    labelled restatement or a declassification, whose row under the old name is deleted
+    (`_Sorted.settle`): the copies say what the old links say of the code. Each keeps its
+    state, baseline, `changed_since` and changed callees; the pass of the row left behind
+    drops the old ones. Each takes a fresh version, as a link made here does, so it
+    outlasts a tombstone of an earlier copy at its own key, and the pass reads the row
+    again after the insert, as it reads a row it links. Inserted under no lease, each is
+    left uncovered, so the follow engine checks it at the head it was not checked at."""
     there = existing.get(store.other_name(store.stored_at(memory)), [])
     if not there or any(a["inputs_hash"] != memory["inputs"] for a in there):
         return []
@@ -408,17 +445,19 @@ async def _link_page(
     by_org: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for h in heads:
         by_org[str(h["org"])].append(h)
-    tombstones: list[LinkRow] = []
+    sorts = [_sort_out(org, org_heads, existing[org]) for org, org_heads in by_org.items()]
+    others = sorted({at for s in sorts for at in s.other_names()})
+    live = _live(await store.memory_heads_in(others) if others else [])
+    rows: list[LinkRow] = []
     todo: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    # a copy is written at a fresh version, as a link made here is: both are read again
     copied: list[dict[str, Any]] = []
-    for org, rows in by_org.items():
-        org_todo, stale, org_copied = _sort_out(org, rows, existing[org])
-        tombstones += store.tombstones(stale) + [a for _, links in org_copied for a in links]
-        result.unlinked += len(stale)
-        result.linked += sum(len(links) for _, links in org_copied)
-        copied += [r for r, _ in org_copied]
-        todo |= {(org, cns): memories for cns, memories in org_todo.items()}
+    for s in sorts:
+        copies, moved = s.settle(live)
+        rows += store.tombstones(s.stale) + copies
+        result.unlinked += len(s.stale)
+        result.linked += len(copies)
+        copied += moved
+        todo |= {(s.org, cns): memories for cns, memories in s.todo.items()}
     states = await code.index_states(list(todo), ["git_head"]) if todo else {}
     # the first failure outside `_build`'s own catch stops the other builds
     built = await bounded_gather(
@@ -428,22 +467,23 @@ async def _link_page(
             for (org, cns), memories in todo.items()
         ),
     )
-    linked = copied + await _insert_page(built, tombstones, result)
+    linked = copied + await _insert_page(built, rows, result)
     if linked and rereads:
         read = {(str(r["org"]), *store.stored_at(r)): r["inputs"] for r in linked}
         await _relink_page(linked, read, result, rereads - 1)
 
 
 async def _insert_page(
-    built: list[_Built], tombstones: list[LinkRow], result: link_pass.PassResult
+    built: list[_Built], rows: list[LinkRow], result: link_pass.PassResult
 ) -> list[dict[str, Any]]:
-    """Insert `tombstones` and the rows of each of `built` in one statement. Rows built at a
-    head go in under their repository's lease (`_leases`), held until the insert ends, while
-    one sequential read finds that head still indexed; the memories of a repository whose
-    lease is busy or whose head moved wait behind the marker for its pending scan, as
-    `_insert_at_head` leaves them. Returns the memories linked."""
+    """Insert `rows`, the page's tombstones and copies, which need no lease, and the rows of
+    each of `built` in one statement. Rows built at a head go in under their repository's
+    lease (`_leases`), held until the insert ends, while one sequential read finds that
+    head still indexed; the memories of a repository whose lease is busy or whose head
+    moved wait behind the marker for its pending scan, as `_insert_at_head` leaves them.
+    Returns the memories linked."""
     at = {(b.org, b.cns): _built_at(b.rows) for b in built}
-    rows = list(tombstones)
+    out = list(rows)
     linked: list[dict[str, Any]] = []
     async with _leases([pair for pair, heads in at.items() if heads]) as held:
         now: dict[tuple[str, str], dict[str, StateEntry]] = {}
@@ -455,12 +495,12 @@ async def _insert_page(
             landed = not at[pair] or (pair in held and at[pair] == {_head(now, *pair)})
             if not landed:
                 link_pass.log.debug("link %s/%s: a recheck is ahead of these links", *pair)
-                rows += b.parked()
+                out += b.parked()
                 continue
-            rows += b.waiting + b.rows
+            out += b.waiting + b.rows
             _count(b, result)
             linked += b.memories
-        await store.insert(rows)
+        await store.insert(out)
     return linked
 
 
