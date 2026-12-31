@@ -80,7 +80,6 @@ from server.core import label_scope, pg
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, get_client, own_write_reads
 from server.core.errors import OverloadedError
-from server.core.label_scope import ItemRef
 from server.core.naming import shadow_of
 from server.knowledge.app import document_state
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, mirror_uri_suffix
@@ -1145,7 +1144,7 @@ async def _ask_label_set(
     None for one whose set only `to_store`'s shadow holds: an ask filed at the target on a
     copy there, whose own write recorded its label (LabelStateUnavailable when neither
     shadow holds the set)."""
-    items: tuple[ItemRef, ...]
+    items: tuple[label_scope.ItemRef, ...]
     item_set, items = 0, ()
     if ask.label_set_id:
         try:

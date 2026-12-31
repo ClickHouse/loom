@@ -584,16 +584,21 @@ def requests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[KeptCH
     yield KeptCH(tmp_path, ddl("memory_change_requests"))
 
 
+@pytest.mark.parametrize(
+    "entry", [_PERSON_ENTRY, "user:P1/sa:helper"], ids=["as-spelled", "other-case"]
+)
 async def test_a_user_erasure_takes_the_requests_whose_label_holds_the_users_entry(
-    requests: KeptCH,
+    requests: KeptCH, entry: str
 ) -> None:
     """Fails when a user erasure leaves a request whose recorded label holds the user's
     person entry, filed on another user's memory by a bot that read for the user: its text
-    may hold what the bot read for them. The step deletes it, and the census counts it in
-    the user's scope, as it counts the label sets that hold the entry."""
+    may hold what the bot read for them, or when it leaves one whose entry is stored in
+    another letter case than the user's spelling, which names the same person. The step
+    deletes it, and the census counts it in the user's scope, as it counts the label sets
+    that hold the entry."""
     await requests.insert(
         domain.TABLE,
-        [_ask(NS, "r1", input_namespaces=[_PERSON_ENTRY], label_set_id=5), _ask(NS, "r2")],
+        [_ask(NS, "r1", input_namespaces=[entry], label_set_id=5), _ask(NS, "r2")],
     )
     n = await steps_memory.delete_change_requests_by_user(ORG, "p1", ["p1"], ch=requests)
     assert n == 1

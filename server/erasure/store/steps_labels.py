@@ -22,7 +22,7 @@ An erasure of a label namespace reaches the rows of other namespaces labelled wi
 carrying a removal entry naming it (`labels.label_reached_rows`): `erase_reached` deletes
 those its plan admits from every table that carries the label columns but the document
 tables, whose rows go with their documents (`reached_documents`), and the document drafts,
-which stay, and deletes the change requests' asks, judged as rows of their label
+which stay. It also deletes the change requests' asks, judged as rows of their label
 (`requests_reached_where`); `count_outside` counts the rest. A draft whose label carries a
 removal of the erased name stays with its text; its publish stores that removal of the
 erased incarnation, which no reader holds, and a later erasure of the name reaches the
