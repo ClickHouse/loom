@@ -33773,7 +33773,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rows on each build. `tests/unit/test_record_rewrite_stored_values.py` checks N's
       side; the mixed-version gate does not check this rule.
 
-1280. **A worklist read several calls share notes what it served in each of them, and a
+1283. **A worklist read several calls share notes what it served in each of them, and a
       kind read per caller is shared only by the calls of one token, org host and reach**
       (no migration, no setting, no wire field, no stored form; `worklist._noted`,
       `worklist._note`, `request_work.rows_apart`, `reach.cuts_seen`,
