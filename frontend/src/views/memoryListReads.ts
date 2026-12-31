@@ -795,14 +795,16 @@ export function useMemoryListRead({
         });
       };
       const asked = { ...request, agent: filter.agent || undefined, signal };
-      // The reads sent so far and the latest of them to answer. A refresh's answer that lands
-      // after a later read's lists the rows of before it: it is dropped, or a slow read would
-      // put a row that left back on the page until the next refresh.
+      // The reads sent so far and the latest of them the page took: one that painted its rows
+      // or was answered "unchanged". A refresh that lands after a later read was taken lists
+      // the rows of before it: it is dropped, or a slow read would put a row that left back on
+      // the page until the next refresh. A first read is always taken: it alone says which
+      // filter the rows were read for.
       let sent = 0;
-      let answered = 0;
+      let taken = 0;
       const fetchOnce = async (isFirst: boolean) => {
         const order = ++sent;
-        const current = () => live() && (isFirst || order === answered);
+        const wanted = () => live() && (isFirst || order > taken);
         try {
           // Recently-deleted is a bounded 14-day grace set; fetch it in one shot
           // (no live-total pagination, which would be wrong for the deleted view).
@@ -824,9 +826,9 @@ export function useMemoryListRead({
             peek: paged,
             known_version: isFirst ? undefined : knownVersion || undefined,
           });
-          answered = Math.max(answered, order);
-          if (!current()) return;
+          if (!wanted()) return;
           if (r.unchanged) {
+            taken = Math.max(taken, order);
             if (off === 0) takeNotes(r);
             return;
           }
@@ -851,15 +853,16 @@ export function useMemoryListRead({
           // Fill before painting so a list without values never sends 100 cards to
           // their per-card fallback while the one bulk read is in flight.
           await fillMissingValues(r.entries);
-          if (!current()) return;
+          if (!wanted()) return;
           let next = r.bounds?.next ?? null;
           const holdsNotes = off === 0 ? !!r.private_total : hasNotes.current;
           // A viewer's page is capped at 100 rows, so a page of 100 brought no row after it.
           if (paged && !next && r.truncated && holdsNotes) {
             const after = await listMemories(identity, 1, { ...asked, offset: off + lim, include_profile: true });
-            if (!current()) return;
+            if (!wanted()) return;
             next = after.entries[0] ?? null;
           }
+          taken = Math.max(taken, order);
           // Known once nothing is left to read: were a read above to fail, the next refresh would
           // answer "unchanged" and the page keep its old rows.
           knownVersion = r.namespace_version ?? "";
@@ -885,13 +888,17 @@ export function useMemoryListRead({
             // Next comes back with the rows it read, not before them.
             setRefreshing(false);
           } else {
-            // The rows on screen follow the rows the answer lists. One comes: another session
-            // can write a new row under a key already on screen. One leaves: a sync, an ended
-            // scope or a delete takes it out of the list, with no row to take its place. An
-            // answer that lists the same rows sets nothing, so no card renders again.
+            // The rows on screen follow the rows the answer lists: one comes (another session
+            // wrote it), one leaves with none in its place (a sync, a session that runs again,
+            // a delete, a restore). The same rows set nothing, so no card renders again.
             const ids = new Set(r.entries.map((e) => rowIdOf(identity.namespace, e)));
             const fresh = new Set([...ids].filter((id) => !shownRows.current.has(id)));
-            const left = [...shownRows.current].some((id) => !ids.has(id));
+            // An ended list whose ends the server could not read lists no row, or fewer than
+            // ended, and says so: such an answer is no word that a row left.
+            const short =
+              APPLIES[filter.status] === "ended" &&
+              (r.degraded ?? []).some((note) => note.includes("fact_scope_unverified"));
+            const left = !short && [...shownRows.current].some((id) => !ids.has(id));
             if (fresh.size > 0 || left) {
               shownRows.current = ids;
               setEntries(r.entries);
