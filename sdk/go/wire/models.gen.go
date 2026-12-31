@@ -5815,6 +5815,7 @@ type CollectionEntry struct {
 	ArchivedDownRankFactor     Optional[float64]          `json:"archived_down_rank_factor,omitempty"`
 	DecisionCategories         Optional[[]string]         `json:"decision_categories,omitempty"`
 	MineUploads                Optional[bool]             `json:"mine_uploads,omitempty"`
+	EmbeddingRouteHost         Optional[string]           `json:"embedding_route_host,omitempty"`
 	AssistantDefaultNamespaces *[]string                  `json:"assistant_default_namespaces,omitempty"`
 	AttributionOptOut          Optional[[]OptOutEntryOut] `json:"attribution_opt_out,omitempty"`
 	FacetPersonGrouping        Optional[string]           `json:"facet_person_grouping,omitempty"`
@@ -5876,6 +5877,7 @@ type CollectionSettingsSetInput struct {
 	ArchivedDownRankFactor     Optional[float64]  `json:"archived_down_rank_factor,omitempty"`
 	DecisionCategories         Optional[[]string] `json:"decision_categories,omitempty"`
 	MineUploads                Optional[bool]     `json:"mine_uploads,omitempty"`
+	EmbeddingRouteHost         Optional[string]   `json:"embedding_route_host,omitempty"`
 	AssistantDefaultNamespaces Optional[[]string] `json:"assistant_default_namespaces,omitempty"`
 	AttributionOptOutAdd       Optional[[]string] `json:"attribution_opt_out_add,omitempty"`
 	AttributionOptOutRemove    Optional[[]string] `json:"attribution_opt_out_remove,omitempty"`
@@ -5904,6 +5906,7 @@ type CollectionSettingsSetOutput struct {
 	ArchivedDownRankFactor Optional[float64]            `json:"archived_down_rank_factor,omitempty"`
 	DecisionCategories     *[]string                    `json:"decision_categories,omitempty"`
 	MineUploads            *bool                        `json:"mine_uploads,omitempty"`
+	EmbeddingRouteHost     *string                      `json:"embedding_route_host,omitempty"`
 	AttributionPreview     Optional[AttributionPreview] `json:"attribution_preview,omitempty"`
 	LabelPersonWrites      Optional[bool]               `json:"label_person_writes,omitempty"`
 	RecallPerItem          Optional[string]             `json:"recall_per_item,omitempty"`
@@ -6725,6 +6728,7 @@ type ContextPackInput struct {
 	ProcedureExploreRate Optional[float64] `json:"procedure_explore_rate,omitempty"`
 	TokenBudget          *int64            `json:"token_budget,omitempty"`
 	TopK                 *int64            `json:"top_k,omitempty"`
+	OverflowPointers     *bool             `json:"overflow_pointers,omitempty"`
 	SnippetChars         Optional[int64]   `json:"snippet_chars,omitempty"`
 	ExcludeKeys          *[]string         `json:"exclude_keys,omitempty"`
 	ReadScope            *string           `json:"read_scope,omitempty"`
@@ -23790,6 +23794,7 @@ type NamespaceGetOutput struct {
 	ArchivedDownRankFactor              Optional[float64]                      `json:"archived_down_rank_factor,omitempty"`
 	DecisionCategories                  Optional[[]string]                     `json:"decision_categories,omitempty"`
 	MineUploads                         Optional[bool]                         `json:"mine_uploads,omitempty"`
+	EmbeddingRouteHost                  Optional[string]                       `json:"embedding_route_host,omitempty"`
 	AssistantDefaultNamespaces          Optional[[]string]                     `json:"assistant_default_namespaces,omitempty"`
 	AssistantMaxNamespaces              Optional[int64]                        `json:"assistant_max_namespaces,omitempty"`
 	AttributionOptOut                   Optional[[]OptOutEntryOut]             `json:"attribution_opt_out,omitempty"`
@@ -24301,6 +24306,7 @@ type NamespaceRegisterInput struct {
 	ArchivedDownRankFactor     Optional[float64]                    `json:"archived_down_rank_factor,omitempty"`
 	DecisionCategories         Optional[[]string]                   `json:"decision_categories,omitempty"`
 	MineUploads                Optional[bool]                       `json:"mine_uploads,omitempty"`
+	EmbeddingRouteHost         Optional[string]                     `json:"embedding_route_host,omitempty"`
 	AssistantDefaultNamespaces Optional[[]string]                   `json:"assistant_default_namespaces,omitempty"`
 	AttributionOptOutAdd       Optional[[]string]                   `json:"attribution_opt_out_add,omitempty"`
 	AttributionOptOutRemove    Optional[[]string]                   `json:"attribution_opt_out_remove,omitempty"`
@@ -25620,6 +25626,8 @@ type OrgEmbeddingEndpointOutput struct {
 	HasKey               *bool              `json:"has_key,omitempty"`
 	FallbackToDeployment *bool              `json:"fallback_to_deployment,omitempty"`
 	Concurrency          *int64             `json:"concurrency,omitempty"`
+	Model                *string            `json:"model,omitempty"`
+	Dims                 *int64             `json:"dims,omitempty"`
 	Spaces               *[]VerifiedSpace   `json:"spaces,omitempty"`
 	State                *string            `json:"state,omitempty"`
 	LastError            *string            `json:"last_error,omitempty"`
@@ -31020,6 +31028,7 @@ type SkillDecideOutput struct {
 	PublishedRevision *int64             `json:"published_revision,omitempty"`
 	Operations        *[]SkillOperation  `json:"operations,omitempty"`
 	SelfPublished     *bool              `json:"self_published,omitempty"`
+	Restored          *bool              `json:"restored,omitempty"`
 	DryRun            *bool              `json:"dry_run,omitempty"`
 }
 
@@ -31216,12 +31225,14 @@ type SkillGetOutput struct {
 
 // SkillHistoryEntry is a model used by Loom operations.
 type SkillHistoryEntry struct {
-	Act           string  `json:"act"`
-	Revision      int64   `json:"revision"`
-	ContentSHA256 string  `json:"content_sha256"`
-	Actor         *string `json:"actor,omitempty"`
-	At            string  `json:"at"`
-	Note          *string `json:"note,omitempty"`
+	Act              string  `json:"act"`
+	Revision         int64   `json:"revision"`
+	ContentSHA256    string  `json:"content_sha256"`
+	Actor            *string `json:"actor,omitempty"`
+	At               string  `json:"at"`
+	Note             *string `json:"note,omitempty"`
+	Restored         *bool   `json:"restored,omitempty"`
+	ReplacedRevision *int64  `json:"replaced_revision,omitempty"`
 }
 
 // SkillListInput is the request to skill.list.
@@ -31300,12 +31311,13 @@ type SkillOrigin struct {
 
 // SkillReviewInput is the request to skill.review.
 type SkillReviewInput struct {
-	Org            string `json:"org"`
-	Namespace      string `json:"namespace"`
-	Name           string `json:"name"`
-	Revision       int64  `json:"revision"`
-	ApprovedSHA256 string `json:"approved_sha256"`
-	Action         string `json:"action"`
+	Org            string  `json:"org"`
+	Namespace      string  `json:"namespace"`
+	Name           string  `json:"name"`
+	Revision       int64   `json:"revision"`
+	ApprovedSHA256 string  `json:"approved_sha256"`
+	Action         string  `json:"action"`
+	Note           *string `json:"note,omitempty"`
 }
 
 // SkillReviewOutput is the response from skill.review.
@@ -31317,6 +31329,7 @@ type SkillReviewOutput struct {
 	Revision      int64              `json:"revision"`
 	AdminApproved bool               `json:"admin_approved"`
 	Published     bool               `json:"published"`
+	Restored      *bool              `json:"restored,omitempty"`
 }
 
 // SkillRow is a model used by Loom operations.

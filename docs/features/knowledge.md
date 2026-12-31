@@ -4666,7 +4666,9 @@ Connected accounts page for its kind, never an item of it or a count
 ([source notes](../reference/read-envelope.md#source-notes-and-rechecks)); a search
 that names sources gets the notes of those alone. Only a
 person's own sign-in session, or a token that reads as the person who minted it, gets the
-note; a bot, a service token, a delegated call and one acting for someone else get none.
+note, and only in its own org; a bot, a service token, a delegated call, one acting for
+someone else and an operator reading another org's namespace through a
+[platform grant](../guides/tokens-and-grants.md#platform-grants) get none.
 In Settings → Connected accounts, **Present to** offers each source with the opt-in for
 items only the person can open, where the source offers it; for a kind not connected
 yet, **Connect and present** connects the account and then presents under the notice the
@@ -8487,10 +8489,12 @@ benchmarks](../benchmarks/running.md#document-search)).
   alone (`search_mode: "semantic"`, or a hybrid query with no word to rank by, when no
   exact-key, literal or rewrite leg runs beside it). Such a ranking serves `recent` off
   and names it in `applied` (`reason: "unfused"`).
-- `current` adds a prior to a hit whose document no live document replaces and whose
-  source and namespace are not archived. When the replaces links or the replacing
-  documents cannot be read, `degraded` names `knowledge: links_unread` or
-  `knowledge: replacers_unread`, and no document counts as replaced.
+- `current` adds a prior to a hit whose document no live document replaces and
+  whose source and namespace are not archived. When the replaces links cannot be
+  read, `degraded` names `knowledge: links_unread`. When the replacing documents
+  cannot be read, the answer looks as usual and has no `degraded` entry, since
+  a replacer no read judged may be one a label hides; only the request's ledger
+  row counts it as a server failure. Either way no document counts as replaced.
 - `authoritative` adds a prior by the grade of the hit's source: all of it for `primary`,
   three quarters for `authoritative`, a quarter for `corroborating`, none unrated.
 
@@ -10886,6 +10890,61 @@ A decision outlives every purge of the document's older versions, a purge's own,
 erasure's or an attribution opt-out's included: its row moves up to the oldest revision
 the purge keeps, without the sealed value or the preview.
 
+A release, a purge, or a value held at the address, applies to a later write of the same
+value only when the writer reads the document version it was made on. Each held row
+carries that version's [label](../architecture/labels.md) set and removals, and a write
+reads only the rows the label scope it decides over the address with admits: the
+caller's, for `knowledge.add`, `knowledge.upsert` and each `knowledge.bulk_add` entry. A
+decision on another label's document at the address, in the namespace's derived shadow,
+or on a document that carries a removal the writer lacks, leaves the value to the policy,
+as if none was made: the answer, the stored text, and the statements the screen and the
+carry send are those of an address that holds no such row. A placeholder of such a row in
+the writer's text stays text: the row is not carried to the new version, so a later
+release never writes its value there. A write that decides over the document at the
+address as read reads every row: a sync, an upload's job, a source worker's put or batch,
+a draft's publish and an internal rewrite. A relabel in place or a move gives its new
+label to the held rows at the address that carry the document's label set and no removal
+it lacks, which every reader of the document reads. A row of another label set, or one
+that carries a removal the document lacks, describes another document at the address, and
+a row stored before held rows carried a label carries none to tell: none of them is
+moved. A move of a namespace's document still copies such a row when it is held at the
+document's live revision under a placeholder the document's text holds, since the write
+of that revision placed it. A move leaves every other such row at the source, where the
+source's purge deletes it with its value, and a placeholder of it in the copy stays text.
+That includes a release or a purge of a row stored before held rows carried a label,
+whichever build stored the decision, since a decision stores the row with the label it
+carries. A purge of older versions stores every decided row at the address again at its
+floor, the live revision, with its placeholder's reference, whatever document it was
+decided on, so only a row's state tells a held value the live revision placed from such a
+decision, and copying the decision could bring another document's. It fails closed: the
+copy's next write screens a value a person had released by the namespace's policy, so
+holds, masks or refuses it, and a value a purge had masked is held or refused instead. A
+release of the document's own value interrupted between its decision and its rewrite of
+the text leaves the placeholder in place; moved then, the value is lost to the source's
+purge, and the copy's placeholder of it is text. A release or a purge stores its decision
+over a relabel in place that lands between the op's read of the row and its decision: the
+row keeps the decision on its old label, so the document's new readers follow no decision
+on that value and their writes screen it by the policy.
+
+A row stored before held rows carried a label is a decision in no derived shadow, and in
+a namespace only for a writer whose label scope leaves out none of its rows, so for none
+while the org's removals cannot be read.
+
+An address holds one row per value, whatever the label of the version it describes. A
+write that holds the same value at the address, by a writer who cannot read the version
+a decision was made on, stores its own row over that decision, which then applies to no
+later write: a person decides again on the value the new row holds.
+
+A held row a writer cannot read stays at the revision it describes when that writer's
+text keeps its placeholder. The held list shows only rows at the document's live
+revision, so the value leaves the list, and a person cannot release it, until a write
+that reads every row at the address carries it to the live revision again. It happens to
+a row stored before held rows carried a label, for a writer whose scope lacks one of the
+namespace's removals, for any writer with a scope in the derived shadow, and for every
+writer while the org's removals cannot be read, and to the rows a relabel in place failed
+to move, for a writer of the new label who does not read the old one; that failure is
+logged, and the relabelled document stands.
+
 A release or a purge without `confirm` equal to `item_id` changes nothing and answers 422
 `CONFIRM_REQUIRED` with the source, the document, the kind, when the value was held and
 the action; `loom sources held --release <id>` prints that, asks on a terminal, and
@@ -12261,9 +12320,9 @@ default 20) bounds the listed documents and every finding's samples.
   change notes, the anchors, open marks and edges (`derived_from`, `derived_into`) stored
   under its name ([labels](../architecture/labels.md#reading-a-shadow)), and on a report
   of that one document a `stale_history`, which for a document stored in the shadow holds
-  its open marks alone. A document a write moved between the namespace and its
-  shadow keeps the retired versions and revisions it left under the other name, and a
-  document moved into the shadow the mark episodes it left in the namespace. A kept
+  only the closed episodes of the versions the caller reads, none of a document the caller
+  is not served. A document a write moved between the namespace and its shadow keeps the
+  retired versions, revisions and mark episodes it left under the other name. A kept
   document neither takes the history of a deleted shared one nor lends its own to the
   shared one. A caller whose labels do not admit the kept document is served the shared
   one, with the shared one's sections alone.
@@ -12799,7 +12858,7 @@ removed it, so the restored document has none) or `none`. Otherwise `reason` say
 
 | `reason`            | Meaning                                                                                                                                                                                                                                             |
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `not_found`         | The namespace holds no document at this `source_uri` (never written, or removed by an erasure or a retention TTL).                                                                                                                                  |
+| `not_found`         | The namespace holds no document at this `source_uri` that the caller may read (never written, removed by an erasure or a retention TTL, or one whose [label](../architecture/labels.md#reading-labelled-rows) leaves the caller out).               |
 | `live`              | Nothing to restore. `doc_id` and `revision` name the live version, which may be a later write.                                                                                                                                                      |
 | `revision_mismatch` | The deleted document is not at `if_revision`.                                                                                                                                                                                                       |
 | `not_restorable`    | A delete did not retire it (it has no chunks), an erasure reached its original or one still covers it, or it is a copy whose source now keeps its copies in the namespace's mirror ([switching who reads a source](#switching-who-reads-a-source)). |
@@ -12814,9 +12873,9 @@ source whose token stayed revoked purges its copies, or `excluded_author`, as a 
 source removes a thread only authors it leaves out wrote, or one no person wrote in under
 its bot thread rule), `purged_at` when it
 was purged (when it was removed, while the purge is still to run), and `doc_id` the
-removed document. Restore answers it whether or not the purge has run yet,
-and before `not_found` when no row is left. A removal a legal hold deferred answers
-nothing: the document restores as any deleted one
+removed document. Restore answers it whether or not the purge has run yet, and before
+`not_found` when no row is left, or none the caller may read. A removal a legal hold
+deferred answers nothing: the document restores as any deleted one
 ([decision lineage](../architecture/decision-lineage.md#purge)).
 
 Under the Postgres authority a delete that a restore of ClickHouse older than the restore
@@ -12860,8 +12919,11 @@ A restore also brings back the decisions mined from the document that the decisi
 cascade retired when it was deleted, within 14 days of their retirement, after the
 document is live again: `decisions_restored` counts them in the namespaces the caller
 may read, and `decisions_not_restored` counts those that stay retired: `replaced` (a
-newer row or another writer's took the key, or a person deleted, blacklisted or
-redacted its text since) and `expired` (retired more than 14 days ago). A decision whose
+newer row or another writer's took the key, a person deleted, blacklisted or redacted
+its text since, or its row carries a
+[removal entry](../architecture/labels.md#reading-labelled-rows) you do not hold, which
+counts as a decision with no row and is revived by the `decision_cascade` worker within
+the 14 days) and `expired` (retired more than 14 days ago). A decision whose
 restore failed counts in neither: the answer notes the degradation `decisions_deferred`,
 and the `decision_cascade` worker restores it within the 14 days. A decision purged
 after a privacy removal never comes back.
@@ -12869,7 +12931,11 @@ after a privacy removal never comes back.
 Before a delete, `knowledge.inspect` with `decisions_of` (up to 50 addresses) answers,
 per address, the decisions a removal would retire or purge (`decisions_unfrozen`) and
 those it would keep because a person stood behind them (`decisions_frozen`); it reads
-no other section.
+no other section. Both count only decisions you can read: one in a namespace you do not
+read, or whose row carries a
+[removal entry](../architecture/labels.md#reading-labelled-rows) you do not hold, counts
+in neither, as a decision with no row does. Another document that keeps a decision live
+counts as no document when it carries a removal entry you do not hold.
 
 `knowledge.list` with `deleted_only: true` lists the namespace's deleted documents a
 restore can still bring back, newest deletion first, with `uri_prefix` and `cursor`; a
@@ -12881,7 +12947,8 @@ sync's own delete); `deleted_source`; `moved_to`, for a moved document the names
 went to when the caller reads it; `decisions_retired`, the decisions the cascade
 retired for it; of those and the ones it has not retired yet, `decisions_restorable`,
 the ones a restore now brings back, with `decisions_restorable_until` and
-`decisions_restorable_ids` (at most 50); and `deleted_reason`, the first that holds:
+`decisions_restorable_ids` (at most 50), each over the decisions the caller can read as
+`decisions_of` counts them; and `deleted_reason`, the first that holds:
 
 | `deleted_reason` | Meaning                                                  | Restore                                                                                          |
 | ---------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |

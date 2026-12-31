@@ -193,16 +193,20 @@ async def purpose_lines(
     whose newest row the label condition leaves out (`documents.label_hidden`) reads as
     not drafted yet, none of its drafts read, as `knowledge.get` answers it. Reads without
     text, at most PURPOSE_LINES_MAX addresses, each seeing the caller's own writes: a tree
-    writes its index page in the call that drafted its last modules."""
+    writes its index page in the call that drafted its last modules. The heads read takes
+    every row at an address whatever label columns it carries, so the request holds its
+    store figures back by the target's scope and the org before it
+    (`documents.judged_scope`)."""
     uris = list(dict.fromkeys(source_uris))[:PURPOSE_LINES_MAX]
     if not uris:
         return {}
     since = naive_utc_now_ms() - timedelta(days=drafts.DRAFT_KEEP_DAYS)
+    scope = await documents_repo.judged_scope(org, namespace)
     with own_write_reads():
         rows, heads, hidden = await asyncio.gather(
             draft_store.of_documents(org, namespace, uris, since=since),
             documents_repo.head_labels(org, namespace, uris),
-            documents_repo.label_hidden(org, namespace, uris),
+            documents_repo.label_hidden(org, namespace, uris, scope=scope),
         )
     # A hidden address stays None: both loops skip an address already answered.
     lines: dict[str, PurposeLine | None] = dict.fromkeys(hidden)

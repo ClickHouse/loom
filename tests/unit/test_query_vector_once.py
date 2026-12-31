@@ -17,8 +17,12 @@ import server.core.ch as ch_mod
 from server.core.ch import QueryVector, driver_params
 from server.core.errors import ValidationError
 from server.embedding.bound import bounded_embed
+from server.llm.embedding_route import Reads
 from server.memory.app.retrieval import vector_search
 from server.memory.domain.search_types import SearchQuery
+
+# A search's reads: one standard namespace, which no route of these tests serves.
+READS = Reads.of("acme", ("default",))
 
 DIM = 64
 SQL = "SELECT cosineDistance(v, {q:Array(Float32)}) AS d FROM t WHERE org = {org:String}"
@@ -172,7 +176,7 @@ async def test_one_search_pass_formats_its_vector_once(
 
     monkeypatch.setattr(binding, "format_bind_value", counted)
 
-    vector = await bounded_embed(_Embedder(), "where does the user live")
+    vector = await bounded_embed(_Embedder(), "where does the user live", reads=READS)
     conn = _Connection()
     driver = make_driver(conn)
     client = ch_mod.CHClient()

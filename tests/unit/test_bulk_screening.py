@@ -68,7 +68,7 @@ async def test_every_entry_is_screened_with_one_decisions_read_for_those_that_ho
         _entry("docs/b.md", f"key {CLOUD}"),
         _entry("docs/c.md", "nothing here"),
     ]
-    out, screens = await writes._screened_entries("acme", "eng", entries)
+    out, screens = await writes._screened_entries("acme", "eng", entries, None)
     assert reads == [["docs/a.md", "docs/b.md"]]
     assert out[0].content == f"key {screen.mask('cloud_key')}"
     assert out[0].title == f"about {screen.mask('cloud_key')}"
@@ -83,7 +83,7 @@ async def test_a_refused_entry_refuses_the_call_and_is_named(
     monkeypatch.setattr(settings, "knowledge_secret_policy_default", "refuse")
     entries = [_entry("docs/c.md", "plain"), _entry("docs/a.md", f"key {CLOUD}")]
     with pytest.raises(SecretRefusedError) as e:
-        await writes._screened_entries("acme", "eng", entries)
+        await writes._screened_entries("acme", "eng", entries, None)
     assert e.value.extra["entry"] == 1 and e.value.extra["kinds"] == ["cloud_key"]
 
 

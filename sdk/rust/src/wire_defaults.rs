@@ -7173,6 +7173,9 @@ fn default_collection_entry_decision_categories() -> Option<Vec<String>> {
 fn default_collection_entry_mine_uploads() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_collection_entry_embedding_route_host() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_collection_entry_assistant_default_namespaces() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -7229,6 +7232,9 @@ fn default_collection_settings_set_output_decision_categories() -> Vec<String> {
 }
 fn default_collection_settings_set_output_mine_uploads() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_collection_settings_set_output_embedding_route_host() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_attribution_preview_held() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -22379,6 +22385,9 @@ fn default_namespace_get_output_decision_categories() -> Option<Vec<String>> {
 fn default_namespace_get_output_mine_uploads() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_namespace_get_output_embedding_route_host() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_namespace_get_output_assistant_default_namespaces() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -24062,6 +24071,12 @@ fn default_org_embedding_endpoint_output_fallback_to_deployment() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_org_embedding_endpoint_output_concurrency() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_org_embedding_endpoint_output_model() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_embedding_endpoint_output_dims() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_verified_space_verified_at() -> Option<String> {
@@ -26173,6 +26188,9 @@ fn default_skill_decide_output_operations() -> Vec<SkillOperation> {
 fn default_skill_decide_output_self_published() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_skill_decide_output_restored() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_skill_decide_output_dry_run() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -26360,6 +26378,12 @@ fn default_skill_history_entry_actor() -> String {
 fn default_skill_history_entry_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_skill_history_entry_restored() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_skill_history_entry_replaced_revision() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_skill_get_output_history() -> Vec<SkillHistoryEntry> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -26428,6 +26452,9 @@ fn default_skill_list_output_coverage() -> Option<Coverage> {
 }
 fn default_skill_list_output_namespaces_not_listed() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_skill_review_output_restored() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_skill_save_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

@@ -1173,10 +1173,10 @@ async def _unpublished(
     if not keys or not pg.enabled():
         # ClickHouse's read of the capture's keys was the store's own.
         return False
-    from server.memory.store import pg_memory
+    from server.memory.store.reads import live_ids_by_identity_keys
 
     own = [(failure.org, failure.namespace, failure.agent, uid, session, k) for k in sorted(keys)]
-    return bool(await pg_memory.live_ids_by_keys(own))
+    return bool(await live_ids_by_identity_keys(own))
 
 
 async def _retry_follow_rows(failure: ProjectionFailureRow, *, ch: Any) -> str:

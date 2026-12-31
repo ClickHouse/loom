@@ -1074,7 +1074,7 @@ def real_copy(store: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[st
     async def models(*args: Any) -> list[str]:
         return ["m"]
 
-    async def no_rows(*args: Any) -> list[Any]:
+    async def no_rows(*args: Any, **kwargs: Any) -> list[Any]:
         return []
 
     async def stamps(keys: set[tuple[str, str]], *, ch: Any = None) -> dict[Any, Any]:
@@ -1749,14 +1749,15 @@ async def test_a_copy_taken_back_after_it_landed_is_removed_whole(
 async def test_a_copy_carries_the_held_values_and_its_take_back_removes_them(
     taken_back: dict[str, Any], monkeypatch: pytest.MonkeyPatch, head_moved: bool
 ) -> None:
-    """The copy's held rows are the source's at the copy's namespace and revision, put in
-    before its row; a copy taken back takes them back with it."""
+    """The copy's held rows are the source's of its label set at the copy's namespace,
+    revision and label, put in before its row; a copy taken back takes them back with
+    it."""
     value = {"org": "acme", "namespace": "src", "source_uri": URI, "match_hmac": "h", "revision": 3}
     inserted: list[dict[str, Any]] = []
     restored: list[tuple[list[Any], list[Any]]] = []
 
-    async def rows_of(org: str, ns: str, uri: str) -> list[dict[str, Any]]:
-        return [value] if (ns, uri) == ("src", URI) else []
+    async def rows_of(org: str, ns: str, uri: str, *, document: Any) -> list[dict[str, Any]]:
+        return [value] if (ns, uri, document.label_set_id) == ("src", URI, 0) else []
 
     async def stored_rows(*args: Any) -> list[dict[str, Any]]:
         return []
@@ -1777,7 +1778,8 @@ async def test_a_copy_carries_the_held_values_and_its_take_back_removes_them(
         monkeypatch.setattr(move.held_items, name, fake)
     taken_back["head_moved"] = head_moved
     out = _answers(await _run())
-    assert inserted == [{**value, "namespace": "dst", "revision": 1}]
+    label = {"label_set_id": 0, "reach_removed": [], "label_carried": 1}
+    assert inserted == [{**value, "namespace": "dst", "revision": 1, **label}]
     assert taken_back["calls"][0] == "held"
     if head_moved:
         assert out == [(URI, False, "busy")]

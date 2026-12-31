@@ -284,6 +284,14 @@ _WORKERS: tuple[_Worker, ...] = (
         3600,
         first_pass_due="first_pass_due",
     ),
+    # Each pass checks which routes are due (`embedding_route_recheck_interval_s`, a
+    # changed space, a failed check): most passes verify none.
+    _Worker(
+        "embedding_route_recheck",
+        "server.identity.workers.embedding_route_recheck",
+        None,
+        60,
+    ),
     # Reads its LIVE switch and interval at each pass; the round runs past the pass.
     _Worker(
         "security_canary",
@@ -1717,7 +1725,11 @@ def _first_sentence(text: str | None) -> str:
     if head.count("`") % 2 and not sentence.count("`") % 2:
         # The cut falls inside a code span: end before it and the bracket around it.
         head, drop = head[: head.rfind("`")], drop + "(["
-    return head.rstrip(drop) + "…"
+    head = head.rstrip(drop)
+    if re.search(r"(?:^|(?<=[ (\[]))(?:[eE]\.g|[iI]\.e)$", head):
+        # An "e.g." or "i.e." that introduces nothing goes, with the bracket it opens in.
+        head = head[:-3].rstrip(drop + "([")
+    return head + "…"
 
 
 @dataclass(frozen=True)
@@ -1812,6 +1824,7 @@ _CODE_TIER = _picks("server.code.app.index.compiler_tier.run_tier")
 
 # Every other worker: the reads its pass picks items with, and its per-item checks.
 ORG_PICKS: dict[str, OrgPicks] = {
+    "embedding_route_recheck": _picks("server.identity.workers.embedding_route_recheck.run_pass"),
     "identity_index_reconcile": _picks(
         "server.identity.workers.identity_index_reconcile.run_pass",
         "server.identity.workers.identity_index_reconcile._round",

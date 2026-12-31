@@ -1320,7 +1320,7 @@ Fields for every `skill` op: [operations/skill.md](operations/skill.md).
 | [`skill.fork`](operations/skill.md#skillfork) | Copy another namespace's published skill into this namespace as its next draft. | writer | idempotent | no | yes |
 | [`skill.get`](operations/skill.md#skillget) | Read one skill: its `SKILL.md`, its frontmatter and the files beside it. | viewer | read | no |  |
 | [`skill.list`](operations/skill.md#skilllist) | List skills: the ones the caller's namespaces hold, then the ones built into the server image. | viewer | read | no |  |
-| [`skill.review`](operations/skill.md#skillreview) | Approve another person's draft or publish your draft after an administrator approved it. | writer | idempotent, no replay | hidden |  |
+| [`skill.review`](operations/skill.md#skillreview) | Approve another person's draft or earlier published revision, or publish it after an administrator approved it. | writer | idempotent, no replay | hidden |  |
 | [`skill.save`](operations/skill.md#skillsave) | Save a skill folder as the next draft revision of the namespace's skill. | writer | idempotent | no | yes |
 | [`skill.usage`](operations/skill.md#skillusage) | Report which revisions of a namespace's skills were fetched, and which skills are stale. | viewer | read | no |  |
 

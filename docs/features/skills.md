@@ -133,6 +133,14 @@ A session does not ask for a skill it has not heard of. Every [context pack](uni
 
 A session with a token narrowed to one user or one session is listed nothing. [Skill packages](../architecture/skills.md#the-session-listing) gives the order, the cost and what holds across a rolling upgrade.
 
+### Tell two skills apart in the listing
+
+A session picks which skill to load from its listing line alone, which carries only the first 96 characters of `description`. When two skills in a namespace share those first 96 characters — or carry reworded descriptions with the same meaning — sessions pick between them at random.
+
+`skill.check` and `skill.save` report the finding `description_close` when a draft's listing description matches another published, listed skill of the namespace (or a built-in skill), either in the same words after the instruction sync's normalization or past the calibration's close cut (`instruction_close_threshold`). The message names the other skill and says when the two descriptions only differ after the 96-character cut. A skill is never compared with its own earlier revisions, and the finding never names a skill in a namespace the caller cannot list.
+
+The finding refuses nothing. Move what distinguishes the skill into the first 96 characters of `description`, merge the overlapping skills, or archive the older one. `loom skill check`, the plan of `loom skill save` and `loom skill save --apply` print the finding, and the dashboard lists it under **Worth a look** with a link to this section.
+
 ## Operations by surface
 
 | Operation                                                      | What it does                                          | HTTP                    | MCP                                | SDKs                  | CLI                                                                   | Dashboard                  |
@@ -431,7 +439,7 @@ A draft distilled from a run or from stored memories can name them, so the draft
 
 The server stores the ids alone: no text, title or author of a cited row is copied. At the save every entry must name a row that exists in a namespace the token can read. An entry that does not is refused as `evidence_unreadable` with its position in the list, in the same words whether the row is missing, its namespace is not the token's to read or the id cannot be a memory's, and nothing is saved.
 
-Evidence belongs to one revision. A later save states its own list, a save without the field has none, and a fork carries none. The same files saved again with another list are a new revision while the latest one is a draft, was rejected or was withdrawn; over a published revision they are the unchanged answer.
+Evidence belongs to one revision. A later save states its own list, a save without the field has none, and a fork carries none. Saving the same files with different evidence creates a draft when the latest revision is a draft, rejected, withdrawn or superseded by a restore. When the latest revision is the one served, the save leaves it unchanged.
 
 A publish reads every entry again. A run exists while the run ledger holds it. A memory exists while it is not deleted, rejected or redacted, also when it was superseded or has expired, and a memory that a consolidation merged into a summary exists while that summary does. When an entry is gone, `skill.decide` answers 409 `PRECONDITION_FAILED` and publishes nothing:
 
@@ -641,11 +649,11 @@ loom skill archive team/deploy-notes --apply
 
 `loom skill publish` takes both `--revision` and `--sha256` and fills neither from a read: the hash is the one of the text you read. The server publishes only when the revision still holds those files, so a draft that changed after your review is not published by your approval of the earlier one. Without `--apply` the three commands change nothing: each sends the decision with `dry_run`, which the server judges as it would the decision and writes nothing for, and prints the revision, its hash and author, the state now and after, and the command that acts. When the server would refuse the decision, the plan prints its refusal and the command exits 1. When you contributed to the revision and may publish it yourself, the plan says the publish is recorded as yours.
 
-| Decision  | Takes                         | What it does                                                                    |
-| --------- | ----------------------------- | ------------------------------------------------------------------------------- |
-| `publish` | `revision`, `approved_sha256` | Serves the latest revision to every reader; the one served before is superseded |
-| `reject`  | `revision`, `note`            | Records that the open draft is not to be published, and why                     |
-| `archive` | An optional `note`            | Stops the skill being served; its revisions stay                                |
+| Decision  | Takes                                                 | What it does                                                                                                                    |
+| --------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `publish` | `revision`, `approved_sha256` (and `note` to restore) | Serves the latest revision, or restores a previously published revision with a reason; the one served before becomes superseded |
+| `reject`  | `revision`, `note`                                    | Records that the open draft is not to be published, and why                                                                     |
+| `archive` | An optional `note`                                    | Stops the skill being served; its revisions stay                                                                                |
 
 The following rules apply to direct publication with `skill.decide`.
 
@@ -653,7 +661,22 @@ The following rules apply to direct publication with `skill.decide`.
 - **Not a contributor, where the namespace requires independent review.** `contributors` on `skill.get` names who saved the unpublished text: each saver, and for a token the person who made it. Where the namespace's `review_policy` is `independent`, a caller it names, under any alias the org's directory ties to them, is refused with HTTP 403 and told which entries match, and another administrator publishes. Where it is `off` (the default), a contributor publishes it too, signed in as themselves, from the dashboard, the CLI or an SDK: the answer says `self_published: true`, and so does the audit row. A contributor is refused in every namespace when the call comes from a service account, from a token made from another, or from an agent's tool connection. When the rule cannot be read, a contributor's publish answers HTTP 503 and nothing is published.
 - **Of the text they read.** An `approved_sha256` that is not the revision's hash answers HTTP 409: read the revision again.
 
-Rejecting and archiving need `admin` only, for a person or a service account. A rejected revision is kept, and it can be published later. Only the latest revision is published: to serve an earlier text again, save it as a new revision.
+Rejecting and archiving need `admin` only, for a person or a service account. A rejected revision is kept, and it can be published later. A never-published older draft or rejected revision is not published directly; to serve it, save its text as a new revision.
+
+### Restore an earlier revision
+
+When a newly published revision turns out to be wrong, you do not have to copy the older text into a new draft. Any revision that was published before (`superseded`, or an earlier `withdrawn` revision of an archived skill) can be restored directly in one step:
+
+```bash
+loom skill show team/deploy-notes --revision 1 --history
+loom skill publish team/deploy-notes --revision 1 --sha256 <content_sha256> --note "Revision 2 has a bad deploy step."
+loom skill publish team/deploy-notes --revision 1 --sha256 <content_sha256> --note "Revision 2 has a bad deploy step." --apply
+```
+
+- **Same ledger, no extra revision number.** `skill.decide` with `decision: "publish"` (or `skill.review` with `action: "publish"` after administrator approval) accepts an earlier published revision checked against its `content_sha256` and requires a non-empty `note` explaining why it is restored. Loom appends a `publish` act naming revision `N`, serves revision `N` to every agent session started after the restore, and marks the previously served revision as `superseded`.
+- **Same publish and evidence rules.** Restoring passes the same administrator/review and evidence checks as publishing a draft. A never-published older revision is still refused with HTTP 409.
+- **Audit and history.** The audit row records `restored: true`, `replaced_revision`, `revision`, `content_sha256`, the actor and `note_chars`. `skill.get` with `history: true` marks the entry with `restored: true` and `replaced_revision` alongside the actor and `note`, and `loom skill show --history` prints it as `restore`.
+- **On the dashboard.** Open a superseded revision from the **History** tab (or by revision number) and choose **Restore** in the **Decision** section. Enter why the revision is restored and confirm; the skill's **History** tab and **Last decision** row show the restore and its reason.
 
 A draft these rules leave with nobody to publish it says so on the save and on a read: [when a draft may have nobody to publish it](#when-a-draft-may-have-nobody-to-publish-it).
 

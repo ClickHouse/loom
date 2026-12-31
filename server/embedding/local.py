@@ -318,6 +318,8 @@ class LocalEmbedder:
     usage_reporter: ClassVar[str] = ""
     # A route's answers are scaled to unit length, as this model's own vectors are.
     route_unit: ClassVar[bool] = True
+    # The role of the route that stands in for it: the deployment's embedder.
+    route_role: str = "served"
 
     def __init__(self, spec: str, *, space: str = "") -> None:
         try:

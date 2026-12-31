@@ -103,6 +103,9 @@ class CardContext:
     # A mail source's entries and facts, read under the lease when a sent field needs them
     # (`CardUpdate.needs_mail`); None otherwise.
     mail: mail_guard.MailContext | None = None
+    # The verdict `update_card` asks once: whether its request is answered as an
+    # administrator. A context built without it is a reader's.
+    admin: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -300,15 +303,18 @@ def _lifecycle_changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, A
     return lifecycle_columns(ctx.src.namespace, ctx.src.name, sent, ctx.names)
 
 
-def _mail_changes(ctx: CardContext, _sent: Mapping[str, Any]) -> dict[str, Any]:
+def _mail_changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
     """A mail source's fields as merged over the stored ones and decided
-    (`mail_guard.decide_sent`): the 422 of a refused mailbox, else the `mail` column."""
+    (`mail_guard.decide_sent`): the 422 of a refused mailbox, which names to a reader the
+    mailboxes `sent` names, else the `mail` column."""
     mail = ctx.mail
     # A repository set writes its text fields alone, and `_context` reads the mail context
     # whenever a mail field is sent.
     if mail is None:
         raise RuntimeError("a source's card write with a mail field")
-    mail_guard.require_none_refused(mail.after, mail.verdicts)
+    mail_guard.require_none_refused(
+        mail.after, mail.verdicts, sent=None if ctx.admin else mail_guard.sent_addresses(sent)
+    )
     return {"mail": mail.after.as_json()}
 
 
@@ -799,18 +805,19 @@ def _needs_mail(sent: Mapping[str, Any]) -> bool:
 
 
 async def _context(
-    src: KnowledgeSource, stored: CardRow | None, sent: Mapping[str, Any]
+    src: KnowledgeSource, stored: CardRow | None, sent: Mapping[str, Any], *, admin: bool = False
 ) -> CardContext:
     """The context of a write of `sent` to `src`'s card, under the namespace's sources
     lease: the active source names, the sync state and a mail source's facts read only
-    when a sent field needs them."""
+    when a sent field needs them, and whether the request is answered as an administrator
+    (`admin`)."""
     from server.knowledge.app.sources import sync_detail  # it imports this module
 
     names = await _source_names(src.org, src.namespace) if _needs_names(sent) else frozenset()
     mailed = _needs_mail(sent)
     detail = await sync_detail(src) if mailed or _needs_detail(sent) else MappingProxyType({})
     mail = await mail_guard.decide_sent(src.org, stored, sent, detail) if mailed else None
-    return CardContext(src, stored, names, detail, mail)
+    return CardContext(src, stored, names, detail, mail, admin)
 
 
 async def _stored_card(org: str, namespace: str, key: str, source_id: str) -> CardRow | None:
@@ -832,7 +839,8 @@ async def update_card(
     linted, then written as one row under the namespace's sources lease. The answer shows
     the card, the contract and the mailboxes; on a request narrowed to an audience it
     leaves out the item maps, the owner webhook, `card_lint` with its advice and the
-    mailboxes, and shows the contract as to any reader."""
+    mailboxes, and shows the contract as to any reader, and a refusal of its mail fields
+    names the mailboxes the call sent."""
     # Each imports this module, `source_controls` through `sources`.
     from server.knowledge.app.source_controls import is_admin
     from server.knowledge.app.sources import card_update_registration, sources_lease
@@ -861,7 +869,7 @@ async def update_card(
         if live is None or live.source_id != src.source_id:
             raise domain.source_not_found(input.namespace, src.name)
         stored = await _stored_card(live.org, live.namespace, live.name, live.source_id)
-        ctx = await _context(live, stored, sent)
+        ctx = await _context(live, stored, sent, admin=admin)
         changes = await _changes(ctx, sent)
         restrictive, widening = (
             mail_guard.journal_changes(live, ctx.mail.before, ctx.mail.after)

@@ -13,7 +13,7 @@ from hypothesis import assume, example, given
 from hypothesis import settings as generated
 from hypothesis import strategies as st
 
-from server.core import word_edges
+from server.core import field_classes, word_edges
 from server.core.errors import ValidationError
 from server.core.field_classes import (
     EVERY,
@@ -849,6 +849,441 @@ async def test_a_read_looks_for_a_value_in_the_form_a_heading_is_cleaned_to(
     world.reads.clear()
     (m,) = await field_masking.masked_texts("org-a", [(item, path)], "outline")
     assert (m.text, m.cuts, world.reads) == (path, (), [])
+
+
+# A stored value, a heading line that spells it, the heading's path read as a text that
+# spells cleaned headings, and the path read by whole words where that is not the path as
+# it stands.
+_INSIDE_A_LONGER_WORD = [
+    pytest.param(
+        "ACME Corp", "## ACME Corp<sup>TM</sup> renewal", "masked renewal", None, id="paired tag"
+    ),
+    pytest.param(
+        "ACME Corp", "## Renewal for ACME Corp<sup>1</sup>", "Renewal for masked", None, id="digit"
+    ),
+    pytest.param("ACME Corp", "## Plan of x`ACME Corp`y", "Plan of masked", None, id="code span"),
+    pytest.param("ACME-70", "## Handling `ACME-70`s", "Handling masked", None, id="plural"),
+    pytest.param(
+        "ACME Corp",
+        "## ACME Corp<https://git.example/acme> renewal",
+        "masked://git.example/acme renewal",
+        None,
+        id="autolink",
+    ),
+    pytest.param("ACME Corp", "## <b>re</b>ACME Corp", "masked", None, id="paired tag before"),
+    pytest.param("ACME Corp", "## pre\x00ACME Corp", "masked", None, id="NUL"),
+    pytest.param("ACME Corp", "## `x`*ACME Corp*`y` ", "masked", None, id="emphasis in code"),
+    pytest.param("ACME Corp", "ACME Corp<sub>2</sub>\n-----", "masked", None, id="setext"),
+    pytest.param("ACME Corp", "<h2>ACME Corp<sup>TM</sup></h2>", "masked", None, id="heading tag"),
+    pytest.param(
+        "low",
+        "## Overflow below the low mark",
+        "masked masked the masked mark",
+        "Overflow below the masked mark",
+        id="short value",
+    ),
+    pytest.param("ACME Corp", "## ACME Corporation", "masked", None, id="longer word"),
+    pytest.param(
+        "ACME Corp",
+        "## Renewal for \u00e9ACME Corp\u00e9 now",
+        "Renewal for masked now",
+        None,
+        id="letters past ASCII",
+    ),
+    pytest.param(
+        "ACME-70", "## Renewal for plan_ACME-70", "Renewal for masked", None, id="underscore"
+    ),
+    pytest.param(
+        "ACME-70",
+        "## Renewal for \u9867\u5ba2ACME-70\u69d8",
+        "Renewal for \u9867\u5ba2masked\u69d8",
+        "Renewal for \u9867\u5ba2masked\u69d8",
+        id="ideographs",
+    ),
+    pytest.param(
+        "ACME-",
+        "## Renewal for ACME-kg",
+        "Renewal for maskedkg",
+        "Renewal for maskedkg",
+        id="sign before a letter",
+    ),
+    pytest.param(
+        "-70 plan",
+        "## Renewal for ACME-70 plan",
+        "Renewal for ACMEmasked",
+        "Renewal for ACMEmasked",
+        id="sign after a letter",
+    ),
+    pytest.param(
+        "ACME-70",
+        "## Renewal for ACME-70_plan",
+        "Renewal for masked",
+        None,
+        id="underscore after",
+    ),
+]
+
+
+def _path_of(heading: str) -> str:
+    """The path of the section `heading` opens under the heading `Plans`."""
+    sections = detect_sections(f"# Plans\n\n{heading}\n\nThe plan is the annual one.\n")
+    return " > ".join(sections[-1].path)
+
+
+@pytest.mark.parametrize(("stored", "heading", "cleaned", "whole"), _INSIDE_A_LONGER_WORD)
+async def test_a_text_of_cleaned_headings_masks_each_word_a_spelling_stands_in(
+    monkeypatch: pytest.MonkeyPatch, stored: str, heading: str, cleaned: str, whole: str | None
+) -> None:
+    """A heading is cleaned of markup that stands between a value and a letter. Fails when
+    the path of such a heading, read as a text that spells cleaned headings, does not read
+    `masked` in place of each word a spelling of the value stands in, a letter that is not
+    ASCII, a digit or an underscore beside a letter or digit of the spelling included, or
+    is not counted once; or when it reads `masked` in place of a character of a script
+    written without spaces between words beside the spelling, or of a letter beside a sign
+    the spelling ends on."""
+    world = classed_world(
+        monkeypatch,
+        [Declaration("a", "customer", "customer_id", facet_origin("plans", "customer"))],
+    )
+    item = ("a", "doc://made-up/one")
+    world.value(item[1], stored, ns="a")
+    path = _path_of(heading)
+    assert stored.lower() in path.lower()
+
+    (m,) = await field_masking.masked_texts("org-a", [(item, path)], "outline", cleaned=True)
+
+    assert m.text == f"Plans > {cleaned}"
+    assert world.counted == [("customer_id", "outline", 1)]
+
+
+@pytest.mark.parametrize(("stored", "heading", "cleaned", "whole"), _INSIDE_A_LONGER_WORD)
+async def test_a_text_that_is_no_heading_keeps_whole_words(
+    monkeypatch: pytest.MonkeyPatch, stored: str, heading: str, cleaned: str, whole: str | None
+) -> None:
+    """Fails when a text that is not read as one that spells cleaned headings reads
+    `masked` anywhere but at a spelling that stands on whole words."""
+    world = classed_world(
+        monkeypatch,
+        [Declaration("a", "customer", "customer_id", facet_origin("plans", "customer"))],
+    )
+    item = ("a", "doc://made-up/one")
+    world.value(item[1], stored, ns="a")
+    path = _path_of(heading)
+
+    (m,) = await field_masking.masked_texts("org-a", [(item, path)], "outline")
+
+    assert m.text == (path if whole is None else f"Plans > {whole}")
+
+
+def test_a_cleaned_text_cut_at_a_side_masks_the_part_of_a_spelling_inside_a_word() -> None:
+    """Fails when a text that spells cleaned headings and is cut at a side does not read
+    `masked` in place of the word that holds the part of a spelling it begins or ends
+    with there, or when a text that spells none does at a part inside a word."""
+    terms = _terms("ACME Corp")
+    at_end, at_start = "Plans > xACME Co", "me CorpTM renewal"
+
+    assert terms.mask(at_end, cut=Cut.END, cleaned=True).text == f"Plans > {MASKED}"
+    assert terms.mask(at_start, cut=Cut.START, cleaned=True).text == f"{MASKED} renewal"
+    assert terms.mask(at_end, cut=Cut.END).text == at_end
+    assert terms.mask(at_start, cut=Cut.START).text == at_start
+
+
+def test_a_spelling_widened_over_the_word_it_stands_in_keeps_its_class() -> None:
+    """Fails when a text that spells cleaned headings and holds a value of each of two
+    classes, each inside a longer word of its own, is not counted under both classes."""
+    terms = Terms.of([("customer_id", "ACME Corp"), ("contact", "low")])
+
+    m = terms.mask("Plans > Overflow of ACME Corporation", cleaned=True)
+
+    assert (m.text, m.classes) == (f"Plans > {MASKED} of {MASKED}", {"contact", "customer_id"})
+
+    m = terms.mask("Plans > lowland of reACME Corp", cleaned=True)
+
+    assert (m.text, m.classes) == (f"Plans > {MASKED} of {MASKED}", {"contact", "customer_id"})
+
+
+class _CountedEdge:
+    """The word edge of `server.core.word_edges`, counting the places it is asked about."""
+
+    def __init__(self) -> None:
+        self.asked = 0
+
+    def match(self, text: str, at: int) -> object:
+        self.asked += 1
+        return word_edges.INSIDE_A_WORD.match(text, at)
+
+
+def test_a_word_that_holds_a_spelling_many_times_is_one_range(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a word of a text that spells cleaned headings is widened over once for
+    each occurrence of a spelling it holds: when an occurrence inside the range widened
+    last adds a range, or when one that starts inside that range is widened at its
+    start."""
+    word = "a" * 5000
+    found = Terms.of([("customer_id", "aaa")])._occurrences(word, word, cleaned=True)
+    assert found == [(0, 5000, "customer_id")]
+    # Each spelling starts one letter later inside the word and ends one word later.
+    words = 120
+    text = "a" * 400 + " b" * words
+    spellings = ["a" * (words - k + 1) + " b" * k for k in range(1, words + 1)]
+    edge = _CountedEdge()
+    monkeypatch.setattr(field_classes, "INSIDE_A_WORD", edge)
+
+    m = Terms.of(("customer_id", s) for s in spellings).mask(text, cleaned=True)
+
+    assert (m.text, m.cuts) == (MASKED, ((0, len(text)),))
+    assert 400 <= edge.asked < 2 * len(text)
+
+
+_ONE_BRACKET = [
+    pytest.param(
+        "https://git.example/acme-70>",
+        "## Renewal: <https://git.example/acme-70>",
+        "Renewal: masked",
+        "## Renewal: <masked",
+        id="end of an autolink",
+    ),
+    pytest.param(
+        "<https://git.example/acme-70",
+        "## Renewal: <https://git.example/acme-70>",
+        "Renewal: masked",
+        "## Renewal: masked>",
+        id="start of an autolink",
+    ),
+    pytest.param(
+        "see <https://git.example/acme-70",
+        "## see <https://git.example/acme-70> now",
+        "masked now",
+        "## masked> now",
+        id="text and the start of an autolink",
+    ),
+    pytest.param(
+        "acme-70> now",
+        "## see <https://git.example/acme-70> now",
+        "see https://git.example/masked",
+        "## see <https://git.example/masked",
+        id="the end of an autolink and text",
+    ),
+    pytest.param(
+        "ACME Corp</b",
+        "## Renewal for <b>ACME Corp</b>",
+        "Renewal for masked",
+        "## Renewal for <b>masked>",
+        id="start of a closing tag",
+    ),
+    pytest.param(
+        "b>ACME Corp",
+        "## Renewal for <b>ACME Corp</b>",
+        "Renewal for masked",
+        "## Renewal for <masked</b>",
+        id="end of an opening tag",
+    ),
+    pytest.param(
+        "ACME Corp<sup",
+        "## Renewal for ACME Corp<sup>TM</sup>",
+        "Renewal for masked",
+        "## Renewal for masked>TM</sup>",
+        id="start of an opening tag",
+    ),
+    pytest.param(
+        "ACME Corp</h2>",
+        "<h2>Renewal for ACME Corp</h2>",
+        "Renewal for masked",
+        "<h2>Renewal for masked",
+        id="closing heading tag",
+    ),
+    pytest.param(
+        "<h2>Renewal",
+        "<h2>Renewal for ACME Corp</h2>",
+        "masked for ACME Corp",
+        "masked for ACME Corp</h2>",
+        id="opening heading tag",
+    ),
+    pytest.param(
+        "ACME Corp<",
+        "## Renewal for ACME Corp<sup>TM</sup>",
+        "Renewal for masked",
+        "## Renewal for maskedsup>TM</sup>",
+        id="opening bracket alone",
+    ),
+    pytest.param(
+        "b>ACME Corp</b",
+        "## Renewal for <b>ACME Corp</b>",
+        "Renewal for masked",
+        "## Renewal for <masked>",
+        id="one bracket of each tag of a pair",
+    ),
+    pytest.param(
+        "b>Home > Plans",
+        "## Renewal for <b>Home > Plans</b>",
+        "Renewal for masked",
+        "## Renewal for <masked</b>",
+        id="end of an opening tag before a bracket of the value",
+    ),
+    pytest.param(
+        "Home > Plans</b",
+        "## Renewal for <b>Home > Plans</b>",
+        "Renewal for masked",
+        "## Renewal for <b>masked>",
+        id="start of a closing tag after a bracket of the value",
+    ),
+    pytest.param(
+        "*SLA < 4h",
+        "## Renewal *SLA < 4h* now",
+        "Renewal masked now",
+        "## Renewal masked* now",
+        id="start of emphasis before a bracket of the value",
+    ),
+    pytest.param(
+        'acme">ACME Corp',
+        '## Renewal for <a href="https://git.example/acme">ACME Corp</a>',
+        "Renewal for masked",
+        '## Renewal for <a href="https://git.example/masked</a>',
+        id="end of the attributes of a tag",
+    ),
+    pytest.param(
+        'acme">ACME Corp</a',
+        '## Renewal for <a href="https://git.example/acme">ACME Corp</a>',
+        "Renewal for masked",
+        '## Renewal for <a href="https://git.example/masked>',
+        id="end of the attributes of a tag and the start of its closing tag",
+    ),
+    pytest.param(
+        "acme'>ACME Corp",
+        "## Renewal for <a href='https://git.example/acme'>ACME Corp</a>",
+        "Renewal for masked",
+        "## Renewal for <a href='https://git.example/masked</a>",
+        id="end of the attributes of a tag in single quotes",
+    ),
+]
+
+
+@pytest.mark.parametrize(("stored", "heading", "cleaned", "written"), _ONE_BRACKET)
+async def test_a_read_looks_for_a_value_that_holds_one_bracket_as_a_heading_is_cleaned(
+    monkeypatch: pytest.MonkeyPatch, stored: str, heading: str, cleaned: str, written: str
+) -> None:
+    """A heading is cleaned of both brackets of a tag or an autolink. Fails when the path
+    of a heading that spells a value stored with one bracket of a pair, with one of each
+    tag of a pair, with one `<hN>` tag, with one end of an emphasis pair before a bracket
+    of its own or from inside the attributes of a tag on, read as a text that spells
+    cleaned headings, or the heading line as written, read by whole words, does not read
+    `masked` in place of the value, each counted once."""
+    world = classed_world(
+        monkeypatch,
+        [Declaration("a", "customer", "customer_id", facet_origin("plans", "customer"))],
+    )
+    item = ("a", "doc://made-up/one")
+    world.value(item[1], stored, ns="a")
+    path = _path_of(heading)
+    assert stored in heading and stored not in path
+
+    (m,) = await field_masking.masked_texts("org-a", [(item, path)], "outline", cleaned=True)
+    (line,) = await field_masking.masked_texts("org-a", [(item, heading)], "outline")
+
+    assert (m.text, line.text) == (f"Plans > {cleaned}", written)
+    assert world.counted == [("customer_id", "outline", 1)] * 2
+
+
+@pytest.mark.parametrize(
+    ("stored", "forms"),
+    [
+        pytest.param("SLA < 4h", ["SLA 4h"], id="less than"),
+        pytest.param("Home > Plans", ["Home Plans"], id="path separator"),
+        pytest.param("<5 days", ["5 days"], id="bracket first"),
+        pytest.param("x -> y", ["x - y"], id="arrow"),
+        pytest.param("C# guide", [], id="no bracket"),
+        pytest.param("i > 0 check", ["i 0 check", "0 check"], id="tag name first"),
+        pytest.param(
+            "Jane Doe <jane@acme.example>", ["Jane Doe jane@acme.example"], id="both brackets"
+        ),
+        pytest.param("*SLA < 4h", ["SLA < 4h", "SLA 4h"], id="emphasis mark before less than"),
+        pytest.param("`x -> y", ["x -> y", "x - y"], id="code mark before an arrow"),
+        pytest.param("rate=5 > limit", ["rate=5 limit", "limit"], id="equals sign first"),
+        pytest.param(
+            "rate=5 < 9 > limit", ["rate=5 9 limit"], id="less than before the closing bracket"
+        ),
+        pytest.param(
+            "rate=5 > limit > cap",
+            ["rate=5 limit cap", "limit > cap", "limit cap"],
+            id="two closing brackets",
+        ),
+    ],
+)
+def test_a_bracket_a_value_holds_as_written_adds_only_the_forms_the_cleaner_reads(
+    stored: str, forms: list[str]
+) -> None:
+    """Fails when a value that holds a bracket no heading is cleaned of gains a form
+    with a bracket put before or after it that the cleaner does not read, or the text
+    after its `>` where neither `=` nor a quote nor the name of an inline tag stands
+    before that; or loses the form without its brackets, the form that keeps them
+    without the one emphasis or code mark before them, or the text after its `>` where
+    `=` stands before that."""
+    assert list(field_masking._forms([stored])) == forms
+
+
+@pytest.mark.parametrize(
+    ("stored", "forms"),
+    [
+        pytest.param("**ACME** Corp", ["ACME Corp"], id="emphasis"),
+        pytest.param("`ACME` Corp", ["ACME Corp"], id="code span"),
+        pytest.param("<b>ACME</b> Corp", ["ACME Corp"], id="paired tag"),
+        pytest.param("ACME <br> Corp", ["ACME Corp"], id="lone tag"),
+        pytest.param("ACME\x00 Corp", ["ACME Corp"], id="NUL"),
+        pytest.param("*ACME Corp* {#acme}", ["ACME Corp"], id="heading id"),
+        pytest.param("## *ACME* Corp ##", ["## ACME Corp", "ACME Corp"], id="ATX line"),
+        pytest.param("ACME Corp<sup", ["ACME Corpsup", "ACME Corp"], id="start of a tag"),
+        pytest.param("b>ACME Corp", ["bACME Corp", "ACME Corp"], id="end of a tag"),
+        pytest.param(
+            "b>**ACME** Corp",
+            ["b>ACME Corp", "bACME Corp", "ACME Corp"],
+            id="end of a tag before emphasis",
+        ),
+        pytest.param(
+            "**ACME** Corp</b",
+            ["ACME Corp</b", "ACME Corp/b", "ACME Corp"],
+            id="emphasis before the start of a tag",
+        ),
+    ],
+)
+def test_markup_a_value_holds_adds_no_form_with_a_bracket_the_cleaner_leaves(
+    stored: str, forms: list[str]
+) -> None:
+    """A bracket is put before or after a spelling to read one the spelling leaves open.
+    Fails when a value whose spelling is cleaned of other markup, or of the one bracket
+    it holds, gains a form that keeps a bracket put there, or loses a form the cleaner
+    reads."""
+    assert list(field_masking._forms([stored])) == forms
+
+
+def test_a_spelling_that_holds_no_bracket_is_cleaned_once_for_each_heading_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the forms of a spelling that holds markup and neither `<` nor `>` clean
+    it with a bracket put beside it: it leaves no bracket open, so each of its heading
+    texts is cleaned once; when a spelling that holds a bracket is no longer cleaned with
+    one put before it, after it and both; or when the text after the attributes of a tag
+    a spelling begins inside, which holds no bracket, is not cleaned once more."""
+    clean_title = field_masking._clean_title
+    cleaned: list[str] = []
+
+    def counted(text: str) -> str:
+        cleaned.append(text)
+        return clean_title(text)
+
+    monkeypatch.setattr(field_masking, "_clean_title", counted)
+
+    assert list(field_masking._forms(["ACME#70", "C# guide", "## *ACME* Corp ##"])) == [
+        "## ACME Corp",
+        "ACME Corp",
+    ]
+    assert cleaned == ["ACME#70", "C# guide", "## *ACME* Corp", "*ACME* Corp"]
+    cleaned.clear()
+    assert list(field_masking._forms(["b>ACME Corp"])) == ["bACME Corp", "ACME Corp"]
+    assert len(cleaned) == 8
+    cleaned.clear()
+    assert list(field_masking._forms(['acme">ACME Corp'])) == ['acme"ACME Corp', "ACME Corp"]
+    assert (len(cleaned), cleaned[-1]) == (9, "ACME Corp")
 
 
 async def test_a_passage_masked_whole_is_counted_under_the_classes_its_masks_found(
