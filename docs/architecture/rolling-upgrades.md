@@ -34178,7 +34178,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_document_address.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1239. **A native withhold is judged by the document its caller is served** (no migration, no
+1299. **A native withhold is judged by the document its caller is served** (no migration, no
       setting, no stored form, no wire field; `copy_freshness.kept` with a scope,
       `documents.served_tags`, `documents.judged_scope`). On N, `knowledge.get` today and at
       a past time, the passages a run at a past time was served, `knowledge.outline`, the
