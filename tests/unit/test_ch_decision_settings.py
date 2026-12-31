@@ -285,7 +285,11 @@ from server.live.domain import reduce as live_reduce
 from server.live.store import handles as live_handles
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
-from server.memory.api.models_records import MemoryRecordWriteInput, RecordFieldInput
+from server.memory.api.models_records import (
+    MemoryRecordConflictsInput,
+    MemoryRecordWriteInput,
+    RecordFieldInput,
+)
 from server.memory.api.models_unreadable import MemoryDeleteUnreadableInput
 from server.memory.app import (
     curation,
@@ -3322,6 +3326,15 @@ async def _record_history_start(client: _SettingsRecorder) -> None:
     await record_query.record_history_start("acme", "team", label, ch=client)  # type: ignore[arg-type]
 
 
+async def _record_conflicts(client: _SettingsRecorder) -> None:
+    """The record conflicts for a request whose label scope leaves out a removal: a row is
+    served only when its records are, those whose writer's memory row carries one left
+    out as `hidden_records` judges them."""
+    label = LabelScope(targets=("team",), unheld={"team": ("ops#0:default_label",)})
+    conflicts = MemoryRecordConflictsInput(org="acme", namespace="team")
+    await record_query.record_conflicts(conflicts, label, ch=client)  # type: ignore[arg-type]
+
+
 async def _accountable_reread(client: _SettingsRecorder) -> None:
     """A user erasure's read again, under a namespace's sources lease, of the rows whose
     bindings name the person: the live rows it writes `<erased>` on. It reads at
@@ -5063,6 +5076,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "writers of the records a record read judges": _record_writers,
     # The record history's start leaves out those records by the same rows.
     "record history start under a removal": _record_history_start,
+    # The record conflicts leave out the rows that quote those records.
+    "record conflicts under a removal": _record_conflicts,
     # The heads a write revises pick the version it keeps the label of.
     "label heads of revised keys": lambda c: label_heads_by_identity_keys(
         [("acme", "team", "a", "-", "-", "k1")],
