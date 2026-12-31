@@ -37,6 +37,7 @@ from server.core.errors import (
     classified,
     handler_failure_detail,
 )
+from server.core.hashing import sha256_document_text, valid_unicode
 from server.knowledge.app import code_drafts
 from server.knowledge.app.code_drafts import CodeDraftResult, CodeDraftState, Rejection
 from server.knowledge.domain import code_doc_meta
@@ -640,8 +641,8 @@ async def test_a_draft_is_stored_with_the_strictest_class_of_the_decisions_it_li
 async def test_a_draft_lists_a_decision_whose_text_utf8_cannot_encode(world: World) -> None:
     """Fails when a draft that lists a decision whose scenario or outcome holds half of a
     surrogate pair raises where it hashes the drafted text: the line holds `?` for the
-    half, so the draft is text UTF-8 encodes, and a decision of any other text is quoted
-    as it is."""
+    half, so the draft is text UTF-8 encodes and its hash is the hash of that text, and a
+    decision of any other text is quoted as it is."""
     half = {"scenario": "roll\ud800back the image", "outcome": "ship\udc00 it"}
     world.decisions = [
         code_plane_reads.ScopeDecision("decision:" + "a" * 16, half, ""),
@@ -653,7 +654,9 @@ async def test_a_draft_lists_a_decision_whose_text_utf8_cannot_encode(world: Wor
     content = write["content"]
     assert "roll?back the image" in content and "ship? it" in content
     assert "scenario 1" in content and "outcome 1" in content
-    assert content.encode("utf-8").decode("utf-8") == content
+    assert valid_unicode(content)
+    drafted = write["metadata"][code_doc_meta.META_KEY]["drafted_sha256"]
+    assert drafted == sha256_document_text(f"{write['title']}\n{content}")
 
 
 async def test_a_decision_past_the_listed_ones_adds_no_class_to_the_draft(world: World) -> None:
