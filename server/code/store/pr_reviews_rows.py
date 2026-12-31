@@ -23,6 +23,7 @@ class ReviewComment(Protocol):
     original_commit_id: str
     original_line: int
     symbol: str
+    symbol_id: str
 
 
 FETCHED_MARKER_ID = 0
@@ -48,6 +49,7 @@ def fetched_marker_row(org: str, ns: str, pr_number: int) -> dict[str, Any]:
         "original_commit_id": "",
         "original_line": 0,
         "symbol": "",
+        "symbol_id": "",
     }
 
 
@@ -74,6 +76,7 @@ def review_rows(
             "original_commit_id": c.original_commit_id,
             "original_line": c.original_line,
             "symbol": c.symbol,
+            "symbol_id": c.symbol_id,
         }
         for c in comments
     ]

@@ -358,7 +358,7 @@ async def _prs(ch: RecordingCH, c: dict[str, Any]) -> None:
         NS,
         [1, 2],
         ["src/a.py"],
-        within=[("src/a.py", "src.a::f")] if tf else None,
+        within=[("src/a.py", "src.a::f", "")] if tf else None,
         bots=["mergify"],
         bot_suffixes=["[bot]"],
     )

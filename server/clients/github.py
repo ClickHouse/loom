@@ -545,6 +545,7 @@ class ReviewComment:
     original_commit_id: str = ""
     original_line: int = 0
     symbol: str = ""
+    symbol_id: str = ""
 
 
 def parse_review_comment(d: dict[str, Any]) -> ReviewComment | None:

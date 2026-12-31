@@ -1367,3 +1367,73 @@ async def test_a_namespace_no_entry_indexes_reads_no_mirror(wired, monkeypatch, 
         CodeBlameRangeInput(stage="last_touched", org=ORG, namespace=NS, **window)
     )
     assert out.window["error"] == "" and out.candidates and set(dirs) == {GIT}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("end", "held", "shown"),
+    [
+        ({"to_sha": TO}, True, ["on_f"]),
+        ({"to_version": "26.3"}, True, ["on_f"]),
+        ({"to_sha": TO}, False, []),
+        ({}, True, ["on_g"]),
+    ],
+    ids=["commit", "release", "file-unavailable", "indexed-head"],
+)
+async def test_a_past_windows_reviews_are_those_of_the_definitions_there(
+    wired, monkeypatch: pytest.MonkeyPatch, end: dict[str, str], held: bool, shown: list[str]
+) -> None:
+    """Lines 10-12 lie in `f` in the file at an explicit window end and in `g` at the
+    indexed head. With that file unavailable no comment is matched; the count stays."""
+    repo, _, _ = wired
+    repo.rows[NS] = [
+        {
+            "pr_number": 100,
+            "title": "Refactor loading",
+            "author": "a",
+            "merged_at": datetime(2026, 2, 1),
+            "merge_commit_sha": M1.encode(),
+        }
+    ]
+    then = "//\n" * 8 + "void f()\n{\n    a();\n    b();\n    c();\n}\n"
+
+    async def show_file(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> bytes | None:
+        assert (sha, path) == (TO, PATH)
+        return then.encode() if held else None
+
+    async def functions_for_paths(org, ns, paths, **_kw):
+        row = {"path": PATH, "qualified_name": "m::g", "symbol_id": "g1"}
+        return [{**row, "start_line": 1, "end_line": 20}]
+
+    async def review_comments_on_prs(org, ns, numbers, paths, *, within=None, **_kw):
+        named = {name.split("::")[-1] for _, name, *_ in within or []}
+        return [
+            {
+                "pr_number": 100,
+                "path": PATH,
+                "line": 10,
+                "author": f"on_{symbol}",
+                "excerpt": "look here",
+                "on_file": 2,
+                "in_range": int(within is None or symbol in named),
+            }
+            for symbol in ("f", "g")
+        ]
+
+    monkeypatch.setattr(h.gitrepo, "show_file", show_file)
+    monkeypatch.setattr(repo, "functions_for_paths", functions_for_paths)
+    monkeypatch.setattr(repo, "review_comments_on_prs", review_comments_on_prs)
+    out = await h.handle_code_blame_range(
+        CodeBlameRangeInput(
+            stage="last_touched",
+            org=ORG,
+            namespace=NS,
+            path=PATH,
+            start_line=10,
+            end_line=12,
+            **end,
+        )
+    )
+    [first] = [c for c in out.candidates if c["pr_number"] == 100]
+    assert [r["reviewer"] for r in first["reviews"]] == shown
+    assert first["review_count"] == 2

@@ -4,6 +4,7 @@ made on, and the reads match that definition at the indexed head."""
 from __future__ import annotations
 
 import subprocess
+import time
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ import pytest
 
 from server.clients.github import ReviewComment, parse_review_comment
 from server.code.app.index import gitrepo, mirrors, packs, review_placement
+from server.code.app.index.pr_overlay import parse_symbols
 from server.code.app.index.pr_reviews import reviews_for
 from server.code.store.index import CodeRepo
 from server.code.store.pr_reviews_rows import review_rows
@@ -51,9 +53,9 @@ def _git(cwd: Path, *args: str) -> str:
     return subprocess.run(argv, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
-def _commit(repo: Path, source: str) -> str:
-    (repo / "svc").mkdir(exist_ok=True)
-    (repo / "svc" / "a.py").write_text(source)
+def _commit(repo: Path, source: str, path: str = "svc/a.py") -> str:
+    (repo / path).parent.mkdir(exist_ok=True)
+    (repo / path).write_text(source)
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "c")
     return _git(repo, "rev-parse", "HEAD")
@@ -93,10 +95,10 @@ class _Mirror:
         monkeypatch.setattr(mirrors, "dir_on_disk", dir_on_disk)
         monkeypatch.setattr(gitrepo, "fetch_pull_heads", fetch_pull_heads)
 
-    def pull(self, number: int, source: str) -> str:
+    def pull(self, number: int, source: str, path: str = "svc/a.py") -> str:
         """A branch off main holding `source`, published as the head of pull `number`."""
         _git(self.upstream, "checkout", "-qB", f"pull-{number}", "main")
-        sha = _commit(self.upstream, source)
+        sha = _commit(self.upstream, source, path)
         _git(self.upstream, "update-ref", f"refs/pull/{number}/head", sha)
         _git(self.upstream, "checkout", "-q", "main")
         return sha
@@ -177,7 +179,7 @@ class _Index:
         if self.broken:
             raise RuntimeError("index down")
         return [
-            {"path": p, "qualified_name": q, "start_line": s, "end_line": e}
+            {"path": p, "qualified_name": q, "symbol_id": q, "start_line": s, "end_line": e}
             for p, q, s, e in self.defs
             if p in paths
         ]
@@ -251,7 +253,7 @@ async def test_a_ranged_read_matches_the_definitions_of_the_range() -> None:
     await reviews_for(index, "o", "n", [1], ["a.py"], per_pr=3)
     index.broken = True
     await reviews_for(index, "o", "n", [1], ["a.py"], per_pr=3, lines=(12, 14))
-    assert seen == [[("a.py", "a::A::f")], None, []]
+    assert seen == [[("a.py", "a::A::f", ""), ("a.py", "a::A::f", "a::A::f")], None, []]
 
 
 # ---- the reads on real SQL ------------------------------------------------------
@@ -328,3 +330,87 @@ async def test_a_ranged_read_counts_the_file_and_shows_the_range() -> None:
         2: (1, 1),
         3: (0, 1),
     }
+
+
+# ---- overloads: one qualified name, two definitions -----------------------------
+
+_F_INT = "int f(int a)\n{\n    return a;\n}\n"
+_F_DOUBLE = "int f(double a)\n{\n    return 2;\n}\n"
+_CPP = "src/o.cpp"
+
+
+async def _head_of(source: str, path: str) -> list[str]:
+    """The index rows of a head holding `source` at `path`, parsed as the ingest does."""
+    parsed = await parse_symbols("o", "n", path, source.encode(), time.monotonic() + 30)
+    assert parsed is not None and not parsed.degraded
+    return [_file(path)] + [
+        "INSERT INTO loom.code_symbols (org, namespace, path, symbol_id, qualified_name, "
+        f"name, signature, kind, tier, start_line, end_line) VALUES ('o', 'n', '{path}', "
+        f"'{s.id}', '{s.qualified_name}', '{s.name}', '{s.signature}', '{s.kind}', "
+        f"'treesitter', {s.start_line}, {s.end_line})"
+        for s in parsed.symbols
+    ]
+
+
+def _inserted(row: dict[str, Any]) -> str:
+    """One stored review row as SQL."""
+    kept = {k: v for k, v in row.items() if k not in ("tombstoned_at", "version")}
+    values = ", ".join(
+        f"'{v:%Y-%m-%d %H:%M:%S}'" if isinstance(v, datetime) else repr(v) for v in kept.values()
+    )
+    values = values.replace("False", "false").replace("True", "true")
+    return f"INSERT INTO loom.code_pr_reviews ({', '.join(kept)}) VALUES ({values})"
+
+
+async def test_a_deleted_overload_takes_its_comment_with_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    sha = mirror.pull(7, f"{_F_INT}\n{_F_DOUBLE}", _CPP)
+    on_int, on_double = _comment(1, sha, 3), _comment(2, sha, 8)
+    on_int.path = on_double.path = _CPP
+    on_int.author, on_double.author = "on_int", "on_double"
+    await review_placement.place_comments(mirror.cfg, {7: [on_int, on_double]})
+    repo = _reviews_table(
+        *await _head_of(_F_INT, _CPP),
+        *(_inserted(row) for row in review_rows("o", "n", 7, [on_int, on_double])),
+    )
+    pack = await packs._reviews_for(repo, "o", "n", [_CPP], exclude_pr=0)
+    assert [r["author"] for r in pack] == ["on_int"]
+    ranged = await reviews_for(repo, "o", "n", [7], [_CPP], per_pr=3, lines=(1, 4))
+    assert ranged is not None
+    shown, count = ranged[7]
+    assert ([r["reviewer"] for r in shown], count) == (["on_int"], 2)
+    # at the commit both were made on, the second overload's lines are its own
+    then = (mirror.cfg, mirror.git_dir, sha)
+    past = await reviews_for(repo, "o", "n", [7], [_CPP], per_pr=3, lines=(6, 9), at=then)
+    assert past is not None and [r["reviewer"] for r in past[7][0]] == ["on_double"]
+
+
+@pytest.mark.parametrize(
+    ("made_on", "head", "shown"),
+    [
+        (f"{_F_INT}\n{_F_DOUBLE}", f"{_F_INT}\n{_F_DOUBLE}", ["on_double", "on_int"]),
+        (_F_INT, "int f(long a)\n{\n    return 1;\n}\n", ["on_int"]),
+    ],
+    ids=["both-overloads-kept", "lone-signature-changed"],
+)
+async def test_a_signature_counts_only_where_it_tells_definitions_apart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, made_on: str, head: str, shown: list[str]
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    sha = mirror.pull(7, made_on, _CPP)
+    comments = [_comment(1, sha, 3)]
+    comments[0].author = "on_int"
+    if "double" in made_on:
+        comments.append(_comment(2, sha, 8))
+        comments[1].author = "on_double"
+    for c in comments:
+        c.path = _CPP
+    await review_placement.place_comments(mirror.cfg, {7: comments})
+    repo = _reviews_table(
+        *await _head_of(head, _CPP),
+        *(_inserted(row) for row in review_rows("o", "n", 7, comments)),
+    )
+    pack = await packs._reviews_for(repo, "o", "n", [_CPP], exclude_pr=0)
+    assert [r["author"] for r in pack] == shown

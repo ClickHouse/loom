@@ -232,7 +232,8 @@ async def test_blame_candidates_get_reviews_overlapping_the_range() -> None:
         async def functions_for_paths(
             self, org: str, ns: str, paths: list[str], **_: Any
         ) -> list[dict[str, Any]]:
-            return [{"path": PATH, "qualified_name": "a::f", "start_line": 150, "end_line": 200}]
+            row = {"path": PATH, "qualified_name": "a::f", "start_line": 150, "end_line": 200}
+            return [{**row, "symbol_id": "f1"}]
 
         async def review_comments_on_prs(
             self, org: str, ns: str, nums: list[int], paths: list[str], **kw: Any
@@ -249,7 +250,7 @@ async def test_blame_candidates_get_reviews_overlapping_the_range() -> None:
     ]
     await h._attach_reviews(_Repo(), ORG, NS, PATH, (170, 190), cands, 3)  # type: ignore[arg-type]
     assert len(calls) == 1 and calls[0]["nums"] == [100, 200]
-    assert calls[0]["within"] == [(PATH, "a::f")]
+    assert calls[0]["within"] == [(PATH, "a::f", ""), (PATH, "a::f", "f1")]
     d100, d200 = cands[0].as_dict(), cands[1].as_dict()
     assert d100["review_count"] == 3 and d100["reviews"][0]["line"] == 180
     assert d200["reviews"] == [] and d200["review_count"] == 1

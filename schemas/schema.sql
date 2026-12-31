@@ -1613,6 +1613,7 @@ CREATE TABLE IF NOT EXISTS loom.code_pr_reviews
     `original_commit_id` String DEFAULT '',
     `original_line` UInt32 DEFAULT 0,
     `symbol` String DEFAULT '',
+    `symbol_id` String DEFAULT '',
     `comment_created_at` DateTime,
     `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
     `created_at` DateTime DEFAULT now(),

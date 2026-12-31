@@ -2,7 +2,9 @@
 
 A comment's line counts in the file of the commit it was made on, so at ingest the
 comment is placed on the innermost definition holding that line there, and the reads
-match that definition at the indexed head, not the line.
+match that definition at the indexed head, not the line. A definition is its path and
+qualified name; where the file at that commit holds the name under more than one
+signature (overloads), its symbol id too.
 """
 
 from __future__ import annotations
@@ -29,10 +31,10 @@ _ROWS_LIMIT = 20_000
 
 
 async def place_comments(cfg: Any, comments: Mapping[int, Sequence[ReviewComment]]) -> None:
-    """Set the `symbol` of each comment (PR number -> its comments). A commit the mirror
-    lacks is fetched with its pull request's head, once. A comment that stays unread (no
-    mirror, a force-pushed branch, a git or parse failure) keeps '' and is one on the
-    file."""
+    """Set the `symbol` and `symbol_id` of each comment (PR number -> its comments). A
+    commit the mirror lacks is fetched with its pull request's head, once. A comment that
+    stays unread (no mirror, a force-pushed branch, a git or parse failure) keeps '' and
+    is one on the file."""
     wanted = [
         (n, c)
         for n, cs in comments.items()
@@ -58,7 +60,16 @@ async def _place(cfg: Any, wanted: list[tuple[int, ReviewComment]]) -> None:
         if key not in files:
             files[key] = await _definitions_at(cfg, git_dir, *key)
         row = _innermost(files[key], c.original_line)
-        c.symbol = str(row["qualified_name"]) if row else ""
+        if row:
+            c.symbol, c.symbol_id = str(row["qualified_name"]), _distinct_id(files[key], row)
+
+
+def _distinct_id(rows: list[dict[str, Any]], row: dict[str, Any]) -> str:
+    """The symbol id of `row` where the name alone does not tell it from another of
+    `rows`, else '': a definition with a name of its own keeps its comments when its
+    signature changes."""
+    ids = {r["symbol_id"] for r in rows if r["qualified_name"] == row["qualified_name"]}
+    return str(row["symbol_id"]) if len(ids) > 1 else ""
 
 
 async def _fetch_missing(cfg: Any, git_dir: str, wanted: list[tuple[int, ReviewComment]]) -> None:
@@ -95,7 +106,12 @@ async def _definitions_at(cfg: Any, git_dir: str, sha: str, path: str) -> list[d
     if parsed is None or parsed.degraded:
         return []
     return [
-        {"qualified_name": s.qualified_name, "start_line": s.start_line, "end_line": s.end_line}
+        {
+            "qualified_name": s.qualified_name,
+            "symbol_id": s.id,
+            "start_line": s.start_line,
+            "end_line": s.end_line,
+        }
         for s in parsed.symbols
         if s.kind in PLACED_KINDS and getattr(s, "has_body", True)
     ]
@@ -116,11 +132,16 @@ async def at_head(
     except Exception as e:  # noqa: BLE001 — an unread index drops no comment
         degradations.partial("code_index", "pr_reviews_unplaced", e)
         return [{**c, "symbol": ""} for c in comments]
-    held = {(str(r["path"]), str(r["qualified_name"])) for r in rows}
+    # each definition under its name, and under its name and id
+    held = {
+        (str(r["path"]), str(r["qualified_name"]), sid)
+        for r in rows
+        for sid in ("", str(r["symbol_id"]))
+    }
     out: list[dict[str, Any]] = []
     for c in comments:
-        path = str(c["path"])
-        if not c.get("symbol") or (path, str(c["symbol"])) in held:
+        path, symbol = str(c["path"]), str(c.get("symbol") or "")
+        if not symbol or (path, symbol, str(c.get("symbol_id") or "")) in held:
             out.append(c)
         elif path not in indexed:
             out.append({**c, "symbol": ""})
@@ -129,19 +150,38 @@ async def at_head(
 
 async def definitions_in_range(
     repo: Any, org: str, ns: str, paths: list[str], lines: tuple[int, int]
-) -> list[tuple[str, str]]:
-    """(path, qualified name) of the innermost definition of each line in `lines` at the
-    indexed head."""
+) -> list[tuple[str, str, str]]:
+    """(path, qualified name, symbol id or '') under which a comment on the innermost
+    definition of each line in `lines` at the indexed head may be stored."""
     by_path: dict[str, list[dict[str, Any]]] = {}
     for r in await _definition_rows(repo, org, ns, paths):
         by_path.setdefault(str(r["path"]), []).append(r)
-    found: dict[tuple[str, str], None] = {}
+    return _in_range(by_path, lines)
+
+
+async def definitions_in_range_at(
+    cfg: Any, git_dir: str, sha: str, paths: list[str], lines: tuple[int, int]
+) -> list[tuple[str, str, str]]:
+    """`definitions_in_range` of the files as `sha` holds them; none for a file the
+    mirror cannot give."""
+    if not git_dir:
+        return []
+    by_path = {path: await _definitions_at(cfg, git_dir, sha, path) for path in paths}
+    return _in_range(by_path, lines)
+
+
+def _in_range(
+    by_path: Mapping[str, list[dict[str, Any]]], lines: tuple[int, int]
+) -> list[tuple[str, str, str]]:
+    found: dict[tuple[str, str, str], None] = {}
     for path, rows in by_path.items():
-        last = max(int(r.get("end_line") or 0) for r in rows)
+        last = max((int(r.get("end_line") or 0) for r in rows), default=0)
         span = list(range(max(1, lines[0]), min(lines[1], last) + 1))
         for inside in definitions_at_lines(rows, span).values():
             if inside:
-                found[(path, str(inside[0]["qualified_name"]))] = None
+                name = str(inside[0]["qualified_name"])
+                found[(path, name, "")] = None
+                found[(path, name, str(inside[0]["symbol_id"]))] = None
     return list(found)
 
 
