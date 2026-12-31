@@ -41,7 +41,11 @@ def env(monkeypatch: pytest.MonkeyPatch):
         events.append(kw)
 
     def live(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"mid": f"id-{k}", "memory_key": k} for k in params["keys"] if k in LIVE]
+        return [
+            {"mid": f"id-{k}", "namespace": "n", "memory_key": k}
+            for k in params["keys"]
+            if k in LIVE
+        ]
 
     ch = RecordingCH(strict=False)
     ch.on("FROM loom.agent_runs FINAL", [_run_row()])
@@ -150,6 +154,7 @@ def test_an_unresolved_key_between_two_resolved_keys_keeps_each_version_with_its
     assert out.used_applied == 2
     # `gone` names no live memory: it leaves with its version, and `b` keeps its own.
     assert _stored(ch) == (["a", "b"], [V, V + 2])
+    assert {(e["namespace"], e["memory_id"]) for e in events} == {("n", "id-a"), ("n", "id-b")}
 
 
 def test_a_key_that_was_not_delivered_takes_its_version_with_it(env) -> None:
