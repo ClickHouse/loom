@@ -1503,10 +1503,10 @@ proposal an accept writes, of the record a narrowing copies (`copy_version`) and
 current record a version a source states takes its scope from, as the current version, a
 history one or a proposal. The version stores that field `absent` and the record it
 supersedes keeps the value, so the write answers no refusal for a field its caller did not
-send, and a row whose write builds its tags (`decision.record`, `decision.outcome`, a
-version a source states) carries no tag of a value its record leaves out; a correction, an
-accept and a narrowing's copy keep the tags of the row they read. A value the write sets
-itself is judged as a record write's, before the row is written
+send, and a row whose write builds a success, failure or category tag (`decision.record`,
+`decision.outcome`, a version a source states) carries none of a value its record leaves
+out; a correction, an accept and a narrowing's copy keep those tags of the row they read.
+A value the write sets itself is judged as a record write's, before the row is written
 (`decisions.check_values`), so one a field refuses stores neither row nor record. A
 history version's record is checked before the version said before it is closed, so a
 refused one closes none.
