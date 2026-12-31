@@ -608,7 +608,7 @@ async def _annotate_stale_code_memories(memories: list[Any], search_input: Any) 
     from server.memory.api.models_search import _MemorySearchHit
     from server.memory.app.code_link_reads import hit_memories, readable_namespaces, relocated
 
-    pool = [m for m in memories[:8] if str(getattr(m, "memory_type", "")) != "code"]
+    pool = [m for m in memories[:8] if getattr(m, "source", "") != "code_index"]
     # the search read most hits' links: read only the rest's
     by_hit: list[list[LinkRow] | None] = [getattr(m, "_code_links", None) for m in pool]
     unread = [i for i, v in enumerate(by_hit) if v is None]
@@ -697,7 +697,7 @@ async def apply_code_grounding(
     # together; PR-fact grounding reads the pool the first round produced
     # (a code hit's "Recent PRs" are referenced PRs), and the staleness note
     # reads the same pool — it does not wait for the PR facts, which are
-    # code-typed rows it skips anyway, so the PR facts do not displace
+    # rows of the code index it skips anyway, so the PR facts do not displace
     # real memories out of the eight the staleness pass examines.
     async def _noop_gate() -> list[Any]:
         return synth_pool
