@@ -82,9 +82,10 @@ async def admit(
     and the namespace itself where a removal entry the caller does not hold lapsed), and
     every namespace of the org when `namespaces` is None, waits for the revisions the
     scope admits alone (`admit_readable`), on the deadline the names it reads whole wait
-    on, so neither the wait, its 503, the read's consistency nor its `writes_parked`
-    depends on a revision the caller does not read. Without it every revision is waited
-    for: what a read for no caller, or a write that decides over every row, takes."""
+    on, so below `pg_memory.UNPUBLISHED_MAX` (`admit_readable`) neither the wait, its 503,
+    the read's consistency nor its `writes_parked` depends on a revision the caller does
+    not read. Without it every revision is waited for: what a read for no caller, or a
+    write that decides over every row, takes."""
     if not pg.enabled():
         return False
     whole, apart = _apart(namespaces, scope)
@@ -272,9 +273,10 @@ async def _readable(
     parked: pg_memory.Parked | None,
     deadline: float,
 ) -> tuple[pg_memory.Pending, float]:
-    """What `_unpublished` finds, read again until `deadline` while a name holds more than
-    it reads, and `deadline` moved on by the time those reads took. 503 PROJECTION_BEHIND at
-    the deadline."""
+    """What `_unpublished` finds, read again until `deadline` while a name holds more owed
+    deliveries or markers than it reads, or there are more than it reads in all, and
+    `deadline` moved on by the time those reads took. 503 PROJECTION_BEHIND at the
+    deadline."""
     pause = 0.005
     while True:
         started = time.monotonic()
@@ -341,8 +343,16 @@ async def admit_review_rows(
         )
         if seen.parked:
             raise ProjectionBehindError(_PARKED)
+        # With no name apart, the wait starts after the barrier, as `admit`'s does.
         sequential = await admit_seen(
-            org, whole, seen, listing, None, owed, require_published_history=True, deadline=deadline
+            org,
+            whole,
+            seen,
+            listing,
+            None,
+            owed,
+            require_published_history=True,
+            deadline=deadline if apart else None,
         )
     if scope is None or not apart:
         return sequential

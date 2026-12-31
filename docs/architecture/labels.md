@@ -1489,7 +1489,7 @@ does not slow it. It reads at most 1,000 rows of each kind in each name, whoever
 them, each one probe of its journal row, the parked ones in the order their index holds
 them, so none is sorted, and past those parked with their payload cleared, which that index
 does not tell apart. A name that holds more owed deliveries or markers, or more than 1,000
-rows in all, is read again until the deadline, and past it the read answers 503
+of them in all, is read again until the deadline, and past it the read answers 503
 `PROJECTION_BEHIND`. That is the bound's trade-off: past 1,000 owed deliveries or markers
 in a name, the 503 says the backlog is that large, whether or not the caller reads them, as
 the wait for every revision refused under such a backlog, and a retry is answered once it

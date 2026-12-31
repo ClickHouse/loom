@@ -970,9 +970,10 @@ class Pending(NamedTuple):
 
 
 # not a setting: the most deliveries of one kind, or markers, of each name, and the most
-# rows in all, that one wait over chosen revisions reads (`unpublished`); a wait that finds
-# more owed deliveries or markers reads again until its deadline, then refuses, as one past
-# its deadline does, and one that finds more parked deliveries counts one as its caller's
+# owed deliveries and markers in all, that one wait over chosen revisions reads
+# (`unpublished`); a wait that finds more owed deliveries or markers reads again until its
+# deadline, then refuses, as one past its deadline does, and one that finds more parked
+# deliveries counts one as its caller's
 UNPUBLISHED_MAX: Final = 1000
 
 
@@ -1045,7 +1046,7 @@ async def unpublished(
     the journal's. So no plan scans the deployment's unsettled deliveries through
     memory_deliveries_due, and a backlog the caller does not read costs at most that many
     probes a name. None when a name holds more owed deliveries or markers than that, or
-    there are more than `UNPUBLISHED_MAX` rows in all; a name holding more parked
+    there are more than `UNPUBLISHED_MAX` of them in all; a name holding more parked
     deliveries than that holds a parked one of either kind, whoever reads them. Its
     condition passes over rows the caller does not read, so that caller runs it as private
     work."""
@@ -1135,8 +1136,10 @@ async def unpublished(
             )
             + " LIMIT 1)"
         )
-    rows = await pg.fetch(f"{sql} LIMIT {scanned}", *args)
-    if len(rows) > UNPUBLISHED_MAX or any(r["kind"] == "past" for r in rows):
+    # One row past the bound, and the parked row, which does not count toward it.
+    rows = await pg.fetch(f"{sql} LIMIT {bind(UNPUBLISHED_MAX + 2)}", *args)
+    counted = [r for r in rows if r["kind"] != "parked"]
+    if len(counted) > UNPUBLISHED_MAX or any(r["kind"] == "past" for r in counted):
         return None
     return Pending(
         [

@@ -11,6 +11,7 @@ says why it waits for every revision (`_EVERY_REVISION`)."""
 from __future__ import annotations
 
 import ast
+import re
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
@@ -671,6 +672,42 @@ async def test_a_name_holding_more_than_a_read_takes_is_read_again_until_the_dea
     owed = _owed(_SHADOW, None)
     answer = await _outcome(monkeypatch, _upstream_notes, _HOLDS, owed, _lands("publish"), backlog)
     assert answer == (not held, [], [])
+
+
+@pytest.mark.parametrize(
+    ("owing", "answered"),
+    [
+        pytest.param(pg_memory.UNPUBLISHED_MAX, True, id="at-the-bound"),
+        pytest.param(pg_memory.UNPUBLISHED_MAX + 1, False, id="past-the-bound"),
+    ],
+)
+async def test_the_parked_row_does_not_count_toward_the_bound(
+    monkeypatch: pytest.MonkeyPatch, owing: int, answered: bool
+) -> None:
+    """The names a read waits for hold `owing` owed deliveries it reads, and one of them
+    more parked deliveries than one read takes, none of which it reads. Fails when the row
+    that says a parked delivery is held counts toward `UNPUBLISHED_MAX`, so the read at the
+    bound waits for, and past its deadline refuses over, parked deliveries the caller does
+    not read, or when one owed delivery past the bound is answered."""
+    rows = [
+        {"namespace": (_NS, _SHADOW)[seq % 2], "seq": seq, "marker": 0, "kind": "owed"}
+        for seq in range(1, owing + 1)
+    ]
+    rows.append({"namespace": None, "seq": None, "marker": None, "kind": "parked"})
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        # The parked row comes last, so the statement's own limit cuts it first.
+        return rows[: args[int(re.findall(r"LIMIT \$(\d+)$", sql)[0]) - 1]]
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg, "unstorable", lambda *_a: False)
+    found = await pg_memory.unpublished(
+        _ORG, [_NS, _SHADOW], pg_memory.SEARCHED, marked=False, scope=_HIDES, parked="history"
+    )
+    if answered:
+        assert found is not None and len(found.revisions) == owing and found.parked
+    else:
+        assert found is None
 
 
 def _parked_past(name: str) -> Write:
