@@ -272,6 +272,12 @@ EXEMPT: dict[str, str] = {
         "erasure was requested or within 5 s after, and one accepted later waits for the "
         "erasure to finish, then lands, as a write retried after the erasure does"
     ),
+    # A reused name keeps its format: one recorded as keyed holds keyed links only, and
+    # one recorded as legacy waits for the relink sweep, as a name with no format does.
+    "loom.graph_link_formats": (
+        "the link format of the name's graph links, which the check reads; a number, "
+        "valid for the links a later owner of the name writes"
+    ),
     # configuration
     "loom.blacklist": _CONFIG,
     "loom.categories": _CONFIG,

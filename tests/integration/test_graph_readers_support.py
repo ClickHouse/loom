@@ -17,6 +17,7 @@ import pytest
 
 from server.memory.domain.graph_relink import Cursor
 from tests.integration._resources import unique_org
+from tests.integration.same_key._rows import _legacy_namespace
 
 NS = "readers"
 OTHER = "readers-other"
@@ -168,6 +169,7 @@ async def test_an_expansion_over_two_namespaces_tests_each_pair_where_it_is_stor
     from server.memory.app import graph_support
 
     both = [NS, OTHER]
+    await _legacy_namespace(org, OTHER)
     await _team(org)
     await _set(org, "lunch", "Alice has lunch with Dev", ["alice", "dev"], namespace=OTHER)
     await _set(org, "rota", "Alice shares a rota with Erin", ["alice", "erin"], namespace=OTHER)
@@ -259,6 +261,7 @@ async def test_a_row_is_not_boosted_for_a_relation_its_value_no_longer_states(
     from server.memory.app import graph_support
 
     pairs = ("alice", "pair_with", "bob")
+    await _legacy_namespace(org, NS)
     await _team(org)
     await _set(
         org,
@@ -743,6 +746,7 @@ async def test_a_namespace_the_backfill_has_not_reached_is_read_as_before(org, c
     # links: every fact a value written before the links stated would be hidden.
     from server.memory.app import graph_support
 
+    await _legacy_namespace(org, NS)
     await _team(org)
     await _delete(org, "mentoring")
     assert await _neighbours(ch, org) == {"bob"}

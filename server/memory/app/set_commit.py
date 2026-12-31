@@ -321,6 +321,7 @@ async def _project_set_entities_fail_open(
     content_sha256: str,
     high: bool = False,
     answered_at_commit: bool = False,
+    row: Mapping[str, Any] | None = None,
 ) -> None:
     """Deterministic LLM-free entity-graph projection for a committed
     `memory.set`. A point write carries no `entities` column, so without
@@ -332,7 +333,8 @@ async def _project_set_entities_fail_open(
     a projection landing after a revision of the row leaves no edge.
     `answered_at_commit`: the write answered before its publication, so its edges go in
     once the lanes publish its row or its lease ends (`pg_publish.own_write_published`),
-    since every edge close judges a pair by the rows in `loom.memory`.
+    since every edge close judges a pair by the rows in `loom.memory`. `row`: the row
+    the write stored, for the record of a failure.
     """
     try:
         from server.memory.app.edge_links import project_memory_set_entities
@@ -348,6 +350,7 @@ async def _project_set_entities_fail_open(
             ents=ents,
             content_sha256=content_sha256,
             high=high,
+            row=row,
         )
     except Exception as e:  # noqa: BLE001 — a projection; the write stands
         log.warning("memory.set entity projection failed (non-fatal): %s", e)
@@ -774,6 +777,7 @@ async def _revision_graph_beside(w: _SetWrite, ch: Any) -> None:
                     content_sha256=w.new_sha,
                     revised=True,
                     answered_at_commit=_answers_at_commit(w),
+                    row=w.memory_row,
                 )
             )
         await _relations_and_follow(w, ch)
@@ -1129,6 +1133,7 @@ async def _plain_graph_followups(w: _SetWrite, ch: Any) -> None:
                 ents=declared,
                 high=high,
                 answered_at_commit=_answers_at_commit(w),
+                row=memory_row,
             )
         )
     if high and had_existing_row and owes_undeclared_drop(w.existing, declared or []):
@@ -1921,6 +1926,7 @@ async def _set_post_insert(
             content_sha256=w.new_sha,
             revised=w.had_existing_row,
             answered_at_commit=_answers_at_commit(w),
+            row=w.memory_row,
         )
     with traced("memory.set.post_insert", concurrent=len(tail)):
         await finish_followups(after_write.await_followups(tail), name="memory.set.post_insert")
@@ -1965,6 +1971,7 @@ def _entity_projection_tail(
     ents: list[str] | None = None,
     high: bool = False,
     answered_at_commit: bool = False,
+    row: Mapping[str, Any] | None = None,
 ) -> list[Awaitable[Any]]:
     """The entity-graph projection of a committed point write, as what its tail awaits.
 
@@ -1986,6 +1993,7 @@ def _entity_projection_tail(
         content_sha256=content_sha256,
         high=high,
         answered_at_commit=answered_at_commit,
+        row=row,
     )
     if revised:
         # Its edges flushed before the close runs and before the write answers, or before

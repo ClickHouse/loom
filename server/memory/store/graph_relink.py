@@ -25,6 +25,7 @@ from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.core import ch_params
+from server.core.ch import decision_settings
 from server.memory.domain import graph_relink as plan
 from server.memory.domain import triples_follow_rows as tfr
 from server.memory.domain.graph_relink import Candidate
@@ -97,6 +98,24 @@ async def namespaces_from(
         params={"org": org, "ns": namespace, "limit": limit},
     )
     return [(str(r["org"]), str(r["namespace"])) for r in rows]
+
+
+async def holds_links(ch: Any, *, org: str, namespace: str) -> bool:
+    """Whether the namespace holds a key link or a row link: the tables
+    `namespaces_from` reads, each by its sort key's (org, namespace) prefix. A decision
+    statement: its answer becomes the namespace's link format, which never changes."""
+    reads = " UNION ALL ".join(
+        f"""(SELECT 1 FROM {table}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}} LIMIT 1)"""
+        for tables in (TRIPLES, PAIRS)
+        for table in (tables.keyed, tables.rowed)
+    )
+    rows = await ch.query_all(
+        f"SELECT 1 FROM ({reads}) LIMIT 1 SETTINGS select_sequential_consistency = 1",
+        params={"org": org, "ns": namespace},
+        settings=decision_settings(),
+    )
+    return bool(rows)
 
 
 def _distinct[T](rows: list[T]) -> list[T]:

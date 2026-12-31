@@ -317,6 +317,8 @@ CACHE_NAMES = frozenset(
         "memory.departed_keys",
         "memory.departed_users",
         "memory.facts_walks",
+        "memory.graph_link_formats",
+        "memory.graph_link_formats_kept",
         "memory.inactive_owners",
         "memory.index_kept_counts",
         "memory.index_scope_rows",

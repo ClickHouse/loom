@@ -145,10 +145,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
    `entity_edges` failure N records for a revision that kept the row's value names the
    pairs the row already linked in `edges_linked_pairs`, and N's replay writes none of
    them. N-1's repair does not read the key: it observes every pair of the list, so each
-   pair the row already linked gains one observation. N writes a failure's `abandoned`
-   status because N-1 reads that status as a plain string and lists only `active` ones;
-   the `status="abandoned"` list filter works only on N
-   replicas. The conflict resolver's owed follow is `triples_follow_owed`, not
+   pair the row already linked gains one observation. Nor does it read
+   `edges_write_token`, the token N's write sent its edges under: it replays them under
+   the failure's id, so edges that landed before the write failed gain one observation,
+   as they do when N-1 replays its own failures. Nor `edges_stored_lists`, the entities
+   each row stored at the write: it writes the whole list, with the pairs a later
+   declaration for the same value removed, as it does for its own failures. N writes a
+   failure's `abandoned` status because N-1 reads that status as a plain string and lists
+   only `active` ones; the `status="abandoned"` list filter works only on N replicas. The conflict resolver's owed follow is `triples_follow_owed`, not
    `triples_follow_rows`, for the same reason: N-1's follow does not check that the
    loser is still retired. While N-1 leads, its repair re-reads every failure whose
    name it does not know on every pass (oldest first, each answered
@@ -33518,6 +33522,61 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       resolved the same on both. A rollback needs no step.
       `tests/unit/test_source_set_rules.py` and `tests/unit/test_document_address.py`
       check N's side; the mixed-version gate does not check this rule.
+
+1275. **A namespace's graph link format** (`212_graph_writes_link_format.sql` under the
+      Postgres authority; one more key per namespace in `loom.graph_projections` under the
+      ClickHouse authority; `548_graph_link_formats.sql` under both): before its first key link or row
+      link into a namespace, N records the namespace's link format once, `LINK_FORMAT`
+      when it holds no key link or row link yet and `LEGACY` when it does
+      (`server/memory/app/graph_support.py`); a claim that fails fails the projection
+      before it writes a link, so a namespace with no format recorded holds no link N
+      wrote, and the projection's replay claims again. N's graph reads gated by rules 126 and
+      199 test a namespace at `LINK_FORMAT` against its rows before a `graph_relink`
+      sweep has gone past it. The premise is that no build writing a link without its
+      row's sort key serves beside N: keyed links come with rule 199's migration, which
+      no 1.4 build carries, and the first release after 1.4 is a full stop. N-1 never
+      reads the key or the column, writes keyed links, and reads a namespace as before
+      the sweep until the sweep has gone past it, as it did; a namespace N-1 wrote first
+      during a rollout holds links when N claims it, so it is `LEGACY` and waits for the
+      sweep. The KeeperMap key stores the format one up in `finished`, so the sweep of
+      stale projection slots, which deletes keys at 0, leaves it. No backup holds the
+      KeeperMap, and a switch of the memory authority copies no `loom.graph_writes` row,
+      so under both authorities the recorded format is also stored in
+      `loom.graph_link_formats` before a process's first link into a namespace, and a read that
+      finds no format recorded claims it again at the format stored there: after a
+      restore into an empty Keeper or a switch of the authority a namespace keeps its
+      format. `loom cell move` copies that row with the org's links, so it keeps it in the
+      cell it moves to as well. That row is written by a quorum insert, one at a time
+      (`quorum_insert_settings`: a quorum of one on a table with one replica), unless a
+      sequential read finds it stored, and
+      both the graph read and the claim read it sequentially: a replica behind the one
+      that stored it answers with the row or refuses the read, which fails the graph read
+      or the projection, and never answers that no format is stored, which the next write
+      would record as `LEGACY` for good. An insert no majority acknowledged fails the
+      projection before its first link, and one refused while another namespace's is open
+      is sent again for three seconds first. That read and the claim's read of whether the
+      namespace holds a link are decision statements (`ch.decision_reads`,
+      `ch.decision_settings`). N's replay of a failed projection whose results name no
+      row, as a build before results named it recorded them, links its facts to the live
+      row its key holds and writes nothing when none holds it, so it leaves no fact
+      without a row link in a namespace at `LINK_FORMAT`; N-1's replay writes such a fact
+      with its key link alone, which N serves once a sweep has linked it. N reads a namespace with no format
+      recorded again at every graph read, so it follows the format another replica's
+      first write recorded. Under the Postgres
+      authority the claim inserts the namespace's `loom.graph_writes` row at generation
+      0 when it has none, which a walk reads as before the namespace's first write (a
+      snapshot reads no write time from a row at generation 0), and sets `link_format`
+      only where it is NULL. A format N does not know reads as
+      `LEGACY`. A rollback leaves the key, the table and the column: N-1 ignores them.
+      `tests/integration/test_graph_born_keyed.py` checks the reads, the race of two
+      first writes, a reader beside another replica's first write, a namespace whose
+      key is gone (a namespace with no Postgres format, a replica behind the stored
+      format and a refused quorum insert are checked in
+      `tests/unit/test_graph_projections_layouts.py`, and two real replicas, one of which
+      cannot fetch the format, in `tests/integration/test_graph_link_format_replicas.py`) and that a relink pass finds nothing to link or key in a namespace N
+      recorded at `LINK_FORMAT`, `tests/unit/test_graph_projections_layouts.py` each
+      authority's statements, and `tests/unit/test_graph_relink_plan.py` the gate and the
+      claim; the mixed-version gate does not check this rule.
 
 ## What checks them
 

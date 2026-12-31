@@ -44,6 +44,7 @@ TABLES = (
     "audit_keys",
     "authority_copy",
     "code_repos",
+    "graph_link_formats",
     "label_item_sets",
     "label_removals",
     "label_sets",

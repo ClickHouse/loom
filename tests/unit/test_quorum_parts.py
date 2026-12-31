@@ -38,6 +38,7 @@ WRITERS = {
     "core/pg_profile.py": {"storage_authority"},
     "insights/store/security_canary.py": {"security_canaries"},
     "knowledge/store/document_purge.py": {"label_item_sets"},
+    "memory/store/graph_projections.py": {"graph_link_formats"},
     "memory/store/label_item_sets.py": {"label_item_sets"},
     "memory/store/label_removals.py": {"label_removals"},
     "memory/store/label_sets.py": {"label_sets", "label_removals"},

@@ -123,7 +123,13 @@ listed in [system overview](system-overview.md#deployment-topology).
   given batched settings under a lease, or into a table whose writes carry unknown
   columns, is sent synchronously and deduplicated as a synchronous one. A caller that
   passes its own token names the row's identity instead, so two writers of one row land it
-  once: `conversation.save_message` writes a new transcript row this way. An
+  once: `conversation.save_message` writes a new transcript row this way. A memory write's
+  co-occurrence edges carry a token drawn for that write, and a failure recorded for the
+  projection repair keeps it (`edges_write_token`) with the write's time
+  (`edges_written_at`): the replay sends the same token and dates its edges then, in the
+  partition the write's edges went to, since a token is known within one partition only. A
+  pair whose edge landed before its key link failed is observed once, for as long as the
+  table's deduplication window holds the token. An
   `INSERT … SELECT` whose retry selects again what is left, such as a page of a source's
   link retraction, is sent with no token (`execute(dedup=False)`): ClickHouse names each
   block of a tokened insert by its index, so a retry after an attempt that committed some
@@ -5199,7 +5205,11 @@ the audit verifier's walk (a window it closes holds every row Postgres published
 the pass; [audit](../features/observability/audit.md#the-verifier-worker)), the facet read
 of a `knowledge.get` that explains its facets or may leave text out (the item's derivation
 record, then its facet values, which a derive writes before the record;
-[links](links.md#facets)), a knowledge delete's read after a restore, under the
+[links](links.md#facets)), a knowledge delete's read after a restore, the read of a
+namespace's graph link format kept beside its links, by a graph read or a first graph
+write that finds none recorded (its insert is a quorum insert, one at a time, so this one
+holds on a self-hosted replicated cluster too: a replica that lacks the row refuses the
+read; [rolling upgrades](rolling-upgrades.md), rule 1275), under the
 ClickHouse authority the read that settles whether a failed text write's document row
 landed ([knowledge](../features/knowledge.md#concurrent-edits)) and, under the Postgres
 authority, five more: the read that confirms a knowledge head ClickHouse does
@@ -5477,11 +5487,15 @@ row, which decides its create, update, delete and claim (`local_orgs`), the list
 idle bench namespaces, whose names the collector erases without a recheck
 (`namespace_census.bench_gc_candidates`), the idempotency replay read, the keyed revision
 lookup of a memory update resend, the read of the instance transfers' org index a
-reconcile after a Postgres restore ends a transfer by, the byte step of a user's erasure
-(`steps_memory.erase_blobs_by_user`, `own_uploaded_originals`), whose reads of the user's
-own originals and whose counts decide which originals and rows are deleted, and the reads
-of the keys by which four steps of a user's erasure delete the cached answers and
-precedents that list their rows (`scope_reads.user_hit_keys`,
+reconcile after a Postgres restore ends a transfer by, the two reads a namespace's graph
+link format is recorded by for good, whether it holds a link yet and the format kept
+beside its links (`graph_relink.holds_links`, `graph_projections._kept`), the two reads a
+replayed graph projection finds its rows by, whose empty answer resolves the failure with
+nothing written (`projection_failures._retry_graph_projection`), the byte step of a user's
+erasure (`steps_memory.erase_blobs_by_user`, `own_uploaded_originals`), whose reads of the
+user's own originals and whose counts decide which originals and rows are deleted,
+and the reads of the keys by which four steps of a user's erasure delete the cached
+answers and precedents that list their rows (`scope_reads.user_hit_keys`,
 `steps_memory.user_copy_keys`), which no census counts again
 (`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).
 

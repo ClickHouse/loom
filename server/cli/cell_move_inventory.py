@@ -321,6 +321,7 @@ _CH_FENCED = (
     "erasure_hold_waits",
     "events",
     "extraction_policies",
+    "graph_link_formats",
     "item_derivations",
     "knowledge_catalog_index",
     "knowledge_composites",

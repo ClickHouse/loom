@@ -17,9 +17,10 @@ import asyncio
 import functools
 import logging
 import uuid
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
+from itertools import islice
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.core.ch_params import chunks
@@ -35,7 +36,7 @@ from server.identity.domain.relation_map import IDENTITY
 from server.llm import embedding_route
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
 from server.memory.app import conflicts as _conflicts
-from server.memory.app import graph_write_marks
+from server.memory.app import graph_support, graph_write_marks
 from server.memory.app.projection_errors import TriplesInsertFailed, TriplesRepairFailed
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.graph_quality import (
@@ -58,7 +59,7 @@ from server.observability import metrics
 log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable
 
     from server.identity.domain.relation_map import RelationMap
     from server.memory.domain import triples_follow_rows as tfr
@@ -77,12 +78,16 @@ def entity_list(raw_entities: Sequence[Any]) -> list[str]:
     return out
 
 
-def graph_insert_settings(table: str, *, wait: bool, dedup_token: str) -> dict[str, Any]:
+def graph_insert_settings(
+    table: str, *, wait: bool, dedup_token: str, write_token: str = ""
+) -> dict[str, Any]:
     """Insert settings for the plain-MergeTree graph tables, where every row
     counts as an observation. A replay (`dedup_token`, the projection
     repair) inserts synchronously under a per-table deduplication token, so
     a replay that ran and then failed to resolve does not count its rows
-    twice (ClickHouse drops a block whose token it has seen). A waited
+    twice (ClickHouse drops a block whose token it has seen). A write that
+    records its failure with a `write_token` sends that token itself, in its
+    own insert mode: a replay under it drops the tables that landed. A waited
     insert takes the live wait bounds whatever `ch_batched_inserts` says."""
     if dedup_token:
         return {
@@ -90,9 +95,18 @@ def graph_insert_settings(table: str, *, wait: bool, dedup_token: str) -> dict[s
             "insert_deduplicate": 1,
             "insert_deduplication_token": f"{dedup_token}:{table}",
         }
+    mode: dict[str, Any] = {"async_insert": 1, "wait_for_async_insert": 0}
     if wait:
-        return async_insert_settings()
-    return {"async_insert": 1, "wait_for_async_insert": 0}
+        mode = async_insert_settings()
+    if write_token:
+        mode["insert_deduplication_token"] = f"{write_token}:{table}"
+    return mode
+
+
+def new_write_token() -> str:
+    """The token of one write's edges, new for each write: a value written again later is
+    an observation of its own. A failure records it (`EDGES_WRITE_TOKEN`)."""
+    return f"graph-write:{uuid.uuid4().hex}"
 
 
 def edge_nodes(entry: Any) -> list[str]:
@@ -126,6 +140,24 @@ def edge_nodes(entry: Any) -> list[str]:
     return sorted(set(ents) | set(facet_nodes))
 
 
+_MAX_PAIRS_PER_MEMORY = 100
+
+
+def edge_pairs(entry: Any) -> list[tuple[str, str]]:
+    """The pairs `write_entity_edges` observes for `entry` (entity_a <= entity_b), at most
+    `_MAX_PAIRS_PER_MEMORY`.
+
+    Enumerated by OFFSET, not by first index. Both orders visit the same C(N,2) pairs, but
+    the cap truncates, and the nodes are sorted — so i-major order would spend the whole
+    budget on the alphabetically-first entities, making a node's co-occurrence weight a
+    function of its spelling. Offset-major gives every entity ~2 edges per completed
+    offset, so a truncated neighbourhood is merely smaller instead of skewed."""
+    ents = edge_nodes(entry)
+    n = len(ents)
+    pairs = ((ents[i], ents[i + offset]) for offset in range(1, n) for i in range(n - offset))
+    return list(islice(pairs, _MAX_PAIRS_PER_MEMORY))
+
+
 async def write_entity_edges(
     input: MemoryBulkSetInput,
     results: list[_BulkSetResult],
@@ -133,7 +165,10 @@ async def write_entity_edges(
     ch: Any,
     wait_visible: bool = True,
     dedup_token: str = "",
+    write_token: str = "",
+    written_at: datetime | None = None,
     linked: Collection[tuple[str, str]] = (),
+    left_out: Mapping[str, Collection[tuple[str, str]]] | None = None,
 ) -> None:
     """Emit pairwise entity edges + edge-to-memory rows per entry, and the row links
     (`entity_edge_rows`) of an entry whose result names its row.
@@ -146,73 +181,62 @@ async def write_entity_edges(
     the insert leaves is recorded. `bulk_set` pays nothing for it: its
     triples, awaited beside its edges, wait already. `linked`: the pairs the
     one entry's row already links at its value. They count toward the cap and
-    get no row: a second observation would add to their weight.
+    get no row: a second observation would add to their weight. `write_token`
+    (`new_write_token`) names a first write's two inserts, which can land apart;
+    its replay passes the same token as `dedup_token`, and as `written_at` the time the
+    first write observed its pairs (now without it). `left_out`: by row id, the pairs a
+    replay writes nothing for. A replay writes the edges before the key links: a key link
+    it left says that the pair is observed (`edge_row_links.links_seen_after`).
     """
-    now = naive_utc_now()
+    observed_at = written_at or naive_utc_now()
+    # A key link is seen when it lands, a replay's too: the relink worker's later sweeps
+    # read the key links seen since the sweep before began (`graph_relink`).
+    linked_at = naive_utc_now() if dedup_token else observed_at
     edges: list[dict[str, Any]] = []
     edge_memories: list[dict[str, Any]] = []
     edge_rows: list[dict[str, Any]] = []
-    _MAX_PAIRS_PER_MEMORY = 100
 
     for entry, result in zip(input.entries, results, strict=True):
-        ents = edge_nodes(entry)
-        if len(ents) < 2:
-            continue
         # Edge validity window from the memory's valid_at / valid_to (extractor
         # populates valid_to on closed-window state changes). NULL = still valid.
         entry_valid_from = parse_iso_dt(getattr(entry, "valid_at", "") or "")
         entry_valid_to = parse_iso_dt(getattr(entry, "valid_to", "") or "")
-        # Enumerate pairs by OFFSET, not by first index. Both orders visit the
-        # same C(N,2) pairs, but the cap truncates, and `ents` is sorted — so
-        # i-major order would spend the whole budget on the alphabetically-first
-        # entities, making a node's co-occurrence weight a function of its
-        # spelling. Offset-major gives
-        # every entity ~2 edges per completed offset, so a truncated
-        # neighbourhood is merely smaller instead of skewed.
-        n = len(ents)
-        pair_count = 0
-        for offset in range(1, n):
-            if pair_count >= _MAX_PAIRS_PER_MEMORY:
-                break
-            for i in range(n - offset):
-                if pair_count >= _MAX_PAIRS_PER_MEMORY:
-                    break
-                a, b = ents[i], ents[i + offset]  # sorted, so a <= b
-                pair_count += 1
-                if (a, b) in linked:
-                    continue
-                edges.append(
-                    entity_edge_row(
+        skipped = {*linked, *(left_out or {}).get(result.memory_id, ())}
+        for a, b in edge_pairs(entry):
+            if (a, b) in skipped:
+                continue
+            edges.append(
+                entity_edge_row(
+                    input.org,
+                    input.namespace,
+                    a,
+                    b,
+                    last_seen=observed_at,
+                    valid_from=entry_valid_from,
+                    valid_to=entry_valid_to,
+                )
+            )
+            edge_memories.append(
+                {
+                    "org": input.org,
+                    "namespace": input.namespace,
+                    "entity_a": a,
+                    "entity_b": b,
+                    "memory_key": result.memory_key,
+                    "seen_at": linked_at,
+                }
+            )
+            if result.memory_id:
+                edge_rows.append(
+                    edge_row_link(
                         input.org,
                         input.namespace,
-                        a,
-                        b,
-                        last_seen=now,
-                        valid_from=entry_valid_from,
-                        valid_to=entry_valid_to,
+                        result.memory_id,
+                        value_sha256(entry),
+                        (a, b),
+                        key=_row_key(input, result),
                     )
                 )
-                edge_memories.append(
-                    {
-                        "org": input.org,
-                        "namespace": input.namespace,
-                        "entity_a": a,
-                        "entity_b": b,
-                        "memory_key": result.memory_key,
-                        "seen_at": now,
-                    }
-                )
-                if result.memory_id:
-                    edge_rows.append(
-                        edge_row_link(
-                            input.org,
-                            input.namespace,
-                            result.memory_id,
-                            value_sha256(entry),
-                            (a, b),
-                            key=_row_key(input, result),
-                        )
-                    )
 
     if not edges:
         return
@@ -228,24 +252,32 @@ async def write_entity_edges(
         # The row links land before the edges: a close that ends an edge looks for them
         # once its UPDATE is queued (`end_edges`). Waited, so they are readable when the
         # edges go in; a replay's repeat collapses in the ReplacingMergeTree.
+        # Before the first link, key links included: a failed claim writes none.
+        await graph_support.claim(input.org, input.namespace, ch=ch)
         if edge_rows:
             await ch.insert("loom.entity_edge_rows", edge_rows, settings=async_insert_settings())
-        await asyncio.gather(
-            ch.insert(
-                "loom.entity_edges",
-                edges,
-                settings=graph_insert_settings(
-                    "entity_edges", wait=wait_visible, dedup_token=dedup_token
-                ),
-            ),
-            ch.insert(
+        settings = functools.partial(
+            graph_insert_settings,
+            wait=wait_visible,
+            dedup_token=dedup_token,
+            write_token=write_token,
+        )
+
+        async def observe() -> None:
+            await ch.insert("loom.entity_edges", edges, settings=settings("entity_edges"))
+
+        async def link() -> None:
+            await ch.insert(
                 "loom.entity_edge_memories",
                 edge_memories,
-                settings=graph_insert_settings(
-                    "entity_edge_memories", wait=wait_visible, dedup_token=dedup_token
-                ),
-            ),
-        )
+                settings=settings("entity_edge_memories"),
+            )
+
+        if dedup_token:
+            await observe()
+            await link()
+        else:
+            await asyncio.gather(observe(), link())
 
 
 def entity_edge_row(
@@ -647,6 +679,9 @@ async def write_entity_triples(
 
     if inserted_at is None:
         try:
+            # Before the first link, a facet's key link included: a failed claim
+            # writes none, and the replay claims again.
+            await graph_support.claim(input.org, input.namespace, ch=ch)
             await _insert_triples(
                 triples, triple_memories, triple_rows, dedup_token=dedup_token, ch=ch
             )

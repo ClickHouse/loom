@@ -166,7 +166,12 @@ from server.identity.app import (
     public_grant,
 )
 from server.identity.domain import relations
-from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.identity.domain.read_scope import (
+    READ_SCOPE_KEY,
+    WHOLE_NAMESPACE,
+    ReadFilters,
+    stored_read_scope,
+)
 from server.identity.domain.relations import RelationDef
 from server.identity.store import grants as grants_store
 from server.identity.store import instance_transfers, namespace_census, public_previews
@@ -316,6 +321,7 @@ from server.memory.app import (
     labels,
     link_ends,
     person_identity,
+    projection_failures,
     records,
     run_reads,
     speaker_decisions,
@@ -331,6 +337,7 @@ from server.memory.store import (
     conflicts,
     decision_sources,
     entity_records,
+    graph_projections,
     hidden_keys,
     history,
     keys_held_in_scope,
@@ -349,6 +356,7 @@ from server.memory.store import (
 )
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import declassify as declassify_store
+from server.memory.store import graph_relink as graph_relink_store
 from server.memory.store import shared as shared_repo
 from server.memory.store.records import KindRecord
 from server.observability import invocation
@@ -3305,6 +3313,40 @@ async def _label_sets_holding_own_rows(client: _SettingsRecorder) -> None:
         await namespace_labels._holding_own_rows("acme", {"team~derived": carried})
 
 
+async def _projection_replay(client: _SettingsRecorder) -> None:
+    """The reads a graph replay decides by that it has nothing to write, for a result that
+    names its row and one recorded before results did."""
+    named = "22222222-2222-2222-2222-222222222222"
+    for projection in ("entity_edges", "entity_triples"):
+        sent = len(client.sent)
+        failure = projection_failures.ProjectionFailureRow(
+            failure_id="11111111-1111-1111-1111-111111111111",
+            org="acme",
+            namespace="team",
+            agent="bot",
+            projection=projection,
+            source_operation="memory.bulk_set",
+            source_resource_id="",
+            memory_keys=["k1", "k2"],
+            error_type="RuntimeError",
+            error_message="boom",
+            payload={
+                "entries": [
+                    {"memory_key": key, "value": "alice met bob", "entities": ["alice", "bob"]}
+                    for key in ("k1", "k2")
+                ],
+                "results": [
+                    {"memory_key": "k1", "version": 1},
+                    {"memory_key": "k2", "version": 1, "memory_id": named},
+                ],
+                READ_SCOPE_KEY: stored_read_scope(WHOLE_NAMESPACE),
+            },
+        )
+        assert await projection_failures._retry_graph_projection(failure, ch=client) == ""
+        # The identity lookup and the read of the versions held.
+        assert len(client.sent) == sent + 2
+
+
 async def _record_writers(client: _SettingsRecorder) -> None:
     """The writers of the active records memory.record.query and memory.record.history
     judge by their memory rows, read for a request whose label scope leaves rows out."""
@@ -3536,8 +3578,15 @@ async def _viewer_compute(client: _SettingsRecorder) -> None:
 
 
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
+    "graph projection replay": _projection_replay,
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
+    # A namespace's link format is recorded once and for good, by what these two find:
+    # whether it holds a link yet, and the format kept beside its links.
+    "graph links a namespace holds": lambda c: graph_relink_store.holds_links(
+        c, org="acme", namespace="team"
+    ),
+    "graph link format kept": lambda c: graph_projections._kept(c, "acme", "team"),  # type: ignore[arg-type]
     "decision purge reads": _decision_purge_reads,
     "decision move reads": _decision_move_reads,
     "decision narrowing reads": _decision_narrowing_reads,
