@@ -11,6 +11,7 @@ from server.code.app.search.priors import asks_for_implementation, query_names_f
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.definition_header import PYTHON_SUFFIXES, python_definition_header
 from server.code.domain.extract.lang_reference import is_reference_path
+from server.code.domain.idents import spelled_names
 from server.code.domain.index.question_kind import QUESTION_STOPWORDS, asks_about_behavior
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import estimate_json_tokens
@@ -142,6 +143,10 @@ def _test_scenario(query: str) -> tuple[str, str] | None:
         return None
     setup, request = " ".join(parts[:boundary]), " ".join(parts[boundary:])
     calls = _QUALIFIED_CALL.findall(setup)
+    # Infer the target from setup only when the question leaves it implicit.
+    # An explicit target may be absent from the returned page.
+    if any(spelled_names(s, 1)[0] for s in parts[boundary:] if s.endswith("?")):
+        return None
     # A class name like TestConnection can itself imply test intent. Keep
     # file names, docs requests and other explicit targets in the guard.
     rest = _TEST_CONTEXT.sub("", _QUALIFIED_CALL.sub("(", setup))

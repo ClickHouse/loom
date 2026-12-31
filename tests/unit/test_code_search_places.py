@@ -576,6 +576,19 @@ def test_a_request_for_tests_or_another_method_keeps_ordinary_matches(query: str
     assert _served({"query": query}, rows)["results"] == ordinary
 
 
+@pytest.mark.parametrize("other", ["Queue.close()", "Queue.close", "close()", "Other.message()"])
+def test_a_competing_method_can_be_absent_from_the_results(other: str) -> None:
+    rows = _message_places()
+    rows[0] = _unit(
+        "test_queue.py",
+        "async def test_close(self):\n    result = await self.queue.close()\n    assert result == 'closed'\n",
+        symbol="test_queue::TestQueue::test_close",
+    )
+    query = f"My test calls Queue.message(). What result does {other} return?"
+    ordinary = _served({"query": query, "token_budget": 0}, rows)["results"]
+    assert _served({"query": query}, rows)["results"] == ordinary
+
+
 @pytest.mark.parametrize(
     "reason",
     [
