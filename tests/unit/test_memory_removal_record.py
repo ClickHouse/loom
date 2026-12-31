@@ -919,14 +919,14 @@ def _logged(caplog: pytest.LogCaptureFixture, says: str) -> list[str]:
 
 
 @pytest.mark.parametrize("refused", [False, True], ids=["the judging alone", "a record too"])
-async def test_a_failed_judging_goes_on_unless_an_earlier_error_is_held(
+async def test_a_failed_judging_is_logged_as_unjudged_and_a_held_error_goes_on(
     store: _Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, refused: bool
 ) -> None:
-    """Fails when the delete of versions its caller is not served handles a failed judging
-    of the versions that went in another way than as its own error. Alone, it goes on to the
-    delete's handler as the delete's failure. After the second version's record was refused,
-    it is logged on its own and the refused record goes on in its place, since that says
-    why a version stays; so neither error is lost."""
+    """Fails when the delete of versions its caller is not served logs a failed judging of
+    the versions that went as rows that stay, or loses either error. The judging's failure
+    is logged as summaries left unjudged, since every version went alone; after the second
+    version's record was refused, the refused record goes on as the delete's failure too,
+    since that says why a version stays."""
     store.goes_on = True
     store.heads = [FIRST, SECOND]
     if refused:
@@ -939,6 +939,6 @@ async def test_a_failed_judging_goes_on_unless_an_earlier_error_is_held(
     monkeypatch.setattr(handlers, "_judge_unserved_summaries", judge)
     with caplog.at_level(logging.WARNING, logger=handlers.log.name):
         assert await _unserved_pair() is True
-    went_on = ["GovernanceOutboxUnavailable status 503"] if refused else ["RuntimeError"]
+    went_on = ["GovernanceOutboxUnavailable status 503"] if refused else []
     assert _logged(caplog, "not served stay") == went_on
-    assert _logged(caplog, "unjudged") == (["RuntimeError"] if refused else [])
+    assert _logged(caplog, "unjudged") == ["RuntimeError"]

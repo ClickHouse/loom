@@ -1839,7 +1839,9 @@ async def _delete_each_unserved(
     it, and the run ledger and record of that one's type went with it. When a record cannot
     be written its version and those after it stay, and when a write fails what it did not
     remove stays; those that went before are judged as above all the same, and the failure
-    is raised. A version only a person may delete stays, and no record names it."""
+    is raised. A failure judging the summaries is logged for the operator from no request
+    as summaries left unjudged, whatever went: no row stays for it. A version only a person
+    may delete stays, and no record names it."""
     named = str(asked.memory_id) if beside else ""
 
     def removal(row: Any) -> AbstractAsyncContextManager[Any] | None:
@@ -1868,10 +1870,7 @@ async def _delete_each_unserved(
         try:
             with governance_journal.journalled_by("memory.delete"):
                 await _judge_unserved_summaries(gone[0])
-        except Exception as e:
-            if left is None:
-                raise
-            # The held error goes on: it says why a version stays.
+        except Exception as e:  # noqa: BLE001 — the versions went; a held error goes on
             log_apart(
                 log,
                 logging.WARNING,
@@ -1895,10 +1894,19 @@ async def _judge_unserved_apart(row: Any) -> None:
 
 
 async def _judge_unserved_summaries(row: Any) -> None:
-    """Judge the summaries that cite `row`'s key, leaving those the caller reads as they
-    are (`_retire_summaries` with `leave_served`)."""
-    await _retire_summaries(
-        row, op="memory.delete", served=await _admits(row.org, row.namespace), leave_served=True
+    """Judge the summaries that cite `row`'s key as `_retire_summaries` does, leaving those
+    the caller reads as they are (`leave_served`). It runs as private work, whose warnings
+    are dropped, so a failure raises, for its caller to log from no request as summaries
+    left unjudged."""
+    import server.memory.store as memory_repo
+
+    await memory_repo.downgrade_consolidated_dependents(
+        row.org,
+        row.namespace,
+        row.memory_key,
+        ch=get_client(),
+        served=await _admits(row.org, row.namespace),
+        leave_served=True,
     )
 
 
