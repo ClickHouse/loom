@@ -115,9 +115,10 @@ Out of scope, with the reason:
     a replay of the same request with the same key, by its own caller; an
     erasure removes them.
 
-The version rows are rewritten with ALTER UPDATE (mutations_sync = 2). Each
-derived-row purge has a count twin over the same predicate, so
-a second run finds nothing.
+The version rows are rewritten with ALTER UPDATE (mutations_sync = 2), which stamps
+each with the redaction's time and reason; a row an `anonymize` expiry stamped keeps
+its stored reason (`_REDACTED_REASON`). Each derived-row purge has a count twin over
+the same predicate, so a second run finds nothing.
 """
 
 from __future__ import annotations
@@ -135,6 +136,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import state as index_state
 from server.memory.domain.decision_schema import SCHEMA_NAME as DECISION_SCHEMA
 from server.memory.domain.delete_marks import TRACE_BODY_SQL
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.record_kinds import SET_ASIDE_NOTE
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
@@ -200,7 +202,14 @@ _SHARED_SCRUB = """ALTER TABLE loom.shared UPDATE value = '"[REDACTED]"'"""
 # The history of shared copies holds each version too: `loom.shared_versions_mv` copies
 # an insert, never a mutation.
 _SHARED_VERSIONS_SCRUB = """ALTER TABLE loom.shared_versions UPDATE value = '"[REDACTED]"'"""
-_MARK_REDACTED = ", redacted_at = {ts:DateTime}, redaction_reason = {rb:String}"
+# A row an `anonymize` expiry stamped: its stored reason starts with the expiry's marker.
+# The version the expiry wrote holds it, and so does each copy of that version.
+_EXPIRY_STAMPED = "startsWith(redaction_reason, {anonymized:String})"
+# The reason a stamped row takes: its stored one, whole, on a row an expiry stamped, the
+# call's on any other (`expire_reasons.redacted_reason`). An assignment of an
+# ALTER ... UPDATE reads the stored row, so the test is of the reason the row held.
+_REDACTED_REASON = f"if({_EXPIRY_STAMPED}, redaction_reason, {{rb:String}})"
+_MARK_REDACTED = f", redacted_at = {{ts:DateTime}}, redaction_reason = {_REDACTED_REASON}"
 # The memory's versions on its key, and the named one.
 _KEY = (
     "namespace = {ns:String} AND agent = {agent:String} AND user_id = {u:String}"
@@ -208,11 +217,12 @@ _KEY = (
 )
 _NAMED = _KEY + " AND version = {v:UInt64}"
 # Under Postgres a version already redacted keeps its first time and reason, as its Postgres
-# rows do (storage-authority.md, "Redaction").
-_STAMPS_ANEW = "redacted_at IS NULL OR (" + _NAMED + ")"
+# rows do (storage-authority.md, "Redaction"). A row an expiry stamped takes each call's
+# time, as its Postgres rows do (`pg_memory._redacted_in`).
+_STAMPS_ANEW = "redacted_at IS NULL OR (" + _NAMED + ") OR " + _EXPIRY_STAMPED
 _MARK_FIRST_REDACTED = (
     f", redacted_at = if({_STAMPS_ANEW}, {{ts:DateTime}}, redacted_at)"
-    f", redaction_reason = if({_STAMPS_ANEW}, {{rb:String}}, redaction_reason)"
+    f", redaction_reason = if({_STAMPS_ANEW}, {_REDACTED_REASON}, redaction_reason)"
 )
 # The user's profile versions whose trace names the memory among those they were
 # built from (`profile.fold:<label>:<id>,<id>,...`, a move's marker after it).
@@ -224,13 +234,17 @@ _BUILT_FROM = f"""namespace = {{ns:String}} AND agent = '-' AND user_id = {{u:St
   AND startsWith(source_trace, 'profile.fold:')
   AND has(splitByRegexp('[:,]', {TRACE_BODY_SQL}), toString({{mid:UUID}}))"""
 # A version the scrub has yet to clear: not redacted, or redacted with its rejection
-# reason left, as a build one release behind leaves it.
-_UNSCRUBBED = "(redacted_at IS NULL OR rejection_reason != '')"
+# reason left, as a build one release behind leaves it, or one an `anonymize` expiry
+# stamped, which holds the columns a redaction clears. A row an expiry stamped keeps its
+# reason, so it stays such a version: every call that reaches it rewrites it and stamps it
+# with its own time, as it does the named version.
+_UNSCRUBBED = "(redacted_at IS NULL OR rejection_reason != '' OR " + _EXPIRY_STAMPED + ")"
 # The named version and the later versions of its key that copy its text, by the key; the
 # profile versions built from the memory. The copies (`redaction_lineage.later_copies`) are
 # a contiguous run of the key's versions, so they bind as a range ending at {last}: a list
-# outgrows a form field. The named version takes the latest call's time and reason; a copy
-# or a profile version already scrubbed keeps its first.
+# outgrows a form field. The named version takes the latest call's time and reason
+# (`_REDACTED_REASON`), and so does a copy or a profile version an expiry stamped; any other
+# copy or profile version already scrubbed keeps its first.
 _REDACTED_ROWS = (
     "org = {org:String}\n"
     "  AND ((" + _KEY + " AND (version = {v:UInt64}"
@@ -416,7 +430,10 @@ async def redact_versions(
     on loom.memory and memory_versions. Under Postgres its rows are scrubbed first, only
     while the key's live head is still `head`, with the heads of `profiles` locked: the
     (session_id, memory_key) of the user's profile keys built from the memory
-    (`profile_keys_built_from`). Returns the later copies scrubbed."""
+    (`profile_keys_built_from`). A row it stamps takes `reason_blob`, or keeps its stored
+    reason where an `anonymize` expiry stamped it (`_REDACTED_REASON`); such a row, the
+    named version, a copy or a profile version, is cleared and stamped with `when` by every
+    call, under either authority. Returns the later copies scrubbed."""
     ch = ch or _default_client()
     org, namespace, agent, user_id, session_id, memory_key = key
     if pg.enabled():
@@ -452,6 +469,7 @@ async def redact_versions(
         "last": max(copies, default=version),
         "ts": when,
         "rb": reason_blob,
+        "anonymized": ANONYMIZED_REASON,
     }
     for update in (_MEMORY_SCRUB, _VERSIONS_SCRUB):
         await mutate_org(

@@ -2406,9 +2406,9 @@ class HistoryGuard:
 
     def redaction_reason(self, r: HistoryVersion) -> str:
         """`r`'s own reason, else the expiry's marker alone on a version an anonymized one
-        redacts. The anonymized version's reason is `expired:anonymize`, followed by
-        `|<expire_reason>` when its write gave one, which may be copied text, and only
-        that version names the class it was written under."""
+        redacts. The reason a version an expiry stamped stores starts with the marker,
+        `expired:anonymize`; what follows it is its write's `expire_reason`, which may be
+        copied text, so only a version that stores that reason names it."""
         if r.redaction_reason:
             return str(r.redaction_reason)
         return ANONYMIZED_REASON if self._marker(r) is not None else ""
