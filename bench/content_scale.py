@@ -452,7 +452,7 @@ def growth(args: argparse.Namespace) -> int:
         measured.sort(key=itemgetter("rung", "source", "n", "table"))
         generator = {
             "spec": rig_out["spec"],
-            "bytes": measured,
+            "tables": measured,
             "generator_check": checks,
             "filtered_check": rig_out.get("filtered_check"),
             "slope": section.get("generator_slope"),

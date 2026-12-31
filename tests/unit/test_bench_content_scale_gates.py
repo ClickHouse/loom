@@ -211,7 +211,7 @@ def passing_results() -> dict[str, Any]:
             "cached_bytes_at_done": {"replica-0": 0, "replica-1": 0},
         },
         "generator": {
-            "bytes": [
+            "tables": [
                 *(w for n in CHECKPOINTS for w in checkpoint_bytes(fits.GENERATOR, n, 120.0)),
                 *(w for n in CHECKPOINTS for w in checkpoint_bytes(fits.SELF_HOSTED, n, 100.0)),
             ],
@@ -1874,7 +1874,7 @@ def test_a_generator_lighter_than_real_rows_fails_h3_and_a_failed_slope_does_not
 
     assert found["generator"].verdict == "pass"
     assert gates.rung_verdict(list(found.values())) == "pass"
-    results["generator"]["bytes"][0]["bytes"] = 1.0
+    results["generator"]["tables"][0]["bytes"] = 1.0
     found = {r.gate: r for r in gates.judge(gates.RUNGS["H3"], results, model)}
 
     assert found["generator"].verdict == "fail"
@@ -2050,12 +2050,12 @@ def test_org_deletion_fails_each_check_off_its_line(change, check, detail) -> No
 
 def _bytes_line(measured: list[dict[str, Any]]) -> gates.GateResult:
     results = passing_results()
-    results["generator"]["bytes"] = measured
+    results["generator"]["tables"] = measured
     return _line("generator", results)
 
 
 def _name(table: str, n: float) -> str:
-    return f"{table}: bytes a {'head' if table == 'heads' else 'chunk'} at {n:.3g} rows"
+    return f"{table}: bytes a {'head' if table == 'heads' else 'chunk'} at {n:.3g} chunks"
 
 
 def test_h3s_generator_gate_passes_with_rows_at_least_as_heavy_as_real_ones() -> None:
@@ -2064,7 +2064,7 @@ def test_h3s_generator_gate_passes_with_rows_at_least_as_heavy_as_real_ones() ->
     assert found.verdict == "pass"
     judged = [(c.name, c.detail) for c in found.checks if c.verdict != "recorded"]
     assert judged == [
-        (_name(t, n), "120.0 against the real corpus's 100.0")
+        (_name(t, n), "120.0 against 99.0, 1% under the real corpus's 100.0")
         for n in CHECKPOINTS
         for t in gates.BYTES_TABLES
     ]
@@ -2095,10 +2095,10 @@ def test_h3s_generator_gate_weighs_heads_by_the_head_and_the_others_by_the_chunk
 
     assert found.verdict == "pass"
     assert dict((c.name, c.detail) for c in found.checks)[_name("heads", 1e5)] == (
-        "100.0 against the real corpus's 100.0"
+        "100.0 against 99.0, 1% under the real corpus's 100.0"
     )
     # Postings hold 40 rows a chunk, and are weighed by the chunk all the same.
-    assert gates.a_row({r["table"]: r for r in measured[: len(gates.BYTES_TABLES)]}) == (
+    assert gates.bytes_a_row({r["table"]: r for r in measured[: len(gates.BYTES_TABLES)]}) == (
         dict.fromkeys(gates.BYTES_TABLES, 100.0)
     )
 
@@ -2118,7 +2118,7 @@ def test_h3s_generator_gate_fails_on_one_table_lighter_than_real_past_the_band(
 
     assert found.verdict == "fail"
     assert [(c.name, c.detail) for c in found.checks if c.verdict == "fail"] == [
-        (_name(table, 1e5), "98.0 against the real corpus's 100.0")
+        (_name(table, 1e5), "98.0 against 99.0, 1% under the real corpus's 100.0")
     ]
     assert "lighter than real ones" in found.then
     # A table one source did not measure at a shared checkpoint fails as not measured, and

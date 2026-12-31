@@ -391,9 +391,7 @@ async def test_parts_count_the_code_rows_partition_of_the_slice() -> None:
     assert shard.calls[0][1] == {"ns_id": 9}
 
 
-async def test_table_bytes_give_each_content_tables_live_rows_of_the_slice_and_their_bytes() -> (
-    None
-):
+async def test_table_bytes_give_the_slices_live_rows_and_their_bytes() -> None:
     def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         return (
             [{"rows": 30, "bytes": 9000}]

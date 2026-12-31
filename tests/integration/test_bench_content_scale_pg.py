@@ -18,6 +18,8 @@ documents the reader reads, its records over its own lists, and each content tab
 rows of it with their compressed bytes; and a slice grown since its training, short of the
 retraining growth, trained by its writer on the rows it holds at the harness's call
 (`hosted.trained_at_rows`), settled once its earlier generation's code rows are deleted.
+A slice's rows in two parts that no merge picks, half of them deleted: their bytes are each
+part's compressed bytes weighed by the slice's live share of the rows the part counts.
 Rung L's writer, as its process runs it, timing each of its writes of one document beside
 its batches, and the writer's six steps within it in the order the write chain gate names
 them, its upserts landing as new versions over the live ones, and its readers' warm gets by
@@ -327,14 +329,56 @@ async def test_a_slice_grown_since_its_training_is_trained_on_the_rows_it_holds(
     after = await slices.settled(writer, entry.org_id, entry.ns_id, model, 60.0)
     assert after.generation > before.generation
     assert after.rows == rows
-    # Settled once the earlier generation's code rows are deleted, which the parts still
-    # count until they merge: the checkpoint's bytes are the live rows' alone.
+    # Settled once the earlier generation's code rows are deleted: the slice's live code
+    # rows, which `table_bytes` counts, are the new generation's alone.
     assert await vector_codes.slice_rows(writer, entry.org_id, entry.ns_id) == {
         (model, after.generation): rows
     }
     search = await content_directory.search_client(shard)
     tables = await slices.table_bytes(search, entry.org_id, entry.ns_id)
     assert tables["vector_codes"]["rows"] == tables["vectors"]["rows"] == rows
+
+
+async def test_table_bytes_weigh_each_part_by_the_slices_live_share_of_its_rows(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = await content_directory.writer_client(shards.pooled[0])
+    # No merge fits the table's size bound, which a delete's mutation does not read: the
+    # rows the delete masks stay in their parts.
+    await client.execute(
+        "CREATE TABLE ladder_bytes (org_id UInt64, ns_id UInt64, k UInt32, x String) "
+        "ENGINE = MergeTree PARTITION BY ns_id % 64 ORDER BY (org_id, ns_id, k) SETTINGS "
+        "max_bytes_to_merge_at_max_space_in_pool = 1, max_bytes_to_merge_at_min_space_in_pool = 1"
+    )
+    ids = {"o": 7, "n": 9}
+    # Two parts of 50 rows: the slice's first 30 beside 20 of a neighbour in its partition,
+    # then its next 50. Half of the slice's rows are deleted from each.
+    await client.execute(
+        "INSERT INTO ladder_bytes SELECT {o:UInt64}, {n:UInt64} + 64 * (number >= 30), "
+        "number, hex(sipHash64(number)) FROM numbers(50)",
+        ids,
+    )
+    await client.execute(
+        "INSERT INTO ladder_bytes SELECT {o:UInt64}, {n:UInt64}, 30 + number, "
+        "hex(sipHash64(number)) FROM numbers(50)",
+        ids,
+    )
+    await client.execute("DELETE FROM ladder_bytes WHERE ns_id = {n:UInt64} AND k % 2 = 0", ids)
+    parts = await client.query_all(
+        "SELECT rows, data_compressed_bytes AS bytes FROM system.parts WHERE active "
+        "AND database = currentDatabase() AND table = 'ladder_bytes' ORDER BY min_block_number"
+    )
+    # Each part still counts the rows the delete masked.
+    assert [p["rows"] for p in parts] == [50, 50]
+    live = (15, 25)
+    want = sum(p["bytes"] * n / 50 for p, n in zip(parts, live, strict=True))
+
+    monkeypatch.setattr(gates, "BYTES_TABLES", ("ladder_bytes",))
+    search = await content_directory.search_client(shards.pooled[0])
+    found = (await slices.table_bytes(search, 7, 9))["ladder_bytes"]
+
+    assert found["rows"] == sum(live)
+    assert abs(found["bytes"] - want) <= 1, (found, parts)
 
 
 async def test_rung_ls_writer_times_its_chain_and_its_readers_gets_and_judge_reads_both(

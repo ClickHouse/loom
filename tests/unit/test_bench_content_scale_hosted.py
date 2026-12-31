@@ -124,25 +124,26 @@ def test_a_run_is_refused_until_its_drop_its_price_its_corpus_and_its_model_are_
     assert "does not resume" in hosted.refusal(_args(*ready, "--model", model, "--resume"))
     assert "--texts" in hosted.refusal(_args(*READY, "--model", model))
 
-    generator = [*READY, "--corpus", "generator", "--model", model, "--leg", "growth"]
-    assert "--rig" in hosted.refusal(_args(*generator))
+    generator = [*READY, "--corpus", "generator", "--model", model]
+    grown = [*generator, "--leg", "growth"]
+    assert "--rig" in hosted.refusal(_args(*grown))
     spec = asdict(corpus.Spec(seed=3))
     checked = [{"name": "rows for recall 0.95", "verdict": "pass", "detail": ""}]
     rig = _file(tmp_path, "rig.json", {"spec": spec, "generator_check": checked})
-    assert hosted.refusal(_args(*generator, "--rig", rig)) is None
+    assert hosted.refusal(_args(*grown, "--rig", rig)) is None
     # The generator is load: one whose check failed or never ran is not refused.
     failed = [{**checked[0], "verdict": "fail"}]
     for checks in ([], failed):
         unchecked = _file(tmp_path, "unchecked.json", {"spec": spec, "generator_check": checks})
-        assert hosted.refusal(_args(*generator, "--rig", unchecked)) is None
+        assert hosted.refusal(_args(*grown, "--rig", unchecked)) is None
     no_spec = _file(tmp_path, "no_spec.json", {"generator_check": checked})
-    assert hosted.refusal(_args(*generator, "--rig", no_spec)) == (
+    assert hosted.refusal(_args(*grown, "--rig", no_spec)) == (
         f"{no_spec} names no generator spec: --rig takes the rig's output"
     )
     # It runs the growth leg alone, whatever its check: no gate keeps a generator's filtered
     # or latency cells apart from the real corpus's.
     for extra in ([], ["--leg", "filtered"], ["--leg", "latency"]):
-        argv = [*generator[:-2], *extra, "--rig", rig]
+        argv = [*generator, *extra, "--rig", rig]
         assert hosted.refusal(_args(*argv)) == (
             "the generator is load: at H1 it runs the growth leg alone (--leg growth)"
         )

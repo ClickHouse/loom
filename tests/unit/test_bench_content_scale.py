@@ -146,7 +146,7 @@ def _generator_section() -> dict[str, Any]:
 
     return {
         "spec": RIG_SPEC,
-        "bytes": [
+        "tables": [
             *checkpoint_bytes(fits.GENERATOR, 1e5, 100.0),
             *checkpoint_bytes(fits.SELF_HOSTED, 1e5, 100.0),
         ],
@@ -175,7 +175,7 @@ def _without(key: str) -> dict[str, Any]:
 def _lighter(table: str) -> dict[str, Any]:
     """A growth file whose generator's `table` is 2% lighter a row than the real one."""
     section = _generator_section()
-    lighter = next(r for r in section["bytes"] if r["table"] == table)
+    lighter = next(r for r in section["tables"] if r["table"] == table)
     lighter["bytes"] *= 0.98
     return {"generator": section}
 
@@ -198,11 +198,11 @@ PAST_IT = "rung H3's legs are not in this harness yet"  # past the generator's r
         (
             ON_THE_RIG,
             _lighter("postings"),
-            "the generator failed postings: bytes a chunk at 1e+05 rows "
-            "(98.0 against the real corpus's 100.0): H3's lines would pass on a "
-            "lighter load",
+            "the generator failed postings: bytes a chunk at 1e+05 chunks "
+            "(98.0 against 99.0, 1% under the real corpus's 100.0): H3's lines would pass "
+            "on a lighter load",
         ),
-        (ON_THE_RIG, _without("bytes"), "the generator failed bytes a row"),
+        (ON_THE_RIG, _without("tables"), "the generator failed bytes a row"),
         # The rig's checks and H1's slope are recorded beside the gate, not required.
         (ON_THE_RIG, _failed("generator_check", 1), PAST_IT),
         (ON_THE_RIG, _failed("filtered_check", 1), PAST_IT),
@@ -557,7 +557,7 @@ def test_growth_fits_every_files_points_and_the_generators_slope_on_the_hosted_r
     # table, and beside them the rig's spec and checks and the slope check.
     assert found["generator"] == {
         **checked,
-        "bytes": [
+        "tables": [
             {"rung": "H1", "source": s, "n": n, "table": t, "bytes": int(n) * a, "rows": int(n)}
             for s, a in ((fits.GENERATOR, 110), (fits.SELF_HOSTED, 100))
             for n in checkpoints

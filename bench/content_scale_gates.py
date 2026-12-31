@@ -507,23 +507,20 @@ def cold(results: Results, model: Model) -> GateResult:
             Check("a remote object store", "fail", "not measured: the parts are on a local one")
         )
     for cls in CLASSES:
+        target = TARGETS[cls].cold_p99_ms
+        name = COLD_ORG if target is None else f"cold {cls}"
         rows = [r for s in SHARES for r in _rows(results, cls, s, "cold")]
         if not rows:
-            checks.append(_missing(f"cold {cls}"))
+            checks.append(_missing(name))
             continue
-        target = TARGETS[cls].cold_p99_ms
         if target is None:
             short = sum(int(r.get("unmarked_short", 1)) for r in rows)
-            checks.append(
-                _check(f"cold {cls}", short == 0, f"{short} answers short with no coverage note")
-            )
+            checks.append(_check(name, short == 0, f"{short} answers short with no coverage note"))
             continue
         p99 = max(float(r["p99_ms"]) for r in rows)
         detail = f"p99 {p99:.0f} ms against {target:.0f}"
         checks.append(
-            _check(f"cold {cls}", p99 <= target, detail)
-            if remote
-            else Check(f"cold {cls}", "recorded", detail)
+            _check(name, p99 <= target, detail) if remote else Check(name, "recorded", detail)
         )
     then = (
         "content_shard_target_bytes falls until one statement's cold p99 fits, "
@@ -1892,14 +1889,14 @@ def org_deletion(results: Results, model: Model) -> GateResult:
 
 def generator_bytes(results: Results, model: Model) -> GateResult:
     """The `growth` command's generator section: at every checkpoint both of H1's sources
-    were measured at, each of `BYTES_TABLES`' compressed bytes a row (`a_row`) from the
-    generator no more than `BYTES_BAND` under the real corpus's. One-sided: H3's lines are
-    an upper limit, the write pause, and recorded times, which a heavier load can only fail
-    falsely. The rig's checks (`RECORDED_RIG_CHECKS`) and H1's slope check are recorded
+    were measured at, each of `BYTES_TABLES`' compressed bytes a row (`bytes_a_row`) from
+    the generator no more than `BYTES_BAND` under the real corpus's. One-sided: H3's lines
+    are an upper limit, the write pause, and recorded times, which a heavier load can only
+    fail falsely. The rig's checks (`RECORDED_RIG_CHECKS`) and H1's slope check are recorded
     beside it, not required: the generator is load, not evidence."""
     section = results.get("generator") or {}
     measured: dict[tuple[str, float], dict[str, Mapping[str, Any]]] = {}
-    for row in section.get("bytes") or []:
+    for row in section.get("tables") or []:
         if row["rung"] == "H1":
             measured.setdefault((row["source"], row["n"]), {})[row["table"]] = row
     generated = {n for source, n in measured if source == fits.GENERATOR}
@@ -1907,16 +1904,20 @@ def generator_bytes(results: Results, model: Model) -> GateResult:
     shared = sorted(generated & real)
     checks = [] if shared else [Check("bytes a row", "fail", "no checkpoint both measured")]
     for n in shared:
-        got = a_row(measured[fits.GENERATOR, n])
-        want = a_row(measured[fits.SELF_HOSTED, n])
+        got = bytes_a_row(measured[fits.GENERATOR, n])
+        want = bytes_a_row(measured[fits.SELF_HOSTED, n])
         for table in BYTES_TABLES:
             per = "head" if table == "heads" else "chunk"
-            name = f"{table}: bytes a {per} at {n:.3g} rows"
+            name = f"{table}: bytes a {per} at {n:.3g} chunks"
             if table not in got or table not in want:
                 checks.append(_missing(name))
                 continue
-            detail = f"{got[table]:,.1f} against the real corpus's {want[table]:,.1f}"
-            checks.append(_check(name, got[table] >= (1 - BYTES_BAND) * want[table], detail))
+            floor = (1 - BYTES_BAND) * want[table]
+            detail = (
+                f"{got[table]:,.1f} against {floor:,.1f}, {BYTES_BAND * 100:g}% under the "
+                f"real corpus's {want[table]:,.1f}"
+            )
+            checks.append(_check(name, got[table] >= floor, detail))
     for key, names in RECORDED_RIG_CHECKS:
         found = {c["name"]: c for c in section.get(key) or []}
         checks += [_beside(name, found.get(name)) for name in names]
@@ -1931,11 +1932,11 @@ def generator_bytes(results: Results, model: Model) -> GateResult:
     )
 
 
-def a_row(tables: Mapping[str, Mapping[str, Any]]) -> dict[str, float]:
-    """Each table's compressed bytes a row of what it holds rows of: a head for `heads`,
-    one a document version, and a chunk, a `vectors` row, for the others. H3 is sized in
-    documents, so a head is not weighed by the chunks a document the corpus gives. A table
-    with no such row has none."""
+def bytes_a_row(tables: Mapping[str, Mapping[str, Any]]) -> dict[str, float]:
+    """Each table's compressed bytes a row of what it holds rows of. For `heads` that is a
+    head, one a document version. For the others it is a chunk, counted as a `vectors` row.
+    H3 is sized in documents, so a head is not weighed by the chunks a document the corpus
+    gives. A table with no such row has none."""
     chunks = tables["vectors"]["rows"] if "vectors" in tables else 0
     out = {}
     for table, row in tables.items():
@@ -2208,10 +2209,10 @@ def judge(rung: Rung, results: Results, model: Model) -> list[GateResult]:
 
 
 def as_load(found: GateResult, judged: Collection[str] = ()) -> GateResult:
-    """A load gate's line: each check recorded with the verdict its line gave, after
-    `LOAD`, so its figures never fail the rung; but the checks `judged` names, which read
-    no neighbourhood, and a figure not measured, which fails as at every gate. The line's
-    remedies follow its figures' fails, so none follows here."""
+    """A load gate's line. Every check is recorded with the verdict its line gave, after
+    `LOAD`, so its figures never fail the rung; the checks `judged` names, which read no
+    neighbourhood, and checks not measured keep their verdict. The line's remedies follow
+    its figures' fails, so none follows here."""
     checks = [
         c if c.name in judged or c == _missing(c.name) else _load_check(c) for c in found.checks
     ]
