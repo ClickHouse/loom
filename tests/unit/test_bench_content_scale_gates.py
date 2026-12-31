@@ -228,11 +228,15 @@ CHECKPOINTS = (1e5, 1e6)  # the H1 checkpoints both sources' bytes are measured 
 
 
 def checkpoint_bytes(
-    source: str, n: float, a_row: float, rung: str = "H1", chunks_a_document: float = 10.0
+    source: str,
+    n: float,
+    bytes_a_row: float,
+    rung: str = "H1",
+    chunks_a_document: float = 10.0,
 ) -> list[dict[str, Any]]:
     """`growth`'s rows and bytes of every content table at checkpoint `n`, a slice of `n`
-    chunks: `a_row` bytes a head in `heads` and a chunk in the others, whatever rows each
-    holds of a chunk."""
+    chunks: `bytes_a_row` bytes for each head in `heads` and for each chunk in the others,
+    whatever rows each holds of a chunk."""
     rows_a_chunk = {"heads": 1 / chunks_a_document, "postings": 40.0}
     out = []
     for t in gates.BYTES_TABLES:
@@ -244,7 +248,7 @@ def checkpoint_bytes(
                 "source": source,
                 "n": n,
                 "table": t,
-                "bytes": a_row * weighed_by,
+                "bytes": bytes_a_row * weighed_by,
                 "rows": rows,
             }
         )

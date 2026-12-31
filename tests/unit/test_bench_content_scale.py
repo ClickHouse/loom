@@ -515,10 +515,10 @@ def _points(
         records = np.asarray([[[0.5, 1.0], [rows / 2, rows]]] * 6, dtype=np.float32)
         meta: dict[str, Any] = {"rung": rung}
         if rung != "rig":
-            a_row = 110 if source == fits.GENERATOR else 100
+            bytes_a_row = 110 if source == fits.GENERATOR else 100
             meta["parts"] = int(n) % 7
             meta["tables"] = {
-                t: {"bytes": int(n) * a_row, "rows": int(n)} for t in gates.BYTES_TABLES
+                t: {"bytes": int(n) * bytes_a_row, "rows": int(n)} for t in gates.BYTES_TABLES
             }
         if spec is not None:
             meta["spec"] = spec

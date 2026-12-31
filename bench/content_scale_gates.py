@@ -1935,8 +1935,9 @@ def generator_bytes(results: Results, model: Model) -> GateResult:
 def bytes_a_row(tables: Mapping[str, Mapping[str, Any]]) -> dict[str, float]:
     """Each table's compressed bytes a row of what it holds rows of. For `heads` that is a
     head, one a document version. For the others it is a chunk, counted as a `vectors` row.
-    H3 is sized in documents, so a head is not weighed by the chunks a document the corpus
-    gives. A table with no such row has none."""
+    H3 is sized in documents, so a head's bytes are divided by heads, not by chunks: the two
+    corpora need not give a document the same number of chunks. A table whose divisor is
+    zero is left out."""
     chunks = tables["vectors"]["rows"] if "vectors" in tables else 0
     out = {}
     for table, row in tables.items():
