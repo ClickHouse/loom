@@ -677,7 +677,8 @@ operation.
   `loom call knowledge.source.list`; over MCP through `loom_op`. An assigned source's entry
   carries the options its reader reported as `reader_options`
   ([the reader's report](#the-readers-report)). To a namespace admin each extractor
-  carries its audit's `serving`, `labels`, `lower_bound` and `labels_to_promote`. A namespace
+  carries its audit's `serving` alone; the admin's own counts are `knowledge.links.audit`'s
+  ([extractor audits](../architecture/links.md#extractor-audits)). A namespace
   admin's `unresolved` adds each source's report of unresolved references, the links whose
   target no namespace the admin reads holds, by relation, scheme and container: in the
   dashboard, a source's details → Coverage → **Unresolved references**;
@@ -1840,29 +1841,32 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   its copy's key holds another decision or the extractor holds no record of its
   versions, does not hold the copies: the answer's `decisions_left` note names it, by
   reason (`edited: <key>; unread: <key>`), when the namespace's own rows leave it. It
-  names no decision whose copy's key in the mirror holds another decision, nor one left
-  waiting on a record at that key, which a rerun splits once the record lands, and
-  neither does any later answer: which decisions those are turns on rows of the mirror
-  the admin may not read, so the note reads for them as for a decision the store was
-  busy for. A bare `decisions_left` can therefore mean a decision that stays readable to
-  the whole collection until the mirror's row changes or the source is switched back,
-  which no answer names. Once nothing a rerun may split is left, or after a day, the
-  copies go. A split still owed then is run again by the worker that retires copies until
-  it leaves nothing, once an hour while all it leaves waits for a person, and a decision
-  left for a person stays readable to the whole collection until a run splits it: that
-  worker's status counts those its passes leave (`narrowed_for_a_person` in the `counts`
-  of `GET /v1/admin/workers.status`, which `loom workers status` and the dashboard's
-  Health page show), and counts apart those left waiting on a row of the mirror whose
-  record has not landed (`narrowed_unrecorded`). Most such waits end once a pending record
-  send or the mirror's next mining lands. Some never do: a mining whose record never
-  lands, a row of a copy that is not whole stating none of the decision's versions, and
-  the first copy, whose record write failed, of a decision a widening moved into the
-  collection. Such a decision stays readable to the whole collection until a mining of the
-  mirror records a decision at its key. Switching the source back to be read by the whole
-  collection ends the split and its count, but leaves the row standing in the mirror, so a
-  later narrowing of the source waits on it again. The Review queue lists a decision whose
-  kept version was stated again as `returned` until a person confirms it, naming who had
-  confirmed that version
+  names no decision whose copy's key in the mirror holds another decision or a record
+  past its earlier copy, nor one left waiting on a record at that key, which a rerun
+  splits once the copy's own record lands and leaves for a person (`refused`) once
+  another writer's record lands there, nor one a widening moved into the namespace
+  whose edit would be lost while only texts and times tell its earlier copy in the mirror from a decision mined
+  there, and neither does any later answer: which decisions those are turns on rows of
+  the mirror the admin may not read, so the note reads for them as for a decision the
+  store was busy for. A bare `decisions_left` can therefore mean a decision that stays
+  readable to the whole collection until the mirror's row changes or the source is
+  switched back, which no answer names. Once nothing a rerun may split is left, or after
+  a day, the copies go. A split still owed then is run again by the worker that retires
+  copies until it leaves nothing, once an hour while all it leaves waits for a person,
+  and a decision left for a person stays readable to the whole collection until a run
+  splits it: that worker's status counts those its passes leave (`narrowed_for_a_person`
+  in the `counts` of `GET /v1/admin/workers.status`, which `loom workers status` and the
+  dashboard's Health page show), and counts apart those left waiting on a row of the
+  mirror whose record has not landed (`narrowed_unrecorded`). Most such waits end once a
+  pending record send or the mirror's next mining lands. Some never do: a mining whose
+  record never lands, a row of a copy that is not whole stating none of the decision's
+  versions, and the first copy, whose record write failed, of a decision a widening
+  moved into the collection. Such a decision stays readable to the whole collection
+  until a mining of the mirror records a decision at its key. Switching the source back
+  to be read by the whole collection ends the split and its count, but leaves the row
+  standing in the mirror, so a later narrowing of the source waits on it again. The
+  Review queue lists a decision whose kept version was stated again as `returned` until
+  a person confirms it, naming who had confirmed that version
   ([narrowing a source](../architecture/decision-lineage.md#narrowing-a-source)).
   `loom knowledge source assign --access mirrored` previews first: when the switch would
   move or state again versions of kept decisions it lists them, changes nothing and exits
@@ -6132,15 +6136,21 @@ such pass (`pending_extract`, `extracted`, `unextracted`, `extract_error`,
 `last_extracted_at`). Nothing is mined before every live process runs the build that
 holds `loom.decision_mining`.
 
-A decision carries the removals its document's label passes on, and a document whose
-label names a namespace is not mined
-([labels](tasks-and-decisions.md#extract-decisions-from-a-document)): it fails as an
-extraction that cannot run. One whose label cannot be stored yet (a live build that does
-not keep a decision's removals) or read waits, with no try counted. When the document
-carries no label of its own, every document of the namespace waits with it, so the
-source's other chosen documents wait for the next pass; otherwise the pass goes on to
-them. A document written again while the run read it waits the same way, alone: a later
-pass mines the new revision under its own label.
+A decision carries the removals its document's label passes on
+([labels](tasks-and-decisions.md#extract-decisions-from-a-document)). A document whose own
+label names a namespace or a person, or carries items, is stored in the namespace's
+derived shadow and is never mined: the scan and the backfills read each shadow beside its
+namespace and give such a document no mining state. Each pass's outcome in
+`loom.worker_status` counts, in `stored_apart`, the documents of its sources it found
+there with no live document at their address in the namespace, and names none of them
+([documents stored apart](../architecture/labels.md#mined-decisions)). Each pass counts
+the ones it reads, so a document written in the two minutes before a scan, which the next
+scan reads again, or written again later, counts in more than one pass. A document whose
+label cannot be stored yet (a live build that does not keep a decision's removals) or read
+waits, with no try counted. When the document carries no label of its own, every document
+of the namespace waits with it, so the source's other chosen documents wait for the next
+pass; otherwise the pass goes on to them. A document written again while the run read it
+waits the same way, alone: a later pass mines the new revision under its own label.
 
 A source's switch is `mine_decisions`. A new source takes the default for the kind of
 documents it holds unless its add sends one
@@ -8511,7 +8521,8 @@ benchmarks](../benchmarks/running.md#document-search)).
   read, `degraded` names `knowledge: links_unread`. When the replacing documents
   cannot be read, the answer looks as usual and has no `degraded` entry, since
   a replacer no read judged may be one a label hides; only the request's ledger
-  row counts it as a server failure. Either way no document counts as replaced.
+  row counts it as a server failure, a search whose plan binds a mirror included.
+  Either way no document counts as replaced.
 - `authoritative` adds a prior by the grade of the hit's source: all of it for `primary`,
   three quarters for `authoritative`, a quarter for `corroborating`, none unrated.
 
@@ -10918,7 +10929,11 @@ or on a document that carries a removal the writer lacks, leaves the value to th
 as if none was made: the answer, the stored text, and the statements the screen and the
 carry send are those of an address that holds no such row. A placeholder of such a row in
 the writer's text stays text: the row is not carried to the new version, so a later
-release never writes its value there. A write that decides over the document at the
+release never writes its value there. A write that lands over a document at the address
+that its writer is not served carries none of that document's rows, whatever label they
+carry, and once its row is in, that document's held rows go but those of the values its
+own screen held: `knowledge.add`, `knowledge.upsert` and each `knowledge.bulk_add` entry.
+A write that decides over the document at the
 address as read reads every row: a sync, an upload's job, a source worker's put or batch,
 a draft's publish and an internal rewrite. A relabel in place or a move gives its new
 label to the held rows at the address that carry the document's label set and no removal
@@ -13016,16 +13031,22 @@ at a record time between `deleted_at` and the restore answers the document as de
 
 A restore also brings back the decisions mined from the document that the decision
 cascade retired when it was deleted, within 14 days of their retirement, after the
-document is live again: `decisions_restored` counts them in the namespaces the caller
-may read, and `decisions_not_restored` counts those that stay retired: `replaced` (a
-newer row or another writer's took the key, a person deleted, blacklisted or redacted
-its text since, or its row carries a
-[removal entry](../architecture/labels.md#reading-labelled-rows) you do not hold, which
-counts as a decision with no row and is revived by the `decision_cascade` worker within
-the 14 days) and `expired` (retired more than 14 days ago). A decision whose
-restore failed counts in neither: the answer notes the degradation `decisions_deferred`,
-and the `decision_cascade` worker restores it within the 14 days. A decision purged
-after a privacy removal never comes back.
+document is live again. It restores those whose row the caller is served (in a
+namespace it may read, and not left out by its label) and leaves the others retired.
+`decisions_restored` counts those it brought back, and `decisions_not_restored` those
+whose row the caller is served that stay retired: `replaced` (a newer row or another
+writer's took the key, or a person deleted, blacklisted or redacted its text since) and
+`expired` (retired more than 14 days ago). A decision whose restore failed counts in
+neither, and the answer notes the degradation `decisions_deferred`. The
+`decision_cascade` worker's next pass restores a decision the restore left retired, one
+the caller is not served or whose restore failed, only if the pass runs within 14 days
+of the decision's retirement and `decision_cascade_enabled` is on: a restore in the
+window's last pass interval, or one made while the cascade is off, can leave it retired.
+Such a decision is not deleted, and a writer of its namespace whose label scope admits
+its row can restore it with `memory.restore` within 14 days of its retirement. A
+decision purged after a privacy removal never comes back. A document whose label names a
+namespace brings back none: no decision is mined from it
+([mined decisions](../architecture/labels.md#mined-decisions)).
 
 Before a delete, `knowledge.inspect` with `decisions_of` (up to 50 addresses) answers,
 per address, the decisions a removal would retire or purge (`decisions_unfrozen`) and
@@ -13054,7 +13075,8 @@ went to when the caller reads it; `decisions_retired`, the decisions the cascade
 retired for it; of those and the ones it has not retired yet, `decisions_restorable`,
 the ones a restore now brings back, with `decisions_restorable_until` and
 `decisions_restorable_ids` (at most 50), each over the decisions the caller can read as
-`decisions_of` counts them; and `deleted_reason`, the first that holds:
+`decisions_of` counts them, and none for a document deleted in its namespace's derived
+shadow, from which no decision is mined; and `deleted_reason`, the first that holds:
 
 | `deleted_reason` | Meaning                                                  | Restore                                                                                          |
 | ---------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
@@ -13065,6 +13087,15 @@ the ones a restore now brings back, with `decisions_restorable_until` and
 | `store_retired`  | Its source no longer lists it, or its sync deleted it.   | `knowledge.restore`; the source's next sync may delete it again.                                 |
 | `copy_expired`   | Its source's connection expired or lost access.          | `knowledge.restore`; the source's next sync may delete it again.                                 |
 | `""`             | Nothing read says why.                                   | `knowledge.restore`.                                                                             |
+
+A document deleted in the namespace and one deleted in its derived shadow at the same
+address each take the delete or move found from their own deletion. A delete's record
+does not say which of the two it removed, so when both are on one page and the one found
+for the older came at or after the newer one's deletion and more than a minute after its
+own, the older names no one in `deleted_by`, and its `deleted_reason` is what else the
+page reads for it, `""` for a document of no source. One delete that removed both names
+its person on both, and two removals within a minute name the newer one's person on
+both.
 
 `loom docs deleted [PREFIX]` prints the list, one line per document with why it was
 deleted and what a restore brings back, then the `loom call knowledge.restore` command

@@ -150,7 +150,8 @@ def _broken_rule(
 
 
 class _Checked:
-    """`write_version` wrapped: each version is checked against the rule, then written."""
+    """`write_version` wrapped: each version is checked against the rule, then written
+    and answered as the write answers it."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.broken: list[str] = []
@@ -159,12 +160,12 @@ class _Checked:
 
         async def write(
             row: dict[str, Any], writer: str, started_s: int, people: set[str], **kw: Any
-        ) -> None:
+        ) -> dict[str, Any]:
             version = record_writes.stamped(row, writer)
             if found := _broken_rule(kw["read"], version, writer, people):
                 self.broken.append(f"{row['state']} version {row['version']}: {found}")
             self.written += 1
-            await real(row, writer, started_s, people, **kw)
+            return await real(row, writer, started_s, people, **kw)
 
         monkeypatch.setattr(reports_app, "write_version", write)
 

@@ -43,6 +43,7 @@ class _Store(MemoryStore):
         super().__init__()
         self.unread: list[dict[str, Any]] = []  # the files the index holds, for the fill step
         self.orphans: list[str] = []
+        self.graces: list[int] = []  # the age margin each orphan read was sent
         self.looks: list[str] = []
 
     async def name_candidates(self, *_: Any) -> dict[str, Any]:
@@ -72,6 +73,7 @@ class _Store(MemoryStore):
         self, org: str, ns: str, table: str, grace_s: int, limit: int
     ) -> list[str]:
         assert table == TABLE
+        self.graces.append(grace_s)
         return [p for p in self.orphans if self.live(TABLE, org, ns, path=p)][:limit]
 
     def markers(self) -> dict[str, tuple[str, int]]:
@@ -317,6 +319,7 @@ def test_the_fill_step_reads_each_file_once_then_waits_a_day(
     caplog.set_level(logging.INFO, logger=registration_fill.logger.name)
     clock = ManualClock(t=1_000_000.0)
     monkeypatch.setattr(registration_fill.time, "time", clock.time)
+    monkeypatch.setattr(settings, "code_ingest_max_pass_seconds", 600)
     store = _Store()
     asked: list[list[str]] = []
     big = _file("src/big.c", "f" * 40, size=MAX_SOURCE_BYTES + 1)
@@ -337,7 +340,8 @@ def test_the_fill_step_reads_each_file_once_then_waits_a_day(
     # the file the mirror lacks and the one over the size have their `file` row, so the
     # step ends with the orphan sweep, which logs its tombstones rather than count them
     assert (result.registration_files, result.registration_rows) == (3, 5 + 1 + 1)
-    assert "retired the registration facts of 1 paths with no file row" in caplog.text
+    assert "retired the registration facts of 1 path(s) with no file row" in caplog.text
+    assert store.graces == [1200], "the sweep's margin is twice the pass deadline"
     assert store.facts() == sorted(
         [("", blob_sha(TWO)), ("*.run", "run"), ("ops#0", "run")]
         + [("ops#0", "run_a"), ("ops#0", "run_b")]

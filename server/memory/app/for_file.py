@@ -1434,11 +1434,12 @@ async def _linked(
     links. None when the read failed. The link table carries no label column and sorts by
     code path before memory namespace, so `code_links.for_paths` reads the links of every
     memory namespace linked to the file, a shadow's among them: `nss` prunes nothing inside
-    the path's granules. In an org that may hold a labelled row the request holds its store
-    figures back first (`request_work.withhold_store_parts_in`); in one with no labelled
-    row they are kept, and grow with the links of namespaces the caller does not read. The
-    heads of the links found (`current_links`) are read under the scope of `nss`, by which
-    the reads of their rows beside this one hold the figures (`_held_terms`)."""
+    the path's granules. The heads of the links found (`current_links`) are read under the
+    scope of `nss`, and whether that read runs follows the links too, so the request holds
+    its store figures back by that scope and the org before the links are read
+    (`request_work.withhold_store_parts_under`), as the reads of their rows beside this one
+    do (`_held_terms`). In an org with no labelled row they are kept, and grow with the
+    links of namespaces the caller does not read."""
     from server.memory.app.code_link_reads import current_links, readable_namespaces
     from server.memory.store import code_links
 
@@ -1446,7 +1447,8 @@ async def _linked(
         trunks = _request_trunks(input)
         if not trunks:
             return {}
-        await request_work.withhold_store_parts_in(input.org)
+        label = label_scope.without_requested(await label_scope.scope(input.org, nss))
+        await request_work.withhold_store_parts_under(input.org, label)
         links = await code_links.for_paths(
             input.org, trunks, [path], namespaces=nss, states=list(code_change.STATE_RANK)
         )

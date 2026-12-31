@@ -266,7 +266,10 @@ async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
     judges the record by, then that row's label columns: read only under a scope that
     leaves rows out, which no handler case drives the record reads under. A read by id
     alone, and one keyed by the records' schema and keys. Then where the record history
-    starts, which leaves out the versions of the active records those rows hide."""
+    starts, which leaves out the versions of the active records those rows hide, and the
+    record conflicts, whose rows quote only records the request reads, of the namespace
+    and of a schema's key."""
+    from server.memory.api.models_records import MemoryRecordConflictsInput
     from server.memory.store import record_query
 
     await record_query.hidden_records(ORG, NS, [_RECORD_ID], ch=ch)
@@ -275,6 +278,22 @@ async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     label = await label_scope.scope(ORG, [NS])
     await record_query.record_history_start(ORG, NS, label, ch=ch)
+    conflicts = MemoryRecordConflictsInput(org=ORG, namespace=NS)
+    await record_query.record_conflicts(conflicts, label, ch=ch)
+    keyed = conflicts.model_copy(update={"schema_name": "vendor", "memory_key": "k1"})
+    await record_query.record_conflicts(keyed, label, ch=ch)
+
+
+async def _decision_records(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The decision reads that judge an active record by its writer's memory row too, a
+    term rendered only under a scope that leaves rows out, which no handler case drives
+    them under: the active records of a key, of the namespace's own rows too, and a
+    version read by key and id."""
+    from server.memory.store import records as record_store
+
+    await record_store.active_decision_records(ORG, NS, ["decision:k"], ch=ch)
+    await record_store.active_decision_records(ORG, NS, ["decision:k"], own_rows=True, ch=ch)
+    await record_store.decision_record_versions(ORG, NS, [("decision:k", _RECORD_ID)], ch=ch)
 
 
 _RECORD_ID = "00000000-0000-4000-8000-000000000002"
@@ -397,6 +416,19 @@ async def _withheld_count(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _count_carriers(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.store import label_removals
+
+    await label_removals.count_carriers(ORG, NS, ["team#0:everyone"])
+    await label_removals.distinct_carried(ORG, NS)
+
+
+async def _carried_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.store import label_sets
+
+    await label_sets.carried_removals()
+
+
 async def _list_watermark(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The part of a list's change watermark read in its namespace's shadow: the newest
     version among the rows of the sets a scope reads there, less those a removal entry the
@@ -452,8 +484,22 @@ def cases() -> list[Case]:
             _RECORD_WRITERS,
         )
     )
+    out.append(
+        Case(
+            "label.decision_records",
+            "server.memory.store.records",
+            _under_forms(_decision_records),
+            {"label": FORMS},
+        )
+    )
     out.append(Case("label.requested", "server.memory.store.reads", _requested, {}, _REQUEST_ROWS))
     out.append(Case("label.withheld_count", "server.knowledge.app.search", _withheld_count, {}))
+    out.append(
+        Case("label.count_carriers", "server.memory.store.label_removals", _count_carriers, {})
+    )
+    out.append(
+        Case("label.carried_removals", "server.memory.store.label_sets", _carried_removals, {})
+    )
     out.append(Case("label.list_watermark", "server.memory.store.reads", _list_watermark, {}))
     for name in _OWN_BASES:
         base = by_name[name]

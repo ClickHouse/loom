@@ -101,17 +101,23 @@ candidates and retries once with the same admission check. A second refusal leav
 next pass. Only accepted rows produce search mirrors and webhook events. Other copy
 writers that do not request exact-head admission fence only their insert: a write with
 a lower version between their source read and the fence is still overtaken. A deletion is
-not: a live copy of a row deleted since it was read is refused with the same 503, so a
-touch, an unpin or a status mark never brings a deleted memory back. A write of a batch
-(a conflict mark, a touch by `memory_keys`, an automatic retirement, a run's retention, a
-rejection, `observe.crystallize`, the reactivation of orphan duplicates) reads its rows
-again and leaves the deleted one; a write of one memory answers the 503. A
+not, whether the copy requests exact-head admission or not: a live copy of a row deleted
+since it was read is refused with the same 503, checked inside the fences before any head
+the write is held to, so a touch, an unpin or a status mark never brings a deleted memory
+back. A write of a batch (a conflict mark, a hypothesis's status, a touch by `memory_keys`,
+an automatic retirement, a run's retention, a rejection, `observe.crystallize`, the
+reactivation of orphan duplicates) reads its rows again and leaves the deleted one, also
+when it is written only over the heads it read or beside the hashes a verdict compared;
+one held to the deleted row's own version or hash (a conflict mark of two judged sides,
+the conflict resolver's clear of a pair) then writes nothing, as for a row that moved. A
+write of one memory answers the 503, which a `memory.touch` marks `retryable`, since it
+wrote nothing: sent again at the version it named, it answers 409. A
 `namespace.rollback` reads again too, and reinstates the version it was asked for over the
 deletion, unless the deletion refuses that text: a `memory.delete` of it, or a blacklist
 sweep, whose patterns the rollback then checks again.
 Under Postgres the copy commits only over the head it read (`heads_unchanged`): a head
-written since refuses it, and one deleted since (`Admission.copies`) is a deleted row to a
-batch, as above.
+written since refuses it, and one deleted since (`Admission.copies`), checked first, is a
+deleted row to a batch, as above, so both authorities answer a deletion alike.
 
 The ClickHouse fences use `server/core/lease_writes.py`: uncertain inserts retain their
 holders until every admitted send has finished or expired. Batches admit keys in bounded
@@ -1219,7 +1225,10 @@ sequenceDiagram
      read, which refuse new shared content from a writer they cover with 403
      `AUTH_INSUFFICIENT`, then the required suite's answer read before the transaction,
      which refuses new served content under a covered key with 409 `CHECKS_REQUIRED` and
-     nothing committed;
+     nothing committed. A commit with `Admission.heads_first`, an exact batch of
+     `namespace.rollback`, rechecks its heads before the admission too, after the
+     deleted-copy check, so a head moved since its read refuses it before the protection,
+     the review rules or the suite judges that head, and before the held answer;
    - one statement (`pg_memory._WRITE`) locks each namespace's generation row where it
      still holds the judged generation and, only when every one does, advances each by the
      number of rows it writes there, upserts the heads, inserts the revisions and their
@@ -3622,8 +3631,12 @@ A text write answers either before it stores the original's bytes, embeds or ins
 chunk, from a read of the head's version it makes before it reads the document and again
 after it; a list delete, and a single delete of a source with no live row served, answer
 it where the same two reads around a read of the document find the head, and the 409 of
-a moved head where a write committed while the delete read; a single delete of an older
-live row is refused at the commit of its tombstone and answers the same 409 with the
+a moved head where a write committed while the delete read. `knowledge.bulk_delete`
+answers neither over a head of the target its caller is not served, judged by the removals
+the head read returns, at an address where the caller is served no live document: it
+answers that address as it does without that head, but neither answers nor retires a chunk
+there ([labels](labels.md#one-current-version-per-key)). A single delete of an older live
+row is refused at the commit of its tombstone and answers the same 409 with the
 reason, or that of a moved head, by the same reads. The one case: a `knowledge.delete`
 at an address that holds a served document under each name
 ([labels](labels.md#one-current-version-per-key)) deletes and records the one it is
@@ -3761,6 +3774,19 @@ statement for a few hundred heads) and, where a record answers, up to two Postgr
 reads. A head that is matched, gone or at another version is read in the text read's
 sequential statement of `loom.documents`, which is then sent for it even where the read
 found no other source to confirm.
+
+Inside a request every statement such a read sends past its read of heads and its first
+ClickHouse statement (the records and their Postgres reads, the sequential statement,
+the text of a head newer than ClickHouse's row) runs as private work
+(`documents._confirm`, `ch.uncounted_in_request`), and so does the sequential statement
+of a read of heads alone (`document_heads`): in no `ch` or `pg` part of `Server-Timing`,
+the request's ledger row or its write trace, with the op alone in `log_comment`, and
+they leave no span or metric. The read takes a head under every label and its caller
+judges it after, so a request counts the same statements over a head its caller is not
+served as over an address that holds nothing
+([labels](labels.md#one-current-version-per-key)). A served head's statements run so
+too: the text read of the caller's own head still owed right after its write counts in
+no figure of its request and leaves no span. A worker pass counts them.
 
 A source with no head that a lagging replica shows absent is not read again and
 answers `missing`, even when it has an earlier live row, and so does one it shows

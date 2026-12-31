@@ -375,6 +375,9 @@ async def _bulk_identity_dupes(
             label = label_scope.without_requested(
                 await label_scope.scope(input.org, [input.namespace])
             )
+            # The reads below judge rows after reading them, the authority's check of the
+            # keepers found too (`_keepers_on_the_authority`): the scope decides first.
+            await request_work.withhold_store_parts_under(input.org, label)
             # The hash filter only narrows the keys: each key's newest version is
             # compared, so a superseded version not yet merged away is never a keeper.
             # The namespace names prune both reads; the label condition judges that
@@ -463,8 +466,7 @@ async def _keepers_on_the_authority(
     on the authority still has one of `statuses`, is not past its end, holds those bytes and
     is one the caller's label scope (`label`) admits: an entry is never dropped as a copy of
     a value rewritten, deleted or ended since, which ClickHouse may not hold yet, nor of a
-    row the caller cannot read. The heads are read whatever `label` admits, so it decides
-    the request's store figures first (`request_work.withhold_store_parts_under`)."""
+    row the caller cannot read."""
     keys = [
         (
             input.org,
@@ -476,7 +478,6 @@ async def _keepers_on_the_authority(
         )
         for r in rows
     ]
-    await request_work.withhold_store_parts_under(input.org, label)
     heads = await pg_memory.heads_by_keys(keys)
     return [
         # The authority's id, type and tags.

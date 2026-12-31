@@ -1246,3 +1246,18 @@ async def test_held_document_keys_are_read_in_parts_that_each_fit_one_field(
     # No versions, no statement.
     assert await shard_store.held_document_keys(TEAM, Shard(), []) == {}  # type: ignore[arg-type]
     assert len(sent) == parts
+
+
+async def test_held_document_keys_binds_a_version_named_twice_once() -> None:
+    """A version the list names twice is bound once, as `held_keys` binds its versions."""
+    once, repeated = (bytes(16), 2), (bytes([1]) * 16, 1)
+    sent: list[list[tuple[bytes, int]]] = []
+
+    class Shard:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            sent.append(params["versions"])
+            return []
+
+    asked = [repeated, once, repeated]
+    found = await shard_store.held_document_keys(TEAM, Shard(), asked)  # type: ignore[arg-type]
+    assert found == {} and sent == [[once, repeated]]

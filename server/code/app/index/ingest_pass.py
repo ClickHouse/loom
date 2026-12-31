@@ -937,17 +937,16 @@ async def _retire_orphans(
     from server.embedding.embedder import get_embedder
 
     size = max(1, int(settings.code_reconcile_heal_per_pass))
-    grace_s = 2 * int(settings.code_ingest_max_pass_seconds)
     try:
         with query_tag("code_ingest.orphans"):
             if await _retire_spent(budget, keep, position, result, cfg, "retire@orphans"):
                 return
             retired_facets, done = await orphans.retire_orphan_rows(
-                repo, cfg.org, cfg.namespace, orphans.FACET_TABLES, grace_s=grace_s, limit=size
+                repo, cfg.org, cfg.namespace, orphans.FACET_TABLES, limit=size
             )
             if retired_facets:
                 logger.info(
-                    "code_ingest: %s: retired the facet rows of %d paths with no file row",
+                    "code_ingest: %s: retired the facet rows of %d path(s) with no file row",
                     cfg.label,
                     retired_facets,
                 )
@@ -957,12 +956,7 @@ async def _retire_orphans(
             if await _retire_spent(budget, keep, position, result, cfg, "retire@oversize"):
                 return
             oversize = await orphans.oversize_leftovers(
-                repo,
-                cfg.org,
-                cfg.namespace,
-                model=get_embedder().model_name,
-                grace_s=grace_s,
-                limit=size,
+                repo, cfg.org, cfg.namespace, model=get_embedder().model_name, limit=size
             )
             if oversize:
                 where = f"retire@0/{len(oversize)}"
@@ -1504,6 +1498,13 @@ async def _end_walk(
     )
 
 
+def _ingest_failed(result: CodeIngestResult, cfg: Any, why: str) -> None:
+    """Fail the ingest tier with `why`, and write the same text to the pass's errors after
+    the entry's label."""
+    result.errors.append(f"{cfg.label}: {why}")
+    result.tier_failed(cfg, "ingest", why)
+
+
 async def _rechunk_batch(
     repo: Any,
     cfg: Any,
@@ -1553,8 +1554,7 @@ async def _rechunk_batch(
         why = f"rechunk: {lost} round(s) lost a write at {cursor}/{total}"
         if cause := getattr(healed, "lost_error", ""):
             why += f": {cause}"
-        result.errors.append(f"{cfg.label}: {why}")
-        result.tier_failed(cfg, "ingest", why)
+        _ingest_failed(result, cfg, why)
         attempted = identical = 0
     if getattr(healed, "partial", False):
         result.cut(f"{cfg.namespace}:rechunk@{cursor + attempted}/{total}", cfg=cfg)
@@ -1720,6 +1720,5 @@ async def _maybe_rechunk(
     except customer.HOLDS:
         raise  # the re-chunk embeds: the repository waits
     except Exception as e:
-        result.errors.append(f"{cfg.label}: rechunk: {type(e).__name__}: {e}")
         logger.exception("code_ingest: extractor re-chunk failed for %s", cfg.label)
-        result.tier_failed(cfg, "ingest", f"rechunk: {caller_text(e)}")
+        _ingest_failed(result, cfg, f"rechunk: {caller_text(e)}")

@@ -1165,9 +1165,10 @@ names `decision_trust: confirmer_unread`.
 A writer of the namespace, who settles it, is the one shown who left. Below writer, `kind: owner_inactive` answers 403
 `writer_required` only on a namespace with no live mirror read through its items; on one with such a mirror it lists
 the per-item decisions the caller reviews, none when it holds none, and a reader's `kinds` and `review_kinds` name
-`owner_inactive` only on those. A decision a labelled write stored in the namespace's derived shadow is never listed
-under `owner_inactive` or counted in `decision_owner_inactive`, and its row offers neither `correct` nor `accept`:
-`decision.review` answers either with 404 and writes nothing, so it waits for a confirm, a mark or a decline alone. Its
+`owner_inactive` only on those. A decision stored in the namespace's derived shadow is never listed under
+`owner_inactive` or counted in `decision_owner_inactive`, and its row offers neither `correct` nor `accept`:
+`decision.review` refuses either 422 `label_too_wide` with `cause: record` and writes nothing, as `memory.update_by_id`
+and `memory.restore` refuse a revision of such a row, so it waits for a confirm, a mark or a decline alone. Its
 review records count toward its row's filters (`needs_evidence`, `participant_mine`), confirmation, actions, marked view
 and `total` only where made on the version it is served or on another version of its row the caller's labels let them
 read, as every other read of the decision folds them ([where a decision came from](#where-a-decision-came-from)). A
@@ -1661,8 +1662,12 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   document passed the removals on, from a document unchanged since, gains them when this command runs on that
   document. When the label names a namespace (the document's own label does, or the document is outside the namespace
   the rows go to and not every reader there reads its namespace), nothing is mined and the run exits 1 before any
-  model call, since a decision is stored only where every reader of its namespace may read it. A document of an access
-  mirror is mined into the mirror, where only the people its item's current list admits read its decisions
+  model call, since a decision is stored only where every reader of its namespace may read it. A document whose own
+  label names a namespace or a person, or carries items, is stored apart in the namespace's derived shadow, and the
+  run, served the namespace's own document alone, does not mine it: for an address whose only live document is stored
+  so, the run exits 1 before any model call, its error saying the document is stored apart and naming that address
+  and nothing of the label ([documents stored apart](../architecture/labels.md#mined-decisions)). A document of an
+  access mirror is mined into the mirror, where only the people its item's current list admits read its decisions
   ([per-item decisions](../architecture/decision-lineage.md#per-item-decisions)); the run exits 1 for one sent with
   `--repo` or `--into`, for one run before every live server reads a decision in a mirror, and for a copy of a source
   that may not mine, such as a person's connected account, or that no active source keeps in its namespace's live
@@ -1903,12 +1908,13 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   with no API key set, or no provider configured at all. `LOOM_LLM_PROVIDER=fake` set explicitly runs on it on purpose.
   A run whose every window's model call failed or came back unreadable, or answered nothing and failed when read
   again, reads nothing and retires nothing. The command exits 1 when it could not run on the document (no document, a
-  document of an access mirror sent with `--repo` or `--into`, one run before every live server reads a decision in a
-  mirror, a copy of a source that may not mine, such as a person's connected account, or that no active source keeps
-  in its namespace's live mirror, a label under **Labels** above that names a namespace, cannot be computed, or cannot
-  be stored or read yet, the document written again while the run read it, no chunks, no usable model, a refusal under
-  **Repository** above, the extractor's own rows unreadable before any model call, or in a dry run without their
-  lineage edge yet, the keys its decisions stand at unreadable, no window read), 2 when a write, or a read it needed, was
+  document stored apart in the namespace's derived shadow, a document of an access mirror sent with `--repo` or
+  `--into`, one run before every live server reads a decision in a mirror, a copy of a source that may not mine,
+  such as a person's connected account, or that no active source keeps in its namespace's live mirror, a label under
+  **Labels** above that names a namespace, cannot be computed, or cannot be stored or read yet, the document written
+  again while the run read it, no chunks, no usable model, a refusal under **Repository** above, the extractor's own
+  rows unreadable before any model call, or in a dry run without their lineage edge yet, the keys its decisions stand
+  at unreadable, no window read), 2 when a write, or a read it needed, was
   refused or failed (a dry run's reads count too, and so does a window or a support check the model could not answer
   readably while others were read), or a candidate waits for the label of the decisions its placement or its link
   scopes' search found, or for the decision it would be placed onto while that decision's remaining sources state it

@@ -4486,11 +4486,13 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   (`memory.list` by score, the stack's recent section) joins the count the fold last wrote
   into the writer's `memory_reinforcement` rows instead, a read of that writer's prefix of
   the table's key. Its order follows the fold, and it raises only the rows it serves to the
-  totals by id. That table holds one row per `(agent, user_id, memory_key)`: of a key one
-  writer holds in two sessions, only the memory the fold wrote last takes the folded count.
-  The other is ordered by its own row's, its write's value. Under the Postgres authority the
-  score list serves its heads' counter rows, which the same fold writes by memory, in the
-  same order.
+  totals by id. That table holds one row per `(namespace, agent, user_id, memory_key)`, with
+  no session and no label column, and the join reads the statement's namespace and matches a
+  row by its name and memory id: of a key one writer holds in two sessions, only the memory
+  the fold wrote last takes the folded count, and a row of the derived shadow takes none.
+  Every other row is ordered by the count stored on its own `loom.memory` row when it was
+  written. Under the Postgres authority the score list serves its heads' counter rows, which
+  the same fold writes by memory, in the same order.
 
   A build that counts differently from the one that wrote the rows folds every total once
   more. The first pass that finds every replica on migration `366_usage_formula_gate.sql`
@@ -4859,7 +4861,7 @@ links read's pages and the reads that find its starting items, `knowledge.links.
 `code.bisect.causes`, and the op itself for a tracker's edges, the decision chain, the
 code plane's closing read, the pages built from a document that `knowledge.inspect` lists
 and the documents that rest on a decision, `knowledge.links.audit` for an extractor audit's walk, its read
-and check of a sample to label and its label counts, and `knowledge.source.update` for a
+and check of a sample to label and the reads and checks of its counts, and `knowledge.source.update` for a
 source profile preview's sample and its checks, of which the tags reads of a native
 withhold send `copy_withheld_tags`), it sends no `query_id` of Loom's (ClickHouse assigns
 one), and it records no span. A refusal's write of its pattern's hit

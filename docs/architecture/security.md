@@ -1189,9 +1189,12 @@ send again for each spelling, and a platform admin's revocation of each spelling
 removal's answer lists in `subjects`: a release of the person's account unties their email
 from them, so a removal of their handle that still finds them, by a shared namespace they
 own, revokes the handle alone, and one of the email answers 404. A 404 alone does not call
-for the platform admin, whose revocation is outright: while the email still ties the person,
-the removal of their handle revokes the email too, and its release of their account can
-leave the email's own removal a 404.
+for the platform admin: while the email still ties the person, the removal of their handle
+revokes the email too, and its release of their account can make the email's own removal
+answer 404. The platform admin revokes up to the current time, as the removal does, with
+`/v1/admin/revoke_subject` and `issued_before`: the host command
+`loom revoke-token --subject` revokes outright without `--issued-before`, and with it ends
+neither the service accounts the person created nor their connected accounts.
 
 After the second revocation the person's grants are revoked again and their namespaces read
 again: a token they got after the first cutoff, by signing in before the release or from an
@@ -2535,10 +2538,15 @@ and in every scope.
   `memory.set`, `memory.copy_to` and `memory.cross_promote` judge a labelled row before they
   store its label state (`protection_gate.refuse_row`). A delete names in its record no
   version the caller is not served and may not delete, and leaves it.
-- **One read a pass.** `memory.set`, `memory.update` and `memory.bulk_set` hand a rule they
-  read before their commit to it (`review_policy.known`), so one answer judges the write.
-  Under Postgres they take the policy generations before that read, so a rule changed after
-  it stops the commit.
+- **One read a pass.** `memory.set`, `memory.update`, `memory.bulk_set`, `memory.copy_to`
+  and `memory.cross_promote` hand a rule they read before their commit to it
+  (`review_policy.known`), so one answer judges the write. Under Postgres they take the
+  policy generations before that read, so a rule changed after it stops the commit. A copy
+  takes them only where its commit reads a rule, as the commit would, and only once its
+  search document is embedded. A generation that moved by its commit, its own label
+  state's where that is new to the namespace (`grant_cache.changed`) included, runs its
+  pass again over the generations as they are, as a `memory.set` pass does, at most
+  `LOOM_PG_ADMISSION_ROUNDS` passes in all (`copy_ops._committed_copy`).
 - **Skip and count.** An operation or a worker over many memories asks once
   (`protection_gate.skipper`) and leaves each protected row, counted in
   `loom.memory.protected` and, where the operation answers, in `skipped_protected`. The
