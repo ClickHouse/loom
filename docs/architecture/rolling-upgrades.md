@@ -29540,7 +29540,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       check this rule.
 
 1136. **A redaction deletes the operands stated beside the text it scrubs**
-      (`535_derived_facts_content_sha256.sql` adds `loom.derived_facts.content_sha256`,
+      (`536_derived_facts_content_sha256.sql` adds `loom.derived_facts.content_sha256`,
       default the empty string; no setting, no wire field; `write_derived_facts` in
       `server/memory/app/triple_projections.py`, `derived_fact_scrub` in
       `server/memory/store/redaction.py`). N's `memory.bulk_set` stores each operand of an
