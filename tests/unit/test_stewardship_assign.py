@@ -958,7 +958,7 @@ class Postgres:
         monkeypatch.setattr(pg, "enabled", lambda: True)
         monkeypatch.setattr(pg_memory, "served_key_heads", self._served_key_heads)
         monkeypatch.setattr(pg_memory, "barrier", self._nothing_behind)
-        monkeypatch.setattr(pg_memory, "unpublished", self._nothing_unpublished)
+        monkeypatch.setattr(pg_memory, "unpublished_any", self._nothing_unpublished)
         monkeypatch.setattr(pg_memory, "label_heads_by_identity_keys", self._label_heads)
         monkeypatch.setattr(app, "live_revisions", self._live_revisions)
         monkeypatch.setattr(app, "label_heads_by_identity_keys", label_heads_by_identity_keys)
@@ -1033,8 +1033,8 @@ class Postgres:
     async def _nothing_behind(self, *_: Any, **__: Any) -> pg_memory.Barrier:
         return pg_memory.Barrier({})
 
-    async def _nothing_unpublished(self, *_: Any, **__: Any) -> list[pg_memory.Unpublished]:
-        return []
+    async def _nothing_unpublished(self, *_: Any, **__: Any) -> bool:
+        return False
 
     async def _live_revisions(self, org: str, ns: str, **kw: Any) -> list[dict[str, Any]]:
         return await live_revisions(org, ns, ch=self.ch, **kw)  # type: ignore[arg-type]
@@ -1088,13 +1088,17 @@ async def test_the_callers_own_head_clickhouse_trails_is_read_again_and_never_hi
     postgres.heads[(ORG, shadow, "-", "-", "-", postgres.key)] = own
     waited: list[str] = []
 
+    async def probed(org: str, namespaces: Any, *_: Any, **__: Any) -> bool:
+        waited.extend(namespaces or ())
+        return True
+
     async def unpublished(
         org: str, namespaces: Any, *_: Any, scope: label_scope.LabelScope, **__: Any
-    ) -> list[pg_memory.Unpublished]:
+    ) -> pg_memory.Pending:
         assert scope == label
-        waited.extend(namespaces or ())
-        return []
+        return pg_memory.Pending([], False)
 
+    monkeypatch.setattr(pg_memory, "unpublished_any", probed)
     monkeypatch.setattr(pg_memory, "unpublished", unpublished)
     postgres.published = 7
     with pytest.raises(OverloadedError, match="changed while its state was read"):

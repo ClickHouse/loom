@@ -3,13 +3,13 @@
 A read at the barrier (`admit`: every revision through each namespace's generation is in
 ClickHouse, or 503 PROJECTION_BEHIND) waits for what is owed; one made for a caller waits,
 in a name whose rows the caller's label scope may leave out, for the revisions it reads
-alone (`admit_readable`). A `memory.search` reads its
-namespaces' gap from Postgres instead (`server.memory.app.search.overlay`) and waits here
-only for a namespace past the overlay's cap that holds an owed delivery and the markers its
-overlay does not stand for (`admit_seen`). Each memory hit is served only while the head of
-its own key still shows what its document was built from (`validate`, `stale_flags`); a page
-is refilled once from the ranked remainder and counts what it dropped (`stale_dropped`).
-What is checked and what is not: docs/architecture/storage-authority.md, "Search".
+alone (`admit_readable`). A `memory.search` reads its namespaces' gap from Postgres instead
+(`server.memory.app.search.overlay`) and waits here only for a namespace past the overlay's
+cap that holds an owed delivery and the markers its overlay does not stand for
+(`admit_seen`). Each memory hit is served only while the head of its own key still shows
+what its document was built from (`validate`, `stale_flags`); a page is refilled once from
+the ranked remainder and counts what it dropped (`stale_dropped`). What is checked and what
+is not: docs/architecture/storage-authority.md, "Search".
 """
 
 from __future__ import annotations
@@ -92,7 +92,7 @@ async def admit(
         return await _admit_whole(org, whole, cap_s, owed, parked=parked, deadline=deadline)
     deadline = _deadline(deadline, cap_s)
     sequential = False
-    if whole is None or whole:
+    if whole:
         sequential = await _admit_whole(org, whole, cap_s, owed, parked=parked, deadline=deadline)
     readable = await admit_readable(
         org, apart, owed=owed, scope=scope, deadline=deadline, parked=parked
@@ -121,11 +121,13 @@ async def _admit_whole(
 
 async def caller_scope(org: str, namespaces: Sequence[str]) -> LabelScope | None:
     """The current request's label scope over the targets of `namespaces`, what a wait a
-    read makes for its caller follows (`admit`'s `scope`); None without the Postgres
+    read makes for its caller follows (`admit`'s `scope`), loaded as one that serves no row
+    (`label_scope.unnoted_scope`): the wait notes nothing on the reply or the call's audit
+    rows, which stay those of the reads that serve rows. None without the Postgres
     authority, where nothing waits, so no scope is loaded for it."""
     if not pg.enabled():
         return None
-    return await label_scope.scope(org, sorted({naming.target_of(n) for n in namespaces}))
+    return await label_scope.unnoted_scope(org, sorted({naming.target_of(n) for n in namespaces}))
 
 
 def _apart(
@@ -159,9 +161,10 @@ async def admit_readable(
     *,
     owed: int,
     scope: LabelScope,
-    deadline: float,
+    deadline: float | None,
     parked: pg_memory.Parked | None = None,
     published_history: bool = False,
+    marked: bool = False,
 ) -> bool:
     """`admit`'s wait over the revisions of `namespaces` (every namespace of the org when
     None) whose journal rows `scope` admits alone, for a read that serves its caller what it
@@ -169,15 +172,21 @@ async def admit_readable(
     sequentially: one of them still owed, or on a replicated ClickHouse holding a marker. An
     owed delivery of a revision it leaves out is not waited for, and on self-managed
     replicas only the delivery markers of the revisions it keeps, those their publication
-    leaves included, are confirmed (`wait_kept`). A revision whose journal row is not found
-    is kept. The wait runs until `deadline` (monotonic), moved on by the time the read that
-    finds them takes (`pg_memory.unpublished`), so that read is not taken from it, and fails
-    closed: 503 PROJECTION_BEHIND past it while one it keeps is owed or unconfirmed, and
-    when the read finds more than `pg_memory.UNPUBLISHED_MAX`. With `parked`, a parked
-    delivery of a revision it keeps, found by that read or parked while the wait ran,
+    leaves included, are confirmed (`wait_kept`); with `marked` the markers are read without
+    a replicated ClickHouse too, and one makes the read sequential. A revision whose journal
+    row is not found is kept. A probe that stops at the first row of each name
+    (`pg_memory.unpublished_any`) finds whether there is anything to judge, and only then
+    does the read that judges them run (`pg_memory.unpublished`). That read takes at most
+    `pg_memory.UNPUBLISHED_MAX` rows of each name, whoever reads them: a name holding more
+    is read again until the deadline, so past it the read answers 503 for a backlog of that
+    size, as a wait for every revision did. The wait runs until `deadline` (monotonic;
+    None: LOOM_PG_PROJECTION_WAIT_MS from now), moved on by the time those reads take, so
+    they are not taken from it, and fails closed: 503 PROJECTION_BEHIND past it while one
+    it keeps is owed or unconfirmed. With `parked`, a parked delivery of a revision it
+    keeps, found by that read or parked while the wait ran (of the kind `parked` names),
     names `memory.search: writes_parked` in `degraded`, as `admit` names one; with
-    `published_history` as well (`admit_review_rows`), either answers 503 instead. That
-    read's condition passes over every revision of `namespaces`, so the wait runs as private
+    `published_history` as well (`admit_review_rows`), either answers 503 instead. Those
+    reads' conditions pass over every revision of `namespaces`, so the wait runs as private
     work: it counts in no `Server-Timing` and leaves no span, metric or log record of its
     own until it ends (`diagnostics.private_work`)."""
     if not pg.enabled() or namespaces == []:
@@ -188,9 +197,10 @@ async def admit_readable(
             namespaces,
             owed=owed,
             scope=scope,
-            deadline=deadline,
+            deadline=_deadline(deadline, None),
             parked=parked,
             published_history=published_history,
+            marked=marked,
         )
     if held:
         note_parked()
@@ -206,40 +216,41 @@ async def _wait_readable(
     deadline: float,
     parked: pg_memory.Parked | None,
     published_history: bool,
+    marked: bool,
 ) -> tuple[bool, bool]:
     """The wait of `admit_readable`: whether it found a revision, and whether one of them
     holds a parked delivery."""
-    started = time.monotonic()
     listing = await unconfirmed.listing()
     confirming = listing if listing is not None and not listing.shared else None
-    found = await pg_memory.unpublished(
-        org, namespaces, owed, marked=listing is not None, scope=scope, parked=parked
+    found, deadline = await _readable(
+        org,
+        namespaces,
+        owed,
+        scope=scope,
+        marked=marked or listing is not None,
+        parked=parked,
+        deadline=deadline,
     )
-    if found is None:
-        raise ProjectionBehindError(
-            "Too many earlier writes are still being published. Try again shortly."
-        )
-    deadline += time.monotonic() - started
-    held = any(u.parked for u in found)
+    held = found.parked
     if held and published_history:
         raise ProjectionBehindError(_PARKED)
-    revisions = [u for u in found if not u.parked]
     owing: dict[str, list[int]] = {}
-    for u in revisions:
+    for u in found.revisions:
         if not u.marker:
             owing.setdefault(u.namespace, []).append(u.seq)
     for namespace, seqs in sorted(owing.items()):
         await wait_searchable(org, namespace, max(seqs), deadline=deadline, owed=owed, seqs=seqs)
         # A wait ends without a delivery that parked while it ran.
-        if (published_history or (parked and not held)) and await pg_memory.search_backlog(
-            org, namespace, max(seqs), owed, seqs=seqs, include_parked_history=True
-        ):
-            if published_history:
+        if published_history:
+            if await pg_memory.search_backlog(
+                org, namespace, max(seqs), owed, seqs=seqs, include_parked_history=True
+            ):
                 raise ProjectionBehindError(_BEHIND)
-            held = True
-    if confirming is not None and revisions:
+        elif parked and not held:
+            held = await pg_memory.parked_among(org, namespace, seqs, owed, parked)
+    if confirming is not None and found.revisions:
         ids: dict[str, set[int]] = {}
-        for u in revisions:
+        for u in found.revisions:
             if u.marker:
                 ids.setdefault(u.namespace, set()).add(u.marker)
         kept = unconfirmed.Kept(
@@ -247,7 +258,42 @@ async def _wait_readable(
             {namespace: frozenset(seqs) for namespace, seqs in owing.items()},
         )
         await wait_kept(org, kept, confirming, deadline=deadline)
-    return bool(revisions), held
+    return bool(found.revisions), held
+
+
+async def _readable(
+    org: str,
+    namespaces: Sequence[str] | None,
+    owed: int,
+    *,
+    scope: LabelScope,
+    marked: bool,
+    parked: pg_memory.Parked | None,
+    deadline: float,
+) -> tuple[pg_memory.Pending, float]:
+    """What `pg_memory.unpublished` finds of `namespaces` under `scope`, sent once its probe
+    (`pg_memory.unpublished_any`) found something, read again until `deadline` while a name
+    holds more than it reads, and `deadline` moved on by the time those reads took. 503
+    PROJECTION_BEHIND at the deadline."""
+    pause = 0.005
+    while True:
+        started = time.monotonic()
+        found: pg_memory.Pending | None = pg_memory.Pending([], False)
+        if await pg_memory.unpublished_any(
+            org, namespaces, owed, marked=marked, parked=parked is not None
+        ):
+            found = await pg_memory.unpublished(
+                org, namespaces, owed, marked=marked, scope=scope, parked=parked
+            )
+        deadline += time.monotonic() - started
+        if found is not None:
+            return found, deadline
+        if time.monotonic() >= deadline:
+            raise ProjectionBehindError(
+                "Too many earlier writes are still being published. Try again shortly."
+            )
+        await asyncio.sleep(min(pause, max(0.0, deadline - time.monotonic())))
+        pause = min(pause * 2, 0.05)
 
 
 _PARKED = "A memory delivery is parked. Ask an operator to restore publication before retrying."
@@ -266,12 +312,12 @@ async def admit_review_rows(
     ClickHouse lacks. A missing proposal or duplicate could otherwise look like an empty
     queue. `scope`, as `admit` takes it: a name whose rows it may leave out waits for, and
     refuses over, the revisions it admits alone (`admit_readable`), on the deadline of the
-    others.
+    others. `check_markers` reads the markers without a replicated ClickHouse too.
     """
     whole, apart = _apart(namespaces, scope)
-    deadline = None if apart == [] or scope is None else _deadline(None, None)
+    deadline = _deadline(None, None) if apart else None
     sequential = False
-    if whole is None or whole or scope is None:
+    if whole or not apart:
         listing = await unconfirmed.listing()
         owed = pg_memory.MEMORY_ROW
         # A release makes a parked row due again. Check both states in the same snapshot.
@@ -283,7 +329,7 @@ async def admit_review_rows(
         sequential = await admit_seen(
             org, whole, seen, listing, None, owed, require_published_history=True, deadline=deadline
         )
-    if deadline is None or scope is None:
+    if scope is None or not apart:
         return sequential
     readable = await admit_readable(
         org,
@@ -293,6 +339,7 @@ async def admit_review_rows(
         deadline=deadline,
         parked="history",
         published_history=True,
+        marked=check_markers,
     )
     return readable or sequential
 
@@ -308,8 +355,9 @@ async def unsettled(
     """Whether a revision of `namespaces` still owes ClickHouse one of `owed`, holds a
     parked delivery of the kind `parked` names, or holds an unconfirmed marker, judged as
     `admit` under `scope` waits: in a name whose rows the scope may leave out, of the
-    revisions it admits alone, read as private work (`pg_memory.unpublished`). For a read
-    that withholds what a write it waited past may change."""
+    revisions it admits alone, read as private work (`pg_memory.unpublished`, sent once its
+    probe found something; a name holding more than it reads counts as unsettled). For a
+    read that withholds what a write it waited past may change."""
     whole, apart = _apart(namespaces, scope)
     if whole:
         seen = await pg_memory.barrier(org, whole, owed, parked=parked, marked=True)
@@ -318,10 +366,12 @@ async def unsettled(
     if not apart:
         return False
     with private_work(logs_after=True), op_named():
+        if not await pg_memory.unpublished_any(org, apart, owed, marked=True, parked=True):
+            return False
         found = await pg_memory.unpublished(
             org, apart, owed, marked=True, scope=scope, parked=parked
         )
-    return found is None or bool(found)
+    return found is None or bool(found.revisions) or found.parked
 
 
 async def admit_seen(
@@ -348,9 +398,7 @@ async def admit_seen(
     if not seen.behind and not (confirming and seen.marked):
         return bool(seen.marked)
     started = time.monotonic()
-    if deadline is None:
-        wait_s = settings.pg_projection_wait_ms / 1000
-        deadline = started + (wait_s if cap_s is None else min(wait_s, cap_s))
+    deadline = _deadline(deadline, cap_s)
     failure = "deadline"
     try:
         for namespace, through in sorted(seen.behind.items()):

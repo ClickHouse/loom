@@ -838,9 +838,10 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     Each read that takes the scope notes the shadows it lets in on the running read
     (`request_work.note_admitted`), whose reply names their targets, on the open count
     the labelled rows the audience cut, and for the call the platform grants that admitted
-    the checks its build made (`LabelScope.platform_access`, `_note_taken`). Inside
-    `item_loads_apart` a scope it builds loads its items within a bound of its own while
-    the request's `ApartLoads` allow it, and within the request's bounds after."""
+    the checks its build made (`LabelScope.platform_access`, `_note_taken`), but a check
+    that serves no row (`label_scope.unnoted_scope`). Inside `item_loads_apart` a scope it
+    builds loads its items within a bound of its own while the request's `ApartLoads` allow
+    it, and within the request's bounds after."""
     from server.auth import context
 
     auth = context.current_auth()
@@ -915,7 +916,10 @@ def _note_taken(scope: LabelScope) -> None:
     some of those rows alone and notes each with its own set
     (`request_work.note_served_row`), so a row of the request noted without its set
     (`Served.fallback_shadows`) does not record the items of rows no read served. A
-    requested row's set is noted with the shadow's readable sets."""
+    requested row's set is noted with the shadow's readable sets. A scope loaded for a
+    check that serves no row notes nothing (`label_scope.unnoted_scope`)."""
+    if not label_scope.noting():
+        return
     _note_admitted(scope)
     if scope.uncounted:
         reach.note_uncounted()

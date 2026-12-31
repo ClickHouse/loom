@@ -50,8 +50,10 @@ def _row(name: str, label_set: int = 0, removed: tuple[str, ...] = ()) -> dict[s
 
 class _Publication:
     """The authority's publication state as the waits read it: owed deliveries, markers
-    and parked deliveries, each with its revision's journal row (None: not found). Nothing
-    is published while a read waits, so a wait for one of them runs out."""
+    and parked deliveries, each with its revision's journal row (None: not found). What the
+    lanes do with an owed delivery a read waits for is `lands`: nothing (the wait runs
+    out), "publish" or "park". `past` is how many reads of the revisions find a name holding
+    more than they read before one reads them all."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope) -> None:
         from server.memory.app import pg_delivery
@@ -62,6 +64,9 @@ class _Publication:
         self.listing: unconfirmed.Listing | None = None
         self.confirmed: list[list[int]] = []
         self.noted: list[str] = []
+        self.lands = ""
+        self.past = 0
+        self.judged = 0
 
         def listed(name: str, namespaces: Any) -> bool:
             return namespaces is None or name in namespaces
@@ -94,6 +99,12 @@ class _Publication:
                 n == name and s <= through and (seqs is None or s in seqs) for n, s, _ in rows
             )
 
+        async def _any(org: str, namespaces: Any, owed: int, *, marked: bool, parked: bool) -> bool:
+            rows = self.owed + (self.parked if parked else [])
+            return any(listed(n, namespaces) for n, _, _ in rows) or (
+                marked and any(listed(n, namespaces) for _, n, _, _ in self.markers)
+            )
+
         async def _unpublished(
             org: str,
             namespaces: Any,
@@ -102,7 +113,11 @@ class _Publication:
             marked: bool,
             scope: label_scope.LabelScope,
             parked: Any = None,
-        ) -> list[Any] | None:
+        ) -> pg_memory.Pending | None:
+            self.judged += 1
+            if self.past:
+                self.past -= 1
+                return None
             found = [
                 pg_memory.Unpublished(n, s, 0)
                 for n, s, row in self.owed
@@ -115,15 +130,26 @@ class _Publication:
                     if listed(n, namespaces) and kept(row, scope)
                 ]
             # A "heads" revision is judged by its journal row, so one not found is not kept.
-            if parked is not None and any(
+            held = parked is not None and any(
                 listed(n, namespaces) and kept(row, scope) and (row or parked != "heads")
                 for n, _, row in self.parked
-            ):
-                found.append(pg_memory.Unpublished("", 0, 0, True))
-            return found
+            )
+            return pg_memory.Pending(found, held)
 
         async def _parked_in(org: str, namespaces: Any, owed: int, kind: Any) -> bool:
             return any(listed(n, namespaces) for n, _, _ in self.parked)
+
+        async def _parked_among(org: str, name: str, seqs: Any, owed: int, kind: Any) -> bool:
+            return any(
+                n == name and s in seqs and (row or kind != "heads") for n, s, row in self.parked
+            )
+
+        async def _deliver(org: str, name: str, seqs: Any, **_k: Any) -> None:
+            landing = [d for d in self.owed if d[0] == name and (seqs is None or d[1] in seqs)]
+            if self.lands:
+                self.owed = [d for d in self.owed if d not in landing]
+            if self.lands == "park":
+                self.parked += landing
 
         def unshown(asked: list[int]) -> None:
             # The markers a wait is asked to confirm, none of which a replica shows.
@@ -143,20 +169,19 @@ class _Publication:
                 ]
             )
 
-        async def _nothing(*_a: Any, **_k: Any) -> int:
-            return 0
-
         monkeypatch.setattr(pg, "enabled", lambda: True)
         monkeypatch.setattr(pg, "unstorable", lambda *_a: False)
         monkeypatch.setattr(unconfirmed, "listing", AsyncMock(side_effect=lambda: self.listing))
         monkeypatch.setattr(pg_memory, "barrier", _barrier)
         monkeypatch.setattr(pg_memory, "search_backlog", _backlog)
+        monkeypatch.setattr(pg_memory, "unpublished_any", _any)
         monkeypatch.setattr(pg_memory, "unpublished", _unpublished)
         monkeypatch.setattr(pg_memory, "parked_in", _parked_in)
+        monkeypatch.setattr(pg_memory, "parked_among", _parked_among)
         monkeypatch.setattr(pg_validation, "wait_confirmed", _confirm)
         monkeypatch.setattr(pg_validation, "wait_kept", _kept)
         monkeypatch.setattr(pg_validation, "note_parked", lambda: self.noted.append("parked"))
-        monkeypatch.setattr(pg_delivery, "deliver_namespace", _nothing)
+        monkeypatch.setattr(pg_delivery, "deliver_namespace", _deliver)
         monkeypatch.setattr(settings, "pg_projection_wait_ms", 20)
         monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=scope))
 
@@ -244,6 +269,47 @@ async def _proposals(monkeypatch: pytest.MonkeyPatch) -> Any:
     from server.memory.app import proposals_ops
 
     return await proposals_ops._admit_proposals(_ORG, _NS)
+
+
+async def _dedup_list(monkeypatch: pytest.MonkeyPatch) -> str:
+    """memory.dedup.list over one cluster of the namespace, whose wait covers the namespace
+    and its readable shadow: the cluster's `bulk_revision`, withheld ('') while a write it
+    waited past may still change the cluster."""
+    from server.core import ch as ch_module
+    from server.memory import store as memory_repo
+    from server.memory.api.models_graph import MemoryDedupListInput
+    from server.memory.app.dedup import handle_memory_dedup_list
+    from server.memory.store.dedup import DuplicateCluster, DuplicateRef
+    from server.memory.store.rows import IdHead
+    from tests.unit.ch_fake import RecordingCH
+
+    async def clusters(*_a: Any, **_k: Any) -> list[DuplicateCluster]:
+        refs = tuple(
+            DuplicateRef(mid, (_ORG, _NS, "agent", "-", "-", key), datetime(2026, 5, 18), 1)
+            for mid, key in (("dup-a", "key_a"), ("dup-b", "key_b"))
+        )
+        return [DuplicateCluster(canonical_id="canon", dup_count=2, dups=refs)]
+
+    async def heads(org: str, ids: Any, namespaces: Any, *, strong: bool, label: Any) -> Any:
+        return [IdHead(_NS, mid, None, "active", False) for mid in ids]
+
+    canonical = {
+        "mid": "canon",
+        "org": _ORG,
+        "namespace": _NS,
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "canonical",
+        "agent": "agent",
+        "version": 1,
+        "created_at": datetime(2026, 5, 17),
+    }
+    monkeypatch.setattr(memory_repo, "find_duplicate_clusters", clusters)
+    monkeypatch.setattr(memory_repo, "live_heads", heads)
+    ch = RecordingCH().on("FROM loom.memory", [canonical])
+    monkeypatch.setattr(ch_module, "get_client", lambda: ch)
+    out = await handle_memory_dedup_list(MemoryDedupListInput(org=_ORG, namespace=_NS))
+    return out.clusters[0].bulk_revision
 
 
 # Each caller by the class of its wait, and whether it waits for the derived shadow.
@@ -396,9 +462,8 @@ async def test_a_parked_revision_is_named_only_when_the_caller_reads_it(
 async def test_an_org_wide_wait_waits_for_the_revisions_the_scope_admits_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A wait over every namespace of the org (an org pattern's sweep). Fails when a
-    revision of a namespace the caller's org-wide scope leaves out holds it, or one it
-    reads does not."""
+    """A wait over every namespace of the org under an org-wide scope. Fails when a
+    revision of a namespace the scope leaves out holds it, or one it reads does not."""
     org_wide = label_scope.LabelScope(targets=None, unheld={_NS: (_ENTRY,)})
 
     async def sweep(monkeypatch: pytest.MonkeyPatch) -> Any:
@@ -453,43 +518,6 @@ async def test_dedup_list_offers_its_bulk_revision_whatever_a_hidden_shadow_mark
     """memory.dedup.list over a namespace whose readable shadow holds the marker, on
     SharedMergeTree, of a revision of another person's label set. Fails when the cluster's
     `bulk_revision` is withheld for it, where it is offered without it."""
-    from server.core import ch as ch_module
-    from server.memory import store as memory_repo
-    from server.memory.api.models_graph import MemoryDedupListInput
-    from server.memory.app.dedup import handle_memory_dedup_list
-    from server.memory.store.dedup import DuplicateCluster, DuplicateRef
-    from server.memory.store.rows import IdHead
-    from tests.unit.ch_fake import RecordingCH
-
-    async def clusters(*_a: Any, **_k: Any) -> list[DuplicateCluster]:
-        refs = tuple(
-            DuplicateRef(mid, (_ORG, _NS, "agent", "-", "-", key), datetime(2026, 5, 18), 1)
-            for mid, key in (("dup-a", "key_a"), ("dup-b", "key_b"))
-        )
-        return [DuplicateCluster(canonical_id="canon", dup_count=2, dups=refs)]
-
-    async def heads(org: str, ids: Any, namespaces: Any, *, strong: bool, label: Any) -> Any:
-        return [IdHead(_NS, mid, None, "active", False) for mid in ids]
-
-    canonical = {
-        "mid": "canon",
-        "org": _ORG,
-        "namespace": _NS,
-        "user_id": "-",
-        "session_id": "-",
-        "memory_key": "canonical",
-        "agent": "agent",
-        "version": 1,
-        "created_at": datetime(2026, 5, 17),
-    }
-
-    async def bulk(monkeypatch: pytest.MonkeyPatch) -> str:
-        monkeypatch.setattr(memory_repo, "find_duplicate_clusters", clusters)
-        monkeypatch.setattr(memory_repo, "live_heads", heads)
-        ch = RecordingCH().on("FROM loom.memory", [canonical])
-        monkeypatch.setattr(ch_module, "get_client", lambda: ch)
-        out = await handle_memory_dedup_list(MemoryDedupListInput(org=_ORG, namespace=_NS))
-        return out.clusters[0].bulk_revision
 
     def shared(world: _Publication) -> None:
         world.listing = _SHARED
@@ -497,14 +525,212 @@ async def test_dedup_list_offers_its_bulk_revision_whatever_a_hidden_shadow_mark
     def hidden(world: _Publication) -> None:
         world.markers.append((7, _SHADOW, 41, _THEIR_SHADOW_ROW))
 
-    quiet = await _outcome(monkeypatch, bulk, _HOLDS, shared)
+    quiet = await _outcome(monkeypatch, _dedup_list, _HOLDS, shared)
     assert quiet[0]
-    assert await _outcome(monkeypatch, bulk, _HOLDS, shared, hidden) == quiet
+    assert await _outcome(monkeypatch, _dedup_list, _HOLDS, shared, hidden) == quiet
+
+
+_REVIEW_QUEUES = [
+    pytest.param(_proposals, id="memory.proposals"),
+    pytest.param(_dedup_list, id="memory.dedup.list"),
+]
+
+
+@pytest.mark.parametrize("read", _REVIEW_QUEUES)
+async def test_a_parked_revision_the_caller_reads_in_its_shadow_refuses_the_queue(
+    monkeypatch: pytest.MonkeyPatch, read: Read
+) -> None:
+    """A parked delivery of a revision in the caller's readable shadow. Fails when the
+    queue answers for one the caller reads, where a missing proposal or duplicate would read
+    as an empty queue, or refuses for one it does not read."""
+    quiet = await _outcome(monkeypatch, read, _HOLDS)
+    assert quiet[0] != ProjectionBehindError.code
+    hidden = await _outcome(monkeypatch, read, _HOLDS, _parked(_SHADOW, _THEIR_SHADOW_ROW))
+    assert hidden == quiet
+    readable = await _outcome(monkeypatch, read, _HOLDS, _parked(_SHADOW, _row(_SHADOW, 1)))
+    assert readable[0] == ProjectionBehindError.code
+
+
+def _lands(how: str) -> Write:
+    """What the lanes do with a delivery a read waits for: "publish" or "park" it."""
+
+    def write(world: _Publication) -> None:
+        world.lands = how
+
+    return write
+
+
+@pytest.mark.parametrize("read", _REVIEW_QUEUES)
+async def test_a_revision_the_caller_reads_that_parks_while_the_queue_waits_refuses_it(
+    monkeypatch: pytest.MonkeyPatch, read: Read
+) -> None:
+    """A revision of the caller's readable shadow owed when the queue starts to wait.
+    Fails when the queue answers once that delivery parked during the wait, or refuses once
+    it was published."""
+    owed = _owed(_SHADOW, _row(_SHADOW, 1))
+    published = await _outcome(monkeypatch, read, _HOLDS, owed, _lands("publish"))
+    assert published[0] != ProjectionBehindError.code
+    parked = await _outcome(monkeypatch, read, _HOLDS, owed, _lands("park"))
+    assert parked[0] == ProjectionBehindError.code
+
+
+@pytest.mark.parametrize(
+    ("kind", "row", "named"),
+    [
+        pytest.param("heads", _row(_NS), True, id="search-trace"),
+        pytest.param("heads", None, False, id="search-trace-row-not-found"),
+        pytest.param("history", _row(_NS), True, id="past-time-search"),
+        pytest.param("history", None, True, id="past-time-search-row-not-found"),
+    ],
+)
+async def test_a_revision_the_caller_reads_that_parks_while_a_read_waits_is_named(
+    monkeypatch: pytest.MonkeyPatch,
+    kind: pg_memory.Parked,
+    row: dict[str, Any] | None,
+    named: bool,
+) -> None:
+    """A read that names a parked write, over a namespace a removal narrows, waiting for
+    a revision it reads. Fails when that delivery parks during the wait and the read does
+    not name it (`writes_parked`), names one published, or, for live heads alone, names one
+    whose journal row it cannot judge."""
+
+    async def read(monkeypatch: pytest.MonkeyPatch) -> Any:
+        scope = await pg_validation.caller_scope(_ORG, [_NS])
+        return await pg_validation.admit(_ORG, [_NS], parked=kind, scope=scope)
+
+    owed = _owed(_NS, row)
+    published = await _outcome(monkeypatch, read, _HIDES, owed, _lands("publish"))
+    assert published == (True, [], [])
+    parked = await _outcome(monkeypatch, read, _HIDES, owed, _lands("park"))
+    assert parked == (True, [], ["parked"] if named else [])
+
+
+@pytest.mark.parametrize(
+    ("write", "unsettled"),
+    [
+        pytest.param(_owed(_SHADOW, _row(_SHADOW, 1)), True, id="owed-it-reads"),
+        pytest.param(_parked(_SHADOW, _row(_SHADOW, 1)), True, id="parked-it-reads"),
+        pytest.param(_owed(_SHADOW, None), True, id="owed-row-not-found"),
+        pytest.param(_owed(_SHADOW, _THEIR_SHADOW_ROW), False, id="owed-of-another"),
+        pytest.param(_parked(_SHADOW, _THEIR_SHADOW_ROW), False, id="parked-of-another"),
+    ],
+)
+async def test_unsettled_follows_the_revisions_the_caller_reads_in_its_shadow(
+    monkeypatch: pytest.MonkeyPatch, write: Write, unsettled: bool
+) -> None:
+    """`memory.dedup.list` withholds a cluster's `bulk_revision` while a write it waited
+    past may change the cluster. Fails when an owed or parked revision of the readable
+    shadow the caller reads does not count as unsettled, or one it does not read does."""
+
+    async def read(monkeypatch: pytest.MonkeyPatch) -> Any:
+        scope = await pg_validation.caller_scope(_ORG, [_NS])
+        assert scope is not None
+        names = label_scope.read_names(scope)
+        return await pg_validation.unsettled(
+            _ORG, names, pg_memory.MEMORY_ROW, parked="history", scope=scope
+        )
+
+    assert await _outcome(monkeypatch, read, _HOLDS) == (False, [], [])
+    assert await _outcome(monkeypatch, read, _HOLDS, write) == (unsettled, [], [])
+
+
+async def test_the_revisions_are_judged_only_once_the_probe_finds_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the read that judges the revisions of a name runs while the probe finds
+    nothing owed, marked or parked there: each read with a shadow would pay it."""
+    world = _Publication(monkeypatch, _HOLDS)
+    assert await _upstream_notes(monkeypatch) is True and world.judged == 0
+    world.owed.append((_SHADOW, 41, _THEIR_SHADOW_ROW))
+    assert await _upstream_notes(monkeypatch) is True and world.judged == 1
+
+
+@pytest.mark.parametrize(("past", "wait_ms", "held"), [(2, 1000, False), (10_000, 50, True)])
+async def test_a_name_holding_more_than_a_read_takes_is_read_again_until_the_deadline(
+    monkeypatch: pytest.MonkeyPatch, past: int, wait_ms: int, held: bool
+) -> None:
+    """A name holding more owed deliveries than one read takes (`UNPUBLISHED_MAX`),
+    whoever reads them. Fails when the read refuses before its deadline while that backlog
+    drains, or answers once the deadline passed with the backlog still there."""
+
+    def backlog(world: _Publication) -> None:
+        world.past = past
+        monkeypatch.setattr(settings, "pg_projection_wait_ms", wait_ms)
+
+    owed = _owed(_SHADOW, None)
+    answer = await _outcome(monkeypatch, _upstream_notes, _HOLDS, owed, _lands("publish"), backlog)
+    assert answer == (not held, [], [])
+
+
+@pytest.mark.parametrize(
+    ("scope", "reader"),
+    [
+        pytest.param("org", label_scope.LabelScope(targets=None), id="org"),
+        pytest.param("global", label_scope.LabelScope(targets=None), id="global"),
+        pytest.param("namespace", label_scope.LabelScope(targets=(_NS,)), id="auth-off"),
+    ],
+)
+async def test_a_sweep_waits_for_every_revision_it_may_tombstone(
+    monkeypatch: pytest.MonkeyPatch, scope: str, reader: label_scope.LabelScope
+) -> None:
+    """A blacklist sweep tombstones the matches its caller does not read too (an org-wide
+    scope reads no shadow; with auth off the plain scope admits none of the shadow's sets).
+    Fails when a matching shadow row ClickHouse lacks does not hold the sweep: the match
+    query would miss it, and nothing sweeps it later."""
+    from server.memory.app import blacklist_sweep
+
+    class _Unanswered:
+        async def query_all(self, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+            raise RuntimeError("the match query ran")
+
+    async def sweep(monkeypatch: pytest.MonkeyPatch) -> str:
+        result = await blacklist_sweep.sweep_pattern(
+            org=_ORG,
+            namespace=_NS,
+            pattern_id="p",
+            pattern="secret",
+            pattern_type="substring",
+            scope=scope,
+            ch=_Unanswered(),
+        )
+        return result.error
+
+    quiet = await _outcome(monkeypatch, sweep, reader)
+    assert quiet[0].startswith("the match query failed")
+    held = await _outcome(monkeypatch, sweep, reader, _owed(_SHADOW, _THEIR_SHADOW_ROW))
+    assert held[0] == ProjectionBehindError.code
+
+
+async def test_the_scope_a_wait_loads_notes_nothing_the_reads_did_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read that loads its caller's label scope for the wait alone. Fails when that load
+    notes what the scope lets in (the shadows on the reply, the audience's cut, the
+    platform grants on the call's audit rows), which no read of the call served; a read
+    that takes the scope still notes it."""
+    from server.auth import namespace_labels
+
+    noted: list[label_scope.LabelScope] = []
+
+    async def loader(org: str, targets: Any) -> label_scope.LabelScope:
+        namespace_labels._note_taken(_HOLDS)
+        return _HOLDS
+
+    monkeypatch.setattr(namespace_labels, "_note_admitted", noted.append)
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    assert await pg_validation.caller_scope(_ORG, [_NS, _SHADOW]) == _HOLDS
+    assert noted == []
+    assert await label_scope.scope(_ORG, [_NS]) == _HOLDS
+    assert noted == [_HOLDS]
 
 
 # The callers that wait for every revision of their names, whatever their caller reads,
 # by (file, function), with the reason.
 _EVERY_REVISION = {
+    ("server/memory/app/blacklist_sweep.py", "sweep_pattern"): (
+        "the sweep tombstones the matches its caller does not read too"
+    ),
     ("server/memory/app/apply_everywhere.py", "_undo_tags"): (
         "an undo decides over every version of the key, read with the head's reach"
     ),

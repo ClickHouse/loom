@@ -2023,13 +2023,13 @@ ClickHouse retrieves and ranks; Postgres says what is current
   `user_id` or agent is flagged by another identity's parked write. A read made for a
   caller passes its label scope: a name whose rows the scope may leave out (the derived
   shadow, and the namespace itself where a removal entry the caller does not hold lapsed)
-  waits for, confirms and names as parked the revisions the scope admits alone, found in
-  one statement of its own as private work, so a write the caller does not read holds no
+  waits for, confirms and names as parked the revisions the scope admits alone, found by a
+  probe and, when it finds something, one statement of its own, as private work, so below
+  its bound of 1,000 rows of a kind in a name a write the caller does not read holds no
   wait and answers no 503 ([waiting for publication](labels.md#waiting-for-publication)).
-  A delivery the barrier
-  waits for can park during the wait, when a claim finds it out of attempts, and the wait
-  then ends without it: the namespaces waited for are probed again once it ends, a statement
-  only a wait sends. A statement Postgres does not answer fails the search with 503
+  A delivery the barrier waits for can park during the wait, when a claim finds it out of
+  attempts, and the wait then ends without it: the namespaces waited for are probed again
+  once it ends, a statement only a wait sends. A statement Postgres does not answer fails the search with 503
   `POSTGRES_UNAVAILABLE`, with no plain read in its place. A marker read in a statement of
   its own could miss a delivery cleared, and marked, between the two, and a search over
   several namespaces that read only the addressed one's markers would miss a write to
@@ -3187,10 +3187,10 @@ each committed batch of a `namespace.restore`. The user erasure's `kinds.recompu
 finds the erased user's experiment keys in ClickHouse's `loom.memory`, whose rows the step
 before it tombstoned.
 
-The blacklist sweep waits until ClickHouse holds the memory rows committed in the
-pattern's scope that the caller's label scope admits (503 `PROJECTION_BEHIND` past its
-wait; a match the caller does not read that ClickHouse lacks stays for the next sweep),
-matches there with a sequential read, then pages through the live heads whose memory row ClickHouse keeps refusing (a
+The blacklist sweep waits until ClickHouse holds every memory row committed in the
+pattern's scope, whatever the caller reads, since it tombstones the matches the caller does
+not read too (503 `PROJECTION_BEHIND` past its wait), matches there with a sequential
+read, then pages through the live heads whose memory row ClickHouse keeps refusing (a
 parked delivery) in the deliveries' key order, so a sweep takes longer with the parked
 backlog `GET /v1/health?include=postgres` reports. The delete then reads each head from the
 authority and judges it with the same RE2 match, 500 rows a commit. A head that moves

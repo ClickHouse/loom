@@ -1042,9 +1042,14 @@ class _Published:
         def kept(row: dict[str, Any] | None, judged: label_scope.LabelScope) -> bool:
             return row is None or label_scope.admits(row, judged, table="loom.memory")
 
+        async def _any(org: str, namespaces: Any, owed: int, *, marked: bool, **_k: Any) -> bool:
+            return any(ns in namespaces for ns, _, _ in self.owed) or (
+                marked and any(ns in namespaces for _, ns, *_ in self.markers)
+            )
+
         async def _unpublished(
             org: str, namespaces: Any, owed: int, *, marked: bool, scope: Any, parked: Any = None
-        ) -> list | None:
+        ) -> pg_memory.Pending | None:
             found = [
                 pg_memory.Unpublished(ns, s, 0)
                 for ns, s, row in self.owed
@@ -1059,7 +1064,9 @@ class _Published:
                     and table in unconfirmed.DELIVERED
                     and kept(row, scope)
                 ]
-            return None if len(found) > pg_memory.UNPUBLISHED_MAX else found
+            if len(found) > pg_memory.UNPUBLISHED_MAX:
+                return None
+            return pg_memory.Pending(found, False)
 
         def unshown(asked: list[int]) -> None:
             # The markers a wait is asked to confirm, none of which a replica shows.
@@ -1089,6 +1096,7 @@ class _Published:
         monkeypatch.setattr(unconfirmed, "listing", AsyncMock(side_effect=lambda: self.listing))
         monkeypatch.setattr(pg_memory, "barrier", _barrier)
         monkeypatch.setattr(pg_memory, "search_backlog", _backlog)
+        monkeypatch.setattr(pg_memory, "unpublished_any", _any)
         monkeypatch.setattr(pg_memory, "unpublished", _unpublished)
         monkeypatch.setattr(pg_validation, "wait_confirmed", _confirm)
         monkeypatch.setattr(pg_validation, "wait_kept", _kept)
@@ -1182,7 +1190,8 @@ async def test_a_wait_that_finds_more_revisions_than_it_reads_refuses(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a wait whose read finds more revisions the caller reads than it takes
-    answers, rather than 503 PROJECTION_BEHIND: it would wait for some of them alone."""
+    answers, rather than reading again until its deadline and answering 503
+    PROJECTION_BEHIND: it would wait for some of them alone."""
     published = _Published(monkeypatch, _HOLDS)
     monkeypatch.setattr(pg_memory, "UNPUBLISHED_MAX", 2)
     monkeypatch.setattr(pg_memory, "search_backlog", AsyncMock(return_value=False))
@@ -1240,7 +1249,7 @@ async def test_the_call_waits_one_budget_for_both_names_and_the_read_is_not_char
     finds = pg_memory.unpublished
     waits: list[tuple[str, float]] = []
 
-    async def _unpublished(*a: Any, **k: Any) -> list | None:
+    async def _unpublished(*a: Any, **k: Any) -> pg_memory.Pending | None:
         clock.advance(read_s)
         return await finds(*a, **k)
 

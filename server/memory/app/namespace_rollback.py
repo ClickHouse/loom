@@ -99,13 +99,12 @@ async def wait_published(org: str, namespace: str, *, documents: bool) -> None:
     revisions its label scope admits alone, found as private work
     (`pg_validation.admit_readable`), so neither the 503 nor what the request counts depends
     on a revision it does not read. The call waits once: one deadline,
-    LOOM_PG_PROJECTION_WAIT_MS from before the waits, bounds both, and the read that finds
-    the revisions the caller reads does not count toward it (`admit`'s `scope`). The pass
-    waits for the others
-    before it reads them (`_wait_apart`). A revision the caller does not read that
-    ClickHouse lacks is not in the plan, but the apply reads each head from the authority:
-    at a key the call writes, that head is not the one the plan read, so the call leaves the
-    key as gone already (`apply_rollback`)."""
+    LOOM_PG_PROJECTION_WAIT_MS from before the waits, bounds both, and the reads that find
+    the revisions the caller reads do not count toward it (`admit`'s `scope`). The pass
+    waits for the others before it reads them (`_wait_apart`). A revision the caller does
+    not read that ClickHouse lacks is not in the plan, but the apply reads each head from
+    the authority: at a key the call writes, that head is not the one the plan read, so the
+    call leaves the key as gone already (`apply_rollback`)."""
     from server.memory.app.search import pg_validation
 
     if not pg.enabled():

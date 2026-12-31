@@ -1465,43 +1465,57 @@ that takes `label_scope.every_row` without its reason in `PLAIN_SCOPE` or builds
 Under the Postgres memory authority a read of ClickHouse first waits until ClickHouse holds
 what was committed ([the barrier](storage-authority.md#search)). A read made for a caller
 passes its label scope to that wait (`pg_validation.admit`, `published_reads` and
-`admit_review_rows`, each with `scope`, the request's scope of the namespaces it reads,
-`pg_validation.caller_scope`). A name the scope reads whole waits at its barrier, every
-revision of it included. A name whose rows it may leave out (`LabelScope.leaves_out`: the
-derived shadow, and the namespace itself where a removal entry the caller does not hold
-lapsed or the removals could not be read), and every namespace of an org-wide read, waits
-for the revisions the scope admits alone (`pg_validation.admit_readable`). One statement
-finds them (`pg_memory.unpublished`): the owed deliveries of those names and, on a
-replicated ClickHouse, their delivery markers, each judged in SQL by the label of its
-journal row (`label_scope.pg_namespaces`), a revision whose journal row is not found kept,
-and for a read that names or refuses a parked write, whether one of them holds a parked
-delivery. It takes at most 1,000 rows, and the read answers 503 `PROJECTION_BEHIND` when
-there are more. The names share one deadline, `LOOM_PG_PROJECTION_WAIT_MS`, which the
-statement's own time does not count toward. On self-managed replicas the read confirms
-only the markers of the revisions it keeps; on SharedMergeTree one of them makes the read
-sequential. The statement passes over every revision of those names, so the wait runs as
-private work. A revision the caller does not read that ClickHouse lacks, has not shown on
-every replica, or whose delivery parked, holds no wait, answers no 503, names no
+`admit_review_rows`, each with `scope`, the request's scope of the namespaces it reads). A
+read that loads the scope for the wait alone loads it as one that serves no row
+(`pg_validation.caller_scope`, `label_scope.unnoted_scope`), so the wait notes no shadow,
+audience cut or platform grant on the reply or the call's audit rows. A name the scope
+reads whole waits at its barrier, every revision of it included. A name whose rows it may
+leave out (`LabelScope.leaves_out`: the derived shadow, and the namespace itself where a
+removal entry the caller does not hold lapsed or the removals could not be read), and every
+namespace of an org-wide read, waits for the revisions the scope admits alone
+(`pg_validation.admit_readable`).
+
+A probe first finds whether those names hold anything to judge
+(`pg_memory.unpublished_any`): one statement that stops at the first owed delivery, parked
+delivery or delivery marker of each name, whoever reads it. Only when it finds one does a
+second statement judge them (`pg_memory.unpublished`): the owed deliveries of those names
+and, on a replicated ClickHouse, their delivery markers, each judged in SQL by the label of
+its journal row (`label_scope.pg_namespaces`), a revision whose journal row is not found
+kept, and for a read that names or refuses a parked write, whether one of them holds a
+parked delivery. It reads name by name, each name one range of the index of the deliveries
+still owed, of the parked ones and of the markers' key (an org-wide read takes the org's
+names from `loom.scope_generations`, as the barrier does), so a backlog in other namespaces
+does not slow it. It reads at most 1,000 rows of each kind in each name, whoever reads
+them, each one probe of its journal row. A name that holds more, or more than 1,000 rows
+in all, is read again until the deadline, and past it the read answers 503
+`PROJECTION_BEHIND`. That is the bound's trade-off: past 1,000 owed deliveries in a name,
+the 503 says the backlog is that large, whether or not the caller reads them, as the wait
+for every revision refused under such a backlog. The names share one deadline,
+`LOOM_PG_PROJECTION_WAIT_MS`, which the time of the probe and of the statement does not
+count toward. On self-managed replicas the read confirms only the markers of the revisions
+it keeps; on SharedMergeTree one of them makes the read sequential. Both statements pass
+over every revision of those names, so the wait runs as private work.
+
+Below that bound, a revision the caller does not read that ClickHouse lacks, has not shown
+on every replica, or whose delivery parked, holds no wait, answers no 503, names no
 `writes_parked` in `degraded`, refuses no review queue and withholds no dedup cluster's
-`bulk_revision`; the read serves what ClickHouse held before that write. Each such write
-still owed costs the statement a probe of its journal row. The statement reads the
-deliveries name by name, each name one range of the index of the deliveries still owed and
-one of the parked ones (an org-wide read takes the org's names from
-`loom.scope_generations`, as the barrier does), so a backlog in other namespaces does not
-slow it; an org-wide wait still probes the journal once for each owed delivery of the
-org. A revision the caller reads
-still holds the read, and answers 503 past the wait.
+`bulk_revision`; the read serves what ClickHouse held before that write. A revision the
+caller reads still holds the read, and answers 503 past the wait. One that parks while the
+read waits for it refuses a review queue, and names `writes_parked` for a read that names
+parked writes (for `memory.search_trace`, only while it is its key's live head).
 
 A caller that waits for every revision of its names, whatever its caller reads, says why
 beside the call, and `tests/unit/test_reads_wait_for_readable_revisions.py` lists each
-with its reason: a write that decides over every row (`memory.apply_everywhere`'s undo,
-`memory.user_corrections.accept`'s team row, a copy rule's evaluation, a team promotion's
-groups); the record history start, which judges a record by its writer's row and so hides
-it only once ClickHouse holds that row; `profile.structured`, whose status compares a digest
-of the user's facts taken with no label condition; and a pass with no caller (the
-curator's worklist counts, a rollback's pass after its answer). A search reads its
-namespaces' gap from Postgres instead ([search](storage-authority.md#search)), and its
-overlay's cap and wait count every owed delivery of the gap.
+with its reason: a write that decides over every row (`blacklist.sweep`, which tombstones
+the matches its caller does not read too, so one ClickHouse lacks would stay live;
+`memory.apply_everywhere`'s undo, `memory.user_corrections.accept`'s team row, a copy
+rule's evaluation, a team promotion's groups); the record history start, which judges a
+record by its writer's row and so hides it only once ClickHouse holds that row;
+`profile.structured`, whose status compares a digest of the user's facts taken with no
+label condition; and a pass with no caller (the curator's worklist counts, a rollback's
+pass after its answer). A search reads its namespaces' gap from Postgres instead
+([search](storage-authority.md#search)), and its overlay's cap and wait count every owed
+delivery of the gap.
 
 ### Lapsed removals
 
@@ -2670,25 +2684,25 @@ withheld. The call logs one line, with the counts it answers. Under the Postgres
 the call waits until ClickHouse holds what it reads (`namespace_rollback.wait_published`),
 as a read made for a caller waits ([waiting for publication](#waiting-for-publication)):
 a name the caller reads whole at its barrier, and of a name whose rows it may not read
-only the revisions its label scope admits. One statement finds those
-(`pg_memory.unpublished`): the owed deliveries of those names and, on self-managed
-replicas, their delivery markers, each judged in SQL by the label of its journal row
-(`label_scope.pg_namespaces`, the twin of `admits`), a revision whose journal row is not
-found kept. In those names a direct write's marker names no revision and marks no table a
+only the revisions its label scope admits. A probe and one statement find those
+(`pg_memory.unpublished_any`, `pg_memory.unpublished`): the owed deliveries of those names
+and, on self-managed replicas, their delivery markers, each judged in SQL by the label of
+its journal row (`label_scope.pg_namespaces`, the twin of `admits`), a revision whose
+journal row is not found kept. In those names a direct write's marker names no revision and marks no table a
 rollback reads, so it is not read; a name the caller reads whole is confirmed at its
 barrier, every marker included, so on self-managed replicas a captured chunk's marker
-there can still hold the call or make it answer 503. The statement takes at most 1,000
-rows, owed deliveries and markers together, and the call answers 503 `PROJECTION_BEHIND`
-when there are more. The call waits once: one deadline, `LOOM_PG_PROJECTION_WAIT_MS` from
-before its waits, bounds the barrier of the names it reads whole and the wait for those
-revisions, and the deadline moves on by the time the statement takes, so that statement is
-not taken from the wait. On self-managed replicas the call confirms only the markers of
-the revisions it keeps, those their publication leaves included
-(`pg_admission.wait_kept`), in a confirm of its own that no search's shares. The
-statement's condition passes over every revision of those names, so it runs as private
-work. Its 503 `PROJECTION_BEHIND` and its wait therefore follow no write to a row the
-caller does not read, though each such write still owed costs that statement a probe of
-its journal row, and the plan of what it reads misses none of the caller's committed
+there can still hold the call or make it answer 503. The statement reads at most 1,000 owed
+deliveries and 1,000 markers of each name; while a name holds more it is read again, and
+past the wait the call answers 503 `PROJECTION_BEHIND`. The call waits once: one deadline,
+`LOOM_PG_PROJECTION_WAIT_MS` from before its waits, bounds the barrier of the names it
+reads whole and the wait for those revisions, and the deadline moves on by the time the
+probe and the statement take, so they are not taken from the wait. On self-managed
+replicas the call confirms only the markers of the revisions it keeps, those their
+publication leaves included (`pg_admission.wait_kept`), in a confirm of its own that no
+search's shares. Both conditions pass over every revision of those names, so they run as
+private work. Below that bound its 503 `PROJECTION_BEHIND` and its wait therefore follow
+no write to a row the caller does not read, though each such write still owed costs that
+statement a probe of its journal row, and the plan of what it reads misses none of the caller's committed
 writes. A revision the caller does not read that ClickHouse lacks is published before the
 pass reads it (below), so the counts of a key of which the caller reads one row follow
 what ClickHouse held when the plan read it, as they would had that write come after the
