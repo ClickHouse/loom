@@ -2548,7 +2548,8 @@ async def test_a_copy_of_a_version_that_stores_a_refused_value_reaches_the_recor
         )
     }
     read, part = _forked("r1")
-    assert (await dn._fork(CHANGE, read, part, held))[0] == ""
+    own = await dn._own(CHANGE, read)
+    assert (await dn._fork(CHANGE, read, part, held, own=own))[0] == ""
     assert len(rows) == 1
     (record,) = ch.inserted("loom.memory_records")
     stored = json.loads(record["record_json"])
