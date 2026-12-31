@@ -76,7 +76,12 @@ from server.knowledge.app import (
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.domain.assigned_source import copy_source_id
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
-from server.knowledge.domain.removals import privacy_removal, record_doc_id, restorable_removal
+from server.knowledge.domain.removals import (
+    Removal,
+    privacy_removal,
+    record_doc_id,
+    restorable_removal,
+)
 from server.knowledge.domain.sources import (
     MIRROR_ACCESS,
     SYNC_WORKER_ACTOR,
@@ -182,7 +187,7 @@ async def _restore(input: KnowledgeRestoreInput, call: _Call) -> KnowledgeRestor
     with own_write_reads():
         doc = await _served_row(org, ns, uri, scope)
         # Before `not_found`: a purged document has no row left.
-        if (purged := await _purged_answer(org, ns, uri, doc)) is not None:
+        if (purged := await _purged_answer(org, naming.target_of(ns), uri, doc)) is not None:
             return purged
         if doc is None:
             return KnowledgeRestoreOutput(restored=False, reason="not_found")
@@ -283,20 +288,42 @@ async def _restore_decisions(doc: DocumentRow) -> tuple[int, int, int]:
     return counts
 
 
+async def _records_of(
+    org: str, target: str, source_uri: str, doc: DocumentRow | None
+) -> list[list[Removal]]:
+    """The address's `removed` and `purged` records, newest first, under each name that
+    files those of `doc`: the name it is stored under, where a removal of the document
+    itself files them (an erasure of a derived document stored in the derived shadow,
+    there), then `target`, where a source files the removals of its copies. With no row
+    (`doc` None), the target's alone: the records of a row the caller may not read are
+    not read."""
+    names = dict.fromkeys([target if doc is None else doc.namespace, target])
+    found = await asyncio.gather(
+        *(document_removals.removed_records_of(org, name, [source_uri]) for name in names)
+    )
+    return [records.get(source_uri, []) for records in found]
+
+
 async def _purged_answer(
-    org: str, namespace: str, source_uri: str, doc: DocumentRow | None
+    org: str, target: str, source_uri: str, doc: DocumentRow | None
 ) -> KnowledgeRestoreOutput | None:
     """`purged` when the address's document was removed for privacy, else None, from the
-    address's records, filed under `namespace`, its target: for a deleted row the caller
-    may read, a removal that names its doc_id; with no row the caller may read (none left,
-    or one `_served_row` left out), any privacy removal of the address answers. A removal
-    a legal hold deferred answers nothing: its document restores as any deleted one."""
+    address's records (`_records_of`): for a deleted row the caller may read, a removal
+    that names its doc_id, under the name it is stored under or its target; with no row
+    the caller may read (none left, or one `_served_row` left out), any privacy removal
+    filed under `target`. A removal a legal hold deferred answers nothing: its document
+    restores as any deleted one."""
     if doc is not None and doc.superseded_at is None:
         return None
-    records = (await document_removals.removed_records_of(org, namespace, [source_uri])).get(
-        source_uri, []
+    doc_id = None if doc is None else record_doc_id(doc.doc_id)
+    removal = next(
+        (
+            found
+            for records in await _records_of(org, target, source_uri, doc)
+            if (found := privacy_removal(records, doc_id)) is not None
+        ),
+        None,
     )
-    removal = privacy_removal(records, None if doc is None else record_doc_id(doc.doc_id))
     if removal is None:
         return None
     # Validated: a privacy record's cause is one of the causes the answer names.
@@ -319,8 +346,8 @@ async def _claimed(
     read was."""
     # not served: a restore writes rows back; it serves no text
     org, ns, uri = doc.org, doc.namespace, doc.source_uri
-    # The suites, the privacy records and the erasures of a document stored in the shadow
-    # are its target's.
+    # The suites and the erasures of a document stored in the shadow are its target's; its
+    # privacy records are read under both names (`_records_of`).
     target = naming.target_of(ns)
     # Under the Postgres authority a document whose keys it cannot store is refused (422)
     # before anything is brought back: its write-back and its undo would both be refused.
@@ -550,7 +577,8 @@ async def _moved_to_mirror(doc: DocumentRow) -> bool:
     registration in the namespace, active or not; once none names the id (its name taken
     by a newer source), whether a switch to `access: mirrored` retired the copy. A copy
     stored in the derived shadow is judged by its target, which registers its source and
-    files its records. No read for a document another actor wrote or one at another
+    files its retirements (`home`), and by any record filed under the shadow
+    (`_records_of`). No read for a document another actor wrote or one at another
     address."""
     source_id = copy_source_id(doc.source_uri)
     if doc.actor != SYNC_WORKER_ACTOR or not source_id:
@@ -564,8 +592,14 @@ async def _moved_to_mirror(doc: DocumentRow) -> bool:
             return src.access in MIRROR_ACCESS
     from server.knowledge.app.source_retirements import RECORDED  # it imports this module
 
-    records = await document_removals.removed_records_of(doc.org, target, [doc.source_uri])
-    retired = restorable_removal(records.get(doc.source_uri, []), record_doc_id(doc.doc_id))
+    retired = next(
+        (
+            found
+            for records in await _records_of(doc.org, target, doc.source_uri, doc)
+            if (found := restorable_removal(records, record_doc_id(doc.doc_id))) is not None
+        ),
+        None,
+    )
     return retired is not None and (retired.cause, retired.mechanism) == RECORDED[ACCESS_CHANGED]
 
 

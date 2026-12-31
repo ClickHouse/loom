@@ -374,8 +374,8 @@ async def _get_at(input: KnowledgeGetInput, asked: _Asked) -> KnowledgeGetOutput
     # The head row was written after the time asked: the passages of then answer.
     restores = await _Restores.after(org, ns, asked)
     # Whatever embedding model an ingestion live then is stored under, it is read; none of
-    # a document a restore's record, filed under the name it is stored under, says was
-    # deleted then.
+    # a document stored under the name its record's label names that a restore's record
+    # says was deleted then.
     rows = await store.passages_at(
         org,
         ns,
@@ -469,8 +469,8 @@ async def _identified(
     omitted = len(passages) - len(shown)
     # The ingestion the answer names, its fields and label come from the rows it serves.
     served = _served_rows(input, rows)
-    # A restore that recorded no delete time speaks for the name it is filed under, so it
-    # marks the answer when a row the answer serves is stored there.
+    # A restore that recorded no delete time speaks for the name its record's label names,
+    # so it marks the answer when a row the answer serves is stored there.
     found.unrecorded = int(any((str(r["namespace"]), uri) in unrecorded for r in served))
     version = max(int(r["doc_version"]) for r in served)
     # The rows of the ingestion served: its write time and class, not the head row's.
@@ -656,8 +656,8 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     """`knowledge.search` with `known_as_of`: the legs of the present-time search over
     the chunks live at that time in `namespace` alone, ranked, narrowed and reranked
     with today's model and statistics. Before the page is cut, a hit is dropped when a
-    restore's record filed under the name it is stored under says its document was
-    deleted at the time asked, when its document is deleted now or has no row (a
+    restore's record says its document, stored under the name the record's label names,
+    was deleted at the time asked, when its document is deleted now or has no row (a
     document deleted since is read by address, never found by meaning), and when an
     unfinished erasure may cover it. The legs read the chunks stored under today's
     embedding model: when an ingestion under another model would have passed the same
@@ -909,7 +909,7 @@ async def _mark(
 ) -> None:
     """Set on each served hit what it says about the ingestion it serves, and today's
     title, link and date of its document. A restore that recorded no delete time marks a
-    hit stored under the name it is filed under."""
+    hit stored under the name its record's label names."""
     from server.knowledge.app import hit_documents
 
     if not top:

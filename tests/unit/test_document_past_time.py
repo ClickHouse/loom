@@ -477,6 +477,34 @@ async def test_a_restore_counts_below_precision_only_for_a_reader_served_its_rec
 
 @needs_clickhouse
 @pytest.mark.parametrize(
+    ("scope", "cut"), [(_READS_SET, True), (_NO_SHADOW, False)], ids=["shadow", "target alone"]
+)
+async def test_a_restore_read_bounds_only_the_records_of_the_names_it_reads(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope, cut: bool
+) -> None:
+    """The statement on the real `loom.audit_log`, bounded at one record: the records of
+    two documents stored in the shadow, filed under the namespace first, then one of the
+    namespace's own. Fails when the shadow's records count towards the bound, or take the
+    namespace's record's place under it, for a reader of the namespace alone, whose read
+    is not cut and still leaves out the namespace's document; or when a reader of the
+    shadow, who reads three, is not told its read was cut."""
+    _scoped(monkeypatch, scope)
+    monkeypatch.setattr(past_store, "RESTORES_BOUND", 1)
+    k_s = utc_now().replace(microsecond=0, tzinfo=None) - timedelta(hours=1)
+    ch = LocalCH(
+        ddl("audit_log"),
+        _restored("b.md", k_s, [_LABEL]),
+        _restored("f.md", k_s, [_LABEL]),
+        _restored("a.md", k_s),
+    )
+    restores = past_time._Restores(await past_store.restores_after(ORG, NS, 1000, k_s, ch=ch))
+    assert restores.cut is cut
+    if not cut:
+        assert restores.absent == {(NS, "a.md")}
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
     ("scope", "retired"),
     [(_READS_SET, 4), (_NO_SHADOW, 3), (_HIDES_REMOVAL, 1), (_UNREAD, 1), (None, 3)],
     ids=_READERS,
