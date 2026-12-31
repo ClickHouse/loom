@@ -204,9 +204,11 @@ LIMIT {{read_plus_one:UInt32}}
 # or on one the request's label scope admits (`{in_label}`, `label_scope.where_stored`),
 # each matched on the record's own row key too, so a record of another row key of the id
 # (a person's kept version) folds for no other row holding the same version number.
-# That term names no table, so it lets in no version an open publication request names,
-# which only a read of the live heads does (`label_scope.REQUESTED_TABLES`), as no history
-# read admits one. Version 0, which a build before migration 535 stores, names neither.
+# The term is rendered for the history, which names each version's writer, so a version
+# the caller wrote under a set read on their own rows alone is read as `memory.history`
+# reads it, and no version an open publication request names, which only a read of the
+# live heads lets in (`label_scope.REQUESTED_TABLES`). Version 0, which a build before
+# migration 535 stores, names neither.
 _READABLE_SQL: Final = """
   AND ((namespace, memory_id) NOT IN {apart_pairs:Array(Tuple(String, UUID))}
        OR (namespace, agent, user_id, session_id, memory_key, memory_id, reviewed_version)
@@ -264,7 +266,7 @@ async def records_of(
             "ids": sorted({a.memory_id for a in apart}),
         }
         in_label = await label_scope.where_stored(
-            extra, org=org, stored={a.namespace for a in apart}
+            extra, org=org, stored={a.namespace for a in apart}, table="loom.memory_versions"
         )
         readable = _READABLE_SQL.replace("{in_label}", in_label)
     statement = _RECORDS_SQL.replace("/*readable*/", readable)

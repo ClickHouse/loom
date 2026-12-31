@@ -1024,13 +1024,14 @@ async def _status_before(
 
 async def status_at_version(row: MemoryRow, version: int, *, ch: _CHClient | None = None) -> str:
     """The status `row`'s key held at `version` of its memory, a version the request's label
-    scope reads (that of the name's target, `label_scope.where_stored`), matched on the
-    row's own key and id: a person's kept version keeps the shared row's id at the same
-    key under the other name of the namespace. Empty for a version the history does not
-    hold or the scope leaves out. Under Postgres the journal answers first
-    (`pg_memory.status_at_version`), since ClickHouse's history may still lack a revision
-    whose publication is owed, and ClickHouse's history for a version below the journal's
-    floor."""
+    scope reads (that of the name's target, `label_scope.where_stored`, rendered for the
+    history, so a version the caller wrote under a set read on their own rows alone is
+    read too), matched on the row's own key and id: a person's kept version keeps the
+    shared row's id at the same key under the other name of the namespace. Empty for a
+    version the history does not hold or the scope leaves out. Under Postgres the journal
+    answers first (`pg_memory.status_at_version`), since ClickHouse's history may still
+    lack a revision whose publication is owed, and ClickHouse's history for a version
+    below the journal's floor."""
     key = identity_key(row)
     org, namespace, agent, user_id, session_id, memory_key = key
     if pg.enabled():
@@ -1047,7 +1048,9 @@ async def status_at_version(row: MemoryRow, version: int, *, ch: _CHClient | Non
         "id": str(row.memory_id),
         "version": int(version),
     }
-    in_label = await label_scope.where_stored(params, org=org, stored=[namespace])
+    in_label = await label_scope.where_stored(
+        params, org=org, stored=[namespace], table="loom.memory_versions"
+    )
     found = await (ch or _default_client()).query_one(
         f"""
         SELECT status FROM loom.memory_versions

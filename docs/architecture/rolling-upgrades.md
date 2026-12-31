@@ -30424,6 +30424,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_label_reached_erase.py` check N's side; the mixed-version gate does
       not check this rule.
 
+1161. **A read of heads by id and a review's history reads serve a writer their own rows
+      of a set read on those rows alone** (no migration, setting or wire field;
+      `reads.heads_by_ids`, `review_queue._heads_and_records`,
+      `decision_reviews.records_of`, `history.status_at_version`,
+      `pg_memory.status_at_version`). N renders their label conditions for their tables,
+      `loom.memory` for the heads by id on either authority and `loom.memory_versions` for
+      the history and the Postgres journal, so under a scope that reads a set on the
+      writer's own rows alone (`LabelScope.own_only`, or a set that carries items under
+      per-item `own`) the writer is served their own row: `decision.review`, the review
+      queue, `memory.instructions` and an upstream note read the writer's own head of such
+      a set by id, a review answer folds a record made on a version the writer wrote, and
+      a repeated withdraw reads that version's status. N-1 leaves those rows out of each.
+      While both serve, `decision.review` answers such a decision on N and as missing on
+      N-1, and a withdraw repeated on N-1 answers no reopen where N's answers one. Neither
+      build serves a version an open publication request lets in through these reads, nor
+      a row its caller may not read, and each stores what it decides. Nothing is stored in
+      a new form, so a rollback needs no step. `tests/unit/test_memory_label_table.py`,
+      `tests/unit/test_heads_by_ids.py`, `tests/unit/test_pg_memory_reads.py`,
+      `tests/unit/test_decision_review.py`, `tests/unit/test_decision_reviews_store.py`
+      and `tests/unit/test_review_queue.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

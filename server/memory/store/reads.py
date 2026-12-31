@@ -1011,21 +1011,33 @@ async def heads_by_ids(
     strong: bool = False,
     shared: bool = False,
 ) -> dict[str, MemoryRow]:
-    """`heads_by_ids_for_write` under the request's label scope of the namespace: the heads
-    of the namespace and of each derived shadow the scope reads (the names
-    `label_scope.key_sql` renders), less those the scope leaves out (`label_scope.admits`).
-    Each id answers with its newest head the scope admits under either name; a head of the
-    shadow keeps the shadow as its namespace. A shadow the scope reads none of is not
-    named, so an id held only there reads as absent. With `shared`, a person's kept version
-    (`label_scope.holds_kept`), which keeps the id beside the shared version and is its
-    person's own, is left out: the id answers with its newest shared head the scope
-    admits. Each head served is noted for the request's audit rows that name it
-    (`audit_label.note`). The read holds the request's store figures back by its scope
-    (`_heads_by_ids_in`)."""
-    label = await label_scope.scope(org, [namespace])
+    """`heads_by_ids_for_write` under the request's label scope of the namespace, with no
+    version an open publication request lets in (`label_scope.without_requested`): its
+    holder acts on such a version through the request, and the review queue, whose rows a
+    review acts on through this read, lists none. The heads of the namespace and of each
+    derived shadow the scope reads (the names `label_scope.key_sql` renders for
+    `loom.memory`, the shadows read on the reader's own rows alone included), less those
+    the scope leaves out (`label_scope.admits`), so the reader's own heads of a set read on
+    those rows alone are served. Each id answers with its newest head the scope admits
+    under either name; a head of the shadow keeps the shadow as its namespace. A shadow the
+    scope reads none of is not named, so an id held only there reads as absent. With
+    `shared`, a person's kept version (`label_scope.holds_kept`), which keeps the id beside
+    the shared version and is its person's own, is left out: the id answers with its
+    newest shared head the scope admits. Each head served is noted for the request's audit
+    rows that name it (`audit_label.note`). The read holds the request's store figures
+    back by its scope (`_heads_by_ids_in`)."""
+    label = await heads_by_ids_scope(org, namespace)
     return await _heads_by_ids_in(
         org, namespace, memory_ids, label, ch=ch, strong=strong, shared=shared
     )
+
+
+async def heads_by_ids_scope(org: str, namespace: str) -> LabelScope:
+    """The label scope `heads_by_ids` reads `namespace`'s heads under, on `loom.memory`:
+    the request's, with no version an open publication request lets in
+    (`label_scope.without_requested`). A caller that picks its path by the names that read
+    takes reads them under it (`label_scope.read_names` on `loom.memory`)."""
+    return label_scope.without_requested(await label_scope.scope(org, [namespace]))
 
 
 async def own_heads_by_ids(
@@ -1104,7 +1116,7 @@ async def _heads_by_ids_in(
     heads = _newest_by_id(
         row
         for row in rows
-        if label_scope.admits(row, label)
+        if label_scope.admits(row, label, table="loom.memory")
         and not (shared and label_scope.holds_kept(row.input_namespaces))
     )
     served = {given: heads[mid] for given, mid in canonical.items() if mid in heads}
@@ -1124,10 +1136,11 @@ async def _rows_by_ids(
 ) -> list[MemoryRow]:
     """The heads of every key any version of the ids of `canonical` (each spelling given ->
     its id, `_canonical_ids`) was written under in the namespaces of `label`'s key
-    (`label_scope.key_sql`, `pg_key` on Postgres), unjudged. On ClickHouse the find of
-    those keys also takes `label`'s whole condition, before version resolution: it keeps
-    every key with a version the condition admits, so a key whose versions it admits none
-    of costs the find alone, as an absent id does, and the head read judges what stays."""
+    (`label_scope.key_sql`, `pg_key` on Postgres, each rendered for `loom.memory`, as
+    `_heads_by_ids_in` judges the heads), unjudged. On ClickHouse the find of those keys
+    also takes `label`'s whole condition, before version resolution: it keeps every key
+    with a version the condition admits, so a key whose versions it admits none of costs
+    the find alone, as an absent id does, and the head read judges what stays."""
     ids = sorted(set(canonical.values()))
     if not ids:
         return []
@@ -1136,7 +1149,12 @@ async def _rows_by_ids(
             _hydrate(row) for row in await pg_memory.scoped_heads_by_ids(org, namespace, label, ids)
         ]
     params: dict[str, Any] = {}
-    names = f"{label_scope.key_sql(label, params)} AND {label_scope.namespaces_sql(label, params)}"
+    names = " AND ".join(
+        (
+            label_scope.key_sql(label, params, table="loom.memory"),
+            label_scope.namespaces_sql(label, params, table="loom.memory"),
+        )
+    )
     return await _clickhouse_rows_by_ids(org, ids, names, params, ch=ch, strong=strong)
 
 

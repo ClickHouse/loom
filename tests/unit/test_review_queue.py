@@ -715,27 +715,37 @@ async def test_a_row_the_records_read_confirmed_is_dropped(queue: _Queue) -> Non
     assert out.total == 2  # the statement's count: an upper bound
 
 
-def _reads_shadow(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The request's label scope reads set READ_SET of the namespace's derived shadow."""
+def _reads_shadow(monkeypatch: pytest.MonkeyPatch, *, own_rows: bool = False) -> None:
+    """The request's label scope reads set READ_SET of the namespace's derived shadow; with
+    `own_rows`, on the reader's own rows alone (`LabelScope.own_only`)."""
 
     async def load(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        if own_rows:
+            own_only = {naming.shadow_of(t): frozenset({READ_SET}) for t in targets or ()}
+            return label_scope.LabelScope(targets=targets, own_only=own_only, own_actor="sa:me")
         shadows = {naming.shadow_of(t): (READ_SET,) for t in targets or ()}
         return label_scope.LabelScope(targets=targets, shadows=shadows)
 
     monkeypatch.setattr(label_scope, "_loader", load)
 
 
-@pytest.mark.parametrize("shadow", [False, True], ids=["namespace", "shadow"])
+@pytest.mark.parametrize(
+    ("shadow", "own_rows"),
+    [(False, False), (True, False), (True, True)],
+    ids=["namespace", "shadow", "own-rows"],
+)
 async def test_the_wide_reads_go_in_one_round_before_the_turns(
-    queue: _Queue, monkeypatch: pytest.MonkeyPatch, shadow: bool
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch, shadow: bool, own_rows: bool
 ) -> None:
     """The budget rests on it: the six keyed reads of a page side by side, then the turns
-    around its quotes. Where the request reads a derived shadow of the namespace, the
-    review records wait for the heads, which name the version of each row it is served
-    (`_heads_and_records`); the other five still go in one round."""
+    around its quotes. Where the request reads a derived shadow of the namespace, its own
+    rows there alone too, the review records wait for the heads, which name the version of
+    each row it is served (`_heads_and_records`); the other five still go in one round.
+    Fails for the own rows when the names the queue picks by are rendered for no table,
+    which names no shadow the heads read takes."""
     wide = ("edges", "heads", "decision_records", f"facts {NS}", "writer")
     if shadow:
-        _reads_shadow(monkeypatch)
+        _reads_shadow(monkeypatch, own_rows=own_rows)
     queue.add(1)
     queue.round = {*wide, *(() if shadow else ("records",))}
     await _list()

@@ -515,6 +515,35 @@ async def test_heads_by_ids_serve_a_head_of_the_shadow_the_scope_reads(
 
 
 @pytest.mark.asyncio
+async def test_heads_by_ids_serve_the_readers_own_head_of_a_set_read_on_their_own_rows(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The request reads the shadow's set 13 on the reader's own rows alone
+    (`LabelScope.own_only`): the read names the shadow and serves the reader's own head of
+    that set, and not another writer's, as on ClickHouse. Fails when the names are rendered
+    for no table, which names no shadow and answers the reader's own head as an absent id."""
+    shadow = shadow_of("n")
+    scope = LabelScope(
+        targets=("n",), org="o", own_only={shadow: frozenset({13})}, own_actor="sa:me"
+    )
+
+    async def load(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(scope, targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    mine, theirs = sorted(str(uuid.uuid4()) for _ in range(2))
+    fake.rows = [
+        _record({**_whole_head(mid), "namespace": shadow, "label_set_id": 13, "actor": actor})
+        for mid, actor in ((mine, "sa:me"), (theirs, "sa:other"))
+    ]
+    heads = await reads.heads_by_ids("o", "n", [mine, theirs])
+    assert {mid: head.namespace for mid, head in heads.items()} == {mine: shadow}
+    _, args = fake.only()
+    assert args == ([uuid.UUID(mine), uuid.UUID(theirs)], "o", ["n", shadow])
+
+
+@pytest.mark.asyncio
 async def test_shared_heads_by_ids_leave_out_a_kept_version(
     fake: _PG, monkeypatch: pytest.MonkeyPatch
 ) -> None:

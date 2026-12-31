@@ -4050,16 +4050,17 @@ async def heads_by_ids(
 async def scoped_heads_by_ids(
     org: str, namespace: str, label: Any, memory_ids: Sequence[str]
 ) -> list[dict[str, Any]]:
-    """`heads_by_ids` under each name of `label`'s key (`label_scope.pg_key`), the scope of
-    `namespace`: the live head of each key that holds one of the ids, in the namespace and
-    in each derived shadow the scope reads, for the caller to judge by
-    `label_scope.admits`, in one statement. Every key's head is returned, as the ClickHouse
-    read returns them: a person's kept version keeps the memory's id beside the shared
-    version, under another key of the same name."""
+    """`heads_by_ids` under each name of `label`'s key (`label_scope.pg_key`, rendered for
+    `loom.memory`, whose heads these are), the scope of `namespace`: the live head of each
+    key that holds one of the ids, in the namespace and in each derived shadow the scope
+    reads, the shadows read on the reader's own rows alone included, for the caller to
+    judge by `label_scope.admits`, in one statement. Every key's head is returned, as the
+    ClickHouse read returns them: a person's kept version keeps the memory's id beside the
+    shared version, under another key of the same name."""
     if not memory_ids or pg.unstorable(org) or pg.unstorable(namespace):
         return []
     args: list[Any] = [[UUID(mid) for mid in memory_ids], org]
-    names = label_scope.pg_key(label, label_scope.binder(args))
+    names = label_scope.pg_key(label, label_scope.binder(args), table="loom.memory")
     rows = await pg.fetch(
         _counted_pick(
             "SELECT * FROM loom.memory_current "
@@ -4801,15 +4802,21 @@ async def status_before(
 async def status_at_version(key: IdentityKey, memory_id: str, version: int) -> str | None:
     """The status of the journal's revision of `key` holding `memory_id` at `version`, as
     the request's label scope reads it (that of the name's target, over the payload's row,
-    `label_scope.where_pg`); None where the journal holds no such revision the scope admits,
-    as for one below its namespace's floor, which ClickHouse's history holds."""
+    `label_scope.where_pg`), rendered as ClickHouse's history renders it, so a revision the
+    caller wrote under a set read on their own rows alone is read too; None where the
+    journal holds no such revision the scope admits, as for one below its namespace's
+    floor, which ClickHouse's history holds."""
     org, namespace, agent, user_id, session_id, memory_key = key
     if pg.unstorable([org, namespace]):
         return None
     args: list[Any] = [org, namespace, agent, user_id, session_id, memory_key]
     args += [UUID(memory_id), version]
     admitted = await label_scope.where_pg(
-        args, org=org, targets=[target_of(namespace)], row=_PAYLOAD_ROW
+        args,
+        org=org,
+        targets=[target_of(namespace)],
+        row=_PAYLOAD_ROW,
+        table="loom.memory_versions",
     )
     r = await pg.fetchrow(
         f"SELECT coalesce({_PAYLOAD_ROW}->>'status', 'active') AS status "

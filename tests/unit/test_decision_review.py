@@ -1220,6 +1220,42 @@ async def test_the_status_of_a_version_is_read_at_the_row_s_own_key(
     assert [await dr.status_at_version(r, 160) for r in (head, other)] == ["", "active"]
 
 
+# The caller's label scope of `ns` reads its shadow's set 13 on the caller's own rows alone
+# (`LabelScope.own_only`), as the writer `sa:me`.
+_OWN_ROWS = LabelScope(
+    targets=("ns",), org="o", own_only={shadow_of("ns"): frozenset({13})}, own_actor="sa:me"
+)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_status_of_the_caller_s_own_version_of_an_own_rows_set_is_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A shadow-stored decision's versions 150, which the caller wrote, and 160, which
+    another writer wrote, both rejected under a set the caller reads on their own rows
+    alone (`_OWN_ROWS`), on clickhouse-local: version 150 answers its status and version
+    160 nothing. Fails when the history's statement names no table, which renders no
+    own-row term and answers nothing for version 150 too."""
+    head, kept = await shadow_decision(monkeypatch, tmp_path)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(_OWN_ROWS, targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    ident = {"org": "o", "namespace": head.namespace, "agent": head.agent, "user_id": "-"}
+    ident |= {"session_id": "-", "memory_key": head.memory_key, "memory_id": MID}
+    content = {"memory_type": "decision", "value": VALUE, "content_sha256": SHA}
+    content |= {"label_set_id": 13, "status": "rejected"}
+    await kept.insert(
+        "loom.memory_versions",
+        [
+            {**ident, **content, "version": 150, "actor": "sa:me"},
+            {**ident, **content, "version": 160, "actor": "sa:other"},
+        ],
+    )
+    assert [await dr.status_at_version(head, v) for v in (150, 160)] == ["rejected", ""]
+
+
 @pytest.mark.parametrize(
     ("journal", "delivered", "status"),
     [("rejected", None, "rejected"), (None, {"status": "rejected"}, "rejected"), (None, None, "")],
@@ -1289,6 +1325,35 @@ async def test_under_postgres_a_version_s_status_is_read_from_the_journal_under_
     assert args[:8] == ("o", shadow, "a", "-", "-", "k", UUID(MID), 200)
     # The shadow's rows only under the set the caller reads, from the payload's row.
     assert "(payload->'row')->>'label_set_id'" in sql and [7] in args[8:]
+
+
+async def test_under_postgres_the_journal_reads_the_caller_s_own_revision_of_an_own_rows_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The journal's read of a version's status renders the own-row term as ClickHouse's
+    history does: under a scope that reads the shadow's set 13 on the caller's own rows
+    alone (`_OWN_ROWS`), the set is bound beside the caller as the writer of the payload's
+    row. Fails when the read names no table, which renders no own-row term."""
+    shadow = shadow_of("ns")
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(_OWN_ROWS, targets=targets)
+
+    async def fetchrow(sql: str, *args: Any) -> dict[str, Any] | None:
+        sent.append((sql, args))
+        return {"status": "rejected"}
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg_memory.pg, "fetchrow", fetchrow)
+    key = ("o", shadow, "a", "-", "-", "k")
+    assert await pg_memory.status_at_version(key, MID, 150) == "rejected"
+    ((sql, args),) = sent
+    sets, writer = (f"${args.index(value) + 1}" for value in ([13], "sa:me"))
+    assert (
+        f"((payload->'row')->>'label_set_id')::numeric = ANY({sets}::numeric[])"
+        f" AND (payload->'row')->>'actor' = {writer}::text)"
+    ) in sql
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

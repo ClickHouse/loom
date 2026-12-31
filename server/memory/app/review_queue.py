@@ -178,7 +178,7 @@ from server.memory.store import (
 )
 from server.memory.store import review_queue as store
 from server.memory.store.decision_proposals import Proposal
-from server.memory.store.reads import heads_by_ids
+from server.memory.store.reads import heads_by_ids, heads_by_ids_scope
 from server.memory.store.records import active_decision_records, writer_versions
 from server.memory.store.rows import MemoryRow
 from server.observability import degradations
@@ -1145,10 +1145,12 @@ async def _heads_and_records(
 ) -> tuple[dict[str, MemoryRow], decision_reviews.RecordsRead]:
     """The heads of `mids` the request reads of `namespace`, and their review records
     (`_stored_records`): read beside the heads when the request reads no derived shadow of
-    the namespace (`label_scope.read_names`, the names the heads read takes), where every
-    head is the namespace's own and folds every record of its id, and after them otherwise,
-    since a head stored in a shadow folds the records of its version alone."""
-    names = label_scope.read_names(await label_scope.scope(org, [namespace]))
+    the namespace (`label_scope.read_names` of the scope and table the heads read takes,
+    `heads_by_ids_scope`), where every head is the namespace's own and folds every record
+    of its id, and after them otherwise, since a head stored in a shadow folds the records
+    of its version alone."""
+    scope = await heads_by_ids_scope(org, namespace)
+    names = label_scope.read_names(scope, table="loom.memory")
     if not any(map(is_shadow, names)):
         pairs = [(namespace, mid) for mid in mids]
         return await asyncio.gather(

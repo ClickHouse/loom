@@ -179,8 +179,10 @@ LISTED = NO_TABLE | {
 # another read fetched, with the table those rows are of: `memory.instructions` reads its
 # refs by the names the locate reads and judges each located head and cited memory, a
 # finding's evidence keeps the samples whose head the Postgres authority holds, a read of
-# the past judges the version that decides a key and today's Postgres heads, and the
-# upstream ladder judges each version it lists and each Postgres head beside it.
+# the past judges the version that decides a key and today's Postgres heads, the upstream
+# ladder judges each version it lists and each Postgres head beside it, a read of heads by
+# id renders the condition its locate runs and judges each head it fetched, and the review
+# queue picks its records' read by the names that heads read takes.
 HANDED: dict[str, str] = {
     "server.memory.app.finding_evidence:keys_held": "loom.memory",
     "server.memory.app.instructions_plan:read_refs": "loom.memory",
@@ -188,7 +190,10 @@ HANDED: dict[str, str] = {
     "server.memory.app.instructions_plan:read_heads": "loom.memory",
     "server.memory.app.instructions_plan:read_moved": "loom.memory",
     "server.memory.app.past_time:judge": "loom.memory_versions",
+    "server.memory.app.review_queue:_heads_and_records": "loom.memory",
     "server.memory.store.past_time:rows_today": "loom.memory",
+    "server.memory.store.reads:_heads_by_ids_in": "loom.memory",
+    "server.memory.store.reads:_rows_by_ids": "loom.memory",
     "server.memory.store.upstream_reads:_ladder": "loom.memory_versions",
     "server.memory.store.upstream_reads:pg_head_versions": "loom.memory",
 }

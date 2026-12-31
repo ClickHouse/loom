@@ -834,9 +834,14 @@ A Postgres head read puts `where_pg` beside its other terms, the search reads of
 (`live_versions`, `chunk_heads`, `parent_heads`, `duplicate_status`, `usage_rows`)
 included; a read that loads heads by id or by key and filters them in Python
 (`heads_by_ids`, the conflict check's peer heads) applies `admits` to each head.
-`heads_by_ids` reads each id under the names `key_sql` renders for the scope, the
-namespace and each shadow the scope reads, and serves a head under the name it is stored
-in; `heads_by_ids_for_write` reads the namespace alone. So a plan of `instructions` names
+`heads_by_ids` reads each id under the names `key_sql` renders for the scope on
+`loom.memory`, the namespace and each shadow the scope reads, a shadow it reads on the
+reader's own rows alone included, judges each head on that table too, so it serves the
+reader's own head of such a set, and serves a head under the name it is stored in. Its
+scope holds no version an open publication request lets in (`heads_by_ids_scope`): the
+review queue, whose rows `decision.review` acts on through this read, lists none, and the
+queue picks how it reads a page's review records by the names that scope reads.
+`heads_by_ids_for_write` reads the namespace alone. So a plan of `instructions` names
 a memory given by its full id that only a shadow the request reads holds, and an upstream
 note names a successor stored there. On ClickHouse the statement that finds each id's keys
 takes the whole condition (`namespaces_sql`) beside those names, as a filter before the
@@ -4184,12 +4189,15 @@ and `fill` refuses such a read on a table that names its writer without that pla
 of one of those tables that names none reads fewer rows than the caller may read, never
 more. The history (`loom.memory_versions`) names each version's writer as the heads do, so
 its reads render the own term too and judge each version by its own writer:
-`memory.history`, the reads at another time and `memory.changes`, the upstream ladder, and
-a search at another time, whose as-of set, words leg and vector legs read the reader's own
-rows as today's legs do. The vector leg at another time ranks today's search documents, so
-it judges a key by its current head's writer, as by its current head's label set: it may
-miss a version the reader wrote under a key another writer now heads, which the words leg
-still finds. The sets a reader's own rows hold are loaded from `loom.memory`
+`memory.history`, the reads at another time and `memory.changes`, the upstream ladder, a
+search at another time, whose as-of set, words leg and vector legs read the reader's own
+rows as today's legs do, and a review's reads of a shadow-stored decision's history: the
+versions its review records fold on (`decision_reviews.records_of`) and the status of the
+version a withdraw names (`history.status_at_version`, and under Postgres the journal's
+revision, judged by the writer its payload's row names). The vector leg at another time
+ranks today's search documents, so it judges a key by its current head's writer, as by its
+current head's label set: it may miss a version the reader wrote under a key another writer
+now heads, which the words leg still finds. The sets a reader's own rows hold are loaded from `loom.memory`
 (`namespace_labels._holding_own_rows`), so a set that only versions a merge has since
 replaced held is not loaded, and the history's versions under it are not served to their
 writer. Where the namespace's history starts and whether a time is before it are read
@@ -4215,10 +4223,11 @@ labelled output cites; and the consolidation candidates, read under per-item `no
 no own term renders. It lists each helper that renders for another table than its caller's
 read with each read that calls it, so a new caller is checked, and a function that renders
 a condition another function's statement runs, or judges rows another read fetched
-(`admits`), with the table it renders for. It does not see any other such function, nor a
-helper called as a method (`self._x()`), which its call graph does not resolve. An answer
-that could not be verified, a check that fails and a process with no check installed admit
-nothing, and an unverified answer marks the reply the server's. A request loads at most
+(`admits`), as a read of heads by id does, with the table it renders for. It does not see
+any other such function, nor a helper called as a method (`self._x()`), which its call
+graph does not resolve. An answer that could not be verified, a check that fails and a
+process with no check installed admit nothing, and an unverified answer marks the reply
+the server's. A request loads at most
 `LABEL_ITEM_ROWS_LOADED_MAX` (20,000) item rows for the rows it serves, and checks only
 the items it loaded: in order, a set it has not loaded
 counts its `item_count` once its load succeeds and one it loaded counts nothing, and a set

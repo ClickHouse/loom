@@ -257,6 +257,41 @@ async def test_a_hidden_head_of_the_shadow_reads_as_an_absent_id(
     assert (ch.statements, ch.params) == (absent.statements, absent.params)
 
 
+async def test_the_reader_s_own_head_of_a_set_read_on_their_own_rows_is_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The request reads the shadow's set 13 on the reader's own rows alone
+    (`LabelScope.own_only`) and holds an open publication request for a version of set 9:
+    the reader's own head of set 13 is served, while another writer's head of that set and
+    the requested version are not, as the review queue lists neither. Fails when the read
+    names no table, which names no shadow and answers the reader's own head as an absent
+    id, or when it lets in the requested version."""
+    mine, theirs, asked = _ids(3)
+    sha = "a" * 64
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(
+            targets=targets,
+            org="o",
+            own_only={SHADOW: frozenset({13})},
+            own_actor="sa:me",
+            requested={SHADOW: (label_scope.RequestedRow(asked, 9, sha, "n"),)},
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    ch = _Memory(
+        [
+            _row(mine, "k0", 1, namespace=SHADOW, label_set_id=13, actor="sa:me"),
+            _row(theirs, "k1", 1, namespace=SHADOW, label_set_id=13, actor="sa:other"),
+            _row(asked, "k2", 1, namespace=SHADOW, label_set_id=9, content_sha256=sha),
+        ]
+    )
+    heads = await reads.heads_by_ids("o", "n", [mine, theirs, asked], ch=ch)
+    assert {mid: h.namespace for mid, h in heads.items()} == {mine: SHADOW}
+    assert ch.params[0]["lk_n"] == ["n", SHADOW] and ch.params[0]["ls_o"] == "sa:me"
+    assert "actor = {ls_o:String}" in ch.statements[0]
+
+
 async def test_own_heads_read_no_shadow_and_shared_heads_keep_each_names_head(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
