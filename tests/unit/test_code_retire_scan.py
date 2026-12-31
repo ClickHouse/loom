@@ -1,12 +1,17 @@
 """The retirement step scans the live file rows in ordered pages of `path`, checks the
 pass budget before each page, and saves the last path it scanned in the namespace's
-state, so a namespace larger than one pass's budget is covered across passes."""
+state, so a namespace larger than one pass's budget is covered across passes. Past its last
+page it retires the facet rows of paths with no live file row and the rows a file past the
+size cap kept from before its error row, under sequential and decision reads, before it
+records its done time."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -15,9 +20,12 @@ from server.code.app.index import ingest_pass as w
 from server.code.app.index import pass_budget as ingest_budget
 from server.code.app.index import reconcile
 from server.code.app.index.dependents import OWED_KEY
+from server.code.app.index.ingest_stats import SKIPPED
+from server.core import ch
+from server.embedding import embedder
 from server.llm import customer
 from server.settings import settings
-from tests.unit.code_fixtures import repo_config
+from tests.unit.code_fixtures import deadline_error, repo_config
 
 PAGE = 3
 _REAL_RESOLVE = reconcile.resolve_owed_dependents  # the autouse fixture replaces it
@@ -39,6 +47,18 @@ class _Repo:
         self.refuses: set[str] = set()  # paths whose tombstone write fails
         self.owed: dict[str, Any] = {}  # the owed dependents record
         self.state_reads = 0
+        # Each facet table's live rows of paths with no live file row, by path
+        self.orphans: dict[str, dict[str, list[dict[str, Any]]]] = {
+            "code_test_facets": {},
+            "code_contract_facets": {},
+        }
+        # The live file rows that record the size cap, and the kinds of live row each holds
+        self.oversize: dict[str, set[str]] = {}
+        self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
+        # Each orphan or oversize read: what it asked, and whether it ran under sequential
+        # and decision reads
+        self.asked: list[tuple[Any, ...]] = []
+        self.calls: list[tuple[str, Any]] = []  # the oversize step's calls, in order
 
     async def live_paths_page(self, org: str, ns: str, after: str, limit: int) -> list[str]:
         assert (org, ns) == ("o", "code-a") and limit == PAGE
@@ -58,6 +78,41 @@ class _Repo:
         if self.owed:
             out[OWED_KEY] = {"value": "", "detail": json.dumps({"paths": self.owed})}
         return out
+
+    def _read(self, *what: Any) -> None:
+        self.asked.append((*what, ch.sequential_reads_active(), ch.decision_reads_var.get()))
+
+    async def orphan_paths(
+        self, org: str, ns: str, table: str, grace_s: int, limit: int
+    ) -> list[str]:
+        self._read(table, grace_s, limit)
+        return sorted(p for p, rows in self.orphans[table].items() if rows)[:limit]
+
+    async def live_facets_for_paths(
+        self, org: str, ns: str, paths: list[str]
+    ) -> dict[str, list[dict[str, Any]]]:
+        return {p: list(self.orphans["code_test_facets"].get(p, [])) for p in paths}
+
+    async def live_contracts_for_paths(
+        self, org: str, ns: str, paths: list[str]
+    ) -> dict[str, list[dict[str, Any]]]:
+        return {p: list(self.orphans["code_contract_facets"].get(p, [])) for p in paths}
+
+    @staticmethod
+    def tombstone_of(table: str, row: dict[str, Any]) -> dict[str, Any]:
+        return {**row, "tombstoned_at": "now"}
+
+    async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
+        self.inserted.append((table, rows))
+        for r in rows:
+            live = self.orphans[table][r["path"]]
+            live.remove({**r, "tombstoned_at": None})
+
+    async def oversize_leftover_paths(
+        self, org: str, ns: str, model: str, prefix: str, grace_s: int, limit: int
+    ) -> list[str]:
+        self._read("oversize", model, prefix, grace_s, limit)
+        return sorted(p for p, held in self.oversize.items() if held)[:limit]
 
 
 class _Checks:
@@ -79,8 +134,15 @@ def _wired(monkeypatch: pytest.MonkeyPatch) -> None:
     async def scope(cfg: Any, head: str) -> Any:
         return lambda path: "refused" not in path
 
-    async def tombstone(repo: _Repo, cfg: Any, head: str, paths: list[str]) -> list[Any]:
+    async def tombstone(
+        repo: _Repo, cfg: Any, head: str, paths: list[str], *, keep_file_row: bool = False
+    ) -> list[Any]:
         ok = [p for p in paths if p not in repo.refuses]  # a failure is logged, not returned
+        if keep_file_row:  # an oversize file: its other rows go, its error row stays
+            repo.calls.append(("tombstone", list(paths)))
+            for p in ok:
+                repo.oversize[p] = set()
+            return ok
         repo.live -= set(ok)
         repo.tombstoned += ok
         return ok
@@ -93,6 +155,7 @@ def _wired(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", PAGE)
     monkeypatch.setattr(reconcile, "owe_dependents", nothing)
     monkeypatch.setattr(reconcile, "resolve_owed_dependents", nothing)
+    monkeypatch.setattr(embedder, "get_embedder", lambda: SimpleNamespace(model_name="m"))
 
 
 def _pass(
@@ -137,7 +200,8 @@ def test_a_completed_scan_starts_again_from_the_beginning_once_the_interval_pass
     _pass(repo, pages=5)
     assert repo.pages == ["", "src/f02.py"] and repo.tombstoned == []  # not due yet
     repo.state[w._RETIRE_DONE_KEY] = "0"  # the interval has passed
-    again = _pass(repo, pages=5)
+    # the checks before three pages and a batch, then the orphan step's two budget checks
+    again = _pass(repo, pages=6)
     assert repo.pages[2] == "" and repo.tombstoned == ["src/a_refused.py"]
     assert not again.partial
 
@@ -410,7 +474,7 @@ def test_a_failed_dependents_retry_of_the_scan_fails_the_ingest_tier_with_its_ki
     from server.code.domain.index import tier_health
 
     async def times_out(*a: Any, **k: Any) -> None:
-        raise TimeoutError("read")
+        raise deadline_error("read")
 
     monkeypatch.setattr(reconcile, "resolve_owed_dependents", times_out)
     repo = _Repo(_live(8), {w._RETIRE_DONE_KEY: str(int(time.time()))})
@@ -420,3 +484,152 @@ def test_a_failed_dependents_retry_of_the_scan_fails_the_ingest_tier_with_its_ki
     error = result.tier_outcomes[("o", "code-a", "ingest")]
     assert error.startswith("retire: dependents: ")
     assert tier_health.classify(error) == "timeout"
+
+
+# ---------------------------------------------------------------- rows an earlier build left
+
+
+def _facet(path: str, name: str, confidence: float = 1.0) -> dict[str, Any]:
+    return {"path": path, "name": name, "confidence": confidence, "tombstoned_at": None}
+
+
+def test_a_completed_scan_retires_the_facet_rows_of_paths_with_no_file_row(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """gone.py was deleted while a build that left its test facets and contract facts
+    served: the folder dialect row among them, and no live file row."""
+    caplog.set_level(logging.INFO, logger="loom.workers.code_ingest")
+    monkeypatch.setattr(settings, "code_ingest_max_pass_seconds", 900)
+    repo = _Repo(_live(2))
+    repo.orphans["code_test_facets"]["gone.py"] = [
+        _facet("gone.py", "env_var:ALPHA_MODE"),
+        _facet("gone.py", "dialect:clickhouse", 0.5),
+    ]
+    repo.orphans["code_contract_facets"]["gone.py"] = [_facet("gone.py", "GET /v1/alpha")]
+    result = _pass(repo, pages=5)
+    assert repo.orphans == {
+        "code_test_facets": {"gone.py": []},
+        "code_contract_facets": {"gone.py": []},
+    }
+    assert [table for table, _rows in repo.inserted] == ["code_test_facets", "code_contract_facets"]
+    tables = ("code_test_facets", "code_contract_facets")
+    assert repo.asked[:2] == [(table, 1800, PAGE, True, True) for table in tables]
+    assert repo.state[w._RETIRE_DONE_KEY] and not repo.state.get(w._RETIRE_SCAN_KEY)
+    assert not result.partial
+    assert "retired the facet rows of 1 path(s) with no file row" in caplog.text
+
+
+def test_a_completed_scan_retires_the_rows_an_oversize_file_kept_and_keeps_its_error_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """big.json still holds a chunk of its earlier content and gen.pb.go a symbol; the
+    rows of empty.json's earlier content are gone already."""
+
+    async def owe(repo: _Repo, cfg: Any, owed: dict[str, Any], paths: list[str], *, sha: str):
+        assert sha == "h"
+        repo.calls.append(("owe", list(paths)))
+        owed.update({p: [] for p in paths})
+
+    async def settle(repo: _Repo, cfg: Any, head: str, owed: Any, **k: Any) -> None:
+        repo.calls.append(("settle", (sorted(owed), k["at_head"])))
+
+    monkeypatch.setattr(settings, "code_ingest_max_pass_seconds", 900)
+    monkeypatch.setattr(reconcile, "owe_dependents", owe)
+    monkeypatch.setattr(reconcile, "resolve_owed_dependents", settle)
+    oversize = ["big.json", "empty.json", "gen.pb.go"]
+    repo = _Repo([*oversize, *_live(2)])
+    repo.oversize = {"big.json": {"chunk"}, "empty.json": set(), "gen.pb.go": {"symbol"}}
+    _pass(repo)
+    kept = ["big.json", "gen.pb.go"]
+    assert repo.calls == [
+        ("owe", kept),
+        ("tombstone", kept),  # their file rows kept; empty.json costs no tombstone
+        ("settle", (kept, True)),
+    ]
+    assert repo.oversize == dict.fromkeys(oversize, set()) and set(oversize) <= repo.live
+    assert repo.asked[2:] == [("oversize", "m", f"{SKIPPED}: ", 1800, PAGE, True, True)]
+    assert repo.state[w._RETIRE_DONE_KEY] and not repo.state.get(w._RETIRE_SCAN_KEY)
+
+
+def test_an_orphan_step_cut_short_keeps_the_scan_at_its_last_path() -> None:
+    # The facet read answers PAGE paths: there may be more, and the oversize read waits
+    repo = _Repo(_live(2))
+    repo.orphans["code_test_facets"] = {
+        f"gone{i}.py": [_facet(f"gone{i}.py", "x")] for i in range(4)
+    }
+    _pass(repo)
+    assert [what[0] for what in repo.asked] == ["code_test_facets", "code_contract_facets"]
+    assert repo.state[w._RETIRE_SCAN_KEY] == "src/f01.py" and w._RETIRE_DONE_KEY not in repo.state
+    _pass(repo)  # one empty page past the last path, then the step again
+    assert repo.pages == ["", "src/f01.py"]
+    assert all(not rows for rows in repo.orphans["code_test_facets"].values())
+    assert [what[0] for what in repo.asked[2:]] == [
+        "code_test_facets",
+        "code_contract_facets",
+        "oversize",
+    ]
+    assert repo.state[w._RETIRE_SCAN_KEY] == "" and repo.state[w._RETIRE_DONE_KEY]
+
+    # The oversize read finds PAGE files that still hold rows
+    big = [f"big{i}.json" for i in range(PAGE + 1)]
+    repo = _Repo([*big, *_live(2)])
+    repo.oversize = {p: {"chunk"} for p in big}
+    _pass(repo)
+    assert repo.calls == [("tombstone", big[:PAGE])]
+    assert repo.state[w._RETIRE_SCAN_KEY] == "src/f01.py" and w._RETIRE_DONE_KEY not in repo.state
+    _pass(repo)
+    assert repo.calls[1:] == [("tombstone", big[PAGE:])]
+    assert repo.state[w._RETIRE_SCAN_KEY] == "" and repo.state[w._RETIRE_DONE_KEY]
+
+
+@pytest.mark.parametrize(
+    ("checks", "where", "reads"),
+    [
+        (1, "retire@orphans", []),  # the check before the page passes, the next one not
+        (2, "retire@oversize", ["code_test_facets", "code_contract_facets"]),
+    ],
+)
+def test_a_spent_budget_cuts_the_orphan_step_before_its_next_read(
+    checks: int, where: str, reads: list[str]
+) -> None:
+    repo = _Repo(_live(2))
+    cut = _pass(repo, pages=checks)
+    assert cut.partial and f"code-a:{where}" in cut.cuts["walk"]
+    assert [what[0] for what in repo.asked] == reads
+    assert repo.state[w._RETIRE_SCAN_KEY] == "src/f01.py" and w._RETIRE_DONE_KEY not in repo.state
+    _pass(repo, pages=5)
+    assert repo.pages == ["", "src/f01.py"]
+    assert repo.state[w._RETIRE_SCAN_KEY] == "" and repo.state[w._RETIRE_DONE_KEY]
+
+
+def test_a_failed_oversize_tombstone_is_recorded_and_does_not_hold_the_scan() -> None:
+    big = [f"big{i}.json" for i in range(PAGE)]
+    repo = _Repo([*big, *_live(2)])
+    repo.oversize = {p: {"chunk"} for p in big}
+    repo.refuses = {"big1.json"}
+    _pass(repo, errors=[f"o/code-a: retire: orphans: 1 of {PAGE} tombstones failed"])
+    assert repo.calls == [("tombstone", big)]
+    # The read came back full, but a failed tombstone does not count toward the cap: the
+    # scan completes, and the next scan retries the path.
+    assert repo.oversize["big1.json"] == {"chunk"}
+    assert repo.state[w._RETIRE_DONE_KEY] and not repo.state.get(w._RETIRE_SCAN_KEY)
+
+
+def test_a_failed_orphan_read_is_recorded_and_the_scan_completes() -> None:
+    from server.code.domain.index import tier_health
+
+    async def times_out(*a: Any, **k: Any) -> list[str]:
+        raise deadline_error("read")
+
+    repo = _Repo(_live(2))
+    repo.orphan_paths = times_out  # type: ignore[method-assign]
+    result = _pass(
+        repo,
+        errors=[
+            "o/code-a: retire: orphans: BackendTimeoutError: "
+            "BACKEND_TIMEOUT: ClickHouse read statement exceeded 30 s"
+        ],
+    )
+    error = result.tier_outcomes[("o", "code-a", "ingest")]
+    assert error.startswith("retire: orphans: ") and tier_health.classify(error) == "timeout"
+    assert repo.state[w._RETIRE_DONE_KEY] and not repo.state.get(w._RETIRE_SCAN_KEY)

@@ -30,7 +30,6 @@ import {
   planeEnabled,
   postBoundedResult,
   readStdinJson,
-  redactHead,
   resolveScope,
   resolveServerUrl,
   resolveToken,
@@ -41,7 +40,7 @@ import {
   userRowText,
 } from "../lib/loom-client.mjs";
 import { appendCited, dispatchFlush } from "../lib/flush-job.mjs";
-import { readRecording } from "../lib/recording.mjs";
+import { readRecording, recordingHead } from "../lib/recording.mjs";
 import { derivationOf, derivationRefusedIn, runCitation } from "../lib/run-citation.mjs";
 import {
   isSwitchRow,
@@ -185,7 +184,7 @@ function fromEvents(payload, sessionId, scope, view, citation) {
     msg_id: `${sessionId}-j${r.i}`,
     role: r.role,
     // Redact before the cut, so a clipped secret cannot slip past its pattern.
-    content: truncate(redactHead(r.content, MAX_CONTENT, token), MAX_CONTENT),
+    content: truncate(recordingHead(r.content, MAX_CONTENT, token), MAX_CONTENT),
   }));
   dispatch(appends, cursorFile, advanceTo, sessionId, citation);
   return true;
@@ -260,7 +259,7 @@ async function main() {
     ...fields,
     msg_id: turn.msg_id,
     role: turn.role,
-    content: truncate(redactHead(turn.content, MAX_CONTENT, token), MAX_CONTENT),
+    content: truncate(recordingHead(turn.content, MAX_CONTENT, token), MAX_CONTENT),
   }));
 
   // A Stop can carry many turns, each its own conversation.append sent in

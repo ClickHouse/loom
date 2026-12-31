@@ -1,6 +1,6 @@
 {
   "name": "@clickhouse/loom-lite",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "Run ClickHouse Loom Lite on embedded chDB for one user, including its dashboard, HTTP API and MCP server.",
   "license": "Apache-2.0",
   "repository": {
