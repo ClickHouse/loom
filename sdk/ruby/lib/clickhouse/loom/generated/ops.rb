@@ -109,7 +109,7 @@ module ClickHouse
         "collection.document_rules_set" => OpSpec.new("collection.document_rules_set", "collection", "document_rules_set", true, false, "admin", "experimental", %w[org namespace document_review protected_prefixes document_auto_anchors document_repo client_channel].freeze, %w[org namespace].freeze),
         "collection.list" => OpSpec.new("collection.list", "collection", "list", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org limit include_document_counts cursor include_per_item].freeze, %w[org].freeze),
         "collection.move" => OpSpec.new("collection.move", "collection", "move", true, false, "admin", "experimental", %w[org namespace parent].freeze, %w[org namespace].freeze),
-        "collection.settings_set" => OpSpec.new("collection.settings_set", "collection", "settings_set", true, false, "admin", "experimental", %w[org namespace archived_on preferred_namespaces archived_down_rank_factor decision_categories mine_uploads assistant_default_namespaces attribution_opt_out_add attribution_opt_out_remove facet_person_grouping dry_run preview_sha256 default_label working_for declassify_role label_person_writes recall_per_item bulk_per_item declassify_review].freeze, %w[org namespace].freeze),
+        "collection.settings_set" => OpSpec.new("collection.settings_set", "collection", "settings_set", true, false, "admin", "experimental", %w[org namespace archived_on preferred_namespaces archived_down_rank_factor decision_categories mine_uploads embedding_route_host assistant_default_namespaces attribution_opt_out_add attribution_opt_out_remove facet_person_grouping dry_run preview_sha256 default_label working_for declassify_role label_person_writes recall_per_item bulk_per_item declassify_review].freeze, %w[org namespace].freeze),
         "compliance.export" => OpSpec.new("compliance.export", "compliance", "export", true, false, "org_admin", "experimental", %w[org since until sections read_rows].freeze, %w[org since until].freeze, false),
         "conflicts.allowlist_list" => OpSpec.new("conflicts.allowlist_list", "conflicts", "allowlist_list", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace limit include_per_item].freeze, %w[org namespace].freeze),
         "conflicts.allowlist_remove" => OpSpec.new("conflicts.allowlist_remove", "conflicts", "allowlist_remove", true, false, "admin", "experimental", %w[org namespace memory_key_a memory_key_b removed_by reason].freeze, %w[org namespace memory_key_a memory_key_b].freeze),
@@ -487,7 +487,7 @@ module ClickHouse
         "namespace.mark_seen" => OpSpec.new("namespace.mark_seen", "namespace", "mark_seen", true, false, "viewer", "experimental", %w[org namespace subject].freeze, %w[org namespace].freeze),
         "namespace.ontology_verbs" => OpSpec.new("namespace.ontology_verbs", "namespace", "ontology_verbs", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace limit stored_form_of include_per_item].freeze, %w[org namespace].freeze),
         "namespace.plan_ontology" => OpSpec.new("namespace.plan_ontology", "namespace", "plan_ontology", true, true, "viewer", "experimental", %w[audience org namespace document starter format base mode prune take_file keep_loom only retarget source commit keep_source on_refusal status reply_chars include_per_item].freeze, %w[org namespace].freeze),
-        "namespace.register" => OpSpec.new("namespace.register", "namespace", "register", true, false, "viewer", "stable", %w[org namespace owner_email expected_owner_email description kind tags classification traffic_class active conversation_logging_enabled capture_generation_io coverage_sweep user_corrections link_suggestions consolidation_enabled daily_cost_cap_usd daily_user_cost_cap_usd budget_alert_inbox reminder_inbox conflict_threshold retention_days warm_days visibility requires_approval join_policy retrieval_defaults rerank_endpoint rerank_prompt_template classify_endpoint classify_prompt_template tag_registry default_conflict_policy captured_conflict_policy captured_conflict_confidence document_repo document_auto_anchors protected_prefixes document_review proposal_policy code_change_policy curator_mode review_policy writer_proposals memory_protection clean_up_auto archived_on preferred_namespaces archived_down_rank_factor decision_categories mine_uploads assistant_default_namespaces attribution_opt_out_add attribution_opt_out_remove facet_person_grouping dry_run preview_sha256 default_label working_for declassify_role label_person_writes declassify_review].freeze, %w[org namespace owner_email].freeze),
+        "namespace.register" => OpSpec.new("namespace.register", "namespace", "register", true, false, "viewer", "stable", %w[org namespace owner_email expected_owner_email description kind tags classification traffic_class active conversation_logging_enabled capture_generation_io coverage_sweep user_corrections link_suggestions consolidation_enabled daily_cost_cap_usd daily_user_cost_cap_usd budget_alert_inbox reminder_inbox conflict_threshold retention_days warm_days visibility requires_approval join_policy retrieval_defaults rerank_endpoint rerank_prompt_template classify_endpoint classify_prompt_template tag_registry default_conflict_policy captured_conflict_policy captured_conflict_confidence document_repo document_auto_anchors protected_prefixes document_review proposal_policy code_change_policy curator_mode review_policy writer_proposals memory_protection clean_up_auto archived_on preferred_namespaces archived_down_rank_factor decision_categories mine_uploads embedding_route_host assistant_default_namespaces attribution_opt_out_add attribution_opt_out_remove facet_person_grouping dry_run preview_sha256 default_label working_for declassify_role label_person_writes declassify_review].freeze, %w[org namespace owner_email].freeze),
         "namespace.register_category" => OpSpec.new("namespace.register_category", "namespace", "register_category", false, false, "writer", "experimental", %w[org namespace name description summary if_match_sha256].freeze, %w[org namespace name].freeze),
         "namespace.register_ontology" => OpSpec.new("namespace.register_ontology", "namespace", "register_ontology", true, false, "admin", "stable", %w[audience org namespace kind name description usage_notes code_refs transitive status cardinality inverse direction authority_class from_types to_types attributes aliases entity parent_type derived if_match_sha256 if_match_inherited_sha256 include_per_item].freeze, %w[org namespace kind name].freeze),
         "namespace.remove_category" => OpSpec.new("namespace.remove_category", "namespace", "remove_category", true, false, "writer", "experimental", %w[org namespace name if_match_sha256].freeze, %w[org namespace name if_match_sha256].freeze),
@@ -520,6 +520,7 @@ module ClickHouse
         "org.domain.list" => OpSpec.new("org.domain.list", "org", "domain_list", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.domain.remove" => OpSpec.new("org.domain.remove", "org", "domain_remove", true, false, "org_admin", "experimental", %w[org domain].freeze, %w[org domain].freeze),
         "org.domain.verify" => OpSpec.new("org.domain.verify", "org", "domain_verify", true, false, "org_admin", "experimental", %w[org domain].freeze, %w[org domain].freeze),
+        "org.embedding_endpoint" => OpSpec.new("org.embedding_endpoint", "org", "embedding_endpoint", true, false, "org_admin", "experimental", %w[audience org role include_per_item].freeze, %w[org].freeze),
         "org.export_ontology" => OpSpec.new("org.export_ontology", "org", "export_ontology", true, false, "org_admin", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org format with_meta include_per_item].freeze, %w[org].freeze),
         "org.get" => OpSpec.new("org.get", "org", "get", true, false, "platform_admin", "experimental", %w[name].freeze, %w[name].freeze),
         "org.identity_source" => OpSpec.new("org.identity_source", "org", "identity_source", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
@@ -538,6 +539,7 @@ module ClickHouse
         "org.retention" => OpSpec.new("org.retention", "org", "retention", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.scim.issue" => OpSpec.new("org.scim.issue", "org", "scim_issue", false, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze, false),
         "org.scim.revoke" => OpSpec.new("org.scim.revoke", "org", "scim_revoke", true, false, "org_admin", "experimental", %w[org token_id].freeze, %w[org].freeze),
+        "org.set_embedding_endpoint" => OpSpec.new("org.set_embedding_endpoint", "org", "set_embedding_endpoint", true, false, "org_admin", "experimental", %w[audience org role base_url api_key fallback_to_deployment concurrency include_per_item].freeze, %w[org].freeze),
         "org.set_identity_source" => OpSpec.new("org.set_identity_source", "org", "set_identity_source", true, false, "org_admin", "experimental", %w[org namespace name clear].freeze, %w[org].freeze),
         "org.set_inherited_ontology" => OpSpec.new("org.set_inherited_ontology", "org", "set_inherited_ontology", true, false, "org_admin", "experimental", %w[audience org kind name action if_match_sha256 dry_run include_per_item].freeze, %w[org kind name action].freeze),
         "org.set_model_calls" => OpSpec.new("org.set_model_calls", "org", "set_model_calls", true, false, "org_admin", "experimental", %w[audience org enabled reason include_per_item].freeze, %w[org enabled].freeze),
@@ -701,7 +703,7 @@ module ClickHouse
         "code.review_brief" => { "order" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "code.repo.set_documents" => { "auto_anchor_exclude" => "", "auto_anchors" => "", "body_marks" => "", "description" => "card", "item_descriptions" => "card", "tags" => "card", "audience" => "audience" }.freeze,
         "code.repo.set_pr_decisions" => { "read_back" => "read_back" }.freeze,
-        "collection.settings_set" => { "assistant_default_namespaces" => "", "attribution_opt_out_add" => "", "attribution_opt_out_remove" => "", "bulk_per_item" => "bulk_per_item", "decision_categories" => "", "declassify_review" => "", "declassify_role" => "", "default_label" => "", "dry_run" => "", "facet_person_grouping" => "", "label_person_writes" => "label_person_writes", "mine_uploads" => "", "recall_per_item" => "recall_per_item", "working_for" => "" }.freeze,
+        "collection.settings_set" => { "assistant_default_namespaces" => "", "attribution_opt_out_add" => "", "attribution_opt_out_remove" => "", "bulk_per_item" => "bulk_per_item", "decision_categories" => "", "declassify_review" => "", "declassify_role" => "", "default_label" => "", "dry_run" => "", "embedding_route_host" => "", "facet_person_grouping" => "", "label_person_writes" => "label_person_writes", "mine_uploads" => "", "recall_per_item" => "recall_per_item", "working_for" => "" }.freeze,
         "conversation.append" => { "per_item_outcome" => "" }.freeze,
         "conversation.import" => { "per_item_outcome" => "" }.freeze,
         "conversation.save_message" => { "per_item_outcome" => "" }.freeze,
@@ -719,7 +721,7 @@ module ClickHouse
         "grants.create" => { "field_classes" => "" }.freeze,
         "grants.revoke" => { "dry_run" => "dry_run" }.freeze,
         "insights.query" => { "doc_sets" => "doc_sets", "audience" => "audience", "include_per_item" => "", "limit" => "", "reply_chars" => "", "sql" => "" }.freeze,
-        "namespace.register" => { "archived_down_rank_factor" => "", "archived_on" => "", "assistant_default_namespaces" => "", "attribution_opt_out_add" => "", "attribution_opt_out_remove" => "", "classification" => "classification", "clean_up_auto" => "", "decision_categories" => "", "declassify_review" => "", "declassify_role" => "", "default_label" => "", "document_auto_anchors" => "document_rules", "document_repo" => "document_rules", "document_review" => "document_rules", "dry_run" => "", "facet_person_grouping" => "", "label_person_writes" => "label_person_writes", "link_suggestions" => "", "memory_protection" => "memory_protection", "mine_uploads" => "", "writer_proposals" => "writer_proposals", "preferred_namespaces" => "", "protected_prefixes" => "document_rules", "working_for" => "" }.freeze,
+        "namespace.register" => { "archived_down_rank_factor" => "", "archived_on" => "", "assistant_default_namespaces" => "", "attribution_opt_out_add" => "", "attribution_opt_out_remove" => "", "classification" => "classification", "clean_up_auto" => "", "decision_categories" => "", "declassify_review" => "", "declassify_role" => "", "default_label" => "", "document_auto_anchors" => "document_rules", "document_repo" => "document_rules", "document_review" => "document_rules", "dry_run" => "", "embedding_route_host" => "", "facet_person_grouping" => "", "label_person_writes" => "label_person_writes", "link_suggestions" => "", "memory_protection" => "memory_protection", "mine_uploads" => "", "writer_proposals" => "writer_proposals", "preferred_namespaces" => "", "protected_prefixes" => "document_rules", "working_for" => "" }.freeze,
         "namespace.list_mine" => { "include_review_counts" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "namespace.register_ontology" => { "code_refs" => "", "if_match_inherited_sha256" => "", "if_match_sha256" => "", "parent_type" => "", "transitive" => "", "usage_notes" => "", "audience" => "audience" }.freeze,
         "namespace.set_inherited_ontology" => { "if_match_inherited_sha256" => "", "audience" => "audience" }.freeze,
@@ -4660,6 +4662,12 @@ module ClickHouse
           call_op("org.domain.verify", body, fields, request_options)
         end
 
+        # `org.embedding_endpoint` (org_admin, Idempotency-Key, experimental).
+        # Required: org.
+        def embedding_endpoint(body = nil, request_options: nil, **fields)
+          call_op("org.embedding_endpoint", body, fields, request_options)
+        end
+
         # `org.export_ontology` (org_admin, Idempotency-Key, experimental).
         # Export the org's vocabulary as a loom-ontology/1 YAML or JSON file. Org admins
         # Required: org.
@@ -4773,6 +4781,12 @@ module ClickHouse
         # Required: org.
         def scim_revoke(body = nil, request_options: nil, **fields)
           call_op("org.scim.revoke", body, fields, request_options)
+        end
+
+        # `org.set_embedding_endpoint` (org_admin, Idempotency-Key, experimental).
+        # Required: org.
+        def set_embedding_endpoint(body = nil, request_options: nil, **fields)
+          call_op("org.set_embedding_endpoint", body, fields, request_options)
         end
 
         # `org.set_identity_source` (org_admin, Idempotency-Key, experimental).

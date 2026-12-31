@@ -567,6 +567,7 @@ OpName = Literal[
     "org.domain.list",
     "org.domain.remove",
     "org.domain.verify",
+    "org.embedding_endpoint",
     "org.export_ontology",
     "org.get",
     "org.identity_source",
@@ -585,6 +586,7 @@ OpName = Literal[
     "org.retention",
     "org.scim.issue",
     "org.scim.revoke",
+    "org.set_embedding_endpoint",
     "org.set_identity_source",
     "org.set_inherited_ontology",
     "org.set_model_calls",
@@ -1219,6 +1221,7 @@ OP_NAMES: tuple[str, ...] = (
     "org.domain.list",
     "org.domain.remove",
     "org.domain.verify",
+    "org.embedding_endpoint",
     "org.export_ontology",
     "org.get",
     "org.identity_source",
@@ -1237,6 +1240,7 @@ OP_NAMES: tuple[str, ...] = (
     "org.retention",
     "org.scim.issue",
     "org.scim.revoke",
+    "org.set_embedding_endpoint",
     "org.set_identity_source",
     "org.set_inherited_ontology",
     "org.set_model_calls",
@@ -7535,6 +7539,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "org.embedding_endpoint": OpSpec(
+        "org.embedding_endpoint",
+        "OrgEmbeddingEndpointInput",
+        "OrgEmbeddingEndpointBody",
+        "OrgEmbeddingEndpointOutput",
+        True,
+        "org_admin",
+        "experimental",
+        50,
+        False,
+        False,
+    ),
     "org.export_ontology": OpSpec(
         "org.export_ontology",
         "OrgExportOntologyInput",
@@ -7751,6 +7767,18 @@ OPS: dict[str, OpSpec] = {
         "org_admin",
         "experimental",
         100,
+        True,
+        False,
+    ),
+    "org.set_embedding_endpoint": OpSpec(
+        "org.set_embedding_endpoint",
+        "OrgSetEmbeddingEndpointInput",
+        "OrgSetEmbeddingEndpointBody",
+        "OrgEmbeddingEndpointOutput",
+        True,
+        "org_admin",
+        "experimental",
+        30000,
         True,
         False,
     ),
@@ -9406,6 +9434,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "declassify_role": "",
         "default_label": "",
         "dry_run": "",
+        "embedding_route_host": "",
         "facet_person_grouping": "",
         "label_person_writes": "label_person_writes",
         "mine_uploads": "",
@@ -9484,6 +9513,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "document_repo": "document_rules",
         "document_review": "document_rules",
         "dry_run": "",
+        "embedding_route_host": "",
         "facet_person_grouping": "",
         "label_person_writes": "label_person_writes",
         "link_suggestions": "",
@@ -17672,6 +17702,7 @@ class CollectionEntry(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[Optional[list[str]]]
     mine_uploads: NotRequired[Optional[bool]]
+    embedding_route_host: NotRequired[Optional[str]]
     assistant_default_namespaces: NotRequired[list[str]]
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
@@ -17731,6 +17762,7 @@ class CollectionSettingsSetInput(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[Optional[list[str]]]
     mine_uploads: NotRequired[Optional[bool]]
+    embedding_route_host: NotRequired[Optional[str]]
     assistant_default_namespaces: NotRequired[Optional[list[str]]]
     attribution_opt_out_add: NotRequired[Optional[list[str]]]
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
@@ -17756,6 +17788,7 @@ class CollectionSettingsSetBody(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[Optional[list[str]]]
     mine_uploads: NotRequired[Optional[bool]]
+    embedding_route_host: NotRequired[Optional[str]]
     assistant_default_namespaces: NotRequired[Optional[list[str]]]
     attribution_opt_out_add: NotRequired[Optional[list[str]]]
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
@@ -17779,6 +17812,7 @@ class CollectionSettingsSetOutput(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[list[str]]
     mine_uploads: NotRequired[bool]
+    embedding_route_host: NotRequired[str]
     attribution_preview: NotRequired[Optional["AttributionPreview"]]
     label_person_writes: NotRequired[Optional[bool]]
     recall_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
@@ -19919,6 +19953,7 @@ class CredentialsListInput(TypedDict, total=False):
                 "model_provider",
                 "service_secret",
                 "audit_key",
+                "embedding_route",
             ]
         ]
     ]
@@ -19961,6 +19996,7 @@ class CredentialsListBody(TypedDict, total=False):
                 "model_provider",
                 "service_secret",
                 "audit_key",
+                "embedding_route",
             ]
         ]
     ]
@@ -19997,6 +20033,7 @@ class CredentialEntry(TypedDict, total=False):
             "model_provider",
             "service_secret",
             "audit_key",
+            "embedding_route",
         ]
     ]
     org: Required[str]
@@ -45040,6 +45077,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[Optional[list[str]]]
     mine_uploads: NotRequired[Optional[bool]]
+    embedding_route_host: NotRequired[Optional[str]]
     assistant_default_namespaces: NotRequired[Optional[list[str]]]
     assistant_max_namespaces: NotRequired[Optional[int]]
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
@@ -45894,6 +45932,7 @@ class NamespaceRegisterInput(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[Optional[list[str]]]
     mine_uploads: NotRequired[Optional[bool]]
+    embedding_route_host: NotRequired[Optional[str]]
     assistant_default_namespaces: NotRequired[Optional[list[str]]]
     attribution_opt_out_add: NotRequired[Optional[list[str]]]
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
@@ -46001,6 +46040,7 @@ class NamespaceRegisterBody(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[Optional[list[str]]]
     mine_uploads: NotRequired[Optional[bool]]
+    embedding_route_host: NotRequired[Optional[str]]
     assistant_default_namespaces: NotRequired[Optional[list[str]]]
     attribution_opt_out_add: NotRequired[Optional[list[str]]]
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
@@ -47951,6 +47991,48 @@ class OrgDomainVerifyOutput(TypedDict, total=False):
     verified_at: Required[str]
 
 
+class OrgEmbeddingEndpointInput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    role: NotRequired[Literal["served", "content"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class OrgEmbeddingEndpointBody(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    role: NotRequired[Literal["served", "content"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class OrgEmbeddingEndpointOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    role: NotRequired[Literal["served", "content"]]
+    base_url: NotRequired[str]
+    has_key: NotRequired[bool]
+    fallback_to_deployment: NotRequired[bool]
+    concurrency: NotRequired[int]
+    spaces: NotRequired[list["VerifiedSpace"]]
+    state: NotRequired[
+        Literal["none", "verified", "not_verified", "failing", "held", "gateway_required"]
+    ]
+    last_error: NotRequired[str]
+    admitted_host: NotRequired[str]
+    admitted_private: NotRequired[bool]
+    note: NotRequired[str]
+    updated_by: NotRequired[str]
+    updated_at: NotRequired[Optional[str]]
+
+
+class VerifiedSpace(TypedDict, total=False):
+    "An embedding space the endpoint passed verification for."
+
+    model: Required[str]
+    dims: Required[int]
+    verified_at: NotRequired[Optional[str]]
+
+
 class OrgExportOntologyInput(TypedDict, total=False):
     "Export the org's vocabulary as a loom-ontology/1 YAML or JSON file. Org admins"
 
@@ -48550,6 +48632,28 @@ class OrgScimRevokeBody(TypedDict, total=False):
 
 class OrgScimRevokeOutput(TypedDict, total=False):
     revoked: Required[int]
+
+
+class OrgSetEmbeddingEndpointInput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    role: NotRequired[Literal["served", "content"]]
+    base_url: NotRequired[str]
+    api_key: NotRequired[Optional[str]]
+    fallback_to_deployment: NotRequired[bool]
+    concurrency: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class OrgSetEmbeddingEndpointBody(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    role: NotRequired[Literal["served", "content"]]
+    base_url: NotRequired[str]
+    api_key: NotRequired[Optional[str]]
+    fallback_to_deployment: NotRequired[bool]
+    concurrency: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class OrgSetIdentitySourceInput(TypedDict, total=False):

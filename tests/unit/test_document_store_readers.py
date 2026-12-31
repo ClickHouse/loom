@@ -371,14 +371,18 @@ APPLIES = frozenset(
         "knowledge.app.item_links_read.visible",
         "knowledge.app.link_audits._read",
         "knowledge.app.link_audits._readable",
-        "knowledge.app.link_filters._holding",
         "knowledge.app.link_filters._holding_among",
         "knowledge.app.link_filters._not_linked",
+        "knowledge.app.link_filters._readable",
         "knowledge.app.link_targets._not_withheld",
         "knowledge.app.link_targets._usable_targets",
         "knowledge.app.link_targets.newly_replaced",
         "knowledge.app.link_targets.readable",
+        "knowledge.app.link_targets.readable_rows",
         "knowledge.app.links_read._dependants",
+        "knowledge.app.links_read._judged_replacers",
+        "knowledge.app.links_read._named",
+        "knowledge.app.links_read._readable_rows",
         "knowledge.app.links_read.named_sources",
         "knowledge.app.links_read.serve",
         "knowledge.app.list_directory.list_directory",
@@ -595,12 +599,19 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the heads a write or the links leg observes a page's sources against, and the live
     # documents an erasure's focus names
     "knowledge.app.link_targets.document_heads": "writer",
+    # the label check of a page's replacers, whose reach and withheld copies are checked
+    # next for the replacers it keeps
+    "knowledge.app.links_read._label_hidden": (
+        "inner",
+        "knowledge.app.links_read._judged_replacers",
+    ),
     "knowledge.app.links_read.titled": (
         "inner",
         "knowledge.app.drafts._replaced",
         "knowledge.app.links_read._dependants",
+        "knowledge.app.links_read._judged_replacers",
+        "knowledge.app.links_read._named",
         "knowledge.app.links_read.named_sources",
-        "knowledge.app.links_read.serve",
         "knowledge.app.resting_documents.resting_documents",
     ),
     # whether a live document replaces each of a search's hits, the rule of their

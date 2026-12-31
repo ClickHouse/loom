@@ -7909,8 +7909,9 @@ read the channel's members: `ok`, `unread` (the read failed) or `members_over_li
 nobody; an admin shown the channel by name does not get it. The counts are the
 catalogue's, as its last refresh counted them; a count that cannot be read admits nobody.
 The follow item's patterns and the follow block's channel names go to the admins alone,
-and the audit row of an add or an update names that item only by its type. A public source
-shows every channel to every reader, with `documents` counted over every copy.
+and the audit row of an add or an update names that item, and each channel item of a
+source with member access, only by its type. A public source shows every channel to every
+reader, with `documents` counted over every copy.
 
 ### Boards
 
@@ -8150,7 +8151,10 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   attestation or change who reads private teams, remove the source and add a new one.
   Edit items shows the choice without a control to change it. The source's details list
   each team with its status, a private team with a lock: in full, with how its members
-  were read, to its members, by its name and state to a namespace admin.
+  were read, to its members, by its name and state to a namespace admin. The audit row
+  of an add or an update names each team item of a source with members access only by
+  its type, as it does the team items an update removes from a source it leaves with
+  projects alone.
 
 - **Archived and trashed issues.** A trashed issue is removed at the next sync, and comes
   back if it is restored. An archived issue stays by default; `"archived": "retire"`
@@ -8483,10 +8487,12 @@ benchmarks](../benchmarks/running.md#document-search)).
   alone (`search_mode: "semantic"`, or a hybrid query with no word to rank by, when no
   exact-key, literal or rewrite leg runs beside it). Such a ranking serves `recent` off
   and names it in `applied` (`reason: "unfused"`).
-- `current` adds a prior to a hit whose document no live document replaces and whose
-  source and namespace are not archived. When the replaces links or the replacing
-  documents cannot be read, `degraded` names `knowledge: links_unread` or
-  `knowledge: replacers_unread`, and no document counts as replaced.
+- `current` adds a prior to a hit whose document no live document replaces and
+  whose source and namespace are not archived. When the replaces links cannot be
+  read, `degraded` names `knowledge: links_unread`. When the replacing documents
+  cannot be read, the answer looks as usual and has no `degraded` entry, since
+  a replacer no read judged may be one a label hides; only the request's ledger
+  row counts it as a server failure. Either way no document counts as replaced.
 - `authoritative` adds a prior by the grade of the hit's source: all of it for `primary`,
   three quarters for `authoritative`, a quarter for `corroborating`, none unrated.
 
@@ -13373,6 +13379,9 @@ cancels the job (`knowledge.ingest_cancel`), as the dashboard does.
   person, such as a service account's (403 `person_required`). Each thread is written as
   the uploader's document, class `imported`, labelled `user:<handle>` with their login
   handle so only they read it, whichever address they sign in with, and erased with them.
+  Where the directory's read of that handle ends at its bound with no handle that is the
+  uploader's name, the handle may be stored past the bound: no thread is written, and the
+  job is tried again, then fails `retries_exhausted`.
 
 The steps, the dashboard's mailbox picker and a person's live mail are in [mail
 sources](../guides/mail-sources.md#uploading-mail).

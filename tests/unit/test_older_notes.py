@@ -216,7 +216,7 @@ def _keyed(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> list[
     reads: list[list[Any]] = []
     stored = {identity_key(r): _hydrate(r) for r in rows}
 
-    async def by_keys(keys: list[Any]) -> dict[Any, MemoryRow]:
+    async def by_keys(keys: list[Any], **_: Any) -> dict[Any, MemoryRow]:
         reads.append(keys)
         return {k: stored[k] for k in keys if k in stored}
 
@@ -396,7 +396,7 @@ async def test_a_read_that_fails_leaves_the_save_as_it_was(monkeypatch, failure:
         monkeypatch.setattr(older_notes, "pool_has_room", lambda _: False)
     else:
 
-        async def read(_keys: Any) -> Any:
+        async def read(_keys: Any, **_: Any) -> Any:
             if failure == "slow":
                 await asyncio.Event().wait()
             raise ConnectionError

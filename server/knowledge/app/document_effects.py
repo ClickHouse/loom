@@ -67,9 +67,10 @@ from server.knowledge.app.mark_writes import WavePlan
 from server.knowledge.app.source_claims import ClaimNested
 from server.knowledge.domain import hidden_text
 from server.knowledge.domain.decision_links import FM_KEY as DECISIONS_KEY
-from server.knowledge.store import document_links
+from server.knowledge.store import document_links, document_parses
 from server.knowledge.store.document_links import LinkRow
 from server.knowledge.store.document_marks import DocIdentity
+from server.knowledge.store.document_parses import ParseRow
 from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, row_of
 from server.observability import audit
 from server.observability.budget_shape import note_budget_shape
@@ -403,21 +404,18 @@ async def _with_sources(
     ]
 
 
+def _written(c: WriteContext) -> drafts.Written:
+    """`c`'s document as outdating its drafts reads it."""
+    return drafts.Written(
+        c.org, c.namespace, c.source_uri, drafts.live_of(c.row), c.published_draft_id
+    )
+
+
 async def _outdate_drafts(ctxs: Sequence[WriteContext], at: datetime) -> None:
     """The drafts of the wave's documents that the new heads overtook, stored `outdated`
     (`drafts.outdate_after`). Best effort: a draft missed reads outdated anyway."""
-    written = [
-        drafts.Written(
-            c.org,
-            c.namespace,
-            c.source_uri,
-            drafts.live_of(c.row),
-            c.published_draft_id,
-        )
-        for c in ctxs
-    ]
     try:
-        await drafts.outdate_after(written, at=at)
+        await drafts.outdate_after([_written(c) for c in ctxs], at=at)
     except Exception as e:  # noqa: BLE001 — a published write must not fail on its drafts; each reads outdated anyway
         log.warning("drafts not outdated: %s", type(e).__name__)
 
@@ -488,28 +486,41 @@ async def after_delete_many(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]
 
 @dataclass(frozen=True)
 class EndedLineage:
-    """The derived_from edges `end_left_behind` ended, as it wrote them. A delete leaves
-    them live and inert for a restore, so a write whose row did not land writes them back
-    (`take_back`); the rest of what it ended is the delete's own effects, which stay."""
+    """What of `end_left_behind`'s writes is taken back (`take_back`) when the write stores
+    nothing: the derived_from edges it ended, which a delete leaves live and inert for a
+    restore, and, once their insert succeeded, the parse records it stored as ones no parse
+    carries on from, each with the document version it held. A failed end takes back the
+    edges alone: its records are as they were, or marked by an insert it saw fail, which
+    may have landed. A write whose row is known not to have landed takes back both. The
+    rest of what it ended is the delete's own effects, which stay."""
 
     edges: tuple[LinkRow, ...] = ()
+    records: tuple[tuple[ParseRow, int], ...] = ()
+
+    def __bool__(self) -> bool:
+        return bool(self.edges) or bool(self.records)
 
     def without(self, source_uris: Collection[str]) -> EndedLineage:
-        """These edges but those of the documents at `source_uris`."""
-        return EndedLineage(tuple(e for e in self.edges if e["source_uri"] not in source_uris))
+        """These edges and records but those of the documents at `source_uris`."""
+        return EndedLineage(
+            tuple(e for e in self.edges if e["source_uri"] not in source_uris),
+            tuple(r for r in self.records if r[0]["source_uri"] not in source_uris),
+        )
 
     async def take_back(self) -> None:
         """Each edge live again, a version above the one the end wrote, with its identity
-        and actor, as private work. A failure is logged and leaves them ended: the caller
-        answers its own failure."""
-        if not self.edges:
-            return
+        and actor, and each record one its document's next parse carries on from again
+        (`document_parses.carried_again`), as private work. A failure is logged and leaves
+        them as the end wrote them: the caller answers its own failure. Its callers start
+        it only when it holds either."""
         live = [document_links.link_row(e, tombstoned_at=None) for e in self.edges]
+        at = naive_utc_now_ms()
+        parses = [document_parses.carried_again(m, v, at=at) for m, v in self.records]
         try:
             with private_work(logs_after=True), op_named():
-                await mark_writes.write_wave(WavePlan(links=live))
+                await mark_writes.write_wave(WavePlan(links=live, parses=parses))
         except Exception as e:  # noqa: BLE001 — the write's own failure is what its caller answers
-            log.warning("derived_from edges a write ended stay ended: %s", type(e).__name__)
+            log.warning("what a write over a hidden document ended stays: %s", type(e).__name__)
 
 
 async def end_left_behind(priors: Sequence[DocumentRow], *, actor: str) -> EndedLineage:
@@ -517,17 +528,25 @@ async def end_left_behind(priors: Sequence[DocumentRow], *, actor: str) -> Ended
     served, left at its address, under the addresses' claims, which the caller holds,
     right before that writer's rows are stored there (`writes.commit_text`, a bulk
     write's batch): its delete's effects again, which a delete whose effects were deferred
-    or are still to publish has not written (its live anchors and parse record
+    or are still to publish has not written (its open drafts outdated, its live anchors
     tombstoned, its open marks closed, its replaces and rests_on edges ended), and its
-    derived_from edges, which a delete leaves live and inert for a restore. The new
-    documents then hold none of their edges or marks. One wave ends them all: one read of
-    their parse records and open marks, their plans made a few at a time, one plan of
-    their edges and one insert per table. Each version keeps its document's identity and
-    names `actor`. Its statements run as private work, so the request's counted work,
-    spans and metrics leave them out, and its logs come after it. Any failure raises:
-    nothing is stored over state a new document would take, and the derived_from edges it
-    may have ended are taken back. Returns those edges, which rows that then do not land
-    take back too."""
+    derived_from edges, which a delete leaves live and inert for a restore. Its parse
+    record is stored as one no later parse carries on from (`document_parses.left_behind`),
+    so whatever anchors the new document (the write's effects, a retry's, the reconcile's
+    once a row still to publish is published) reads none and writes past it. The new
+    documents then hold none of their edges, marks or section keys, and a write's own
+    outdating finds none of their drafts (`_outdate_drafts`). One wave ends them all: one
+    outdating of their drafts, one read of their parse records and open marks, their plans
+    made a few at a time, one plan of their edges and one insert per table. Each version
+    keeps its document's identity and names `actor`. Its statements run as private work,
+    so the request's counted work, spans and metrics leave them out, and its logs come
+    after it. Any failure raises: nothing is stored over state a new document would take,
+    or whose cost the request would count, and the derived_from edges it may have ended are
+    taken back (`EndedLineage.take_back`). The markers go in on their own, once the rest of
+    the wave is in, as a parse record lands last: a failure before them leaves each record
+    as it was, live when its delete's effects never ran, so the reconcile still runs them;
+    one that may have stored them leaves them marked. Returns those edges and, once their
+    insert succeeded, those records, which rows known not to have landed take back."""
     ctxs = [
         replace(
             WriteContext.deleted(prior, route="knowledge.delete", actor=actor),
@@ -539,8 +558,20 @@ async def end_left_behind(priors: Sequence[DocumentRow], *, actor: str) -> Ended
         return EndedLineage()
     at = naive_utc_now_ms()
     with private_work(logs_after=True), op_named():
+        # Not best effort, as the wave's is: a draft left open would cost the write's own
+        # outdating a read and an insert. A draft it stores outdated already reads so: its
+        # document is deleted.
+        await drafts.outdate_after([_written(c) for c in ctxs], at=at)
         wave = await WaveReads.read([(c.org, c.namespace, c.source_uri) for c in ctxs])
         plans = await bounded_gather(EFFECTS_CONCURRENCY, [_plan(c, at, None, wave) for c in ctxs])
+        # The markers the end stores, each with the document version its record held.
+        records = tuple(
+            (document_parses.left_behind(rec, at, actor=actor), rec["doc_version"])
+            for c in ctxs
+            if (rec := wave.record(c.org, c.namespace, c.source_uri)) is not None
+        )
+        if records:  # stored on their own, once the rest is in
+            plans = [replace(p, parse=None) for p in plans]
         links = LinkWave(ctxs[0].org, at)
         # No open mark: the delete plans close them, as a delete's own effects do.
         await link_effects.plan_links(
@@ -556,9 +587,12 @@ async def end_left_behind(priors: Sequence[DocumentRow], *, actor: str) -> Ended
     try:
         with private_work(logs_after=True), op_named():
             await anchoring.write_plans(plans, links=edges)
+            if records:
+                await document_parses.insert([marker for marker, _ in records])
+                ended = replace(ended, records=records)
     except BaseException:  # re-raised: the write stores nothing, so the edges come back
-        if ended.edges:
-            # Under the claim to its end, however often the request is cancelled.
+        if ended.edges:  # never a record: they are taken only once their insert succeeded
+            # Holding the claim until they are back, however often the request is cancelled.
             await finish_cleanup(ended.take_back(), name="knowledge.end_left_behind")
         raise
     return ended
