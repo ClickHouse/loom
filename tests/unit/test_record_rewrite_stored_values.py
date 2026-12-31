@@ -9,8 +9,9 @@ where no field row holds it. The text it stores is one ClickHouse's JSON functio
 A defect these fail on: a rewrite that refuses a key's records for one stored value its
 field refuses, in the erasure form, in a rewrite that is no erasure or in a copy; one that
 drops a value a field row holds or keeps one no field row holds; one that stores a text
-holding a number JSON has no token for; and one that takes a refused value its change
-brings.
+holding a number JSON has no token for; one that takes a refused value its change
+brings; and one that writes a field its record stores `unknown` or `rejected` as a
+`value`, or without the evidence its row holds.
 """
 
 from __future__ import annotations
@@ -482,6 +483,134 @@ async def test_a_copy_completes_over_the_stored_values_a_field_refuses(
     assert rows["revision"] == ("absent", "", 0.0, False)
     state, text, number, flag = rows["confidence"]
     assert (state, text, flag) == ("value", "nan", True) and math.isnan(number)
+
+
+def _stated(state: str) -> tuple[dict[str, Any], dict[str, StoredField]]:
+    """A record a write stored with its `run_id` sent in `state` (`unknown` or `rejected`)
+    beside the value `r-7` and an evidence id, and its field rows: the record's text holds
+    the value, and the field's row the state, the evidence and no value."""
+    whole = {**SAID, "run_id": "r-7"}
+    row = StoredField("", state, EVIDENCE, "string", 0.0, False)
+    return whole, _field_rows(SAID) | {"run_id": row}
+
+
+def _evidence(held: _Stores, rid: str, name: str) -> str | None:
+    """The evidence id of the field row written for the field `name` of `rid`."""
+    (row,) = [r for r in held.field_rows if r["record_id"] == rid and r["field_name"] == name]
+    evidence: str | None = row["evidence_id"]
+    return evidence
+
+
+@pytest.mark.parametrize("state", ["unknown", "rejected"])
+async def test_the_erasure_form_keeps_the_state_a_field_is_stored_in(
+    monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """A record stores a field `unknown` or `rejected` with a value in its text. The
+    erasure form removes the person's keys and writes that field again as its writer
+    stored it: the row in that state with its evidence and no value, the value in the
+    text. Fails when the rewrite turns the field into a `value`, which its writer did
+    not state, or drops the row's evidence."""
+    whole, stored = _stated(state)
+    held = _install(monkeypatch, whole, stored)
+    assert await sd.restamp_kept(ORG, DECISION, [], person_keys=PKEYS) == 0
+    _holds_no_key(held)
+    assert held.record(OTHER) == {**whole, "owner_ref": _ref([])}
+    rows = held.rows(OTHER)
+    assert rows["run_id"] == (state, "", 0.0, False)
+    assert _evidence(held, OTHER, "run_id") == EVIDENCE
+    assert rows["outcome"] == ("value", "ship", 0.0, False)
+    assert rows["owner_ref"] == ("value", _ref([]), 0.0, False)
+
+
+@pytest.mark.parametrize("state", ["unknown", "rejected"])
+async def test_a_rewrite_that_is_no_erasure_keeps_the_state_a_field_is_stored_in(
+    monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """A rewrite that is no erasure (a review, a backfill) sets one field of a record
+    that stores another `unknown` or `rejected` with a value in its text: that field is
+    written again in its state with its evidence and no value in the row, and the text
+    keeps the value. Fails when the rewrite turns the field into a `value` or drops the
+    row's evidence."""
+    whole, stored = _stated(state)
+    held = _install(monkeypatch, whole, stored)
+    changes = {OTHER: _reviewed(held, OTHER)}
+    assert await record_app.restamp_records(ORG, NS, "decision", KEY, changes) == 1
+    assert held.record(OTHER) == {**whole, "decision_maker_basis": "reviewed"}
+    rows = held.rows(OTHER)
+    assert rows["run_id"] == (state, "", 0.0, False)
+    assert _evidence(held, OTHER, "run_id") == EVIDENCE
+    assert rows["decision_maker_basis"] == ("value", "reviewed", 0.0, False)
+    assert held.deleted == []
+
+
+@pytest.mark.parametrize("state", ["unknown", "rejected"])
+async def test_a_field_stored_in_another_state_takes_a_value_brought_and_keeps_its_state_emptied(
+    monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """A change that brings another value to a field stored `unknown` or `rejected`
+    states that value: the row is a `value` and holds it, with no evidence, which the
+    stored row held for its state. One that empties the field leaves it in its stored
+    state with its evidence and no value. Fails when a rewrite keeps the stored state or
+    its evidence over a value its change brings, or writes an emptied field `absent` or
+    without its evidence id."""
+    whole, stored = _stated(state)
+    held = _install(monkeypatch, whole, stored)
+    brought = record_app.RecordChange({**whole, "run_id": "r-8"}, read_version=2)
+    assert await record_app.restamp_records(ORG, NS, "decision", KEY, {OTHER: brought}) == 1
+    assert held.record(OTHER)["run_id"] == "r-8"
+    assert held.rows(OTHER)["run_id"] == ("value", "r-8", 0.0, False)
+    assert _evidence(held, OTHER, "run_id") is None
+    held.field_rows.clear()
+    emptied = record_app.RecordChange({**whole, "run_id": None}, read_version=2)
+    assert await record_app.restamp_records(ORG, NS, "decision", KEY, {OTHER: emptied}) == 1
+    assert held.record(OTHER)["run_id"] is None
+    assert held.rows(OTHER)["run_id"] == (state, "", 0.0, False)
+    assert _evidence(held, OTHER, "run_id") == EVIDENCE
+
+
+@pytest.mark.parametrize("state", ["unknown", "rejected"])
+async def test_the_postgres_step_is_given_the_state_a_field_is_stored_in(
+    monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """Under the Postgres authority the head rewrite is given the same rows: the field a
+    record stores `unknown` or `rejected` in that state with its evidence and no value,
+    and the record's text with the value. Fails when the head's field row is a `value`
+    or holds no evidence."""
+    whole, stored = _stated(state)
+    held = _install(monkeypatch, whole, stored, postgres=True)
+    assert await sd.restamp_kept(ORG, DECISION, [], person_keys=PKEYS) == 0
+    ((rows, fields),) = held.heads
+    by_id = {str(r["record_id"]): r for r in rows}
+    assert _strict(by_id[OTHER]["record_json"]) == {**whole, "owner_ref": _ref([])}
+    by_name = {f["field_name"]: f for f in fields[OTHER]}
+    assert (by_name["run_id"]["value_state"], by_name["run_id"]["value_string"]) == (state, "")
+    assert by_name["run_id"]["evidence_id"] == EVIDENCE
+    assert (by_name["outcome"]["value_state"], by_name["outcome"]["value_string"]) == (
+        "value",
+        "ship",
+    )
+
+
+@pytest.mark.parametrize("state", ["unknown", "rejected"])
+async def test_a_copy_keeps_the_state_a_field_is_stored_in(
+    monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """A copy of a key's records into another namespace, one of them storing a field
+    `unknown` or `rejected` with a value in its text: the copy holds the field in that
+    state with its evidence and no value in the row, and the value in the text. Fails
+    when the copy turns the field into a `value` or drops the row's evidence."""
+    whole, stored = _stated(state)
+    held = _install(monkeypatch, whole, stored)
+    _copy(monkeypatch, held)
+    copied = await record_app.copy_records(
+        ORG, KEY, from_namespace=MIRROR, to_namespace=NS, to_key=KEY, set_keys={"scope": ""}
+    )
+    assert copied == 2
+    by_id = {str(r["record_id"]): _strict(r["record_json"]) for r in held.copied}
+    assert by_id[OTHER] == {**whole, "scope": ""}
+    assert held.rows(OTHER)["run_id"] == (state, "", 0.0, False)
+    assert _evidence(held, OTHER, "run_id") == EVIDENCE
+    assert held.rows(OTHER)["outcome"] == ("value", "ship", 0.0, False)
 
 
 def test_a_record_text_holds_a_number_json_has_no_token_for_as_its_text() -> None:

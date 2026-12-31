@@ -26,6 +26,7 @@ from datetime import datetime
 from typing import Final, Literal, NamedTuple, cast
 
 from server.auth.authz import row_in_scope
+from server.auth.fail_closed import keeping_unverified
 from server.core import request_work
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.datetimes import as_aware_utc, to_naive_utc, utc_now
@@ -340,7 +341,7 @@ async def reader_states(org: str, refs: Iterable[Ref]) -> dict[Ref, KeyState]:
         return {}
 
     async def states(ns: str, keys: list[str]) -> dict[Ref, KeyState]:
-        if not await row_in_scope(org, ns, Role.VIEWER):
+        if not await _views(org, ns):
             return {}
         _hold_narrowed(reader)
         return {(ns, k): s for k, s in (await key_states(org, ns, keys, scope=reader)).items()}
@@ -353,10 +354,19 @@ async def reader_states(org: str, refs: Iterable[Ref]) -> dict[Ref, KeyState]:
     return found
 
 
+async def _views(org: str, namespace: str) -> bool:
+    """Whether the caller holds VIEWER on `namespace` (`row_in_scope`). A grant that could
+    not be verified counts as none and marks the answer the server's, whatever private work
+    the read runs in, as a page's marks read does under a plan that binds a mirror
+    (`fail_closed.keeping_unverified`)."""
+    with keeping_unverified():
+        return await row_in_scope(org, namespace, Role.VIEWER)
+
+
 async def _namespace_view(
     org: str, namespace: str, keys: list[str], scope: ReadFilters
 ) -> dict[Ref, ReaderView]:
-    if not await row_in_scope(org, namespace, Role.VIEWER):
+    if not await _views(org, namespace):
         return {}
     _hold_narrowed(scope)
     rows, active, history = cast(
