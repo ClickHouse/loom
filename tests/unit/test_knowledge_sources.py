@@ -10,7 +10,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,7 +24,7 @@ import server.auth.authz as authz
 from server.auth import reach
 from server.auth.authz import Role, check_authorized
 from server.auth.jwt import AuthInfo
-from server.core import instances, leases, rmt_carry
+from server.core import instances, leases, request_work, rmt_carry
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
     BadConfigError,
@@ -46,6 +46,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
     KnowledgeSourceParseLinksInput,
+    KnowledgeSourceProbe,
     KnowledgeSourceRemoveInput,
     KnowledgeSourceRotateInput,
     KnowledgeSourceSyncNowInput,
@@ -6330,6 +6331,111 @@ def test_only_a_namespace_administrator_is_shown_the_people_a_source_reads(
     assert shown == [{"provider": "zoom", "scope": "users", "backfill_days": 90}] * 2
     with acting_as(_auth(Role.ADMIN)):
         assert asyncio.run(answers()) == [config] * 2
+
+
+@contextlib.contextmanager
+def _group_audience(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A request bound to a group audience that reads the namespace, which narrows it."""
+
+    async def read_by(org: str, audience: reach.Audience) -> frozenset[str]:
+        return frozenset({NS})
+
+    # The gate asks whether the audience reads the namespace.
+    monkeypatch.setattr(reach, "_namespaces", read_by)
+    audience = reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g"))
+    with request_work.bind(request_work.RequestWork()), reach.bound(audience):
+        yield
+
+
+def test_an_update_narrowed_to_an_audience_names_only_the_people_of_a_config_the_call_sent(
+    fake: _Store, scoped: dict[str, Any], no_grant_reads: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An update narrowed to an audience that sends no `config` answers a recording
+    source's config as a list answers it to that audience, without the people it reads
+    and leaves out, from the answer of a call that changes nothing and from a declared
+    rate's alike. One that changes a switch answers it the same way. One that sends
+    `config` answers the config it stored, whole, and what its probe found of a source
+    its namespace reads, and its audit row keeps each list of people as a count and a
+    digest. An update that is not narrowed answers the whole config."""
+    from server.knowledge.domain import recording_scope
+    from tests.unit.principals import acting_as
+
+    config = BY_SCOPE | {"exclude_users": ["linus@example.com"]}
+    asyncio.run(
+        app.handle_knowledge_source_add(_add_calls(config | {"participants_notified": True}))
+    )
+
+    async def answers(body: KnowledgeSourceUpdateInput) -> tuple[Any, dict[str, Any], Any, Any]:
+        out = await app.handle_knowledge_source_update(body)
+        subject = app.source_update_audit_subject(body, out.model_dump())
+        listed = await app.handle_knowledge_source_list(
+            KnowledgeSourceListInput(org=ORG, namespace=NS)
+        )
+        return out.config, subject, listed.sources[0].config, out.probe
+
+    unsent = [_update_calls(mine_decisions=False), _update_calls(rate_budget={"declared_rps": 0.5})]
+    narrower = config | {"users": PEOPLE[:2]}
+    with acting_as(_auth(Role.ADMIN)):
+        for body in unsent:
+            with _group_audience(monkeypatch):
+                answered, _, listed, _ = asyncio.run(answers(body))
+            assert answered == listed == {"provider": "zoom", "scope": "users", "backfill_days": 90}
+            assert not recording_scope.PEOPLE_KEYS & answered.keys()
+        for body in unsent:
+            answered, _, listed, _ = asyncio.run(answers(body))
+            assert answered == listed == config
+        with _group_audience(monkeypatch):
+            answered, _, listed, _ = asyncio.run(answers(_update_calls(mine_decisions=True)))
+        assert answered == listed and not recording_scope.PEOPLE_KEYS & answered.keys()
+        assert fake.rows[(ORG, NS, "calls")].mine_decisions is True  # the switch is stored
+        for sent in (config, narrower):
+            with _group_audience(monkeypatch):
+                answered, subject, _, probe = asyncio.run(answers(_update_calls(config=sent)))
+            assert answered == sent == fake.rows[(ORG, NS, "calls")].config
+            kept = {key: subject["config"][key] for key in ("users", "exclude_users")}
+            assert kept == {
+                key: recording_scope.audit_config(sent)[key] for key in ("users", "exclude_users")
+            }
+            assert [kept[key]["count"] for key in kept] == [len(sent["users"]), 1]
+            assert not any(person in json.dumps(subject) for person in sent["users"])
+        # The update that stored `narrower` probed it: the namespace reads the source.
+        assert probe == KnowledgeSourceProbe(documents=3, sample=["Deck"])
+
+
+def test_a_narrowed_switch_beside_the_stored_config_names_no_person_another_write_stored(
+    fake: _Store, scoped: dict[str, Any], no_grant_reads: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An update narrowed to an audience that sends the stored config beside a switch sets
+    the switch on the source as it is under the lease, and answers the config whole while
+    it is the one the call sent. Where another write stored a config with one more person
+    since the call read the source, the answer names no person."""
+    from server.knowledge.domain import recording_scope
+    from tests.unit.principals import acting_as
+
+    asyncio.run(
+        app.handle_knowledge_source_add(_add_calls(BY_SCOPE | {"participants_notified": True}))
+    )
+    key = (ORG, NS, "calls")
+    wider = BY_SCOPE | {"users": sorted([*PEOPLE, "linus@example.com"])}
+    load, reads = app._source_or_404, []
+
+    async def read(org: str, namespace: str, name: str) -> KnowledgeSource:
+        reads.append(sequential_reads_active())
+        if reads == [False, True, False, True]:  # the second update's read under the lease
+            fake.rows[key] = dataclasses.replace(fake.rows[key], config=wider)
+        return await load(org, namespace, name)
+
+    monkeypatch.setattr(app, "_source_or_404", read)
+    with acting_as(_auth(Role.ADMIN)), _group_audience(monkeypatch):
+        on = _update_calls(config=BY_SCOPE, mine_decisions=True)
+        whole = asyncio.run(app.handle_knowledge_source_update(on))
+        off = _update_calls(config=BY_SCOPE, mine_decisions=False)
+        out = asyncio.run(app.handle_knowledge_source_update(off))
+    assert whole.config == BY_SCOPE and reads == [False, True, False, True]
+    stored = fake.rows[key]
+    assert stored.config == wider and stored.mine_decisions is False
+    assert not recording_scope.PEOPLE_KEYS & out.config.keys()
+    assert out.config == recording_scope.without_people(wider)
 
 
 # ------------------------------------------------------------------ a recording source of an account

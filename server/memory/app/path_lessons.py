@@ -24,6 +24,7 @@ from typing import Any, NamedTuple
 from server.code.domain.anchor import local_name
 from server.code.domain.lesson import copied_class
 from server.core import cut_deadline, label_scope
+from server.core.ch import uncounted_in_request
 from server.memory.api.models_for_file import MemoryForFileInput
 from server.memory.app.code_link_reads import inputs_now, relocated
 from server.memory.app.code_plane_reads import (
@@ -171,7 +172,11 @@ async def paths_with_matched_links(
     memory describes it, or somebody said since the change that the memory is still true.
     The links are read under each name the lesson read may serve a row under
     (`code_plane_reads.lesson_names`), and a link counts only with a head the request's
-    scope serves (`code_links.path_hint_heads`)."""
+    scope serves (`code_links.path_hint_heads`). The link table sorts by code path, then
+    by symbol, before memory namespace, so the links statement reads the links of every
+    memory namespace linked to the files, those of namespaces the caller cannot read among
+    them, and counts in none of the request's figures (`ch.uncounted_in_request`), in any
+    org. The heads read of the links it answers, the names' alone, stays counted."""
     until = time.monotonic() + timeout_s
     revisions = [
         (path, next(iter(commits)))
@@ -183,7 +188,8 @@ async def paths_with_matched_links(
     if not revisions:
         return set()
     names = await lesson_names(org, namespaces)
-    links = await code_links.path_hint_links(org, names, trunk_ns, revisions, until=until)
+    with uncounted_in_request():
+        links = await code_links.path_hint_links(org, names, trunk_ns, revisions, until=until)
     matches = [
         link
         for link in links

@@ -8,7 +8,10 @@ its settings name). Only the current incarnation's entries go: an entry of an ea
 incarnation, and a person's entry, stay. The dry run shows a title only for a row the
 caller's own label scope admits, and counts the rest by how many of their label namespaces
 the caller does not read. Its `preview_sha256` covers the selected rows' versions, so a
-confirm whose selection changed since is refused `preview_changed`.
+confirm whose selection changed since is refused `preview_changed`. A filter whose tags
+name a people tag of a decision selects no `high` memory, on the dry run and the confirm
+alike (`store.selector_sql`), and its answer reports no store figures; `items` name such
+a memory.
 
 A confirm rewrites each row through its table's writer, under the name its new label
 selects: the target's derived shadow while the label names a namespace, the target once
@@ -64,6 +67,7 @@ from server.memory.api.models_declassify import (
 from server.memory.app import declassify_places, labels, read_receipts, run_reads, webhooks
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import labels as label_rules
+from server.memory.domain.decision_filters import names_people
 from server.memory.domain.labels import TITLE_MAX, ItemKind
 from server.memory.store import declassify as store
 from server.memory.store import label_removals
@@ -222,12 +226,25 @@ class Reader:
         return self._scopes[target]
 
     async def _labels_admit(self, row: store.Selected | store.Head) -> bool:
+        """Whether the caller's label scope of the row's target admits `row`, judged by its
+        label set, its entries (a capped shadow's sets are judged by them) and its
+        removals. A memory row, listed or a declared write's head, is judged with its writer
+        on the memory rows' terms, so the caller reads a row it wrote under a set it reads
+        on its own rows alone (`LabelScope.own_only`), and no version an open publication
+        request lets in, as the cited memories' heads are read
+        (`labelled_list._memory_heads`); a document names no writer."""
         scope = await self.scope(naming.target_of(row.namespace))
         cols = {
             "namespace": row.namespace,
             "label_set_id": row.label_set_id,
+            "input_namespaces": row.input_namespaces,
             "reach_removed": row.reach_removed,
         }
+        if row.table == "loom.memory":
+            cols["actor"] = row.writer
+            return label_scope.admits(
+                cols, label_scope.without_requested(scope), table="loom.memory"
+            )
         return label_scope.admits(cols, scope)
 
     async def served(self, rows: Iterable[store.Selected | store.Head]) -> None:
@@ -482,6 +499,9 @@ async def handle_governance_declassify(
     await request_work.withhold_store_parts_in(org)
     if input.reviewed:
         return await _reviewed(input)
+    if input.filter is not None and names_people(input.filter.tags):
+        # A read that names a person reports no store figures.
+        request_work.withhold_store_parts()
     # The selection reads the target's and its shadow's rows whatever the caller is served,
     # and the rows it passes over count in its figures: decide by the org first.
     await request_work.withhold_store_parts_in(org)

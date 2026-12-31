@@ -84,6 +84,40 @@ def test_a_labelled_table_reads_the_namespace_under_the_callers_removals() -> No
         statement(plan, "db", "o", "team")
 
 
+def test_a_report_reads_a_high_memorys_tags_without_its_people_tags() -> None:
+    """A report reads no memory value, so wherever it names the `tags` of `memory` (a
+    field, a filter, its `ARRAY JOIN`) the statement reads the expression that leaves the
+    people tags of a `high` row out. Fails when one of the three reads the stored column,
+    or when the tags of `documents`, which are no memory row's, stop being read as
+    stored."""
+    from server.memory.domain.decision_schema import TAGS_WITHOUT_VALUE_SQL as SERVED
+
+    plan = parse(
+        "SELECT memory_key, length(tags) AS n, tag FROM memory ARRAY JOIN tags AS tag "
+        "WHERE tags IS NOT NULL AND tag LIKE 'decision:%'"
+    )
+    label = LabelScope(targets=("team-b",))
+    sql, params = statement(plan, "db", "org-a", "team-b", label)
+    assert sql == (
+        f"SELECT memory_key AS _r0, length({SERVED}) AS _r1, tag AS _r2 FROM db.memory FINAL "
+        f"ARRAY JOIN {SERVED} AS tag "
+        "WHERE org = {tenant:String} AND (namespace = {ls_t0:String}) AND tombstoned_at IS NULL "
+        f"AND {SERVED} IS NOT NULL AND tag LIKE {{p2:String}}"
+    )
+    assert params == {"tenant": "org-a", "ls_t0": "team-b", "p2": "decision:%"}
+    assert [f.label() for f in plan.fields] == ["memory_key", "n", "tag"]
+    documents, _ = statement(
+        parse("SELECT tags, tag FROM documents ARRAY JOIN tags AS tag"),
+        "db",
+        "org-a",
+        "team-b",
+        label,
+    )
+    assert documents.startswith(
+        "SELECT tags AS _r0, tag AS _r1 FROM db.documents FINAL ARRAY JOIN tags AS tag WHERE "
+    )
+
+
 def test_comparison_and_simple_counts_use_only_request_slots() -> None:
     plan = parse("SELECT (SELECT count() FROM docs_red), (SELECT count() FROM docs_blue)")
     assert statement(plan, "db", "o", "n") == (
