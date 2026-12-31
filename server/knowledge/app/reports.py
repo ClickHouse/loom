@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 
 from server.assistant.domain.feedback import CitedItem, answer_problem
 from server.auth import machines
+from server.auth.fail_closed import noting_unverified_private
 from server.core import ch, label_scope, pg
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
@@ -383,7 +384,9 @@ async def readable_by_caller(org: str, pairs: set[tuple[str, str]]) -> set[tuple
     them. A person the directory cannot resolve matches no reporter, so only a maintainer
     of the report's namespace is served; a report that does not exist is in no answer.
     The caller's role in each namespace is decided before the read, as `get` decides it
-    (`report_for_reader`), and unless they administer every one the read is private work."""
+    (`report_for_reader`), and unless they administer every one the read is private work,
+    where a check of the label scope it takes that cannot be verified still marks the
+    answer the server's (`fail_closed.noting_unverified_private`)."""
     person: str | None
     try:
         person = await record_writes.person(org)
@@ -391,8 +394,10 @@ async def readable_by_caller(org: str, pairs: set[tuple[str, str]]) -> set[tuple
         person = None
     names = sorted({namespace for namespace, _ in pairs})
     administered = {n for n in names if await record_writes.maintainer(org, n)}
-    with ch.uncounted_in_request(len(administered) < len(names)):
-        reporters = await reports_store.reporters(org, sorted(pairs))
+    reporters = await noting_unverified_private(
+        reports_store.reporters(org, sorted(pairs)),
+        ch.uncounted_in_request(len(administered) < len(names)),
+    )
     return {
         pair
         for pair, reporter in reporters.items()
@@ -412,6 +417,8 @@ async def _linked(
         raise ValidationError("a report cannot be related to itself")
     if len(linked) + len(new) > rules.MAX_RELATED:
         raise ValidationError(f"at most {rules.MAX_RELATED} related reports")
+    if not new:
+        return list(linked)
     admin = await record_writes.maintainer(org, namespace)
     found = await report_refs.readable_reports(org, namespace, new, admin=admin, person=person)
     missing = [i for i in new if i not in found]
@@ -946,7 +953,7 @@ async def report_for_reader(org: str, namespace: str, report_id: str) -> ReportR
 
     Who the caller is and whether they administer the namespace are decided before the
     read, whatever it finds. For a caller who is no maintainer the read is private work
-    (`ch.uncounted_in_request`): only its row says whether the report is theirs, and its
+    (`report_refs.served_report`): only its row says whether the report is theirs, and its
     rows and bytes would tell another person's report from none in `Server-Timing` and
     the ledger row. A maintainer, who reads every report, keeps it counted."""
     admin = await record_writes.maintainer(org, namespace)
@@ -958,8 +965,7 @@ async def report_for_reader(org: str, namespace: str, report_id: str) -> ReportR
         if not admin:
             raise
         person = None
-    with ch.uncounted_in_request(not admin):
-        row = await report_refs.served_report(org, namespace, report_id)
+    row = await report_refs.served_report(org, namespace, report_id, admin=admin)
     if row is None:
         return None
     mine = person is not None and _is_reporter(row, person)

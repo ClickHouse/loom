@@ -7,13 +7,16 @@ the read runs as private work (`ch.uncounted_in_request`), since a report anothe
 filed is theirs to read only as a maintainer. A maintainer's read stays counted.
 
 The reads: `knowledge.reports.get` (whose rule `run.revision_runs` shares), the related
-reports it lists, `knowledge.reports.evidence`, a `report:` reference
-(`report_refs.read_each`, `readable_reports`) and a suite case's report origin
-(`reports.readable_by_caller`). The statements are those the fakes note, on the store of
-the authority under test: a report read with the rows it found, ClickHouse at 100 bytes a
-row and Postgres at 1 ms and 1 ms more for each row it returned, and the grant read of an
-admin check. Each label scope taken is noted too, and whether it was taken in private
-work."""
+reports it lists, the related reports a filing names, `knowledge.reports.evidence`, a
+`report:` reference (`report_refs.read_each`, `readable_reports`) and a suite case's
+report origin (`reports.readable_by_caller`). The statements are those the fakes note, on
+the store of the authority under test: a report read with the rows it found, ClickHouse
+at 100 bytes a row and Postgres at 1 ms and 1 ms more for each row it returned, and the
+grant read of an admin check. Each label scope taken is noted too, and whether it was
+taken in private work.
+
+The label scope a read takes does not depend on the report, so a check of it that cannot
+be verified marks the answer the server's on every such read, the private ones included."""
 
 from __future__ import annotations
 
@@ -24,14 +27,15 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from server.auth import authz, context
+from server.auth import authz, context, namespace_labels
 from server.auth.jwt import AuthInfo
 from server.core import ch, diagnostics, label_scope, pg, request_work
-from server.core.errors import NotFoundError
-from server.core.label_scope import LabelScope
+from server.core.errors import NotFoundError, ValidationError
+from server.core.label_scope import LabelScope, Primitives, Removal
 from server.knowledge.api.models_reports import (
     KnowledgeReportsEvidenceInput,
     KnowledgeReportsGetInput,
+    KnowledgeReportsSubmitInput,
 )
 from server.knowledge.app import record_writes, report_refs
 from server.knowledge.app import reports as reports_app
@@ -49,6 +53,8 @@ OWN = "b" * 32
 RUN = str(uuid.UUID(int=7))
 SCOPE = {"org": ORG, "namespace": NS, "agent": "-", "user_id": "-", "session_id": "-"}
 TAG = "knowledge.reports.get req-1"
+# The request's label scope as the module defines it, before a case replaces it.
+_SCOPE = label_scope.scope
 
 
 def _report(report_id: str, reporter: str, **columns: Any) -> dict[str, Any]:
@@ -179,9 +185,19 @@ def _evidence() -> Awaitable[Any]:
     )
 
 
+def _filed_related() -> Awaitable[Any]:
+    """A missing-knowledge report that names `OTHERS` as related: refused either way."""
+    return reports_app.handle_knowledge_reports_submit(
+        KnowledgeReportsSubmitInput(
+            org=ORG, namespace=NS, kind="missing", problem="No page says how.", related=[OTHERS]
+        )
+    )
+
+
 _READS: dict[str, Callable[[], Awaitable[Any]]] = {
     "get": _get(OTHERS),
     "related reports of the caller's own": _get(OWN),
+    "related reports a filing names": _filed_related,
     "evidence": _evidence,
     "report reference": lambda: report_refs.read_each(
         SCOPE, [f"report:{OTHERS}"], admin=False, person="bob"
@@ -197,13 +213,14 @@ _AUTHORITIES = [pytest.param(True, id="postgres"), pytest.param(False, id="click
 
 async def _counted(world: _World, read: Callable[[], Awaitable[Any]]) -> tuple[Any, ...]:
     """The answer (or the refusal), the statements sent, the counted work, the
-    `Server-Timing` and the ledger row's work columns of one read in its own HTTP request."""
+    `Server-Timing`, the ledger row's work columns and whether the answer is marked the
+    server's (`fail_closed.answered_unverified`) of one read in its own HTTP request."""
     world.sent.clear()
     bag = request_work.RequestWork()
     with request_work.http_owner({}), request_work.bind(bag), ch.query_tag(TAG):
         try:
             answer = await read()
-        except NotFoundError as e:
+        except (NotFoundError, ValidationError) as e:
             answer = (type(e).__name__, str(e))
         timing = server_timing_header(5, narrowed=False)
     if isinstance(answer, BaseModel):
@@ -215,7 +232,8 @@ async def _counted(world: _World, read: Callable[[], Awaitable[Any]]) -> tuple[A
         bag.pg_statements,
         bag.pg_elapsed_ms,
     )
-    return answer, list(world.sent), work, timing, request_work_columns(bag)
+    columns = request_work_columns(bag)
+    return answer, list(world.sent), work, timing, columns, bag.answered_unverified
 
 
 @pytest.mark.parametrize("read", list(_READS))
@@ -246,13 +264,15 @@ async def test_a_maintainer_s_read_of_a_report_stays_counted(
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
     world.rows[OTHERS] = _report(OTHERS, "alice")
     _as(monkeypatch, "carol", Role.ADMIN)
-    answer, sent, work, timing, _ = await _counted(world, _get(OTHERS))
+    answer, sent, work, timing, _, _ = await _counted(world, _get(OTHERS))
     assert answer["found"] is True
     assert ("report", False) in sent
+    ch_statements, read_rows, read_bytes, pg_statements, _ = work
     if postgres:
-        assert work[3] >= 1 and "pg;dur=" in timing
+        assert pg_statements >= 1 and "pg;dur=" in timing
     else:
-        assert work[:3] >= (1, 1, 100) and "ch;dur=" in timing
+        assert ch_statements >= 1 and read_rows >= 1 and read_bytes >= 100
+        assert "ch;dur=" in timing
 
 
 @pytest.mark.parametrize("postgres", _AUTHORITIES)
@@ -260,10 +280,67 @@ async def test_a_reporter_reads_their_own_report_with_the_rest_counted(
     world: _World, monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
     """Fails when the reporter is not served their own report, or when the admin check
-    that decides their read is no longer counted: their report's read is the one private
-    statement, since only its row says it is theirs."""
+    or the label scope that decide their read are no longer counted: the reads of reports
+    are the private statements, since only a report's row says whose it is."""
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
-    answer, sent, _, _, _ = await _counted(world, _get(OWN))
+    answer, sent, _, _, _, _ = await _counted(world, _get(OWN))
     assert answer["found"] is True and answer["report"]["filed_by_me"] is True
-    assert sent[0] == ("grant", False)
-    assert ("report", True) in sent
+    assert sent[:3] == [("grant", False), ("label scope", False), ("report", True)]
+    assert all(private for what, private in sent if what in ("report", "reports"))
+
+
+@pytest.fixture
+def unverified_scope(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The request's label scopes load through the server's loader
+    (`namespace_labels.request_scope`), over an org whose one removal entry of `NS`
+    lapsed, where the gate cannot verify whether the caller reads the entry's namespace:
+    the scope's build marks the answer the server's (`namespace_labels._scope`)."""
+    monkeypatch.setattr(label_scope, "scope", _SCOPE)
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+    lapsed = Removal(NS, "hr", 0, "default_label")  # `NS`'s default label left `hr`
+
+    async def removals(org: str) -> Any:
+        return namespace_labels._Removals((lapsed,))
+
+    async def primitives(org: str, names: Any) -> Primitives:
+        return Primitives(default_label={NS: ()})
+
+    async def gate_reads(auth: Any, org: str, namespace: str) -> bool | None:
+        return None
+
+    async def no_shadows(org: str, scope: LabelScope, **_: Any) -> LabelScope:
+        return scope
+
+    monkeypatch.setattr(namespace_labels, "_removals", removals)
+    monkeypatch.setattr(namespace_labels, "primitives", primitives)
+    monkeypatch.setattr(namespace_labels, "_gate_reads", gate_reads)
+    monkeypatch.setattr(namespace_labels, "_with_shadows", no_shadows)
+
+
+# Under the Postgres authority `latest_many` and `reporters` take no label scope.
+_SCOPED = [
+    *(
+        pytest.param(r, p, id=f"{a} {r}")
+        for r in ("get", "related reports of the caller's own", "report reference")
+        for p, a in ((True, "postgres"), (False, "clickhouse"))
+    ),
+    *(
+        pytest.param(r, False, id=f"clickhouse {r}")
+        for r in ("reports referenced", "suite case origin")
+    ),
+]
+
+
+@pytest.mark.usefixtures("unverified_scope")
+@pytest.mark.parametrize(("read", "postgres"), _SCOPED)
+async def test_a_scope_check_that_cannot_be_verified_marks_the_answer(
+    world: _World, monkeypatch: pytest.MonkeyPatch, read: str, postgres: bool
+) -> None:
+    """Fails when the label scope a read takes is built inside the private read of the
+    reports and nothing hears its check: a check that could not be verified would mark no
+    answer the server's, and the scope the request keeps would answer its later reads
+    unmarked too."""
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    world.rows[OTHERS] = _report(OTHERS, "alice")
+    *_, unverified = await _counted(world, _READS[read])
+    assert unverified is True

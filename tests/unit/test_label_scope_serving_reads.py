@@ -434,9 +434,9 @@ async def test_a_report_get_answers_a_hidden_report_as_missing(
         return dict(stored)
 
     monkeypatch.setattr(reports_store, "latest", latest)
-    assert await report_refs.served_report(ORG, NS, "r1") is None
+    assert await report_refs.served_report(ORG, NS, "r1", admin=True) is None
     stored["reach_removed"] = []
-    assert (await report_refs.served_report(ORG, NS, "r1") or {})["report_id"] == "r1"
+    assert (await report_refs.served_report(ORG, NS, "r1", admin=True) or {})["report_id"] == "r1"
 
 
 async def test_a_postgres_block_the_scope_hides_reads_as_missing(
