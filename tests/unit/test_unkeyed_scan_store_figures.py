@@ -116,13 +116,23 @@ class WorldCH:
     each statement reads every row whose namespace it binds, whatever the label condition
     then keeps, and answers no row (a count of 0), but `version` to a read of the newest
     version (0: none). Each statement's summary is folded into the request as the client
-    folds it. With `fails`, each statement raises after its summary is folded, as one that
-    runs past its time limit does."""
+    folds it, once the statement returns. With `fails`, each statement returns and folds its
+    summary, and the step after it fails. With `stall_at`, that statement (counted from 1)
+    never returns and folds nothing: `stalled` is set once it is sent."""
 
-    def __init__(self, rows: list[Row], *, fails: bool = False) -> None:
+    def __init__(self, rows: list[Row], *, fails: bool = False, stall_at: int = 0) -> None:
         self.rows = rows
         self.version = 0
         self.fails = fails
+        self.stall_at = stall_at
+        self.sent = 0
+        self.stalled = asyncio.Event()
+
+    async def _send(self) -> None:
+        self.sent += 1
+        if self.sent == self.stall_at:
+            self.stalled.set()
+            await asyncio.Event().wait()
 
     def _answer(self, sql: str) -> dict[str, Any] | None:
         return {"v": self.version} if self.version and "max(version)" in sql else None
@@ -134,14 +144,16 @@ class WorldCH:
             {"read_rows": n, "read_bytes": 100 * n, "elapsed_ns": 1_000_000 * (n + 1)}
         )
         if self.fails:
-            raise TimeoutError("the statement ran past its time limit")
+            raise RuntimeError("the step after the statement failed")
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        await self._send()
         self._read(params)
         answer = self._answer(sql)
         return [answer] if answer else []
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
+        await self._send()
         self._read(params)
         return self._answer(sql)
 
@@ -405,7 +417,7 @@ async def _figures(
     `Server-Timing` and its ledger row's work columns. Every client the read takes reads
     `rows`; no cached answer of an earlier run is read. With `fails`, what the read raises
     is the request's failure, whose ledger row is written all the same; with
-    `statements_fail`, each statement raises after it read (`WorldCH`)."""
+    `statements_fail`, each statement returns and the step after it fails (`WorldCH`)."""
     clear_all()
     world = WorldCH(rows, fails=statements_fail)
     monkeypatch.setattr(ch_mod, "_ch", world)
@@ -435,9 +447,9 @@ async def test_a_scan_whose_statement_fails_after_it_read_leaves_no_figure(
     name: str, scope: str, scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The figures are held back before the read, not after it: a statement that read the
-    hidden row and then failed, as one past its time limit does, ends the read before
-    anything after it runs, and the failed request's ledger row still carries the request's
-    work columns."""
+    hidden row returns, and the step after it fails, which ends the read before anything
+    after it runs; the failed request's ledger row still carries the request's work
+    columns."""
     scope_of(SCOPES[scope])
     _header, columns = await _figures(
         READERS[name], [*SERVED, HIDDEN[scope]], monkeypatch, statements_fail=True
@@ -450,7 +462,7 @@ async def test_a_worklist_call_that_fails_after_its_citing_read_leaves_no_figure
 ) -> None:
     """The worklist reads the curator's citing rows before the ranking: a call that fails
     after that read and before the ranking, here at whose captures it shows, holds back
-    what the citing read read."""
+    what the citing read counted."""
     scope_of(READS_A_SET)
     sent: list[int] = []
 
@@ -465,6 +477,27 @@ async def test_a_worklist_call_that_fails_after_its_citing_read_leaves_no_figure
     )
     assert sent and sent[0] > 0, "the citing read sent no statement before the failure"
     assert "out_ch_statements" not in columns, columns
+
+
+async def test_a_worklist_call_cancelled_during_its_citing_read_leaves_no_figure(
+    scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call cancelled while its second citing statement runs, as an op deadline or a
+    client that disconnects cancels it, after the first one counted the hidden row: the
+    cancellation passes the citing read's failure handling, and the ledger row of the
+    request still carries no figure."""
+    scope_of(READS_A_SET)
+    clear_all()
+    world = WorldCH([*SERVED, HIDDEN["reads a set"]], stall_at=2)
+    monkeypatch.setattr(ch_mod, "_ch", world)
+    with _request() as work:
+        call = asyncio.create_task(_worklist_count())
+        await world.stalled.wait()
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+    assert work.ch_statements == 1, "the first citing statement did not count"
+    assert "out_ch_statements" not in request_work_columns(work)
 
 
 def _labels(monkeypatch: pytest.MonkeyPatch, possible: bool) -> None:

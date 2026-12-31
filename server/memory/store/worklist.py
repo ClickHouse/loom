@@ -157,8 +157,8 @@ async def ranked(
     actor captured are left out and the captures of `visible_to` kept. The statement reads
     by name and applies the label condition after the read; under the plain filter it reads
     the namespace's name alone, and a merged granule there can hold its shadow's first rows.
-    So it holds the request's store figures back under that scope before it is sent
-    (`request_work.scope_and_withhold`)."""
+    So it holds the request's store figures back under the request's label scope before it
+    is sent (`request_work.scope_and_withhold`)."""
     params: dict[str, Any] = {"org": org, "since": since, "lim": int(limit)}
     label = await request_work.scope_and_withhold(org, [namespace])
     if visible_to is not None:

@@ -946,9 +946,7 @@ async def waiting(
     # at a time. The citing read runs whenever its kind is counted: the kind's total
     # needs it. A failed row statement fails the call before any lister reads.
     if any(k.row for k in readable) or not count_only:
-        # Each of them reads the namespace's rows by name and applies the label condition
-        # after the read: the request's store figures are held back under its scope before
-        # the first, so a call that fails between them reports nothing they read.
+        # Held before the first of the citing read, the ranking and the served sum.
         await request_work.scope_and_withhold(org, [namespace])
     read: dict[str, _Read | NotListed] = {}
     evidence: dict[store.EvidenceRow, str] = {}

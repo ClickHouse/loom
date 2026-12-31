@@ -1272,9 +1272,9 @@ ended sessions and branches that `applies: "ended"` reads first
 (`scope_ended.scoped_lines`), and for a list by score with its total and left-out count. The
 counts decide in `live_tally`, `identity_tally`, `live_row_count`,
 `live_row_counts_by_writer` and `set_row_counts`, the kept count's. `namespace.worklist`
-decides once before its first read of the rows (`worklist.waiting`), which is the curator's
-citing read (`curator_citing.stale_citing`) on a call that counts the changed-evidence kind,
-so a call that fails after that read holds back what it read; its ranking
+decides once in `worklist.waiting`, before its first read of the rows: the curator's citing
+read (`curator_citing.stale_citing`) on a call that counts the changed-evidence kind, so a
+call cancelled during that read or failing after it holds back what it counted; its ranking
 (`worklist.ranked`), which a `count_only` call reads too, and its served sum
 (`served.read_sum`, under the condition it sums by, with no requested version) decide on
 their own as well. Every vector leg of a search, the main one of each namespace, a
