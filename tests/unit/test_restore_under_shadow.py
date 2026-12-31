@@ -32,6 +32,7 @@ from tests.unit.test_knowledge_restore import (
     _doc,
     _registered,
     _restore,
+    _retired,
     _World,
 )
 
@@ -90,6 +91,39 @@ def _scope(monkeypatch: pytest.MonkeyPatch, scope: LabelScope) -> list[tuple[str
 
     monkeypatch.setattr(label_scope, "scope", scope_of)
     return asked
+
+
+def _removal(doc_id: str) -> Removal:
+    """The privacy record an erasure wrote of the document `doc_id`, its purge still to
+    run."""
+    return Removal(
+        removal_id="r9",
+        kind="privacy",
+        cause="erasure",
+        state="removed",
+        source_name="",
+        item_type="",
+        item_time=None,
+        hold_ids=(),
+        pass_id="p9",
+        source_uri="doc://a",
+        doc_id=doc_id,
+        changed_at=_NOW - timedelta(hours=2),
+    )
+
+
+def _records_by_name(monkeypatch: pytest.MonkeyPatch, filed: dict[str, list[Removal]]) -> list[str]:
+    """The address's removed and purged records, by the name each is filed under. Answers
+    the names read."""
+    read: list[str] = []
+
+    async def removed_records_of(_org: str, namespace: str, uris: list[str]) -> Any:
+        read.append(namespace)
+        records = filed.get(namespace, [])
+        return {uris[0]: records} if records else {}
+
+    monkeypatch.setattr(restore.document_removals, "removed_records_of", removed_records_of)
+    return read
 
 
 def _filed_under(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -176,18 +210,20 @@ def test_a_shadow_restore_record_is_listed_to_the_readers_of_its_label_alone(
     assert (filed, shown) == (["team"], {"reads": True, "leaves out": False})
 
 
-@pytest.mark.parametrize("kept", ["none", "live beside it"])
+@pytest.mark.parametrize("kept", ["none", "live beside it", "deleted after it"])
 def test_a_shared_document_is_restored_beside_a_kept_version_its_caller_is_not_served(
     monkeypatch: pytest.MonkeyPatch, kept: str
 ) -> None:
-    """Fails when another person's kept version, live in the shadow, keeps a caller who is
-    not on its kept side from undoing a delete of the shared document under the target, or
-    changes what that caller is answered: the shared document comes back under the target,
-    beside the kept version, as it does at an address with no kept version."""
+    """Fails when another person's kept version in the shadow, live or deleted after the
+    shared document, keeps a caller who is not on its kept side from undoing a delete of
+    the shared document under the target, or changes what that caller is answered: the
+    shared document comes back under the target, beside a live kept version, as it does
+    at an address with no kept version."""
     _scope(monkeypatch, LEAVES_SET_OUT)
     w = _World(monkeypatch, _doc())
     if kept != "none":
-        w.shadow_reads = [_labelled(superseded_at=None, input_namespaces=[KEPT])]
+        deleted = _AT + timedelta(hours=1) if kept == "deleted after it" else None
+        w.shadow_reads = [_labelled(superseded_at=deleted, input_namespaces=[KEPT])]
     filed = _filed_under(monkeypatch)
     out = _restore()
     assert (out.restored, out.reason, out.doc_id, out.revision) == (True, "", "d1", 3)
@@ -203,15 +239,18 @@ def test_a_shared_document_is_restored_beside_a_kept_version_its_caller_is_not_s
     assert w.unretired == [([41], _AT)] and w.notes == []
 
 
+@pytest.mark.parametrize("kept_version", [5, 9], ids=["older than the shared", "newer"])
 def test_the_kept_side_is_answered_live_with_its_kept_version(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, kept_version: int
 ) -> None:
     """Fails when a caller served the kept version, live in the shadow, has the shared
-    document restored beside it: that caller is answered `live` with the version it reads,
-    and nothing is written."""
+    document restored beside it, even one newer than the kept version that the caller
+    deleted itself: once the shared document is deleted the caller is served its kept
+    version, as `knowledge.get` serves it, so the address is live for it. It is answered
+    `live` with that version, and nothing is written."""
     _scope(monkeypatch, READS_SET)
     w = _World(monkeypatch, _doc())
-    w.shadow_reads = [_labelled(superseded_at=None, input_namespaces=[KEPT])]
+    w.shadow_reads = [_labelled(superseded_at=None, input_namespaces=[KEPT], version=kept_version)]
     out = _restore()
     assert (out.restored, out.reason, out.doc_id, out.revision) == (False, "live", "d9", 4)
     assert (w.inserted, w.unretired, w.records) == ([], [], [])
@@ -317,3 +356,64 @@ def test_a_shadow_copy_of_a_source_that_keeps_its_copies_in_the_mirror_is_not_re
     assert (out.restored, out.reason) == (restored, "" if restored else "not_restorable")
     if not restored:
         assert (w.unretired, w.inserted, w.records) == ([], [], [])
+
+
+@pytest.mark.parametrize("stored", ["team", SHADOW])
+def test_a_document_removed_for_privacy_answers_purged_under_either_name(
+    monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """Fails when a document an erasure removed for privacy, its purge still to run, is
+    restored because its record is read under the target alone: an erasure of a derived
+    document stored in the shadow files the record there. Stored under either name, the
+    document answers `purged` with the record's cause and doc_id, and nothing is recorded
+    or written."""
+    _scope(monkeypatch, READS_SET)
+    doc = _labelled() if stored == SHADOW else _doc()
+    w = _World(monkeypatch, None if stored == SHADOW else doc)
+    if stored == SHADOW:
+        w.shadow_reads = [doc]
+    read = _records_by_name(monkeypatch, {stored: [_removal(doc.doc_id)]})
+    out = _restore()
+    assert (out.restored, out.reason, out.purge_cause, out.doc_id) == (
+        False,
+        "purged",
+        "erasure",
+        doc.doc_id,
+    )
+    assert (w.inserted, w.unretired, w.records) == ([], [], [])
+    assert set(read) == {stored, "team"}
+
+
+def test_a_hidden_shadow_document_s_privacy_record_is_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the privacy record filed under the shadow is read for a caller the
+    shadow document's label leaves out, whose answer would then name that document: it
+    answers as an empty address does, from the target's records alone."""
+    _scope(monkeypatch, LEAVES_SET_OUT)
+    empty = _World(monkeypatch, None)
+    _records_by_name(monkeypatch, {})
+    nothing = _restore()
+    w = _World(monkeypatch, None)
+    w.shadow_reads = [_labelled()]
+    read = _records_by_name(monkeypatch, {SHADOW: [_removal("d9")]})
+    out = _restore()
+    assert (out, w.notes, out.reason, read) == (nothing, empty.notes, "not_found", ["team"])
+
+
+@pytest.mark.parametrize("filed", ["team", SHADOW])
+def test_a_shadow_copy_a_switch_retired_stays_retired_under_either_name(
+    monkeypatch: pytest.MonkeyPatch, filed: str
+) -> None:
+    """Fails when the copy of a source no registration names any more, stored in the
+    shadow, is restored although a switch to `mirrored` retired it, its retirement read
+    under one name alone: a source files the retirement under its home, the target, and
+    a record filed under the shadow counts too."""
+    _scope(monkeypatch, READS_SET)
+    w = _World(monkeypatch, None)
+    w.shadow_reads = [_copy(namespace=SHADOW, label_set_id=SET)]
+    _registered(monkeypatch, None)
+    _records_by_name(monkeypatch, {filed: [_retired("scope_change")]})
+    out = _restore(source_uri=_COPY)
+    assert (out.restored, out.reason) == (False, "not_restorable")
+    assert (w.unretired, w.inserted, w.records) == ([], [], [])

@@ -29870,18 +29870,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the live document's label leaves out, and writes nothing. N-1 reads the target alone:
       it answers a document deleted in the shadow as an empty address, and restores the
       target's tombstone beside a live document in the shadow, such as the one a labelled
-      write leaves there, so the address then holds a live document under each name. While
-      both serve, a restore N-1 answers can leave such a pair; reads resolve it by the
-      served document (`source_claims.served_document`), and the address's next
-      `knowledge.delete` removes both. A row N restored in the shadow is one N-1 reads as
-      any shadow row. N files that restore's record under the target, as every knowledge
-      write's, with the document's label, which names the shadow, and N's reads at a past
-      time take it as the shadow's; N-1's take it as the target's, so a read N-1 serves at a
-      time between that delete and the restore leaves out the target's passages at the
-      address and can serve the shadow's, deleted then, to a reader of the label. A rollback
-      needs no step and leaves those records, which N-1 reads so.
-      `tests/unit/test_restore_under_shadow.py` checks N's side; the mixed-version gate does
-      not check this rule.
+      write leaves there, so the address then holds a live document under each name, and
+      restores a shared document a person deleted while their kept version is live, which N
+      answers that person `live` with the kept version. While both serve, a restore N-1
+      answers can leave such a pair; reads resolve it by the served document
+      (`source_claims.served_document`), and the address's next `knowledge.delete` removes
+      both. A row N restored in the shadow is one N-1 reads as any shadow row. N files that
+      restore's record under the target, as every knowledge write's, with the document's
+      label, which names the shadow, and N's reads at a past time take it as the shadow's;
+      N-1's take it as the target's, so a read N-1 serves at a time between that delete and
+      the restore leaves out the target's passages at the address and can serve the
+      shadow's, deleted then, to a reader of the label. A rollback needs no step and leaves
+      those records, which N-1 reads so. `tests/unit/test_restore_under_shadow.py` checks
+      N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
