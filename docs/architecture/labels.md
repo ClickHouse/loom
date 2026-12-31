@@ -3125,7 +3125,22 @@ key](#one-current-version-per-key)). A document stored in a shadow keeps its hea
 effects there and takes the target's source claim; a `derived_from` entry that names no
 namespace still names the target; a write that sends `replaces` is refused 422, and a
 write the review would hold as a draft is refused 403 `review_required`, since no
-reviewer of the target reads a draft stored apart. A labelled `memory.set` the review
+reviewer of the target reads a draft stored apart. A draft held in the target records the
+label columns its write computed before its claim (`DraftRow.label_json`), removals and
+cited run, joined with the removals of the author's draft version it builds on, as a
+revision keeps those of the row it replaces; a retry that stores nothing keeps the label
+it records. Its publish (`knowledge.draft_decide`), which reads no label scope, stores
+that label on the row in place of the label of the row it lands over, joined with the
+removals of the row it builds on as stored (`drafts.publish_label`), so the document
+reaches no reader its author's direct `knowledge.upsert` of the text would not; it stores
+the label's removal entries before the row (`labels.record_write`), since the upkeep may
+clear one no row carried while the draft waited, and its audit row carries the row's
+label. A write that computes no label (an in-process writer's) records `{}`, and its
+publish keeps the label of the row it builds on, as that writer's own write does. A draft
+that records no label, one a build that records none wrote, is refused 409
+`draft_label_unknown`: the label its author held is not known. A reject still decides
+it, and its author's write of the same text stores a version that records the label. A
+labelled `memory.set` the review
 rule would hold as a proposal, or that sends `proposed`, is refused 403
 `review_required` for the same reason, and every other labelled write the rule covers is
 refused so at its commit: a shadow has no rules of its own, and its rows answer to the

@@ -30335,6 +30335,31 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_hidden_head_draft_publish.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1160. **A draft records the label its author's write computed, and its publish stores it**
+      (`543_document_draft_label.sql`; `DraftRow.label_json`; `drafts.drafted_label`,
+      `drafts.publish_label`, `drafts._publishable`; no setting, no wire field). The
+      migration adds `label_json` (String, default '') to `loom.document_drafts`, with no
+      sort-key change, so the `ALTER` changes metadata alone. N stores on every new draft
+      version the label columns its write computed before its claim, as JSON (`{}` for a
+      write that computed none), joined with the removals of the author's draft version it
+      builds on; a retry that stores no version keeps the label of the one it repeats. N-1
+      reads drafts by named columns and never reads it, and a draft version N-1 writes (a
+      new version of the author's draft, an outdating, a rejection, a publish's
+      `published` version) stores ''. N publishes a draft under the label it records,
+      joined with the removals of the row it builds on as stored, stores the label's
+      removal entries before the row, and names the row's label on the decision's audit
+      row; N-1 publishes every draft under the label of the row it lands over, or none at
+      a new address, so while both run a draft N wrote under a label that drops a
+      namespace's reach publishes wider on N-1 than on N. N refuses 409
+      `draft_label_unknown` the publish of a draft that records no label, every draft
+      open before the upgrade and every version N-1 wrote while both run, which N-1
+      publishes. A reject decides such a draft on both builds, and its author's write of
+      the same text on N stores a version that records the label, where a retry on N-1
+      stores nothing. A rollback keeps the column, which N-1 neither reads nor writes, and
+      N-1 publishes the drafts N wrote under its own rule; no operator step is needed.
+      `tests/unit/test_draft_author_label.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
