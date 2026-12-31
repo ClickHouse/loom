@@ -3,6 +3,7 @@ page through ties, resume across leaders and fold retractions into the reinforce
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -448,10 +449,11 @@ async def test_the_bounded_read_uses_the_projection_and_the_key(fold_db: KeptCH)
         for r in await kept.query_all(f"EXPLAIN indexes = 1 {usage_fold.TOTALS_STATEMENT}", params)
     )
     assert "Condition: ((org, namespace, memory_id) in" in text
-    granules = [
-        line.split("Granules:")[1].strip() for line in text.splitlines() if "Granules:" in line
-    ]
-    selected, total = (int(n) for n in granules[-1].split("/"))
+    # The key's own step: a skip index's step after it reports granules too.
+    key_step = re.split(r"(?m)PrimaryKey *$", text)[-1]
+    granules = re.search(r"Granules: (\d+)/(\d+)", key_step)
+    assert granules is not None, text
+    selected, total = map(int, granules.groups())
     assert selected < total
     assert len(await kept.query_all(usage_fold.TOTALS_STATEMENT, params)) == lim
     # Without the projection the pick reads all 200,000 rows; with it, about a granule.

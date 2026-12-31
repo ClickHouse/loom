@@ -898,23 +898,26 @@ queue lists, and a status or attestation it writes never lands on a kept version
 served reads take the label scope of the namespace the decision is stored for
 (`naming.target_of`), whichever name holds the row, as its grants, its edges, its
 proposals and its decision record do; its review records and status writes go where the
-row is stored. A correction or an accepted revision rewrites the decision with no label
-beside its record, which the namespace alone keeps, so `decision.review` answers either of
-a decision stored in a shadow as for a decision with no live record, with nothing written.
-The review queue and the trust fields offer neither on such a decision, open or refused
-(`RowFacts.stored_apart`), and read the caller's grants on the namespace. Neither names
-`owner_inactive` for it, since `decision.review` corrects no decision stored there: the
-queue lists that kind, and the worklist's owner count counts it, from the namespace's own
-rows alone (`decision_owners.open_owned_sql`). The trust fields read a decision's edges,
-active record, re-derivations and proposals under the namespace's key, whichever name
-holds its row, as `decision.review` and the queue do. `memory.get`, which serves a person
-their kept version of a decision when it is newer than the shared one, offers and refuses
-no review action on it, and names no kind or pending revision on it. It serves the kept
-version the people fields of the key's active record, which the caller's label scope reads
-under the namespace's key as it does for the shared version, and the `use_guidance` reason
-`people_unconfirmed` they give (`DiscussionFacts.people_unconfirmed`), so the kept row
-shows nothing of the record the shared one does not. A caller that acts on the namespace's
-own rows reads them alone with `own_heads_by_ids`, under the scope's targets
+row is stored. A correction or an accepted revision rewrites the decision beside its
+record, which the namespace alone keeps, so `decision.review` refuses either of a decision
+stored in a shadow, a correction's dry run included, 422 `label_too_wide` with `cause:
+record`, naming no namespace, as `memory.update_by_id` and `memory.restore` refuse a
+revision of one (`labels.refuse_kind_row_in_shadow`), with nothing written. A caller the
+row's label leaves out is answered as for an id nobody holds, before the refusal is
+judged. The review queue and the trust fields offer neither on such a decision, open or
+refused (`RowFacts.stored_apart`), and read the caller's grants on the namespace. Neither
+names `owner_inactive` for it, since `decision.review` corrects no decision stored there:
+the queue lists that kind, and the worklist's owner count counts it, from the namespace's
+own rows alone (`decision_owners.open_owned_sql`). The trust fields read a decision's
+edges, active record, re-derivations and proposals under the namespace's key, whichever
+name holds its row, as `decision.review` and the queue do. `memory.get`, which serves a
+person their kept version of a decision when it is newer than the shared one, offers and
+refuses no review action on it, and names no kind or pending revision on it. It serves the
+kept version the people fields of the key's active record, which the caller's label scope
+reads under the namespace's key as it does for the shared version, and the `use_guidance`
+reason `people_unconfirmed` they give (`DiscussionFacts.people_unconfirmed`), so the kept
+row shows nothing of the record the shared one does not. A caller that acts on the
+namespace's own rows reads them alone with `own_heads_by_ids`, under the scope's targets
 (`without_shadows`), so no shadow row is read or noted: the conflict mark, which flags no
 shadow row, a decision report, which reads none of the shadow's heads, the link
 suggestions and the kinds an accept writes on the namespace's own rows, and the team
@@ -2835,9 +2838,10 @@ it, so the write stores only what such a record can carry:
   `label_too_wide` with `cause: record` and `limit: 0`, naming the label's namespaces
   (`write._set_fetch_existing`). So is one a held restatement makes a kind's row by keeping
   the held head's type (`_as_held`), a move's included, judged again by its final type and
-  tags, and a revision, a `memory.amend` or a restore of one stored in the shadow, naming
-  none (`labels.refuse_kind_row_in_shadow`); nothing is stored. A copy keeps its
-  source's type and tags, so a copy of such a row (`memory.copy_to`, `memory.cross_promote`,
+  tags, and a revision, a `memory.amend` or a restore of one stored in the shadow, a
+  `decision.review` correction or accept included, naming none
+  (`labels.refuse_kind_row_in_shadow`); nothing is stored. A copy keeps its source's type
+  and tags, so a copy of such a row (`memory.copy_to`, `memory.cross_promote`,
   a copy rule's run) whose own label names a namespace or a person is refused too, naming
   them (`labels.label_for_copy`). It is judged by the source row the caller is served and
   the label the copy computes, before the destination is read, so the refusal says nothing
@@ -4171,14 +4175,22 @@ unfinished erasure (`writes._head_stayed`).
 `knowledge.links.audit` checks each sample's owner and ends as a links read checks them,
 a labelled end in its target's shadow by the caller's label scope and an owner that
 carries a removal the caller does not hold left out (`item_links_read.visible`). A sample
-it leaves out is not answered, and `label` refuses it as a missing one. The walk over the
-samples, the checks and the read of the label counts run as private work, so no `ch` or
-`pg` part of the request's `Server-Timing` and none of its ledger row's statement figures
-move whether or not such a sample lies on the walk
-([extractor audits](links.md#extractor-audits)). The answer's counts are the version's,
-not the caller's: `correct`, `incorrect`, `labels` and `unlabelled` count every sample of
-the version, those whose owner or end the caller may not read included, so a waiting
-sample the caller may not read still moves `unlabelled`.
+it leaves out is not answered, and `label` refuses it as a missing one. The answer's
+counts (`labels`, `correct`, `incorrect`, `unlabelled`), the interval's bounds and
+`labels_to_promote` take only the samples that check keeps, every live sample of the
+version judged; one whose check could not verify counts for no caller and marks the
+answer the server's. The walk over the samples, the checks and the reads of the counts
+run as private work, so no `ch` or `pg` part of the request's `Server-Timing` and none of
+its ledger row's statement figures move whether or not such a sample lies on the walk or
+among the samples counted ([extractor audits](links.md#extractor-audits)). `serving` and
+`verdict` are the exception: they count every label of the version, those of samples the
+caller may not read too, since they set the authority the version's links serve at for
+every reader. A label on such a sample can move those two fields and no other.
+`knowledge.source.list` answers each extractor's `serving` alone, and an
+`extractor_audit_due` worklist entry the verdict as its `state` (`undecided` or
+`below_floor`) with a label that counts no label (`link_audits.due_label`): neither
+answers a count, an interval or labels to promote, which would count every label of the
+version, so such a label moves only what `serving` and `verdict` show there too.
 
 A source profile's dry run (`knowledge.source.update` with `dry_run`) samples the stored
 items the caller reads, checking each head as a links read checks it
