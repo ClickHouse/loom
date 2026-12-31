@@ -697,7 +697,12 @@ def _recorded(rounds: list[list[int]]) -> Any:
 
 
 async def _rounds(
-    monkeypatch: pytest.MonkeyPatch, shards: Sequence[Any], *, size: int, limit: int
+    monkeypatch: pytest.MonkeyPatch,
+    shards: Sequence[Any],
+    *,
+    size: int,
+    limit: int,
+    least: int = 0,
 ) -> tuple[list[vl.Rescored], list[list[int]]]:
     """Rescore `shards` where each candidate's int8 score is its code score."""
     monkeypatch.setattr(settings, "content_rescore_round", size)
@@ -706,7 +711,8 @@ async def _rounds(
     rounds: list[list[int]] = []
 
     monkeypatch.setattr(vector_leg, "rescore_round", _recorded(rounds))
-    return (await vector_leg.rescore_rounds(shards, send=_unsent)).rescored, rounds
+    found = await vector_leg.rescore_rounds(shards, send=_unsent, least=least)
+    return found.rescored, rounds
 
 
 async def test_rescoring_runs_in_rounds_until_the_best_unrescored_cannot_reach_the_tenth(
@@ -723,6 +729,21 @@ async def test_rescoring_stops_at_the_limit(monkeypatch: pytest.MonkeyPatch) -> 
     shards = [_returned(1, range(30, 0, -1))]
     _, rounds = await _rounds(monkeypatch, shards, size=5, limit=7)
     assert rounds == [[30, 29, 28, 27, 26], [25, 24]]
+
+
+async def test_rescoring_runs_past_the_stopping_rule_until_the_fusion_depth_is_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shards = [_returned(1, range(30, 15, -1)), _returned(2, range(15, 0, -1))]
+    # The rule alone stops after two rounds; a depth of 12 takes a third.
+    _, rounds = await _rounds(monkeypatch, shards, size=5, limit=100, least=12)
+    assert rounds == [[30, 29, 28, 27, 26], [25, 24, 23, 22, 21], [20, 19, 18, 17, 16]]
+    # The limit still bounds it.
+    _, rounds = await _rounds(monkeypatch, shards, size=5, limit=13, least=20)
+    assert rounds == [[30, 29, 28, 27, 26], [25, 24, 23, 22, 21], [20, 19, 18]]
+    # A depth past the union rescores the union and stops.
+    _, rounds = await _rounds(monkeypatch, shards, size=10, limit=100, least=50)
+    assert sum(len(r) for r in rounds) == 30
 
 
 async def test_a_drained_shards_bound_counts_as_its_best_unrescored(

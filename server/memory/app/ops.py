@@ -15,11 +15,12 @@ from server.core import audit_label, label_scope, usage_counters, write_deadline
 from server.core.ch import own_write_reads
 from server.core.datetimes import end_of_second, naive_utc_now
 from server.core.errors import RequestDeadlineError, SelfLinkError, ValidationError
-from server.core.naming import named
+from server.core.naming import is_shadow, named
 from server.embedding.documents import document_vectors
 from server.embedding.outage import refused_text
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.llm.embedding_route import Stored
 from server.memory.api.models_admin import (
     MemoryAgentsListInput,
     MemoryAgentsListOutput,
@@ -72,6 +73,31 @@ from server.observability.run_context import current_ledger_run, ledger_run_for
 log = logging.getLogger(__name__)
 
 
+async def _outcome_row(input: MemoryOutcomeInput) -> Any:
+    """The row `memory.outcome` names, by id or by key, read fresh in the request's
+    namespace and scope; None when it names none or the caller is not served it."""
+    import server.memory.store as memory_repo
+
+    if input.memory_id:
+        return await memory_repo.get_by_id(
+            input.memory_id,
+            org=input.org,
+            namespace=input.namespace,
+            fresh=True,
+            scope=request_scope(),
+        )
+    if not input.memory_key:
+        return None
+    ident = memory_repo.Identity(
+        org=input.org,
+        namespace=input.namespace,
+        agent=input.agent or "*",
+        user_id=input.user_id,
+        session_id="-",
+    )
+    return await memory_repo.get_by_key(ident, input.memory_key, fresh=True, scope=request_scope())
+
+
 async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutput:
     """Record an outcome callback against a memory row.
 
@@ -89,30 +115,13 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
     ch = get_client()
     # Resolve the row first, by key or by id, in the request's namespace and scope: a
     # row outside them answers like a missing one, before any counter is read or written.
-    if input.memory_id:
-        row = await memory_repo.get_by_id(
-            input.memory_id,
-            org=input.org,
-            namespace=input.namespace,
-            fresh=True,
-            scope=request_scope(),
-        )
-    elif input.memory_key:
-        ident = memory_repo.Identity(
-            org=input.org,
-            namespace=input.namespace,
-            agent=input.agent or "*",
-            user_id=input.user_id,
-            session_id="-",
-        )
-        row = await memory_repo.get_by_key(
-            ident, input.memory_key, fresh=True, scope=request_scope()
-        )
-    else:
-        row = None
+    row = await _outcome_row(input)
     if row is None:
         return MemoryOutcomeOutput(recorded=False, evidence_count_after=0)
     memory_id = str(row.memory_id)
+    # Every credit is recorded under the name the row is stored in, a labelled row's
+    # derived shadow, so a kept version's is told apart from the shared row's of its id.
+    stored = row.namespace
     # The label belongs to the run the transport bound this request to, if any, and to
     # the caller's principal: `run.retract_credit` cancels it by either.
     run_id, actor = current_ledger_run(), label_actor()
@@ -121,7 +130,7 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
         await memory_repo.record_usage_event(
             memory_id=memory_id,
             org=input.org,
-            namespace=input.namespace,
+            namespace=stored,
             event_type=event_type,
             event_count=count,
             run_id=run_id,
@@ -166,7 +175,7 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
                     {
                         "memory_id": memory_id,
                         "org": input.org,
-                        "namespace": input.namespace,
+                        "namespace": stored,
                         "event_type": "rejection",
                         "event_count": int(input.weight),
                         "agent": "",
@@ -175,21 +184,34 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
                 ],
                 settings={"async_insert": 0, "wait_for_async_insert": 1},
             )
-            rejections = await rejection_count(input.org, input.namespace, memory_id, ch=ch)
+            rejections = await rejection_count(input.org, stored, memory_id, ch=ch)
             # A locked memory, or a definition's namespace-wide row, is not quarantined; the
             # reject skips every copy that is either, and every one only a person may reject.
             if rejections >= threshold and not refuses_retirement(row):
                 leaves = await protection_gate.skipper(input.org, input.namespace, "reject", ch=ch)
-                # The row resolved above, as the authority holds it.
+                # The row resolved above, as the authority holds it, under the name it is
+                # stored in. In a shadow only that row is rejected: the shadow's other
+                # copies of the identity's key can carry labels the reporter does not read.
+                # Its label set must match too. A relabel between the read and the reject
+                # moves the row to a set the reporter was not served, and a head of the id
+                # held under another key is another row; the reject leaves either and the
+                # answer says nothing was quarantined.
+                served = (memory_id, int(row.label_set_id or 0)) if is_shadow(stored) else None
+
+                def skips(copy: Any) -> bool:
+                    if served and (str(copy.memory_id), int(copy.label_set_id or 0)) != served:
+                        return True
+                    return refuses_retirement(copy) or leaves(copy)
+
                 try:
                     rejected = await reject_by_identity(
                         input.org,
-                        input.namespace,
+                        stored,
                         row.agent,
                         row.user_id,
                         row.memory_key,
                         f"auto-quarantine: {rejections} negative outcomes",
-                        skip=lambda copy: refuses_retirement(copy) or leaves(copy),
+                        skip=skips,
                         ch=ch,
                     )
                     # Only if the named row itself was rejected: a lock or a delete since
@@ -201,8 +223,10 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
                     log.warning("memory.outcome: quarantine of %s contended, left", memory_id)
 
     # The evidence count memory.get serves: the row's raised to its usage totals.
-    totals = await memory_repo.usage_totals_by_id(input.org, input.namespace, [memory_id], ch=ch)
-    raised = usage_counters.raised({"evidence_count": row.evidence_count}, totals.get(memory_id))
+    totals = await memory_repo.usage_totals_of_rows(input.org, [(stored, memory_id)], ch=ch)
+    raised = usage_counters.raised(
+        {"evidence_count": row.evidence_count}, totals.get((stored, memory_id))
+    )
     from server.memory.app.recall_credit import note_closer_from_request
 
     note_closer_from_request(input.org)  # this consumer closes loops
@@ -416,7 +440,7 @@ def _reindex_position(cursor: str, scope: tuple[str, ...]) -> ReindexPosition:
 
 
 async def _page_vectors(
-    embedder: Any, texts: list[tuple[str, str, str]]
+    embedder: Any, texts: list[tuple[str, str, str]], stored: Stored
 ) -> list[tuple[list[float], list[float]] | None]:
     """Each row's (vector, key-axis vector) of a reindex page, from its `_reindex_texts`:
     one batch of the value texts, then the key texts that exist (memory.set embeds both),
@@ -444,7 +468,10 @@ async def _page_vectors(
         keyed = [i for i, (_e, _t, key) in enumerate(part) if key]
         try:
             got = await document_vectors(
-                embedder, [t for _e, t, _k in part] + [part[i][2] for i in keyed], path="memory"
+                embedder,
+                [t for _e, t, _k in part] + [part[i][2] for i in keyed],
+                path="memory",
+                stored=stored,
             )
         except Exception as e:  # only a refused text is split out; anything else fails the call
             if not (why := refused_text(e)):
@@ -453,7 +480,7 @@ async def _page_vectors(
             if not probed and not isinstance(e, EmbedderInputTooLarge):
                 probed = True
                 word = "".join(secrets.choice(string.ascii_lowercase) for _ in range(8))
-                await document_vectors(embedder, [word], path="memory")
+                await document_vectors(embedder, [word], path="memory", stored=stored)
             if len(part) == 1:
                 out.append(None)
                 return
@@ -526,7 +553,9 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
             target_dim=embedder.dim,
         )
 
-    paired = await _page_vectors(embedder, texts)
+    # Every row of the page is stored in the namespace, each under its label's removals.
+    removals = [e for r in rows for e in r.get("reach_removed") or ()]
+    paired = await _page_vectors(embedder, texts, Stored(input.org, input.namespace, removals))
     if not paired:
         raise RequestDeadlineError(
             "memory.reindex neither embedded nor left out a memory before the request's "
@@ -963,7 +992,8 @@ async def handle_memory_outcome_run(input: MemoryOutcomeRunInput) -> MemoryOutco
             await memory_repo.record_usage_event(
                 memory_id=r["memory_id"],
                 org=input.org,
-                namespace=input.namespace,
+                # the name the row is stored in (`_recalled_rows` reads the namespace's own)
+                namespace=str(r["namespace"]),
                 event_type=event_type,
                 event_count=int(input.weight),
                 run_id=run_id,

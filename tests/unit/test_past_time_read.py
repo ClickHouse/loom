@@ -14,9 +14,10 @@ import pytest
 from server.core.label_scope import LabelScope
 from server.core.past_time import Instants, bound_time, record_bound_ns
 from server.memory.app import past_time
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.store.history import HistoryVersion
 from server.memory.store.past_time import Head, KeyBounds, Registration
-from server.memory.store.rows import MemoryRow
+from server.memory.store.rows import MemoryRow, version_time
 
 NOW = datetime(2030, 5, 1, 12, 0, tzinfo=UTC)
 KEY = ("a", "-", "-", "k")
@@ -32,6 +33,7 @@ def _head(version: int, *, created: datetime = NOW - timedelta(days=1), **kw: An
         tombstoned_at=kw.get("tombstoned_at"),
         expires_at=kw.get("expires_at"),
         created_at=created,
+        status=kw.get("status", "active"),
     )
 
 
@@ -47,6 +49,12 @@ def _bounds(newest: int, **kw: Any) -> KeyBounds:
         "newest_status": "active",
     }
     return KeyBounds(**{**fields, **kw})
+
+
+def _named(by_key: dict[Any, Any]) -> dict[Any, Any]:
+    """`by_key` as `bounds_and_heads` answers it: each key under the namespace alone
+    (`store.ByName`)."""
+    return {key: {"ns": value} for key, value in by_key.items()}
 
 
 INSTANTS = Instants(clock="record", record_ns=_ns(NOW - timedelta(hours=2)))
@@ -400,12 +408,311 @@ def test_a_namespace_with_no_directory_row_is_taken_as_older_than_the_window(
     assert coverage.complete is not may_have_removed
 
 
+# ------------------------------------------------------------------ a key under two names
+
+# The namespace's derived shadow, and the label set of it the reader reads.
+_SHADOW, _SET = "ns~derived", 7
+_TWO_NAMES = LabelScope(targets=("ns",), shadows={_SHADOW: (_SET,)})
+# A key written under the namespace (text X), then rewritten with a label: the new version
+# lands in the shadow (text Y), and the namespace's row is deleted one stamp later.
+_V1, _V2 = _ns(NOW - timedelta(hours=5)), _ns(NOW - timedelta(hours=3))
+_MOVED = _V2 + 1
+_V3 = _ns(NOW - timedelta(hours=2))
+# When each was first written: a name's first write, which a bound before it reads as a
+# key that name did not hold yet.
+_AT5, _AT3, _AT2 = (NOW - timedelta(hours=h) for h in (5, 3, 2))
+
+
+def _shadowed(version: int, **cols: Any) -> MemoryRow:
+    return _row(version, **{"namespace": _SHADOW, "label_set_id": _SET, **cols})
+
+
+def _two_names(
+    rows: list[MemoryRow],
+    bounds: dict[str, KeyBounds],
+    heads: dict[str, Head],
+    hours_ago: float,
+) -> past_time.KeyAnswer:
+    """What KEY answers at a record bound `hours_ago` over the versions of `rows` held
+    then, under the namespace and its shadow."""
+    bound = _ns(NOW - timedelta(hours=hours_ago))
+    return past_time.judge_names(
+        KEY,
+        [r for r in rows if r.version <= bound],
+        # As a read at another time hands it the bounds (`past_time.bounds_and_heads`).
+        past_time._key_wide(bounds, heads),
+        heads,
+        Instants(clock="record", record_ns=bound),
+        window=None,
+        fence=past_time.Fence(),
+        label=_TWO_NAMES,
+        stated_dates_only=False,
+        now=NOW,
+    )
+
+
+def _rewritten(**shadow: Any) -> tuple[list[MemoryRow], dict[str, KeyBounds], dict[str, Head]]:
+    """The rewrite of `_V1` into the shadow at `_V2`, read at a bound between the two:
+    each name's bounds hold its first version above that bound (`next_above`), which is
+    readable and of a served status too."""
+    gone = (NOW - timedelta(hours=3)).replace(tzinfo=None)
+    rows = [
+        _row(_V1, value="X", content_sha256="x"),
+        _row(_MOVED, value="X", content_sha256="x", tombstoned_at=gone),
+        _shadowed(_V2, value="Y", content_sha256="y"),
+    ]
+    bounds = {
+        "ns": _bounds(
+            _MOVED, last_delete=_MOVED, next_above=_MOVED, newest_sha256="x", first_write=_AT5
+        ),
+        _SHADOW: _bounds(
+            _V2,
+            next_above=_V2,
+            next_found_above=_V2,
+            next_served_above=_V2,
+            newest_sha256="y",
+            first_write=_AT3,
+            **shadow,
+        ),
+    }
+    heads = {"ns": _head(_MOVED, tombstoned_at=gone), _SHADOW: _head(_V2)}
+    return rows, bounds, heads
+
+
+def test_a_version_moved_by_a_labelled_rewrite_is_changed_when_the_shadow_took_its_place() -> None:
+    """Between the write and the rewrite a read serves the first version, superseded where
+    the rewrite wrote the shadow's version and `changed`, as today's read serves the
+    shadow's. After the rewrite it serves the shadow's version. Fails when the first
+    version is dated by its own name alone: the delete the rewrite left there reads it as
+    `deleted`, superseded only at that delete."""
+    rows, bounds, heads = _rewritten()
+    between = _two_names(rows, bounds, heads, 4)
+    assert between.row is not None and (between.row.namespace, between.row.value) == ("ns", "X")
+    assert (between.since, between.superseded_at) == ("changed", version_time(_V2))
+    shadow = replace(
+        bounds[_SHADOW], next_above=None, next_found_above=None, next_served_above=None
+    )
+    after = _two_names(rows, {**bounds, _SHADOW: shadow}, heads, 1)
+    assert after.row is not None and (after.row.namespace, after.since) == (_SHADOW, "current")
+
+
+def test_the_shadows_anonymize_and_high_hold_for_the_version_under_the_namespace() -> None:
+    """The shadow's version later expired with `on_expire=anonymize` (at `_V3`) and is
+    `high`: a key is one row across its names, so the version written under the
+    namespace before the rewrite is redacted and `high` too. A shadow whose head the
+    reader may not read adds neither. Fails when each name's facts hold for it alone."""
+    rows, bounds, heads = _rewritten(anonymized_through=_V3, high=True)
+    between = _two_names(rows, bounds, heads, 4)
+    assert between.verdict == "redacted" and between.high and between.sensitivity == "high"
+    hidden = _two_names(rows, bounds, {"ns": heads["ns"]}, 4)
+    assert hidden.serves_value and not hidden.high
+    assert hidden.row is not None and hidden.row.value == "X"
+
+
+def test_two_live_heads_date_the_older_one_against_the_head_served_today() -> None:
+    """The namespace holds a live version and the shadow a later live one, as a rollback
+    leaves them: a read by key today serves the shadow's. A read between the two serves
+    the namespace's version as `changed`, superseded when the shadow's was written. Fails
+    when it is dated by its own name alone, which reads it `current` and never
+    superseded."""
+    rows = [_row(_V1, value="X", content_sha256="x"), _shadowed(_V3, value="Y", content_sha256="y")]
+    bounds = {
+        "ns": _bounds(_V1, newest_sha256="x", first_write=_AT5),
+        _SHADOW: _bounds(
+            _V3,
+            next_above=_V3,
+            next_found_above=_V3,
+            next_served_above=_V3,
+            newest_sha256="y",
+            first_write=_AT2,
+        ),
+    }
+    heads = {"ns": _head(_V1), _SHADOW: _head(_V3)}
+    answer = _two_names(rows, bounds, heads, 4)
+    assert answer.row is not None and answer.row.namespace == "ns"
+    assert (answer.since, answer.superseded_at) == ("changed", version_time(_V3))
+
+
+def test_a_version_of_a_served_status_is_picked_before_a_newer_one_of_another() -> None:
+    """The namespace's newest version is a duplicate and the shadow's, older, is active:
+    the live read serves the active one first (`reads.WILDCARD_KEY_ORDER`), and so does a
+    read at a bound. Fails when the newer version is picked whatever its status."""
+    rows = [_row(_V3, status="duplicate"), _shadowed(_V2)]
+    bounds = {"ns": _bounds(_V3, newest_status="duplicate"), _SHADOW: _bounds(_V2)}
+    heads = {"ns": _head(_V3, status="duplicate"), _SHADOW: _head(_V2)}
+    answer = _two_names(rows, bounds, heads, 1)
+    assert answer.row is not None and (answer.row.namespace, answer.row.version) == (
+        _SHADOW,
+        _V2,
+    )
+
+
+def _later_in_the_shadow(
+    between: MemoryRow,
+) -> tuple[list[MemoryRow], dict[str, KeyBounds], dict[str, Head]]:
+    """The reader's version under the namespace (`_V1`), `between` in the shadow (`_V2`),
+    and the reader's later version there (`_V3`), which a read by key serves today."""
+    rows = [_row(_V1, value="X", content_sha256="x"), between, _shadowed(_V3, value="Y")]
+    bounds = {
+        "ns": _bounds(_V1, newest_sha256="x", first_write=_AT5),
+        _SHADOW: _bounds(_V3, first_write=_AT3),
+    }
+    return rows, bounds, {"ns": _head(_V1), _SHADOW: _head(_V3)}
+
+
+@pytest.mark.parametrize(
+    "between",
+    [
+        _shadowed(_V2, value="O", content_sha256="o", label_set_id=_SET + 1),
+        _shadowed(_V2, value="D", content_sha256="d", status="duplicate"),
+    ],
+    ids=["another_writers_hidden_version", "a_readable_duplicate"],
+)
+def test_a_version_is_superseded_where_a_read_by_key_takes_another_name_over(
+    between: MemoryRow,
+) -> None:
+    """Between the reader's version under the namespace and its later version in the
+    shadow, the shadow holds another writer's version the reader may not read, or a
+    `duplicate` it may read. A read by key serves the namespace's version until the
+    reader's shadow version, so read before and after the version between, the
+    namespace's version is superseded where the shadow's head was written. Fails when the
+    first version above it under the shadow, of any reader and status, supersedes it."""
+    rows, bounds, heads = _later_in_the_shadow(between)
+    readable = between.label_set_id == _SET
+    for hours_ago, above in ((4, _V2), (2.5, _V3)):
+        shadow = replace(
+            bounds[_SHADOW],
+            next_above=above,
+            next_found_above=_V2 if readable and above == _V2 else _V3,
+            next_served_above=_V3,
+        )
+        answer = _two_names(rows, {**bounds, _SHADOW: shadow}, heads, hours_ago)
+        assert answer.row is not None and (answer.row.namespace, answer.row.version) == ("ns", _V1)
+        assert answer.superseded_at == version_time(_V3), hours_ago
+
+
+def test_a_version_under_todays_name_is_superseded_where_another_name_took_over() -> None:
+    """A rollback leaves the namespace's version (`_V1`) and the shadow's later one (`_V2`)
+    live, and a later write lands the namespace's `_V3`, which a read by key serves today.
+    A read between the first two serves the namespace's version, superseded when the
+    shadow's was written: a read by key between that and `_V3` served the shadow's. Fails
+    when a version under today's name is dated by that name alone, superseded at `_V3`."""
+    rows = [
+        _row(_V1, value="X", content_sha256="x"),
+        _shadowed(_V2, value="Y", content_sha256="y"),
+        _row(_V3, value="Z", content_sha256="z"),
+    ]
+    bounds = {
+        "ns": _bounds(_V3, next_above=_V3, newest_sha256="z", first_write=_AT5),
+        _SHADOW: _bounds(
+            _V2,
+            next_above=_V2,
+            next_found_above=_V2,
+            next_served_above=_V2,
+            newest_sha256="y",
+            first_write=_AT3,
+        ),
+    }
+    heads = {"ns": _head(_V3), _SHADOW: _head(_V2)}
+    answer = _two_names(rows, bounds, heads, 4)
+    assert answer.row is not None and (answer.row.namespace, answer.row.version) == ("ns", _V1)
+    assert (answer.since, answer.superseded_at) == ("changed", version_time(_V2))
+    between = _two_names(rows, bounds, heads, 2.5)
+    assert between.row is not None and (between.row.namespace, between.row.version) == (
+        _SHADOW,
+        _V2,
+    )
+
+
+def _high_expired_in_the_shadow() -> tuple[list[MemoryRow], dict[str, KeyBounds], dict[str, Head]]:
+    """A `high` key: the namespace's live head (`_V1`), and the shadow's newer head (`_V3`),
+    past its own expiry and not yet swept."""
+    expired = NOW - timedelta(minutes=30)
+    rows = [
+        _row(_V1, value="X", sensitivity="high"),
+        _shadowed(_V3, value="Y", sensitivity="high", expires_at=expired.replace(tzinfo=None)),
+    ]
+    bounds = {
+        "ns": _bounds(_V1, high=True, first_write=_AT5),
+        _SHADOW: _bounds(_V3, high=True, first_write=_AT2),
+    }
+    heads = {"ns": _head(_V1), _SHADOW: _head(_V3, expires_at=expired)}
+    return rows, bounds, heads
+
+
+async def test_a_high_key_whose_newest_head_expired_reads_by_its_live_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The live read leaves out a head past its own expiry, so it serves the namespace's
+    head; the shadow's name drops the key, being `high` past that head's expiry. A read by
+    key serves the namespace's version, and `memory.history` lists it and the key's life.
+    Fails when the head a read by key serves today is picked among expired heads too: the
+    shadow's then decides, and the history hides the key."""
+    rows, bounds, heads = _high_expired_in_the_shadow()
+    answer = _two_names(rows, bounds, heads, 0.25)
+    assert answer.row is not None and (answer.row.namespace, answer.row.version) == ("ns", _V1)
+    listed = [_listed(_V1, value="X", sensitivity="high")]
+    guard, _ = await _guard_by_name(monkeypatch, listed, bounds, heads)
+    assert not guard.hides(listed[0])
+    assert KEY in await past_time.served_lives("o", "ns", [KEY], 0)
+
+
+async def test_a_high_key_past_the_expiry_of_the_head_it_is_judged_by_answers_nowhere(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `high` key its writer deleted under the namespace (`_MOVED`) and wrote again in
+    the shadow, with an expiry now passed. No head is live, so the key is judged by the
+    shadow's, the one a read by key picks with deleted and expired heads read, whose name
+    drops the key: its expiry is the key's retention, as for a key held under one name. A
+    read at a bound where the namespace's version was live answers as one that never
+    existed, and `memory.history` lists neither the version nor the key's life. Fails when
+    the other name's answer is served past that drop."""
+    expired = NOW - timedelta(minutes=30)
+    rows = [
+        _row(_V1, value="X", sensitivity="high"),
+        _row(_MOVED, value="X", sensitivity="high", tombstoned_at=NOW.replace(tzinfo=None)),
+        _shadowed(_V3, value="Y", sensitivity="high", expires_at=expired.replace(tzinfo=None)),
+    ]
+    bounds = {
+        "ns": _bounds(_MOVED, last_delete=_MOVED, high=True, first_write=_AT5),
+        _SHADOW: _bounds(_V3, high=True, first_write=_AT2),
+    }
+    heads = {
+        "ns": _head(_MOVED, tombstoned_at=NOW),
+        _SHADOW: _head(_V3, expires_at=expired),
+    }
+    answer = _two_names(rows, bounds, heads, 4)
+    assert answer.row is None and answer.dropped
+    listed = [_listed(_V1, value="X", sensitivity="high")]
+    guard, _ = await _guard_by_name(monkeypatch, listed, bounds, heads)
+    assert guard.hides(listed[0])
+    assert KEY not in await past_time.served_lives("o", "ns", [KEY], 0)
+
+
+def test_a_key_whose_served_head_its_name_drops_is_held_under_no_name() -> None:
+    """No head of the key is live: the namespace's is its writer's delete, which the head
+    check serves, and the shadow's is `high` and past its own expiry, which it drops. A
+    read by key judges the key by the shadow's head, the one it picks, so the key answers
+    as one that never existed, and `held_by_name` drops it before any version is read for
+    it. Fails when a key is held while any name's head passes the check."""
+    expired = NOW - timedelta(minutes=30)
+    bounds = {
+        "ns": _bounds(_MOVED, last_delete=_MOVED, high=True, first_write=_AT5),
+        _SHADOW: _bounds(_V3, high=True, first_write=_AT2),
+    }
+    heads = {"ns": _head(_MOVED, tombstoned_at=NOW), _SHADOW: _head(_V3, expires_at=expired)}
+    assert past_time.head_verdict(heads["ns"], bounds["ns"], None, NOW) == "serve"
+    assert not past_time.held_by_name(heads, bounds, None, NOW)
+    assert past_time.held_by_name({"ns": heads["ns"]}, bounds, None, NOW)
+
+
 # ------------------------------------------------------------------ what memory.history lists
 
 
 def _listed(version: int, **cols: Any) -> HistoryVersion:
     """One version of KEY as `memory.history` reads it."""
     base: dict[str, Any] = {
+        "namespace": "ns",
         "memory_id": "00000000-0000-0000-0000-00000000000a",
         "version": version,
         "value": f"text of {version}",
@@ -465,7 +772,7 @@ def test_a_rejected_version_carries_its_reason_where_its_text_is_served() -> Non
     redacted = _listed(7, status="rejected", redacted_at=NOW.replace(tzinfo=None), **stored)
     assert history_row(redacted, served, readable=set()).rejection_reason is None
     refused = replace(served, refused_rows=frozenset({(rejected.memory_id, rejected.version)}))
-    anonymized = replace(served, anonymized={KEY: (rejected.version, None, "expired")})
+    anonymized = replace(served, anonymized={("ns", KEY): (rejected.version, None, "expired")})
     for guard in (refused, anonymized):
         row = history_row(rejected, guard, readable=set())
         assert (row.value, row.rejection_reason) == (None, None)
@@ -485,11 +792,29 @@ async def _guard(
 ) -> tuple[past_time.HistoryGuard, list[Any]]:
     """The guard of `rows`, all of KEY, over a store that holds `bounds` and `head`,
     with no erasure running and no deletion to match; and the texts it probed."""
+    return await _guard_by_name(
+        monkeypatch,
+        rows,
+        {"ns": bounds} if bounds else {},
+        {"ns": head} if head else {},
+        retention_days=retention_days,
+    )
+
+
+async def _guard_by_name(
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[HistoryVersion],
+    bounds: dict[str, KeyBounds],
+    heads: dict[str, Head],
+    *,
+    retention_days: int = 0,
+) -> tuple[past_time.HistoryGuard, list[Any]]:
+    """`_guard` over a store that holds KEY's `bounds` and `heads` under each name."""
     probed: list[Any] = []
     registration = Registration(retention_days, NOW - timedelta(days=400))
 
     async def _bounds_heads(*_a: Any, **_k: Any) -> Any:
-        return ({KEY: bounds} if bounds else {}, {KEY: head} if head else {}, registration)
+        return ({KEY: bounds} if bounds else {}), ({KEY: heads} if heads else {}), registration
 
     async def _no_fence(*_a: Any, **_k: Any) -> past_time.Fence:
         return past_time.Fence()
@@ -548,6 +873,50 @@ async def test_the_history_of_a_key_behind_its_head_lists_nothing(
     assert not caught_up.hides(listed[0]) and probed == ["text of 5"]
 
 
+async def test_the_history_lists_no_name_where_the_head_served_today_is_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The namespace holds a version of the key and its head; the shadow holds a newer
+    head the history has not received, which a read by key serves today. A read by key at
+    a bound answers that name's `pending` (`past_time.judge_names`), so `memory.history`
+    lists no version of the key under either name, probes none of its texts, and the key
+    has no life to list. Once the history holds the shadow's head, the namespace's version
+    is listed. Fails when only the shadow's name is hidden: the namespace's version is then
+    listed with its text, and its head stands for the key's life."""
+    listed = [_listed(5)]
+    shadow_head = _head(9, created=NOW - timedelta(hours=1))
+    heads = {"ns": _head(5), _SHADOW: shadow_head}
+    behind = {"ns": _bounds(5), _SHADOW: _bounds(7)}
+    guard, probed = await _guard_by_name(monkeypatch, listed, behind, heads)
+    assert guard.hides(listed[0]) and probed == []
+    assert await past_time.served_lives("o", "ns", [KEY], 0) == {}
+    caught_up = {**behind, _SHADOW: _bounds(9)}
+    guard, probed = await _guard_by_name(monkeypatch, listed, caught_up, heads)
+    assert not guard.hides(listed[0]) and probed == ["text of 5"]
+    lives = await past_time.served_lives("o", "ns", [KEY], 0)
+    assert lives[KEY].began == shadow_head.created_at
+
+
+async def test_the_history_redacts_a_version_the_shadows_anonymize_covers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key written under the namespace, rewritten with a label into the shadow, whose
+    version there an expiry later anonymized and which is `high`: `memory.history` serves
+    the namespace's version with no text, under the expiry's marker, and the key's life is
+    anonymized through that version and `high`, as a read of that version answers. A
+    reader who may not read the shadow's head is served the text. Fails when the
+    namespace's version is judged by its own name's facts alone."""
+    _, bounds, heads = _rewritten(anonymized_through=_V3, high=True)
+    listed = [_listed(_V1, value="X")]
+    guard, probed = await _guard_by_name(monkeypatch, listed, bounds, heads)
+    assert guard.withholds(listed[0]) and probed == []
+    assert guard.redaction_reason(listed[0]) == ANONYMIZED_REASON
+    life = (await past_time.served_lives("o", "ns", [KEY], 0))[KEY]
+    assert (life.anonymized_through, life.high) == (_V3, True)
+    guard, _ = await _guard_by_name(monkeypatch, listed, bounds, {"ns": heads["ns"]})
+    assert not guard.withholds(listed[0])
+
+
 async def test_the_history_lists_no_version_of_an_earlier_life_the_window_removed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -575,11 +944,11 @@ async def test_the_history_lists_no_version_of_an_earlier_life_the_window_remove
     guard, probed = await _guard(monkeypatch, listed, bounds, head, retention_days=30)
     assert [guard.hides(r) for r in listed] == [False, True, True]
     assert probed == [f"text of {again}"]
-    assert guard.life_began == {KEY: alive}
+    assert guard.life_began == {("ns", KEY): alive}
     unbounded, probed = await _guard(monkeypatch, listed, bounds, head)
     assert [unbounded.hides(r) for r in listed] == [False, False, False]
     assert probed == [f"text of {again}", f"text of {first}"]
-    assert unbounded.life_began == {KEY: alive}
+    assert unbounded.life_began == {("ns", KEY): alive}
 
 
 # ------------------------------------------------------------------ the label of a key
@@ -981,7 +1350,11 @@ def _stub(monkeypatch: pytest.MonkeyPatch, failing: str, *, served: bool = False
     if served:
         held = {
             "versions_at": {KEY: [_row(version)]},
-            "bounds_and_heads": ({KEY: _bounds(version)}, {KEY: _head(version)}, None),
+            "bounds_and_heads": (
+                _named({KEY: _bounds(version)}),
+                _named({KEY: _head(version)}),
+                None,
+            ),
         }
     stubs: dict[str, tuple[Any, str, Any]] = {
         "admit": (pg_validation, "admit", False),
@@ -995,7 +1368,7 @@ def _stub(monkeypatch: pytest.MonkeyPatch, failing: str, *, served: bool = False
         "bounds_and_heads": (past_time.store, "bounds_and_heads", held["bounds_and_heads"]),
         "holders_at": (past_time.store, "holders_at", {}),
         "history_start": (past_time.store, "before_retained_history", False),
-        "earliest": (past_time.history_store, "earliest_version_in_namespace", 0),
+        "earliest": (past_time.store, "oldest_version", 0),
         "whole_probe": (past_time.refusal_store, "refused_values", False),
     }
     for name, (owner, attr, value) in stubs.items():
@@ -1068,7 +1441,7 @@ async def test_the_oldest_version_of_the_namespace_is_read_only_when_the_setting
     async def _oldest(*_a: Any, **_k: Any) -> int:
         return INSTANTS.record_ns + 5
 
-    monkeypatch.setattr(past_time.history_store, "earliest_version_in_namespace", _oldest)
+    monkeypatch.setattr(past_time.store, "oldest_version", _oldest)
     dated = await past_time.read_keys("o", "ns", ("a", "-", "-"), ["k"], INSTANTS)
     assert [g.reason for g in dated.coverage.gaps] == ["before_retained_history"]
     assert dated.coverage.kinds[0].retained_from is not None
@@ -1106,7 +1479,7 @@ async def test_a_widened_read_reads_bounds_and_heads_once_for_the_identity_it_se
 
     async def _bounds_heads(_o: str, _n: str, ids: list[Any], *_a: Any, **_k: Any) -> Any:
         sent.append(("bounds_and_heads", list(ids)))
-        return {wider: _bounds(version)}, {wider: _head(version)}, None
+        return _named({wider: _bounds(version)}), _named({wider: _head(version)}), None
 
     monkeypatch.setattr(past_time.store, "versions_at", _versions)
     monkeypatch.setattr(past_time.store, "holders_at", _holders)
@@ -1178,18 +1551,21 @@ async def test_bounds_and_heads_are_one_statement() -> None:
 
     created = NOW - timedelta(days=1)
     lagging = ("a", "-", "-", "lagging")
-    key_cols = dict(zip(("agent", "user_id", "session_id", "memory_key"), KEY, strict=True))
-    blank = {"last_delete": 0, "next_above": 0, "high": 0, "anonymized_through": 0,
+    key_cols = {"namespace": "ns"} | dict(
+        zip(("agent", "user_id", "session_id", "memory_key"), KEY, strict=True)
+    )
+    blank = {"last_delete": 0, "next_above": 0, "next_found_above": 0,
+             "next_served_above": 0, "high": 0, "anonymized_through": 0,
              "anonymized_at": None}  # fmt: skip
     rows = [
         {**key_cols, "head": 0, "newest": 7, **blank, "next_above": 9, "first_write": created,
          "newest_state": ("abc", "active"), "head_tombstoned_at": None,
          "head_expires_at": None},
         {**key_cols, "head": 1, "newest": 9, **blank, "first_write": created,
-         "newest_state": ("", ""), "head_tombstoned_at": NOW, "head_expires_at": None},
+         "newest_state": ("", "active"), "head_tombstoned_at": NOW, "head_expires_at": None},
         {**key_cols, "memory_key": "lagging", "head": 1, "newest": 4, **blank,
-         "first_write": created, "newest_state": ("", ""), "head_tombstoned_at": None,
-         "head_expires_at": NOW},
+         "first_write": created, "newest_state": ("", "superseded"),
+         "head_tombstoned_at": None, "head_expires_at": NOW},
         {**dict.fromkeys(key_cols, ""), "head": 2, "newest": 45, **blank,
          "first_write": created, "newest_state": ("", ""), "head_tombstoned_at": None,
          "head_expires_at": None},
@@ -1214,10 +1590,10 @@ async def test_bounds_and_heads_are_one_statement() -> None:
     # A select alias shadows the column of its name: one named `tombstoned_at` would
     # make the history leg's `maxIf(version, tombstoned_at IS NOT NULL)` count nothing.
     assert "AS tombstoned_at" not in sent[0] and "AS expires_at" not in sent[0]
-    assert bounds == {KEY: _bounds(7, next_above=9, first_write=created)}
+    assert bounds == {KEY: {"ns": _bounds(7, next_above=9, first_write=created)}}
     assert heads == {
-        KEY: Head(9, NOW, None, created),
-        lagging: Head(4, None, NOW, created),
+        KEY: {"ns": Head(9, NOW, None, created, "active")},
+        lagging: {"ns": Head(4, None, NOW, created, "superseded")},
     }
 
 
@@ -1256,12 +1632,15 @@ async def test_a_served_read_sends_three_statements_and_the_match_for_a_scope_th
 
     version = INSTANTS.record_ns - 1
     created = NOW - timedelta(days=1)
-    key_cols = dict(zip(("agent", "user_id", "session_id", "memory_key"), KEY, strict=True))
-    blank = {"last_delete": 0, "next_above": 0, "high": 0, "anonymized_through": 0, "anonymized_at": None,
-             "first_write": created, "head_tombstoned_at": None, "head_expires_at": None}  # fmt: skip
+    key_cols = {"namespace": "ns"} | dict(
+        zip(("agent", "user_id", "session_id", "memory_key"), KEY, strict=True)
+    )
+    blank = {"last_delete": 0, "next_above": 0, "next_found_above": 0, "next_served_above": 0,
+             "high": 0, "anonymized_through": 0, "anonymized_at": None, "first_write": created,
+             "head_tombstoned_at": None, "head_expires_at": None}  # fmt: skip
     legs = [
         {**key_cols, "head": 0, "newest": version, **blank, "newest_state": ("abc", "active")},
-        {**key_cols, "head": 1, "newest": version, **blank, "newest_state": ("", "")},
+        {**key_cols, "head": 1, "newest": version, **blank, "newest_state": ("", "active")},
         {**dict.fromkeys(key_cols, ""), "head": 2, "newest": 0, **blank,
          "newest_state": ("", "")},
     ]  # fmt: skip
@@ -1346,7 +1725,11 @@ async def test_a_group_that_lost_a_key_to_the_fence_is_probed_whole(
 
     async def _bounds_heads(*_a: Any, **_k: Any) -> Any:
         keys = (KEY, other)
-        return dict.fromkeys(keys, _bounds(version)), dict.fromkeys(keys, _head(version)), None
+        return (
+            _named(dict.fromkeys(keys, _bounds(version))),
+            _named(dict.fromkeys(keys, _head(version))),
+            None,
+        )
 
     async def _ledger(_org: str, _ns: str, _since: int, _margin: int, probes: Any) -> Any:
         assert [len(p.inspected) for p in probes] == [2]  # both texts, under no fence
@@ -1657,7 +2040,13 @@ async def test_a_page_under_twenty_users_reads_their_refusal_scopes_in_one_state
     monkeypatch.setattr(
         past_time.store,
         "bounds_and_heads",
-        _ok((dict.fromkeys(ids, _bounds(version)), dict.fromkeys(ids, _head(version)), None)),
+        _ok(
+            (
+                _named(dict.fromkeys(ids, _bounds(version))),
+                _named(dict.fromkeys(ids, _head(version))),
+                None,
+            )
+        ),
     )
     # The store's own ledger and probe statements run, against the recording client.
     monkeypatch.setattr(past_time.store, "ledger_and_sizes", _LEDGER_AND_SIZES)
@@ -1738,7 +2127,12 @@ async def test_a_past_read_by_id_of_a_per_item_decision_never_names_its_mirror(
         return {(KEY, version): row}
 
     async def bounds_and_heads(*_a: Any, **_k: Any) -> Any:
-        return {KEY: _bounds(version, high=high)}, {KEY: _head(version)}, None
+        # The key under the mirror, the name its version is stored under.
+        return (
+            {KEY: {_MIRROR: _bounds(version, high=high)}},
+            {KEY: {_MIRROR: _head(version)}},
+            None,
+        )
 
     async def held_by_none(*_a: Any, **_k: Any) -> None:
         return None
@@ -1858,24 +2252,21 @@ async def test_under_the_postgres_authority_the_heads_are_read_inside_the_caller
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The authority's heads are read for the exact keys asked, inside the caller's read
-    scope and under its label scope of the namespace, which names the shadows it reads
-    (`pg_memory.served_key_heads`, which `tests/integration/test_past_time_heads_pg.py`
-    runs on a Postgres); a deleted head answers as one. Fails when the read gets no read
-    scope, so a token narrowed to one user would get a head, and a history, of another's
-    key."""
+    scope and under its label scope of the namespace, which names the shadows it reads,
+    each key's head under each name (`pg_memory.key_heads_by_name`, which
+    `tests/integration/test_past_time_heads_pg.py` runs on a Postgres); a deleted head
+    answers as one. Fails when the read gets no read scope, so a token narrowed to one
+    user would get a head, and a history, of another's key."""
     from server.core.label_scope import LabelScope
     from server.identity.domain.read_scope import ReadFilters
     from server.memory.store import past_time as store
 
     asked: list[Any] = []
 
-    async def _served(
-        org: str, ids: Any, *, label: Any, scope: Any, include_tombstoned: bool
-    ) -> dict[Any, Any]:
-        assert include_tombstoned
+    async def _served(org: str, ids: Any, *, label: Any, scope: Any) -> dict[Any, Any]:
         asked.append((org, list(ids), label, scope))
         return {
-            key: {
+            ("ns", key): {
                 "memory_id": "00000000-0000-0000-0000-00000000000a",
                 "org": org,
                 "namespace": "ns",
@@ -1898,14 +2289,51 @@ async def test_under_the_postgres_authority_the_heads_are_read_inside_the_caller
         return {}
 
     monkeypatch.setattr(store.pg, "enabled", lambda: True)
-    monkeypatch.setattr(store.pg_memory, "served_key_heads", _served)
+    monkeypatch.setattr(store.pg_memory, "key_heads_by_name", _served)
     monkeypatch.setattr(store, "_bounds", _no_bounds)
     scope = ReadFilters(scope="own_user", user_id="u-1", session_id=None)
     ids = [("a", "u-1", "s-1", "mine")]
     _, heads, registration = await store.bounds_and_heads("o", "ns", ids, 8, scope=scope)
     assert registration is None  # no memory window applies under the authority
     assert asked == [("o", ids, LabelScope(targets=("ns",)), scope)]
-    assert heads == {ids[0]: Head(7, NOW, None, NOW - timedelta(days=1))}
+    assert heads == {ids[0]: {"ns": Head(7, NOW, None, NOW - timedelta(days=1), "active")}}
+
+
+async def test_under_the_postgres_authority_the_heads_read_no_requested_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The version an open publication request lets its holder read is no head of a read
+    at another time: the ClickHouse heads leg renders the history's table, which reads none,
+    so the Postgres authority's heads are read with none either. Fails when the request's
+    requested rows reach `pg_memory.key_heads_by_name`, where a holder's read by key, or
+    `memory.history`, would answer `pending` for a key ClickHouse drops."""
+    from server.core import label_scope, naming
+    from server.core.label_scope import LabelScope, RequestedRow
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import past_time as store
+
+    asked = RequestedRow("00000000-0000-0000-0000-00000000000b", 9, "c" * 64, "ns")
+    requesting = LabelScope(targets=("ns",), org="o", requested={naming.shadow_of("ns"): (asked,)})
+
+    async def _load(org: str, targets: Any) -> LabelScope:
+        return requesting
+
+    labels: list[LabelScope] = []
+
+    async def _served(org: str, ids: Any, *, label: LabelScope, scope: Any) -> dict[Any, Any]:
+        labels.append(label)
+        return {}
+
+    async def _no_bounds(*_a: Any, **_k: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(label_scope, "_loader", _load)
+    monkeypatch.setattr(store.pg, "enabled", lambda: True)
+    monkeypatch.setattr(store.pg_memory, "key_heads_by_name", _served)
+    monkeypatch.setattr(store, "_bounds", _no_bounds)
+    ids = [("a", "-", "-", "k")]
+    await store.bounds_and_heads("o", "ns", ids, 8, scope=WHOLE_NAMESPACE)
+    assert [label.requested for label in labels] == [{}]
 
 
 # ------------------------------------------------------------------ a list at another time
@@ -2061,7 +2489,7 @@ async def test_a_page_counts_its_gaps_and_only_the_entries_it_lists(
     a page that listed it, or dropped the count, fails."""
     _stub_page(monkeypatch, "none")
     version = INSTANTS.record_ns - 1
-    behind = ({KEY: _bounds(version)}, {KEY: _head(version + 5)}, None)
+    behind = (_named({KEY: _bounds(version)}), _named({KEY: _head(version + 5)}), None)
 
     async def _bounds_and_heads(*_a: Any, **_k: Any) -> Any:
         return behind
@@ -2148,6 +2576,7 @@ async def test_the_heads_with_no_history_are_read_in_one_statement(
         "first_write": NOW,
         "head_tombstoned_at": None,
         "head_expires_at": None,
+        "newest_state": ("", "active"),
     }
     ch = RecordingCH().on("FROM loom.memory FINAL", [row])
     query = ScopeQuery("o", "ns", "a", "*", "*", prefix="c")
@@ -2165,11 +2594,15 @@ async def test_the_heads_with_no_history_are_read_in_one_statement(
         )
 
     monkeypatch.setattr(past_time.store.pg, "enabled", lambda: postgres)
-    assert await read() == {_CUT: Head(7, None, None, NOW)}
+    assert await read() == {_CUT: Head(7, None, None, NOW, "active")}
     (sent,) = ch.calls
     sql = " ".join(sent.sql.split())
     assert "tombstoned_at IS NULL" in sql and "LIMIT {page:UInt32}" in sql
-    assert "NOT IN ( SELECT agent, user_id, session_id, memory_key FROM loom.memory_versions" in sql
+    # Judged under each name apart: another name's history of the key stands for no head.
+    assert (
+        "(namespace, agent, user_id, session_id, memory_key) NOT IN ( "
+        "SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory_versions"
+    ) in sql
     # The scope and the two positions bound the heads and the history alike.
     assert sql.count("startsWith(memory_key, {prefix:String})") == 2
     assert sql.count("memory_key > {c_key:String}") == 2
@@ -2388,6 +2821,7 @@ def test_the_reduction_binds_every_value_and_tests_filters_on_the_head_then() ->
         limit=11,
         since_s=1_700_000_000,
         margin_s=60,
+        world=None,
     )
     # The fence's leg is the store's own text, with the ledger's shared predicate: the
     # users of the erasures unfinished since the read's start, less the clock margin.
@@ -2491,7 +2925,7 @@ def _stub_scope(
         sent.judged.append(len(ids))
         above = {"live": 0, "differs": 0, "behind": 5}
         heads = {key: _head(version + above[held[key]]) for key in ids if held[key] != "dropped"}
-        return {key: _bounds(version) for key in ids}, heads, None
+        return _named({key: _bounds(version) for key in ids}), _named(heads), None
 
     monkeypatch.setattr(past_time.store, "keys_at", _keys)
     monkeypatch.setattr(past_time.store, "versions_at", _versions)
@@ -2999,7 +3433,7 @@ async def test_coverage_projection_behind_503(monkeypatch: pytest.MonkeyPatch) -
         return INSTANTS.record_ns - 5
 
     monkeypatch.setattr(pg_validation, "admit", _admit)
-    monkeypatch.setattr(past_time.history_store, "earliest_version_in_namespace", _oldest)
+    monkeypatch.setattr(past_time.store, "oldest_version", _oldest)
     read = await past_time.scope_coverage("o", "ns", INSTANTS)
     assert read.at.kinds[0].retained_from == bound_time(INSTANTS.record_ns - 5)
     assert delivered == [("o", ["ns"], pg_memory.MEMORY_ROW)] and sent == [True]
@@ -3030,7 +3464,7 @@ async def test_coverage_reads_the_oldest_version_whatever_the_setting(
     async def _oldest(*_a: Any, **_k: Any) -> int:
         return oldest
 
-    monkeypatch.setattr(past_time.history_store, "earliest_version_in_namespace", _oldest)
+    monkeypatch.setattr(past_time.store, "oldest_version", _oldest)
     assert past_time.settings.past_time_retained_from is False
     world = Instants("both", INSTANTS.record_ns, NOW - timedelta(days=3))
     read = await past_time.scope_coverage("o", "ns", world)
@@ -3079,7 +3513,7 @@ async def test_coverage_is_the_block_of_a_content_read_at_the_same_scope_and_tim
     async def _no_counts(*_a: Any, **_k: Any) -> dict[str, int]:
         return {}
 
-    monkeypatch.setattr(past_time.history_store, "earliest_version_in_namespace", _oldest)
+    monkeypatch.setattr(past_time.store, "oldest_version", _oldest)
     monkeypatch.setattr(past_time.store, "keys_at", _none)
     monkeypatch.setattr(past_time.store, "changed_keys", _no_page)
     monkeypatch.setattr(past_time.store, "change_counts", _no_counts)
@@ -3158,7 +3592,7 @@ async def test_coverage_under_an_erasure_is_that_of_the_namespace_without_its_ro
     async def _counts(query: ChangeQuery, **_k: Any) -> dict[str, int]:
         return {"added": 1} if query.fenced_users else {"added": 4, "deleted": 2}
 
-    monkeypatch.setattr(past_time.history_store, "earliest_version_in_namespace", _oldest)
+    monkeypatch.setattr(past_time.store, "oldest_version", _oldest)
     monkeypatch.setattr(past_time.store, "change_counts", _counts)
     since = Instants("record", INSTANTS.record_ns - 500)
     read = await past_time.scope_coverage("o", "ns", INSTANTS, since=since)
@@ -3372,7 +3806,7 @@ async def test_coverage_over_a_ceiling_says_what_a_caller_can_narrow(
         ch_core._raise_if_caller_cap(over)
         raise over
 
-    monkeypatch.setattr(past_time.history_store, "earliest_version_in_namespace", _capped)
+    monkeypatch.setattr(past_time.store, "oldest_version", _capped)
     with pytest.raises(ValidationError) as refused:
         await past_time.scope_coverage("o", "ns", INSTANTS)
     hint = str(refused.value)
@@ -3482,7 +3916,8 @@ async def test_named_versions_are_read_whole_in_the_one_read_of_their_keys() -> 
     assert f"{only}toString(value_json), '') AS value_json" in sql
     assert sql.count(named) == 3
     assert "version <= {k:UInt64}" in sql
-    assert "LIMIT {per_key:UInt32} BY agent, user_id, session_id, memory_key" in sql
+    # The cap holds under each name apart, so one name's versions never crowd out another's.
+    assert "LIMIT {per_key:UInt32} BY namespace, agent, user_id, session_id, memory_key" in sql
     assert call.params["ids"] == [KEY, other]
     assert call.params["named"] == [(*KEY, 7), (*KEY, 5), (*other, 3)]
     assert (call.params["k"], call.params["per_key"]) == (9, store.VERSIONS_PER_KEY)
@@ -3500,10 +3935,11 @@ async def test_named_versions_are_read_whole_in_the_one_read_of_their_keys() -> 
 async def test_a_cut_ladder_names_the_lowest_version_it_lists(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A ladder lists the newest `LADDER_VERSIONS` versions of a key under each identity,
-    and of its shared copy. Fails when a list that holds more is not reported with the
-    lowest version it names, below which a version may be held and not listed, or when
-    a list that is whole is reported as cut."""
+    """A ladder lists the newest `LADDER_VERSIONS` versions of a key under each identity
+    and each name, the namespace and its shadow apart. Fails when a list that holds more
+    is not reported with the lowest version it names, below which a version may be held
+    and not listed, when a list that is whole is reported as cut, or when another name's
+    versions count toward a name's list."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store import past_time as store
 
@@ -3514,20 +3950,26 @@ async def test_a_cut_ladder_names_the_lowest_version_it_lists(
         async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
             return self.rows
 
-    def version(agent: str, key: str, stamp: int) -> dict[str, Any]:
+    def version(agent: str, key: str, stamp: int, namespace: str = "ns") -> dict[str, Any]:
         return {
+            "namespace": namespace,
             "agent": agent,
             "user_id": "-",
             "session_id": "-",
             "memory_key": key,
             "version": stamp,
             "sha256": "",
+            "readable": 1,
+            "deleted": 0,
+            "status": "active",
         }
 
     monkeypatch.setattr(store, "LADDER_VERSIONS", 2)
-    # Newest first by key, as the statement returns them: three versions under one
-    # writer, two under another, and a second key with one.
+    # Newest first by key, as the statement returns them: one version under the shadow,
+    # three under one writer in the namespace, two under another, and a second key with
+    # one.
     rows = [
+        version("a", "k", 10, "ns~derived"),
         version("a", "k", 9),
         version("a", "k", 8),
         version("b", "k", 7),
@@ -3536,13 +3978,14 @@ async def test_a_cut_ladder_names_the_lowest_version_it_lists(
         version("a", "other", 4),
     ]
     held, cut = await store.ladder("o", "ns", ["k", "other"], scope=WHOLE_NAMESPACE, ch=_Rows(rows))
-    assert [(key[0], stamp) for key, stamp, _ in held["k"]] == [
-        ("a", 9),
-        ("a", 8),
-        ("b", 7),
-        ("b", 5),
+    assert [(v.key_id[0], v.namespace, v.version) for v in held["k"]] == [
+        ("a", "ns~derived", 10),
+        ("a", "ns", 9),
+        ("a", "ns", 8),
+        ("b", "ns", 7),
+        ("b", "ns", 5),
     ]
-    assert [stamp for _, stamp, _ in held["other"]] == [4]
+    assert [v.version for v in held["other"]] == [4]
     assert cut == {"k": 8}
 
     copies = [
@@ -3603,11 +4046,93 @@ async def test_todays_rows_under_the_postgres_authority_keep_the_callers_scope(
     own_user = ReadFilters(scope="own_user", user_id="u-1", session_id=None)
     rows = await store.rows_today("o", "ns", [mine, theirs], scope=own_user, ch=ch)
 
-    assert list(rows) == [mine]
-    row = rows[mine]
+    assert list(rows) == [mine] and list(rows[mine]) == ["ns"]
+    row = rows[mine]["ns"]
     assert (row.agent, row.user_id, row.session_id, row.memory_key) == mine
     assert row.value == "my text"
     assert asked == [[("o", "ns", *mine), ("o", "ns", *theirs)]]
+    assert ch.calls == []
+
+
+async def test_todays_rows_under_the_postgres_authority_read_each_readable_shadow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority today's rows are the heads of the namespace and of each
+    shadow the request may read, each filed under the name it is held under: a key whose
+    live row is in the shadow alone has that row, a key with a row under both names has
+    both, and a key whose shadow row is of a set the request does not read has none. A
+    version an open publication request lets the reader read is no row of today, as on
+    ClickHouse: a key with it in the shadow beside the reader's row in the namespace has
+    the namespace's row alone. Fails when the shadow's heads are not asked for, when a row
+    is filed under another name than its own, when a row the scope does not admit is
+    returned, when the requested version is, or when a ClickHouse statement is sent."""
+    from server.core import label_scope, naming, pg
+    from server.core.label_scope import RequestedRow
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import past_time as store
+    from server.memory.store import pg_memory
+    from tests.unit.ch_fake import RecordingCH
+
+    shadow = naming.shadow_of("ns")
+    keys = ("there", "both", "hidden", "requested")
+    there, both, hidden, requested = (("a", "-", "-", k) for k in keys)
+    kept = RequestedRow("00000000-0000-4000-8000-00000000000b", 9, "e" * 64, "ns")
+
+    def head(
+        name: str, key: tuple[str, ...], label_set: int, memory_id: str = "", sha: str = ""
+    ) -> dict[str, Any]:
+        agent, user_id, session_id, memory_key = key
+        return {
+            "memory_id": memory_id or "00000000-0000-4000-8000-000000000001",
+            "content_sha256": sha or "c" * 64,
+            "org": "o",
+            "namespace": name,
+            "agent": agent,
+            "user_id": user_id,
+            "session_id": session_id,
+            "memory_key": memory_key,
+            "memory_type": "semantic",
+            "value": f"{memory_key} in {name}",
+            "confidence": 1.0,
+            "version": 7,
+            "pinned": False,
+            "label_set_id": label_set,
+            "created_at": datetime(2030, 1, 1, tzinfo=UTC),
+        }
+
+    held = {
+        ("o", shadow, *there): head(shadow, there, 7),
+        ("o", "ns", *both): head("ns", both, 0),
+        ("o", shadow, *both): head(shadow, both, 7),
+        ("o", shadow, *hidden): head(shadow, hidden, 9),
+        ("o", "ns", *requested): head("ns", requested, 0),
+        ("o", shadow, *requested): head(shadow, requested, 9, kept.memory_id, kept.content_sha256),
+    }
+    asked: list[list[Any]] = []
+
+    async def heads_by_keys(keys: Any, **_: Any) -> dict[Any, dict[str, Any]]:
+        asked.append(list(keys))
+        return {k: held[k] for k in keys if k in held}
+
+    async def load(org: str, targets: Any) -> LabelScope:
+        return LabelScope(
+            targets=("ns",), org="o", shadows={shadow: (7,)}, requested={shadow: (kept,)}
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "heads_by_keys", heads_by_keys)
+    # Strict: a statement sent to ClickHouse fails the test.
+    ch: Any = RecordingCH()
+    ids = [there, both, hidden, requested]
+    rows = await store.rows_today("o", "ns", ids, scope=WHOLE_NAMESPACE, ch=ch)
+
+    assert {key: {name: row.value for name, row in by.items()} for key, by in rows.items()} == {
+        there: {shadow: f"there in {shadow}"},
+        both: {"ns": "both in ns", shadow: f"both in {shadow}"},
+        requested: {"ns": "requested in ns"},
+    }
+    assert asked == [[("o", name, *i) for name in ("ns", shadow) for i in ids]]
     assert ch.calls == []
 
 

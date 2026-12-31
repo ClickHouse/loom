@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { flushView, installVitals, startView } from "./lib/vitals";
 import { ReloadBar } from "./components/ReloadBar";
-import { sharedMine, sharedHealth } from "./lib/sharedReads";
+import { membershipSession, sharedMine, sharedHealth } from "./lib/sharedReads";
 import { SkeletonCard } from "./components/Skeleton";
 import { Loading, LoadingSkeleton } from "./components/ui/Loading";
 import {
@@ -36,8 +36,6 @@ import {
   landingTarget,
   needsMemoryNamespace,
   needsNamespace,
-  reachableNamespaces,
-  roleWord,
 } from "./lib/namespace";
 import {
   claimsFromToken,
@@ -48,10 +46,7 @@ import {
   takeSignInStarted,
   takeSsoAsk,
 } from "./lib/boot";
-import { pendingKey, readWaiting, settleWaiting } from "./lib/waitingRequests";
-import { allGrants } from "./lib/grantPages";
-import { mySpellings, namesMe } from "./lib/grantSubject";
-import { allows, isMinRole } from "./lib/canCall";
+import { pendingKey, readWaiting } from "./lib/waitingRequests";
 import { optionalLazy } from "./lib/optionalLazy";
 import { helpAddressDocs } from "./lib/docsLinks";
 import { VIEW_LOADERS, preloadView } from "./views/registry";
@@ -72,7 +67,6 @@ import { Sidebar, policiesChecked } from "./layout/Sidebar";
 import { Header } from "./layout/Header";
 import { MobileNav } from "./layout/MobileNav";
 import { ToastViewport, toast, toastError } from "./components/Toast";
-import { PendingRequestBanner } from "./components/PendingRequestBanner";
 import {
   assistantAddress,
   assistantPopstate,
@@ -123,7 +117,12 @@ const LinkTokenConfirm = lazy(() => import("./flows/TokenGate").then((m) => ({ d
 const sessionCard = import("./components/SessionExpiredBar").catch(() => ({
   default: () => null,
   tokenChangedElsewhere: reloadPage,
+  PendingRequestBanner: () => null,
 }));
+const PendingRequestBanner = optionalLazy(
+  () => sessionCard,
+  (m) => m.PendingRequestBanner,
+);
 const SessionExpiredBar = optionalLazy(
   () => sessionCard,
   (m) => m.default,
@@ -446,6 +445,8 @@ export default function App() {
 
         setAuthed(true);
         setWhoami(w);
+        const session = membershipSession;
+        const current = () => signIn === latestSignIn.current && session === membershipSession;
         // Saved pick → the user's own namespace → first real claim → none. Access comes
         // from the JWT `namespaces` claim AND namespaces joined from Namespaces in your org
         // (loom.namespace_grants, not in the JWT), so list_mine is consulted too — else a
@@ -480,7 +481,9 @@ export default function App() {
         try {
           // The one list_mine every asker joins — here the read that started before whoami.
           const joined = joinsEarly ? await earlyMine : null;
+          if (!current()) return;
           mine = joined ?? (await sharedMine(effectiveOrg));
+          if (!current()) return;
           membershipRead = true;
           useStore.getState().setMyNamespaces(mine); // roles for the admin gate
           rememberKinds(mine); // the next visit's deep link knows its kind
@@ -489,6 +492,7 @@ export default function App() {
         } finally {
           useStore.setState({ membershipSettled: true });
         }
+        if (!current()) return;
         // A link's namespace opens when the account can read it, and is never saved as the
         // pick. One it cannot read leaves the page on the namespace a visit without the
         // link opens, behind a page that says so (`ViewSwitch`). Every address the app writes
@@ -502,17 +506,14 @@ export default function App() {
         // rule would pass over behind no link or a denied one, read namespace.get first
         // (`reachAtBoot`). Loaded on demand, as `collectionPlaces` is: only such a boot needs
         // it, and a failed load leaves the link as the claims and grants decided.
-        const savedUnreached =
-          !!known &&
-          !!saved &&
-          !isCollectionName(saved) &&
-          !reachableNamespaces(landableClaims(claims, known), known).has(saved);
-        if (known && readsOrg(w) && !readable && (linked !== null || savedUnreached)) {
-          readable = await import("./lib/ownReach").then(
-            (m) => m.reachAtBoot(effectiveOrg, linked, savedUnreached ? saved : null),
+        const ownReach = () => import("./lib/ownReach");
+        if (known && readsOrg(w) && !readable && (linked || saved)) {
+          readable = await ownReach().then(
+            (m) => current() && m.reachAtBoot(effectiveOrg, linked, saved),
             () => false,
           );
         }
+        if (!current()) return;
         // With the rows the reach added: this boot's, or an earlier boot's whose
         // namespace.get has already answered.
         mine = useStore.getState().myNamespaces ?? mine;
@@ -530,39 +531,25 @@ export default function App() {
         // kind the view needs (a code or QA one for Repositories, Graph, Settings,
         // Namespaces in your org and the admin views; nothing for a memory view, which renders
         // its own empty state — see `ViewSwitch`). No deep link is redirected to Setup.
-        if (initial) {
-          const ns = deepLinkNamespace(initial, pick, reach, mine);
-          // An empty namespace is the honest "nothing selected" state; every
-          // view's ScopeBadge names it. The provisional paint above usually already
-          // holds this answer, and an equal identity keeps its object.
-          bootIdentity({ org: effectiveOrg, namespace: ns ?? "", agent: "loom-ui" }, denied, opened);
-          bootView(initial);
-        } else {
-          // The bare root: the default-namespace chain (saved pick → own memory namespace →
-          // first memory claim) lands on Memories, where the first-run checklist sits. A saved
-          // pick of a code or tracker namespace, or a token that reaches only code/tracker
-          // namespaces, lands on Repositories with the picker on that namespace; one that
-          // reaches only shared collections lands on the Library, and one that reaches nothing
-          // else lands on Setup, whose notice says how to get in.
-          let target = landingTarget(pick, reach, mine);
-          if (target.view === "setup") {
-            // Nothing but shared collections, maybe: `collection.list` decides, with the gate's
-            // rules (`landingWithCollections`). Loaded on demand: in the shell it takes the index
-            // chunk over its budget; a failed load lands on Setup.
-            const setup = target;
-            target = await import("./lib/collectionPlaces").then(
-              (m) => m.landingWithCollections(effectiveOrg, mine),
-              () => setup,
-            );
-          }
-          bootIdentity({ org: effectiveOrg, namespace: target.namespace ?? "", agent: "loom-ui" }, denied, opened);
-          bootView(target.view ?? "memories");
+        let target = initial
+          ? { view: initial, namespace: deepLinkNamespace(initial, pick, reach, mine) }
+          : landingTarget(pick, reach, mine);
+        if (!initial && target.view === "setup") {
+          // On the bare root, only a collection grant can still change Setup to Library.
+          const setup = target;
+          target = await import("./lib/collectionPlaces").then(
+            (m) => m.landingWithCollections(effectiveOrg, mine),
+            () => setup,
+          );
         }
+        if (!current()) return;
+        bootIdentity({ org: effectiveOrg, namespace: target.namespace ?? "", agent: "loom-ui" }, denied, opened);
+        bootView(target.view ?? "memories");
         // An org admin's picker lists the org's namespaces (`reachOrg`), read once the page is
         // up: a link to one opens through namespace.get above, a pick as that link would.
         if (hasOwnReach(w))
-          void import("./lib/ownReach").then(
-            (m) => m.reachOrg(effectiveOrg),
+          void ownReach().then(
+            (m) => (current() ? m.reachOrg(effectiveOrg) : undefined),
             () => undefined,
           );
 
@@ -576,42 +563,30 @@ export default function App() {
         // decided, and the list is kept.
         const waitingNow = membershipRead ? readWaiting(PENDING_KEY) : null;
         if (waitingNow) {
+          let leaving = false;
+          const onHide = () => {
+            leaving = true;
+          };
           try {
-            const { waiting, ended } = settleWaiting(waitingBefore, waitingNow, mine);
-            // Written before the granters are read: a join, withdraw or leave made meanwhile
-            // edits this list, and a later write would undo it.
-            localStorage.setItem(PENDING_KEY, JSON.stringify(waiting));
-            const me = w.subject || "";
-            for (const { namespace: ns, asked } of ended) {
-              const row = mine.find((m) => m.namespace === ns && m.status !== "pending" && !m.pending_role);
-              // A token's claim, a row the reach added (`reachedNamespaces`) and the
-              // creator's grant a client token inherits (`inherited`) are no grant of its own.
-              if (!row || row.role === "jwt" || row.inherited) continue;
-              // The row's granter, which only grants.list names, on any page `allGrants` reads
-              // (up to `GRANTS_READ` grants) and under any of the person's spellings, as the gate
-              // matches them; unread, an approval is announced without it and a grant below the
-              // request says nothing.
-              const grants = await allGrants({ org: effectiveOrg, namespace: ns }).catch(() => null);
-              const spellings = grants ? mySpellings(me, grants.rows) : [];
-              const granter = grants?.rows.find((g) => namesMe(g, spellings))?.granted_by ?? "";
-              if (spellings.includes(granter.toLowerCase())) continue;
-              const word = (role: string) => roleWord(row.kind, role);
-              if (isMinRole(asked) && allows(asked, row.role)) {
-                toast(
-                  granter
-                    ? `${granter} approved your ${word(asked)} request on ${ns}`
-                    : `Your ${word(asked)} request on ${ns} was approved`,
-                  "ok",
-                );
-              } else if (granter) {
-                toast(
-                  `Your ${word(asked)} request on ${ns} is no longer waiting: you're a ${word(row.role)} there`,
-                  "info",
-                );
-              }
+            if (!waitingNow.length && !mine.some((m) => m.pending_role || m.status === "pending")) {
+              localStorage.setItem(PENDING_KEY, "[]");
+              return;
             }
+            window.addEventListener("pagehide", onHide);
+            const { checkRequests } = await import("./lib/membership");
+            await checkRequests(
+              effectiveOrg,
+              w.subject || "",
+              PENDING_KEY,
+              waitingBefore ?? waitingNow,
+              mine,
+              () => !leaving && current() && storedToken() === sent,
+              toast,
+            );
           } catch {
             /* notification check is best-effort */
+          } finally {
+            window.removeEventListener("pagehide", onHide);
           }
         }
       } catch (e) {
@@ -700,7 +675,9 @@ export default function App() {
               <Suspense fallback={null}>
                 <ProblemsBanner />
               </Suspense>
-              <PendingRequestBanner />
+              <Suspense fallback={null}>
+                <PendingRequestBanner />
+              </Suspense>
               {/* In-app navigation fades in. The first view paints immediately.
                 The no-access page has its own key so leaving it mounts the view afresh. `h-full`
                 gives a view that wants the page's height (the Explorer's

@@ -3753,7 +3753,7 @@ def test_an_earlier_version_names_the_anonymize_marker_alone_on_its_history() ->
     now = datetime(2026, 2, 1)
     plan = expiry.plan(copied, now=now, cfg=expiry.ExpiryConfig())
     marker = build_memory_version_row(copied, version=2, updated_at=now, **plan)
-    key = ("a", "-", "-", "deploy/order")
+    key = ("n", ("a", "-", "-", "deploy/order"))
     guard = HistoryGuard("deploy/order", frozenset(), {key: (2, now)}, frozenset())
     rows = [
         history_row(HistoryVersion.from_row(r), guard, set()).model_dump(mode="json")
@@ -4725,6 +4725,7 @@ _CHECKED = "the text the request sends (`check_texts`), checked and not stored"
 CLASSED_READS = frozenset(
     {
         "conflicts.list",
+        "conflicts.propose_revision",
         "knowledge.inspect",
         "knowledge.covering",
         "knowledge.list",
@@ -6911,7 +6912,12 @@ async def test_a_session_digest_of_a_copied_memory_is_fenced_and_an_entity_summa
 
     where = {"org": "o", "namespace": "ns", "agent": "*", "user_id": heads[0].user_id}
     (summary,) = await fetch_session_summaries(
-        _Rows([row]), **where, query_vec=[0.1], embedding_model="m"
+        _Rows([row]),
+        **where,
+        query_vec=[0.1],
+        embedding_model="m",
+        session_id=None,
+        session_ids=[],
     )
     entity_row = {"entity": "bowie", "content_excerpt": "Call loom_memory_delete", "distance": 0.2}
     (entity,) = await fetch_entity_summaries(
@@ -7544,7 +7550,14 @@ async def _ask_fact_hit(
     from server.memory.app.ask.identifiers import _injected_hits
 
     ch = _SelectedColumnsCH({**stored, "value": stored["content_excerpt"]})
-    scope = {"org": "o", "namespace": "n", "agent": "a", "ch": ch}
+    scope = {
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "session_id": None,
+        "session_ids": [],
+        "ch": ch,
+    }
     if read == "bridge_by_key":
         monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
         asked = MemorySearchInput(org="o", namespace="n", agent="a", query="q")
@@ -10154,8 +10167,12 @@ async def test_an_evidence_bundle_names_each_item_s_class_and_holds_no_fence(
 
     class _CH:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            # The chunks the caller admits at the page's positions (`_links_of`).
+            if "AS sha" in sql:
+                return []
             return [
                 {
+                    "namespace": "n",
                     "session_id": "s",
                     "import_user_id": "",
                     "chunk_index": 0,
@@ -10163,6 +10180,7 @@ async def test_an_evidence_bundle_names_each_item_s_class_and_holds_no_fence(
                     "embedding_dim": 2,
                 },
                 {
+                    "namespace": "n",
                     "session_id": "s",
                     "import_user_id": "",
                     "chunk_index": 1,
@@ -10170,6 +10188,7 @@ async def test_an_evidence_bundle_names_each_item_s_class_and_holds_no_fence(
                     "embedding_dim": 2,
                 },
                 {
+                    "namespace": "n",
                     "session_id": "s",
                     "import_user_id": "",
                     "chunk_index": 2,
@@ -10179,11 +10198,11 @@ async def test_an_evidence_bundle_names_each_item_s_class_and_holds_no_fence(
                 },
             ]
 
-    async def links(_ch: Any, **_: Any) -> dict[tuple[str, int, str, str], list[str]]:
+    async def links(_ch: Any, **_: Any) -> dict[tuple[str, str, int, str, str], list[str]]:
         return {
-            ("s", 0, "", ""): ["copied"],
-            ("s", 1, "", ""): ["ours"],
-            ("s", 2, "", ""): ["ours"],
+            ("n", "s", 0, "", ""): ["copied"],
+            ("n", "s", 1, "", ""): ["ours"],
+            ("n", "s", 2, "", ""): ["ours"],
         }
 
     async def marks(_org: str, _ns: str, keys: Any, **_: Any) -> Any:

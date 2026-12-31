@@ -3968,6 +3968,7 @@ def record_document_anchoring(*, outcome: str, ms: float, rows_written: int) -> 
         pass
 
 
+@public_only
 def record_anchor_marks(raised: int, *, cleared: Mapping[str, int]) -> None:
     """Count the mark parts one write wave opened and closed (`how`: a close reason, a
     closed set)."""
@@ -5284,8 +5285,9 @@ def _init_org_delete_instruments(meter: Any) -> None:
     _org_delete_waiting = meter.create_gauge(
         name="loom.org_delete.waiting_orgs",
         description="Orgs left for the org_delete job's next pass: due for its ClickHouse delete "
-        "past the 1,000 a pass names, whose content key step ran out of its time, or whose "
-        "content shard step waits",
+        "past the 1,000 a pass names, whose content key step ran out of its time, whose content "
+        "shard step waits, or that a partition drop or the batch logs held at the ClickHouse "
+        "delete with no round counted",
         unit="1",
     )
     _org_delete_stuck = meter.create_gauge(

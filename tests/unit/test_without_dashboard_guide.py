@@ -445,7 +445,13 @@ def kind_order_faults(page: Path) -> list[str]:
     """How the page's sentence on the order of worklist kinds differs from the kinds the
     server declares: it holds one item a kind, in the kinds' order, each in the words
     `_KIND_WORDS` has for the kind. A sentence with another count of items is one fault,
-    and so is the first item that is not its kind's words."""
+    and so is the first item that is not its kind's words. A kind `_KIND_WORDS` has no
+    words for is a fault of that table, whatever the page says."""
+    if wordless := [kind.kind for kind in KINDS if kind.kind not in _KIND_WORDS]:
+        return [
+            f"`_KIND_WORDS` in {Path(__file__).name} has no words for {wordless}: add a row "
+            "for each, with the words the page's sentence on the order of kinds has for it"
+        ]
     listed = _KIND_ORDER.search(_unwrapped(page.read_text(encoding="utf-8")))
     if not listed:
         return ["the page has no sentence on the order of kinds"]
@@ -453,7 +459,7 @@ def kind_order_faults(page: Path) -> list[str]:
     if len(items) != len(KINDS):
         return [f"the order sentence holds {len(items)} items for {len(KINDS)} kinds: {items}"]
     for at, (item, kind) in enumerate(zip(items, KINDS, strict=True), 1):
-        if item != _KIND_WORDS.get(kind.kind):
+        if item != _KIND_WORDS[kind.kind]:
             return [f"item {at} of the order sentence is {item!r}, and kind {at} is {kind.kind}"]
     return []
 
@@ -783,6 +789,22 @@ def test_an_order_sentence_wrapped_across_a_line_ends_the_introduction(tmp_path:
     page.write_text(_kind_intro_of_every_kind(), encoding="utf-8")
     assert "The order of kinds is\nfixed" in page.read_text(encoding="utf-8")
     assert not kind_intro_faults(page)
+
+
+def test_a_kind_with_no_words_is_a_fault_of_the_table_of_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a kind `_KIND_WORDS` has no row for is reported as a wrong item of the
+    page's sentence, which holds the kind's words: the fault names the table and the kind."""
+    page = tmp_path / "page.md"
+    page.write_text(_kind_order([_KIND_WORDS[kind.kind] for kind in KINDS]), encoding="utf-8")
+    assert not kind_order_faults(page)
+    last = KINDS[-1].kind
+    monkeypatch.delitem(_KIND_WORDS, last)
+    assert kind_order_faults(page) == [
+        f"`_KIND_WORDS` in test_without_dashboard_guide.py has no words for ['{last}']: add a "
+        "row for each, with the words the page's sentence on the order of kinds has for it"
+    ]
 
 
 @pytest.mark.parametrize(

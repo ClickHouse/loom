@@ -452,6 +452,7 @@ async def test_coverage_writes_nothing(client, me, ch_client) -> None:
     now = _now()
     since, tw, until = (now - timedelta(hours=h) for h in (10, 5, 1))
     _put(ch_client, me, "k1", "read only", tw)
+    (started,) = ch_client.query("SELECT now() - 1").result_rows[0]
     instant = await _call(client, me, known_as_of=until)
     period = await _call(client, me, since=since, until=until)
     assert instant.status_code == 200 and period.status_code == 200, period.text
@@ -478,6 +479,16 @@ async def test_coverage_writes_nothing(client, me, ch_client) -> None:
         assert [q for kind, q in logged if kind == "Insert"] == []
         # No statement of the read names a content column.
         assert not any(" value" in q or "content_sha256" in q for _, q in logged), logged
+    # The statement that dates the history runs as private work, under the op's name with
+    # no request id, so it is found by the op alone; it names no content column either.
+    dated = ch_client.query(
+        "SELECT query FROM system.query_log WHERE type = 'QueryFinish'"
+        " AND log_comment = 'namespace.history_coverage' AND event_time >= {started:DateTime}"
+        " AND position(query, 'min(version)') > 0",
+        parameters={"started": started},
+    ).result_rows
+    assert dated, "the statement that dates the history runs under the op's name"
+    assert not any(" value" in q or "content_sha256" in q for (q,) in dated), dated
     for table in ("loom.memory_usage_events", "loom.read_receipts"):
         held = ch_client.query(
             f"SELECT count() FROM {table} WHERE org = {{org:String}}",

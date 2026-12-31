@@ -3336,7 +3336,7 @@ export interface CodeReadInput {
   end_line?: number | null;
   /** Read one bundle ('' = repository). */
   prefix?: string | null;
-  /** Bundle default 16000; over MCP at most 20000 and the reply budget, filled to 85%. */
+  /** Only with prefix, default 16000, over MCP at most 20000 and the reply budget, filled to 85%. */
   token_budget?: number | null;
   /** Bundle fit and tokens per child directory. */
   count_only?: boolean;
@@ -4893,7 +4893,7 @@ export interface CollectionDeleteInput {
 export interface CollectionDeleteOutput {
   namespace: string;
   deleted: boolean;
-  /** The erasure of what the collection held; `erasure.status` follows it. */
+  /** The erasure of what the collection held; `erasure.status` follows it. An error met after it was recorded names it in `detail.erasure_id`. */
   erasure_id?: string;
   /** That erasure's outcome: `completed`, `failed` while the recovery worker retries it, or `in_progress` while another run of it is still at work or when the call… */
   erasure_status?: string;
@@ -5341,6 +5341,7 @@ export interface ConflictCandidateMemory {
   value: Record<string, unknown> | unknown[] | string | number | boolean | null;
   pinned: boolean;
   created_at: string; // date-time
+  source_class?: string;
 }
 
 export interface ConflictRevisionSuggestion {
@@ -6577,7 +6578,7 @@ export interface CredentialsListInput {
   /** org: the org's credentials; deployment: the deployment's own credentials alone, sent by /v1/admin/credentials.list alone, for a platform admin. */
   scope?: "org" | "deployment";
   /** Only these kinds; default every one. */
-  kinds?: Array<"source" | "push_source" | "repository" | "live_registration" | "query_history_registration" | "connected_account" | "read_service_connection" | "delegation" | "bot_key" | "tracker_source" | "sign_in_connection" | "signing_key" | "model_provider" | "service_secret" | "audit_key">;
+  kinds?: Array<"source" | "push_source" | "repository" | "live_registration" | "query_history_registration" | "connected_account" | "read_service_connection" | "delegation" | "bot_key" | "tracker_source" | "sign_in_connection" | "signing_key" | "model_provider" | "service_secret" | "audit_key" | "embedding_route">;
   /** Only the rows created with, or used by, one of these holders. */
   holders?: CredentialHolder[];
   /** Only the credentials past their age. */
@@ -6592,7 +6593,7 @@ export interface CredentialEntry {
   /** The row's stable id; never derived from the value. */
   credential_id: string;
   /** What the credential is. */
-  kind: "source" | "push_source" | "repository" | "live_registration" | "query_history_registration" | "connected_account" | "read_service_connection" | "delegation" | "bot_key" | "tracker_source" | "sign_in_connection" | "signing_key" | "model_provider" | "service_secret" | "audit_key";
+  kind: "source" | "push_source" | "repository" | "live_registration" | "query_history_registration" | "connected_account" | "read_service_connection" | "delegation" | "bot_key" | "tracker_source" | "sign_in_connection" | "signing_key" | "model_provider" | "service_secret" | "audit_key" | "embedding_route";
   /** Its org; empty for a deployment-wide value. */
   org: string;
   /** The scope it was created in. */
@@ -15679,7 +15680,7 @@ export interface ProbeOut {
 export interface FailedCountsOut {
   /** Items given up for their own failure. */
   item?: number;
-  /** Items given up while a dependency (the embedder, an extractor, the store, the upstream) did not answer. */
+  /** Items given up while a dependency (the embedder, an extractor, the store, the upstream) did not answer, or while an unfinished erasure held back their write. */
   dependency?: number;
   /** Items waiting for another try, those a retry or a recovery re-queued included. */
   queued?: number;
@@ -22038,6 +22039,7 @@ export interface DedupCluster {
   canonical_agent?: string;
   canonical_created_at?: string | null;
   bulk_revision?: string;
+  ambiguous_ids?: string[];
   dup_count: number;
   duplicates?: DedupDuplicate[];
 }
@@ -22047,6 +22049,7 @@ export interface DedupDuplicate {
   memory_key: string;
   agent: string;
   created_at?: string | null;
+  pair_revision?: string;
 }
 
 export interface MemoryDedupListOutput {
@@ -22060,6 +22063,7 @@ export interface MemoryDedupResolveInput {
   duplicate_id: string;
   decision: "keep_canonical" | "keep_duplicate" | "keep_both";
   confirm_canonical_key: string;
+  if_match_pair?: string;
   canonical_key?: string;
   duplicate_key?: string;
 }
@@ -24368,7 +24372,7 @@ export interface MemoryPublishRequestInput {
   memory_id: string;
   /** The namespace to publish it to; only a dry run may leave it out, to read the row's last request. */
   target?: string | null;
-  /** Store nothing: answer who could publish the row to `target` and the row's request, refusing as the call would. */
+  /** Set true to read the request and eligible publishers without writing, even if an existing request has no eligible publisher left (default false). */
   dry_run?: boolean;
 }
 
@@ -28539,6 +28543,38 @@ export interface OrgDomainVerifyOutput {
   verified_at: string;
 }
 
+export interface OrgEmbeddingEndpointInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  org: string;
+  role?: "served";
+  include_per_item?: boolean | "own" | null;
+}
+
+export interface VerifiedSpace {
+  model: string;
+  dims: number;
+  verified_at?: string | null;
+}
+
+export interface OrgEmbeddingEndpointOutput {
+  audience?: string | null;
+  org: string;
+  role?: "served";
+  base_url?: string;
+  has_key?: boolean;
+  fallback_to_deployment?: boolean;
+  concurrency?: number;
+  spaces?: VerifiedSpace[];
+  state?: "none" | "verified" | "not_verified" | "failing" | "held" | "gateway_required";
+  last_error?: string;
+  admitted_host?: string;
+  admitted_private?: boolean;
+  note?: string;
+  updated_by?: string;
+  updated_at?: string | null;
+}
+
 export interface OrgExportOntologyInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -29080,6 +29116,18 @@ export interface OrgScimRevokeInput {
 export interface OrgScimRevokeOutput {
   /** How many live tokens this call revoked. */
   revoked: number;
+}
+
+export interface OrgSetEmbeddingEndpointInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  org: string;
+  role?: "served";
+  base_url?: string;
+  api_key?: string | null;
+  fallback_to_deployment?: boolean;
+  concurrency?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface OrgSetIdentitySourceInput {
@@ -34092,6 +34140,7 @@ export type OpName =
   | "org.domain.list"
   | "org.domain.remove"
   | "org.domain.verify"
+  | "org.embedding_endpoint"
   | "org.export_ontology"
   | "org.get"
   | "org.identity_source"
@@ -34110,6 +34159,7 @@ export type OpName =
   | "org.retention"
   | "org.scim.issue"
   | "org.scim.revoke"
+  | "org.set_embedding_endpoint"
   | "org.set_identity_source"
   | "org.set_inherited_ontology"
   | "org.set_model_calls"
@@ -34744,6 +34794,7 @@ export interface OpMap {
   "org.domain.list": { input: OrgDomainListInput; output: OrgDomainListOutput };
   "org.domain.remove": { input: OrgDomainRemoveInput; output: OrgDomainRemoveOutput };
   "org.domain.verify": { input: OrgDomainVerifyInput; output: OrgDomainVerifyOutput };
+  "org.embedding_endpoint": { input: OrgEmbeddingEndpointInput; output: OrgEmbeddingEndpointOutput };
   "org.export_ontology": { input: OrgExportOntologyInput; output: NamespaceExportOntologyOutput };
   "org.get": { input: OrgGetInput; output: OrgGetOutput };
   "org.identity_source": { input: OrgIdentitySourceInput; output: OrgIdentitySourceOutput };
@@ -34762,6 +34813,7 @@ export interface OpMap {
   "org.retention": { input: OrgRetentionInput; output: OrgRetentionOutput };
   "org.scim.issue": { input: OrgScimIssueInput; output: OrgScimIssueOutput };
   "org.scim.revoke": { input: OrgScimRevokeInput; output: OrgScimRevokeOutput };
+  "org.set_embedding_endpoint": { input: OrgSetEmbeddingEndpointInput; output: OrgEmbeddingEndpointOutput };
   "org.set_identity_source": { input: OrgSetIdentitySourceInput; output: OrgIdentitySourceOutput };
   "org.set_inherited_ontology": { input: OrgSetInheritedOntologyInput; output: OrgSetInheritedOntologyOutput };
   "org.set_model_calls": { input: OrgSetModelCallsInput; output: OrgModelCallsOutput };
@@ -35396,6 +35448,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.domain.list", group: "org", method: "domainList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "org.domain.remove", group: "org", method: "domainRemove", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "org.domain.verify", group: "org", method: "domainVerify", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
+  { name: "org.embedding_endpoint", group: "org", method: "embeddingEndpoint", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.export_ontology", group: "org", method: "exportOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "org.get", group: "org", method: "get", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
   { name: "org.identity_source", group: "org", method: "identitySource", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
@@ -35414,6 +35467,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.retention", group: "org", method: "retention", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.scim.issue", group: "org", method: "scimIssue", idempotent: false, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false },
   { name: "org.scim.revoke", group: "org", method: "scimRevoke", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
+  { name: "org.set_embedding_endpoint", group: "org", method: "setEmbeddingEndpoint", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "org.set_identity_source", group: "org", method: "setIdentitySource", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "org.set_inherited_ontology", group: "org", method: "setInheritedOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.set_model_calls", group: "org", method: "setModelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
@@ -35613,6 +35667,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_collection_move": "collection.move",
   "loom_collection_settings_set": "collection.settings_set",
   "loom_conflicts_list": "conflicts.list",
+  "loom_conflicts_propose_revision": "conflicts.propose_revision",
   "loom_conflicts_resolve": "conflicts.resolve",
   "loom_connection_disconnect": "connection.disconnect",
   "loom_connection_list": "connection.list",

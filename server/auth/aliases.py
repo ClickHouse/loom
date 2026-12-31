@@ -63,7 +63,8 @@ the directory itself, `alias_holders` reads the persons a list of addresses, and
 addresses granted on some namespaces, name as verified aliases, as the grant folds read
 them, and `verified_ties` reads the spellings of a whole list of subjects, an alias's
 person's included, in at most three statements. `account_handles` reads the active accounts
-by their handle alone, as stored, whatever their email, and `account_handle` the first.
+by their handle alone, as stored, whatever their email, and `account_handle` the first,
+raising `TooManySpellings` where that read ends at its bound with none.
 """
 
 from __future__ import annotations
@@ -76,7 +77,13 @@ from contextvars import ContextVar
 from typing import Any
 
 from server.auth.fail_closed import note_unreadable
-from server.core.ascii_case import DOTTED_I, KELVIN_SIGN, ascii_lower, translation
+from server.core.ascii_case import (
+    DOTTED_I,
+    KELVIN_SIGN,
+    ascii_lower,
+    translation,
+    translation_ready,
+)
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
 from server.core.principals import PUBLIC, account_address_refusal, has_aliases, is_public
@@ -272,7 +279,11 @@ class TooManySpellings(Exception):
     erasure names the person answers that it does (`ledger_reads.names_a_person`). The
     token cascade of a grant revoke goes on under the subject as written and the rows the
     revoke took, and the first boot's task copy leaves out the tasks under the user id
-    alone (`saga_steps.names_the_users`). An erasure step and a command fail."""
+    alone (`saga_steps.names_the_users`). An erasure step and a command fail. The read of
+    a name's one handle (`account_handle`) raises it where it ended at its bound with none
+    that is the name: a write filed under a person's handle (`labels.person_user`) then
+    stores nothing and answers 503 `BACKEND_UNAVAILABLE`, and a person's own mail upload
+    (`mail_ingest`) writes no thread: its job is tried again, then fails."""
 
     def __init__(self) -> None:
         super().__init__(
@@ -485,11 +496,11 @@ def _tied(subject: str, rows: list[dict[str, Any]]) -> list[str]:
 def invalidate(org: str, subjects: Iterable[str]) -> None:
     """Drop the cached reads of `org` that asked about, or found, one of
     `subjects`: a row naming them changed."""
-    lowered = {s.lower() for s in subjects if s}
+    named = {s.lower() for s in subjects if s}
     _GENERATION[org] = _GENERATION.get(org, 0) + 1
     _CACHE.pop_where(
         lambda key, spellings: (
-            key[0] == org and bool(lowered & {s.lower() for s in (key[1], *spellings)})
+            key[0] == org and bool(named & {s.lower() for s in (key[1], *spellings)})
         )
     )
 
@@ -626,8 +637,8 @@ async def alias_holder(org: str, address: str, *, ch: object | None = None) -> s
 
 
 def _alias_holder(address: str, held: list[dict[str, Any]]) -> str | None:
-    lowered = address.lower()
-    return next((str(r["owner_email"]) for r in held if r["contact_email"] == lowered), None)
+    low = address.lower()
+    return next((str(r["owner_email"]) for r in held if r["contact_email"] == low), None)
 
 
 async def login_handle(org: str, subject: str, *, ch: object | None = None) -> str | None:
@@ -669,28 +680,29 @@ async def verified_owner(org: str, subject: str, *, ch: object | None = None) ->
 async def _handles_in_postgres(org: str, low: str) -> list[dict[str, Any]]:
     """The read of `account_handles` on the registry's head: each stored handle once, in
     byte order, one past the bound, as the ClickHouse statement answers them. The head
-    folds ASCII letters alone (`pg_registry.folded`). Where that fold of every handle
-    `str.lower()` lowers to `low` is `low` itself, a handle is matched on its index key,
-    then whole (`pg_registry.equals`). Where the Kelvin sign is the one capital beyond
-    ASCII that lowers into `low`, a handle is matched the same way with that sign as `k`,
-    the fold of the `namespaces_owner_address` index. For any other `low` the statement
-    lowers the fold the rest of the way (`ascii_case.translation`): `İ` to the two
-    characters it lowers to, each capital beyond ASCII that lowers to a character of `low`
-    to that character, and the sigma that ends a word to the one within it, in `low` too.
-    So a handle the statement reads lowers to `low`, or to `low` with a sigma in its other
-    form. The caller's fold leaves out the second, the only kind of handle that takes a
-    place of the bound and is not answered."""
+    folds ASCII letters alone (`pg_registry.folded`). Where no capital beyond ASCII but
+    the Kelvin sign lowers into `low`, a handle is matched with that sign read as `k`, on
+    its index key, then whole (`pg_registry.equals`): the fold of the
+    `namespaces_owner_address` index, which for a `low` with no `k` is the fold of every
+    handle `str.lower()` lowers to it. For any other `low` the statement lowers the fold
+    the rest of the way (`ascii_case.translation`, whose table the first read of a process
+    builds off the event loop): `İ` to the two characters it lowers to, each capital
+    beyond ASCII that lowers to a character of `low` to that character, and the sigma
+    that ends a word to the one within it, in `low` too. So a handle the statement reads
+    lowers to `low`, or to `low` with a sigma in its other form. The caller's fold leaves
+    out the second, the only kind of handle that takes a place of the bound and is not
+    answered."""
     from server.core import pg
     from server.core.pg_registry import equals, folded
 
-    handle, lowered = folded("owner_email"), translation(low)
-    if lowered is not None and lowered[0] == KELVIN_SIGN and DOTTED_I not in low:
-        handle, lowered = folded("replace(owner_email, U&'\\212A', 'k')"), None
-    if lowered is None:
-        named, args = equals(handle, "$2::text"), [org, low]
+    await translation_ready()
+    rest = translation(low)
+    if rest is None or (rest[0] == KELVIN_SIGN and DOTTED_I not in low):
+        address = folded("replace(owner_email, U&'\\212A', 'k')")
+        named, args = equals(address, "$2::text"), [org, low]
     else:
-        source, target, spelling = lowered
-        dotted = f"replace({handle}, U&'\\0130', U&'i\\0307')"
+        source, target, spelling = rest
+        dotted = f"replace({folded('owner_email')}, U&'\\0130', U&'i\\0307')"
         named = f"translate({dotted}, $3::text, $4::text) = $2::text"
         args = [org, spelling, source, target]
     return await pg.fetch_rows(
@@ -731,8 +743,21 @@ async def account_handles(org: str, name: str) -> tuple[list[str], bool]:
 async def account_handle(org: str, name: str) -> str | None:
     """The login handle (`owner_email`), as stored, of the active account whose handle is
     `name` in any case (`account_handles`, the first in sort order): the user id an
-    erasure under that handle matches exactly. None when no account's handle is `name`."""
-    return next(iter((await account_handles(org, name))[0]), None)
+    erasure under that handle matches exactly. None when no account's handle is `name`.
+    Raises `TooManySpellings` where that read ended at its bound with no handle that is
+    `name`: the store may hold one past the bound, so the read answers neither a handle
+    nor that there is none, and its caller stores under no spelling of its own."""
+    handles, more = await account_handles(org, name)
+    if not handles and more:
+        log.warning(
+            "aliases: the read of the handles that are %s in %s ended at its bound of %d"
+            " rows with none; no handle is answered",
+            log_value(repr(name)),
+            log_value(repr(org)),
+            WHOLE_TIE_ROWS,
+        )
+        raise TooManySpellings
+    return next(iter(handles), None)
 
 
 async def verified_handles(org: str, subject: str, *, ch: object | None = None) -> list[str]:
@@ -1114,11 +1139,11 @@ async def held_by_loom_principal(org: str, email: str, *, ch: object | None = No
     return bool(rows)
 
 
-async def _account_held(org: str, lowered: str) -> bool:
+async def _account_held(org: str, low: str) -> bool:
     """`held_by_loom_principal`'s account branch on the registry's and the links' heads: an
-    account of `org` whose handle, or whose verified contact email, is `lowered` in any
-    case, folded as `str.lower()` folds it (`folded_or_wide`). Refuses until the links' copy
-    has passed: a command run beside a booting server would find no link."""
+    account of `org` whose handle, or whose verified contact email, is `low` in any case,
+    folded as `str.lower()` folds it (`folded_or_wide`). Refuses until the links' copy has
+    passed: a command run beside a booting server would find no link."""
     from server.auth import pg_sso_links
     from server.core import mode_steps, pg, pg_grants
     from server.core.pg_registry import folded_or_wide
@@ -1130,11 +1155,11 @@ async def _account_held(org: str, lowered: str) -> bool:
         f" AND ({folded_or_wide('n.owner_email', '$2')}"
         f" OR (n.contact_email <> '' AND {folded_or_wide('n.contact_email', '$2')}))",
         org,
-        lowered,
+        low,
     )
     return any(
-        str(r["owner_email"]).lower() == lowered
-        or (r["verified"] and str(r["contact_email"]).lower() == lowered)
+        str(r["owner_email"]).lower() == low
+        or (r["verified"] and str(r["contact_email"]).lower() == low)
         for r in rows
     )
 

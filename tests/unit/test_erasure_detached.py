@@ -104,7 +104,7 @@ async def test_a_detached_saga_that_raises_is_logged_not_lost(ledger, monkeypatc
 async def test_erasure_request_still_runs_inline_through_begin(ledger, monkeypatch) -> None:
     seen: list[str] = []
 
-    async def _saga(*, input, row, erasure_id, requested_at, previously_completed):
+    async def _saga(*, erasure_id, **_):
         seen.append(erasure_id)
         return SimpleNamespace(status="inline")
 
@@ -137,7 +137,7 @@ async def test_a_request_naming_the_removed_purge_hears_it_in_ignored_args(
 
     ran: list[str] = []
 
-    async def _saga(*, input, row, erasure_id, requested_at, previously_completed):
+    async def _saga(*, input, erasure_id, requested_at, **_):
         ran.append(input.scope_value)
         return ErasureRequestOutput(
             erasure_id=erasure_id, status="completed", steps=[], requested_at=requested_at
@@ -161,7 +161,7 @@ async def test_a_request_answers_the_hold_fields_as_the_status_does(ledger, monk
     from server.erasure.api.erasure import ErasureRequestOutput
     from server.observability import degradations
 
-    async def _saga(*, input, row, erasure_id, requested_at, previously_completed):
+    async def _saga(*, erasure_id, requested_at, **_):
         return ErasureRequestOutput(
             erasure_id=erasure_id, status="completed", steps=[], requested_at=requested_at
         )

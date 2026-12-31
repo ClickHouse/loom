@@ -27,7 +27,12 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import ch_errors, content_keys, pg, pg_lease, shielded
-from server.core.errors import BackendTimeoutError, BackendUnavailableError, OverloadedError
+from server.core.errors import (
+    BackendTimeoutError,
+    BackendUnavailableError,
+    ErasureUnfinished,
+    OverloadedError,
+)
 from server.core.paths import PG_MIGRATIONS_DIR
 from server.core.pg_profile import durability_verdict
 from server.core.schema import pg_migrate
@@ -2627,7 +2632,7 @@ async def test_a_wait_for_the_memory_row_alone_leaves_the_write_for_a_whole_wait
     monkeypatch.setattr(settings, "pg_delivery_enabled", True)
     monkeypatch.setattr(pg_memory, "owing", owing)
     monkeypatch.setattr(pg_publish, "asyncio", SimpleNamespace(sleep=sleep))
-    committed = SimpleNamespace(seqs=[("o", "n", 1)], deadline=time.monotonic() + 60)
+    committed = SimpleNamespace(seqs=[("o", "n", 1)], deadline=time.monotonic() + 60, due=0.0)
     await pg_publish.publish(committed, wait=False)
     await pg_publish.own_write_published(pg_memory.MEMORY_ROW)
     assert read == [pg_memory.MEMORY_ROW]
@@ -2669,6 +2674,42 @@ async def test_a_writers_first_read_comes_a_poll_after_its_deliveries_come_due(
         due=pg_memory.DUE_AFTER_S,
     )
     await pg_publish.publish(committed)
+    assert paused_before_read == [pytest.approx([first_pause])]
+
+
+@pytest.mark.parametrize(("waits_at", "first_pause"), [(0.02, 0.055), (0.2, 0.0)])
+async def test_a_wait_for_an_own_write_reads_first_a_poll_after_it_comes_due(
+    monkeypatch: pytest.MonkeyPatch, waits_at: float, first_pause: float
+) -> None:
+    """A write that answered at its commit and waits for its publication later reads from
+    `POLL_S` after its deliveries come due, as a writer at its commit does, or at once when
+    that time has passed: a read before it finds them owed."""
+    from server.memory.store import pg_publish
+    from server.settings import settings
+    from tests.unit.clock_fake import ManualClock
+
+    clock = ManualClock(t=0.01)  # its transaction began at 0
+    paused_before_read: list[list[float]] = []
+
+    async def owing(seqs: Any, owed: int) -> bool:
+        paused_before_read.append(list(clock.sleeps))
+        return False
+
+    monkeypatch.setattr(settings, "pg_delivery_enabled", True)
+    monkeypatch.setattr(pg_memory, "owing", owing)
+    monkeypatch.setattr(pg_publish, "asyncio", SimpleNamespace(sleep=clock.async_sleep))
+    monkeypatch.setattr(pg_publish, "time", SimpleNamespace(monotonic=clock.monotonic))
+    committed = pg_memory.Committed(
+        rows=[],
+        audits=[],
+        seqs=[("o", "n", 1)],
+        targets=[3],
+        deadline=60.0,
+        due=pg_memory.DUE_AFTER_S,
+    )
+    await pg_publish.publish(committed, wait=False)
+    clock.advance(waits_at - clock.t)
+    await pg_publish.own_write_published(pg_memory.MEMORY_ROW)
     assert paused_before_read == [pytest.approx([first_pause])]
 
 
@@ -5881,7 +5922,7 @@ async def test_a_pass_releases_an_erased_namespaces_claims_and_goes_on(
     def _held() -> Exception:
         if by == "lock":
             return refusals.RefusalLocked("an erasure holds the namespace")
-        return refusals.ErasureUnfinished("an erasure holds the namespace", whole_namespace=True)
+        return ErasureUnfinished("an erasure holds the namespace", whole_namespace=True)
 
     async def _publish(batch: list[Any]) -> None:
         if batch[0].namespace != "a":
@@ -5927,17 +5968,16 @@ async def test_a_pass_releases_only_the_claims_an_unfinished_erasure_may_reach(
     released uncounted, and the other sessions' claims in the namespace are published in
     the same pass."""
     from server.memory.app import pg_delivery
-    from server.memory.store import refusals
     from server.settings import settings
 
     async def _publish(batch: list[Any]) -> None:
         if any(c.seq == 1 for c in batch):
-            raise refusals.ErasureUnfinished("an erasure may reach session s1")
+            raise ErasureUnfinished("an erasure may reach session s1")
 
     seen = _delivery_pass(monkeypatch, _publish)
 
     async def _stub(c: Any, run: Any) -> bool:
-        raise refusals.ErasureUnfinished("an erasure may reach session s1")
+        raise ErasureUnfinished("an erasure may reach session s1")
 
     erased = _pass_claim(1, ns="a", taken_over=where == "alone")
     if where == "stub":
@@ -5960,7 +6000,6 @@ async def test_a_failed_last_publish_counts_when_an_unfinished_erasure_refuses_i
     the limit and sends only the stub. A refusal of the whole namespace then releases the
     namespace's claims, and its other claim (2) is not sent alone."""
     from server.memory.app import pg_delivery
-    from server.memory.store import refusals
     from server.settings import settings
 
     async def _publish(batch: list[Any]) -> None:
@@ -5976,7 +6015,7 @@ async def test_a_failed_last_publish_counts_when_an_unfinished_erasure_refuses_i
         return len(batch)
 
     async def _stub(c: Any, run: Any) -> bool:
-        raise refusals.ErasureUnfinished("an erasure may reach it", whole_namespace=whole)
+        raise ErasureUnfinished("an erasure may reach it", whole_namespace=whole)
 
     monkeypatch.setattr(pg_memory, "record_failure", _record)
     monkeypatch.setattr(pg_delivery, "_publish_stub", _stub)
@@ -8706,7 +8745,8 @@ async def test_every_report_op_refuses_or_names_the_projection_when_the_authorit
     """With the authority on and Postgres refusing the barrier's read, a report with
     nowhere to say what it did not read answers that 503, before any read of ClickHouse
     (the three stand in none); a diagnostic report reads on and names `projection` in
-    `skipped`, and the audit and the validation then do not report complete coverage."""
+    `skipped`, and the audit and the validation then report neither complete coverage
+    nor a healthy namespace."""
     from server.memory.app.search import pg_validation
 
     if refuses:
@@ -8720,6 +8760,7 @@ async def test_every_report_op_refuses_or_names_the_projection_when_the_authorit
     if op != "namespace.tune":
         assert pg_validation.PROJECTION in out.coverage.rules_skipped
         assert out.coverage.complete is False
+        assert out.healthy is False
 
 
 @pytest.mark.asyncio

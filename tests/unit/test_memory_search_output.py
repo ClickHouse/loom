@@ -2570,7 +2570,8 @@ def _support_for_guide(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.memory.app.search import evidence_support
 
     async def support(sql: str, params: dict[str, Any]) -> list[dict[str, int]]:
-        return [{"n": 4 if ("ns", "guide") in params["keys"] else 0}]
+        # Each memory the hits name, its namespace first and its key last.
+        return [{"n": 4 if ["ns", "a", "-", "-", "guide"] in params["names"] else 0}]
 
     monkeypatch.setattr(evidence_support, "get_client", lambda: SimpleNamespace(query_all=support))
 

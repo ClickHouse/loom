@@ -1887,6 +1887,8 @@ def test_the_memory_leg_limits_are_the_ones_the_sites_bind(
             user_id=None,
             query_vec=[0.1],
             embedding_model="m",
+            session_id=None,
+            session_ids=[],
         )
     )
     assert ch.sent[0]["lim"] == _limit("session_summary_leg")

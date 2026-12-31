@@ -271,6 +271,7 @@ async def test_conditional_update_rereads_the_head_under_the_lock(
 
     async def get_by_id(memory_id: str, **kw: Any) -> Any:
         held_during_read.append(len(locks))
+        assert kw["at_key"] == _IDENT[2:]
         return head
 
     async def write_revision(
@@ -311,9 +312,16 @@ def _set_input(value: str, if_match_sha256: str, pinned: bool = False) -> Memory
     )
 
 
-def _row(*, version: int) -> Any:
-    return SimpleNamespace(
+def _row(*, version: int) -> memory_repo.MemoryRow:
+    return memory_repo.MemoryRow(
         memory_id=_ROW_ID,
+        org="org",
+        memory_type="semantic",
+        value="current",
+        confidence=1.0,
+        pinned=False,
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        expires_at=None,
         namespace="ns",
         agent="agent",
         user_id="-",
@@ -556,7 +564,7 @@ async def test_under_postgres_a_delete_copies_a_row_back_only_over_its_own_tombs
     head = SimpleNamespace(version=head_version, tombstoned_at="then" if head_gone else None)
     over: list[list[Any]] = []
 
-    async def get_by_key(*args: Any, **kw: Any) -> Any:
+    async def get_by_key_for_write(*args: Any, **kw: Any) -> Any:
         return head
 
     async def insert_over(rows: Any, read: list[Any], **kw: Any) -> None:
@@ -566,7 +574,7 @@ async def test_under_postgres_a_delete_copies_a_row_back_only_over_its_own_tombs
         raise AssertionError("a copy committed with no head check")
 
     monkeypatch.setattr(memory_repo, "build_memory_version_row", lambda r, **kw: dict(kw))
-    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", get_by_key_for_write)
     monkeypatch.setattr(memory_repo, "insert_versions_over_heads", insert_over)
     monkeypatch.setattr(handlers, "insert_memory_versions", unchecked)
     monkeypatch.setattr(handlers, "get_client", lambda: None)

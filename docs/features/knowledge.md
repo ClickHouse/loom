@@ -1839,14 +1839,28 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   cannot split, because a writer's own edit through `memory.update_by_id` would be lost,
   its copy's key holds another decision or the extractor holds no record of its
   versions, does not hold the copies: the answer's `decisions_left` note names it, by
-  reason (`edited: <key>; refused: <key>; unread: <key>`). Once nothing a rerun may
-  split is left, or after a day, the copies go. A split still owed
-  then is run again by the worker that retires copies until it leaves nothing, once an
-  hour while all it leaves waits for a person, and a decision left for a person stays
-  readable to the whole collection until a run splits it: that worker's status counts
-  those its passes leave (`narrowed_for_a_person` in the `counts` of
-  `GET /v1/admin/workers.status`, which `loom workers status` and the
-  dashboard's Health page show). The Review queue lists a decision whose
+  reason (`edited: <key>; unread: <key>`), when the namespace's own rows leave it. It
+  names no decision whose copy's key in the mirror holds another decision, nor one left
+  waiting on a record at that key, which a rerun splits once the record lands, and
+  neither does any later answer: which decisions those are turns on rows of the mirror
+  the admin may not read, so the note reads for them as for a decision the store was
+  busy for. A bare `decisions_left` can therefore mean a decision that stays readable to
+  the whole collection until the mirror's row changes or the source is switched back,
+  which no answer names. Once nothing a rerun may split is left, or after a day, the
+  copies go. A split still owed then is run again by the worker that retires copies until
+  it leaves nothing, once an hour while all it leaves waits for a person, and a decision
+  left for a person stays readable to the whole collection until a run splits it: that
+  worker's status counts those its passes leave (`narrowed_for_a_person` in the `counts`
+  of `GET /v1/admin/workers.status`, which `loom workers status` and the dashboard's
+  Health page show), and counts apart those left waiting on a row of the mirror whose
+  record has not landed (`narrowed_unrecorded`). Most such waits end once a pending record
+  send or the mirror's next mining lands. Some never do: a mining whose record never
+  lands, a row of a copy that is not whole stating none of the decision's versions, and
+  the first copy, whose record write failed, of a decision a widening moved into the
+  collection. Such a decision stays readable to the whole collection until a mining of the
+  mirror records a decision at its key. Switching the source back to be read by the whole
+  collection ends the split and its count, but leaves the row standing in the mirror, so a
+  later narrowing of the source waits on it again. The Review queue lists a decision whose
   kept version was stated again as `returned` until a person confirms it, naming who had
   confirmed that version
   ([narrowing a source](../architecture/decision-lineage.md#narrowing-a-source)).
@@ -4798,8 +4812,9 @@ per-item item only while every binding of that bot and group on its source holds
 when the item's list admits every member, every accountable person and the person the bot
 acts for; `knowledge.access.explain` with `audience` says why it does not
 ([security](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot)).
-A binding whose accountable person is deactivated waits in the worklist as
-`accountable_person_needed`.
+A binding whose accountable person is no longer an active person of the org waits in the
+worklist as `accountable_person_needed`
+([worklist](namespaces-and-sharing.md#bindings-that-need-an-accountable-person-in-the-worklist)).
 
 ### Items a shared source already gives you
 
@@ -5183,7 +5198,8 @@ starts: after 2026-01-01T00:02:00+00:00
 
 **Retrying failed items.** A source gives an item up after three passes in which it
 failed. Each failure has a class: `dependency` when the embedder, an extractor, the store
-or the upstream did not answer, `item` for the item's own fault
+or the upstream did not answer, or when an unfinished erasure that may reach the item held
+back its write, `item` for the item's own fault
 ([a dependency that is down](../architecture/failure-and-recovery.md#document-ingest-and-source-sync-while-a-dependency-is-down)).
 `sync.failed_counts` counts the items given up in each class and, as `queued`, the ones
 waiting for another try. `sync_now` with `retry: ["dependency"]`, `["item"]` or both
@@ -6623,7 +6639,7 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `documents_seen`                   | Files (or a project's documents, pages, or recordings) the turn listed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `changed`, `removed`               | Documents it wrote and retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `unconverted`, `skipped`           | Files it did not write: the store gave no https link, no extractor, refused or too large, a recording with no transcript yet, or given up after three passes on the same revision; another writer's document at the address.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `unconverted_reasons`              | Why, by count: `no_address` (the store gave no https link), `no_extractor`, `too_large`, `http_<status>`, `unreachable`, `no_text`, `child_http_403`, `extraction_failed:<code>`, `extractor_unavailable`, `fetch_failed:<error>`, `write_refused:<code>`, `write_failed:<error>`, `no_transcript` (a recording with no finished transcript), `transcript_off_host`, `transcription_failed:<code>` (an audio or video item whose transcription failed with that code); for a project's documents also `not_found`, `graphql_<type>` and `no_document` or `no_data` (the answer lacked the document, or any data).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `unconverted_reasons`              | Why, by count: `no_address` (the store gave no https link), `no_extractor`, `too_large`, `http_<status>`, `unreachable`, `no_text`, `child_http_403`, `extraction_failed:<code>`, `extractor_unavailable`, `fetch_failed:<error>`, `write_refused:<code>`, `write_failed:<error>`, `erasure_unfinished` (a write an unfinished erasure held back), `no_transcript` (a recording with no finished transcript), `transcript_off_host`, `transcription_failed:<code>` (an audio or video item whose transcription failed with that code); for a project's documents also `not_found`, `graphql_<type>` and `no_document` or `no_data` (the answer lacked the document, or any data).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `pending_transcription`            | A `recording` or `gdrive` source that transcribes: audio and video items whose transcription job is open, counted at the end of each turn from the source's jobs, so an item queued by an earlier turn counts until its job ends; absent for every other source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `transcription_codes`              | A source whose copies live in its namespace's mirror: which of `pending_transcription`, `transcription_failed:<code>` and, for a source that transcribes, `no_extractor` its last turn saw, without counts; absent for every other source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `too_large`                        | Files given up on for their size: past `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`, a spreadsheet whose export passes 10 MiB, or a document or spreadsheet whose export the store refuses for size. Each is tried again as any file given up is.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -7892,9 +7908,10 @@ read the channel's members: `ok`, `unread` (the read failed) or `members_over_li
 (more than `knowledge_source_acl_max_entries`), the last two leaving its copies admitting
 nobody; an admin shown the channel by name does not get it. The counts are the
 catalogue's, as its last refresh counted them; a count that cannot be read admits nobody.
-The follow item's patterns and the follow block's channel names go to the admins alone. A
-public source shows every channel to every reader, with `documents` counted over every
-copy.
+The follow item's patterns and the follow block's channel names go to the admins alone,
+and the audit row of an add or an update names that item, and each channel item of a
+source with member access, only by its type. A public source shows every channel to every
+reader, with `documents` counted over every copy.
 
 ### Boards
 
@@ -8134,7 +8151,10 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   attestation or change who reads private teams, remove the source and add a new one.
   Edit items shows the choice without a control to change it. The source's details list
   each team with its status, a private team with a lock: in full, with how its members
-  were read, to its members, by its name and state to a namespace admin.
+  were read, to its members, by its name and state to a namespace admin. The audit row
+  of an add or an update names each team item of a source with members access only by
+  its type, as it does the team items an update removes from a source it leaves with
+  projects alone.
 
 - **Archived and trashed issues.** A trashed issue is removed at the next sync, and comes
   back if it is restored. An archived issue stays by default; `"archived": "retire"`
@@ -10870,20 +10890,20 @@ A release, a purge, or a value held at the address, applies to a later write of 
 value only when the writer reads the document version it was made on. Each held row
 carries that version's [label](../architecture/labels.md) set and removals, and a write
 reads only the rows the label scope it decides over the address with admits: the
-caller's, for `knowledge.add` and `knowledge.upsert`. A decision on another label's
-document at the address, in the namespace's derived shadow, or on a document that carries
-a removal the writer lacks, leaves the value to the policy, as if none was made: the
-answer, the stored text, and the statements the screen and the carry send are those of an
-address that holds no such row. A placeholder of such a row in the writer's text stays
-text: the row is not carried to the new version, so a later release never writes its
-value there. A write that decides over the document at the address as read reads every
-row: a sync, an upload's job, a source worker's put, a `knowledge.bulk_add` batch, a
-draft's publish and an internal rewrite. A relabel in place or a move gives its new label
-to the held rows at the address that carry the document's label set and no removal it
-lacks, which every reader of the document reads. A row of another label set, or one that
-carries a removal the document lacks, describes another document at the address, and a
-row stored before held rows carried a label carries none to tell: none of them is moved.
-A move of a namespace's document still copies such a row when it is held at the
+caller's, for `knowledge.add`, `knowledge.upsert` and each `knowledge.bulk_add` entry. A
+decision on another label's document at the address, in the namespace's derived shadow,
+or on a document that carries a removal the writer lacks, leaves the value to the policy,
+as if none was made: the answer, the stored text, and the statements the screen and the
+carry send are those of an address that holds no such row. A placeholder of such a row in
+the writer's text stays text: the row is not carried to the new version, so a later
+release never writes its value there. A write that decides over the document at the
+address as read reads every row: a sync, an upload's job, a source worker's put or batch,
+a draft's publish and an internal rewrite. A relabel in place or a move gives its new
+label to the held rows at the address that carry the document's label set and no removal
+it lacks, which every reader of the document reads. A row of another label set, or one
+that carries a removal the document lacks, describes another document at the address, and
+a row stored before held rows carried a label carries none to tell: none of them is
+moved. A move of a namespace's document still copies such a row when it is held at the
 document's live revision under a placeholder the document's text holds, since the write
 of that revision placed it. A move leaves every other such row at the source, where the
 source's purge deletes it with its value, and a placeholder of it in the copy stays text.
@@ -10891,17 +10911,16 @@ That includes a release or a purge of a row stored before held rows carried a la
 whichever build stored the decision, since a decision stores the row with the label it
 carries. A purge of older versions stores every decided row at the address again at its
 floor, the live revision, with its placeholder's reference, whatever document it was
-decided on, so only a row's state tells a held value the live revision placed from such
-a decision, and copying the decision could bring another document's. It fails closed:
-the copy's next write screens a value a person had released by the namespace's policy,
-so holds, masks or refuses it, and a value a purge had masked is held or refused
-instead. A release of the document's own value interrupted between its decision and its
-rewrite of the text leaves the placeholder in place; moved then, the value is lost to
-the source's purge, and the copy's placeholder of it is text.
-A release or a purge stores its decision over a relabel in place that lands between the
-op's read of the row and its decision: the row keeps the decision on its old label, so
-the document's new readers follow no decision on that value and their writes screen it
-by the policy.
+decided on, so only a row's state tells a held value the live revision placed from such a
+decision, and copying the decision could bring another document's. It fails closed: the
+copy's next write screens a value a person had released by the namespace's policy, so
+holds, masks or refuses it, and a value a purge had masked is held or refused instead. A
+release of the document's own value interrupted between its decision and its rewrite of
+the text leaves the placeholder in place; moved then, the value is lost to the source's
+purge, and the copy's placeholder of it is text. A release or a purge stores its decision
+over a relabel in place that lands between the op's read of the row and its decision: the
+row keeps the decision on its old label, so the document's new readers follow no decision
+on that value and their writes screen it by the policy.
 
 A row stored before held rows carried a label is a decision in no derived shadow, and in
 a namespace only for a writer whose label scope leaves out none of its rows, so for none
@@ -13313,6 +13332,13 @@ working dependency still reaches `retries_exhausted`. An extractor that refuses 
 server's credential is the deployment's configuration, not an outage: the job is
 charged, as for a format no extractor takes.
 
+A job whose namespace an unfinished erasure may reach is not a dependency's outage, and
+nothing is asked: it deletes what it wrote and goes back to `pending` with its attempt
+refunded, `error_code` `retrying`, `failure_class` `dependency`, and its next try 30
+seconds later, until the erasure ends (an erasure of the namespace deletes the job). A
+source sync file held back the same way waits with the reason `erasure_unfinished`, of
+class `dependency`, and is charged its pass.
+
 `knowledge.ingest_retry ingestion_id=<id>` runs a failed job again from its stored
 upload: nothing is uploaded again, the job keeps its id and its writer, and its attempts
 start over. A namespace administrator's call, audited. A job in any other state is
@@ -13406,6 +13432,9 @@ cancels the job (`knowledge.ingest_cancel`), as the dashboard does.
   person, such as a service account's (403 `person_required`). Each thread is written as
   the uploader's document, class `imported`, labelled `user:<handle>` with their login
   handle so only they read it, whichever address they sign in with, and erased with them.
+  Where the directory's read of that handle ends at its bound with no handle that is the
+  uploader's name, the handle may be stored past the bound: no thread is written, and the
+  job is tried again, then fails `retries_exhausted`.
 
 The steps, the dashboard's mailbox picker and a person's live mail are in [mail
 sources](../guides/mail-sources.md#uploading-mail).
@@ -13684,7 +13713,10 @@ same order, and is inferred again otherwise. A text write over the source, or
 ([datasets](../architecture/document-extraction.md#datasets)). A metadata edit takes
 the source's claim, so it waits while an ingest's publish or an approval of the source
 holds it, answers 503 `OVERLOADED` (`reason: "source_busy"`) after 10 seconds of that,
-and edits the document as it reads it under the claim.
+and edits the document as it reads it under the claim. The same answer after an edit with
+`reindex: true` whose message says the metadata was committed asks for `reindex: true` again
+after its `retry_after_s`, up to 60: a write of the edit that has no answer yet keeps the
+claim until then.
 
 `knowledge.query` (viewer) calculates over datasets with a typed plan, no model involved:
 up to four datasets of the namespace (`source_uri`, `dataset_id`, an `alias`), filters

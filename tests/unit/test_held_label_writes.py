@@ -3,9 +3,10 @@ the values a write's text holds are read under: a labelled document's held rows 
 its label through a single write (`commit_text`) and a bulk write's store; knowledge.add
 builds its caller's label scope once and both decides over the document at the address
 and reads its decisions under it, as knowledge.upsert does under the scope it is given; a
-bulk write's batch reads them, and carries a kept placeholder's row, as it decides over
-its heads, as read; and a relabel in place takes the document's held rows to its new
-label, a failure there logged and the relabelled head left standing.
+bulk write's batch reads them, and carries a kept placeholder's row, under the caller's
+label scope it decides over its heads with, and a source worker's batch, which decides
+over its heads as read, under none; and a relabel in place takes the document's held
+rows to its new label, a failure there logged and the relabelled head left standing.
 
 A defect these fail on: a labelled version's held row stored unlabelled, whose decision
 every writer at the address then follows; a write whose screen reads decisions under
@@ -193,14 +194,17 @@ def test_an_upsert_reads_its_decisions_and_carries_under_the_scope_it_is_given(
 def test_a_bulk_batch_reads_its_decisions_and_carries_as_it_decides_over_its_heads(
     monkeypatch: pytest.MonkeyPatch, held: _Held
 ) -> None:
-    """The batch decides over each head as read, and so reads every row of its address:
-    its screen and its carry take no label scope."""
+    """knowledge.bulk_add decides over each entry's head under its caller's label scope
+    of the target (`_Bulk.seen`): its screen reads the decisions, and its store carries a
+    kept placeholder's row, under that same scope, so a document at an address the scope
+    leaves out is none to both."""
     _Store(monkeypatch)
-    _caller(monkeypatch)
+    scope, built = _caller(monkeypatch)
     entries = [{"source_uri": "doc-a", "content": f"k {CLOUD} and {_placeholder()}"}]
     body = KnowledgeBulkAddInput.model_validate({"org": "o", "namespace": "n", "entries": entries})
     asyncio.run(kh.handle_knowledge_bulk_add(body))
-    assert held.decisions == [None] and held.kept == [None]
+    assert built == ["n"]
+    assert held.decisions == [scope] and held.kept == [scope]
 
 
 @pytest.fixture

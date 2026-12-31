@@ -12,6 +12,7 @@ import pytest
 from server.cli.code_backfill import _refused_credential
 from server.code.app.index import ingest
 from server.llm import customer
+from server.llm.embedding_route import DEPLOYMENT_TEXT
 
 
 def _status(code: int) -> httpx.HTTPStatusError:
@@ -140,7 +141,7 @@ class _Refusing:
 
 def test_a_refused_credential_stubs_the_batch_without_asking_per_text() -> None:
     embedder = _Refusing(_status(401))
-    res = asyncio.run(ingest._embed_texts(["a", "b", "c"], embedder))
+    res = asyncio.run(ingest._embed_texts(["a", "b", "c"], embedder, DEPLOYMENT_TEXT))
     assert embedder.calls == 1
     assert res.vectors == {}
     assert sorted(res.failures) == [0, 1, 2]
@@ -162,14 +163,14 @@ def test_a_refused_key_in_the_per_text_fallback_stops_it_and_stores_no_key_text(
     refused: Callable[[], httpx.HTTPStatusError],
 ) -> None:
     embedder = _BatchFailsThenRefused(refused())
-    res = asyncio.run(ingest._embed_texts(["x" * 600] * 3, embedder))
+    res = asyncio.run(ingest._embed_texts(["x" * 600] * 3, embedder, DEPLOYMENT_TEXT))
     assert embedder.calls == 2  # the batch, then one text: no shrinking, no further text
     assert res.failures == dict.fromkeys(range(3), _REFUSED)
 
 
 def test_another_provider_error_still_falls_back_per_text() -> None:
     embedder = _Refusing(_status(500))
-    res = asyncio.run(ingest._embed_texts(["a", "b"], embedder))
+    res = asyncio.run(ingest._embed_texts(["a", "b"], embedder, DEPLOYMENT_TEXT))
     assert embedder.calls == 3  # the batch, then each text
     assert sorted(res.failures) == [0, 1]
 
@@ -181,7 +182,7 @@ def test_in_the_bearer_mode_only_a_401_still_falls_back_per_text(monkeypatch) ->
     monkeypatch.setattr(settings, "inference_workload_token_mode", "bearer")
     for code, calls in ((401, 3), (403, 1)):
         embedder = _Refusing(_status(code))
-        asyncio.run(ingest._embed_texts(["a", "b"], embedder))
+        asyncio.run(ingest._embed_texts(["a", "b"], embedder, DEPLOYMENT_TEXT))
         assert embedder.calls == calls
 
 

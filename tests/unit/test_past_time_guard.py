@@ -260,19 +260,24 @@ async def test_a_named_version_is_fenced_by_the_keys_lower_versions(
 
     async def bounds_and_heads(org: str, namespace: str, ids: Any, bound: int, **_: Any) -> Any:
         bounds = {
-            key: store.KeyBounds(
-                newest=history[key][0].version,
-                last_delete=None,
-                next_above=None,
-                anonymized_through=None,
-                high=False,
-                first_write=written,
-                newest_sha256="",
-                newest_status="active",
-            )
+            key: {
+                "n": store.KeyBounds(
+                    newest=history[key][0].version,
+                    last_delete=None,
+                    next_above=None,
+                    anonymized_through=None,
+                    high=False,
+                    first_write=written,
+                    newest_sha256="",
+                    newest_status="active",
+                )
+            }
             for key in ids
         }
-        heads = {key: store.Head(history[key][0].version, None, None, written) for key in ids}
+        heads = {
+            key: {"n": store.Head(history[key][0].version, None, None, written, "active")}
+            for key in ids
+        }
         return bounds, heads, None
 
     async def fence_and_sizes(*_: Any) -> Any:

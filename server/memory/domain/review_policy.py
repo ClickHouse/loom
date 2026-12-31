@@ -70,25 +70,23 @@ REVIEW_REQUIRED = (
     "change shared memory here. Prepare a correction for an admin to accept, or have a "
     "person make the change."
 )
-# The refusal of a write derived from other namespaces that would be held for review: it
-# is stored apart from the namespace, where none of its reviewers may read it.
+# Proposals stay in the target namespace. A write restricted by its sources
+# would be stored separately, out of reach of the review queue.
 HELD_APART = (
-    "This write is derived from namespaces the reviewers of this namespace may not read, so "
-    "it cannot be held as a proposal for them: send it without proposed, into a namespace "
-    "whose review rule does not hold it."
+    "Loom cannot save this proposal because reviewers may lack access to its sources. "
+    "Keep the draft private with all source references. Ask a namespace admin to check "
+    "source access before proposing it again."
 )
-# The refusal of a capture held for its writer's review (`proposed`) that per-item reads
-# attribute: each of its facts would be stored apart, which nothing held for review is.
+# These facts would be stored apart from the queue even for personal review.
 CAPTURE_HELD_APART = (
-    "This capture draws on restricted items read for it, so none of its facts can be held "
-    "for review: send it without proposed, and each fact is stored as per_item_outcome asks."
+    "Loom cannot hold this capture for your review because it uses restricted sources. "
+    "Keep the capture private with all source references. Check source access before "
+    "trying again."
 )
-# The refusal of a capture into the namespace-wide scope that per-item reads attribute,
-# where the namespace's review rule would hold each fact it stores apart.
 CAPTURE_UNDER_RULE = (
-    "This capture draws on restricted items read for it, so none of its facts can be held "
-    "for this namespace's review: send it under a user or a session, or into a namespace "
-    "whose review rule does not hold it."
+    "This namespace requires review, but reviewers may lack access to this capture's "
+    "sources. Keep the capture private with all source references. Ask a namespace admin "
+    "to check source access before trying again."
 )
 # The refusal of a guide save by a writer who is not a person.
 GUIDE_ADMIN_REQUIRED = "Only an admin signed in directly can edit or restore this guide."
@@ -581,6 +579,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "ops.projection_failures.list",
             "org.domain.add",
             "org.domain.list",
+            "org.embedding_endpoint",
             "org.export_ontology",
             "org.get",
             "org.identity_source",
@@ -816,6 +815,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "org.register_ontology",
             "org.scim.issue",
             "org.scim.revoke",
+            "org.set_embedding_endpoint",
             "org.set_identity_source",
             "org.set_inherited_ontology",
             "org.set_model_calls",
