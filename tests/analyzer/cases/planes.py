@@ -11,6 +11,7 @@ they call, and a provider round trip has no place in a statement corpus.
 from __future__ import annotations
 
 import datetime as _dt
+import functools
 import importlib
 import inspect
 import math
@@ -4608,6 +4609,8 @@ async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     lacks or holds at an older version, and a page of the walk that records them; and a
     document purge's read of the originals the stored versions of held documents name, cut
     to the purge's hashes."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
     from server.knowledge.store import legal_holds as store
 
     other = "n2"
@@ -4638,15 +4641,32 @@ async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.documents_page(ORG, NS, 7, after="", limit=101, waiting_only=True, ch=ch)
     await store.documents_page(ORG, NS, 7, after="", limit=101, gone=gone, ch=ch)
     await store.documents_page(ORG, NS, 7, after="", limit=101, waiting_only=True, gone=gone, ch=ch)
-    await store.on_hold_by_source(ORG, [NS, other], ch=ch)
+    await store.on_hold_by_source(ORG, NS, ch=ch)
+    # A caller who does not hold a lapsed removal of the namespace: its page and its
+    # counts leave out the heads that carry it.
+    partial = LabelScope(targets=(NS,), unheld={NS: ("hr#1:everyone",)})
+    await store.on_hold_by_source(ORG, NS, scope=partial, ch=ch)
+    await store.documents_page(ORG, NS, 7, after="", limit=101, scope=partial, ch=ch)
+    admits = functools.partial(label_scope.admits, scope=partial)
+    await store.page_document_presence(ORG, pairs, admits=admits, ch=ch)
     await store.namespace_retention_days(ORG, NS, ch=ch)
     await store.would_run_counts(ORG, NS, 7, gone, ch=ch)
     groups = [("weekly", "store_retired"), ("", "retention")]
     await store.would_run_addresses(ORG, NS, 7, gone, groups, limit=1000, ch=ch)
     await store.still_held_addresses(ORG, NS, 7, gone, limit=1000, ch=ch)
-    await store.would_run_erasures(ORG, NS, 7, gone, ch=ch)
+    # A request with no caller (a worker, auth off) counts every waiting row.
+    await store.would_run_erasures(ORG, NS, 7, gone, scope=None, ch=ch)
     await store.still_held_wait_addresses(ORG, NS, 7, gone, limit=1000, ch=ch)
-    await store.waiting_erasure_counts(ORG, [NS, other], ch=ch)
+    await store.waiting_erasure_counts(ORG, [NS, other], scope=None, ch=ch)
+    # A caller whose counts are whole, who reads one label set of each shadow: a shadow's
+    # waiting document counts only where the caller is served its head.
+    whole = LabelScope(
+        targets=(NS, other),
+        shadows={f"{NS}~derived": (7,), f"{other}~derived": (7,)},
+        loaded={f"{NS}~derived": frozenset({7}), f"{other}~derived": frozenset({7})},
+    )
+    await store.waiting_erasure_counts(ORG, [NS, other], scope=whole, ch=ch)
+    await store.would_run_erasures(ORG, NS, 7, gone, scope=whole, ch=ch)
     await store.waiting_erasure_of(ORG, [NS, other], ["kb://a.md", "kb://b.md"], ch=ch)
     await store.deferred_counts(ORG, [NS, other], ch=ch)
     await store.deferred_on_document_targets(ORG, [NS, other], ch=ch)

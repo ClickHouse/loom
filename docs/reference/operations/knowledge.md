@@ -2163,10 +2163,11 @@ One document source: its items, sync state, documents and who reads its copies.
 | `notice` | `str` | Slack only, to a caller shown the items: the notice to post in each channel, as it reads for the source now; '' otherwise, and when it could not be built. |
 | `follow` | `KnowledgeSourceFollow \| None` | Slack only, to a caller shown the items: the follow item's patterns and its last resolution; null without a follow item. |
 | `propose` | `KnowledgeSourcePropose \| None` | Slack only, to a caller shown the items: the propose item's patterns, its last listing and, to an admin, its offers counted; null without a propose item. |
-| `on_hold` | `bool \| None` | Legal holds, answered to a namespace admin only: whether a hold names the source (its documents can't be deleted or moved), the holds that name it ("H-7"), how many of its documents any hold preserves (by the source or by address), and per… |
+| `on_hold` | `bool \| None` | Legal holds, answered to a namespace admin only: whether a hold names the source (its documents can't be deleted or moved), the holds that name it ("H-7"), how many of the documents you read of it any hold preserves (by the source or by… |
 | `hold_ids` | `list[str] \| None` |  |
 | `documents_on_hold` | `int \| None` |  |
 | `deferred_deletions` | `dict[str, int] \| None` |  |
+| `hold_counts_withheld` | `bool \| None` | True when your labels may hide a document of the namespace, so `deferred_deletions`, which counts every document's records, is left out; absent otherwise. |
 | `retirements` | `SourceRetirements \| None` | The source's retirements and removals over the last 30 days, by mechanism and cause, and its newest listing decision, for its namespace's admins; absent for other callers, and for a mirrored source. |
 | `retention_days` | `int` | Days after an item's own time its copy is deleted for good; 0: none. |
 | `retention_scope` | `str` | What retention reaches: discussions or all; '' for a source that takes no retention. |

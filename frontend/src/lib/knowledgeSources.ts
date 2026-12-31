@@ -889,6 +889,9 @@ export interface KnowledgeSource {
   hold_ids?: string[];
   documents_on_hold?: number;
   deferred_deletions?: Record<string, number> | null;
+  /** True when the admin's labels may hide a document of the namespace: the documents a
+   *  hold preserves count only those they read, and `deferred_deletions` is left out. */
+  hold_counts_withheld?: boolean | null;
   /** Days after an item's own time its copy is deleted for good (0: none), and what that
    *  reaches: "discussions" or "all", "" for a source whose copies live elsewhere. Absent
    *  from an older server. */
