@@ -40,6 +40,8 @@ MR = "server.memory.store"
 DE = "server.memory.app.deep_evidence"
 
 _AS_OF = datetime(2026, 1, 1, tzinfo=UTC)
+# A caller's scope of NS that leaves out the rows carrying a removal entry it does not hold.
+_REMOVED_OUT = label_scope.LabelScope((NS,), unheld={NS: ("other#1:everyone",)}, org=ORG)
 # The decision filters a leg case binds (`decision_filter`).
 _DECISION_KINDS = ("chat", "recorded", "person")
 
@@ -1087,6 +1089,11 @@ async def _expired_candidates(ch: RecordingCH, c: dict[str, Any]) -> None:
     ns = NS if c["filters"] else None
     refused = ("held",) if c["filters"] else ()
     await M.find_expired_candidates(org_filter=org, namespace_filter=ns, ch=ch, refused=refused)
+    if c["filters"]:
+        # memory.sweep_expired's caller's removal entries, beside the namespace it names
+        await M.find_expired_candidates(
+            org_filter=org, namespace_filter=ns, label=_REMOVED_OUT, ch=ch, refused=refused
+        )
 
 
 # A live head that no embedding row mirrors, so the queue reaches its keyed read of the
@@ -1320,11 +1327,19 @@ async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await key_slices.agent_keys_through(ORG, after, (NS, AGENT, "-", "-", "k9"), ch=ch)
     await key_slices.agent_key_at(ORG, NS, AGENT, 7, ch=ch)
     # memory.reindex's read, with and without the missing-model filter, from the
-    # newest memory and below a cursor's position
+    # newest memory and below a cursor's position, under a caller's removal entries too
     for below in (None, M.ReindexPosition(1_700_000_000, AGENT, "-", "-", "k9")):
-        await M.find_memories_to_reindex(
-            ORG, NS, embedding_model="m", force=not c["filters"], limit=10, after=below, ch=ch
-        )
+        for label in (label_scope.LabelScope((NS,)), _REMOVED_OUT):
+            await M.find_memories_to_reindex(
+                ORG,
+                NS,
+                embedding_model="m",
+                force=not c["filters"],
+                limit=10,
+                label=label,
+                after=below,
+                ch=ch,
+            )
     await M.find_unentitied_keys(
         batch_size=10,
         org_filter=org,

@@ -40,8 +40,8 @@ _KINDS = frozenset(
         "record",
     }
 )
-_MAX_KEYWORDS = 3
-_MAX_FILES = 3
+_MAX_KEYWORDS = 3  # not a setting: bounds the alternatives in one file-name match
+_MAX_FILES = 3  # not a setting: bounds the paths in one batch of definition chunks
 _LISTED = 20
 _CHUNKS = 40
 

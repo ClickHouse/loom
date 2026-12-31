@@ -950,11 +950,9 @@ class _MemorySearchHit(
     # True when this row's `similarity` sits below the abstain
     # threshold the response's gate used (the `below_threshold` code's
     # threshold, namespace-calibrated). Off the wire when not set. The
-    # response-level `abstain` reads the rank-1 row only; this flag reads
-    # every row, so a caller can drop the tail of a k=30 window that the
-    # gate did not see. Never set on a tier row (anchor_first / recent_first),
-    # a derived / computed evidence row, or a record-plane row whose
-    # `distance` is not a cosine.
+    # response gate selects one score. This flag checks each cosine
+    # independently and skips tier, derived, computed and record-plane
+    # rows whose distance is a synthetic score.
     below_threshold: bool | None = None
     # True on a governed definition the term leg served first because the query names its
     # term or an alias (an admin promoted it and its source still holds the promoted

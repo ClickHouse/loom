@@ -3974,7 +3974,10 @@ async def revision_heads(
     scope: ReadFilters,
 ) -> list[dict[str, Any]]:
     """The target and the peers it names, in the same snapshot. A conflict can
-    already be visible to its writer before its projection reaches the queue."""
+    already be visible to its writer before its projection reaches the queue. Of the
+    namespace's head of an id and its shadow's at one version, the namespace's own, whose
+    name sorts first (the column compares bytes, `COLLATE "C"`), as `head_by_id` answers
+    that tie."""
     try:
         mid = UUID(memory_id)
     except ValueError:
@@ -3995,7 +3998,7 @@ async def revision_heads(
             SELECT memory_id, row->'conflict_with' AS peers
             FROM loom.memory_current
             WHERE memory_id = $1 AND {visible}
-            ORDER BY version DESC LIMIT 1
+            ORDER BY version DESC, namespace LIMIT 1
         ), wanted AS (
             SELECT memory_id FROM target
             UNION ALL
@@ -4005,7 +4008,7 @@ async def revision_heads(
         SELECT {HEAD_COLUMNS} FROM (
             SELECT DISTINCT ON (memory_id) * FROM loom.memory_current
             WHERE memory_id IN (SELECT memory_id FROM wanted) AND {visible}
-            ORDER BY memory_id, version DESC
+            ORDER BY memory_id, version DESC, namespace
         ) c
         ORDER BY c.memory_id = $1 DESC, c.row->>'created_at' DESC, c.memory_id
         """,
@@ -4103,7 +4106,8 @@ async def live_versions_by_ids(
     the id, in one statement. An id with no head, whose head is a `high` row past its
     retention, or whose head the request's label scope leaves out, is absent: a read by
     id serves none of them, and an older copy of the id under another key does not stand
-    in for the lapsed head."""
+    in for the lapsed head, nor does its shadow's head at the version of the namespace's
+    own (`head_by_id`'s order)."""
     ids = [UUID(mid) for mid in memory_ids]
     if not ids or pg.unstorable(org) or pg.unstorable(namespace):
         return {}
@@ -4116,7 +4120,7 @@ async def live_versions_by_ids(
     rows = await pg.fetch(
         "SELECT DISTINCT ON (memory_id) memory_id, version, "
         f"row->>'sensitivity' IS NOT DISTINCT FROM 'high' AND {_EXPIRED} AS lapsed "
-        f"FROM loom.memory_current WHERE {where} ORDER BY memory_id, version DESC",
+        f"FROM loom.memory_current WHERE {where} ORDER BY memory_id, version DESC, namespace",
         *args,
     )
     return {str(r["memory_id"]): int(r["version"]) for r in rows if not r["lapsed"]}
