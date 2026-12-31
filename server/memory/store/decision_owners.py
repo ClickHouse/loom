@@ -7,8 +7,10 @@ by a name: two people may share one. A decision is open while its row is active 
 deleted, superseded, rejected or conflicted), inside its time (not expired, nor past its
 stated validity) and carries no known outcome, whatever its date and whether a person
 confirmed it: the status every review kind reads, so the queue lists each decision counted
-here. The owner tags are bound in as many parameters as one form field takes
-(`ch_params`), so a directory of many people who left fails no read."""
+here. No count or listing names a decision stored in its namespace's derived shadow, since
+decision.review corrects no decision stored there. The owner tags are bound in as many
+parameters as one form field takes (`ch_params`), so a directory of many people who left
+fails no read."""
 
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ from datetime import datetime
 from typing import Any, Final, NamedTuple
 
 from server.core import ch_params, label_scope, pg, pg_registry
+from server.core.naming import shadow_name_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG, OWNER_TAG
 from server.memory.store.reads import CURRENT_ROWS
@@ -57,9 +60,11 @@ def open_owned_sql(params: dict[str, Any], owner_tags: Sequence[str] | None) -> 
     """The predicate of an open decision row whose tags hold one of `owner_tags`, or with
     None any owner tag: typed `decision`, active and inside its time (`CURRENT_ROWS`),
     with no known outcome (`decision_schema.outcome_open` states the same of an active row
-    read). Named tags are bound in `params` (`ch_params.has_one_of`), and the `tags` bloom
-    index then skips the parts that hold none; any owner tag is a prefix match, which no
-    index serves, so that read scans the namespace's decision rows."""
+    read), and stored under the namespace itself, never its derived shadow, since
+    decision.review corrects no decision stored there (`decision_trust.owners_left` leaves
+    the same rows out). Named tags are bound in `params` (`ch_params.has_one_of`), and the
+    `tags` bloom index then skips the parts that hold none; any owner tag is a prefix
+    match, which no index serves, so that read scans the namespace's decision rows."""
     if owner_tags is None:
         held = f"arrayExists(t -> startsWith(t, '{OWNER_TAG}'), tags)"
     else:
@@ -68,6 +73,7 @@ def open_owned_sql(params: dict[str, Any], owner_tags: Sequence[str] | None) -> 
     return (
         "memory_type = 'decision' AND tombstoned_at IS NULL AND status = 'active'"
         f" AND {CURRENT_ROWS} AND NOT has(tags, '{OUTCOME_KNOWN_TAG}') AND {held}"
+        f" AND NOT {shadow_name_sql('namespace')}"
     )
 
 
@@ -140,7 +146,7 @@ async def open_owned_rows(
 
 
 class OwnerCount(NamedTuple):
-    namespace: str  # one namespace's read counts its shadow's rows in it
+    namespace: str
     person: int  # the number `owners` gives the person's tags
     open: int
     oldest_at: datetime  # the oldest counted decision's said time, else its write time
@@ -160,9 +166,8 @@ async def count_by_owner(
     """The open decisions of each person among `owners` (an owner tag to the number of the
     person it names, each above 0), oldest first, under the request's label condition: in
     `namespace`, one count per person, or with None one per person and namespace of `org`.
-    One namespace's condition also lets in the rows of its derived shadow the request
-    reads, which count in the namespace's; an org-wide one reads no shadow. One statement;
-    none for no owners."""
+    No row of a derived shadow counts (`open_owned_sql`). One statement; none for no
+    owners."""
     if not owners:
         return []
     params: dict[str, Any] = {"org": org}

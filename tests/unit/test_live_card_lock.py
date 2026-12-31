@@ -64,7 +64,7 @@ LOCKED: dict[str, Callable[..., Any]] = {
     "knowledge.ingest": ingest.handle_knowledge_ingest,
     "knowledge.update_metadata": writes._update_metadata,
     "knowledge.delete": writes.handle_knowledge_delete,
-    "knowledge.bulk_delete": writes.handle_knowledge_bulk_delete,
+    "knowledge.bulk_delete": writes.handle_knowledge_bulk_delete_op,
     "knowledge.move": move.handle_knowledge_move,
     "knowledge.restore": restore.handle_knowledge_restore,
     "knowledge.dedup_resolve": dedup.handle_knowledge_dedup_resolve,
@@ -344,7 +344,7 @@ _CALLS: dict[str, Callable[[], Awaitable[Any]]] = {
     "delete": lambda: writes.handle_knowledge_delete(
         KnowledgeDeleteInput(org=ORG, namespace=NS, source_uri=CARD)
     ),
-    "bulk_delete": lambda: writes.handle_knowledge_bulk_delete(
+    "bulk_delete": lambda: writes.handle_knowledge_bulk_delete_op(
         KnowledgeBulkDeleteInput(org=ORG, namespace=NS, source_uris=["docs/a.md", CARD])
     ),
     "move": lambda: move.handle_knowledge_move(
