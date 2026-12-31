@@ -552,11 +552,11 @@ async def record_history_start(
     rows as `hidden_records` does, as a decision statement at sequential consistency, by
     the copy of them ClickHouse holds. Under the Postgres authority that copy trails the
     rows' commits, so a caller first passes the namespace's delivery barrier for memory
-    rows (`record_scope.records_scope`). Then no version the request
-    may not read says where the history it is served starts. It reads the namespace's whole
-    range of the history, so a caller reads it only when its answer is needed.
-    `fenced_users` are the users an erasure's fence holds, lowercased: their records are
-    left out, as the read drops them."""
+    rows (`record_scope.records_scope`). Then no version the request may not read says
+    where the history it is served starts. It reads the namespace's whole range of the
+    history, so a caller reads it only when its answer is needed. `fenced_users` are the
+    users an erasure's fence holds, lowercased: their records are left out, as the read
+    drops them."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
     terms = ""

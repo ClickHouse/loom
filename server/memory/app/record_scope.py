@@ -23,14 +23,17 @@ async def records_scope(org: str, namespace: str) -> label_scope.LabelScope:
     then reaches the namespace's delivery barrier for memory rows
     (`pg_validation.admit_review_rows`): a writer's row whose removal ClickHouse lacks
     would leave its record served or counted. The scope decides whether the request
-    reaches the barrier, and the deliveries the namespace owes decide whether it waits
-    there: none owed, no wait; one parked, or one not published by
-    `LOOM_PG_PROJECTION_WAIT_MS`, answers 503 PROJECTION_BEHIND."""
+    reaches the barrier, and the deliveries the namespace owes and its unconfirmed replica
+    markers decide whether it waits there (`pg_validation.admit_seen`): with nothing owed
+    and no unconfirmed marker it reads at once, and it answers 503 PROJECTION_BEHIND while
+    a delivery is parked, or when a delivery is still unpublished or a marker unconfirmed
+    after `LOOM_PG_PROJECTION_WAIT_MS`."""
     label = await label_scope.scope(org, [namespace])
     await request_work.withhold_store_parts_under(org, label)
     if pg.enabled() and judges_writers(label, namespace):
-        # Imported at the call: the search package's handler imports the decision modules,
-        # which import this module through `records`.
+        # Imported at the call: the search package's handler reaches `records` again
+        # (through `decision_trust`, `decision_mirror` and `knowledge.app.findings`), so a
+        # module-level import leaves `records` half-initialized.
         from server.memory.app.search import pg_validation
 
         await pg_validation.admit_review_rows(org, [namespace])

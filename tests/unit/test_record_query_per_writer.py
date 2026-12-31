@@ -43,7 +43,7 @@ from server.memory.app import past_time, past_time_records
 from server.memory.app import records as h
 from server.memory.store import record_query, records
 from server.settings import settings
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, RecordedCH, ddl, rows_read, view
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, RecordedCH, ddl, rows_read, run, view
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -647,6 +647,89 @@ async def test_a_page_judges_the_writers_of_its_schemas_records_alone(tmp_path: 
         )
     assert answers["alone"] == answers["beside"] == [{"record_id": _A, "memory_key": KEY}]
     assert read["beside"] - read["alone"] < _OTHER_ROWS, read
+
+
+# A clickhouse-local configuration that keeps a query log.
+_QUERY_LOG = (
+    "<clickhouse><query_log><database>system</database><table>query_log</table></query_log>"
+    "</clickhouse>"
+)
+# The test of the writers' keys alone in the writer term, and its setting that leaves the
+# key indexes unread.
+_KEYS_ALONE = re.compile(r"\n +AND memory_key IN \(\n +SELECT w\.memory_key [^\n]*\)")
+_INDEXES_UNREAD = ", ignore_data_skipping_indices = 'memory_key_bloom,memory_key_ngram'"
+# A schema with a record at each of 1,001 keys, a set of writers' rows past
+# `_WRITER_INDEX_MAX_KEYS`, and one with 100, within it.
+_SCHEMAS = {"wide": ("a-0", 1_001), "narrow": ("a-1", 100)}
+
+
+def _schema_rows(schema: str, agent: str, count: int) -> list[str]:
+    """`count` records of `schema` by `agent`, one a key, and its memory row at each key,
+    one in a hundred carrying the removal."""
+    return [
+        f"INSERT INTO loom.memory_records ({_RECORDS}) SELECT generateUUIDv4(number), '{ORG}',"
+        f" '{NS}', toUUID('11111111-1111-1111-1111-111111111111'), '{schema}',"
+        f" concat('{schema}:', toString(number)), '{agent}', '-', '-', '{{}}', 'active',"
+        f" '2026-01-01 00:00:00', '2026-01-01 00:00:00', 1, [] FROM numbers({count})",
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_type, value, version, reach_removed) SELECT '{ORG}', '{NS}', '{agent}', '-',"
+        f" '-', concat('{schema}:', toString(number)), '{schema}', 'x', 1,"
+        f" if(number % 100 = 0, ['{REMOVAL}'], []) FROM numbers({count})",
+    ]
+
+
+async def test_the_writer_term_reads_by_the_writers_keys_and_leaves_the_key_indexes_unread(
+    tmp_path: Path,
+) -> None:
+    """Beside 20,000 memory rows of other writers, a page judges its schema's writers'
+    rows (`writers_hidden_and`) in fewer bytes than the same statement without the test
+    of their keys alone, past `_WRITER_INDEX_MAX_KEYS`, where the primary index takes no
+    set and that test lets ClickHouse read the other columns only where a key matches;
+    and within the cap in fewer compressed bytes than the same statement that reads the
+    key indexes, whose files cover the namespace's range while the primary index already
+    prunes the read to the writers' rows. Each pair serves the same page. Fails when the
+    term drops that test, or the statement that setting: the pair is then one statement
+    and reads the same bytes."""
+    config, db = tmp_path / "query_log.xml", tmp_path / "db"
+    config.write_text(_QUERY_LOG)
+    others = (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_type, value, version, reach_removed) SELECT '{ORG}', '{NS}',"
+        " concat('b-', toString(number % 50)), '-', concat('s-', toString(number % 7)),"
+        f" concat('note:', toString(number)), 'note', 'x', 1, [] FROM numbers({_OTHER_ROWS})"
+    )
+    setup = [ddl("memory"), ddl("memory_records"), others]
+    setup += [row for schema, writer in _SCHEMAS.items() for row in _schema_rows(schema, *writer)]
+    setup += ["OPTIMIZE TABLE loom.memory FINAL", "OPTIMIZE TABLE loom.memory_records FINAL"]
+    run(setup, "SELECT 1", path=db, config=config)
+    pages = {}
+    for schema in _SCHEMAS:
+        asked = MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name=schema, limit=1)
+        sql, params = record_query._build_record_query(asked, LACKING)
+        forms = {"shipped": sql, "keys": _KEYS_ALONE.sub("", sql)}
+        forms["indexes"] = sql.replace(_INDEXES_UNREAD, "")
+        for form, text in forms.items():
+            logged = {"log_queries": 1, "log_comment": f"{schema} {form}"}
+            pages[schema, form] = run([], text, params, path=db, config=config, settings=logged)
+    logged_reads = run(
+        ["SYSTEM FLUSH LOGS"],
+        "SELECT log_comment, read_bytes, ProfileEvents['ReadCompressedBytes'] AS compressed"
+        " FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Select'"
+        " AND log_comment != ''",
+        path=db,
+        config=config,
+    )
+    read = {
+        tuple(row["log_comment"].split()): (int(row["read_bytes"]), int(row["compressed"]))
+        for row in logged_reads
+    }
+    assert len(read) == len(logged_reads) == 6, logged_reads
+    for schema in _SCHEMAS:
+        assert pages[schema, "shipped"] == pages[schema, "keys"] == pages[schema, "indexes"]
+        # The page's record and the one past it, which says the page is truncated.
+        assert len(pages[schema, "shipped"]) == 2
+    assert read["wide", "shipped"][0] < read["wide", "keys"][0], read
+    assert read["narrow", "shipped"][1] < read["narrow", "indexes"][1], read
 
 
 async def test_the_records_count_leaves_out_a_record_its_writers_row_hides(

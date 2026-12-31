@@ -3451,9 +3451,9 @@ little. The review queue's page statement, which ignores `memory_key_ngram`, kee
 `memory_key_bloom`: its pass over 75,000 keys costs about 10 ms at most. The statements
 that judge records by their writers' memory rows (`record_query.writers_hidden_and`)
 ignore both: up to 1,000 writers the primary index prunes their read to the writers' rows,
-and past that no index takes the set, so either index would only read its files over the
-namespace's range. Past it they read the namespace's key column, and the other columns only
-where a writer's key is.
+and either index would read its files over the namespace's range to drop nothing more.
+Past 1,000 writers no index takes the set, and they read the namespace's key column, and
+the other columns only where a writer's key is.
 
 ### The word split
 
