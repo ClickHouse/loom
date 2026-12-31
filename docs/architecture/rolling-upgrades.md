@@ -30297,7 +30297,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       operator step. `tests/unit/test_key_axis_auto.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1158. **A `memory.move` with a `value` stores the mover's label joined with its row's**
+1159. **A `memory.move` with a `value` stores the mover's label joined with its row's**
       (no migration, setting or wire field; the label a destination row stores, the move's
       audit receipt, its refusals and the counters they reach differ by build). On N the
       destination of a move that sends a `value` is labelled as `memory.set` labels a
