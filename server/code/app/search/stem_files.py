@@ -135,7 +135,7 @@ async def stem_definitions(
     budget = st.result.budget
     seconds = None if budget is None else (budget.left_ms() - _PAGE_RESERVE_MS) / 1000
     if seconds is not None and seconds <= 0:
-        st.entries_cut = "file definitions skipped"
+        st.definitions_cut = "file definitions skipped"
         return {}
     bound = asyncio.timeout(seconds)
     try:
@@ -143,7 +143,7 @@ async def stem_definitions(
             return await _definitions(repo, org, ns, st.model, words)
     except Exception as e:  # noqa: BLE001 — optional file hints must not fail the search
         if bound.expired():
-            st.entries_cut = "file definitions cut at the deadline"
+            st.definitions_cut = "file definitions cut at the deadline"
         else:
             degradations.partial("code_index", "stem_lookup_dropped", e)
         log.debug("file definitions skipped: %s", e)

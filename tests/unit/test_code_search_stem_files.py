@@ -164,4 +164,21 @@ async def test_file_hint_obeys_the_search_deadline(ms: int) -> None:
             == {}
         )
     assert repo.reads == int(ms == 100)
-    assert st.entries_cut
+    assert st.definitions_cut
+
+
+async def test_package_lookup_keeps_the_file_lookup_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_fusion_signals", True)
+
+    async def stalled(*a: Any, **kw: Any) -> Any:
+        await asyncio.Future()
+
+    repo = _Source(present=True)
+    monkeypatch.setattr(repo, "list_files", stalled)
+    async with asyncio.timeout(3):
+        result = await _results(repo, deadline_ms=300)
+    assert result.units
+    assert "file definitions cut at the deadline" in result.partial_reason
+    assert "package entries skipped" in result.partial_reason
