@@ -456,19 +456,20 @@ async def check_no_split(conn: Any, shard: int, org: str) -> None:
     (`content_restore.set_back`). Read in the transaction of `conn` that holds the shard's
     lock (`content_directory.lock_shard`), which a split's flip reads its shards under, so
     none flips meanwhile."""
-    found = await conn.fetchval(
-        "SELECT m.namespace FROM loom.content_moves AS m JOIN loom.content_namespaces AS n "
-        "ON n.org = m.org AND n.namespace = m.namespace AND n.ns_id = m.ns_id "
-        "WHERE m.org = $2 AND m.ended_at IS NULL AND m.step = 'flipped' "
-        "AND m.source @> jsonb_build_array(jsonb_build_object('shard', $1::bigint)) "
-        "AND n.shard @> jsonb_build_array(jsonb_build_object('shard', $1::bigint)) "
-        "ORDER BY m.namespace LIMIT 1",
+    row = await conn.fetchrow(
+        f"SELECT {_COLUMNS} FROM loom.content_moves m "
+        "WHERE org = $2 AND ended_at IS NULL AND step = 'flipped' "
+        "AND source @> jsonb_build_array(jsonb_build_object('shard', $1::bigint)) "
+        "AND EXISTS (SELECT 1 FROM loom.content_namespaces n WHERE n.org = m.org "
+        "AND n.namespace = m.namespace AND n.ns_id = m.ns_id "
+        "AND n.shard @> jsonb_build_array(jsonb_build_object('shard', $1::bigint))) "
+        "ORDER BY namespace LIMIT 1",
         shard,
         org,
     )
-    if found is not None:
+    if row is not None:
         raise ShardRefused(
-            f"namespace {quoted_scope(org, found)} moved buckets off shard {shard} and its "
+            f"namespace {_move(row).quoted()} moved buckets off shard {shard} and its "
             "drop has not begun: run its move until it does, which waits for a backup of the "
             "target, or restore the whole shard"
         )
