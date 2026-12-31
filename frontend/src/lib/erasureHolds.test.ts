@@ -38,6 +38,23 @@ describe("erasure hold words", () => {
     expect(waitsOn(wait(null, 1))).toBe("1 document is erased on the release leg's next pass");
   });
 
+  it("names the holds without a count when the receipt's counts are withheld", () => {
+    expect(holdBadge([wait("H-7", 0), wait("H-9", 0)], true)).toEqual({
+      text: "On legal hold",
+      tip: "Documents on legal holds H-7 and H-9 are not erased yet. They are erased when the holds are released.",
+    });
+    expect(holdBadge([wait("H-7", 0), wait(null, 0)], true)?.tip).toBe(
+      "Documents on legal hold H-7 are not erased yet. They are erased when the hold is released. " +
+        "Documents whose legal holds were released are erased on the release leg's next pass.",
+    );
+    expect(holdBadge([wait(null, 0)], true)).toEqual({
+      text: "Finishing",
+      tip: "Documents whose legal holds were released are erased on the release leg's next pass.",
+    });
+    expect(waitsOn(wait("H-7", 0), true)).toBe("documents wait on");
+    expect(waitsOn(wait(null, 0), true)).toBe("documents are erased on the release leg's next pass");
+  });
+
   it("has no badge when nothing waits", () => {
     expect(holdBadge(undefined)).toBeNull();
     expect(holdBadge([])).toBeNull();

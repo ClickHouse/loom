@@ -3848,7 +3848,11 @@ it reads for re-exports is the one exception, since its module is part of the ex
 stamp), and the mirrors reached. The record is stamped with the run's terminal time, and
 `erasure.status` serves it only when that time is the row's `completed_at`: a build N-1
 run that resumes and ends the saga keeps the `detail` it read, and its row answers no
-record rather than the earlier run's. An abandoned row keeps its last run's record,
+record rather than the earlier run's. A caller with a principal reads a namespace,
+namespace-list or user erasure's receipt without these counts, and every reader a session
+erasure's (`receipts.counts_withheld`, [counts
+withheld](../features/memory/retention-and-erasure.md#counts-withheld)): they count rows
+not every reader is served. An abandoned row keeps its last run's record,
 restamped, when the record carries that run's end; a record a build N-1 run kept is
 dropped. A resumed saga re-runs the owning step of any table the last census found rows
 in, and always re-runs `verify.residue` and, for a user, `document_people.scrub`, which

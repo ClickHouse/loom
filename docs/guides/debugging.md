@@ -122,8 +122,11 @@ a blacklist sweep, a narrowed caller's decision reads, a compute summary, a labe
 or a read, a scan (of a
 namespace's range too: `memory.changes`, `namespace.history_coverage`, the history
 start a document read at a past time reports), a knowledge write by address or a
-conversation read in an org that may hold a labelled row (above) is a held request,
-over HTTP and MCP alike. Its ledger row leaves out the statement figures: it has no
+conversation read in an org that may hold a labelled row (above), or an
+`erasure.request`, `collection.delete`, `person.remove` or `conversation.delete`
+whose erasure's counts are withheld from its caller ([counts
+withheld](../features/memory/retention-and-erasure.md#counts-withheld)) is a held
+request, over HTTP and MCP alike. Its ledger row leaves out the statement figures: it has no
 `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`,
 `out_ch_refused`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. Each
 refused statement and each connection checkout adds to the last two, so they grow with
