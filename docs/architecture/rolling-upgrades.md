@@ -31827,7 +31827,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rows. A rollback needs no step. `tests/unit/test_for_file_store_figures.py` checks N's
       side; the mixed-version gate does not check this rule.
 
-1209. **A read of memory at a past time counts a key whose head under one name the history
+1212. **A read of memory at a past time counts a key whose head under one name the history
       lacks no more than once, as a read of that key answers it** (no migration, no
       setting, no wire field; `past_time.judge_names`, `past_time.heads_behind`,
       `past_time.read_scope`, `past_time.read_ranked`). Take a key held under the namespace
