@@ -417,7 +417,9 @@ async def find_memories_to_reindex(
     the epoch seconds of its position (`created_at_s`, `ReindexPosition.of`). Both parts
     read the namespace's own rows that `label`, the caller's scope of it, keeps: a row it
     leaves out by its removal entries (`label_scope.removals_and`) is read as no row, so
-    the page, its counts and where it ends follow only the rows the caller is served.
+    the set of rows walked holds none the caller is not served. A page's end and the
+    position returned can still follow a vector row of a hidden key that does not carry
+    the key's removal, such as an older version until its merge (`_escaped_documents`).
 
     1. The namespace's live memories, newest first, as embedding-mirror rows
        (`_EMBEDDING_MIRROR_COLUMNS`). Without `force`, only memories (by the whole identity:
@@ -554,7 +556,11 @@ async def _escaped_documents(
     excerpts are read under FINAL with every condition on the sorting key a PREWHERE, the
     window's bounds included, so only the window's granules are read. Both reads take the
     removal term of `label`: the window counts only the vector rows it keeps, and the
-    excerpts are judged on the head."""
+    excerpts are judged on the head. A hidden key's vector row that does not carry its
+    removal still counts in the window, so it can move where the window ends: an older
+    version until its merge, whose head the excerpts leave out, or a head without it, which
+    takes a place among the excerpts until `_document_rows` leaves its memory out. Neither
+    reaches a page."""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -614,7 +620,7 @@ async def _document_rows(
     """The rows of part 2's `documents`, in their order: a memory's live, embedded head as
     its mirror row, a live shared copy's vector row (`shared.reindex_copies`); a key with
     neither is left out, and so is a memory head `label` leaves out, one written since
-    its vector was read."""
+    its vector was read or whose vector does not carry its removal."""
     from server.memory.store.shared import reindex_copies
 
     private = [(org, namespace, *key_in_namespace(d)) for d in documents if d["scope"] != "shared"]

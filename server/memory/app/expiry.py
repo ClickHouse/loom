@@ -248,17 +248,17 @@ async def run_pass(cfg: ExpiryConfig | None = None) -> ExpiryResult:
             refused=refused,
         )
         now = naive_utc_now()
-        current = await memory_repo.current_heads(rows, lambda _, h: _still_expired(h, now))
-        # Equal-version replacements can renew expiry too; every selected source must
-        # still qualify before planning. Admission checks changes after that selection. A
-        # head the caller's scope leaves out, the authority's newer one, has moved on.
-        current = [
-            head
-            for head in current
-            if _still_expired(head, now)
-            and (cfg.label is None or label_scope.admits(head, cfg.label))
-        ]
-        res.moved_skipped = len(rows) - len(current)
+        pairs = list(zip(rows, await memory_repo.authority_heads(rows), strict=True))
+        if cfg.label is not None:
+            # The Postgres authority's head of a candidate can be a newer version the
+            # caller's scope leaves out: the caller is not served that key, so its row is
+            # no candidate and no count of the answer takes it.
+            pairs = [(r, h) for r, h in pairs if h is None or label_scope.admits(h, cfg.label)]
+        # The authority's head at the version read, or a newer one: equal-version
+        # replacements can renew expiry too, so every selected source must still qualify
+        # before planning. Admission checks changes after that selection.
+        current = [h for _, h in pairs if h is not None and _still_expired(h, now)]
+        res.moved_skipped = len(pairs) - len(current)
         res.scanned += res.moved_skipped
         rows = current
     except Exception as e:  # the pass records a failure; the next pass rescans

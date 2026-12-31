@@ -9,9 +9,10 @@ table consistent and recall useless. Each of those facts is derivable from `loom
 `loom.agent_events` with SQL; this op says it, so the namespace owner can run it and the
 optimize skill can act on it.
 
-Fourteen checks (thirteen while `namespace_scan_ceiling_rows` is 0), each one read over
-existing tables scoped to (org, namespace). No mutation, no new storage. A check that fails
-to run is reported in `skipped` and the rest still return. Samples carry keys and counts
+Fourteen checks (thirteen while `namespace_scan_ceiling_rows` is 0, or under a label scope
+that leaves rows of the namespace out, `_Audit.codes`), each one read over existing tables
+scoped to (org, namespace). No mutation, no new storage. A check that fails to run is
+reported in `skipped` and the rest still return. Samples carry keys and counts
 only, never a value. Under Postgres the checks start once ClickHouse holds what the
 namespace committed (`pg_validation.published_reads`; as for a search, the wait may publish
 another writer's lapsed deliveries), a sample read from the memory tables is listed only
@@ -477,7 +478,8 @@ _CONTRACT: dict[str, RuleContract] = {
             "Every memory vector row of the namespace counts, the most the fact leg's scan "
             "reads: both scopes, tombstoned rows, versions not yet merged away and another "
             "model's rows included. Chunk vectors, which the chunk leg scans beside it, "
-            "are not counted. 0 in the setting turns the check off."
+            "are not counted. 0 in the setting turns the check off, and a caller whose label "
+            "scope leaves rows of the namespace out gets no count: the check does not apply."
         ),
         uncertainty=(
             "A namespace searched only by agent scans mostly that agent's share of the "
@@ -627,10 +629,17 @@ class _Audit:
     def codes(self) -> tuple[str, ...]:
         """The checks a full report runs: the scan-ceiling check only while the report's
         ceiling is set. One switched off is not run and not listed, as a report missing it
-        is not incomplete."""
-        if self.ceiling_rows > 0:
-            return FINDING_CODES
-        return tuple(c for c in FINDING_CODES if c != "namespace_over_scan_ceiling")
+        is not incomplete. The check counts every vector row of the namespace, what the
+        write's flag counts, so under a scope that leaves rows of the namespace out its
+        count would take rows the caller is not served: it is not run there, and is named
+        in `skipped` as not applying (`label_scoped`), decided by the scope alone."""
+        without = tuple(c for c in FINDING_CODES if c != "namespace_over_scan_ceiling")
+        if self.ceiling_rows <= 0:
+            return without
+        if self.label.leaves_out(self.inp.namespace):
+            self.rules.not_applicable("namespace_over_scan_ceiling", "label_scoped")
+            return without
+        return FINDING_CODES
 
     def measured(self, step: str, population: int) -> int | None:
         """`population` when the summary read it comes from ran; None when it was never

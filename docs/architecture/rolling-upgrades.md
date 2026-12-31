@@ -29889,22 +29889,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       back** (no migration, no setting, no stored form, no wire field;
       `label_scope.removals_and`, `request_work.withhold_store_parts_under` and
       `withhold_store_parts_in`). N's `memory.sweep_expired` and `memory.reindex` leave out
-      the namespace's rows a removal entry hides from the caller, so their counts, the
-      sweep's sample and a reindex page and its cursor follow only the rows the caller is
-      served; N-1 sweeps, counts, names and re-embeds such a row too. N decides the figures
-      of `memory.sweep_expired`, `memory.reindex`, `memory.inspect`, `memory.outline`,
-      `namespace.audit`, `namespace.validate` and the health summary built from the audit
-      by the request's scope and the org before their first read, and of
-      `governance.declassify`'s selection by the org: under a scope that can leave a row
-      out, and in an org that may hold a labelled row, such a request carries no `ch` or
-      `pg` part in `Server-Timing` and no `out_ch_*`, `out_pg_statements`,
-      `out_pg_elapsed_ms` or `out_pg_wait_ms` in its ledger row. N-1 reports them. While
-      both builds serve, a sweep or reindex that N-1 answers can still count or name a row
-      the caller is not served, which the worker's sweep or a reindex by a caller who is
-      served it handles on N, and the figures N-1 reports still follow such a row. A
-      reindex walk started on one build and continued on the other with its cursor is
-      walked by each build's rule for the pages it serves. A rollback needs no step.
-      `tests/unit/test_label_blind_scan_store_figures.py` checks N's side; the
+      the namespace's rows a removal entry hides from the caller, and N's sweep, under the
+      Postgres authority, a candidate whose head there is a newer version the caller's scope
+      leaves out: the sweep's counts and sample, and the rows a reindex walks, take only
+      rows the caller is served. A reindex page's boundaries and `next_cursor` can still
+      follow a vector row of a hidden key that does not carry the key's removal, such as an
+      older version until its merge; the set of rows walked does not. N-1 sweeps, counts,
+      names and re-embeds such a row too. N's `namespace.audit` does not run its
+      scan-ceiling check for a caller whose scope leaves rows of the namespace out, and
+      names it in `skipped` as `label_scoped`; N-1 runs it and counts every vector row. N
+      decides the figures of `memory.sweep_expired`, `memory.reindex`, `memory.inspect`,
+      `memory.outline`, `namespace.audit` and `namespace.validate` by the request's scope
+      and the org before their first read, and of `governance.declassify`'s selection by the
+      org: under a scope that can leave a row out, and in an org that may hold a labelled
+      row, such a request carries no `ch` or `pg` part in `Server-Timing` and no `out_ch_*`,
+      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms` in its ledger row. N-1
+      reports them. While both builds serve, a sweep, reindex or audit that N-1 answers can
+      still count or name a row the caller is not served, and the figures N-1 reports still
+      follow such a row. A reindex walk started on one build and continued on the other with
+      its cursor is walked by each build's rule for the pages it serves. A rollback needs no
+      step. `tests/unit/test_label_blind_scan_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
 ## What checks them

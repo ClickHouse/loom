@@ -52,12 +52,13 @@ read by key, id or working-memory block, at a past time too, and for the read of
 under a label scope that can leave a row there out, and, in an org that may hold a labelled
 row, for every such read, a write's read of a key's head or versions and a change request's
 settling included, or a knowledge write by address: a namespace's rows share storage granules
-with the rows of the names sorted beside it, a labelled shadow's among them. `memory.inspect`, `memory.outline`, `namespace.audit`,
-`namespace.validate`, `memory.sweep_expired` and `memory.reindex` omit them under a label
-scope that can leave a row of the namespace out, and in an org that may hold a labelled row;
-`governance.declassify`'s selection omits them in such an org
-([reading labelled rows](../architecture/labels.md#reading-labelled-rows)). A missing run in
-a named namespace can still show counts.
+with the rows of the names sorted beside it, a labelled shadow's among them.
+`memory.inspect`, `memory.outline`, `namespace.audit`, `namespace.validate`,
+`memory.sweep_expired` and `memory.reindex` omit them under a label scope that can leave a
+row of the namespace out, and in an org that may hold a labelled row;
+`governance.declassify`'s selection omits them in such an org ([reading labelled
+rows](../architecture/labels.md#reading-labelled-rows)). A missing run in a named namespace
+can still show counts.
 
 `Server-Timing` often answers "why was it slow". A large `ch` duration or byte count points
 at the query. A large `pg` duration or statement count points at the Postgres statements: a

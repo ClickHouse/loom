@@ -6,20 +6,21 @@ caller is served. `memory.inspect`'s views, `memory.outline`'s rows by type and 
 and the rule scans of `namespace.audit` and `namespace.validate` read a scope's names and
 apply its label condition to the rows those names prune to. Either way the rows and bytes
 each reads grow with a row the caller is not served, which the `ch` and `pg` parts of
-`Server-Timing` and the request's ledger row would tell from no row. Each now decides
-before its first statement: by the scope it reads under and the org
+`Server-Timing` and the request's ledger row would tell from no row. Each decides before
+its first statement: by the scope it reads under and the org
 (`request_work.withhold_store_parts_under`), or, for the declassify selection, by the org
 alone (`withhold_store_parts_in`).
 
-`memory.sweep_expired` and `memory.reindex` also answered counts, and the sweep the key of
-each row it handled, of the namespace's rows a removal entry hides from the caller. They
-now read only the rows the caller's scope keeps (`label_scope.removals_and`), so a hidden
-row is no candidate of the caller's pass, takes no slot of its page and moves no cursor.
+The answers of `memory.sweep_expired` and `memory.reindex` take only the rows the caller's
+scope keeps (`label_scope.removals_and`, and under the Postgres authority the head it
+holds): a hidden row is no candidate of the caller's pass and no row of a walk's page. The
+audit's scan-ceiling check counts every vector row of the namespace, so it does not run for
+a caller whose scope leaves rows of the namespace out.
 
 A defect these fail on: an op whose figures differ between a world with a hidden row and
-one without, one whose decision comes after a statement it counts, a sweep or reindex
-whose answer counts or names a row a removal hides from the caller, and a plain filter
-that holds the figures back in an org with no labelled row.
+one without, one whose decision comes after a statement it counts, a sweep, reindex or
+audit whose answer counts or names a row a removal hides from the caller, and a plain
+filter that holds the figures back in an org with no labelled row.
 """
 
 from __future__ import annotations
@@ -52,6 +53,8 @@ from server.memory.app.curation import handle_memory_outline
 from server.memory.app.inspect import handle_memory_inspect
 from server.memory.app.ops import handle_memory_reindex
 from server.memory.store import sweeps
+from server.memory.store.rows import MemoryRow
+from server.settings import settings
 from server.transport.http import server_timing_header
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, ddl_less_vector_codec
 
@@ -366,6 +369,50 @@ async def test_the_worker_s_pass_still_reads_every_due_row() -> None:
     assert sorted(r.memory_key for r in rows) == ["hidden", "k1", "k2"]
 
 
+# A row of NS, due first, that carries no removal in ClickHouse; the Postgres authority
+# holds a newer version of its key that carries the removal, still due.
+_MOVED_ON = (
+    _MEMORY + f"('{ORG}', '{NS}', 'a', '-', '-', 'moved', generateUUIDv4(), '\"four\"', "
+    "'semantic', 1, 'active', 'human:ana', '2026-01-01 00:00:00', '2026-01-02 00:00:00', [])"
+)
+
+
+async def _authority_heads(rows: list[MemoryRow]) -> list[MemoryRow | None]:
+    """The Postgres authority's heads: the version read, but for `moved`, whose head is a
+    newer version that carries the removal."""
+    return [
+        r.model_copy(update={"version": r.version + 1, "reach_removed": [REMOVED]})
+        if r.memory_key == "moved"
+        else r
+        for r in rows
+    ]
+
+
+@needs_clickhouse
+async def test_under_the_postgres_authority_a_hidden_newer_head_is_no_candidate(
+    org_labels: Callable[[bool], list[str]],
+    scope_of: Callable[[LabelScope], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ClickHouse's row of a key can trail the authority's head, a newer version that a
+    removal hides from the caller: the sweep's answer counts and names that key no more
+    than one that does not exist."""
+    org_labels(True)
+    scope_of(LEAVES_REMOVED_OUT)
+    monkeypatch.setattr("server.memory.store.authority_heads", _authority_heads)
+    answers = {}
+    for case, rows in {"no row": [_DUE], "a hidden head": [_DUE, _MOVED_ON]}.items():
+        local = _local(*rows)
+        monkeypatch.setattr(ch_mod, "get_client", lambda local=local: local)
+        out = await handle_memory_sweep_expired(
+            MemorySweepExpiredInput(org=ORG, namespace=NS, dry_run=True)
+        )
+        answers[case] = out.model_dump()
+    assert answers["a hidden head"] == answers["no row"]
+    assert (answers["no row"]["scanned"], answers["no row"]["moved_skipped"]) == (2, 0)
+    assert sorted(s["memory_key"] for s in answers["no row"]["sample"]) == ["k1", "k2"]
+
+
 _VECTOR = (
     "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, scope, "
     "memory_key, embedding_model, content_excerpt, embedding_dim, version, created_at, "
@@ -419,3 +466,108 @@ async def test_the_reindex_walk_reads_only_rows_its_caller_is_served(
         walks[case] = pages
     assert walks["a hidden row"] == walks["no row"]
     assert [keys for keys, _ in walks["no row"]] == [["k1"], ["k2"], []]
+
+
+async def _walk(local: LocalCH, *, limit: int) -> list[tuple[list[str], Any]]:
+    """The pages of the walk's second part under `LEAVES_REMOVED_OUT`, and where each ends."""
+    after = sweeps.ReindexPosition(sweeps.DOCUMENT_WALK, "", "", "", "")
+    pages: list[tuple[list[str], Any]] = []
+    for _ in range(6):
+        page, after = await sweeps.find_memories_to_reindex(
+            ORG,
+            NS,
+            embedding_model="m",
+            force=False,
+            limit=limit,
+            label=LEAVES_REMOVED_OUT,
+            after=after,
+            ch=local,
+        )
+        pages.append(([r["memory_key"] for r in page], after))
+        if after is None:
+            return pages
+    raise AssertionError("the walk did not end")
+
+
+# The hidden memory's vector, carrying no removal: one written before the removal reached
+# its memory row.
+_UNMARKED_VECTOR = (
+    _VECTOR + f"('{ORG}', '{NS}', 'a', '-', '-', 'private', 'hidden', 'm', "
+    "'\"caf\\\\u00e9\"', 3, 1, '2026-01-01 00:00:00', [])"
+)
+
+
+@needs_clickhouse
+async def test_the_walk_takes_no_hidden_memory_whose_vector_lacks_the_removal() -> None:
+    """A hidden memory whose vector row does not carry its removal: the vector takes its
+    place in the window and a page, so where a page ends follows it, but no page holds the
+    memory and the rows walked are those of the world without it."""
+    walks = {
+        case: await _walk(_local(*rows), limit=1)
+        for case, rows in {
+            "no row": [_DUE, _VECTORS],
+            "a hidden row": [_DUE, _VECTORS, _HIDDEN_DUE, _UNMARKED_VECTOR],
+        }.items()
+    }
+    keys = {case: [k for page, _ in pages for k in page] for case, pages in walks.items()}
+    assert keys["a hidden row"] == keys["no row"] == ["k1", "k2"]
+    assert [page for page, _ in walks["no row"]] == [["k1"], ["k2"], []]
+    # The page boundaries follow the unmarked vector: its slot comes back empty.
+    assert [page for page, _ in walks["a hidden row"]] == [[], ["k1"], ["k2"], []]
+
+
+@needs_clickhouse
+async def test_the_window_counts_no_vector_its_caller_is_not_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The window's end is read without `FINAL`: under the removal term a hidden key's
+    vector takes no place in it, so the window ends where it ends without that key, and
+    so do the pages."""
+    monkeypatch.setattr(sweeps, "_DOCUMENT_WINDOW", 2)
+    walks = {
+        case: await _walk(_local(*rows), limit=10)
+        for case, rows in {
+            "no row": [_DUE, _VECTORS],
+            "a hidden row": [_DUE, _VECTORS, _HIDDEN_DUE, _HIDDEN_VECTOR],
+        }.items()
+    }
+    assert walks["a hidden row"] == walks["no row"]
+    assert [page for page, _ in walks["no row"]] == [["k1", "k2"], []]
+
+
+_CEILING = "namespace_over_scan_ceiling"
+
+
+async def _ceiling(local: LocalCH) -> tuple[list[dict[str, Any]], list[str]]:
+    """The audit's scan-ceiling finding, if it runs, and the report's skipped lines."""
+    audit = await namespace_audit.new_audit(NamespaceAuditInput(org=ORG, namespace=NS), ch=local)
+    codes = [c for c in audit.codes() if c == _CEILING]
+    await namespace_audit.run_checks(audit, codes, summary_steps=())
+    return [f.model_dump() for f in audit.findings], audit.rules.skipped
+
+
+@needs_clickhouse
+async def test_the_audit_s_scan_ceiling_check_counts_no_row_its_caller_is_not_served(
+    org_labels: Callable[[bool], list[str]],
+    scope_of: Callable[[LabelScope], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check counts every vector row of the namespace, as the write's flag does: under
+    a scope that leaves rows of it out the check does not run, the same with and without
+    a hidden row, and says so in `skipped`. A scope that keeps every row still gets the
+    count."""
+    org_labels(True)
+    monkeypatch.setattr(settings, "namespace_scan_ceiling_rows", 1)
+    scope_of(LEAVES_REMOVED_OUT)
+    reports = {
+        case: await _ceiling(_local(*rows))
+        for case, rows in {
+            "no row": [_VECTORS],
+            "a hidden row": [_VECTORS, _HIDDEN_VECTOR],
+        }.items()
+    }
+    assert reports["a hidden row"] == reports["no row"] == ([], [f"{_CEILING}: label_scoped"])
+    scope_of(PLAIN)
+    findings, skipped = await _ceiling(_local(_VECTORS))
+    assert [(f["code"], f["count"], f["population"]) for f in findings] == [(_CEILING, 1, 2)]
+    assert skipped == []

@@ -518,10 +518,12 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
     a call. Such an escape is a non-ASCII character as `\\uXXXX`. A memory without a vector of
     the model holds another model's, or a stub waiting or marked failed.
 
-    It walks the namespace's own rows the caller is served, so its counts and cursor follow
-    no other row. Its reads prune by the namespace's name and apply the caller's removal
-    entries to the rows they read: the store figures are held back first, by the scope and
-    the org (`request_work.withhold_store_parts_under`)."""
+    It walks the namespace's own rows the caller is served, so its counts take no other
+    row; a page's end and `next_cursor` can still follow a vector row of a hidden key that
+    does not carry the key's removal, such as an older version until its merge
+    (`sweeps.find_memories_to_reindex`). Its reads prune by the namespace's name and apply
+    the caller's removal entries to the rows they read: the store figures are held back
+    first, by the scope and the org (`request_work.withhold_store_parts_under`)."""
     import server.memory.store as memory_repo
     from server.core.ch import get_client
     from server.embedding import get_embedder
