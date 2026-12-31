@@ -30277,6 +30277,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_identity_key_reads_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1158. **`memory.ask`'s deep pass opens a link only while its latest row names the memory a
+      hit names** (no migration, no setting, no wire field; no stored row changes shape;
+      `deep_evidence._links_sql`). The link table keeps one row per key and turn. N picks
+      the latest row of each key and turn before it keeps the links of the hits' memories,
+      so a turn two memories of one key link opens for the memory of the later row alone,
+      before a merge as after it. N-1 keeps the hits' links first and picks the latest of
+      those, so until a merge it also opens the turn for the memory whose link the later
+      row replaced. While both serve, such an ask can read one turn more on N-1, and its
+      answer and `deep_chars` follow the build that served it. The pass writes nothing, so
+      a rollback needs no step. `tests/unit/test_deep_evidence_replaced_links.py` checks
+      N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

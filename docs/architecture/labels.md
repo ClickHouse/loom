@@ -4410,7 +4410,10 @@ capture no per-item read attributes that restates a key whose live version is la
 stores the fact and its link in the shadow and its turns in the target. A link of the
 target joins only a turn of the target (`payload._source_passages`,
 `deep_evidence.fetch_raw_evidence`), so a turn stored apart is served only through a fact
-its reader is served, never through a fact of the namespace that links it. The evidence
+its reader is served, never through a fact of the namespace that links it. The deep pass
+judges a link by the latest row of its key and turn, the one a merge keeps, before it keeps
+the links of the hits' memories: a turn two memories of one key link opens for the memory
+of that row alone, merged or not (`deep_evidence._links_sql`). The evidence
 support count that `memory.search` weighs in its confidence (`evidence_support` in
 `calibration_explanation`) reads the same memories and links, in one statement: the live
 links of the memories the hits name, each counted once, and none of another row of a hit's

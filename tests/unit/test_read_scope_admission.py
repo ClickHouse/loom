@@ -835,7 +835,8 @@ async def test_deep_evidence_opens_only_the_scopes_links_turns_and_sessions() ->
     )
     assert len(ch.calls) == 2
     # The links come only from the memory rows the scope reaches.
-    assert "(memory_key, memory_id) IN (" in ch.calls[0][0]
+    assert "has(own_memories, (memory_key, memory_id)) AS own_key" in ch.calls[0][0]
+    assert "WHERE tombstoned_at IS NULL AND (own_key OR cited)" in ch.calls[0][0]
     _bound_to_u1(ch)
 
 
