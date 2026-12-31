@@ -31,10 +31,10 @@ its reads only then, when the pool has a free slot for each of their statements,
 An audience also costs the search the rows of each user (`user_id` other than `-`) of
 every namespace it reads, cut or not: a read for an audience serves the rows of no user.
 No count covers those, so one more statement beside the reads asks whether the namespaces
-hold any live one in a status the search serves that the caller reads, a row of each
-namespace's label scope or of a label set the audience withheld there
-(`embeddings.holds_user_rows`), and when they do the tally is marked. A row the caller is
-not served marks nothing.
+hold any live one in a status the search serves that the request reads under its
+audience's removals, a row of each namespace's label scope or of a label set the audience
+withheld there (`embeddings.holds_user_rows`), and when they do the tally is marked. A row
+the caller is not served marks nothing.
 
 The count is what those reads held, a bound in neither direction: the fact leg over the
 namespaces' search copies, without the pools added after the main leg, the Postgres overlay
@@ -275,12 +275,13 @@ async def _reads(
     caller, and the main vector search of each of `cut` under `nested`'s plan, at once
     (`_gathered`). The first reads every one of `namespaces`, those the search's legs never
     reached too, under its scope (`loaded`, which `_labelled` awaits too) and under the
-    scope of the label sets the audience withheld there (`_withheld`): the rows its caller
-    reads, so a row the caller is not served marks nothing. It prunes by the names and
-    applies the condition after, so the rows and bytes it reads grow with a row that
-    condition leaves out: each scope it reads under decides first whether the request's
-    store figures are held back (`request_work.withhold_store_parts_under`). None, which
-    marks the tally, when the pool then has no free slot for each statement they send."""
+    scope of the label sets the audience withheld there (`_withheld`): the rows the request
+    reads under its audience's removals, so a row the caller is not served marks nothing.
+    It prunes by the names and applies the condition after, so the rows and bytes it reads
+    grow with a row that condition leaves out: each scope it reads under decides first
+    whether the request's store figures are held back
+    (`request_work.withhold_store_parts_under`). None, which marks the tally, when the pool
+    then has no free slot for each statement they send."""
     input = nested.input
     statuses = served_statuses(
         include_duplicates=input.include_duplicates,

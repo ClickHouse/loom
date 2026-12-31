@@ -12,11 +12,12 @@ that holds none, a scan under the plain filter keeps them.
 
 A defect these fail on: a scan under a scope that reads a label set of the shadow, or that
 leaves rows of the namespace out by their removals, whose figures differ between a world
-with a hidden row and one without; a scan under the plain filter that holds its figures
-back in an org with no labelled row, or keeps them in one that may hold one; and the
-overlay's gap read under the Postgres authority or the read of an entity type's sets, each
-of which takes the search's namespaces by name with no label condition, that keeps its
-figures in an org that may hold a labelled row.
+with a hidden row and one without; an audience's read of user rows whose figures differ
+so under a scope whose audience withholds a set of the shadow; a scan under the plain
+filter that holds its figures back in an org with no labelled row, or keeps them in one
+that may hold one; and the overlay's gap read under the Postgres authority or the read of
+an entity type's sets, each of which takes the search's namespaces by name with no label
+condition, that keeps its figures in an org that may hold a labelled row.
 """
 
 from __future__ import annotations

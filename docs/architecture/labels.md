@@ -1135,12 +1135,12 @@ holds its shadow's first rows once their parts merge. In an org that holds no la
 it keeps its figures.
 
 The read of the spellings and the audience's read of user rows judge each row they read by
-the label condition, so no row the caller is not served decides their answers. The read of
-the spellings keeps a spelling only when it names a version whose own label columns the
-condition admits, a replaced or deleted one included. A held spelling joins the names the
-legs bind, and the search's `identity` entry lists it. The audience's read asks only about
-rows of one user that the request reads under its audience's removals ([reading a
-shadow](#reading-a-shadow)).
+the label condition, so no row whose own label columns the condition leaves out decides
+their answers. The read of the spellings keeps a spelling only when it names a version
+whose own label columns the condition admits, a replaced or deleted one included. A held
+spelling joins the names the legs bind, and the search's `identity` entry lists it. The
+audience's read asks only about rows of one user that the request reads under its
+audience's removals ([reading a shadow](#reading-a-shadow)).
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
