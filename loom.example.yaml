@@ -6746,7 +6746,8 @@ settings:
   # Live preference/decision memories a user needs before a profile is folded. [restart]
   # profile_consolidation_min_memories: 5
 
-  # Memories read into one fold, highest confidence then newest first. [restart]
+  # Memories read into one fold, highest confidence first, then most confirmed, then
+  # newest. [restart]
   # profile_consolidation_memory_limit: 100
 
   # Seconds after a profile section is written before it is folded again. [restart]
@@ -6784,8 +6785,8 @@ settings:
   # takes no user in the second half. Above 0. [restart]
   # structured_profile_max_pass_seconds: 600.0
 
-  # Memories read into one structured profile build, highest confidence then newest
-  # first. At least 1. [live]
+  # Memories read into one structured profile build, highest confidence first, then most
+  # confirmed, then newest. At least 1. [live]
   # structured_profile_memory_limit: 100
 
   # Seconds after a structured profile is built before new memories rebuild it; a schema

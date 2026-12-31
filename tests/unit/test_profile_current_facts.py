@@ -69,7 +69,7 @@ def test_current_facts_excludes_undecided() -> None:
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_user_facts_value_has_no_hedge(tmp_path: Path) -> None:
-    ch = KeptCH(tmp_path, ddl("memory"))
+    ch = KeptCH(tmp_path, ddl("memory"), ddl("memory_usage_totals"))
     await ch.execute(_captured("pinned_idea", _HEDGED, _ASSISTANT, pinned=1))
     rows = await user_facts(
         org="o",

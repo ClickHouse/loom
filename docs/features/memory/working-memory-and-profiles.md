@@ -271,8 +271,8 @@ async with Agent(org="acme", namespace="support", agent="chat") as bot:
   profile. A pinned memory is
   decided, and its fact reads the option without the hedge it was stored with. Each fact is
   dated by when it became true (`valid_at`), else when it last changed, and a build reads
-  the most confident and most recently changed first, so an edit is read as the newest
-  statement.
+  the most confident first, then the most confirmed, then the most recently changed. The
+  model sees them oldest first, so an edit is read as the newest statement.
 - **Staleness.** Each profile carries the hash of its schema's properties (a `title` or
   the properties' order changes none), a digest of its sources (each one's id, content
   hash, confidence, and the date a build reads and orders by: `valid_at`, else the last
@@ -291,10 +291,11 @@ async with Agent(org="acme", namespace="support", agent="chat") as bot:
   keeps the row's last change, does not. A fact that carries
   [removals](../../architecture/labels.md) counts in the digest, and a build leaves it
   out. The digest covers every source, while a
-  build reads only the `LOOM_STRUCTURED_PROFILE_MEMORY_LIMIT` (100) most confident
-  and newest: for a user with more facts than that, a change to one outside that set still
-  costs a model call that cannot change the answer. A schema change is rebuilt from the
-  next pass on, at most `LOOM_STRUCTURED_PROFILE_MAX_USERS_PER_PASS` profiles a pass. A
+  build reads only the `LOOM_STRUCTURED_PROFILE_MEMORY_LIMIT` (100) most confident,
+  most confirmed and newest: for a user with more facts than that, a change to one outside
+  that set still costs a model call that cannot change the answer. A schema change is
+  rebuilt from the next pass on, at most `LOOM_STRUCTURED_PROFILE_MAX_USERS_PER_PASS`
+  profiles a pass. A
   deletion (fewer sources than the profile counted) skips the cooldown and is rebuilt once
   the namespace is next scanned, at most `LOOM_STRUCTURED_PROFILE_SCAN_MAX_AGE_SECONDS`
   (600) later while passes have budget left; `profile.structured` reports it `stale` at

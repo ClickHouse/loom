@@ -9979,7 +9979,7 @@
         "profile_consolidation_memory_limit": {
           "default": 100,
           "type": "integer",
-          "description": "Memories read into one fold, highest confidence then newest first."
+          "description": "Memories read into one fold, highest confidence first, then most confirmed, then newest."
         },
         "profile_consolidation_min_memories": {
           "default": 5,
@@ -10770,7 +10770,7 @@
           "default": 100,
           "minimum": 1,
           "type": "integer",
-          "description": "Memories read into one structured profile build, highest confidence then newest first. At least 1."
+          "description": "Memories read into one structured profile build, highest confidence first, then most confirmed, then newest. At least 1."
         },
         "structured_profile_model": {
           "default": "",
