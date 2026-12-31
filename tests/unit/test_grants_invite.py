@@ -2621,6 +2621,39 @@ async def test_a_grant_that_landed_before_its_reply_was_lost_answers_the_invitat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("landed", [False, True])
+async def test_a_failed_grant_whose_reopen_fails_too_answers_the_account_and_leaves_the_link_used(
+    world: World, signup_ch: SignupCH, monkeypatch: pytest.MonkeyPatch, landed: bool
+) -> None:
+    """The reopen reads the grant first, under the link's claim; when that read fails too,
+    the account is answered with `invite_accepted` False and the link stays used by it, so
+    its signed-in accept answers the role only if the grant had landed."""
+    secret = secret_of((await invite("jo@example.com")).link_path)
+    world.grant_error, world.grant_lands = BackendUnavailableError("down"), landed
+
+    async def unreadable(*_a: Any) -> None:
+        raise BackendUnavailableError("down")
+
+    with monkeypatch.context() as m:
+        m.setattr(mod, "_grant_now", unreadable)
+        out = await signup(secret)
+    assert (out.subject, out.invite_accepted) == ("jo", False) and out.token
+    assert signup_ch.accounts() == [("o", "jo", "jo@example.com")]
+    used = world.invites[domain.invite_id(secret)]
+    assert (used.state, used.accepted_by) == ("accepted", "jo")
+    assert [a["event_type"] for a in world.audits] == ["auth.password_signin"]
+    held = [(g.subject, g.role) for g, _ in world.grants]
+    assert held == ([("jo", "writer")] if landed else [])
+    world.grant_error, world.grant_lands = None, False
+    signed_in("jo")
+    if landed:
+        assert (await accept(secret)).role == "writer"
+    else:
+        with pytest.raises(NotFoundError, match="admits nobody"):
+            await accept(secret)
+
+
+@pytest.mark.asyncio
 async def test_a_cancelled_grant_after_the_sign_up_opens_the_link_again(
     world: World, signup_ch: SignupCH
 ) -> None:

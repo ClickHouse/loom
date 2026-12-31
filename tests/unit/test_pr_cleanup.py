@@ -162,6 +162,20 @@ def test_cleanup_runs_only_the_trusted_script() -> None:
     assert execute["run"] == "python3 -I scripts/ops/pr_cleanup.py"
 
 
+def test_edits_only_run_contract_checks_on_open_pull_requests() -> None:
+    workflow = yaml.load(
+        (ROOT / ".github/workflows/stable-contracts.yml").read_text(), Loader=yaml.BaseLoader
+    )
+    assert "edited" in workflow["on"]["pull_request"]["types"]
+    for state in ("open", "closed"):
+        event = SimpleNamespace(action="edited", pull_request=SimpleNamespace(state=state))
+        context = {"github.event": event}
+        for job in workflow["jobs"].values():
+            assert expression_value(job["if"], {"N": None, "C": context.__getitem__}) is (
+                state == "open"
+            )
+
+
 def _concurrency_group(workflow: dict[str, Any], event: str, prefix: str = "") -> str:
     values = {
         "github.workflow": workflow["name"],

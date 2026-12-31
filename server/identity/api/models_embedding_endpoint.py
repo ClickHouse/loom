@@ -12,10 +12,11 @@ calls move: the deployment's language model still reads the content and the quer
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field
 
+from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.arguments import PerItemInput
@@ -69,8 +70,8 @@ class VerifiedSpace(ClosedModel):
 class OrgEmbeddingEndpointOutput(AudienceEcho):
     org: str
     role: RouteRole = "served"
-    # The endpoint's API root; "" when no route is set.
-    base_url: str = ""
+    # The path can carry text the org admin chose, beyond the admitted host.
+    base_url: Annotated[str, CONTENT] = ""
     # Whether a key is stored; the key itself is never returned.
     has_key: bool = False
     fallback_to_deployment: bool = False

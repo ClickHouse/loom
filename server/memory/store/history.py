@@ -1047,7 +1047,9 @@ async def status_at_version(row: MemoryRow, version: int, *, ch: _CHClient | Non
         "id": str(row.memory_id),
         "version": int(version),
     }
-    in_label = await label_scope.where_stored(params, org=org, stored=[namespace])
+    in_label = await label_scope.where_stored(
+        params, org=org, stored=[namespace], table="loom.memory_versions"
+    )
     found = await (ch or _default_client()).query_one(
         f"""
         SELECT status FROM loom.memory_versions
