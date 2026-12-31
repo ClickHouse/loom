@@ -32281,16 +32281,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       lists the other reads that report none. A pager that crosses builds follows, page by
       page, the rule of the build that serves the page. A `cut.next` of a reply names the
       digest of its rows (`reply_set`), which holds their tags, so a continuation of a
-      page one build cut is served by the other with `set_changed: true` where a `high`
-      decision that carries a people tag is among its rows, though no row changed. A
-      reader that needs the tags reads the decision by key (`memory.get`), an audited read
-      that serves them on both builds. The gauge `loom.decision.owners_inactive` counts
-      `high` decisions on both builds, and on both the review queue lists them under its
-      kinds `proposed_revision`, `returned`, `unconfirmed` and `people_lead`, and its
-      `participant_mine` and `participant_items` take a `high` decision whose people tags
-      hold a person key of the caller's own identity, which no field of the call sets. A
-      rollback needs no step: the replaced views stay in place. The upgrade needs no
-      operator step. `tests/unit/test_decision_filters.py`,
+      page one build cut may be served by the other with `set_changed: true` though no row
+      changed. A reader that needs the tags reads the decision by key (`memory.get`), an
+      audited read that serves them on both builds. The gauge
+      `loom.decision.owners_inactive` counts `high` decisions on both builds, and on both
+      the review queue lists them under its kinds `proposed_revision`, `returned`,
+      `unconfirmed` and `people_lead`, and its `participant_mine` and `participant_items`
+      take a `high` decision whose people tags hold a person key of the caller's own
+      identity, which no field of the call sets. A rollback needs no step: the replaced
+      views stay in place. The upgrade needs no operator step.
+      `tests/unit/test_decision_filters.py`,
       `tests/unit/test_high_decision_people_local_ch.py`,
       `tests/unit/test_high_decision_served_tags.py`, `tests/unit/test_past_time_read.py`,
       `tests/unit/test_sql_views_high_row_tags.py`, `tests/unit/test_memory_webhooks.py`,

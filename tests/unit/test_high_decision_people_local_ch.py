@@ -235,7 +235,7 @@ def _reported(text: str) -> list[list[Any]]:
     from server.insights.domain.report import parse
     from server.insights.store.report import statement
 
-    sql, params = statement(parse(text), "loom", "o", "n")
+    sql, params = statement(parse(text), "loom", "o", "n", LabelScope(targets=("n",)))
     return [list(r.values()) for r in run(list(SETUP), sql, params)]
 
 

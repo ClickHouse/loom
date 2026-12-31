@@ -984,10 +984,9 @@ First steps:
   recorded. The entry then names the next oldest at the next read.
 - A decision whose sensitivity is `high` counts in the gauge and in the log line, and has
   no worklist entry and no row of the `owner_inactive` kind in the review queue: a
-  worklist entry and a review queue row serve such a decision without its people. In a
-  namespace the log line names, `memory.list` with `memory_type: decision` serves each
-  decision's `sensitivity`, and `memory.get` of a `high` one, an audited read, serves its
-  owner. Review it with `decision.review`, as any other.
+  worklist entry and a review queue row serve such a decision without its people. Read
+  it by key (`memory.get`, an audited read) and review it with `decision.review`, as any
+  other.
 
 ## LoomDecisionMiningBudgetSpent
 

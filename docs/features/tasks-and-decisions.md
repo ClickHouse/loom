@@ -758,9 +758,9 @@ lists a `high` decision under every kind it waits for but `owner_inactive`: that
 decision, and no read names it in such a decision's `kinds` or `review_kinds`. The `owner_unadmitted` kind judges the
 owner of a `high` decision by its item's list at each read, whether or not the owner left. A list of the
 `owner_inactive` kind leaves the statement count and the bytes read out of its `Server-Timing` too, and so does a
-writer's `namespace.worklist` where a person's account left. The queue's `participant_mine` and `participant_items` take
-a `high` decision whose people tags name the caller: they match the person keys of the caller's own identity, which no
-field of the call sets.
+writer's `namespace.worklist` once the directory holds a person who left with a person key. The queue's
+`participant_mine` and `participant_items` take a `high` decision whose people tags name the caller: they match the
+person keys of the caller's own identity, which no field of the call sets.
 
 - **Linked people**: a `decision_maker` or `owner` that is an email a Loom account holds verified, or a person's address
   (`entity:<kind>/<key>`) whose record you can read, links the person: the record stores the value with the person's

@@ -412,9 +412,10 @@ Each read of the predicate says whether it takes decisions whose sensitivity is 
 kind and the `owner_inactive` review kind, which tell a caller that a decision's owner
 left, take none: a worklist entry and a review queue row serve a `high` decision without
 its people. Their statements bind the owner tags of the people who left: a list of the
-review kind reports no store figures, and neither does a writer's worklist where a person
-left (`request_work.withhold_store_parts`). A read of a decision names `owner_inactive` in
-its `review_kinds` on the same rows, and on no row it read without its `sensitivity`
+review kind reports no store figures, and neither does a writer's worklist once the
+directory holds a person who left with a person key
+(`request_work.withhold_store_parts`). A read of a decision names `owner_inactive` in its
+`review_kinds` on the same rows, and on no row it read without its `sensitivity`
 (`decision_trust.owners_left`). The `owner_unadmitted` kind's read of the owned rows says
 which are `high`, and the kind judges those by their item's list whether or not their
 owner left, leaving the other rows whose owner left to `owner_inactive`

@@ -217,10 +217,10 @@ def test_every_input_field_that_takes_a_tag_is_placed() -> None:
 
 
 def test_a_gated_field_is_judged_and_withheld_where_the_census_says() -> None:
-    """Fails when the module a row names no longer tests the call's tags with the gate
-    of `decision_filters`, or when the function a row names no longer withholds the
-    answer's store figures in its own body: a call elsewhere in its module does not
-    count."""
+    """Fails when the module a row names no longer holds the gate of `decision_filters`
+    under the row's name, or when the source of the function a row names no longer calls
+    `withhold_store_parts()`: a call elsewhere in its module does not count. The per-op
+    cases of each gated field drive the gate itself."""
     for field, placed in GATED.items():
         module, name = placed.gate.split(":")
         gate = getattr(importlib.import_module(module), name, None)
@@ -233,8 +233,9 @@ def test_a_gated_field_is_judged_and_withheld_where_the_census_says() -> None:
 
 def test_an_op_that_takes_a_person_filter_withholds_its_store_figures() -> None:
     """Fails when an op whose input takes the person filters has no row, or when the
-    function a row names no longer tests the call for one and withholds the answer's
-    store figures in its own body."""
+    source of the function a row names no longer holds `names_person(input)` and
+    `withhold_store_parts()`. The per-op cases drive each handler under a person
+    filter."""
     taking = {
         op.input_model.__name__
         for op in ALL_OPERATIONS
