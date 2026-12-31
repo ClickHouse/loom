@@ -458,6 +458,17 @@ def current() -> RequestWork | None:
     return None if codes_only() else _current.get()
 
 
+def mark_answered_unverified() -> None:
+    """Mark the request's answer the server's (`answered_unverified`) on the bag bound to
+    this context, whatever private work hides it (`current`), for a block that keeps the
+    mark of a check it could not verify (`fail_closed.keeping_unverified`): the mark is an
+    authorization outcome the ledger row's `status_class` reads, not a diagnostic. Nothing
+    outside a request."""
+    bag = _current.get()
+    if bag is not None:
+        bag.answered_unverified = True
+
+
 # Whether a read the running access check needs failed, so it carried on as if the read
 # found nothing. Per task, unlike the bag: `server.auth.fail_closed` reads and resets it
 # around each check. Kept here so a read below the auth layer notes one too.

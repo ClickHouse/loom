@@ -23,6 +23,7 @@ from server.memory.app import decision_trust
 from server.memory.app.decision_trust import review_versions, trust_fields
 from server.memory.domain.review_state import ReviewRecord
 from server.memory.store import decision_reviews
+from server.memory.store.reads import LiveHead
 from server.observability import degradations
 from server.operations.base import Role
 from tests.unit.ch_fake import RecordingCH
@@ -1369,7 +1370,10 @@ async def test_a_mined_decision_stored_in_the_shadow_is_judged_by_its_namespaces
     body = {"outcome": "Ship on Monday", "owner": "Ann", "owner_basis": "field"}
     reads.active = [_active(row, body, rid="r-beta-date")]
     reads.rederiving[_key(row)] = {"r-beta-date"}
-    t = await _one({**row, "namespace": SHADOW}, with_actions=True)
+    moved = {**row, "namespace": SHADOW}
+    # The row carries no label entries, so its own head tells it is no kept version.
+    reads.shared[(ORG, *_key(moved))] = LiveHead(row["memory_id"], ("team#7",))
+    t = await _one(moved, with_actions=True)
     assert (t.origin, t.rederiving, t.review_actions) == ("meeting", True, [])
     assert t.review_refusals == dict.fromkeys(["confirm", "reject", "withdraw"], "rederiving")
     assert t.people is not None and t.people.owner is not None and t.people.owner.name == "Ann"

@@ -66,7 +66,6 @@ from server.memory.domain.session_memory import Head
 from server.memory.domain.temporal_sql import (
     LIVE_STATUSES,
     SERVED_STATUSES,
-    VALUE_STATUSES,
     served_status_sql,
     served_statuses,
 )
@@ -107,7 +106,7 @@ SERVED_ROWS = f"tombstoned_at IS NULL AND {served_status_sql()}"
 
 # A row inside its time, as memory.search's fact leg reads it (`search.sql._live_window_where`):
 # not past its expiry (a TTL the sweep has not applied yet), even with `on_expire = 'demote'`,
-# nor its stated validity. `_CURRENT_SQL` differs: it serves a kind's demoted head past expiry.
+# nor its stated validity. `_KIND_HEADS_SQL` differs: it serves a kind's demoted head past expiry.
 CURRENT_ROWS = (
     "(expires_at IS NULL OR expires_at > now()) AND (valid_to IS NULL OR valid_to > now())"
 )
@@ -1603,6 +1602,29 @@ async def _served_heads(
     return out
 
 
+class LiveHead(NamedTuple):
+    """A live head's id and its label entries (`input_namespaces`)."""
+
+    memory_id: str
+    entries: tuple[str, ...]
+
+
+async def served_live_heads(keys: Sequence[IdentityKey]) -> dict[IdentityKey, LiveHead]:
+    """The id and label entries of the live head of each of `keys` the request may read
+    (`_served_heads`, with no version an open publication request lets in), by identity
+    key: for a read beside its rows that takes something of a row stored under another
+    name only while the request is served that row, as a kept version's trust read takes
+    its shared row's lineage, and that tells a listed row's kind of version by its own
+    head. A key whose head is deleted, or one the request may not read, is absent, as one
+    with no head is."""
+    heads = await _served_heads(keys, ("memory_id", "tombstoned_at", "input_namespaces"))
+    return {
+        k: LiveHead(str(h["memory_id"]), tuple(map(str, h.get("input_namespaces") or ())))
+        for k, h in heads.items()
+        if h.get("tombstoned_at") is None
+    }
+
+
 async def guidance_heads(
     keys: Sequence[IdentityKey], *, requested: bool = False
 ) -> dict[IdentityKey, dict[str, Any]]:
@@ -1616,6 +1638,41 @@ async def guidance_heads(
     `judged_heads`. `requested` as in `_served_heads`: True for a reader whose rows let in
     the versions an open publication request names (`for_file.current_file_rows`)."""
     return await _served_heads(keys, _GUIDANCE_COLUMNS, requested=requested)
+
+
+# What a row's kind state is read from (`models_kinds.kind_state`), its id to tell the row
+# from another at the key, and the label columns a served head is noted by.
+_KIND_STATE_COLUMNS = (
+    "memory_id",
+    "memory_type",
+    "tags",
+    "label_set_id",
+    "input_namespaces",
+    "reach_removed",
+)
+
+
+async def kind_state_heads(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
+    """The id, type and tags of each head of `keys` the request may read, whatever its
+    status (`_served_heads`, with no version an open publication request lets in), by
+    identity key: a read beside rows already listed, such as a worklist's, takes each row's
+    own head under the name it is stored in, so a person's kept version in the derived
+    shadow and the shared row beside it, with one identity and id, are read apart. Each
+    head served is noted for the request's audit rows that name it (`audit_label.note`)."""
+    heads = await _served_heads(keys, _KIND_STATE_COLUMNS)
+    for (org, namespace, agent, user_id, session_id, memory_key), head in heads.items():
+        audit_label.note(
+            {
+                **head,
+                "org": org,
+                "namespace": namespace,
+                "agent": agent,
+                "user_id": user_id,
+                "session_id": session_id,
+                "memory_key": memory_key,
+            }
+        )
+    return heads
 
 
 async def judged_heads(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
@@ -1989,6 +2046,8 @@ KIND_HEADS_PER_KEY = 100  # not a setting: the scale bound of one key's identiti
 # The decoded value's characters a kind head carries, and the stored characters read for
 # them: a JSON-encoded value spends escapes on its text.
 KIND_HEAD_TEXT_CHARS = 400
+# The live, served rows at the keys: a served row has neither expired (a demoted one still
+# serves) nor passed its validity (Postgres: `pg_memory._CURRENT`).
 _KIND_HEADS_SQL = """
 SELECT agent, user_id, session_id, memory_key, toString(memory_id) AS memory_id,
        memory_type, tags, actor, created_at, version, toString(sensitivity) AS sensitivity,
@@ -1998,15 +2057,12 @@ FROM loom.memory FINAL
 WHERE org = {org:String} AND /*label*/
   AND memory_key IN {keys:Array(String)}
   AND tombstoned_at IS NULL
-  AND status IN {statuses:Array(String)}/*current*//*scope*/
+  AND status IN {statuses:Array(String)}
+  AND (expires_at IS NULL OR expires_at > now() OR on_expire = 'demote')
+  AND (valid_to IS NULL OR valid_to > now())/*scope*/
 ORDER BY memory_key, /*first*/agent, user_id, session_id
 LIMIT {per:UInt32} BY memory_key
 LIMIT {lim:UInt32}"""
-# A served row has neither expired (a demoted one still serves) nor passed its validity
-# (Postgres: `pg_memory._CURRENT`).
-_CURRENT_SQL = """
-  AND (expires_at IS NULL OR expires_at > now() OR on_expire = 'demote')
-  AND (valid_to IS NULL OR valid_to > now())"""
 # The identity whose row leads its key, before the cut.
 _FIRST_SQL = "(agent, user_id, session_id) != {first:Tuple(String, String, String)}, "
 
@@ -2041,25 +2097,21 @@ async def kind_heads(
     keys: Sequence[str],
     *,
     scope: ReadFilters,
-    held: bool = False,
     first: tuple[str, str, str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[record_kinds.KindHead]:
     """The live, served rows at `keys` inside `scope`, of every identity, with their type,
     tags, writer, creation time, removal entries, class and the first 400 characters of
     their value, each under the namespace it is stored in, a derived shadow's row with its
-    label set, which a read that serves it notes for its run's record. With `held`, every
-    row there that holds its value instead (`VALUE_STATUSES`: a duplicate or a proposal
-    too), expired or past its validity or not, as a worklist ranking lists them.
-    At most `KIND_HEADS_PER_KEY` rows a key, by (agent, user_id, session_id); the row of
-    the identity `first` names leads its key, so the cut never drops it. A row the
-    namespace's label scope leaves out is not read; a write that derives what it sets from
-    the rows it reads calls `kind_heads_for_write`.
-    Under the Postgres authority, the heads it holds in the same names under the same
-    condition, filtered, ordered and cut the same way (`pg_memory.readable_key_heads`). A
-    caller that writes after reading wraps it in `sequential_reads()`.
-    Each row served is noted for the request's audit rows that name it
-    (`audit_label.note`). The read holds the request's store figures back by its scope
+    label set, which a read that serves it notes for its run's record. At most
+    `KIND_HEADS_PER_KEY` rows a key, by (agent, user_id, session_id); the row of the
+    identity `first` names leads its key, so the cut never drops it. A row the namespace's
+    label scope leaves out is not read; a write that derives what it sets from the rows it
+    reads calls `kind_heads_for_write`. Under the Postgres authority, the heads it holds in
+    the same names under the same condition, filtered, ordered and cut the same way
+    (`pg_memory.readable_key_heads`). A caller that writes after reading wraps it in
+    `sequential_reads()`. Each row served is noted for the request's audit rows that name
+    it (`audit_label.note`). The read holds the request's store figures back by its scope
     (`request_work.withhold_store_parts_under`)."""
     label = await label_scope.scope(org, [namespace])
     await request_work.withhold_store_parts_under(org, label)
@@ -2068,7 +2120,6 @@ async def kind_heads(
         keys,
         label=label_scope.without_requested(label),
         scope=scope,
-        held=held,
         first=first,
         ch=ch,
         served=True,
@@ -2096,7 +2147,6 @@ async def kind_heads_for_write(
         keys,
         label=label_scope.every_row(namespace),
         scope=WHOLE_NAMESPACE,
-        held=False,
         first=first,
         ch=ch,
         served=False,
@@ -2109,7 +2159,6 @@ async def _kind_heads(
     *,
     label: LabelScope,
     scope: ReadFilters,
-    held: bool,
     first: tuple[str, str, str] | None,
     ch: _CHClient | None,
     served: bool,
@@ -2120,25 +2169,17 @@ async def _kind_heads(
     wanted = sorted({k for k in keys if k})
     if not wanted:
         return []
-    statuses = VALUE_STATUSES if held else SERVED_STATUSES
     chars = KIND_HEAD_TEXT_CHARS * 3
     if pg.enabled():
         heads = await pg_memory.readable_key_heads(
-            org,
-            wanted,
-            label=label,
-            scope=scope,
-            statuses=statuses,
-            current=not held,
-            first=first,
-            per=KIND_HEADS_PER_KEY,
+            org, wanted, label=label, scope=scope, first=first, per=KIND_HEADS_PER_KEY
         )
         rows = [{**r, "head_value": str(r["value"])[:chars]} for r in heads]
     else:
         params: dict[str, Any] = {
             "org": org,
             "keys": wanted,
-            "statuses": sorted(statuses),
+            "statuses": sorted(SERVED_STATUSES),
             "chars": chars,
             "per": KIND_HEADS_PER_KEY,
             "lim": KIND_HEADS_PER_KEY * len(wanted),
@@ -2146,7 +2187,6 @@ async def _kind_heads(
         }
         sql = (
             label_scope.fill(_KIND_HEADS_SQL, label, params, table="loom.memory")
-            .replace("/*current*/", "" if held else _CURRENT_SQL)
             .replace("/*scope*/", scope_and(scope, params))
             .replace("/*first*/", _FIRST_SQL if first else "")
         )

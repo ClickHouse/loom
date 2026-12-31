@@ -449,8 +449,9 @@ async def superseded(org: str, edges: Sequence[LinkRow]) -> frozenset[Key]:
     reader. Nothing of a replacer is served, so the read is private work whose label
     scopes keep nothing on the request (`item_links_read.uncounted`,
     `namespace_labels.judged_apart`), as `serve` reads the replacers. A read that fails
-    ranks no hit as replaced and marks the answer the server's, as `serve` takes a
-    replacer no check judged as hidden: one it could not read may be one a label hides."""
+    ranks no hit as replaced and marks the answer the server's, whatever private work the
+    search runs this in (`fail_closed.keeping_unverified`), as `serve` takes a replacer no
+    check judged as hidden: one it could not read may be one a label hides."""
     ends = (
         ((e["namespace"], e["source_uri"]), (e["target_namespace"], e["target_uri"])) for e in edges
     )
@@ -465,11 +466,12 @@ async def superseded(org: str, edges: Sequence[LinkRow]) -> frozenset[Key]:
             rows = await documents.page_documents(org, sorted({r for r, _ in pairs}))
         return {(r["namespace"], r["source_uri"]) for r in rows}
 
-    try:
-        live = await item_links_read.uncounted(live_replacers())
-    except Exception:  # noqa: BLE001 — a replacer the read could not judge ranks no hit as replaced, never fails the search
-        fail_closed.note_answered_unverified()
-        return frozenset()
+    with fail_closed.keeping_unverified():
+        try:
+            live = await item_links_read.uncounted(live_replacers())
+        except Exception:  # noqa: BLE001 — a replacer the read could not judge ranks no hit as replaced, never fails the search
+            fail_closed.note_answered_unverified()
+            return frozenset()
     return frozenset(target for replacer, target in pairs if replacer in live)
 
 

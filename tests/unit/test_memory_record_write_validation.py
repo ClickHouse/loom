@@ -629,6 +629,7 @@ def test_a_write_whose_read_of_the_kept_field_rows_fails_changes_no_row() -> Non
         datetime(2026, 1, 1),
         namespace="n",
         version=1,
+        user_id="-",  # the write's own user: a fold keeps no other user's values
     )
 
     async def pair(*_a: Any, **_k: Any) -> Any:
