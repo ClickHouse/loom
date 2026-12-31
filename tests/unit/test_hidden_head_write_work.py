@@ -1481,10 +1481,19 @@ async def _upsert_op(uri: str = HIDDEN[1]) -> KnowledgeUpsertOutput:
 
 
 async def _add_op(uri: str = HIDDEN[1]) -> KnowledgeAddOutput:
-    """A `knowledge.add` in the shadow, whose other label sets its caller's label scope
-    reads none of (`_labelled_as`'s loader)."""
+    """A `knowledge.add` run in the shadow, whose other label sets its caller's label
+    scope reads none of (`_labelled_as`'s loader). No wire caller names a derived shadow
+    (`authz.check_preamble`), but the store-part hold depends on the org alone, which
+    this case pins beside the upsert's; `_wire_add_op` is the add a caller sends."""
     return await writes.handle_knowledge_add(
         KnowledgeAddInput(org=ORG, namespace=SHADOW, source_uri=uri, title="Mine", content=MINE)
+    )
+
+
+async def _wire_add_op(uri: str = HIDDEN[1]) -> KnowledgeAddOutput:
+    """A `knowledge.add` in the namespace, as a caller sends one."""
+    return await writes.handle_knowledge_add(
+        KnowledgeAddInput(org=ORG, namespace=NS, source_uri=uri, title="Mine", content=MINE)
     )
 
 
@@ -1629,7 +1638,7 @@ async def _timed(
 @pytest.mark.parametrize("removed", [True, False], ids=["removed", "deleted-before"])
 @pytest.mark.parametrize("op", [_upsert_op, _add_op], ids=["upsert", "add"])
 async def test_a_labelled_write_answers_no_store_part_whatever_its_address_holds(
-    monkeypatch: pytest.MonkeyPatch, removed: bool, op: Callable[[], Awaitable[Any]]
+    monkeypatch: pytest.MonkeyPatch, removed: bool, op: Callable[..., Awaitable[Any]]
 ) -> None:
     """Fails when the `Server-Timing` of a `knowledge.upsert` or a `knowledge.add` in an
     org that may hold a labelled row carries a `ch` or `pg` part, or its ledger row a
@@ -1719,3 +1728,59 @@ async def test_a_bulk_batch_over_a_hidden_head_answers_no_store_part(
     assert stored.version > hidden.version
     assert over_hidden == at_empty == "app;dur=0"
     assert counted  # counted, and left out of the answer
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+async def test_an_add_over_a_head_under_a_removal_answers_no_store_part(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a `knowledge.add` in an org that may hold a labelled row, over a long
+    head in its namespace under a removal its caller does not hold, answers a `ch` or `pg`
+    part, or its ledger row a statement figure: its reads of the address take that head
+    (the head versions, the head row, the claim's version read), which an add at an empty
+    address does not read. The add lands as at an empty address; the request still counts
+    its statements."""
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, _wire_add_op)
+    _labels_possible(monkeypatch)
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows={}, unheld={NS: (REMOVAL,)})
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    hidden = _doc(HIDDEN[1], namespace=NS, reach_removed=[REMOVAL], content=LONG)
+    names[NS][HIDDEN[1]] = hidden
+    out, over_hidden, counted, ledger_over = await _timed(_wire_add_op)
+    stored = names[NS][HIDDEN[1]]
+    _emptied(docs, seam, names)
+    first, at_empty, _, ledger_empty = await _timed(_wire_add_op)
+    differ = {"doc_id", "revision"}
+    assert out.model_dump(exclude=differ) == first.model_dump(exclude=differ)
+    assert out.outcome == "published"
+    assert (stored.superseded_at, stored.reach_removed) == (None, [])  # not the head's
+    assert stored.version > hidden.version
+    assert over_hidden == at_empty == "app;dur=0"
+    assert ledger_over == ledger_empty == {STORE_PARTS_WITHHELD: "true"}
+    assert counted  # counted, and left out of the answer
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+async def test_an_add_in_an_org_with_no_labelled_row_keeps_its_store_parts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a `knowledge.add` in an org that holds no labelled row
+    (`label_scope.may_hold_labelled_rows` answers no) holds its store figures back: no
+    document there is hidden from any reader, so its `Server-Timing` keeps its `ch` part
+    and its ledger row its statement figures."""
+    await _op_world(monkeypatch, PLAIN, _wire_add_op)
+
+    async def none_possible(org: str) -> bool:
+        return False
+
+    monkeypatch.setattr(label_scope, "_labels_possible", none_possible)
+    _, timing, counted, ledger = await _timed(_wire_add_op)
+    assert counted
+    assert re.search(rf'ch;dur=[0-9.]+;desc="{counted} statements?, ', timing)
+    assert STORE_PARTS_WITHHELD not in ledger
+    assert ledger[event_args.RESULT_PREFIX + "ch_statements"] == str(counted)
