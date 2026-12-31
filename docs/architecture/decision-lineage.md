@@ -1630,8 +1630,11 @@ holds no head becomes its head. In either form a value a change brings is judged
 write's, and one the stored record already holds that its field refuses is carried, not
 refused: a field row that holds it is written again as stored, and with no field row the
 value is written `absent` and null in the record's JSON, so one such value never leaves a
-key's records unwritten. The JSON a record write or a rewrite stores holds an infinity or
-a NaN as its text, which keeps it text ClickHouse's JSON functions read.
+key's records unwritten. A field the record stores `unknown` or `rejected` is written
+again in that state, with its evidence id, while its value is empty or the stored one; a
+value the change brings to it is a value. The JSON a record write or a rewrite stores
+holds an infinity or a NaN as its text, which keeps it text ClickHouse's JSON functions
+read.
 `decision_sources.stamp_versions` empties the quotes that support only some versions (a
 quote naming no version supports its edge's versions, or the key's active record on an edge
 that names none) and, on an edge left with no quote or supporting no other version, the
