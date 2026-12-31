@@ -1156,23 +1156,22 @@ namespace, in groups of at most 500 keys:
    group before any delete, for its caller's next call. An erasure's purge records none,
    since its confirm deletes every edge of its keys, nor does a decision move's, whose
    `deleted` edges no count takes. The fence holds every write of the namespace back until
-   the deletes; then the
-   Postgres authority's heads, revisions, deliveries, unconfirmed markers, followers, usage
-   counters and content keys of every id, in one transaction with the commit's lock order
-   (heads, generations, deliveries) that marks the org owed a content key retirement last
-   ([content keys](storage-authority.md#content-keys)), each id kept as evidence, and the
-   wait for the removed deliveries' leases (a delivery's send holds no stripe); then, in a
-   second transaction under each key's record lock, the extractor's decision heads of the
-   keys (their `record_fields` with them) and every record id's rows in the record jobs, and
-   the wait for those jobs' sends; then, under Postgres, the namespace's content delivery
-   rows are read and waited for, within half the fence's time left (a content send holds no
-   stripe either, and one admitted under a key's head lock before the purge's opened its row
-   before that commit); then the embeddings and the memory index's purge request, records,
-   conflicts, chunks, statistics, the entity rows, the graph rows no other key links, the
-   key links, entity vectors, by-id references, cached answers and precedents, the history
-   and the heads last.
-3. Outside the fence: the consolidated summaries that cited a key are downgraded, a
-   `memory.tombstoned` webhook for each live head, then the residue check, bound a part
+   the deletes; then the Postgres authority's heads, revisions, deliveries, unconfirmed
+   markers, followers, usage counters and content keys of every id, in one transaction
+   with the commit's lock order (heads, generations, deliveries) that marks the org owed a
+   content key retirement last ([content keys](storage-authority.md#content-keys)), each
+   id kept as evidence, and the wait for the removed deliveries' leases (a delivery's send
+   holds no stripe); then, in a second transaction under each key's record lock, the
+   extractor's decision heads of the keys (their `record_fields` with them) and every
+   record id's rows in the record jobs, and the wait for those jobs' sends; then, under
+   Postgres, the namespace's content delivery rows are read and waited for, within half
+   the fence's time left (a content send holds no stripe either, and one admitted under a
+   key's head lock before the purge's opened its row before that commit); then the
+   embeddings and the memory index's purge request, records, conflicts, chunks,
+   statistics, the entity rows, the graph rows no other key links, the key links, entity
+   vectors, by-id references, cached answers and precedents, the history and the heads
+   last. 3. Outside the fence: the consolidated summaries that cited a key are downgraded,
+   a `memory.tombstoned` webhook for each live head, then the residue check, bound a part
    of the group at a time as the deletes are, so its keys and ids fit one form field.
    Under Postgres it also reads the keys' memory and record heads in the authority: a
    delivery's send holds no stripe, so a key committed again during the deletes, or under
