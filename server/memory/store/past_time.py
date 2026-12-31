@@ -1204,10 +1204,10 @@ async def keys_at(
     ]
 
 
-# The most heads one read of `heads_behind` returns, but for the rest of its last key's
-# in a list's form (`WITH TIES`): the heads the history lacks, and the heads of the keys
-# a list reads for a hidden version. A scope that holds more counts the keys of this
-# many in its gaps.
+# The most heads one read of `heads_behind` returns; the list's form adds the rest of its
+# last key's heads (`_whole_keys`). The heads the history lacks and the heads of the keys
+# a list reads for a hidden version share it; a scope that holds more counts only the
+# keys among them.
 # not a setting: bounds what one request holds of the heads the history lacks
 HEADS_BEHIND_MAX = 1000
 
@@ -1289,13 +1289,16 @@ async def heads_behind(
     partitions, and the heads twice: the heads of the grouped keys, which it judges by
     key in the join's right side, and every head of the range, of which the heads the
     history holds no readable row of reach only the limit. It holds the set of the
-    history's keys, one row a grouped name and key and one a grouped key, the heads of the
-    grouped keys, and the first `page` heads it returns in key order. Its limit counts
-    heads and takes every head of the last key (`WITH TIES`), so no key comes with part of
-    its heads. It runs with the query condition cache off (`ch.decision_settings`). A
-    head the request may not read is left out. The history's rows are those the request
-    may read, so another person's kept version is no row of it: a head whose key the
-    history holds only such a version of under the head's name is named here."""
+    history's keys, one row a grouped name and key and one a grouped key, the heads of
+    the grouped keys, and the first heads it returns in key order, which a partial sort
+    keeps. It asks for one head past the cap and keeps that one only beside its own
+    key's other head (`_whole_keys`): a key has at most two heads, under the namespace
+    and under its derived shadow, so no key comes with part of its heads. A `WITH TIES`
+    limit would give the same rows, but ClickHouse sorts every row in full under one. It
+    runs with the query condition cache off (`ch.decision_settings`). A head the request
+    may not read is left out. The history's rows are those the request may read, so
+    another person's kept version is no row of it: a head whose key the history holds
+    only such a version of under the head's name is named here."""
     ch = ch or _default_client()
     params = _reduction_params(query, record_ns, since_s, margin_s)
     params["page"] = HEADS_BEHIND_MAX
@@ -1338,6 +1341,8 @@ async def heads_behind(
         sql = label_scope.fill(sql, label, params, table="loom.memory")
         rows = await ch.query_all(sql, params)
         return {_key_id(r): _head(r) for r in rows if keeps is None or keeps(r)}
+    # One head past the cap, which `_whole_keys` keeps only beside its key's other head.
+    params["page"] = HEADS_BEHIND_MAX + 1
     reduced = _reduced(query, listed.world, params, _READABLE)
     # About a world time, whether the readable versions under a name alone admit one
     # that may decide, as a namespace without the others judges it; about the record
@@ -1360,9 +1365,9 @@ async def heads_behind(
     # holding a hidden counted version, with each name's readable newest version and
     # newest delete, and `Head.consolidated`: those one of whose heads answers, judged
     # over the heads of those keys alone, so the heads the history holds no readable row
-    # of reach only the limit, which keeps the first `page` of them in key order. The
-    # settle window bounds only the heads the history holds no readable row of: a key
-    # named for its life at the bound counts whenever its head today was first written.
+    # of reach only the limit, which keeps the first of them in key order. The settle
+    # window bounds only the heads the history holds no readable row of: a key named for
+    # its life at the bound counts whenever its head today was first written.
     sql = f"""
         SELECT {_KEY_COLS}, newest, first_write, head_tombstoned_at, head_expires_at,
                newest_state, namespace, label_set_id, actor, plain, hidden, held,
@@ -1413,7 +1418,7 @@ async def heads_behind(
             ) USING ({_KEY_COLS}))
         WHERE plain OR hidden
         ORDER BY {_KEY_COLS}
-        LIMIT {{page:UInt32}} WITH TIES
+        LIMIT {{page:UInt32}}
         SETTINGS join_use_nulls = 0, use_index_for_in_with_subqueries = 0
         """
     sql = label_scope.fill(sql, label, params, table="loom.memory")
@@ -1421,7 +1426,17 @@ async def heads_behind(
     # condition cache entry made before a label set was removed could skip a granule
     # whose rows are hidden since, and the page would count no gap for its keys.
     rows = await ch.query_all(sql, params, settings=decision_settings())
-    return _behind(r for r in rows if keeps is None or keeps(r))
+    return _behind(r for r in _whole_keys(rows) if keeps is None or keeps(r))
+
+
+def _whole_keys(rows: list[Any]) -> list[Any]:
+    """The rows of `heads_behind`'s list form, which asks for one head past
+    `HEADS_BEHIND_MAX`, less that one unless it shares the key of the head before it: a
+    key has at most two heads, under the namespace and under its derived shadow, so the
+    cap takes every head of its last key and no more."""
+    if len(rows) > HEADS_BEHIND_MAX and _key_id(rows[-1]) != _key_id(rows[-2]):
+        return rows[:-1]
+    return rows
 
 
 def _behind(rows: Iterable[Any]) -> dict[KeyId, Head | HiddenKey]:

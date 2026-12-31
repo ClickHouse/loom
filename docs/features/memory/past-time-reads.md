@@ -397,14 +397,16 @@ keys of 100 versions each, where the statement without that search answers up to
 million rows, and the statement without that search 5.1 million. Over the whole scope of
 3,000,000 keys with four versions each, first written over 100 days, one key in ten with a
 newest version the caller may not read above versions it may, at a time when a tenth of
-the keys were written, it read 33.1 million rows and held 454 MB, where the statement
-without that search read 15.0 million rows and held 420 MB. At a time after every key was
-written it read 42.0 million rows and held 949 MB, where the statement without that search
+the keys were written, it read 33.1 million rows and held 461 MB, where the statement
+without that search read 15.0 million rows and held 412 MB. At a time after every key was
+written it read 42.0 million rows and held 954 MB, where the statement without that search
 held 416 MB, and the statement that names the keys held 2.0 GB. Where the history held the
-versions of those keys alone, so nine heads in ten had no history row, it held 745 MB at
-that time, where the statement without that search held 166 MB: the heads the history
-lacks take only the places of its limit, and most of the rest is the grouping of the keys
-that hold a version the caller may not read. Its cost without labels is measured below.
+versions of those keys alone, so nine heads in ten had no history row, it held 718 MB at
+that time, where the statement without that search held 166 MB, most of it for the
+grouping of the keys that hold a version the caller may not read: over that history with
+no such version it held 208 MB, where the statement without that search held 168 MB, as
+the heads the history lacks take only the places of its limit. Its cost without labels is
+measured below.
 
 Under the Postgres memory authority that statement reads ClickHouse's copy of the rows.
 A key whose first write is a parked delivery has no row there, so no page lists the key

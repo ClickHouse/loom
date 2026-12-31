@@ -1133,6 +1133,37 @@ async def test_a_key_left_out_for_a_hidden_version_counts_a_head_the_history_lac
 
 @pytest.mark.parametrize("world_time", [False, True])
 @pytest.mark.parametrize("way", _HIDDEN)
+async def test_the_heads_cap_takes_every_head_of_the_last_key_read_for_a_hidden_version(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, way: str, world_time: bool
+) -> None:
+    """With room for one head, the statement that reads the heads the history lacks
+    returns both heads of a key it reads for a hidden version, one under the namespace
+    and one under its derived shadow, and the page counts the key once as `pending`, as
+    in the namespace without the hidden version: the key is the one of
+    `test_a_key_left_out_for_a_hidden_version_counts_a_head_the_history_lacks_beside_it`.
+    Fails when the cap cuts a key's heads: one head comes back, and the page judges the
+    key by that head alone."""
+    monkeypatch.setattr(past_time.store, "HEADS_BEHIND_MAX", 1)
+    today = _readable(way, at=_LATER)
+    history = (_readable(way), today)
+    heads = (today, _readable(way, across=True, at=_ASKED + timedelta(hours=1)))
+    hidden = _hidden(way, at=_BETWEEN)
+    held = (*_READABLE, *heads)
+    world = _ASKED if world_time else None
+    found = await _heads_behind(clickhouse(_setup(*_READABLE, *history, hidden, heads=held)), world)
+    assert [key[3] for key in found] == ["m"]
+    (key_read,) = found.values()
+    assert isinstance(key_read, past_time.store.HiddenKey)
+    assert sorted(key_read.heads) == sorted([NS, SHADOW])
+    pages, pages_without = await _both_worlds(
+        clickhouse, history, hidden, heads, world_time=world_time
+    )
+    assert _behind(pages_without) == [("pending", 1)]
+    assert _behind(pages) == _behind(pages_without)
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("way", _HIDDEN)
 async def test_a_key_left_out_for_a_hidden_version_counts_no_gap_when_its_head_today_serves(
     clickhouse: Any, way: str, world_time: bool
 ) -> None:
