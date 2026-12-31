@@ -17,7 +17,7 @@ from typing import Any, Final, Literal
 from fastapi import HTTPException
 
 from server.auth.authz import row_in_scope
-from server.core import label_scope, naming
+from server.core import label_scope, naming, request_work
 from server.core.ch import decision_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import ValidationError
@@ -343,11 +343,15 @@ async def _admitted_heads(
     request names (`without_requested`). The scope of every target of `keys` is read
     before the heads, whatever the read finds, a namespace the caller may not read
     included: the loader builds it as for any other, and memory.restore reads its key
-    under the same scope."""
+    under the same scope. The heads read reads a row before it is judged, so each scope
+    and the org decide, before it, whether the request holds its store figures back
+    (`request_work.withhold_store_parts_under`)."""
     scopes = {
         ns: label_scope.without_requested(await label_scope.scope(org, [ns]))
         for ns in sorted({naming.target_of(k[0]) for k in keys})
     }
+    for scope in scopes.values():
+        await request_work.withhold_store_parts_under(org, scope)
     found = await _heads(org, keys, include_tombstoned=include_tombstoned)
     return {
         k: row

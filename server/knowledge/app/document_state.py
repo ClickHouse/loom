@@ -10,8 +10,9 @@ from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
-from server.core import ch_params
+from server.core import ch_params, label_scope, request_work
 from server.core.datetimes import as_aware_utc
+from server.core.naming import target_of
 from server.knowledge.app import copy_freshness
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.sources import json_object
@@ -113,13 +114,17 @@ async def admitted_head_facts(
     """`head_facts` less the addresses whose newest row, a deleted one included, the
     request's label condition leaves out (`documents.label_hidden`): each answers as an
     address with no row, for a count its caller reads. Every head is read whatever the
-    condition keeps, and the condition's own read is decided by the scope alone: none
-    while it leaves no row of the namespace out."""
+    condition keeps, so the scope of the namespace's target and the org decide, before
+    the read, whether the request holds its store figures back
+    (`request_work.withhold_store_parts_under`), and the condition's own read is decided
+    by the scope alone: none while it leaves no row of the namespace out."""
     from server.knowledge.store import documents as documents_repo
 
     wanted = sorted(set(keys))
+    scope = await label_scope.scope(org, [target_of(namespace)])
+    await request_work.withhold_store_parts_under(org, scope)
     facts = await head_facts(org, namespace, wanted)
-    hidden = await documents_repo.label_hidden(org, namespace, wanted)
+    hidden = await documents_repo.label_hidden(org, namespace, wanted, scope=scope)
     return {uri: f for uri, f in facts.items() if uri not in hidden}
 
 

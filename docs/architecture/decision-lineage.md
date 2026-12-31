@@ -768,7 +768,10 @@ carries a [removal entry](labels.md#reading-labelled-rows) the caller does not h
 counts as a key with no row (`decision_lineage._admitted_heads`), so no read after the
 heads asks for it. The other documents that keep a decision live are read as the caller
 is served them too (`document_state.admitted_head_facts`): one the caller is not served
-reads as an address with no row. A count therefore says what the removal does as far as
+reads as an address with no row. Both reads take a row before it is judged, so the
+caller's scope and the org decide before each whether the request holds its store
+figures back, as a restore's heads read does
+([reading labelled rows](labels.md#reading-labelled-rows)). A count therefore says what the removal does as far as
 the documents the caller reads tell: a decision that a document the caller is not served
 keeps live counts as one the removal retires or deletes, while the cascade keeps it.
 That happens only while the decision's row lacks a removal entry that document carries,
