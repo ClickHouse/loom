@@ -304,6 +304,7 @@ class _Setting:
     targets: Mapping[str, AnchorTarget]
     rules: AnchorRules
     readable: dict[str, AnchorTarget]
+    floor: int = 0  # the version the record a parse writes goes past (`WaveReads.floor`)
 
     @classmethod
     async def read(
@@ -326,6 +327,7 @@ class _Setting:
             targets,
             rules_of(inputs.rules, targets),
             readable,
+            wave.floor(org, ns, row.source_uri),
         )
 
 
@@ -503,7 +505,8 @@ class WaveReads:
     marks, read before the plans start with one statement per namespace and one per org,
     and each repository scope's anchor targets and each namespace's rules, read once for
     all the plans that name them. The marks are read whatever the record holds: a page
-    built from sources holds its source mark without any anchor."""
+    built from sources holds its source mark without any anchor. A record no parse
+    carries on from (`document_parses.left_behind`) is read as none."""
 
     def __init__(
         self,
@@ -513,6 +516,13 @@ class WaveReads:
         links_open: bool = False,
     ) -> None:
         self._records = records  # (org, namespace, source_uri) -> its record
+        # (org, namespace, source_uri) -> the version of its record no parse carries on
+        # from (`document_parses.left_behind`), which reads as none
+        self._floors: dict[tuple[str, str, str], int] = {
+            key: rec["version"]
+            for key, rec in records.items()
+            if not document_parses.carried_on(rec)
+        }
         self._marks = marks  # (org, namespace, source_uri) -> its open marks
         # the decision links gate, read once for the wave: its parses and link plan agree
         self.links_open = links_open
@@ -560,7 +570,13 @@ class WaveReads:
         )
 
     def record(self, org: str, namespace: str, source_uri: str) -> ParseRow | None:
-        return self._records.get((org, namespace, source_uri))
+        key = (org, namespace, source_uri)
+        return None if key in self._floors else self._records.get(key)
+
+    def floor(self, org: str, namespace: str, source_uri: str) -> int:
+        """The version of the record no parse carries on from at the address, which the
+        record a parse writes there goes past, else 0."""
+        return self._floors.get((org, namespace, source_uri), 0)
 
     def open_marks(self, org: str, namespace: str, source_uri: str) -> list[Mark]:
         return self._marks.get((org, namespace, source_uri), [])
@@ -979,6 +995,7 @@ async def _plan_parsed(
             auto_anchors=_auto_found(inp, anchored.heads),
             text=text,
             links_open=links_open,
+            floor=setting.floor,
         ),
         outcome=AnchorOutcome(anchored.answered, list(fm.skipped), cleared, still),
         anchor_commit=inp.anchor_commit,
@@ -1826,6 +1843,7 @@ def record_of(
     auto_anchors: bool,
     text: TextFacts,
     links_open: bool = False,
+    floor: int = 0,
 ) -> ParseRow:
     """The parse record of `row`, with its links and sizes from `text`; `auto_anchors`:
     whether its automatic anchors are found (`_auto_found`). A parse adds `decisions`
@@ -1834,7 +1852,8 @@ def record_of(
     frontmatter not read keeps the previous record's pairs and `decisions` warnings,
     which no parse resolved again. A re-parse of the live record's title and text (its
     `content_sha256`) keeps the revision it was first parsed at; after a delete the text
-    is parsed anew."""
+    is parsed anew. Its version goes past `rec`'s and `floor`, that of a record the
+    plan read as none (`WaveReads.floor`)."""
     fm = parsed.frontmatter
     pairs = _decision_addresses(fm, rec, row.namespace, links_open=links_open)
     same_text = document_parses.is_current(
@@ -1873,7 +1892,7 @@ def record_of(
         explicit_anchors=len(parsed.explicit),
         parsed_at=at,
         tombstoned_at=None,
-        version=version_after(rec["version"] if rec is not None else 0, at),
+        version=version_after(max(rec["version"] if rec is not None else 0, floor), at),
     )
 
 
@@ -1968,25 +1987,40 @@ async def _anchor_rows(rec: ParseRow, *, with_tombstones: bool) -> list[AnchorRo
 
 
 async def _held_record(
-    org: str, namespace: str, source_uri: str, *, with_tombstones: bool
+    org: str, namespace: str, source_uri: str
 ) -> tuple[ParseRow | None, list[AnchorRow]]:
     """A document's parse record and, when the record holds anchors, its anchor rows,
-    read under its claim."""
+    tombstones included, read under its claim: what a restore revives (`revive`), which
+    reads a record no parse carries on from (`document_parses.left_behind`) as it is."""
     with sequential_reads():
         rec = (await document_parses.records(org, namespace, [source_uri])).get(source_uri)
-    rows = await _anchor_rows(rec, with_tombstones=with_tombstones) if _holds_anchors(rec) else []
+    rows = await _anchor_rows(rec, with_tombstones=True) if _holds_anchors(rec) else []
     return rec, rows
+
+
+async def _carried_record(
+    org: str, namespace: str, source_uri: str
+) -> tuple[ParseRow | None, list[AnchorRow]]:
+    """A document's parse record and, when the record holds anchors, its live anchor
+    rows, read under its claim. A record no parse carries on from
+    (`document_parses.left_behind`), a deleted document's that a writer it was not served
+    wrote over, reads as none, and no anchor row is read for it."""
+    with sequential_reads():
+        rec = (await document_parses.records(org, namespace, [source_uri])).get(source_uri)
+    if rec is None or not document_parses.carried_on(rec):
+        return None, []
+    return rec, await _anchor_rows(rec, with_tombstones=False) if _holds_anchors(rec) else []
 
 
 async def _held_state(
     org: str, namespace: str, source_uri: str
 ) -> tuple[ParseRow | None, list[AnchorRow], list[Mark]]:
-    """A document's parse record, its live anchor rows (`_held_record`) and its open
+    """A document's parse record and live anchor rows (`_carried_record`) and its open
     marks, read under its claim."""
     key = (namespace, source_uri)
     with sequential_reads():
         (rec, rows), held = await asyncio.gather(
-            _held_record(org, namespace, source_uri, with_tombstones=False),
+            _carried_record(org, namespace, source_uri),
             document_marks.open_of_documents(org, [key]),
         )
     return rec, rows, held.get(key, [])
@@ -2096,7 +2130,7 @@ async def revive(doc: DocumentRow, restored: DocumentRow, *, actor: str, at: dat
     if deleted_at is None:
         return
     org, ns, uri = doc.org, doc.namespace, doc.source_uri
-    rec, rows = await _held_record(org, ns, uri, with_tombstones=True)
+    rec, rows = await _held_record(org, ns, uri)
     gone_at = _code_gone_at(rec, deleted_at, at)
     with sequential_reads():
         closed = await document_marks.closed_by_delete(org, ns, uri, gone_at or deleted_at)

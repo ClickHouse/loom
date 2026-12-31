@@ -1797,6 +1797,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # address is shown. An unread grant keeps a frontmatter link's stored edge or warns,
         # and a write field's check answers a retryable 503 (`verified`).
         ("server/knowledge/app/link_targets.py", "_reach", never),
+        # A row a links read found (`readable_rows`) whose check could not be verified is
+        # dropped as one the caller cannot read, as `_reach` drops it: a row the caller may
+        # not read marks nothing of the request.
+        ("server/knowledge/app/link_targets.py", "_held_check", never),
         # A worker registration the op's gate admitted the caller to read: list and
         # inspect show it either way; this picks whether its binding is shown.
         ("server/knowledge/app/sources.py", "_role", never),

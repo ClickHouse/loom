@@ -23,6 +23,8 @@ from typing import Any, Final
 from server.auth.machines import ROLLOUT_INCOMPLETE
 from server.core import governance_journal, instances, sealed_keys
 from server.core.caller_regex import compile_caller_regex
+from server.core.ch import op_named
+from server.core.diagnostics import private_work
 from server.core.errors import OverloadedError, SecretRefusedError
 from server.core.hashing import as_valid_unicode
 from server.core.naming import target_of
@@ -470,12 +472,16 @@ async def held_rows(
     author: Mapping[str, str],
     actor: str,
     at: datetime,
+    carried: bool = True,
 ) -> list[dict[str, Any]]:
     """The held rows a write's stored text describes at `revision`, inserted before its
     row lands: each value this screen held, sealed, and each value an earlier write held
     whose placeholder the text keeps (a speaker erasure's or a rechunk's text, a draft's
     publish), read and placed again, its preview cut from this text. `chunk_of`: the
-    chunk that holds a place."""
+    chunk that holds a place. Not `carried`, for a write over a document its writer is
+    not served: the rows are read as at an address that holds none, and none of them is
+    placed again, so neither the sealed value of a text its writer never read nor who
+    held it carries into the new document."""
     if s is None:
         return []
     rows = held_items.held_rows(
@@ -498,9 +504,10 @@ async def held_rows(
         places.pop(sp.ref, None)
     if places:
         kept = await held_items.held_by_ref(org, namespace, source_uri, places)
-        rows += held_items.placed_again(
-            kept, places, text=s.content, revision=revision, chunk_of=chunk_of
-        )
+        if carried:
+            rows += held_items.placed_again(
+                kept, places, text=s.content, revision=revision, chunk_of=chunk_of
+            )
     return rows
 
 
@@ -533,16 +540,53 @@ async def retire_dropped(
     row stays. A replace delete: the new revision supersedes what the old one held. It
     reads no legal hold: a hold covers a document's text, and a held row follows the
     live text."""
+    await _retire_absent(
+        org,
+        namespace,
+        {
+            uri: (head, tuple(screen.placeholders(s.content)))
+            for uri, (s, head) in dropped.items()
+            if s is not None
+        },
+    )
+
+
+async def _retire_absent(
+    org: str, namespace: str, held: Mapping[str, tuple[Any, tuple[str, ...]]]
+) -> None:
+    """`retire_dropped` of each document's head by source_uri, with the references of the
+    values its new text holds a row of."""
     kept: dict[str, tuple[str, ...]] = {}
-    for uri, (s, head) in dropped.items():
-        if s is None or head is None or not (before := screen.placeholders(head.content)):
+    for uri, (head, refs) in held.items():
+        if head is None or not (before := screen.placeholders(head.content)):
             continue
-        refs = screen.placeholders(s.content)
-        if not before.keys() <= refs.keys():
-            kept[uri] = tuple(refs)
+        if not before.keys() <= set(refs):
+            kept[uri] = refs
     if kept:
         with governance_journal.not_journalled("knowledge.reingest"):
             await held_items.retire_absent(org, namespace, kept)
+
+
+async def retire_unserved(org: str, namespace: str, s: Screened | None, head: Any) -> None:
+    """Once a write's row is in over `head`, a deleted document at its address that its
+    writer is not served: `retire_dropped` of `head` with the new text holding only the
+    values its own screen (`s`) held, since none of `head`'s rows was placed again in it
+    (`held_rows`' `carried`), so each of `head`'s held rows goes but one of a value the
+    screen held again, which the write's own row replaced. As private work, logged under
+    the retirement's query tag (`ch.op_named`): the request's counted statements, spans
+    and metrics show nothing of a document its caller cannot read. Never raises, as
+    `after_stored`."""
+    if s is None:
+        return
+    own = tuple(span.ref for span in s.held)
+    try:
+        with private_work(logs_after=True), op_named():
+            await _retire_absent(org, namespace, {head.source_uri: (head, own)})
+    except Exception as e:  # noqa: BLE001 — a published row's effects must run
+        log.warning(
+            "screen: the held rows of a document a write replaced stay until its purge: %s",
+            type(e).__name__,
+        )
 
 
 @dataclass(frozen=True)

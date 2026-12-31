@@ -39,7 +39,7 @@ async def test_lists_twenty_readable_and_counts_readable_only(
         asked["pages"] = (org, namespace, list(keys), limit)
         return pages
 
-    async def readable(org, targets, *, verified=False):
+    async def readable(org, targets):
         return {t for t in targets if t[0] != "private"}
 
     async def document_heads(org, targets, *, deleted=False):
@@ -63,7 +63,7 @@ async def test_lists_twenty_readable_and_counts_readable_only(
         ]
 
     monkeypatch.setattr(document_links, "resting_pages", resting_pages)
-    monkeypatch.setattr(link_targets, "readable", readable)
+    monkeypatch.setattr(link_targets, "readable_rows", readable)
     monkeypatch.setattr(link_targets, "document_heads", document_heads)
     monkeypatch.setattr(documents, "page_documents", page_documents)
     out = await rd.resting_documents("o", "n", [_D])
@@ -107,7 +107,7 @@ async def test_a_listed_document_is_receipted_at_the_revision_its_title_was_read
     async def resting_pages(org, namespace, keys, *, limit, ch=None):
         return pages
 
-    async def readable(org, targets, *, verified=False):
+    async def readable(org, targets):
         return set(targets)
 
     async def document_heads(org, targets, *, deleted=False):
@@ -117,7 +117,7 @@ async def test_a_listed_document_is_receipted_at_the_revision_its_title_was_read
         return [{"namespace": "docs", "source_uri": "a.md", "title": "A", "revision": 4}]
 
     monkeypatch.setattr(document_links, "resting_pages", resting_pages)
-    monkeypatch.setattr(link_targets, "readable", readable)
+    monkeypatch.setattr(link_targets, "readable_rows", readable)
     monkeypatch.setattr(link_targets, "document_heads", document_heads)
     monkeypatch.setattr(documents, "page_documents", page_documents)
 
@@ -145,8 +145,69 @@ async def test_no_resting_page_reads_nothing_more(monkeypatch: pytest.MonkeyPatc
         raise AssertionError("no page, no further read")
 
     monkeypatch.setattr(document_links, "resting_pages", resting_pages)
-    monkeypatch.setattr(link_targets, "readable", never)
+    monkeypatch.setattr(link_targets, "readable_rows", never)
     assert await rd.resting_documents("o", "n", [_D]) == rd.NONE_RESTING
+
+
+async def test_a_namespace_whose_every_resting_page_is_withheld_counts_no_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the check of the resting pages counts in the request: a page of `ops`
+    that a read of `ops` leaves out rests on the decision, and the gate's check of `ops`
+    and the read of its withheld copies would count in the request's `Server-Timing` and
+    ledger row, which a world without that page leaves alone."""
+    from server.auth import authz
+    from server.core import request_work
+    from server.knowledge.app import link_targets
+    from server.knowledge.store import document_links, documents
+    from server.observability.event_args import request_work_columns
+    from server.transport.http import server_timing_header
+
+    pages = [("docs", "a.md")]
+    withheld = ("ops", "withheld.md")
+
+    def statement() -> None:
+        request_work.note_ch_summary({"read_rows": 1, "read_bytes": 4096, "elapsed_ns": 10**6})
+
+    async def resting_pages(org, namespace, keys, *, limit, ch=None):
+        return list(pages)
+
+    async def claims(auth, role, org, namespace, **_):
+        statement()  # the gate's reads
+        return False
+
+    async def served(org, namespace, uris, **_):
+        statement()
+        return [u for u in uris if (namespace, u) != withheld]
+
+    async def document_heads(org, targets, *, deleted=False):
+        return {t: object() for t in targets}
+
+    async def page_documents(org, addresses, **kw):
+        return [
+            {"namespace": ns, "source_uri": uri, "title": uri, "revision": 1}
+            for ns, uri in addresses
+        ]
+
+    monkeypatch.setattr(document_links, "resting_pages", resting_pages)
+    monkeypatch.setattr(authz, "_check_authorized_claims", claims)
+    monkeypatch.setattr(link_targets.copy_freshness, "served", served)
+    monkeypatch.setattr(link_targets, "document_heads", document_heads)
+    monkeypatch.setattr(documents, "page_documents", page_documents)
+
+    async def figures() -> tuple[Any, str, dict[str, str]]:
+        with request_work.http_owner({}):
+            bag = request_work.begin()
+            out = await rd.resting_documents("o", "n", [_D])
+            header = server_timing_header(9, 8, narrowed=False)
+        return out, header, request_work_columns(bag)
+
+    without = await figures()
+    pages.append(withheld)
+    got = await figures()
+
+    assert [(d.namespace, d.source_uri) for d in got[0].listed] == [("docs", "a.md")]
+    assert got == without
 
 
 ORG, NS = "org-a", "a"
@@ -171,7 +232,7 @@ def _two_resting(monkeypatch: pytest.MonkeyPatch) -> None:
     async def resting_pages(org, namespace, keys, *, limit, ch=None):
         return pages
 
-    async def readable(org, targets, *, verified=False):
+    async def readable(org, targets):
         return set(targets)
 
     async def document_heads(org, targets, *, deleted=False):
@@ -184,7 +245,7 @@ def _two_resting(monkeypatch: pytest.MonkeyPatch) -> None:
         ]
 
     monkeypatch.setattr(document_links, "resting_pages", resting_pages)
-    monkeypatch.setattr(link_targets, "readable", readable)
+    monkeypatch.setattr(link_targets, "readable_rows", readable)
     monkeypatch.setattr(link_targets, "document_heads", document_heads)
     monkeypatch.setattr(documents, "page_documents", page_documents)
 

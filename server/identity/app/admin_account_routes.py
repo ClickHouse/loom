@@ -39,8 +39,12 @@ from server.core.principals import (
     subject_in,
 )
 from server.identity.api.models_credentials import CredentialsListInput
+from server.identity.api.models_embedding_endpoint import (
+    EmbeddingEndpointAdminInput,
+    EmbeddingEndpointAdminOutput,
+)
 from server.identity.api.models_model_calls import ModelCallsLockInput, OrgModelCallsOutput
-from server.identity.app import account_admin, bot_view, model_calls
+from server.identity.app import account_admin, bot_view, embedding_endpoint, model_calls
 from server.identity.app.credentials import handle_credentials_list
 from server.identity.store import bot_use
 from server.insights.app.admin_routes import (
@@ -567,6 +571,37 @@ async def model_calls_set(input: ModelCallsLockInput, info: Admin) -> OrgModelCa
         namespace="-",
         actor=by,
         subject=audit.input_subject(input),
+    )
+    return out
+
+
+@router.post("/v1/admin/embedding_endpoint.set")
+async def embedding_endpoint_set(
+    input: EmbeddingEndpointAdminInput, info: Admin
+) -> EmbeddingEndpointAdminOutput:
+    """An org's embedding route as the operator changes it: admit a host for the org (a
+    private one with the address ranges approved for it), hold the route or lift the hold,
+    or clear it, so its calls go to the deployment's embedding provider. Never sets a URL
+    or reads a key. The change writes the `org.set_embedding_endpoint` audit row in the
+    org, which its admins read."""
+    set_query_tag("admin.embedding_endpoint_set")  # this route is not under the transports
+    await admit_org(info, input.org, "change the embedding route of", platform=True)
+    by = subject_in(info, input.org) if info is not None else "admin"
+    out = await embedding_endpoint.admin_set(input, by)
+    # The host and ranges an org's admins read, never a key: a platform admin sets none.
+    subject: dict[str, Any] = {
+        "action": input.action,
+        "role": input.role,
+        "host": out.admitted_host,
+    }
+    if input.action == "admit":
+        subject |= {"private": input.private, "ranges": input.ranges}
+    await audit.emit(
+        "org.set_embedding_endpoint",
+        org=input.org,
+        namespace="-",
+        actor=by,
+        subject=subject,
     )
     return out
 

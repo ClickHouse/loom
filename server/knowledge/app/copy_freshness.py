@@ -88,7 +88,8 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
-from server.core import ch_params
+from server.auth.context import org_quota_key
+from server.core import ch_params, tenant_pool
 from server.core.background import gather_pair_or_cancel
 from server.core.ch import (
     decision_reads,
@@ -96,6 +97,7 @@ from server.core.ch import (
     query_tag,
     sequential_reads,
     set_query_tag,
+    set_quota_key,
 )
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.error_summary import error_summary
@@ -304,8 +306,12 @@ def reset() -> None:
 async def _read(org: str, namespaces: list[str], ch: Any) -> _Stamps:
     """The stamps of `namespaces`, read with sequential consistency when this process
     changed one of them since its last read (`forget`). A namespace changed while the read
-    runs, or whose read fails, is read so again by the next read."""
+    runs, or whose read fails, is read so again by the next read. Every request of the
+    namespaces shares it: charged to the org and counted under its key in the pools'
+    tenant reserve."""
     set_query_tag("knowledge.copy_stamps")
+    set_quota_key(org_quota_key(org))
+    tenant_pool.set_key(org)
     changed = [key for namespace in namespaces if _changed.pop(key := (org, namespace))]
     try:
         with decision_reads(), sequential_reads() if changed else contextlib.nullcontext():
@@ -725,7 +731,11 @@ async def _read_withholding(org: str, namespaces: list[str], ch: Any) -> dict[st
     read ran (`forget_due`): the answer may predate it. Decision statements under their own
     query tag, with sequential consistency when this process wrote a deadline of one of
     `namespaces` since its last read, and so again by the next read when this one fails;
-    a failure is logged here, once for every request that waits for the read."""
+    a failure is logged here, once for every request that waits for the read. Every request
+    of the namespaces shares it: charged to the org and counted under its key in the pools'
+    tenant reserve."""
+    set_quota_key(org_quota_key(org))
+    tenant_pool.set_key(org)
     changed = [key for namespace in namespaces if _due_written.pop(key := (org, namespace))]
     began, generation = time.monotonic(), _last_good.generation
     with (

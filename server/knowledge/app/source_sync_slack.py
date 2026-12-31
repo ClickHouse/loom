@@ -100,6 +100,7 @@ from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, parse_iso_aware, utc_now
 from server.core.errors import (
     ChecksRequiredError,
+    EmbeddingRouteHeld,
     QuotaExceededError,
     SecretRefusedError,
     ValidationError,
@@ -3608,6 +3609,8 @@ async def _write(
         written = await _write_item(t, out)
     except ChecksRequiredError as e:
         return sync.hold_for_checks(f, t.result, e)
+    except EmbeddingRouteHeld as e:
+        return sync.route_held(t.result, e)
     except ValidationError as e:
         code = e.to_detail().get("code") or "invalid"
         return sync.give_up(f, t.result, f"write_refused:{code}")
