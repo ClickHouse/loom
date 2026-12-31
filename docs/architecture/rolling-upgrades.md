@@ -34646,7 +34646,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_ask_precedents.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1291. **A batch's audit row names no verdict a labelled row decided** (no migration,
+1315. **A batch's audit row names no verdict a labelled row decided** (no migration,
       setting, stored form or wire field; `ConflictResult.unlabelled` in
       `conflicts.check_on_commit`, `BulkVerdictPlan.audited`,
       `bulk_set._audit_bulk_write`). The audit row of a `memory.bulk_set`, `memory.import`
