@@ -84,14 +84,15 @@ def _values(
     deleted: bool = False,
     trace: str = "",
     tags: tuple[str, ...] = (),
+    session: str = "-",
 ) -> str:
     """A version of `key` in `namespace` recorded at `at`, of a life first written at
     `first`, under an id of its key's own, stated to hold from `valid_at` until
     `valid_to` and to expire at `expires_at`, a delete when `deleted`, written from
-    `trace` with `tags`."""
+    `trace` with `tags` in `session`."""
     set_id, entries = label
     return (
-        f"('{ORG}', '{namespace}', 'a', '-', '-', '{key}', 'semantic', 'v',"
+        f"('{ORG}', '{namespace}', 'a', '-', '{session}', '{key}', 'semantic', 'v',"
         f" {record_bound_ns(at)}, {set_id}, {list(entries)}, {list(removed)},"
         f" {_at(first)}, {_at(at)}, '{uuid.uuid5(uuid.NAMESPACE_URL, key)}',"
         f" {_at(valid_at)}, {_at(valid_to)}, {_at(expires_at)}, {_at(at if deleted else None)},"
@@ -597,11 +598,17 @@ _IN_SHADOW = (_values(SHADOW, "m", _MINE), _values(SHADOW, "m", _MINE, at=_LATER
 _HIDDEN_IN_SHADOW = _hidden("kept-for-another", at=_BETWEEN)
 
 
-def _with_ns_head(decides: str, hidden: bool) -> list[str]:
-    """The readable keys and `m`, with the shadow's hidden head at the time asked when
-    `hidden`, and the namespace head of `decides`, which the history holds no row of."""
+def _with_ns_head(decides: str, hidden: bool, *others: str) -> list[str]:
+    """The readable keys, `others` in the history and as heads, and `m`, with the shadow's
+    hidden head at the time asked when `hidden`, and the namespace head of `decides`,
+    which the history holds no row of."""
     held = (_IN_SHADOW[0], *((_HIDDEN_IN_SHADOW,) if hidden else ()), _IN_SHADOW[1])
-    return _setup(*_READABLE, *held, heads=(*_READABLE, _IN_SHADOW[1], _NS_HEAD[decides]))
+    return _setup(
+        *_READABLE,
+        *others,
+        *held,
+        heads=(*_READABLE, *others, _IN_SHADOW[1], _NS_HEAD[decides]),
+    )
 
 
 async def _read_by_key(world_time: bool) -> past_time.KeyAnswer:
@@ -613,28 +620,39 @@ async def _read_by_key(world_time: bool) -> past_time.KeyAnswer:
     return read.answers["m"]
 
 
-async def _searched(ch: Any, world_time: bool) -> tuple[list[str], list[int]]:
-    """The hits of a search at the time asked whose one candidate is `m` at its first
-    version, through the guards (`past_time.read_ranked`) and the heads statement, and the
+_M = ("a", "-", "-", "m")
+
+
+async def _searched(
+    ch: Any,
+    world_time: bool,
+    ranked: tuple[tuple[str, str, str, str], ...] = (_M,),
+    *,
+    top_k: int = 10,
+) -> tuple[list[str], list[int]]:
+    """The hits of a search at the time asked of `top_k` whose candidates are the keys of
+    `ranked`, in rank order, each matched at the version it serves, through the guards
+    (`past_time.read_ranked`), the block's per-key cap and the heads statement, and the
     count of its `pending` gap."""
     input = MemorySearchInput(
         org=ORG,
         namespace=NS,
         agent="a",
         query="v",
+        top_k=top_k,
         known_as_of=_ASKED,
         **({"as_of": _ASKED} if world_time else {}),
     )
     asked = past_time_list.asked(_asked(_ASKED if world_time else None))
     assert asked is not None
     instants = asked[0]
-    # The hash of the version the legs matched, read as the legs read it.
+    # Every version here carries the hash column's default, read as the legs read it.
     (row,) = await ch.query_all(
-        "SELECT toStringCutToZero(content_sha256) AS content_sha256 FROM loom.memory_versions"
-        " WHERE namespace = {ns:String} AND memory_key = 'm' AND version = {v:UInt64}",
-        {"ns": SHADOW, "v": record_bound_ns(_WRITTEN)},
+        "SELECT DISTINCT toStringCutToZero(content_sha256) AS sha FROM loom.memory_versions", {}
     )
-    candidate = past_search._Fused(("a", "-", "-", "m"), str(row["content_sha256"]), 1.0, None)
+    candidates = [
+        past_search._Fused(key, str(row["sha"]), 2.0 - i, None) for i, key in enumerate(ranked)
+    ]
     search, rule = past_search._search_set(input, instants)
     with request_work.http_owner({}):
         read, served = await past_search._private_hits(
@@ -642,7 +660,7 @@ async def _searched(ch: Any, world_time: bool) -> tuple[list[str], list[int]]:
             instants,
             search,
             rule,
-            past_search._Ranked([candidate], [candidate], None, None),
+            past_search._Ranked(candidates, candidates, None, None),
             int(_NOW.timestamp()),
         )
     coverage = read.coverage(
@@ -755,6 +773,60 @@ async def test_a_key_the_fence_drops_counts_no_pending(
     hits, pending = await _searched(ch, world_time)
     assert (_listed(pages), _behind(pages), hits, pending) == (["a", "z"], [], [], [])
     assert answer.dropped
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("reach", ["top_k", "per_key_cap"])
+async def test_a_search_counts_a_kept_candidate_it_does_not_reach_as_a_key_it_never_ranked(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, reach: str, world_time: bool
+) -> None:
+    """A candidate the guards keep but the search does not reach, ranked below a served
+    one past `top_k` or left out by the block's per-key cap beside another writer's row
+    of the same key, is counted by the heads statement as a key the search never ranked:
+    its namespace head, held at the time asked, which the history lacks, counts `pending`
+    once, as a read of it by its key answers. Fails when the search leaves every candidate
+    it judged out of that statement's count: the key counts in no gap."""
+    if reach == "top_k":
+        setup, ranked, top_k = _with_ns_head("shadow", False), (("a", "-", "-", "a"), _M), 1
+        expected = ["a"]
+    else:
+        monkeypatch.setattr(settings, "memory_search_per_key_cap", 1)
+        # Another session's row of the same key, which the cap of one keeps.
+        setup = _with_ns_head("shadow", False, _values(NS, "m", _SHARED, session="s2"))
+        ranked, top_k, expected = (("a", "-", "s2", "m"), _M), 10, ["m"]
+    ch = clickhouse(setup)
+    hits, pending = await _searched(ch, world_time, ranked, top_k=top_k)
+    assert (hits, pending) == (expected, [1])
+    answer = await _read_by_key(world_time)
+    assert (answer.verdict, answer.gaps) == ("value", {"pending"})
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+async def test_a_namespace_head_above_an_older_readable_row_counts_pending_once(
+    clickhouse: Any, world_time: bool
+) -> None:
+    """A namespace head the history lacks above an older version the reader reads there,
+    held at the time asked, beside the shadow's row served today, adds `pending` to the
+    shadow's version on a read by key, a list and a search: the heads statement does not
+    count it, since the namespace's history holds a readable row of the key. Fails when a
+    read adds `pending` only for a namespace whose history holds no row of the key."""
+    shadow = (_values(SHADOW, "m", _MINE, at=_WRITTEN + timedelta(hours=1)), _IN_SHADOW[1])
+    older = _values(NS, "m", _SHARED)
+    held = (older, *shadow)
+    ch = clickhouse(_setup(*_READABLE, *held, heads=(*_READABLE, shadow[1], _NS_HEAD["shadow"])))
+    with request_work.http_owner({}):
+        pages = await _pages(_ASKED if world_time else None, 10)
+    answer = await _read_by_key(world_time)
+    hits, pending = await _searched(ch, world_time)
+    first = record_bound_ns(_WRITTEN + timedelta(hours=1))
+    assert (_listed(pages), _versions_of_m(pages), _behind(pages)) == (
+        ["a", "m", "z"],
+        [first],
+        [("pending", 1)],
+    )
+    assert (hits, pending) == (["m"], [1])
+    assert answer.row is not None and answer.row.version == first
+    assert (answer.verdict, answer.gaps) == ("value", {"pending"})
 
 
 def _query(world_time: bool) -> Any:

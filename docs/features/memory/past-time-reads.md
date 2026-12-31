@@ -530,9 +530,11 @@ The search reads the version history of the addressed namespace and nothing else
    versions of the history the caller may read. One statement reads the rows in the
    request's scope that the history holds no version of the caller may read under the
    row's name, at most 1,000 of them, and the coverage lists `pending` with their number.
-   A candidate among them is not counted again: the guards judged it as a read of it by
-   its key does. Under the Postgres memory authority it reads ClickHouse's copy of the
-   rows, so a key whose first write is a parked delivery is not counted.
+   A candidate among them that the guards judged is not counted again, since it answers
+   as a read of it by its key does, except one they kept that the search did not reach,
+   past `top_k` or the per-key cap: that one counts as a key the search never ranked.
+   Under the Postgres memory authority the statement reads ClickHouse's copy of the rows,
+   so a key whose first write is a parked delivery is not counted.
 
 Each hit carries, beside the fields of a hit of today's search:
 

@@ -690,8 +690,9 @@ async def _private_hits(
     hits in rank order. The legs rank rows of the history the request may read, so a key
     whose history holds none of those is no candidate: the read counts each key of the
     search's scope with a head it may read whose name's history holds none of those
-    among those left out (`past_time.heads_behind`), unless the key is a candidate, which
-    the guards judged by the head a read of it serves."""
+    among those left out (`past_time.heads_behind`), unless the guards judged the
+    candidate and the read accounts for its answer (`RankedRead.judged`): a kept candidate
+    the search did not reach counts as a key it never ranked."""
     scores = {c.key: c.score for c in ranked.judged}
     # The cap of a search with no time field: none for a query that reads every row of
     # a key. It runs on the candidates the rule kept, before any text is read.
@@ -703,12 +704,11 @@ async def _private_hits(
         block.update(seats(input.namespace, kept, scores, cap))
         return list(block)
 
-    own = [(c.key, c.sha) for c in ranked.judged if not _is_shared(c.key)]
     read = await past_time.read_ranked(
         input.org,
         input.namespace,
         instants,
-        own,
+        [(c.key, c.sha) for c in ranked.judged if not _is_shared(c.key)],
         limit=int(input.top_k),
         stated_dates_only=input.stated_dates_only,
         rule=rule,
@@ -721,7 +721,7 @@ async def _private_hits(
         window=read.window,
         started_s=started_s,
         narrow=NARROW_SEARCH,
-        judged={key for key, _ in own},
+        judged=read.judged,
     )
     read = replace(read, left_out=read.left_out + behind)
     served: list[_Served] = []

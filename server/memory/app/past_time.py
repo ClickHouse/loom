@@ -2037,6 +2037,10 @@ class RankedRead:
     # The candidates the rule kept, served or not, less each one the guards then read
     # and dropped: a search's pool at the time asked.
     pool: int
+    # The candidates whose answer the read accounts for: every one it judged, less a kept
+    # one it neither served nor saw the guards drop (past `limit`, the block's per-key cap
+    # or the places a refill fills), which counts as a key the search did not reach.
+    judged: frozenset[KeyId] = frozenset()
 
     def coverage(
         self,
@@ -2195,6 +2199,7 @@ async def read_ranked(
     answers, fence = await guarded((*chosen, *counted))
     served = {key: answers[key] for key in chosen if kept(key, answers[key])}
     dropped = len(chosen) - len(served)
+    gone = {key for key in chosen if answers[key].dropped}
     # One further read, of at most `limit` candidates, bounds the statements of a
     # request whatever an erasure reaches; its ledger is read after its own text. It
     # names no candidate the fence of the first read hides: under a fence over the
@@ -2205,12 +2210,21 @@ async def read_ranked(
         passed = [key for key in further if kept(key, refill[key])]
         dropped += len(further) - len(passed)
         served |= {key: refill[key] for key in passed[: limit - len(served)]}
+        gone |= {key for key in further if refill[key].dropped}
     left_out = tuple(
         replace(answer, decision=replace(answer.decision, row=None))
         for key in counted
         if not (answer := answers[key]).dropped
     )
-    return RankedRead(served, left_out, history, window, len(candidates) - dropped)
+    unreached = {key for key, _ in candidates} - set(served) - gone
+    return RankedRead(
+        served,
+        left_out,
+        history,
+        window,
+        len(candidates) - dropped,
+        judged=frozenset(matched) - unreached,
+    )
 
 
 # A key under one name: the namespace a version is stored under (the target or a shadow)
