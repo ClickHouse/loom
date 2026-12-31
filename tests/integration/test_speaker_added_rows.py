@@ -15,8 +15,8 @@ A page whose matched line is edited after the preview refuses the confirmation 4
 request leaves out, and Preview again from the completed erasure carries that row and
 its leave-out while the erased row is answered missing. One synced document past what an
 answer lists, and one memory past what a page of keys holds: the rows are added over
-four pages and all previewed. Previewed again with every document and five of the
-memories, they are listed across two answers, the request names none of them, and one
+four pages, and the preview lists each of them once across its answers. Previewed again
+with every document and five of the memories, they are listed across two answers, the request names none of them, and one
 confirmation erases every one, the receipt counting them all; the memories not added
 stay. A synced document under a legal hold is listed held, waits with the census leaving
 it out, and goes at the hold's release, counted erased only then.

@@ -183,7 +183,6 @@ async def test_a_memory_set_whose_type_read_fails_answers_503_and_commits_no_row
     """A new row takes its expiry from its type: with the type unread the whole memory.set
     answers 503 OVERLOADED, and Postgres holds no row of it. Its ClickHouse reads answer,
     through this process's client as a server's, so only the type read stops it."""
-    from server.memory.api.models_crud import MemorySetInput
     from server.memory.app import after_write
     from server.memory.app.write import handle_memory_set
 
