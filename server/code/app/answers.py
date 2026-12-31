@@ -360,6 +360,25 @@ def _disclose_retrieval(result: AskResult) -> None:
         )
 
 
+def _expansion_matches(
+    path: str, rows: list[dict[str, Any]], ranked: list[dict[str, Any]]
+) -> dict[int, dict[str, Any] | None]:
+    """Keep just the first matching chunk or a miss for each candidate in this file."""
+    matches: dict[int, dict[str, Any] | None] = {}
+    for index, symbol in enumerate(ranked):
+        if str(symbol["path"]) != path:
+            continue
+        matches[index] = None
+        for row in rows:
+            if str(row.get("scope")) == str(symbol["qualified_name"]) or (
+                int(row.get("start_line") or 0) <= int(symbol["start_line"])
+                and int(row.get("end_line") or 0) >= int(symbol["end_line"])
+            ):
+                matches[index] = row
+                break
+    return matches
+
+
 async def _expand_mechanism(
     repo: CodeRepo,
     org: str,
@@ -391,18 +410,21 @@ async def _expand_mechanism(
         scored.sort(key=lambda t: -t[0])
         out: list[CodeUnit] = []
         seen_chunks = {u.unit_id for u in units if u.unit_id}
-        for _, s in scored[: _MAX_EXPANSION_UNITS * 2]:
+        ranked = [symbol for _, symbol in scored[: _MAX_EXPANSION_UNITS * 2]]
+        matches: dict[int, dict[str, Any] | None] = {}
+        for index, s in enumerate(ranked):
             if len(out) >= _MAX_EXPANSION_UNITS:
                 break
-            rows = await repo.live_chunks_for_path(org, ns, str(s["path"]), model)
-            best = None
-            for row in rows:
-                if str(row.get("scope")) == str(s["qualified_name"]) or (
-                    int(row.get("start_line") or 0) <= int(s["start_line"])
-                    and int(row.get("end_line") or 0) >= int(s["end_line"])
-                ):
-                    best = row
-                    break
+            # Candidates from one file can be separated by better matches in
+            # another. Read on first use and emit the matches in rank order.
+            if index not in matches:
+                path = str(s["path"])
+                matches.update(
+                    _expansion_matches(
+                        path, await repo.live_chunks_for_path(org, ns, path, model), ranked
+                    )
+                )
+            best = matches[index]
             if best is None or not str(best.get("content") or "").strip():
                 continue
             if str(best.get("chunk_id") or "") in seen_chunks:
@@ -420,7 +442,6 @@ async def _expand_mechanism(
                     body=str(best.get("content") or ""),
                 )
             )
-            covered.add((str(s["path"]), str(s["qualified_name"])))
         return out
     except Exception as e:  # noqa: BLE001 — expansion must never sink an answer
         logger.debug("mechanism expansion skipped: %s", e)
