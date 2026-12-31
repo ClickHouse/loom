@@ -422,6 +422,34 @@ async def test_a_failed_summary_read_after_a_hidden_versions_removal_is_logged_a
     ]
 
 
+async def test_a_failed_retire_of_a_hidden_versions_vectors_is_logged_from_no_request(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a delete of a key whose only version the caller is not served, whose
+    retire of that version's vectors fails once its tombstone landed, drops the warning,
+    so the operator is told nothing while search may still serve the deleted text, or logs
+    it under the request's id, or answers, counts or notes otherwise than the delete of a
+    missing key: the warning is the operator's, logged from no request."""
+    caplog.set_level(logging.WARNING)
+    _scope(monkeypatch, served=True)
+    await mem.handle_memory_set(_body("built from r1", label=LABELLED))
+    _scope(monkeypatch, served=False)
+    running = _Running()
+    _noted_store(monkeypatch, store, running)
+
+    async def unretired(*_a: Any, **_kw: Any) -> None:
+        running.note("vectors refused")
+        raise RuntimeError("the vectors are unwritten")
+
+    monkeypatch.setattr(mr, "tombstone_embeddings_for_key", unretired)
+    hidden = await _call(running, _delete(KEY), caplog)
+    none = await _call(running, _delete("never"), caplog)
+    assert hidden.answer == none.answer and hidden.answer["tombstoned"] is False
+    _same_request(hidden, none)
+    assert _live(store) == {} and ("vectors refused", False) in hidden.sent
+    assert hidden.apart == ["memory_embeddings tombstone write failed (non-fatal): RuntimeError"]
+
+
 # -------------------------------------------------------------------- the store figures
 
 

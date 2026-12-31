@@ -2874,18 +2874,23 @@ async def hold_store_figures(org: str) -> None:
 @contextmanager
 def _unserved_apart() -> Iterator[None]:
     """The block as `remove_unserved` runs its work: inside a request, private work under
-    the op's name with copies of the request's memos; outside one, as written. Its notes
-    never reach a `degraded`."""
+    the op's name with copies of the request's memos, whose log lines are logged once it
+    ends from no request (`private_work` with `logs_apart`); outside one, as written. Its
+    notes never reach a `degraded`."""
     with degradations.scoped():
         if codes_only() or not request_work.in_request():
             yield
             return
-        with private_work(), op_named(), request_work.memos_apart():
+        with private_work(logs_apart=True), op_named(), request_work.memos_apart():
             yield
 
 
 async def remove_unserved(
-    op: str, count: int, work: Callable[[], Awaitable[Any]], *, left: str = ""
+    op: str,
+    count: int,
+    work: Callable[[], Awaitable[Any]],
+    *,
+    left: str | Callable[[], str] = "",
 ) -> None:
     """Run `work()`, the removal of `count` rows that a write or delete by `op` leaves and
     that its request is not served (a version or a document under the other name, a key's
@@ -2894,20 +2899,23 @@ async def remove_unserved(
     Its statements, under Postgres its commits included, count in no `ch` or `pg` part of
     `Server-Timing`, no figure of the ledger row and no step of the write trace, carry the
     op alone in `log_comment` (`ch.op_named`) and no request id, and record no span. Its
-    notes reach no `degraded` (`degradations.scoped`), what it logs is dropped, and the
-    request's memos it reads and fills are copies (`request_work.memos_apart`), so no later
-    read of the request runs fewer statements for it. The request's time still includes
-    it. A failure leaves what was not removed, for the key's next write or delete, and is
-    logged for the operator from no request (`diagnostics.log_apart`), as `left` says (by
-    default, that `count` rows stay). Outside a request (a worker's pass, the CLI) it runs
-    as written, for no caller."""
+    notes reach no `degraded` (`degradations.scoped`), what it logs (a failure retiring a
+    removed row's vectors or chunks among it) is logged once it ends for the operator from
+    no request (`diagnostics.private_work` with `logs_apart`), and the request's memos it
+    reads and fills are copies (`request_work.memos_apart`), so no later read of the
+    request runs fewer statements for it. The request's time still includes it. A failure
+    leaves what was not removed, for the key's next write or delete, and is logged for the
+    operator from no request (`diagnostics.log_apart`), as `left` says, or as what it
+    returns once the work stopped (by default, that `count` rows stay). Outside a request (a
+    worker's pass, the CLI) it runs as written, for no caller."""
     if not count:
         return
     try:
         with _unserved_apart():
             await work()
     except Exception as e:  # noqa: BLE001 — the caller's own work stands; the rows stay
-        stays = left or f"{count} row(s) the request is not served stay"
+        said = left() if callable(left) else left
+        stays = said or f"{count} row(s) the request is not served stay"
         log_apart(log, logging.WARNING, "%s: %s: %s", op, stays, error_summary(e))
 
 
