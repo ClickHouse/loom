@@ -824,9 +824,6 @@ _EVERY_REVISION = {
     ("server/memory/app/apply_everywhere.py", "_undo_tags"): (
         "an undo decides over every version of the key, read with the head's reach"
     ),
-    ("server/memory/app/profile_schema.py", "handle_profile_structured"): (
-        "the status compares a digest taken over the user's facts with no label condition"
-    ),
     ("server/memory/app/namespace_rollback.py", "_wait_apart"): (
         "the pass after the answer writes the keys its caller does not read"
     ),

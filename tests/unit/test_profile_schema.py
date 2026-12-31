@@ -363,8 +363,8 @@ async def _digest(ch: _LocalCH, user: str) -> tuple[str, int]:
     )
 
 
-async def _profile_reads(monkeypatch: pytest.MonkeyPatch, *setup: str) -> str:
-    """The status `profile.structured` answers for `u1` over `setup`."""
+async def _profile_answer(monkeypatch: pytest.MonkeyPatch, *setup: str) -> Any:
+    """What `profile.structured` answers for `u1` over `setup`."""
     from server.memory.api.models_profile import ProfileStructuredInput
     from server.memory.app import profile_schema as app
     from server.memory.store import profile_sources as src
@@ -374,10 +374,14 @@ async def _profile_reads(monkeypatch: pytest.MonkeyPatch, *setup: str) -> str:
 
     monkeypatch.setattr(app.repo, "get", schema)
     monkeypatch.setattr(src, "_default_client", lambda: _LocalCH(*setup))
-    out = await app.handle_profile_structured(
+    return await app.handle_profile_structured(
         ProfileStructuredInput(org="o", namespace="n", agent="a", user_id="u1")
     )
-    return out.status
+
+
+async def _profile_reads(monkeypatch: pytest.MonkeyPatch, *setup: str) -> str:
+    """The status `profile.structured` answers for `u1` over `setup`."""
+    return str((await _profile_answer(monkeypatch, *setup)).status)
 
 
 async def _profiles_for(setup: list[str], users: list[str], **cols: str) -> list[str]:
@@ -421,6 +425,98 @@ async def test_a_labelled_fact_its_reader_may_read_leaves_the_profile_ready(
     edited = _fact(_A, "u1", "tz", "c", version=2)
     assert await _profile_reads(monkeypatch, *built, edited) == "stale"
     assert await _profile_reads(monkeypatch, ddl("memory"), labelled) == "ready"
+
+
+# A removal entry the caller does not hold, and the profile row's id, fixed so two setups
+# answer the same row.
+_UNHELD = "ops#5:public"
+_PROFILE_ID = "'00000000-0000-0000-0000-00000000000d'"
+
+
+def _unserved(kind: str, sha: str = "h", version: int = 1) -> str:
+    """A fact of u1 that the caller `_serves_no_hidden_fact` sets up is not served: one of
+    the namespace carrying the removal entry `_UNHELD` (`removal`), or one of the derived
+    shadow's label set 7 (`label`)."""
+    from server.core import naming
+
+    if kind == "removal":
+        return _fact(_C, "u1", "home", sha, version, reach_removed=f"['{_UNHELD}']")
+    return _fact(_C, "u1", "home", sha, version, label_set_id="7").replace(
+        "('o', 'n'", f"('o', '{naming.shadow_of('n')}'"
+    )
+
+
+def _serves_no_hidden_fact(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The caller reads the shadow's label set 5 alone, and does not hold `_UNHELD`."""
+    from server.core import label_scope, naming
+
+    shadow = naming.shadow_of("n")
+
+    async def reads(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=targets, shadows={shadow: (5,)}, unheld={"n": (_UNHELD,)}
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", reads)
+
+
+@_needs_ch
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["removal", "label"])
+async def test_a_fact_its_caller_is_not_served_changes_nothing_in_the_answer(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Fails when the status counts a fact its caller is not served: with no profile and no
+    other fact, such a fact reads `pending` where its absence reads `ready`, and once a
+    profile is built, an edit of that fact reads `stale`. The whole answer, the profile's
+    id and version included, is the same with the fact as without it."""
+    plain = _fact(_A, "u1", "tz", "a")
+    _serves_no_hidden_fact(monkeypatch)
+    worlds = [
+        ([ddl("memory")], [ddl("memory"), _unserved(kind)]),
+        (
+            await _built(plain, memory_id=_PROFILE_ID),
+            [
+                *await _built(plain, _unserved(kind), memory_id=_PROFILE_ID),
+                _unserved(kind, sha="e", version=2),
+            ],
+        ),
+    ]
+    for without, beside in worlds:
+        served = (await _profile_answer(monkeypatch, *beside)).model_dump()
+        assert served == (await _profile_answer(monkeypatch, *without)).model_dump()
+
+
+@_needs_ch
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["removal", "label"])
+async def test_a_profile_is_tagged_with_no_fact_it_is_not_built_from(kind: str) -> None:
+    """Fails when the digest and count a profile is tagged with take in a fact that carries
+    a removal entry or a label set: the worker builds from neither, and every reader of the
+    namespace reads the profile row, so its `profile_count` tag would count facts hidden
+    from them. An edit of such a fact does not put the user behind either."""
+    plain = _fact(_A, "u1", "tz", "a")
+    alone = await _digest(_LocalCH(ddl("memory"), plain), "u1")
+    assert await _digest(_LocalCH(ddl("memory"), plain, _unserved(kind)), "u1") == alone
+    built = await _built(plain, _unserved(kind))
+    assert await _behind(_LocalCH(*built, _unserved(kind, sha="e", version=2))) == []
+
+
+@_needs_ch
+@pytest.mark.asyncio
+async def test_the_answer_holds_its_store_figures_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the answer's `Server-Timing` keeps the bytes its statements read: the
+    digest scans the namespace's facts, those its caller is not served too, and the profile
+    row's read takes the key's rows, so the figures would tell such a row from none."""
+    from server.core import request_work
+
+    built = await _built(_fact(_A, "u1", "tz", "a"))
+    try:
+        request_work.begin()
+        await _profile_answer(monkeypatch, *built)
+        assert request_work.store_parts_withheld()
+    finally:
+        request_work._current.set(None)
 
 
 @_needs_ch

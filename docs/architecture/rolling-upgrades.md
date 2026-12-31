@@ -29798,6 +29798,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`tests/integration/test_pg_delivery_barrier.py`); the mixed-version gate does not
       check this rule.
 
+1141. **`profile.structured` counts only the facts a profile is built from, waits only for
+      the revisions its caller reads, and names no store figures** (no migration, no
+      setting, no wire field; no stored row changes shape). N's profile sources leave out
+      a fact that carries a label set or a removal entry (`profile_sources.CURRENT_FACTS`),
+      which neither build builds a profile from, so the sources digest and count of a user
+      with such a fact differ between the builds. N's `profile.structured` status, and the
+      `profile_count` tag N's worker writes, are the same whatever the caller reads. N-1
+      counts such a fact: it answers `pending` for a user with no profile whose only facts
+      carry removals, `stale` after an edit of one, and counts them in the tag. While both
+      builds' workers run, each reads a profile the other built for such a user as behind
+      and rebuilds it, at most once per cooldown per such user, and each such profile is
+      rebuilt once after the upgrade and once after a rollback; while both builds serve,
+      the same read can answer `ready` or `stale` by the replica that served it. N's
+      profile fold spends no place of its memory limit on such a fact, which neither
+      build folds. Under the Postgres authority N's read waits for the revisions its
+      caller's label scope admits, where N-1 waits for every revision of the namespace.
+      N's answer leaves its ClickHouse statement count and bytes read out of
+      `Server-Timing`; N-1 names them. Those profile versions aside, a rollback changes no
+      data and needs no step. `tests/unit/test_profile_schema.py` and
+      `tests/unit/test_profile_current_facts.py` check N's side, and the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

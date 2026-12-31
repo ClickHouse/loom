@@ -1517,10 +1517,9 @@ with its reason: a write that decides over every row (`blacklist.sweep`, which t
 the matches its caller does not read too, so one ClickHouse lacks would stay live;
 `memory.apply_everywhere`'s undo, `memory.user_corrections.accept`'s team row, a copy
 rule's evaluation, a team promotion's groups); the record history start, which judges a
-record by its writer's row and so hides it only once ClickHouse holds that row;
-`profile.structured`, whose status compares a digest of the user's facts taken with no
-label condition; and a pass with no caller (the curator's worklist counts, a rollback's
-pass after its answer). A search reads its namespaces' gap from Postgres instead
+record by its writer's row and so hides it only once ClickHouse holds that row; and a pass
+with no caller (the curator's worklist counts, a rollback's pass after its answer). A
+search reads its namespaces' gap from Postgres instead
 ([search](storage-authority.md#search)), and its overlay's cap and wait count every owed
 delivery of the gap.
 
@@ -2469,7 +2468,13 @@ carry its head's label:
   as below.
 - A worker that writes `loom.memory` rows through a memory op (the profile fold, the
   structured profile) leaves out a row that carries removals, since the op stores none of
-  them.
+  them. Both read their sources without such a row or a labelled one
+  (`profile_sources.CURRENT_FACTS`), and the structured profile's digest and count, its
+  tags and the status `profile.structured` answers, take in the same facts. Every reader
+  of the namespace reads each of them, so the status is the same whatever its caller is
+  served, and the profile row's tags count no fact hidden from a reader of the row. The
+  digest's scan reads the namespace's facts by its name, those a removal hides too, so
+  `profile.structured` holds its store figures back (`request_work.withhold_store_parts`).
 
 Reads of a `carries_removals` table take the label condition, as reads of a labelled table
 do. A thread title or an entity summary whose removals hide it from the reader is not
