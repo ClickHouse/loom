@@ -8141,19 +8141,20 @@ type CuratorFlagged struct {
 
 // CuratorLastPass is a model used by Loom operations.
 type CuratorLastPass struct {
-	Maintenance *map[string]int64         `json:"maintenance,omitempty"`
-	RunID       string                    `json:"run_id"`
-	StartedAt   string                    `json:"started_at"`
-	Status      string                    `json:"status"`
-	Outcome     string                    `json:"outcome"`
-	DurationMs  int64                     `json:"duration_ms"`
-	Mode        string                    `json:"mode"`
-	Counts      *map[string]int64         `json:"counts,omitempty"`
-	Model       *string                   `json:"model,omitempty"`
-	LLMCalls    *int64                    `json:"llm_calls,omitempty"`
-	SpendUsd    *float64                  `json:"spend_usd,omitempty"`
-	Questions   *[]CuratorQuestionCount   `json:"questions,omitempty"`
-	Corrections *[]CuratorCorrectionCount `json:"corrections,omitempty"`
+	Maintenance    *map[string]int64         `json:"maintenance,omitempty"`
+	RunID          string                    `json:"run_id"`
+	StartedAt      string                    `json:"started_at"`
+	Status         string                    `json:"status"`
+	Outcome        string                    `json:"outcome"`
+	DurationMs     int64                     `json:"duration_ms"`
+	Mode           string                    `json:"mode"`
+	Counts         *map[string]int64         `json:"counts,omitempty"`
+	Model          *string                   `json:"model,omitempty"`
+	LLMCalls       *int64                    `json:"llm_calls,omitempty"`
+	SpendUsd       *float64                  `json:"spend_usd,omitempty"`
+	Questions      *[]CuratorQuestionCount   `json:"questions,omitempty"`
+	Corrections    *[]CuratorCorrectionCount `json:"corrections,omitempty"`
+	CountsWithheld *bool                     `json:"counts_withheld,omitempty"`
 }
 
 // CuratorLastReminder is a model used by Loom operations.
@@ -8285,15 +8286,16 @@ type CuratorReports struct {
 
 // CuratorRequest is a model used by Loom operations.
 type CuratorRequest struct {
-	RequestID  string            `json:"request_id"`
-	State      string            `json:"state"`
-	FiledAt    string            `json:"filed_at"`
-	Asked      *int64            `json:"asked,omitempty"`
-	Answered   *int64            `json:"answered,omitempty"`
-	Calls      *int64            `json:"calls,omitempty"`
-	Usd        Optional[float64] `json:"usd,omitempty"`
-	Model      *string           `json:"model,omitempty"`
-	ModelTitle *string           `json:"model_title,omitempty"`
+	RequestID      string            `json:"request_id"`
+	State          string            `json:"state"`
+	FiledAt        string            `json:"filed_at"`
+	Asked          *int64            `json:"asked,omitempty"`
+	Answered       *int64            `json:"answered,omitempty"`
+	Calls          *int64            `json:"calls,omitempty"`
+	Usd            Optional[float64] `json:"usd,omitempty"`
+	Model          *string           `json:"model,omitempty"`
+	ModelTitle     *string           `json:"model_title,omitempty"`
+	CountsWithheld *bool             `json:"counts_withheld,omitempty"`
 }
 
 // CuratorSetup is a model used by Loom operations.

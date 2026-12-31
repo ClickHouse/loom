@@ -48932,6 +48932,8 @@ pub struct CuratorLastPass {
     pub questions: Vec<CuratorQuestionCount>,
     #[serde(default = "default_curator_last_pass_corrections")]
     pub corrections: Vec<CuratorCorrectionCount>,
+    #[serde(default = "default_curator_last_pass_counts_withheld")]
+    pub counts_withheld: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49163,6 +49165,8 @@ pub struct CuratorRequest {
     pub model: String,
     #[serde(default = "default_curator_request_model_title")]
     pub model_title: String,
+    #[serde(default = "default_curator_request_counts_withheld")]
+    pub counts_withheld: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

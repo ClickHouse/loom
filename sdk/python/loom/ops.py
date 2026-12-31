@@ -20254,6 +20254,7 @@ class CuratorLastPass(TypedDict, total=False):
     spend_usd: NotRequired[float]
     questions: NotRequired[list["CuratorQuestionCount"]]
     corrections: NotRequired[list["CuratorCorrectionCount"]]
+    counts_withheld: NotRequired[bool]
 
 
 class CuratorQuestionCount(TypedDict, total=False):
@@ -20443,6 +20444,7 @@ class CuratorRequest(TypedDict, total=False):
     usd: NotRequired[Optional[float]]
     model: NotRequired[str]
     model_title: NotRequired[str]
+    counts_withheld: NotRequired[bool]
 
 
 class CuratorBudget(TypedDict, total=False):

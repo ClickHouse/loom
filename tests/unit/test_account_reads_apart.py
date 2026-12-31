@@ -51,7 +51,15 @@ from server.knowledge.store import person_addresses
 from server.observability.event_args import request_work_columns
 from server.settings import settings
 from server.transport.http import server_timing_header
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read, run
+from tests.unit.clickhouse_local import (
+    CLICKHOUSE,
+    NEWER_CAPITAL,
+    NEWER_CAPITAL_LOWERED,
+    assert_folds_apart,
+    ddl,
+    rows_read,
+    run,
+)
 
 ORG = "o"
 # A governed write's read of the stored rows, which the unit suite's fakes stand in for.
@@ -698,3 +706,40 @@ async def test_a_postgres_grant_page_counts_its_grant_reads(
         await grants_repo.people_page(ORG, "mine", after=None, limit=10, held={})
     assert counted == {"subjects": True, "accounts": False, "page": True}
     assert bag.pg_statements == 2
+
+
+async def _admins_principal_check() -> Any:
+    """An administrator of `mine` asking whether an address spelled with U+A7DC names a
+    Loom principal."""
+    return await aliases.held_by_loom_principal(
+        ORG, f"{NEWER_CAPITAL}box@example.com", namespaces=["mine"]
+    )
+
+
+async def test_a_postgres_administrators_account_fold_counts_no_work_on_the_request(
+    worlds: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority an administrator's check reads the grants of its
+    namespaces with the ledger in one counted statement; the registry's head then reads
+    back an account stored with U+019B, which `str.lower()` keeps apart from the address,
+    and a statement of its own folds it with `lowerUTF8`, as private work. The request
+    counts the first statement alone, and both are sent. Fails when the account fold
+    counts on the request: whether it runs depends on other principals' accounts."""
+    from server.core import mode_steps, pg_grants
+
+    assert_folds_apart()
+
+    async def fetch_rows(sql: str, *_: Any) -> list[dict[str, Any]]:
+        request_work.note_pg_statement(1.0)
+        if "loom.namespace_grants" in sql:
+            return []
+        account = f"{NEWER_CAPITAL_LOWERED}box@example.com"
+        return [{"owner_email": account, "contact_email": "", "verified": False}]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
+    monkeypatch.setattr(mode_steps, "_passed", {pg_grants.STEP, pg_sso_links.STEP})
+    alone, crowded = await _apart(monkeypatch, worlds, _admins_principal_check)
+    assert crowded.answer is True
+    assert crowded.work[0] == 1
+    assert crowded.comments == [TAG, OP]
