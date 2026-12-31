@@ -2215,8 +2215,21 @@ async def test_a_retirement_clears_the_winners_flag_against_the_retired_row(
         params={"org": org},
     )
     assert [r["status"] for r in status] == ["active"]
-    (acted,) = await _audit(ch, org, "memory.conflict_resolver")
-    assert [(p["action"], p.get("flag_cleared")) for p in acted["pairs"]] == [("retire", True)]
+    # Both flagged rows can run together. If the older row finishes first, it
+    # explains why it left the pair open before the winner retires it.
+    events = await _audit(ch, org, "memory.conflict_resolver")
+    by_id = {event["memory_id"]: event["pairs"] for event in events}
+    assert len(by_id) == len(events)
+    loser_id = after["office_city"]["id"]
+    assert by_id.keys() <= {winner["id"], loser_id}
+    (retirement,) = by_id[winner["id"]]
+    assert retirement["peer_id"] == loser_id
+    assert retirement["action"] == "retire" and retirement["flag_cleared"] is True
+    if loser_id in by_id:
+        (reverse,) = by_id[loser_id]
+        assert reverse["peer_id"] == winner["id"]
+        assert reverse["action"] == "nothing" and reverse["reason"] == "low_confidence"
+        assert "flag_cleared" not in reverse
 
 
 @pytest.mark.parametrize("cut_times", [1, 2])
