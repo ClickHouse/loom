@@ -10,6 +10,7 @@ import difflib
 import itertools
 import json
 import logging
+import math
 import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, Literal, get_args
@@ -2757,6 +2758,21 @@ class ModelCallDeferred(ModelCallRefused):
     status_code = 503
 
 
+class EmbeddingRouteHeld(ModelCallDeferred):
+    """503 — an org's embedding route did not serve a call that carries its stored text,
+    and the route's fallback to the deployment's embedding provider is off, so nothing was
+    sent: the route is held by a platform admin, not verified for the deployment's
+    embedding model, failing or not answering, or the call also carries text of a
+    namespace outside the route's scope. Retry after `retry_after_s`. A background job
+    leaves that work for as long, no attempt spent; a search's query is never held."""
+
+    code = "EMBEDDING_ROUTE_HELD"
+    status_code = 503
+
+    def __init__(self, message: str, *, hold_s: float) -> None:
+        super().__init__(message, retry_after_s=max(1, math.ceil(hold_s)), hold_s=hold_s)
+
+
 class ModelEndpointInsecure(ModelCallRefused):
     """503 — a model call for a restricted scope named a plain-HTTP or keyless endpoint
     whose host is neither loopback nor listed with a reason in
@@ -3537,6 +3553,7 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "ERASURE_RUNNING": ("capacity", True),
     "IDEMPOTENT_IN_PROGRESS": ("capacity", True),
     "MODEL_CALL_DEFERRED": ("capacity", True),
+    "EMBEDDING_ROUTE_HELD": ("capacity", True),
     "MODEL_CHANGE_IN_PROGRESS": ("capacity", True),
     "CONFIG_DRIFT": ("capacity", True),
     "IDEMPOTENT_TAKEN_OVER": ("capacity", True),

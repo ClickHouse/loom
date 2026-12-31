@@ -4277,6 +4277,67 @@
           "type": "number",
           "description": "Seconds an embedding call and its retries may take before it fails PROVIDER_UNAVAILABLE; an attempt in flight keeps the embedder's own request timeout (http_client_timeout_s, or llm_request_timeout_s on Bedrock)."
         },
+        "embedding_route_allow_loopback_http": {
+          "default": false,
+          "type": "boolean",
+          "description": "True lets a platform admin admit a loopback host (a range inside 127.0.0.0/8) for one org's embedding route, reached over plain http: for development and the integration suite only."
+        },
+        "embedding_route_breaker_failures": {
+          "default": 3,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Failed calls in a row that open an embedding route's breaker in a process: nothing is sent to the route while it is open."
+        },
+        "embedding_route_breaker_open_s": {
+          "default": 30.0,
+          "maximum": 3600,
+          "minimum": 1,
+          "type": "number",
+          "description": "Seconds an embedding route's breaker stays open before one call tries the route again."
+        },
+        "embedding_route_connect_timeout_s": {
+          "default": 1.0,
+          "exclusiveMinimum": 0,
+          "maximum": 60,
+          "type": "number",
+          "description": "Seconds an embedding route's connection has to open."
+        },
+        "embedding_route_job_timeout_s": {
+          "default": 30.0,
+          "exclusiveMinimum": 0,
+          "maximum": 600,
+          "type": "number",
+          "description": "Seconds a background job's call to an embedding route may take, with no retry."
+        },
+        "embedding_route_max_concurrency": {
+          "default": 32,
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The most calls at once one Loom process sends an org's embedding route; an org admin picks its route's own number from 1 to this."
+        },
+        "embedding_route_min_cosine": {
+          "default": 0.99,
+          "maximum": 1.0,
+          "minimum": 0.5,
+          "type": "number",
+          "description": "An org's embedding route (org.set_embedding_endpoint, docs/architecture/ embedding-routes.md): the least cosine each verification canary's vector from the org's endpoint must reach against the deployment embedder's vector of the same text."
+        },
+        "embedding_route_request_timeout_s": {
+          "default": 10.0,
+          "exclusiveMinimum": 0,
+          "maximum": 120,
+          "type": "number",
+          "description": "Seconds a request's call to an embedding route may take, with no retry."
+        },
+        "embedding_route_scope_refresh_s": {
+          "default": 30.0,
+          "maximum": 300,
+          "minimum": 1,
+          "type": "number",
+          "description": "Seconds a process keeps its copy of which namespaces of a routed org the route may carry (repositories, restricted and labelled namespaces are left out); a namespace newly made one of those leaves the route's scope in another process within it."
+        },
         "embedding_send_dimensions": {
           "default": false,
           "type": "boolean",
