@@ -87,7 +87,6 @@ from server.erasure.domain.ledger_sql import (
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, scope_and
 from server.memory.domain.delete_marks import TRACE_BODY_SQL
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
-from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.past_time import CHANGE_LIVE_STATUSES, LadderVersion, Turn
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
@@ -96,7 +95,13 @@ from server.memory.store import pg_memory
 from server.memory.store import refusals as refusal_store
 from server.memory.store.reads import SERVED_ROWS
 from server.memory.store.rows import MemoryRow, _hydrate
-from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, INDEX_SET_CAP, SERVED_VALUE
+from server.memory.store.sql import (
+    _MEMORY_FINAL_PROJECTION,
+    INDEX_SET_CAP,
+    SERVED_VALUE,
+    unfenced_extractor_sql,
+    unfenced_user_sql,
+)
 
 # not a setting: the most versions of one key under one name the rule walks, so twice that
 # for a key the target and its shadow both hold; a key with more under a name is reported
@@ -920,21 +925,21 @@ def fenced_and(
     users: Sequence[str], params: dict[str, Any], *, label: LabelScope, namespace: str
 ) -> str:
     """The predicate that leaves out what the fence of a user erasure drops
-    (`app.past_time.Fence.drops`): the versions of `users`, lowercased, and every key of
-    the namespace that holds a version a consolidation wrote, which may hold any user's
-    text, whatever version a reader may see. Its parameters are set in `params`, which
-    name the org; the namespace is the caller's `/*key*/`, the names alone of its label
-    condition (`label_scope.fill`), less the kept sets of `label`, the request's label
-    scope of `namespace`, that the request does not read (`label_scope.unkept_and`): the
-    read by key judges the versions it read, which leave out another person's kept
-    versions, so a consolidated one of those drops no key here either. Empty for no
-    user, which binds none of those parameters."""
+    (`app.past_time.Fence.drops`): the versions of `users`, lowercased
+    (`sql.unfenced_user_sql`), and every key of the namespace that holds a version a
+    consolidation wrote, which may hold any user's text, whatever version a reader may
+    see. Its parameters are set in `params`, which name the org; the namespace is the
+    caller's `/*key*/`, the names alone of its label condition (`label_scope.fill`), less
+    the kept sets of `label`, the request's label scope of `namespace`, that the request
+    does not read (`label_scope.unkept_and`): the read by key judges the versions it read,
+    which leave out another person's kept versions, so a consolidated one of those drops
+    no key here either. Empty for no user, which binds none of those parameters."""
     if not users:
         return ""
     params["fenced"] = list(users)
     unkept = label_scope.unkept_and(label, namespace, params, table="loom.memory_versions")
     return f"""
-          AND lower(user_id) NOT IN {{fenced:Array(String)}}
+          AND {unfenced_user_sql("fenced")}
           AND ({_KEY_COLS}) NOT IN (
               SELECT {_KEY_COLS}
               FROM loom.memory_versions
@@ -944,14 +949,13 @@ def fenced_and(
 
 def extractor_fenced_and(fenced: bool, params: dict[str, Any]) -> str:
     """The predicate that leaves out what the fence of a speaker erasure drops
-    (`app.past_time.Fence.drops`): the keys the decision extractor writes, under its agent
-    with no user and no session. Its parameter is set in `params`. Empty when `fenced` is
-    false."""
+    (`app.past_time.Fence.drops`): the keys the decision extractor writes
+    (`sql.unfenced_extractor_sql`). Its parameter is set in `params`. Empty when `fenced`
+    is false."""
     if not fenced:
         return ""
-    params["fenced_agent"] = EXTRACTOR_AGENT
-    return """
-          AND NOT (agent = {fenced_agent:String} AND user_id = '-' AND session_id = '-')"""
+    return f"""
+          AND {unfenced_extractor_sql("agent", params)}"""
 
 
 def _state(tested: Iterable[str]) -> str:

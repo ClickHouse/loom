@@ -2045,7 +2045,10 @@ The other labelled tables follow the same placement:
   `PROJECTION_BEHIND` past the wait. A request whose condition leaves out no row of the
   namespace reads the conflict rows alone and keeps its figures: no conflict row carries
   a label or is stored in a derived shadow, so every viewer of the namespace reads every
-  row that read takes.
+  row that read takes. The conflict read also leaves out the records of a user an
+  unfinished erasure names, under any condition: while the erasure ledger holds such a
+  user, the statement judges both records of every row the same way, those of that user
+  left out ([typed records](../features/memory/writing.md#typed-records)).
 - The session brief listing takes each brief's newest version, then the condition on it;
   a get, a delete and a close read a hidden brief as missing. A save reads the newest
   version whatever the caller may see (`held_current`), so it continues the revision
@@ -4576,6 +4579,15 @@ entry is not served, is listed by its address alone, with no title and no upstre
 a mirrored copy is. A claim names no upstream id for such an entry, so an assigned
 source's worker fetches and uploads that document each turn and is answered `unchanged`
 ([document sources](document-sources.md#a-sources-exclusion-list)).
+
+A `document` rule of a source whose copies live in its namespace
+(`knowledge.source.set_rules`) resolves its address under the caller's label scope, its
+store figures held back first: a copy whose newest row the scope leaves out is no
+document, so the rule is refused with 422 `BAD_CONFIG`, reason `unknown_document`, with
+the message, statements and figures of a rule on an address that holds nothing, before
+any copy is counted, sampled or deleted (`sources.document_addresses_in` with `scope`,
+through `documents.label_hidden`). Every later read of the call is at an address the
+caller reads ([exclusion rules](source-governance.md#exclusion-rules)).
 
 A read that adds a served row's trust, review or date fields from its key's current head
 reads that head under the request's condition (`reads.guidance_heads` and
