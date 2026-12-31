@@ -882,9 +882,10 @@ next save from a person or an agent, whose write grant can be checked.
 
 When a link is made, every open mark of the replaced document closes as `replaced`, in the
 writer's name, and in its history (`knowledge.inspect`) the close's `replaced_by` names the
-replacing document as you may know of it. While a live document replaces it, no new mark
-opens on it. The replaced document stays live and searchable, and a read says what
-replaces it:
+replacing document as you may know of it. The close names that writer (`by`, `by_kind`,
+`by_channel`) only when `replaced_by` is `readable: true`, a document you can read;
+otherwise all three are empty. While a live document replaces it, no new mark opens on
+it. The replaced document stays live and searchable, and a read says what replaces it:
 
 - A search hit carries `replaced_by` (`readable`, and for a document you can read its
   `namespace`, `source_uri` and `title`), ranks below its peers as a stale section does,
@@ -1313,11 +1314,12 @@ With `source_uri` the checks cover that one document, and `anchor_precision_low`
 judged.
 
 Each repository in `repositories` carries `precision`: the closed code marks of the last
-30 days by channel, state, change kind, definition kind and who closed them, each with
-the closes by a text change and by a confirm and the ratio of the two (null under 10),
-apart from text changes that changed no visible word, marks whose code returned and
-other closes; the confirms by a person and by an agent; and the marks open for longer
-than the window, which never close and so are never judged.
+30 days by channel, state, change kind, definition kind and who closed them (a
+`replaced` close counts under no closer), each with the closes by a text change and by
+a confirm and the ratio of the two (null under 10), apart from text changes that
+changed no visible word, marks whose code returned and other closes; the confirms by a
+person and by an agent; and the marks open for longer than the window, which never close
+and so are never judged.
 
 The dashboard's document card lists the checks under **Anchors and links**, each place
 by document and section.

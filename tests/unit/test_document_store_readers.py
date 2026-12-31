@@ -346,6 +346,7 @@ APPLIES = frozenset(
         "knowledge.app.document_reads.readable_heads",
         "knowledge.app.document_reads.run_checked_list",
         "knowledge.app.document_reads.served_chunks",
+        "knowledge.app.document_reads.stored_apart",
         "knowledge.app.document_state.head_states",
         "knowledge.app.draft_citations._documents",
         "knowledge.app.download_routes._download",
@@ -386,7 +387,6 @@ APPLIES = frozenset(
         "knowledge.app.links_read._dependants",
         "knowledge.app.links_read._judged_replacers",
         "knowledge.app.links_read._named",
-        "knowledge.app.links_read._readable_rows",
         "knowledge.app.links_read.named_sources",
         "knowledge.app.links_read.serve",
         "knowledge.app.list_directory.list_directory",
@@ -398,6 +398,7 @@ APPLIES = frozenset(
         "knowledge.app.query._live_versions",
         "knowledge.app.report_counts._held",
         "knowledge.app.report_refs.revisions_now",
+        "knowledge.app.resting_documents._known_resting",
         "knowledge.app.resting_documents.resting_documents",
         "knowledge.app.search._held_where",
         "knowledge.app.search._where",
@@ -489,6 +490,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.decision_mining._discover": "writer",
     "knowledge.app.decision_mining._heads": "writer",
     "knowledge.app.decision_mining._pend": "writer",
+    # the documents of its sources stored in a home's derived shadow alone, which take no
+    # row and are never mined: the pass's outcome counts them
+    "knowledge.app.decision_mining._stored_apart": "count",
     # a facet count's check that the committed head of one copy of each admitted access
     # list still carries that list, read in the list's mirror
     "knowledge.app.facet_reads._committed": "mirror",
@@ -520,6 +524,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.document_reads.document_counts_by_writer": "count",
     "knowledge.app.document_reads.document_tally": "count",
     "knowledge.app.document_reads.has_shared_document": "count",
+    # which of the addresses its caller's drafts cite the label condition leaves out
+    "knowledge.app.document_reads.hidden_by_label": "count",
     "knowledge.app.document_reads.note_documents": "audit note",
     "knowledge.app.document_reads.own_document_counts": "count",
     "knowledge.app.document_reads.shared_document_count": "count",
@@ -654,6 +660,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the items a source and another registration of its tenant both hold, after a turn
     "knowledge.app.overlap._counted": "count",
     "knowledge.app.pg_serving.stale": "retirement and sync",
+    "knowledge.app.recording_summaries._link": "retirement and sync",
     "knowledge.app.recording_summaries._lost_turns": "retirement and sync",
     "knowledge.app.restore._claimed": "writer",
     "knowledge.app.restore._served_row": "writer",
@@ -747,7 +754,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._delete_stored": "writer",
     "knowledge.app.writes._duplicate_chunks": "writer",
     "knowledge.app.writes._duplicate_of": "writer",
-    "knowledge.app.writes._head_after_removing_unserved": "writer",
+    "knowledge.app.writes._heads_above": "writer",
     "knowledge.app.writes._heads_left_out": "writer",
     "knowledge.app.writes._live_versions": "writer",
     "knowledge.app.writes._over_unserved": "writer",
@@ -755,6 +762,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._publish_under_claim": "writer",
     "knowledge.app.writes._rebuild": "writer",
     "knowledge.app.writes._remove_document": "writer",
+    "knowledge.app.writes._remove_landed_over": "writer",
     "knowledge.app.writes._replaced_now": "writer",
     "knowledge.app.writes._retire_late_chunks": "writer",
     "knowledge.app.writes._retire_leftovers": "writer",
@@ -767,7 +775,6 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes.head_refusal": "writer",
     "knowledge.app.writes.prepare_text": "writer",
     "knowledge.app.writes.refuse_unserved_held": "writer",
-    "knowledge.app.writes.unpublished_head": "writer",
     "knowledge.workers.pg_delivery._read_backlog": "count",
     "knowledge.workers.pg_retention_sweep.sweeps": "count",
 }

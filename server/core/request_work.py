@@ -458,6 +458,17 @@ def current() -> RequestWork | None:
     return None if codes_only() else _current.get()
 
 
+def mark_answered_unverified() -> None:
+    """Mark the request's answer the server's (`answered_unverified`) on the bag bound to
+    this context, whatever private work hides it (`current`), for a block that keeps the
+    mark of a check it could not verify (`fail_closed.keeping_unverified`): the mark is an
+    authorization outcome the ledger row's `status_class` reads, not a diagnostic. Nothing
+    outside a request."""
+    bag = _current.get()
+    if bag is not None:
+        bag.answered_unverified = True
+
+
 # Whether a read the running access check needs failed, so it carried on as if the read
 # found nothing. Per task, unlike the bag: `server.auth.fail_closed` reads and resets it
 # around each check. Kept here so a read below the auth layer notes one too.
@@ -1364,20 +1375,22 @@ async def withhold_store_parts_under(org: str, scope: label_scope.LabelScope) ->
     """Hold the request's store figures back for a read of `org` at keys, ids or a
     block's identity, or a scan of a namespace (a list, a count, a search leg), under
     `scope`, decided by the scope and the org before the read, whatever it finds. A read
-    whose condition reads a label column (`LabelScope.reads_labels`) prunes by the names
-    alone and applies the condition after the merge, so the rows and bytes it reads grow
-    with a row its caller is not served, at the key or in the namespace, a version of
-    another label set in the shadow; `Server-Timing` and the ledger row would tell that
-    row from no row: it holds them back (`withhold_store_parts`). Any other read, under
-    the plain filter of its targets, over a derived shadow's own name, which keeps every
-    row there, or with a write's own-writer clause, which reads every shadow, holds them
-    back where the org may hold a labelled row (`withhold_store_parts_in`). The plain
-    filter names no shadow, but a table sorts by namespace name, so once its parts
-    merge, a granule at the edge of a namespace's rows can hold rows of a derived shadow
-    sorted beside it, and a read at a key or a scan there reads them too, their values'
-    bytes included, whatever key it asks: no condition prunes inside a granule. The org
-    check covers every shadow, beside whichever namespace it sorts. An org that holds no
-    labelled row holds no shadow row, and its reads keep their figures."""
+    whose condition reads a label column (`LabelScope.reads_labels`) applies the
+    condition after the merge: its skip indexes can prune a granule that holds only rows
+    the condition leaves out, but a granule that also holds a row it may admit is read
+    whole, so the rows and bytes it reads grow with a row its caller is not served, at
+    the key or in the namespace, a version of another label set in the shadow;
+    `Server-Timing` and the ledger row would tell that row from no row: it holds them
+    back (`withhold_store_parts`). Any other read, under the plain filter of its
+    targets, over a derived shadow's own name, which keeps every row there, or with a
+    write's own-writer clause, which reads every shadow, holds them back where the org
+    may hold a labelled row (`withhold_store_parts_in`). The plain filter names no
+    shadow, but a table sorts by namespace name, so once its parts merge, a granule at
+    the edge of a namespace's rows can hold rows of a derived shadow sorted beside it,
+    and a read at a key or a scan there reads them too, their values' bytes included,
+    whatever key it asks: no condition prunes inside a granule. The org check covers
+    every shadow, beside whichever namespace it sorts. An org that holds no labelled row
+    holds no shadow row, and its reads keep their figures."""
     if scope.reads_labels:
         withhold_store_parts()
     else:
@@ -1398,6 +1411,26 @@ def store_parts_withheld() -> bool:
     return any(
         b is not None and b.store_parts_withheld for b in (_current.get(), _http_owner.get())
     )
+
+
+async def decided_scope(org: str, targets: Iterable[str] | None) -> label_scope.LabelScope:
+    """The current request's label scope over `targets` (`label_scope.scope`), for a read
+    that takes the rows under its names and applies its condition to them after, its store
+    figures decided by that scope first, whatever the read finds
+    (`withhold_store_parts_under`)."""
+    scope = await label_scope.scope(org, targets)
+    await withhold_store_parts_under(org, scope)
+    return scope
+
+
+async def decided_terms(
+    params: dict[str, Any], *, org: str, targets: Iterable[str] | None
+) -> tuple[str, str]:
+    """The whole condition and the names alone of the current request's label scope over
+    `targets`, as `label_scope.terms` renders them, the request's store figures decided by
+    that scope first (`decided_scope`)."""
+    scope = await decided_scope(org, targets)
+    return label_scope.namespaces_sql(scope, params), label_scope.key_sql(scope, params)
 
 
 def mirror_marked() -> bool:

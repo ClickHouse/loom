@@ -54,6 +54,7 @@ beforeEach(() => {
     admitted_host: "",
     admitted_private: false,
     note: "",
+    generation: 0,
     updated_by: "",
     updated_at: null,
   }));

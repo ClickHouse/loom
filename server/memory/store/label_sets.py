@@ -225,6 +225,9 @@ CARRYING_TABLES: Final = frozenset(
         *label_scope.DEPENDENT_TABLES,
         *label_scope.CARRYING_DERIVED,
         "loom.document_drafts",
+        # Held values go with their document at erasure. Each keeps the removals of
+        # the version whose screening decision it records, even after a later write.
+        "loom.knowledge_held_items",
     }
 )
 

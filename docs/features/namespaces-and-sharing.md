@@ -1078,6 +1078,11 @@ $ loom copy-rule schedule runbooks --namespace team-support --off
   A paused rule keeps its schedule and makes no run until it is enabled.
 - A scheduled run only proposes, as the owner's own run does. An administrator of the
   destination other than the owner accepts or rejects each proposal.
+- A scheduled run reads the source as the owner reads it when the run starts: it counts and
+  copies no memory the owner is not served then. A run is refused with `owner_lost_access`
+  once the owner no longer reads the source or writes the destination, or no longer reads
+  every namespace the default label of either names. A run a service account asks for also
+  leaves out the memories its label scope leaves out (a removal that lapsed for it).
 - `--every` and `schedule_hours` take 1 to 720 hours, and the dashboard takes the same
   range, 1 hour to 30 days.
 - `memory.copy_rule.list`, `loom copy-rule list` and the rule's row in the dashboard show
@@ -1855,13 +1860,13 @@ addresses it.
 An item carries numbers from three records, each with its own denominator, and none of
 them is derived from another:
 
-| Number                                            | What it proves                                                                                                     | What it does not                                                               | A share of                                                        |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
-| `served_count`, `served_agents`, `last_served_at` | A retrieval read returned a live copy of the key in the window (the daily served rows).                            | That any reader used it.                                                       | `served_total`: every served read of the namespace in the window. |
-| `runs`                                            | That many distinct runs were served the key in the window (the [read receipts](../architecture/read-receipts.md)). | That a run used the key.                                                       | The runs that read the key under a run label; `runs` is exact.    |
-| `grades` (`pass`, `fail`, `ungraded`)             | The grade of each readable run, as stored when the call is made.                                                   | That the key caused a pass or a failure: a grade is its run's, not the item's. | `runs_readable`, which the three grades sum to.                   |
-| `used_count`                                      | A client reported using this row.                                                                                  | That the row was right.                                                        | The row's own reports over all time, not the window, not the key. |
-| `harm_count`                                      | A client reported harm from this row.                                                                              | That the report was reviewed.                                                  | The row's own reports over all time, not the window, not the key. |
+| Number                                            | What it proves                                                                                                      | What it does not                                                               | A share of                                                                                   |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| `served_count`, `served_agents`, `last_served_at` | A retrieval read returned a live copy of the key stored under the row's name in the window (the daily served rows). | That any reader used it.                                                       | `served_total`: every served read in the window of the namespace's rows the caller may read. |
+| `runs`                                            | That many distinct runs were served the key in the window (the [read receipts](../architecture/read-receipts.md)).  | That a run used the key.                                                       | The runs that read the key under a run label; `runs` is exact.                               |
+| `grades` (`pass`, `fail`, `ungraded`)             | The grade of each readable run, as stored when the call is made.                                                    | That the key caused a pass or a failure: a grade is its run's, not the item's. | `runs_readable`, which the three grades sum to.                                              |
+| `used_count`                                      | A client reported using this row.                                                                                   | That the row was right.                                                        | The row's own reports over all time, not the window, not the key.                            |
+| `harm_count`                                      | A client reported harm from this row.                                                                               | That the report was reviewed.                                                  | The row's own reports over all time, not the window, not the key.                            |
 
 A run counts when a read receipt of the key carries its label. A read under no run, a
 read under an MCP session's own run and a read by an inspecting client (the dashboard,
@@ -1870,7 +1875,8 @@ the key's runs whose run rows were looked for, at most 50 a key, and `runs_sampl
 true when it is less than `runs`. `runs_readable` is the examined runs that have a run
 row in this namespace: a run stored in another namespace is examined, is not readable and
 takes no grade, and the answer names no run. The live copies of a key share the five run
-numbers, as they share `served_count`. An entry carries none.
+numbers, its copies in the derived shadow too: a read receipt names the namespace and the
+key, not the copy. An entry carries none.
 
 `runs_evidence` says whether the run numbers could be read: `recorded` (the deployment
 records read receipts, `read_receipts_enabled`, and the read answered: a key no run was
@@ -1880,7 +1886,8 @@ read failed or took more than 2 seconds; the rest of the answer is whole and the
 response's `degraded` list says so).
 Unless it is `recorded`, the five run numbers of every item are `null`, never 0 or
 `false`. `graded_covers` repeats on every answer what a grade covers, as `served_covers`
-does for the served count. `served_recorded` is true exactly when `served_total` is above 0. Nothing but the served reads orders the list.
+does for the served count. `served_recorded` is true when `served_total` is above 0 or
+could not be read. Nothing but the served reads orders the list.
 
 #### Reviews in the worklist
 
@@ -2466,7 +2473,11 @@ to a missing-knowledge report that still wait for review: a candidate that is pe
 and holds its text. A decided draft is not listed, and neither is one whose text an
 erasure blanked. It is listed to an admin of the namespace (`listing_role: admin`), the
 role that reads a draft. A writer or a viewer gets the kind in `not_listed` with
-`cause: role`, and learns neither a draft nor a count.
+`cause: role`, and learns neither a draft nor a count. An entry names no document and
+holds no text, so an admin whose label condition leaves out the document a draft cites
+is listed its entry too: `learnings.list` leaves that draft out for them, and
+`learnings.review` answers 404
+([the candidate](../architecture/curator.md#the-candidate)).
 
 Each one is an entry: `target_kind` is `memory`, `target_key` and `label` the key the
 answer would be written under, `ref` the candidate's id, which `learnings.review` takes,
@@ -2577,12 +2588,14 @@ a viewer gets the kind in `not_listed` with `cause: role`.
 
 Each version is one entry: `target_kind` is `extractor`, `target_key` and `ref` are
 `<source>/<id>@<version>`, `agent` is `-` and `revision` is the version. `state` says why
-it waits: `too_few_labels`, `below_floor`, or `undecided` when it has enough labels and
-neither passes nor falls below the floor. `label` names the source, the extractor and the
-correct labels that would promote it, or says that no number would and the rule must
-change. `waiting_since` is when the source's profile was last applied, or when the source
-was added for a profile never applied. The entries are ordered by source and extractor;
-`total` is exact and `capped` is never set.
+it waits, the version's verdict: `below_floor`, or `undecided` when it has too few labels
+or neither passes nor falls below the floor. `label` names the source and the extractor
+and what settles the version, or says that no number of correct labels would at this
+floor. Neither answers a count of the version's labels, which would count samples an admin
+may not read: an admin's own counts are on Review queue → Link audits. `waiting_since` is
+when the source's profile was last applied, or when the source was added for a profile
+never applied. The entries are ordered by source and extractor; `total` is exact and
+`capped` is never set.
 
 A version leaves the kind when its labels pass it (`settle_op: knowledge.links.audit`,
 `settle_role: admin`), labelled on the dashboard's Review queue → Link audits, or when the
@@ -2751,7 +2764,9 @@ The kind is listed to a writer of the namespace (`listing_role: writer`), by the
 corrections, and a writer the ones that writer's own principal opened. A writer whose
 call names no principal, or whose principal is spelled as a pipeline's actor, gets a
 total of 0. A viewer gets the kind in `not_listed` with `cause: role`, and learns neither
-a correction nor a count.
+a correction nor a count. A writer's read counts in no figure of the request, since it
+reads other people's corrections too
+([who reads a correction](../architecture/corrections.md#who-reads-a-correction)).
 
 Each one is an entry: `target_kind` is `correction`, `target_key` and `ref` the
 correction's id, `agent` `-` and `revision` null. `state` is `interrupted` for a
@@ -2836,8 +2851,13 @@ and neither is a row whose verification was revoked.
 Inside a kind of memory rows the order is `served_count`, most first, then the oldest
 write.
 `served_count` is the number of retrieval reads that returned any live copy of the row's
-key in the namespace over `window_days` UTC days, today included (30 by default, 1 to
-90); the copies of a key share it. `served_agents` is the distinct agents among those
+key stored under the same name as the row, over `window_days` UTC days, today included
+(30 by default, 1 to 90); the copies of a key stored there share it. A labelled row is
+stored in the namespace's derived shadow, so the namespace's own copies of a key and its
+copies in the shadow are counted apart: a person's kept version of one of the namespace's
+rows, which keeps the row's id, counts its own reads and not the row's. A copy the caller
+may not read, and a version the caller reads only through an open publication request, add
+nothing. `served_agents` is the distinct agents among those
 reads and `last_served_at` the newest. The count holds reads by a named agent or
 consumer. It leaves out key lookups (`memory.get`, `memory.bulk_get`, `memory.list`),
 dashboard and assistant reads, evaluation reads (`memory.search` with `auto_touch:
@@ -2845,9 +2865,17 @@ false`, `memory.ask` with `reinforce: false`), benchmark runs and reads that nam
 an agent nor a consumer; the answer says so in `served_covers`. A read returns a proposal
 only when it asks for proposals (`include_proposed`), so a proposal's count is 0 until
 such a read returns it, or a read returns a fact another identity wrote under its key.
-`served_recorded: false` says the namespace recorded no served read in the window: every
-count is 0 and the order is by last write. `used_count` and `harm_count` are the row's
-own all-time totals.
+`served_recorded: false` says no served read of a row the caller may read is recorded in
+the window, or that the answer is `count_only`, which reads none: every count is 0 and the
+order is by last write. `served_total` is read apart from the ranking, within 2 seconds;
+when it cannot be read it is null, the response's `degraded` list names
+`namespace.worklist: served_total_unread`, and `served_recorded` is true, since whether a
+read is recorded is not known; each item's count is still its own. For a caller who may
+read every row of the namespace and none of its derived shadow, `served_total` also counts
+the reads of rows since erased or purged; for any other caller, only those of rows still
+stored, which the sum reads, so that call is held to the larger latency budget of the
+`matched_served_total` shape.
+`used_count` and `harm_count` are the row's own all-time totals.
 
 ```bash
 loom worklist --namespace <ns>                             # each waiting kind's total, reason and settling role

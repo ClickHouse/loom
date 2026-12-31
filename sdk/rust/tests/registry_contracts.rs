@@ -7701,6 +7701,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:deferred_deletions"
     );
     assert_eq!(
+        encoded["hold_counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:hold_counts_withheld"
+    );
+    assert_eq!(
         encoded["retirements"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:retirements"
@@ -16916,6 +16921,11 @@ fn org_set_embedding_endpoint() {
         "org.set_embedding_endpoint:note"
     );
     assert_eq!(
+        encoded["generation"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "org.set_embedding_endpoint:generation"
+    );
+    assert_eq!(
         encoded["updated_by"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "org.set_embedding_endpoint:updated_by"
@@ -17005,6 +17015,11 @@ fn org_embedding_endpoint() {
         encoded["note"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "org.embedding_endpoint:note"
+    );
+    assert_eq!(
+        encoded["generation"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "org.embedding_endpoint:generation"
     );
     assert_eq!(
         encoded["updated_by"],

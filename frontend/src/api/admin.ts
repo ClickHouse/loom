@@ -1413,8 +1413,9 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   residue: Record<string, number>;
   verified_at: string | null;
   /** Every store the saga reached, with what it left; `null` while it runs, without a
-   *  complete census and for a receipt written without it, `[]` for a withheld mirror
-   *  receipt; absent from a server a release behind. */
+   *  complete census, for a receipt written without it and for a session erasure, whose
+   *  receipt holds no count; `[]` for a withheld mirror receipt; absent from a server a
+   *  release behind. */
   copies_reached?: CopyReached[] | null;
   /** For a user erasure: the organization's sources in collections no one can read now
    *  (its present state, no part of the receipt). `null` could not be read; absent from a
@@ -1566,7 +1567,9 @@ export async function getErasureStatus(erasureId: string, opts: RequestOpts = {}
 
 /** Mirrors `server/memory/api/models_crud.py::MemoryClearOutput`. */
 export interface MemoryClearResult {
-  /** Rows tombstoned per table; `loom.memory` is the memories. */
+  /** Rows tombstoned per table; `loom.memory` is the memories. A counted clear names every
+   *  table, 0 rows too; `{}` says the counts are withheld, since the caller's label scope
+   *  leaves out a row of the namespace, and `total` and `locked_skipped` are then 0. */
   rows_affected: Record<string, number>;
   total: number;
   locked_skipped: number;
