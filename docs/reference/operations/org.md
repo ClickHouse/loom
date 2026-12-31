@@ -252,7 +252,9 @@ The org's route: its URL, whether a key is set, its verified spaces and state; n
 | `base_url` | `str` | The endpoint's API root; "" when no route is set. |
 | `has_key` | `bool` | Whether a key is stored; the key itself is never returned. |
 | `fallback_to_deployment` | `bool` |  |
-| `concurrency` | `int` |  |
+| `concurrency` | `int` | Calls at once one Loom process sends the endpoint: the saved number, or the deployment's embedding_route_max_concurrency when that is lower. |
+| `model` | `str` | The model name the endpoint is sent and must answer as, for the deployment's current embedding space; "" while the deployment's embedder takes no route. |
+| `dims` | `int` | The width of the vectors the endpoint must return; 0 while no route can be set. |
 | `spaces` | `list[VerifiedSpace]` | The embedding spaces the endpoint passed verification for. |
 | `state` | `Literal['none', 'verified', 'not_verified', 'failing', 'held', 'gateway_required']` |  |
 | `last_error` | `str` | The last failure in Loom's own words (a status, a kind, a canary's cosine), never the endpoint's text; "" when none. |
@@ -712,7 +714,9 @@ Set, replace or clear (an empty `base_url`) the org's route.
 | `base_url` | `str` | The endpoint's API root; "" when no route is set. |
 | `has_key` | `bool` | Whether a key is stored; the key itself is never returned. |
 | `fallback_to_deployment` | `bool` |  |
-| `concurrency` | `int` |  |
+| `concurrency` | `int` | Calls at once one Loom process sends the endpoint: the saved number, or the deployment's embedding_route_max_concurrency when that is lower. |
+| `model` | `str` | The model name the endpoint is sent and must answer as, for the deployment's current embedding space; "" while the deployment's embedder takes no route. |
+| `dims` | `int` | The width of the vectors the endpoint must return; 0 while no route can be set. |
 | `spaces` | `list[VerifiedSpace]` | The embedding spaces the endpoint passed verification for. |
 | `state` | `Literal['none', 'verified', 'not_verified', 'failing', 'held', 'gateway_required']` |  |
 | `last_error` | `str` | The last failure in Loom's own words (a status, a kind, a canary's cosine), never the endpoint's text; "" when none. |

@@ -13,7 +13,7 @@ import ipaddress
 import json
 import math
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from server.clients.embedding_route import RouteFailure
 from server.core import embedding_routes, secrets_at_rest
@@ -81,6 +81,10 @@ def _deployment_refusal(role: str) -> str:
                 "org's served route stands in for (a content route needs "
                 "LOOM_CONTENT_EMBEDDING_PROVIDER=compatible under the Postgres authority)"
             )
+        try:
+            settings.content_model()
+        except ValueError as e:  # a boot with no content namespaces allows this
+            return str(e)
         if not settings.content_embedding_max_input_tokens:
             return (
                 "the content endpoint states no input limit "
@@ -146,7 +150,8 @@ def _spaces_out(raw: str) -> list[VerifiedSpace]:
 
 def current_space(role: str) -> str:
     """The space a route of `role` must serve now: the deployment's for `served`, the
-    content endpoint's model for `content`; '' when no content endpoint is configured."""
+    content endpoint's model for `content`; '' when no content endpoint is configured or
+    its settings are refused."""
     from server.embedding.embedder import served_space
 
     if role != "content":
@@ -155,7 +160,33 @@ def current_space(role: str) -> str:
         return ""
     from server.embedding.content import content_space
 
-    return content_space(settings.content_model(), settings.content_embedding_base_url)
+    try:
+        model = settings.content_model()
+    except ValueError:  # a boot with no content namespaces allows this; a set says why
+        return ""
+    return content_space(model, settings.content_embedding_base_url)
+
+
+def _serves(role: str) -> tuple[str, int]:
+    """The model name a route of `role` sends its endpoint and the width it must answer,
+    so an org admin can start its server before the first save; ("", 0) while the
+    deployment's embedder takes no route."""
+    from server.embedding.content import content_embedder
+    from server.embedding.embedder import get_embedder, served_refusal
+    from server.embedding.routed import Routable
+
+    if settings.gateway_required() or _deployment_refusal(role):
+        return "", 0
+    if role == "content":
+        embedder: object = content_embedder(settings.content_model())
+    elif served_refusal() is None:
+        embedder = get_embedder()
+    else:
+        return "", 0
+    # Routable: the refusal above leaves out bedrock, gemini and a content model on the
+    # served embedder's prefix.
+    routed = cast(Routable, embedder)
+    return routed.route_model(), routed.dim
 
 
 def health_rows() -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -167,10 +198,7 @@ def health_rows() -> tuple[tuple[str, ...], tuple[str, ...]]:
     failing: list[str] = []
     waiting: list[str] = []
     for route in embedding_route.routes_in_hand():
-        try:
-            current = current_space(route.role)
-        except ValueError:  # content settings Health names as their own problem
-            current = ""
+        current = current_space(route.role)
         if route.error_stored and current not in route.spaces:
             failing.append(f"{route.org} ({route.role})")
         if (
@@ -203,13 +231,19 @@ def _state(row: dict[str, Any]) -> RouteState:
 
 def _output(row: dict[str, Any]) -> OrgEmbeddingEndpointOutput:
     named = bool(row["base_url"])
+    model, dims = _serves(str(row["role"]))
+    # A route saved before the setting was lowered runs at the setting: the number shown,
+    # and the one a Test sends back, is the one each process sends at.
+    concurrency = min(int(row["concurrency"]), settings.embedding_route_max_concurrency)
     return OrgEmbeddingEndpointOutput(
         org=str(row["org"]),
         role=row["role"],
         base_url=str(row["base_url"]),
         has_key=bool(row["key_enc"]),
         fallback_to_deployment=bool(row["fallback"]) and named,
-        concurrency=int(row["concurrency"]) if named else 0,
+        concurrency=concurrency if named else 0,
+        model=model,
+        dims=dims,
         spaces=_spaces_out(str(row["spaces"])) if named else [],
         state=_state(row),
         last_error=str(row["last_error"]),

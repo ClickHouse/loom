@@ -48013,6 +48013,8 @@ class OrgEmbeddingEndpointOutput(TypedDict, total=False):
     has_key: NotRequired[bool]
     fallback_to_deployment: NotRequired[bool]
     concurrency: NotRequired[int]
+    model: NotRequired[str]
+    dims: NotRequired[int]
     spaces: NotRequired[list["VerifiedSpace"]]
     state: NotRequired[
         Literal["none", "verified", "not_verified", "failing", "held", "gateway_required"]
