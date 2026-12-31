@@ -1728,6 +1728,48 @@ find no hit, and a read of an address whose copy is withheld, reach no head read
 still hold the figures back where the scope or the org decides. In an org with no labelled
 row, under the plain filter, those reads keep their figures.
 
+Three reads scan a namespace by its names, with no key, or with a key whose writer they do
+not name, which is no prefix of the sort key past the namespace. By the same sort as the
+reads at keys, once parts merge the granule at the edge of the namespace's rows can hold
+its shadow's first rows, so what each reads grows with a row the caller is not served.
+`namespace.worklist` reads the namespace's rows by its names: the ranking statement
+(`worklist.ranked`), the curator's citing rows, the open-conflict count and the listers'
+reads of the other tables that store a shadow's rows beside its target's. Its handler
+decides once, before its first statement, under the request's scope of the namespace
+(`request_work.withhold_store_parts_under`), whichever kinds the call counts or lists. The
+scope it takes to decide notes no shadow set on the run's record
+(`request_work.uncollected`), and each read that serves a row takes the scope again. The
+recall-echo check of an extraction (`pipeline._existing_keys_named`) looks up the keys a
+fact names across the namespace's writers, and decides under the request's scope before it
+reads. It takes the scope's condition too, so a fact is dropped as an echo only for a key
+the caller is served a row at: a target row that carries a removal they do not hold, or a
+shadow row of a set they do not read, keeps the fact, as no row at the key does. It serves
+no row, so its scope notes no shadow set on the run's record either. Capture expiry's read
+of the writer's waiting captures (`proposals.capture_queue`), which a
+`memory.set_from_messages` extracted in its request makes before the capture writes, takes
+the namespace's proposals by their writer whatever its caller reads, so it holds the
+figures back where the org may hold a labelled row
+(`request_work.withhold_store_parts_in`). In an org that holds no labelled row each keeps
+its figures. A queued extraction's replay runs in no request, so nothing of it is counted.
+
+The reads of a document's marks at its address decide by the same rule, before their
+statement, whatever it finds: a page's open marks (`document_marks.open_reads`, which
+`knowledge.get`, `knowledge.outline`, a `knowledge.search` or `knowledge.list` page,
+`knowledge.covering`, `knowledge.synthesize`, `memory.for_file`, `context.pack`,
+`knowledge.inspect`'s listed documents and its report's sources, and a confirm read, among
+them) and a history's episodes (`document_marks.history_reads`, which `knowledge.inspect`
+reads). At a derived shadow's
+address the read takes the request's label condition: one shadow address holds in turn
+the documents of label sets a caller may not read, and each statement prunes by the
+address alone and judges an episode after the merge, so the rows and bytes it reads grow
+with the episodes and open rows a hidden document left there
+([reading a shadow](#reading-a-shadow)). A read of target addresses alone takes the plain
+filter, or the target's own condition for a history, and both mark tables sort by
+namespace name, so a granule at the edge of a target's rows can hold rows of the derived
+shadow sorted beside it: it holds the figures back where the org may hold a labelled row.
+The report's sources read the open marks of every document listed, whatever edges the
+read found, since an edge row carries no label (`links_read.derived_from`).
+
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only
 beside the rows it names, with nothing that says it left one out, and `memory.backlinks`
@@ -2889,9 +2931,11 @@ it, so the write stores only what such a record can carry:
   them (`labels.label_for_copy`). It is judged by the source row the caller is served and
   the label the copy computes, before the destination is read, so the refusal says nothing
   of what the destination holds; a copy rule's run reports the row `refused` with
-  `kind_row_apart` ([copy rules](./copy-rules.md#refusals-and-failures)). A correction
-  plan's item and a disclosure write under their row's type and tags: the plan's check
-  refuses the plan, and its accept records the item `refused`
+  `kind_row_apart` ([copy rules](./copy-rules.md#refusals-and-failures)). A
+  `namespace.restore` leaves out each kind's row of its payload whose planned label stores
+  it apart, counts it in `skipped_kind_row_apart` (`labels.kind_row_apart`), and restores
+  the rest. A correction plan's item and a disclosure write under their row's type and
+  tags: the plan's check refuses the plan, and its accept records the item `refused`
   ([corrections](corrections.md#checks-at-submission)); the disclosure's preview and confirm
   are refused, a kept row's copy and a labelled row rewritten in place alike, and so is a
   request for a kept row's publication ([disclosure](#disclosure)). Which applies turns on
@@ -2904,10 +2948,9 @@ it, so the write stores only what such a record can carry:
   its caller the type of a row it may not read. A curator draft's promotion and rewrite
   write a `semantic` row only where the reviewer is served no live row, so they store no
   kind's row. `memory.consolidate` stores a summary under its last member's type and its
-  members' tags, in the shadow when a member is labelled, and `namespace.restore` writes a
-  snapshot's rows under the names they were stored under: neither judges a kind's row, so
-  each can store one there, as a previous build's `memory.move` did, under the source's
-  type or the one the call named. Such a row pairs with no record, and the key's records
+  members' tags, in the shadow when a member is labelled: it judges no kind's row, so it
+  can store one there, as a previous build's `memory.move` did, under the source's type or
+  the one the call named. Such a row pairs with no record, and the key's records
   stay paired with its versions under the target, so a redaction of the target version a
   record was written with purges the record even while the row in the shadow states its
   text.
@@ -3617,6 +3660,16 @@ label before its first write (`snapshot_rows.restore_plan`):
    would be stored in that person's scope. A kept or labelled row is tagged
    `restored:<snapshot_id>`.
 
+A decision's or another kind's row whose label from any of the three is stored apart is
+not written and is counted in `skipped_kind_row_apart` (`labels.kind_row_apart`): it would
+lie in the target's derived shadow, beside no typed record. The count is of the payload's
+own rows, judged by each row's type and tags. Such a row that matches a stored version
+the caller is not served (`labels.served_by`, under the caller's label scope of the
+version's namespace) is left out and counted whatever that version's label, so the count
+says nothing of where such a version lies, in the shadow or in the namespace behind a
+removal entry, only what a read of it already answers. Such a row matched to a version
+the caller is served, and every other such row, is judged by the label the plan gave it.
+
 `namespace.rollback` plans and applies the namespace and its shadow, each by its own
 history and within one `max_keys` bound, so a reinstated version carries the label it was
 stored with and nothing of the caller's reads. What it reports is a read for its caller,
@@ -4136,8 +4189,10 @@ read only where the row's episode is one the caller's condition admits on its ne
 version and not withheld, in each statement that reads them
 (`document_marks.served_open_rows`): a page's, the report's sources' and a confirm's
 (`open_reads`), and a stale list's page, with each document's `since` and count, and its
-`stale` filter (`stale_page`, `open_documents_term`). A write plans over every open mark
-at its document's address, and its answer names only those the condition admits: the read
+`stale` filter (`stale_page`, `open_documents_term`). A page's read and a history read
+hold the request's store figures back ([reading labelled rows](#reading-labelled-rows)). A
+write plans over every open mark at its document's address, and its answer names only
+those the condition admits: the read
 its plans take selects the same condition as a column, in its one statement
 (`document_marks.held_marks`), and the answer's `marks_cleared` and `marks_open`, and the
 decision mark its `decisions` warnings are worded from, leave out the others
@@ -5444,7 +5499,13 @@ capture no per-item read attributes that restates a key whose live version is la
 stores the fact and its link in the shadow and its turns in the target. A link of the
 target joins only a turn of the target (`payload._source_passages`,
 `deep_evidence.fetch_raw_evidence`), so a turn stored apart is served only through a fact
-its reader is served, never through a fact of the namespace that links it. The evidence
+its reader is served, never through a fact of the namespace that links it. The deep pass
+judges a link by the latest row of its key and turn, the one a merge keeps, or by its
+tombstone where a live row and a tombstone share the whole second of `created_at`, before
+it keeps the links of the hits' memories: a turn two memories of one key link in different
+seconds opens for the memory of the later row alone, merged or not. Two live rows of one
+second tie, and until a merge keeps the one written last the turn opens for the memory of
+the row the read meets first (`deep_evidence._links_sql`). The evidence
 support count that `memory.search` weighs in its confidence (`evidence_support` in
 `calibration_explanation`) reads the same memories and links, in one statement: the live
 links of the memories the hits name, each counted once, and none of another row of a hit's
@@ -6443,10 +6504,10 @@ tombstoned one included.
   a list row or a mark's history: it judges each replacer's newest row, a deleted one
   included, by the label condition before anything else (`documents.label_hidden`) and
   leaves a hidden one out with its edges, with no reach check and no titles read, while
-  the `replaced` close its write made stays on the mark, naming no replacer. The reverse
-  read and every read of the replacers are private work (`item_links_read.uncounted`).
-  The label check builds the scope of a namespace that only a hidden replacer may
-  bring in, and the read that finds whether a replacer the caller cannot read is live
+  the `replaced` close its write made stays on the mark, naming no replacer or writer. The
+  reverse read and every read of the replacers are private work
+  (`item_links_read.uncounted`). The label check builds the scope of a namespace that
+  only a hidden replacer may bring in, and the read that finds whether a replacer the caller cannot read is live
   (`links_read._live_apart`) and a search's `current` prior (`links_read.superseded`)
   read replacers of which nothing but their liveness is served: what the scopes of all
   three note stays with them (`namespace_labels.judged_apart`), so a hidden replacer
@@ -6476,10 +6537,35 @@ tombstoned one included.
   parse, which write for no one, count every live edge (`link_targets.replacing`,
   [living documents](living-documents.md#replaces)). Mark
   state is shared by every reader of a document: a mark closed because a live document
-  replaces it (`how: replaced`, with `by`) is served to each reader of the target, one who
-  cannot read the replacer included. `knowledge.outline`,
-  `knowledge.citations.check` and a proposal's document source read the address as
-  `knowledge.get` serves it: the
+  replaces it (`how: replaced`) is served closed to each reader of the target, one who
+  cannot read the replacer included. The close is made in the replacer's writer's name,
+  and a read names that writer (`by`, `by_kind`, `by_channel`, on the mark and on each
+  part) only when it served the close's edge as one whose replacer the reader reads
+  (`marks_read._names_closer`, after `links_read.serve`). To a reader a label hides the
+  replacer from or one who cannot read it, and on a read that did not serve the edge (one
+  that reads no replacers, or an ended edge outside a history), the close names no one, so
+  a replacer one writer wrote answers as one another wrote. The document check counts a
+  `replaced` close under no closer for every caller, as a close event names no edge to
+  judge (`check_rules.precision`). What remains is the close itself: such a reader is
+  served the target without the marks the close ended, and a mark's history tells it that
+  the document was replaced and when, never by which document or whose write, so the close
+  and its time still show that some replacer exists. The close is not judged again for
+  each reader because what is stored no longer holds the marks a world without the
+  replacer would serve. The close writes the mark's closed version over its open row,
+  which every list and count of open marks reads (a stale list, the worklist, reminders, a
+  namespace's open counts, an inspection's totals, the document check), adds the close
+  events an inspection and the document check count, and stores the close's time as the
+  mark's `changed_at` on the one row its episode keeps, so the open state before it is
+  stored nowhere. While the edge is live, the follow leg, a source observation and a write
+  whose writer reads the replacer raise no part on the target, so its marks stay where the
+  close left them. A write whose writer cannot read the replacer opens them as a new
+  episode, and the links leg, which writes for no one, closes that one `replaced` when its
+  cycle next reaches the edge, as it closes every open mark of a target a live edge names,
+  those the replacer's own write left open included (`link_pass`). A read that reopened
+  the closed mark would serve a state neither world holds, and every count of open marks
+  would have to judge each closed mark's replacer for its reader.
+  `knowledge.outline`, `knowledge.citations.check`
+  and a proposal's document source read the address as `knowledge.get` serves it: the
   outline through `source_claims.served_document`, the other two through
   `source_claims.served_document_heads`, which reads every address at once and judges each
   head on the label columns it selects, as `served_document` does, with no read of a label

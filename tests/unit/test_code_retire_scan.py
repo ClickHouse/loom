@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -493,10 +494,11 @@ def _facet(path: str, name: str, confidence: float = 1.0) -> dict[str, Any]:
 
 
 def test_a_completed_scan_retires_the_facet_rows_of_paths_with_no_file_row(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """gone.py was deleted while a build that left its test facets and contract facts
     served: the folder dialect row among them, and no live file row."""
+    caplog.set_level(logging.INFO, logger="loom.workers.code_ingest")
     monkeypatch.setattr(settings, "code_ingest_max_pass_seconds", 900)
     repo = _Repo(_live(2))
     repo.orphans["code_test_facets"]["gone.py"] = [
@@ -514,6 +516,7 @@ def test_a_completed_scan_retires_the_facet_rows_of_paths_with_no_file_row(
     assert repo.asked[:2] == [(table, 1800, PAGE, True, True) for table in tables]
     assert repo.state[w._RETIRE_DONE_KEY] and not repo.state.get(w._RETIRE_SCAN_KEY)
     assert not result.partial
+    assert "retired the facet rows of 1 path(s) with no file row" in caplog.text
 
 
 def test_a_completed_scan_retires_the_rows_an_oversize_file_kept_and_keeps_its_error_row(

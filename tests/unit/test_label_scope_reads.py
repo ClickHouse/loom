@@ -295,7 +295,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.observe:_mark_session_ready",
             "server.memory.app.period_digest:_skipped_period_keys",
             "server.memory.app.period_digest:_source_memories",
-            "server.memory.app.pipeline:_existing_keys_named",
             "server.memory.app.profile_search:reembed_after_write",
             "server.memory.app.records:_carry_folded_fields",
             "server.memory.app.restore:_restore_embedding_mirror",
