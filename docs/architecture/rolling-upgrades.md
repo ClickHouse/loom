@@ -33338,7 +33338,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_erasure_receipt_counts.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1147. **A source purge's counts and holds go only to a request that reads every copy, in its
+1266. **A source purge's counts and holds go only to a request that reads every copy, in its
       receipt, its queue entry and a legal hold's count** (no migration, no setting, no
       stored form; `context.reads_every_copy`, `removals.uncounted_receipt`,
       `failure_reason.caller_audit_subject`, `source_governance._revocations_held`;
