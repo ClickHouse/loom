@@ -26,7 +26,7 @@ class _Sources:
     def __init__(self, texts: dict[str, str]) -> None:
         self._texts = texts
         self._trees: dict[str, ast.Module] = {}
-        self._constants: dict[str, dict[str, str]] = {}
+        self._texts_by_path: dict[str, dict[str, str]] = {}
 
     def tree(self, path: str) -> ast.Module:
         if path not in self._trees:
@@ -37,9 +37,9 @@ class _Sources:
         return (path for path, text in self._texts.items() if name in text)
 
     def constants(self, path: str) -> dict[str, str]:
-        if path not in self._constants:
-            self._constants[path] = _constants(self.tree(path))
-        return self._constants[path]
+        if path not in self._texts_by_path:
+            self._texts_by_path[path] = _constants(self.tree(path))
+        return self._texts_by_path[path]
 
 
 @dataclass(frozen=True)
@@ -72,7 +72,7 @@ def _nodes(tree: ast.Module) -> Iterator[tuple[ast.AST, _Function | None]]:
     while todo:
         node, function = todo.pop()
         yield node, function
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+        if isinstance(node, _Function):
             function = node
         todo.extend((child, function) for child in ast.iter_child_nodes(node))
 
@@ -124,7 +124,7 @@ def _bound(node: ast.AST) -> str | None:
         return node.id
     if isinstance(node, ast.arg):
         return node.arg
-    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+    if isinstance(node, _Function | ast.ClassDef):
         return node.name
     if isinstance(node, ast.alias):
         return (node.asname or node.name).partition(".")[0]
@@ -163,8 +163,8 @@ def _withheld(
     """What is wrong with `value` as a `withheld` text, written at `path` inside `function`.
     It is a string constant with no `%` (it is logged as written, never formatted), a name
     its module binds once, at its top level, to such a constant (`_constants`), or a
-    keyword-only parameter of `function` whose default and every value a call passes for it
-    are such texts in their turn."""
+    keyword-only parameter of `function`, bound nowhere else in it (`_bound`), whose default
+    and every value a call passes for it are such texts in their turn."""
     where = f"{path}:{value.lineno}"
     if isinstance(value, ast.Constant) and isinstance(value.value, str):
         if "%" in value.value:
@@ -174,22 +174,19 @@ def _withheld(
         return [f"{where}: withheld `{ast.unparse(value)}` is not a string constant"]
     name = value.id
     if function is not None:
-        stored = {
-            n.id
-            for n in ast.walk(function)
-            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
-        }
-        if name in stored:
+        bound = Counter(n for node in ast.walk(function) if (n := _bound(node)))
+        if name in bound:
+            arguments = function.args
+            if bound[name] == 1 and name in [a.arg for a in arguments.kwonlyargs]:
+                return _forwarded(sources, path, function, name, seen)
+            if bound[name] == 1 and name in [
+                a.arg for a in [*arguments.posonlyargs, *arguments.args]
+            ]:
+                return [
+                    f"{where}: withheld `{name}` is a parameter of `{function.name}` that "
+                    "a call may pass by position; make it keyword-only"
+                ]
             return [f"{where}: withheld `{name}` is assigned in `{function.name}`"]
-        arguments = function.args
-        keyword_only = [a.arg for a in arguments.kwonlyargs]
-        if name in keyword_only:
-            return _forwarded(sources, path, function, name, seen)
-        if name in {a.arg for a in [*arguments.posonlyargs, *arguments.args]}:
-            return [
-                f"{where}: withheld `{name}` is a parameter of `{function.name}` that "
-                "a call may pass by position; make it keyword-only"
-            ]
     texts = sources.constants(path)
     if name not in texts:
         return [
@@ -240,7 +237,7 @@ def _forwarded(
     return problems
 
 
-def _call_problems(sources: _Sources, use: _Use) -> list[str]:
+def _call_problems(sources: _Sources, use: _Use, seen: set[tuple[str, int, str]]) -> list[str]:
     assert isinstance(use.node, ast.Call)
     call = use.node
     if _splats(call):
@@ -250,7 +247,7 @@ def _call_problems(sources: _Sources, use: _Use) -> list[str]:
             f"{use.where}: {len(call.args)} positional argument(s), not the four "
             "(logger, level, withheld, msg)"
         ]
-    problems = _withheld(sources, use.path, use.function, call.args[2], set())
+    problems = _withheld(sources, use.path, use.function, call.args[2], seen)
     msg, given = call.args[3], len(call.args) - 4
     if not (isinstance(msg, ast.Constant) and isinstance(msg.value, str)):
         problems.append(f"{use.where}: msg `{ast.unparse(msg)}` is not a string constant")
@@ -275,6 +272,7 @@ def _call_problems(sources: _Sources, use: _Use) -> list[str]:
 def _census(sources: _Sources) -> tuple[int, list[str]]:
     """How many `log_apart` calls `sources` hold, and what is wrong with any of them."""
     calls, problems = 0, []
+    seen: set[tuple[str, int, str]] = set()
     for use in _uses(sources, _LOG_APART):
         if not use.called:
             problems.append(
@@ -283,8 +281,8 @@ def _census(sources: _Sources) -> tuple[int, list[str]]:
             )
             continue
         calls += 1
-        problems += _call_problems(sources, use)
-    return calls, list(dict.fromkeys(problems))
+        problems += _call_problems(sources, use, seen)
+    return calls, problems
 
 
 def test_every_log_apart_call_passes_a_fixed_text_and_a_message_its_arguments_fill() -> None:
@@ -399,6 +397,13 @@ _FORWARDER = "def f(op, *, withheld='left'):\n    log_apart(log, 30, withheld, '
             _FORWARDER + "f('x', **kw)\n",
             "m.py:4: a call of `f` splats its arguments",
             id="forwarder-splat",
+        ),
+        pytest.param(
+            "def f(op, *, withheld='left'):\n"
+            "    say = lambda withheld: log_apart(log, 30, withheld, '%s', op)\n"
+            "    say('bad: %s')\n",
+            "m.py:3: withheld `withheld` is assigned in `f`",
+            id="forwarded-shadowed",
         ),
         pytest.param(
             "def f(op, withheld='left'):\n    log_apart(log, 30, withheld, '%s', op)\n",
