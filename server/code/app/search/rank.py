@@ -4,6 +4,7 @@ the personal tie-break and the rerank."""
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection
 from typing import Any
 
 from server.code.app import fan_in as code_fan_in
@@ -113,8 +114,11 @@ async def _pool_fan_in(
     units: list[CodeUnit],
     symbols: dict[str, list[str]],
     cap: float,
+    promoted: Collection[str],
 ) -> str:
-    """Annotate every candidate in one read before sorting or filtering on fan-in."""
+    """Read caller counts once, giving promoted units priority under the symbol cap."""
+    if promoted:
+        units = sorted(units, key=lambda unit: unit.unit_id not in promoted)
     with code_span("search.fan_in") as sp:
         count = await code_fan_in.annotate_units(repo, org, ns, units, symbols)
         span_attrs(sp, results=count)
@@ -187,7 +191,9 @@ async def _rank_units(
     file_prior = preview and not rerank_plan[0] and connectivity == "off"
     fan_in_explain = ""
     if ranked and not file_prior:
-        fan_in_explain = await _pool_fan_in(repo, org, ns, ranked + held, symbol_ids_of, prior_cap)
+        fan_in_explain = await _pool_fan_in(
+            repo, org, ns, ranked + held, symbol_ids_of, prior_cap, stems
+        )
 
     # ---- fusion rank priors: path-noise penalty, query<->path stem affinity, file
     # coherence. Applied to RRF scores BEFORE the outcome boost so both stay

@@ -68,8 +68,8 @@ class _Source(ChunkRepo):
             [chunk_row("header", self.path, "header", 1), self.unit] if self.path in paths else []
         )
 
-    async def symbol_stats(self, *a: Any, **kw: Any) -> dict[str, Any]:
-        return {"parser": {"fan_in_nontest": 17}}
+    async def symbol_stats(self, org: str, ns: str, ids: list[str]) -> dict[str, Any]:
+        return {"parser": {"fan_in_nontest": 17}} if "parser" in ids else {}
 
 
 async def _results(repo: _Source, **kw: Any) -> Any:
@@ -106,14 +106,20 @@ async def test_one_defining_chunk_keeps_its_fan_in_and_retrieval_legs(
 
 
 @pytest.mark.parametrize(
-    "fault", ["test", "generated", "suffix", "no id", "unrelated chunk", "missing symbol"]
+    "fault",
+    ["test", "docs", "ci", "generated", "suffix", "no id", "unrelated chunk", "missing symbol"],
 )
 async def test_a_filename_alone_cannot_promote_a_chunk(
     monkeypatch: pytest.MonkeyPatch, fault: str
 ) -> None:
     monkeypatch.setattr(settings, "code_fusion_signals", True)
     repo = _Source(
-        {"test": "tests/parse.ts", "generated": "generated/parse.ts"}.get(fault, "src/parse.ts")
+        {
+            "test": "tests/parse.ts",
+            "generated": "generated/parse.ts",
+            "docs": "docs/parse.ts",
+            "ci": ".github/actions/parse.ts",
+        }.get(fault, "src/parse.ts")
     )
     if fault == "suffix":
         repo.name = "safeParse"
@@ -200,3 +206,20 @@ async def test_matching_class_respects_functions_first(
     if present:
         assert "kind_prior=functions_first:moved" in result.score_explanation
     assert result.units[0].kind == "function"
+
+
+async def test_definition_gets_caller_stats_even_with_a_full_pool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_fusion_signals", True)
+    repo = _Source()
+    repo.rows = tuple(
+        {
+            **chunk_row(str(i), f"src/c{i}.java", f"app::C{i}", 1, lex_score=10, distance=0.1),
+            "kind": "class_skeleton",
+            "symbol_ids": [f"c{i}-{j}" for j in range(10)],
+        }
+        for i in range(100)
+    )
+    result = await _results(repo)
+    assert (result.units[0].path, result.units[0].fan_in) == (repo.path, 17)

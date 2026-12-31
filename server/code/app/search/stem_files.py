@@ -18,6 +18,7 @@ from server.code.app.search.priors import (
 from server.code.app.search.state import _SearchState
 from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.idents import spelled_names
+from server.code.domain.index.package_entries import is_ci_or_docs_path
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.code.store.index import CodeRepo
 from server.observability import degradations
@@ -80,6 +81,7 @@ async def _definitions(
         for r in rows
         if _stem(r["path"]) in words
         and not _noise_path(r["path"], prose=True)
+        and not is_ci_or_docs_path(r["path"])
         and not is_generated_file(r["path"])
     ]
     if not paths:
