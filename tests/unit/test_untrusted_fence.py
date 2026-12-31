@@ -3753,7 +3753,7 @@ def test_an_earlier_version_names_the_anonymize_marker_alone_on_its_history() ->
     now = datetime(2026, 2, 1)
     plan = expiry.plan(copied, now=now, cfg=expiry.ExpiryConfig())
     marker = build_memory_version_row(copied, version=2, updated_at=now, **plan)
-    key = ("a", "-", "-", "deploy/order")
+    key = ("n", ("a", "-", "-", "deploy/order"))
     guard = HistoryGuard("deploy/order", frozenset(), {key: (2, now)}, frozenset())
     rows = [
         history_row(HistoryVersion.from_row(r), guard, set()).model_dump(mode="json")
@@ -10144,7 +10144,7 @@ def test_a_mark_s_lines_fence_the_decision_text_its_note_quotes_and_name_a_copie
         assert row.mark.parts[0].decision.scenario == SCENARIO  # the reply's fence's
     sent, _ = fence_untrusted(copied.model_dump(mode="json"), NONCE)
     assert sent["mark"]["parts"][0]["decision"]["scenario"] == _fenced("scenario", SCENARIO)
-    rows = covering._Rows([], [], None, "", "")
+    rows = covering._Rows([], [], [], None, "", "")
     part = covering._assemble(rows, [written], cast(Any, None), "specs/a.md", total=0, budget=10**4)
     assert part.marks_header.split("\n")[0] == UNTRUSTED_NOTE
     assert part.rendered.split("\n")[0] == UNTRUSTED_NOTE

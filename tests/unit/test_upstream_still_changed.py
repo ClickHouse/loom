@@ -183,7 +183,7 @@ async def test_a_row_that_stands_behind_nothing_is_not_answered(
 async def test_a_history_behind_its_head_is_not_answered(
     store: Store, behind: upstream.RowRef
 ) -> None:
-    store.heads = {behind[1:]: (behind.memory_key, REVISED.version + 1)}
+    store.heads = {(behind.namespace, behind[1:]): (behind.memory_key, REVISED.version + 1)}
     assert await _still() is None
 
 

@@ -39,7 +39,7 @@ from server.core.vectors.search_settings import vector_search_settings
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
-from server.memory.domain.search_sql import _build_where, names_key_sql
+from server.memory.domain.search_sql import EMBEDDINGS, _build_where, names_key_sql
 from server.memory.domain.search_types import SHARED_AGENT, SearchQuery
 from server.memory.store.past_time import (
     _COUNTED,
@@ -130,8 +130,14 @@ def as_of_set(
     The keys of a user under an unfinished erasure are left out as a list leaves them
     out. As in the list's reduction, a key whose head version holds rows that differ
     passes the head test untested, and the caller judges it over the versions it reads
-    with `FINAL`. The namespace is read by the names of `label` alone: each leg reads
-    the head version it ranks under the whole condition."""
+    with `FINAL`. The namespace is read by the names of `label` alone, less the kept sets
+    it does not read (`label_scope.unkept_and`), so another person's kept version is no
+    as-of head, delete or `high` version of a key: each leg reads the head version it ranks
+    under the whole condition. Where such a kept version is a key's newest version under
+    its name, that name still serves nothing after ranking: `app.past_time.read_ranked`
+    judges each ranked key under each name against that name's head, read under the
+    whole condition (`bounds_and_heads`), and a name whose head the reader may not read
+    contributes nothing (`app.past_time.judge_names`)."""
     params = _reduction_params(search.query, record_ns, since_s, margin_s)
     params["anonymized"] = ANONYMIZED_REASON
     where = _key_filters(search.query, scope, params)
@@ -141,7 +147,10 @@ def as_of_set(
     if search.exclude_keys:
         where += " AND memory_key NOT IN {exclude_keys:Array(String)}"
         params["exclude_keys"] = list(search.exclude_keys)
-    where += _UNFENCED
+    unkept = label_scope.unkept_and(
+        label, search.query.namespace, params, table="loom.memory_versions"
+    )
+    where += unkept + _UNFENCED
     tested = ["isNotNull(redacted_at)", "toString(memory_type)"]
     passes = ["tombstoned_at IS NULL", "redacted_at IS NULL"]
     if search.served is not None:
@@ -195,7 +204,7 @@ def as_of_set(
                AND (head_differs OR head_passes)
         )
         """
-    return AsOfSet(label_scope.fill(sql, label, params), params)
+    return AsOfSet(label_scope.fill(sql, label, params, table="loom.memory_versions"), params)
 
 
 def vector_leg(
@@ -269,8 +278,8 @@ def stored_vectors(
         "held": [(*key, sha) for key, sha in held],
         "leg_limit": len(held),
     }
-    names_key = label_scope.key_sql(label, params, alias="e")
-    names = label_scope.namespaces_sql(label, params, alias="e")
+    names_key = label_scope.key_sql(label, params, alias="e", table=EMBEDDINGS)
+    names = label_scope.namespaces_sql(label, params, alias="e", table=EMBEDDINGS)
     sql = f"""
         SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id,
                e.memory_key AS memory_key, e.content_sha256 AS sha,
@@ -430,7 +439,7 @@ def words_leg(
         LIMIT 1 BY {_KEY_COLS}
         LIMIT {{leg_limit:UInt32}}
         """
-    return label_scope.fill(sql, label, params), params
+    return label_scope.fill(sql, label, params, table="loom.memory_versions"), params
 
 
 @dataclass(frozen=True, slots=True)

@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from functools import cached_property
 
-from server.embedding.documents import document_vectors
+from server.embedding.documents import checked_vectors, fit_inputs
 from server.embedding.embedder import Embedder
 
 
@@ -44,8 +44,11 @@ class ReusedVectors:
         return self._queries[text]
 
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        # Called where its caller declares the texts' store (`embedding_route.storing`).
         missing = list(dict.fromkeys(t for t in texts if t not in self._documents))
         if missing:
-            vectors = await document_vectors(self._embedder, missing, path="memory")
+            embedder = self._embedder
+            values = await embedder.embed_many(await fit_inputs(embedder, missing, path="memory"))
+            vectors = checked_vectors(values, len(missing), embedder.dim)
             self._documents.update(zip(missing, vectors, strict=True))
         return [self._documents[t] for t in texts]

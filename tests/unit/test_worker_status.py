@@ -10,6 +10,7 @@ from xml.etree import ElementTree
 import pytest
 
 from tests import _worker_status as w
+from tests._inner_run import INNER_TIMEOUT_S
 
 pytest_plugins = ("pytester",)
 
@@ -196,7 +197,7 @@ def test_plugin_preserves_real_pytest_failures_and_junit(pytester, monkeypatch):
         args = ["-p", "xdist.plugin", "-n", "1", f"--junitxml={report}"]
         if enabled:
             args += ["-p", "tests._worker_status"]
-        result = pytester.runpytest_subprocess(*args)
+        result = pytester.runpytest_subprocess(*args, timeout=INNER_TIMEOUT_S)
         result.assert_outcomes(passed=1, failed=2)
         assert result.ret == pytest.ExitCode.TESTS_FAILED
         cases = ElementTree.parse(report).findall(".//testcase")
@@ -224,6 +225,8 @@ def test_native_refusal_metadata_reaches_pytest_cli_without_starting_tests(pytes
         from pathlib import Path
         from types import SimpleNamespace
 
+        from tests import _native_worker
+
         original = Path.read_text
         def policy(path, *args, **kwargs):
             if path == Path("/proc/sys/kernel/core_pattern"):
@@ -231,6 +234,7 @@ def test_native_refusal_metadata_reaches_pytest_cli_without_starting_tests(pytes
             return original(path, *args, **kwargs)
 
         def pytest_configure(config):
+            _native_worker.sys = SimpleNamespace(platform="linux")
             Path.read_text = policy
             resource.getrlimit = lambda _: (0, 0)
             os.uname = lambda: SimpleNamespace(release="6.8.0-1022-azure", machine="x86_64")
@@ -238,7 +242,7 @@ def test_native_refusal_metadata_reaches_pytest_cli_without_starting_tests(pytes
     )
     pytester.makepyfile("def test_must_not_start(): assert False, 'worker-started-canary'")
     result = pytester.runpytest_subprocess(
-        "-p", "tests._worker_status", "--native-worker-signatures", "-q"
+        "-p", "tests._worker_status", "--native-worker-signatures", "-q", timeout=INNER_TIMEOUT_S
     )
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     output = result.stdout.str() + result.stderr.str()
