@@ -7,23 +7,22 @@ a row write per entry is the per-entry cost a batch exists to remove.
 
 The entries are taken in order and the call stops at the first one that fails: that
 entry answers `failed` with the code a put of it alone would be refused with, every
-later entry answers `not_attempted`, and nothing of those is written. A turn whose
-claim listed `batch_past_refusals` (`turns.past_refusals`) goes on past an entry that
-its plan, the screen, its address check, its label or a thread's own write refuses for
-its own document (`ALONE_CODES`, no wait): the entry answers its failure, as its put
-would be refused, nothing of it is written, it takes none of the source's room, and
-every other entry is planned, screened, labelled and written once, as in a call that
-held no such entry, but for the text bound below: a text the plan read before it
-refused its entry still counts toward it. A refusal of the bulk write's own checks
-still ends the call. An entry is
-written whole or not at all, but for an email thread, whose parts are written in turn:
-one that stops at a part answers that part's status and keeps the parts before it, one
-the unfurl deadline defers at a later part answers `not_attempted` and keeps the parts
-already written, and `stored` lists the thread not current, so the worker sends it
-again. Up to its first thread, the batch is read and decided before anything is
-written: one keyed read of the copies at the entries' addresses and at the listed ids
-moved documents name (`store.documents_at`), the exclusion list, the source's controls
-and the card's tags once, each entry planned (its access list, a text's payload
+later entry answers `not_attempted`, and nothing of those is written. A turn whose claim
+listed `batch_past_refusals` (`turns.past_refusals`) goes on past an entry that its
+plan, the screen, its address check, its label or a thread's own write refuses for its
+own document (`ALONE_CODES`, no wait): the entry answers its failure, as its put would
+be refused, nothing of it is written, it takes none of the source's room, and every
+other entry is planned, screened, labelled and written once, as in a call that held no
+such entry, but for the text bound below: a text the plan read before it refused its
+entry still counts toward it. A refusal of the bulk write's own checks still ends the
+call. An entry is written whole or not at all, but for an email thread, whose parts are
+written in turn: one that stops at a part answers that part's status and keeps the parts
+before it, one the unfurl deadline defers at a later part answers `not_attempted` and
+keeps the parts already written, and `stored` lists the thread not current, so the
+worker sends it again. Up to its first thread, the batch is read and decided before
+anything is written: one keyed read of the copies at the entries' addresses and at the
+listed ids moved documents name (`store.documents_at`), the exclusion list, the source's
+controls and the card's tags once, each entry planned (its access list, a text's payload
 inflated before its fields are checked and a document type's bytes decoded after them,
 the source's retention and first-run window, a document type extracted once its address
 admits it and the source's copy cap does, or may once the keep-out read retires a copy),

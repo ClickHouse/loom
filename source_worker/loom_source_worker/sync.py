@@ -74,17 +74,17 @@ shorter one an answer slower than half the reading time can outlast it. A wait a
 asks that would end past that deadline ends the turn as a rate limit does, and past it
 no batch is sent again, for a split, a failed entry or a wait, nor any batch once a call
 of the turn answered past it (`_Turn._flush`). The claim lists `batch_past_refusals`, so
-a server that reads it answers a batch past an entry refused for its own document. The
-absence check after a listing that completed sends no batch and keeps that time, and so
-does a turn that binds a revision of the spec, which lists nothing. A reader failure
-that ends the turn sends the batch too, except when the binding is gone or its access
-revoked: what the turn read is stored as its puts would have stored it. A batch is
-sent under its own idempotency key, a digest of the claim and the batch's number in the
-turn: a call whose answer was lost is sent again with the same key and answered as the
-first was, and what an answer left unanswered goes in the next batch, under the next key.
-A server that answers the op as unknown, a replica of an older build while builds are
-replaced, takes the batch and the rest of the turn's uploads by put, none past the
-turn's deadline.
+a server that reads it answers a batch past an entry refused for its own document before
+the bulk write's checks. The absence check after a listing that completed sends no batch
+and keeps that time, and so does a turn that binds a revision of the spec, which lists
+nothing. A reader failure that ends the turn sends the batch too, except when the
+binding is gone or its access revoked: what the turn read is stored as its puts would
+have stored it. A batch is sent under its own idempotency key, a digest of the claim and
+the batch's number in the turn: a call whose answer was lost is sent again with the same
+key and answered as the first was, and what an answer left unanswered goes in the next
+batch, under the next key. A server that answers the op as unknown, a replica of an
+older build while builds are replaced, takes the batch and the rest of the turn's
+uploads by put, none past the turn's deadline.
 
 A batch carries at most BATCH_THREADS threads, issue or email, the server's bound: it
 writes each alone, at a put's cost.
@@ -2504,19 +2504,19 @@ class _Turn(_Paced):
         and count each entry's answer as a put's. A call refused whole for its size or
         an entry's field is sent again in halves until the entry at fault goes alone and
         is counted as its put would be; so is what an answer left after `BATCH_SPLIT`,
-        and once the entry it leaves alone is refused for itself the rest go whole. An
-        entry answered `failed` for itself is counted (`_settle_batch`). A server that
-        read the claim's `batch_past_refusals` answers past it, so the call goes on. One
-        that stops the call there, attempting nothing after it (a server without the
-        word, or a refusal of its write's own checks), has the rest go in the next call:
-        whole after the flush's first such stop, and after a later one half of what its
-        call left, each call answered whole then letting the next take twice as many. A
-        call whose last entry was refused left nothing to send again, so it counts as
-        answered whole. Such a server decides every entry of a call before it answers the
-        first that fails, so a run of n such entries sent whole again after each would
-        cost it n(n+1)/2 decisions; this way a flush costs it a few times its uploads, in
-        up to about four times as many calls as such entries. One
-        answered `failed` with a wait, for a dependency that cannot answer now, is
+        and when a one-entry call after a `BATCH_SPLIT` is refused for itself the rest
+        go whole. An entry answered `failed` for itself is counted (`_settle_batch`). A
+        server that read the claim's `batch_past_refusals` answers past it, so the call
+        goes on. One that stops the call there, attempting nothing after it (a server
+        without the word, or a refusal of its write's own checks), has the rest go in
+        the next call: whole after the flush's first such stop, and after a later one
+        half of what its call left, each call answered whole then letting the next take
+        twice as many. A call whose last entry was refused left nothing to send again,
+        so it counts as answered whole. Such a server decides every entry of a call
+        before it answers the first that fails, so a run of n such entries sent whole
+        again after each would cost it n(n+1)/2 decisions; this way a flush costs it a
+        few times its uploads, in up to about four times as many calls as such entries.
+        One answered `failed` with a wait, for a dependency that cannot answer now, is
         waited for once a flush when the wait ends by the turn's deadline, and a second
         wait, or one past the deadline, ends the turn as a rate limit does. A call after
         the flush's first, and any call once one of the turn answered past the deadline,
@@ -2530,10 +2530,12 @@ class _Turn(_Paced):
         take, waited, calls = len(pending), False, 0
         # Whether a call of the flush stopped at an entry failed for itself; whether
         # `take` doubles after a call answered whole: once a later such stop halved it,
-        # and not after a split, whose parts follow at the size that fit; and whether the
-        # last split was a `BATCH_SPLIT`, whose entry at fault goes alone and is answered
-        # for itself rather than refused whole.
-        stopped_alone = grows = split = False
+        # and not after a halving, whose parts follow at the size that fit; and whether
+        # the last halving was for a `BATCH_SPLIT`, after which a one-entry call refused
+        # for itself sends the rest whole. False after a 413 or 422 halving, where the
+        # entry at fault is still ahead, and still set once the entry a `BATCH_SPLIT` left
+        # alone is stored.
+        stopped_alone = grows = batch_split = False
         while pending:
             if (calls or self._answered_late) and self._now() >= self._deadline:
                 raise _Spent
@@ -2556,7 +2558,7 @@ class _Turn(_Paced):
                 if e.code not in _BATCH_REFUSED:
                     raise
                 if len(batch) > 1:
-                    take, grows, split = (len(batch) + 1) // 2, False, False
+                    take, grows, batch_split = (len(batch) + 1) // 2, False, False
                 else:
                     self._count_refused(e)  # each code of _BATCH_REFUSED is counted
                     del pending[0]
@@ -2570,11 +2572,11 @@ class _Turn(_Paced):
             if done == len(batch):
                 if grows:
                     take = min(2 * take, len(pending))
-                elif split and len(batch) == 1 and _alone(results[0]):
-                    # The entry a split left alone was refused for itself: the rest go
-                    # whole, as after one refused whole.
-                    take, split = len(pending), False
-                continue  # after a split the next part follows at the same size
+                elif batch_split and len(batch) == 1 and _alone(results[0]):
+                    # A one-entry call after a `BATCH_SPLIT` refused for itself: the rest
+                    # go whole, as after one refused whole.
+                    take, batch_split = len(pending), False
+                continue  # after a halving the next part follows at the same size
             # The server stopped the call at an entry failed for itself.
             if (
                 done
@@ -2592,7 +2594,7 @@ class _Turn(_Paced):
                 raise LoomError("UNREADABLE")
             error, wait = answered_error(failed.get("error_code")), failed.get("retry_after_s")
             if error.code == _BATCH_SPLIT and len(batch) > 1:
-                take, grows, split = (len(batch) - done + 1) // 2, False, True
+                take, grows, batch_split = (len(batch) - done + 1) // 2, False, True
             elif type(error) is LoomError and type(wait) is int and wait > 0:
                 # A dependency of the write cannot answer now. A wait that ends past the
                 # deadline would leave the call after it less than the time kept for the

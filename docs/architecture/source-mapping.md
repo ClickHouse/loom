@@ -1337,14 +1337,13 @@ A turn, in order:
    the bound while a batch holds some of them, the batch is sent and the bound read
    again, so a mirrored refresh spends none of it, as by `put`. The page that was cut is
    not committed, so the next turn lists it again, and the turn ends with
-   `listing: partial`. A reader
-   that stops at its own bound leaves `more` true on its last page. That page is
-   committed, and the turn ends with `listing: partial` too, so the source is due again
-   at once and the next turn goes on from the cursor. Time that ends once the listing's
-   last page is committed cuts no page: the listing is complete, and only the absence
-   check that follows it is cut. That check sends no batch, so it reads until the last
-   commit's 30 seconds in every turn, and so does the qualification of a turn that binds
-   a revision of the spec, which lists nothing.
+   `listing: partial`. A reader that stops at its own bound leaves `more` true on its
+   last page. That page is committed, and the turn ends with `listing: partial` too, so
+   the source is due again at once and the next turn goes on from the cursor. Time that
+   ends once the listing's last page is committed cuts no page: the listing is complete,
+   and only the absence check that follows it is cut. That check sends no batch, so it
+   reads until the last commit's 30 seconds in every turn, and so does the qualification
+   of a turn that binds a revision of the spec, which lists nothing.
 6. **Removals.** A page's observations ride its commits, at most 40 a commit, and the
    page's checkpoint is committed with the last of them. A commit that fails moves no
    cursor: the last commit carries the checkpoint of the last commit that landed, so the
