@@ -33338,7 +33338,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_erasure_receipt_counts.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1263. **A skill's evidence reads a cited memory under the caller's label scope of the
+1266. **A skill's evidence reads a cited memory under the caller's label scope of the
       namespace it is cited in** (no migration, no setting, no wire field, no stored form;
       `evidence_states.memory_states`, `id_liveness.resolve_live`,
       `worklist.ANY_CALLER`). N reads the head of each memory `resolve_live` finds under
