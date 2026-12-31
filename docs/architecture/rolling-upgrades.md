@@ -34149,7 +34149,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_unkeyed_scan_store_figures.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1293. **A removal request's link and a legal hold's document targets are read under the
+1298. **A removal request's link and a legal hold's document targets are read under the
       caller's label scope** (no migration, no setting, no wire field; no stored row
       changes shape; `removal_requests._removal_target`, `legal_holds._validated`,
       `legal_holds._of_hold`, `legal_holds._change`). N resolves the link of
