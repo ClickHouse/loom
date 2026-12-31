@@ -1727,7 +1727,8 @@ async def _declined_password_account(
         except (OrgSuspendedError, OrgNotFoundError) as e:
             reason, shown = _org_refusal(e)
             identity = None
-        except SignInUnavailable:
+        except SignInUnavailable as e:
+            log.warning("oidc sign-in: no account made: %s", e)
             await revoke_at(sign_in, upstream)
             return sign_in_unavailable(restart_url(sign_in))
     if identity is None:

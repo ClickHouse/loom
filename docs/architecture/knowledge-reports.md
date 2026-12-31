@@ -477,13 +477,17 @@ missing report a 404. This `reason` is not the op's `reason` field, which holds 
 maintainer's words.
 
 An accepted [correction plan](corrections.md#reports) resolves each report it names
-through this same update, as the reviewer who accepted it: a report about a memory row
-on the revision readers are served of the row the plan's item published, which is the
-published version or that of a later copy of the row, and a report with no target by a
-reference to the row the plan added. Every rule above applies, so a resolution the rules
-refuse leaves the report open and the plan's line holds the refusal's code. A report
-someone resolved or dismissed meanwhile is left as it is. A plan resolves no report on a
-document: such a report is resolved or dismissed here, by a maintainer.
+through this same update, as the reviewer who accepted it. A report on a procedure is
+resolved once the procedure serves the plan's graph with no revision under test, on the
+version of the procedure's row the accept reads then: each evaluation of the procedure
+rewrites the row, so that version can be later than the published one. A report about
+any other memory row is resolved on the revision readers are served of the row the
+plan's item published, which is the published version or that of a later copy of the
+row. A report with no target is resolved by a reference to the row the plan added. Every
+rule above applies, so a resolution the rules refuse leaves the report open and the
+plan's line holds the refusal's code. A report someone resolved or dismissed meanwhile
+is left as it is. A plan resolves no report on a document: such a report is resolved or
+dismissed here, by a maintainer.
 
 Whether a resolve needs a revision or a reference is known only once the report is read, so
 these rules run under the report's claim (under the Postgres authority, before a write

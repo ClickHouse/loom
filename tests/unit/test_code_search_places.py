@@ -968,6 +968,204 @@ def test_an_inner_default_cannot_claim_the_outer_functions_guard() -> None:
     assert all("raise " not in s for s in lines)
 
 
+_STATE = (
+    "I use Buffer.store('conf/input.json') before the request. "
+    "If the source is empty, what will size() show after the call? "
+    "If it fails, what will the buffer label be?"
+)
+
+
+def _class_pair() -> list[dict[str, Any]]:
+    signature = "    def store(self, source):\n"
+    return [
+        _unit(
+            "cache.py",
+            "class Buffer:\n" + signature + "    # … body elided (indexed as its own chunk) …\n",
+            symbol="cache::Buffer",
+            kind="class_skeleton",
+            end_line=28,
+        ),
+        _unit(
+            "cache.py",
+            signature + "        self.label = source\n        return self.write(source)\n",
+            start=26,
+            symbol="cache::Buffer::store",
+            unit_id="store",
+        ),
+        _unit(
+            "state.py",
+            "class Message:\n    # The label before a request is stored in the message buffer.\n"
+            "    # Store a new buffer label on the next request.\n",
+            symbol="state::Message",
+            kind="class_skeleton",
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _STATE,
+        _STATE.replace("I use", "My upload helper calls").replace(
+            "the buffer label be?", "the instance's label be when I catch the exception?"
+        ),
+    ],
+)
+def test_a_method_and_its_class_can_share_a_signature_when_asked_about_state(query: str) -> None:
+    rows = _class_pair()
+    old = _served({"query": query, "token_budget": 0}, rows)["results"]
+    new = _served({"query": query}, rows)["results"]
+    assert "body" not in old[1]
+    assert new[0]["lines"] == ["class Buffer:"]
+    assert new[1]["body"] == rows[1]["body"] and "lines" not in new[1]
+    assert [p["symbol"] for p in new] == [p["symbol"] for p in old]
+    assert estimate_json_tokens(new) <= estimate_json_tokens(old)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _STATE.replace("Buffer.store", "Other.store"),
+        _STATE.replace("Buffer.store", "self.store"),
+        _STATE.replace("size()", "Other.size()"),
+        _STATE.replace("size()", "other_missing.size()"),
+        _STATE.replace("size()", "reset(42)"),
+        _STATE.replace("after the call", "in isolation"),
+        _STATE.replace("label", "capacity"),
+        _STATE.replace("what will the buffer label be", "who calls the label setter"),
+        "Where is Buffer.store('conf/input.json') declared? What will the buffer label be?",
+        "Which file has Buffer.store('conf/input.json')? What will the buffer label be?",
+        "I use Buffer.store('conf/input.json'). List call sites. What will the label be?",
+        "I use Buffer.store('conf/input.json'). Which tests cover the label?",
+        "I use Buffer.store('conf/input.json'). What will Message.label be?",
+        "I use Buffer.store('conf/input.json'). What will Missing.label be?",
+        "I use Buffer.store('conf/input.json'). What will Missing::label be?",
+        "I use Buffer.store('conf/input.json'). What will Missing's label be?",
+        "I use Buffer.store('conf/input.json'). What is the location of the label setter?",
+        "I use Buffer.store('conf/input.json'). What will the module name for label be?",
+        "I use Buffer.store('conf/input.json'). What is the label setter's filename?",
+        "I use Buffer.store('conf/input.json'). What will reset do to the buffer label?",
+        "I use Buffer.store('conf/input.json'). What does discard() do? What will the label be?",
+        "I use Buffer.store('conf/input.json'). What does Message.reset return for the label?",
+        "I use Buffer.store('conf/input.json'). If Buffer.reset fails, what will the label be?",
+        "List the folders for Buffer.store('conf/input.json'). What will the buffer label be?",
+        "I use Buffer.store('conf/input.json'). What is the filename of the module that sets the label?",
+        _STATE.replace("the buffer label", "Message.label"),
+        _STATE.replace("If it fails", "If Message.reset fails"),
+        _STATE.replace("the buffer label", "the other object's label"),
+        _STATE.replace("the buffer label be", "the label be on Message"),
+        _STATE.replace("the buffer label be", "the label be for Missing"),
+        _STATE.replace("the buffer label be", "the label be when Message fails"),
+        _STATE.replace("I use", "List the functions that call"),
+        _STATE.replace("I use", "Show the methods invoking"),
+        _STATE.replace("I use", "List the folders for"),
+    ],
+)
+def test_an_unrelated_target_cannot_borrow_the_class_outline(query: str) -> None:
+    rows = _class_pair()
+    assert (
+        _served({"query": query}, rows)["results"]
+        == _served({"query": query, "token_budget": 0}, rows)["results"]
+    )
+
+
+@pytest.mark.parametrize(
+    "prefix", ["I need to know which functions call", "I want to know which functions call"]
+)
+def test_a_caller_request_before_a_state_question_keeps_the_call(prefix: str) -> None:
+    query = _STATE.replace("I use", prefix)
+    rows = _class_pair()[:2] + [
+        _unit(
+            "request.py",
+            "def handle_request(source):\n    return Buffer.store('conf/input.json')\n",
+            start=12,
+            symbol="request::handle_request",
+        )
+    ]
+    ordinary = _served({"query": query, "token_budget": 0}, rows)["results"]
+    assert "13: return Buffer.store('conf/input.json')" in ordinary[2]["lines"]
+    assert _served({"query": query}, rows)["results"] == ordinary
+
+
+@pytest.mark.parametrize("symbol", ["s::store", "s::n", "s::n#2"])
+def test_an_unqualified_observer_keeps_its_return_statement(symbol: str) -> None:
+    name = symbol.split("::")[-1].split("#")[0]
+    query = _STATE.replace("size()", f"{name}()")
+    rows = _class_pair()[:2] + [
+        _unit(
+            "status.py",
+            f"def {name}():\n    return len(source) if source else 0\n",
+            symbol=symbol,
+        )
+    ]
+    ordinary = _served({"query": query, "token_budget": 0}, rows)["results"]
+    assert any("return" in line for line in ordinary[2]["lines"])
+    assert _served({"query": query}, rows)["results"] == ordinary
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "path",
+        "owner",
+        "range",
+        "duplicate",
+        "observer on page",
+        "numbered observer",
+        "short first chunk",
+        "declaration",
+        "incomplete",
+        "nested assignment",
+        "line cap",
+        "no room",
+    ],
+)
+def test_uncertain_class_or_state_keeps_both_locations_unchanged(
+    case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = _class_pair()
+    if case == "path":
+        rows[0]["path"] = "other.py"
+    elif case == "owner":
+        rows[0]["symbol"] = "testing::Buffer"
+    elif case == "range":
+        rows[0]["end_line"] = 23
+    elif case == "duplicate":
+        rows.append({**rows[1], "unit_id": "other", "symbol": "cache::Buffer::store#2"})
+    elif case in {"observer on page", "numbered observer"}:
+        symbol = "s::size" if case == "observer on page" else "s::size#2"
+        rows.append(_unit("status.py", "def size():\n    return len(source)\n", symbol=symbol))
+    elif case == "short first chunk":
+        rows[0]["end_line"] = 35
+    elif case == "declaration":
+        rows[0]["body"] = rows[0]["body"].replace("source", "request")
+    elif case == "incomplete":
+        rows[1]["elided"] = True
+    elif case == "nested assignment":
+        rows[1]["body"] = rows[1]["body"].replace(
+            "self.label = source", "def helper(): self.label = source"
+        )
+    elif case == "line cap":
+        monkeypatch.setattr(settings, "code_search_places_source_max_lines", 2)
+    else:
+        rows[1]["body"] += "        self.write(12345)\n" * 20
+        rows[1]["end_line"] += 20
+        rows[0]["end_line"] += 20
+    ordinary = _served({"query": _STATE, "token_budget": 0}, rows)["results"]
+    assert _served({"query": _STATE}, rows)["results"] == ordinary
+
+
+@pytest.mark.parametrize("writer", ["Writer", "Writer#2"])
+def test_a_generic_helper_keeps_its_class_matches(writer: str) -> None:
+    rows = _class_pair()
+    rows[1]["body"] = rows[1]["body"].replace("self.write(source)", "Writer[str](source)")
+    rows[2]["body"] = rows[2]["body"].replace("Message", "Writer")
+    rows[2]["symbol"] = f"state::{writer}"
+    ordinary = _served({"query": _STATE, "token_budget": 0}, rows)["results"]
+    places = _served({"query": _STATE}, rows)["results"]
+    assert places[2]["lines"] == ordinary[2]["lines"]
+
+
 def test_a_statement_in_a_docstring_cannot_center_the_excerpt() -> None:
     rows = _quota_places(
         "def apply_quota(request):\n"

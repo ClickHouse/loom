@@ -22,6 +22,7 @@ from server.core import leases
 from server.core.ch import sequential_reads_active
 from server.core.errors import ModelCallRefused
 from server.core.hashing import sha256_document_text
+from server.core.naming import is_shadow, shadow_of
 from server.knowledge.app import decision_mining as dm
 from server.knowledge.domain import failures, mining, rolling
 from server.knowledge.domain import source_controls as controls_domain
@@ -39,6 +40,7 @@ from server.knowledge.domain.sources import (
 from server.knowledge.store import decision_mining as mining_store
 from server.knowledge.store import source_controls as controls_store
 from server.knowledge.store.decision_mining import MiningRow
+from server.knowledge.workers.decision_mining import outcome
 from server.memory.app.decision_extract import ExtractReport
 from server.settings import settings
 from server.workers import pass_context
@@ -53,6 +55,9 @@ NOTES = "00000000-0000-4000-8000-0000000000d2"
 CHAT = "00000000-0000-4000-8000-0000000000c1"
 # The namespace's mirror, where a per-item source's copies live.
 MIRROR = "acl-0123456789abcdef01234567"
+# The namespace's derived shadow, where a document stored under a label that names a
+# namespace lives.
+APART = shadow_of(NS)
 # The instant the pass's clock reads (`utc_now`), fixed for the run; the row versions are
 # the wall clock's, as the store's are, so they follow it.
 NOW = datetime.now(UTC)
@@ -249,7 +254,9 @@ class _World:
         # (address, the source and window its run judges the copy by) of each run.
         self.mined_for: list[tuple[str, Any]] = []
         self.scans: list[dict[str, Any]] = []
+        # The (tag, after) of each backfill page read in a home, and in a home's shadow.
         self.pages: list[tuple[str, str]] = []
+        self.apart_pages: list[tuple[str, str]] = []
         self.cost_rows: list[dict[str, Any]] = []
         self.gauge: list[tuple[int, int]] = []
         self.running = 0
@@ -287,13 +294,16 @@ class _World:
         revision: str = "r1",
         item_type: str = "other_document",
         actor: str = SYNC_WORKER_ACTOR,
+        apart: bool = False,
         **kw: Any,
     ) -> None:
-        """A write of the document at `uri` by `src` (the first source by default)."""
+        """A write of the document at `uri` by `src` (the first source by default), stored
+        in its namespace's derived shadow when `apart` (a label that names a namespace)."""
         src = src or self.sources[0]
         self.clock = max(self.clock + 1, time.time_ns())
-        before = self.docs.get((src.namespace, uri))
-        self.docs[(src.namespace, uri)] = {
+        stored = shadow_of(src.namespace) if apart else src.namespace
+        before = self.docs.get((stored, uri))
+        self.docs[(stored, uri)] = {
             "source_uri": uri,
             "version": self.clock,
             "revision": (before["revision"] + 1) if before else 1,
@@ -310,14 +320,21 @@ class _World:
         }
 
     def upload(
-        self, uri: str, *, tags: tuple[str, ...] = (), text: str = "standup", **kw: Any
+        self,
+        uri: str,
+        *,
+        tags: tuple[str, ...] = (),
+        text: str = "standup",
+        apart: bool = False,
+        **kw: Any,
     ) -> None:
         """A person's upload of a meeting transcript at `uri` with `text`: no `source:` tag
         and no source revision; a new write of it, its text the same or not, takes the next
-        revision."""
+        revision. Stored in the namespace's derived shadow when `apart`."""
         self.clock = max(self.clock + 1, time.time_ns())
-        before = self.docs.get((NS, uri))
-        self.docs[(NS, uri)] = {
+        stored = APART if apart else NS
+        before = self.docs.get((stored, uri))
+        self.docs[(stored, uri)] = {
             "source_uri": uri,
             "version": self.clock,
             "revision": (before["revision"] + 1) if before else 1,
@@ -475,7 +492,7 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return {k: w.said[k] for k in keys if k in w.said}
 
     async def page_addresses(org: str, ns: str, tag: str, after: str, page: int) -> list[str]:
-        w.pages.append((tag, after))
+        (w.apart_pages if is_shadow(ns) else w.pages).append((tag, after))
         return sorted(
             uri
             for (n, uri), d in w.docs.items()
@@ -483,7 +500,7 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
         )[:page]
 
     async def upload_addresses(org: str, ns: str, after: str, page: int) -> list[str]:
-        w.pages.append(("uploads", after))
+        (w.apart_pages if is_shadow(ns) else w.pages).append(("uploads", after))
         return sorted(
             uri
             for (n, uri), d in w.docs.items()
@@ -737,9 +754,10 @@ def test_the_scan_reads_at_most_its_pages_and_a_page_only_after_a_full_one(
     for i in range(7):
         world.write(f"n{i}")
     world.run()
-    # Three full pages, bound to the mining homes; the cursor resumes after the sixth.
+    # Three full pages, bound to the mining homes and their derived shadows; the cursor
+    # resumes after the sixth.
     assert [s["limit"] for s in world.scans] == [2, 2, 2]
-    assert {tuple(s["namespaces"]) for s in world.scans} == {(NS,)}
+    assert {tuple(s["namespaces"]) for s in world.scans} == {(NS, APART)}
     assert world.scans[1]["version"] == world.docs[(NS, "n1")]["version"]
     assert world.cursor[f"discovery/{ORG}"]["version"] == world.docs[(NS, "n5")]["version"]
     world.scans.clear()
@@ -2187,6 +2205,73 @@ def test_turning_the_switch_off_stops_the_uploads_and_on_again_backfills_them(
 
 
 # --- Rolling sources ---
+
+
+# --- Documents stored apart ---
+
+
+def test_a_document_stored_apart_alone_is_counted_and_never_mined(world: _World) -> None:
+    """Fails when a pass says nothing of a document of a mining source stored in its home's
+    derived shadow alone, under a label that names a namespace, a person or items: no
+    decision is mined from one, since a decision's record is kept only in the namespace
+    itself, and the pass's outcome counts it (`stored_apart`), naming no address. Or when
+    such a document takes a row or is mined, or the count takes in one whose address holds
+    a live document in the home, which is mined, a document of no mining source or a
+    machine's upload. A document moved into the shadow leaves its row and is counted."""
+    world.uploads = {ORG: [NS]}
+    _known(world)
+    world.write("shared.md")
+    world.write("apart.md", apart=True)
+    world.write("both.md")
+    world.write("both.md", apart=True)  # a person's kept version beside the shared copy
+    world.write("person.md", apart=True, actor="human:ana@acme.com")
+    world.write("other.md", apart=True, src=_drive("other", "00000000-0000-4000-8000-0000000000ff"))
+    world.upload("standup.vtt", apart=True)
+    world.upload("agent.md", apart=True, author_kind="agent")
+    result = world.run()
+    assert result.stored_apart == {(ORG, APART, "apart.md"), (ORG, APART, "standup.vtt")}
+    assert outcome(result)["stored_apart"] == 2
+    assert sorted(world.uris_mined()) == ["both.md", "shared.md"]
+    assert sorted(k[3] for k in world.table.rows) == ["both.md", "shared.md"]
+    assert result.discovered == 2
+    # Moved into the shadow: the home's copy goes, and its row with it. (The scan reads
+    # again the writes within its clock margin, which are counted again.)
+    world.remove("shared.md")
+    world.write("shared.md", apart=True)
+    result = world.run()
+    assert (ORG, APART, "shared.md") in result.stored_apart and result.forgotten == 1
+    assert outcome(result)["stored_apart"] == len(result.stored_apart)
+    assert sorted(k[3] for k in world.table.rows) == ["both.md"]
+    assert sorted(world.uris_mined()) == ["both.md", "shared.md"]
+
+
+def test_a_backfill_counts_the_documents_stored_apart_beside_its_pages(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source that starts mining says nothing of the documents already stored
+    apart in its home's derived shadow, which no later scan finds until they are written
+    again, or takes one for a pending row. The shadow is paged beside the home over the
+    same addresses: a page ends at the first full read's last address, so neither name's
+    addresses past it are skipped, and the backfill ends once neither read is full."""
+    monkeypatch.setattr(dm, "BACKFILL_PAGE", 2)
+    monkeypatch.setattr(dm, "BACKFILL_PAGES", 1)
+    for i in range(3):
+        world.write(f"u{i}", said=NOW - timedelta(days=3 - i))
+    for i in range(4):
+        # Written before the source mined: only its backfill finds them.
+        world.write(f"a{i}", apart=True, version=i + 1)
+    counted = [outcome(world.run())["stored_apart"] for _ in range(4)]
+    assert counted == [2, 2, 0, 0]
+    assert world.pages == [
+        ("source:decks", ""),
+        ("source:decks", "a1"),
+        ("source:decks", "a3"),
+        ("source:decks", "u1"),
+    ]
+    assert world.apart_pages == world.pages
+    assert world.cursor[f"discovery/{ORG}"]["backfill"] == []
+    assert sorted(k[3] for k in world.table.rows) == ["u0", "u1", "u2"]
+    assert world.uris_mined() == ["u2", "u1", "u0"]
 
 
 def _rolling() -> KnowledgeSource:
