@@ -131,6 +131,22 @@ function tokenGrants(rows: MyNamespaceEntry[], whoami: WhoAmI | null): TokenGran
   return grants;
 }
 
+// The server expands Everything under a narrow parent into its named grants.
+// A verified collection may be among them even when it cannot be picked by itself.
+function fixedTokenReach(rows: MyNamespaceEntry[] | null, whoami: WhoAmI | null) {
+  if (!whoami?.ns_roles && !(whoami?.delegated && whoami.namespaces && !whoami.namespaces.includes("*"))) return null;
+  const names = new Set(whoami.namespaces ?? Object.keys(whoami.ns_roles ?? {}));
+  return (rows ?? []).filter(
+    (row) =>
+      names.has(row.namespace) &&
+      !row.added &&
+      (row.status === undefined || row.status === "active") &&
+      row.token_role &&
+      rows &&
+      rowRole(whoami, row, rows) === row.token_role,
+  );
+}
+
 function captureGrant(entry: MyNamespaceEntry, rows: MyNamespaceEntry[]): boolean {
   return !entry.inherited && entry.role === "admin" && canSaveIn(entry.namespace, rows);
 }
@@ -828,7 +844,9 @@ function TokenForm({
       }
       let all: MyNamespaceEntry[];
       try {
-        all = await (registered.current ? recoverMemberships(identity.org) : sharedMine(identity.org));
+        all = await (registered.current || loadAttempt > 0
+          ? recoverMemberships(identity.org)
+          : sharedMine(identity.org));
       } catch (error) {
         if (!live() || read !== membershipRead.current) return;
         const reason = isStorageBlocked(error)
@@ -889,7 +907,8 @@ function TokenForm({
   // search order by default; the token records it, so switching namespace never moves it.
   // Everything gets one role. When the server expands * into the parent's
   // named roles, the lowest ceiling applies to the entire token.
-  const everythingReadOnly = mine?.some((n) => whoami?.ns_roles?.[n.namespace] === "viewer");
+  const fixed = useMemo(() => fixedTokenReach(rows, whoami), [rows, whoami]);
+  const everythingReadOnly = fixed?.some((n) => whoami?.ns_roles?.[n.namespace] === "viewer");
   const writableMemory = everythingReadOnly
     ? []
     : eligibleNs
@@ -900,11 +919,11 @@ function TokenForm({
   // It writes somewhere (a collection, say) even with no default target; a repository is
   // always read.
   const listWrites = selectedNs.some((ns) => writes(effectiveRole(ns)));
-  // A memory namespace you write, for Everything mode's "nowhere": a `*` claim names no
-  // collection, so a token of it reads none and writes none.
+  // A named collection can accept writes but cannot be the default.
   const youWriteSomewhere =
     !everythingReadOnly &&
-    eligibleNs.some((n) => isMemoryNamespace(n.namespace, mine) && writes(grantRoleOf(mine, n.namespace)));
+    (eligibleNs.some((n) => isMemoryNamespace(n.namespace, mine) && writes(grantRoleOf(mine, n.namespace))) ||
+      fixed?.some((n) => isCollectionName(n.namespace) && (n.token_role === "writer" || n.token_role === "admin")));
   const everythingHome =
     homeEdited && writableMemory.includes(homeEdited)
       ? homeEdited
@@ -1084,7 +1103,7 @@ function TokenForm({
     !loadFailure &&
     rows !== null &&
     type !== "" &&
-    (reach === "everything" || selectedNs.length > 0);
+    (reach === "everything" ? !fixed || fixed.length > 0 : selectedNs.length > 0);
   // What the ticked list means; how to reorder it is the list's own description (SearchOrder).
   const listHint =
     selectedNs.length === 0
@@ -1114,7 +1133,19 @@ function TokenForm({
         onChange={(value) => {
           if (!capture || value === "listed") setReach(value);
         }}
-        options={capture ? REACH_OPTIONS.filter((option) => option.value === "listed") : REACH_OPTIONS}
+        options={
+          capture
+            ? [REACH_OPTIONS[1]]
+            : fixed
+              ? [
+                  {
+                    ...REACH_OPTIONS[0],
+                    hint: "This session limits the new token to a fixed list. Joining another namespace later will not add it.",
+                  },
+                  REACH_OPTIONS[1],
+                ]
+              : REACH_OPTIONS
+        }
       />
 
       <ChoiceGroup<CredentialType | "">
@@ -1159,7 +1190,26 @@ function TokenForm({
       )}
 
       {reach === "everything" ? (
-        rows && (
+        rows &&
+        (fixed ? (
+          <div
+            className="rounded-sm border border-border bg-surface-2 px-3 py-2.5 text-xs space-y-2"
+            data-testid="token-read-scope"
+          >
+            <div className="font-medium">
+              {fixed.length
+                ? "Access verified for this token"
+                : "No verified access. Choose individual namespaces or check your grants."}
+            </div>
+            <ul className="m-0 flex flex-wrap gap-2 list-none p-0">
+              {fixed.map(({ namespace }) => (
+                <li key={namespace} className="font-mono break-all">
+                  {namespace}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : (
           <TokenReadScopePanel
             scope={scope}
             readsCollections={readsAny}
@@ -1174,7 +1224,7 @@ function TokenForm({
               })
             }
           />
-        )
+        ))
       ) : (
         <fieldset className="space-y-3" aria-busy={reloading || (addingNs && !loadFailure)}>
           <legend className="sr-only">What this token reads</legend>
@@ -1842,7 +1892,7 @@ function CodeBlock({
 function useWritable(keep: (ns: string, mine: MyNamespaceEntry[] | null) => boolean = canSaveIn): string[] | undefined {
   const mine = useStore((s) => s.myNamespaces);
   const whoami = useStore((s) => s.whoami);
-  if (!mine) return undefined;
+  if (!mine || (whoami && tokenRolesUnread(whoami, mine))) return undefined;
   return tokenGrants(mine, whoami)
     .filter((n) => keep(n.namespace, mine) && writes(n.role))
     .map((n) => n.namespace);

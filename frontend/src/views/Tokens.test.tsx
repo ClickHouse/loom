@@ -347,6 +347,64 @@ describe("the token form", () => {
       }
     });
 
+    it.each([true, false])("uses the collection ceiling only with verified access (%s)", async (verified) => {
+      const notes = { ...team, namespace: "notes", token_role: "writer" as const };
+      const collection = row("col-a", { role: "jwt", kind: "collection", token_role: verified ? "viewer" : null });
+      useStore.setState({
+        whoami: {
+          ...admin,
+          subject: "sa:review",
+          delegated: true,
+          is_service_account: true,
+          roles: [],
+          namespaces: ["notes", "col-a"],
+          ns_roles: { notes: "writer", "col-a": "viewer" },
+        },
+      });
+      vi.mocked(listMine).mockResolvedValue(rolesRead(notes, collection));
+      render(<Setup />);
+      const scope = await screen.findByTestId("token-read-scope", undefined, WAIT);
+      expect(await within(scope).findByText("notes", undefined, WAIT)).toBeVisible();
+      expect(scope).not.toHaveTextContent("any you join later");
+      expect(within(scope).queryByText("col-a") !== null).toBe(verified);
+      if (verified) expect(screen.getByTestId("token-saves-nowhere")).toHaveTextContent("only reads");
+      else expect(savesTo()).toHaveTextContent("notes");
+      expect((await create()).namespaces).toEqual(verified ? ["*"] : ["notes", "*"]);
+    });
+
+    it("shows where the new token writes after retry on an unread inherited role", async () => {
+      const unread = Object.assign([{ ...team, token_role: null }], { token_roles_read: false });
+      const writer = rolesRead({ ...team, token_role: "writer" });
+      useStore.setState({
+        whoami: {
+          ...admin,
+          subject: "sa:review",
+          is_service_account: true,
+          delegated: true,
+          roles: ["writer"],
+          namespaces: ["*"],
+        },
+        myNamespaces: unread,
+      });
+      vi.mocked(listMine).mockResolvedValueOnce(unread).mockResolvedValueOnce(writer);
+      vi.mocked(createToken).mockResolvedValueOnce(
+        created({
+          reads_everything: false,
+          namespaces: ["team"],
+          ns_roles: { team: "writer" },
+          roles: [],
+          saves_to: "team",
+        }),
+      );
+      render(<Setup />);
+      await userEvent.click(await screen.findByRole("button", { name: "Retry loading namespaces" }, WAIT));
+      await userEvent.click(screen.getByRole("radio", { name: "Only what you choose" }));
+      await userEvent.click(await screen.findByRole("checkbox", { name: "Read team" }, WAIT));
+      expect(await create()).toMatchObject({ namespaces: [{ namespace: "team", role: "writer" }], saves_to: "team" });
+      expect(await screen.findByTestId("minted-token-scope", undefined, WAIT)).toHaveTextContent("Saves to team.");
+      expect(useStore.getState().myNamespaces?.[0].token_role).toBe("writer");
+    });
+
     it("includes the named grant in Everything", async () => {
       render(<Setup />);
       const scope = await screen.findByTestId("token-read-scope", undefined, WAIT);
