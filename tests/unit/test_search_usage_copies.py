@@ -310,7 +310,9 @@ async def test_the_postgres_heads_name_the_writer_and_memory_of_each_copy(
         return [{**row, "copies": [["bot", "-", A_ID], ["other", "u1", B_ID]]}]
 
     monkeypatch.setattr(pg, "fetch", fetch)
-    (row,) = await pg_memory.usage_rows(ORG, [NS], ["k"])
+    (row,) = await pg_memory.usage_rows(
+        ORG, [NS], ["k"], user_id=None, session_id=None, session_ids=[]
+    )
     assert row["copies"] == [("bot", "-", A_ID), ("other", "u1", B_ID)]
 
 

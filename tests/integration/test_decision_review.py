@@ -531,6 +531,7 @@ async def test_a_correction_serves_its_texts_in_order(control_plane_url: str, ch
                 actor=f"human:{BO}",
                 sha_before=v1["content_sha256"],
                 sha_after=v2["content_sha256"],
+                reviewed_version=int(v2["version"]),
                 fields=["outcome"],
                 note="the outcome was misheard",
             )
@@ -579,6 +580,7 @@ async def test_pages_and_pair_reads_name_each_decision_once(ch_client) -> None:
                 actor=actors[pair],
                 sha_before="s" * 64,
                 sha_after="s" * 64,
+                reviewed_version=1,
             )
         )
     await store.insert_records(rows)

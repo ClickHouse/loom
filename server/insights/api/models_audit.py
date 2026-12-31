@@ -8,7 +8,8 @@ in the `audit_verifier` worker, not here.
 
 Required role: VIEWER — the handler self-scopes (org admins see org-wide; everyone else only
 their accessible namespaces). `audit.mirror_purges` is a platform admin's: the purges in a
-namespace's mirrors, which name documents by a sha256 of their address, for purging backups.
+namespace's mirrors, for purging backups, each naming its document by a keyed hash of its
+address in that mirror (an earlier build's by its sha256), which `document` matches.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from typing import Annotated
 from pydantic import BaseModel, Field
 
 from server.identity.api.models_namespace_catalog import OntologyKind
+from server.operations.base import LEDGER_HIDDEN
 from server.operations.read_projection import ProjectedRow
 from server.operations.reply_shape import ReplyResume
 
@@ -61,7 +63,9 @@ class AuditListInput(ReplyResume):
     # resolved against the row model; an unknown name is a 422); unset, every
     # field. Every list operation is projectable.
     fields: list[str] | None = Field(default=None, fail_fast=True)
-    document: str | None = Field(
+    # Hidden from the ledger: its digest would be an unkeyed hash of the address, which
+    # audit rows hold only keyed (`removal_audit.address_hmac`).
+    document: Annotated[str | None, LEDGER_HIDDEN] = Field(
         None,
         min_length=1,
         max_length=2048,
@@ -105,11 +109,23 @@ class AuditMirrorPurgesInput(ReplyResume):
     until: datetime | None = None  # only rows ts < until
     # At most this many rows per page, newest first; 1 to 500.
     limit: int = Field(default=_DEFAULT_LIMIT, ge=1, le=_MAX_LIMIT)
-    # The `next_cursor` of the previous page, sent with the same `namespace`, `since` and
-    # `until` as that page, else refused 422 `CURSOR_INVALID`; unset, the newest page.
+    # The `next_cursor` of the previous page, sent with the same `namespace`, `since`,
+    # `until` and `document` as that page, else refused 422 `CURSOR_INVALID`; unset, the
+    # newest page.
     cursor: str | None = None
     # The output fields the caller reads, as audit.list's; unset, every field.
     fields: list[str] | None = Field(default=None, fail_fast=True)
+    # Hidden from the ledger, as audit.list's `document` is.
+    document: Annotated[str | None, LEDGER_HIDDEN] = Field(
+        None,
+        min_length=1,
+        max_length=2048,
+        description="Only the purges of one document: the address a mirror stores"
+        " (`<address>#<source id>`), its forms taken with that source's id; a link of a"
+        " source kind, each form taken with the id of every source of that kind, no worker"
+        " source among them; or any other value (an address, or a link on another host),"
+        " taken with the id of every source; hashed in each mirror; default every purge.",
+    )
 
 
 class AuditListRow(ProjectedRow):
@@ -120,14 +136,17 @@ class AuditListRow(ProjectedRow):
     actor: str
     # JSON string; caller decides whether to deserialize. An `erasure.failed` `error` or
     # `erasure.abandoned` `last_error` is cut by `failure_reason.shown_reason` to the
-    # forms the saga writes: no driver's text. A `memory.copy_rule.run` row's counts of
-    # the rule's source namespace are withheld from a caller who does not read that
-    # source, and the subject then carries `source_counts: "withheld"`. The labels of the
-    # labelled rows a subject names (`row_labels`) are never returned, and a row whose
-    # labels the caller's label scope does not admit is not listed, nor the read of a
-    # per-item decision by a caller the item's current list does not admit. `row_hash`
-    # covers the stored row, not the returned one: the stored subject, and for a `mirror`
-    # row the mirror's own name, which no answer carries.
+    # forms the saga writes, or to a fixed sentence when it holds text in none of them:
+    # no driver's text. A `memory.copy_rule.run` row's counts of the rule's source
+    # namespace are withheld from a caller who does not read that source or does not hold
+    # every removal entry of it, and the subject then carries `source_counts:
+    # "withheld"`. An erasure's `erasure.completed`, `erasure.failed` and
+    # `erasure.abandoned` subjects leave its counts out for a caller with a principal, as
+    # its receipt does. The labels of the labelled rows a subject names (`row_labels`) are
+    # never returned, and a row whose labels the caller's label scope does not admit is
+    # not listed, nor the read of a per-item decision by a caller the item's current list
+    # does not admit. `row_hash` covers the stored row, not the returned one: the stored
+    # subject, and for a `mirror` row the mirror's own name, which no answer carries.
     subject: str
     request_id: str
     # '' beside a subject that leaves a name, a count or an error's text out; a row
@@ -143,7 +162,16 @@ class AuditListOutput(BaseModel):
     rows: list[AuditListRow]
     # Pass back as `cursor` for the next, older page; None when this page is the last.
     next_cursor: str | None = None
-    # With `document`, or `document_source` with `document_day`: the sha256 of each
-    # address the rows were matched on, so a client tells which list of an exclusion row
-    # (`address_sha256s` or `released_sha256s`) names the document; null otherwise.
+    # With `document`, or `document_source` with `document_day`: the keyed hash of each
+    # address the rows were matched on, as a row names it, so a client tells which list of
+    # an exclusion row (`address_hmacs` or `released_hmacs`) names the document and groups
+    # a document's rows; null otherwise.
+    document_hmacs: list[str] | None = None
+    # As `document_hmacs`, for the rows an earlier build wrote, which name an address by
+    # its sha256 (`address_sha256`, `address_sha256s` or `released_sha256s`); null
+    # otherwise.
     document_sha256s: list[str] | None = None
+    # With either document check: for each keyed hash in `document_hmacs` whose address's
+    # sha256 is known, that sha256, so a client pairs one document's rows of both forms
+    # and tells the documents one check value names apart; null otherwise.
+    document_sha256_of: dict[str, str] | None = None

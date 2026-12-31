@@ -673,7 +673,7 @@ async def test_lexical_union_statement_passes_the_analyzer(ch_client) -> None:
 async def test_sensitivity_sweep_and_integrity_statements_pass_the_analyzer(ch_client) -> None:
     """The sweep's scan (scoped and unscoped), the high-sensitivity invariant
     count, the three row-level invariants as the probe embeds them, the dim-0
-    row fetch, the drift listing and the entity-vector tombstone read."""
+    row fetch, the drift listing, the dangling links and the entity-vector tombstone read."""
     from server.memory.app import sensitivity_sweep as sw
     from server.memory.store import integrity as ir
     from server.memory.store import sensitivity_sweep_sql as sweep_sql
@@ -693,6 +693,8 @@ async def test_sensitivity_sweep_and_integrity_statements_pass_the_analyzer(ch_c
     await ir.dim0_with_vector_rows(limit=5, org="o", namespace="n", ch=ch)  # type: ignore[arg-type]
     await ir.dim0_with_vector_rows(limit=5, ch=ch)  # type: ignore[arg-type]
     await ir.drift_sample(limit=5, org="o", ch=ch)  # type: ignore[arg-type]
+    await ir.dangling_links(limit=5, org="o", namespace="n", ch=ch)  # type: ignore[arg-type]
+    await ir.dangling_links(limit=5, ch=ch)  # type: ignore[arg-type]
     ch.calls.append((entity_vectors_live_sql(), {"org": "o", "ns": "n", "keys": ["k"]}))
     # The missing-embedding reconcile excludes `high` rows: the window and a walk's slice.
     from server.memory import store as memory_repo
@@ -702,7 +704,7 @@ async def test_sensitivity_sweep_and_integrity_statements_pass_the_analyzer(ch_c
     await scan(batch_size=5, embedding_model="m", since_seconds=600, ch=ch)  # type: ignore[arg-type]
     key_slice = KeySlice("o", ("n", "a", "-", "-", "k1"), None)
     await memory_repo.find_orphans_in_slice(batch_size=5, key_slice=key_slice, ch=ch)  # type: ignore[arg-type]
-    assert len(ch.calls) == 12
+    assert len(ch.calls) == 14
     assert all("sensitivity != 'high'" in sql for sql, _ in ch.calls[-2:])
     for i, (sql, params) in enumerate(ch.calls):
         assert "PREWHERE" not in sql
@@ -926,6 +928,8 @@ async def test_digest_leg_statement_passes_the_analyzer_without_limit_by(ch_clie
             user_id="u",
             query_vec=[0.1] * 3072,
             embedding_model="text-embedding-3-large",
+            session_id=None,
+            session_ids=[],
         )
         assert len(ch.query_all_calls) == 1
         sql, params = ch.query_all_calls[0]
@@ -950,7 +954,7 @@ async def test_chunk_provenance_and_rollup_statements_pass_the_analyzer(ch_clien
     from server.memory.app import chunk_links as cl
 
     statements: list[tuple[str, dict[str, Any]]] = []
-    params = {"org": "o", "ns": "n", "sessions": ["s1", "s2"]}
+    params = {"org": "o", "names": ["n"], "sessions": ["s1", "s2"]}
     statements.append((cl.KEYS_SQL, params))
 
     class _KeysCH(_RecordingCH):
@@ -1366,6 +1370,8 @@ async def test_identifier_read_statements_pass_the_analyzer(ch_client) -> None:
             query_embedding=[0.1] * 3072,
             scope="private",
             agent="*",
+            session_id=None,
+            session_ids=[],
             ch=ch,
         )
         kw.update(v)
@@ -1391,6 +1397,8 @@ async def test_identifier_read_statements_pass_the_analyzer(ch_client) -> None:
         agent="bot",
         ch=ch,
         markers=["root cause"],
+        session_id=None,
+        session_ids=[],
     )
     calls += ch.query_all_calls
     assert len(calls) == 6 + 1
@@ -1682,8 +1690,8 @@ async def test_cache_key_axis_and_credential_ledger_statements_pass_the_analyzer
     await graph_steps.delete_llm_response_cache_by_user("o", "alice", ch=ch)  # type: ignore[arg-type]
     await graph_steps.delete_ask_precedents_by_user("o", "alice", ch=ch)  # type: ignore[arg-type]
     await graph_steps.delete_entity_communities_by_user("o", "alice", ch=ch)  # type: ignore[arg-type]
-    await memory_repo.delete_llm_response_cache_by_key("o", "k1", ch=ch)  # type: ignore[arg-type]
-    await memory_repo.delete_ask_precedents_by_key("o", "k1", ch=ch)  # type: ignore[arg-type]
+    await memory_repo.delete_llm_response_cache_by_key("o", "k1", namespace="n", ch=ch)  # type: ignore[arg-type]
+    await memory_repo.delete_ask_precedents_by_key("o", "k1", namespace="n", ch=ch)  # type: ignore[arg-type]
     await erasure_census.residue_census(
         "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
     )  # type: ignore[arg-type]

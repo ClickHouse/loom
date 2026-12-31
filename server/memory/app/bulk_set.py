@@ -15,7 +15,7 @@ from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final, cast
 
-from server.core import audit_label, label_scope, org_quota, pg, pg_lease
+from server.core import audit_label, label_scope, org_quota, pg, pg_lease, request_work
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import naive_utc_now, to_naive_utc
@@ -370,8 +370,14 @@ async def _bulk_identity_dupes(
             # Under own_session the keeper must be in the caller's session too.
             in_scope = scope_and(request_scope(), params)
             # A row the caller's label scope leaves out is no keeper, as it is no peer of
-            # memory.set's conflict check: the entry lands and names no hidden key.
-            label = await label_scope.scope(input.org, [input.namespace])
+            # memory.set's conflict check: the entry lands and names no hidden key. Nor is
+            # a version a publication request lets in, which no write is judged beside.
+            label = label_scope.without_requested(
+                await label_scope.scope(input.org, [input.namespace])
+            )
+            # The reads below judge rows after reading them, the authority's check of the
+            # keepers found too (`_keepers_on_the_authority`): the scope decides first.
+            await request_work.withhold_store_parts_under(input.org, label)
             # The hash filter only narrows the keys: each key's newest version is
             # compared, so a superseded version not yet merged away is never a keeper.
             # The namespace names prune both reads; the label condition judges that
@@ -399,7 +405,7 @@ async def _bulk_identity_dupes(
                 SELECT namespace, argMax(content_sha256, version) AS head_sha, session_id,
                        memory_key, toString(argMax(memory_id, version)) AS memory_id,
                        argMax(memory_type, version) AS memory_type,
-                       argMax(tags, version) AS head_tags/*newest_label*/
+                       argMax(tags, version) AS head_tags/*newest_label*//*newest_writer*/
                 FROM loom.memory
                 WHERE {identity}
                   AND (session_id, memory_key) IN (
@@ -419,7 +425,9 @@ async def _bulk_identity_dupes(
             # there, and a readable shadow's row carries labels the entry would not.
             _rows = [
                 r
-                for r in await ch.query_all(label_scope.fill(sql, label, params), params=params)
+                for r in await ch.query_all(
+                    label_scope.fill(sql, label, params, table="loom.memory"), params=params
+                )
                 if r["namespace"] == input.namespace
             ]
             if pg.enabled():
@@ -967,6 +975,7 @@ async def _bulk_insert(ch: Any, state: _BulkWriteState) -> None:
         committed = await _commit_batch(state, retire, entries) if commit_pg else None
         if committed is not None:
             answer.mark_committed()
+            state.landed = True
         await _land_batch(ch, state, committed, retire)
 
 
@@ -1004,7 +1013,7 @@ async def _land_batch(
 
     def mark_inserted() -> None:
         nonlocal inserted
-        inserted = True
+        inserted = state.landed = True
 
     try:
         await _insert_batch(state, ch, on_send=mark_sent, on_inserted=mark_inserted)
@@ -1553,9 +1562,12 @@ async def _bulk_audit(
         log.warning("bulk_set: audit row failed (non-fatal): %s", e)
 
 
-def _bulk_record_write_metrics(state: _BulkWriteState) -> None:
+def _bulk_record_write_metrics(state: _BulkWriteState, *, lost: bool = False) -> None:
     """One `loom.memory.writes` tick per entry, under the outcome of its settled result
-    (`entry_outcomes`)."""
+    (`entry_outcomes`); none for a batch counted before."""
+    if state.counted:
+        return
+    state.counted = True
     # Count the write outcomes for this path too: this bulk/extract path inserts into
     # loom.memory directly and skips blacklisted/pinned entries with a log line rather than
     # raising, so without these ticks writes through memory.set_from_messages or the observe
@@ -1564,7 +1576,7 @@ def _bulk_record_write_metrics(state: _BulkWriteState) -> None:
     try:
         from server.observability.metrics import record_memory_write
 
-        for outcome in entry_outcomes(state):
+        for outcome in entry_outcomes(state, lost=lost):
             record_memory_write(outcome=outcome)
     except Exception:  # noqa: BLE001 — telemetry must not fail an ingest
         pass
@@ -2113,10 +2125,19 @@ async def _bulk_set_once(
         state.generations, _ = await pg_memory.capture(input.org, input.namespace)
     rules = await _bulk_review(ch, input, state)
     # The commit check of this pass reads the rules no second time.
-    with review_policy.known(rules):
-        return await _bulk_phases(
-            ch, input, state, embedder, _bulk_work, _bulk_clock, dry_run=dry_run
-        )
+    try:
+        with review_policy.known(rules):
+            return await _bulk_phases(
+                ch, input, state, embedder, _bulk_work, _bulk_clock, dry_run=dry_run
+            )
+    except (protection.MemoryProtectedError, HeadMoved, AdmissionMoved):
+        raise  # starts the batch over (`_write_batch`): the next pass counts
+    except Exception as e:
+        # By their results once the rows are in, whatever failed after them, the release of
+        # a lock included; `error` when the commit's answer was lost, since they may be in.
+        if state.landed or pg.may_have_committed(e):
+            _bulk_record_write_metrics(state, lost=not state.landed)
+        raise
 
 
 async def _bulk_review(
@@ -2218,12 +2239,14 @@ async def _bulk_phases(
             await _bulk_mark_same_key(ch, input, state)
             _intra_pairs = await _bulk_intra_batch_pairs(ch, input, state, review_locks)
 
+        input._answer[:] = [functools.partial(_bulk_output, input, state, plan, _bulk_work)]
         try:
             await _bulk_insert(ch, state)
         except ChecksRequiredError as e:
             # The call carried every entry's value, so the hash of a `high` entry is its own.
             e.mark_value_carried()
             raise
+        state.landed = True  # of a batch with no row to insert too
     _bulk_clock.mark("insert")
     if not strict_append:  # an append states no graph fact
         _mark_stated_facts(input, state)
@@ -2246,10 +2269,8 @@ async def _bulk_phases(
             state.memory_rows,
             [state.existing_rows.get(str(r["memory_key"])) for r in state.memory_rows],
         )
-    if state.unpublished is not None:
-        raise state.unpublished
     _bulk_clock.finish()
-    return _bulk_output(input, state, plan, _bulk_work)
+    return pg_lease.answered(_bulk_output(input, state, plan, _bulk_work), state.unpublished)
 
 
 # A stored row whose value the chunk step cuts, that value, and what the step does with it.

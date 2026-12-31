@@ -28,16 +28,20 @@ all this.
 
 ### Install
 
-Every install of Loom Lite downloads:
+`clickhouse-loom-lite` is not on PyPI yet, and `@clickhouse/loom-lite` is not on npm,
+so a Loom Lite install from a package index does not run today. Use the
+[Docker installer](../getting-started/quickstart.md) while the machine has a network,
+and take those images with you. Once a release publishes the packages, each entry
+point below downloads:
 
-| Command                                           | Downloads                                                                                                                                                             |
-| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `npx @clickhouse/loom-lite`                       | the launcher, which on its first run downloads uv; uv then installs Python 3.13 and the `clickhouse-loom-lite` package with its dependencies under `~/.loom/runtimes` |
-| `uvx --python 3.13 clickhouse-loom-lite`          | the package with its dependencies                                                                                                                                     |
-| `pipx install --python 3.13 clickhouse-loom-lite` | the package with its dependencies                                                                                                                                     |
+| Entry point, once published | Downloads                                                                                                                                                             |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| the npm launcher            | the launcher, which on its first run downloads uv; uv then installs Python 3.13 and the `clickhouse-loom-lite` package with its dependencies under `~/.loom/runtimes` |
+| `uvx` with Python 3.13      | the package with its dependencies                                                                                                                                     |
+| `pipx` with Python 3.13     | the package with its dependencies                                                                                                                                     |
 
-Run the install while the machine has the network. With no network, start the command it
-installed: `clickhouse-loom-lite` after `pipx install`, or the launcher's
+Run that install while the machine has the network. With no network, start the command it
+installed: `clickhouse-loom-lite` after a `pipx` install, or the launcher's
 `~/.loom/runtimes/<platform>/<version>/bin/clickhouse-loom-lite`. This page gives no
 start with no network for `uvx`.
 
@@ -406,8 +410,6 @@ What these checks leave unproven:
   a worker whose first send comes later is not seen.
 - **What the checks do not call.** A sender behind an op, a worker or a dashboard page
   that no check reaches is not exercised.
-- **Loom Lite, until the Pillow release it pins is on PyPI.** Until then the `lite`
-  workflow skips its smoke, and the job from source is the evidence.
 - **macOS and Windows.** The fence is a Linux firewall.
 
 ## Related

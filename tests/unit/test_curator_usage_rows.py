@@ -11,17 +11,18 @@ shared row's pin. The person, who reads both copies of the id, counts both."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import replace
 
 import pytest
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.label_scope import LabelScope
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
+from server.memory.api.models_curator import CuratorStatusInput
 from server.memory.app import curator_status
 from server.memory.domain import curator as codes
-from server.memory.store import curator
+from server.memory.store import curator, reads
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.test_search_requested_versions import (
     HOLDER,
@@ -202,6 +203,72 @@ async def test_two_pins_of_one_id_are_measured_and_lifted_apart(
     assert [(f.memory_id, f.code, f.count) for f in unpin.listed] == [(X, codes.OVER_BUDGET_PIN, 1)]
 
 
+async def _unpin_report(
+    monkeypatch: pytest.MonkeyPatch, *rows: str
+) -> tuple[list[tuple[str, str, int, bool]], int]:
+    """The `unpin` section `curator.status` answers over `rows`, with every pin over a
+    budget of 0 tokens, as (memory_key, code, count, whether it names a write) for each
+    item, and the count a scheduled pass stores of the same section. The revisions the
+    answer cites are read by the report's own read (`finding_evidence.revisions_for`)."""
+    ch = LocalCH(*TABLES, *rows)
+    monkeypatch.setattr(curator, "_default_client", lambda: ch)
+    monkeypatch.setattr(reads, "_default_client", lambda: ch)
+    monkeypatch.setattr(codes, "PINNED_BUDGET_TOKENS", 0)
+
+    async def running(org: str, ns: str) -> curator_status._Running:
+        return curator_status._Running("off", "off", None, None, [], False)
+
+    monkeypatch.setattr(curator_status, "_running", running)
+    out = await curator_status.handle_curator_status(
+        CuratorStatusInput(org=ORG, namespace=NS, sections=["unpin"])
+    )
+    assert out.unpin is not None and out.unpin.unavailable == ""
+    items = [(i.memory_key, i.code, i.count, i.apply is not None) for i in out.unpin.items]
+    stored, _ = (await curator_status.count_sections(ORG, NS, ["unpin"], 20))["unpin"]
+    return items, stored
+
+
+async def test_each_copy_the_person_reads_is_its_own_pin_to_lift(
+    person: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The person's two pins of the id, the shared row's and their kept version, are two
+    items of the answer, as they are two of the count a scheduled pass stores. Neither
+    names a write: `memory.unpin` addresses the key, which both copies hold. Fails when
+    the report keeps one revision an id: the copy it cites is listed alone, and the pass
+    stores 1."""
+    items, stored = await _unpin_report(monkeypatch, SHARED, KEPT_COPY, *USED)
+    assert sorted(items) == [
+        ("k", codes.OVER_BUDGET_PIN, 1, False),
+        ("k", codes.OVER_BUDGET_PIN, 4, False),
+    ]
+    assert stored == len(items)
+
+
+async def test_a_restored_copy_at_another_key_is_its_own_pin_to_lift(
+    reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restored copy keeps the id at another key: each pinned copy is an item, under its
+    own key. Fails when the report keeps one revision an id: the copy it cites is listed
+    alone, and the pass stores 1."""
+    restored = _memory_row(NS, "-", X, 0, "c" * 64, "restored", key="k9", pinned=1)
+    items, stored = await _unpin_report(monkeypatch, SHARED, restored, *USED)
+    assert sorted(items) == [
+        ("k", codes.OVER_BUDGET_PIN, 1, False),
+        ("k9", codes.OVER_BUDGET_PIN, 1, False),
+    ]
+    assert stored == len(items)
+
+
+async def test_a_copy_the_reader_does_not_read_neither_lists_nor_withholds_a_write(
+    reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The kept version the reader does not read is no pin of theirs: the shared row is
+    listed alone, counted once, and names its write, as it does with no kept version."""
+    with_kept = await _unpin_report(monkeypatch, SHARED, KEPT_COPY, *USED)
+    alone = await _unpin_report(monkeypatch, SHARED, *USED)
+    assert with_kept == alone == ([("k", codes.OVER_BUDGET_PIN, 1, True)], 1)
+
+
 # A removal the reader does not hold, on a row of the namespace itself.
 REMOVAL = "finance#1:default_label"
 W = "00000000-0000-0000-0000-0000000000f6"
@@ -275,6 +342,41 @@ async def test_a_hidden_rows_served_days_are_not_counted(unremoved: None) -> Non
             ORG, NS, window_days=7, min_days=3, statuses=SERVED, limit=1, ch=ch
         )
         assert [(r["id"], int(r["days"])) for r in rows] == listed
+
+
+# The curator's reads of `loom.memory` FINAL by id (`_read_rows`, the usage label probe).
+BY_ID: dict[str, Callable[[LocalCH], Awaitable[object]]] = {
+    "harmed": lambda ch: curator.harmed(ORG, NS, limit=10, ch=ch),
+    "served_days": lambda ch: curator.served_days(
+        ORG, NS, window_days=7, min_days=1, statuses=SERVED, limit=10, ch=ch
+    ),
+    "usage_labelled": lambda ch: curator.usage_labelled(ORG, NS, ch=ch),
+}
+
+
+@pytest.mark.parametrize("hidden", [True, False], ids=["a hidden row", "no hidden row"])
+@pytest.mark.parametrize("name", sorted(BY_ID))
+async def test_a_read_by_id_holds_the_store_figures_back_whatever_it_finds(
+    reader: None, name: str, hidden: bool
+) -> None:
+    """Each read binds `loom.memory` by the names and ids alone and judges the rows after,
+    so the rows and bytes it reads grow with a row the reader is not served: here the
+    hidden row of the shadow, with a harm report, a `used` label and a served day. The
+    request holds its store figures back before the read, decided by its label scope, so
+    `Server-Timing` and the ledger row read the same whether or not that row is there.
+    Fails when a read keeps its figures."""
+    rows = [SHARED]
+    if hidden:
+        rows += [
+            HIDDEN,
+            _total(Z, "harm_count", 3, SHADOW),
+            _total(Z, "used_count", 1, SHADOW),
+            _served_on(Z, 0, SHADOW),
+        ]
+    work = request_work.RequestWork()
+    with request_work.bind(work):
+        await BY_ID[name](LocalCH(*TABLES, ddl("memory_served_daily"), *rows))
+    assert work.store_parts_withheld
 
 
 @pytest.fixture
@@ -362,6 +464,7 @@ async def test_the_readers_own_row_is_a_pin_and_a_candidate(own_rows: None, pinn
         unpinned,
     )
     if pinned:
-        assert read == ([(MINE, SHADOW)], {(SHADOW, MINE, 1): 1}, [MINE], set())
+        mine = (MINE, 1, SHADOW, "bot", "-", "-", "k5")
+        assert read == ([(MINE, SHADOW)], {mine: 1}, [MINE], set())
     else:
         assert read == ([], {}, [MINE], {(SHADOW, MINE)})

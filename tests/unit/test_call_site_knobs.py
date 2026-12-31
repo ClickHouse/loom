@@ -164,6 +164,7 @@ async def test_a_hyde_call_slower_than_its_setting_falls_back_to_the_query(
     import asyncio
 
     import server.llm.client as llm_client
+    from server.llm.embedding_route import Reads
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.search import embed
 
@@ -184,7 +185,16 @@ async def test_a_hyde_call_slower_than_its_setting_falls_back_to_the_query(
     budget = SimpleNamespace(note_llm_call=lambda n: None)
     inp = MemorySearchInput(org="o", namespace="n", agent="a", query="where", hyde=True)
     with caplog.at_level(logging.WARNING):
-        vec = await embed._embed_search_query(inp, _Embedder(), "where", "", budget, work, clock)  # type: ignore[arg-type]
+        vec = await embed._embed_search_query(
+            inp,
+            _Embedder(),  # type: ignore[arg-type]
+            "where",
+            "",
+            budget,  # type: ignore[arg-type]
+            work,
+            clock,  # type: ignore[arg-type]
+            Reads.of("o", ["n"]),
+        )
     assert vec and "memory.search: hypothetical answer failed" in caplog.text
 
 

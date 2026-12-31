@@ -1,6 +1,6 @@
 {
   "name": "@clickhouse/loom",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "TypeScript SDK for ClickHouse Loom, memory for coding agents, linked to your code. The server is self-hosted and stores shared memory, a code index, document search, decision records, and run history. Typed over every wire operation the server declares.",
   "type": "module",
   "sideEffects": false,
@@ -217,7 +217,7 @@
   },
   "overrides": {
     "tar@<8.2.3": "8.2.3",
-    "glob": "14.0.6",
+    "glob": "15.0.14",
     "gaxios@6.7.1": {
       "uuid": "11.1.1"
     }

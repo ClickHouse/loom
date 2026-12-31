@@ -71,13 +71,18 @@ class Thread:
         got = await self.call(
             who,
             "conversation.get",
-            {"agent": "*", "thread_id": self.id, "include_messages": True},
+            {
+                "agent": "*",
+                "thread_id": self.id,
+                "include_messages": True,
+                "include_per_item": True,
+            },
         )
         return [str(m["content"]) for m in got["messages"]], int(got["msg_count"])
 
     async def listed_to(self, who: str) -> dict[str, int]:
         """thread -> its count, for the threads `who` lists in `eng`."""
-        out = await self.call(who, "conversation.threads", {"agent": "*"})
+        out = await self.call(who, "conversation.threads", {"agent": "*", "include_per_item": True})
         return {str(t["thread_id"]): int(t["msg_count"]) for t in out["threads"]}
 
     async def stored(self) -> dict[str, int]:
@@ -202,7 +207,8 @@ async def test_each_reader_numbers_the_turns_it_reads(thread: Thread) -> None:
     for who, turn, window in (("xw", 3, [PLAIN, NOTE, LATER]), ("l", 2, [PLAIN, LATER])):
         [hit] = (await thread.call(who, "conversation.search", search))["hits"]
         assert hit["ref"] == format_ref(thread.id, turn), (who, hit)
-        around = await thread.call(who, "conversation.get", {"agent": "*", "ref": hit["ref"]})
+        at = {"agent": "*", "ref": hit["ref"], "include_per_item": True}
+        around = await thread.call(who, "conversation.get", at)
         assert [t["content"] for t in around["turns"]] == window, (who, around)
 
 
@@ -212,7 +218,8 @@ async def test_a_writer_deletes_their_session_and_the_turn_kept_for_another(
 ) -> None:
     """Fails when x's kept turn counts among the writers of a session whose turns in `eng`
     are all the bot w's: w could not delete it, and the refusal would tell w the turn
-    exists. The kept turn is erased with the session."""
+    exists. The kept turn is erased with the session, and the answer counts no row: in an
+    org that holds a labelled row a count would tell w of the turn."""
     own = Thread(writes)
     await own.say_as("w", "m0", PLAIN)
     _kept(await own.say("m1", NOTE))
@@ -222,4 +229,5 @@ async def test_a_writer_deletes_their_session_and_the_turn_kept_for_another(
     body = {"thread_id": own.id, "confirm_thread_id": own.id}
     out = await own.call("w", "conversation.delete", body)
     assert out["status"] == "completed", out
+    assert (out["rows_affected"], out["total"]) == ({}, 0)
     assert await own.stored() == {}

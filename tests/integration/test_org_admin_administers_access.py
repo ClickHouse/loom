@@ -231,7 +231,11 @@ def test_a_platform_admin_of_the_org_administers_no_restricted_namespace(base: s
     assert "grants.create" not in granted.json()["detail"]["message"]
     for path in ("admin/claim_release", "admin/namespace.adopt"):
         out = _call(base, path, operator, namespace=ns, new_admin="ops")
-        assert out.status_code == 404, (path, out.text)
+        assert out.status_code == 403, (path, out.text)
+        assert ns not in out.text, path
+        detail = out.json()["detail"]
+        assert detail["code"] == "AUTH_INSUFFICIENT"
+        assert detail["message"] == "this admin endpoint requires the ORG_ADMIN role"
     rows = _ok(base, "grants.list", _boss(), namespace=ns)["rows"]
     assert [r["subject"] for r in rows] == ["keeper"]
 

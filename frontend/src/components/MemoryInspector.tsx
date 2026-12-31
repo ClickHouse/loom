@@ -594,7 +594,7 @@ export function MemoryInspector({
   } | null>(null);
   // A kept memory's request for publication: the dialog's row, and a count the drawer's
   // status reads again by after a request.
-  const [requesting, setRequesting] = useState<string | null>(null);
+  const [requesting, setRequesting] = useState<{ id: string; target?: string } | null>(null);
   const [requests, setRequests] = useState(0);
   // The source conversation, replayed in a dialog over the drawer.
   const [sourceThread, setSourceThread] = useState<ReplayThread | null>(null);
@@ -1003,7 +1003,7 @@ export function MemoryInspector({
   const repository = trunk.repository;
   const reading = loading || trunk.loading;
   // On a code namespace, a trunk or a branch's, the role is the repository's own, as the
-  // trunk's page reads it: an org or platform admin's own reach covers no repository.
+  // trunk's page reads it: an org admin's own reach covers no repository.
   const isCode = kindOf(identity.namespace, myNamespaces) === "code";
   const roleRead = useRoleRead(identity.org, identity.namespace, isCode);
   const showActions = !reading && detail?.found;
@@ -1793,7 +1793,7 @@ export function MemoryInspector({
     // A save that answers after another Edit leaves that editor open.
     if (formSession.current === session) setEditing(false);
     await reread();
-    if (requestFor && showing()) setRequesting(requestFor);
+    if (requestFor && showing()) setRequesting({ id: requestFor });
   };
 
   // Publish to <namespace>… before the save: Save new version's check of the draft, then the
@@ -2326,8 +2326,8 @@ export function MemoryInspector({
                       org={identity.org}
                       memoryId={detail.memory_id}
                       target={isPersonalCollection(identity.namespace) ? null : identity.namespace}
-                      reads={requests}
-                      onRequest={() => setRequesting(detail.memory_id ?? null)}
+                      key={JSON.stringify([identity.org, identity.namespace, detail.memory_id, requests])}
+                      onRequest={(target) => setRequesting(detail.memory_id ? { id: detail.memory_id, target } : null)}
                     />
                   </Suspense>
                 )}
@@ -3425,7 +3425,8 @@ export function MemoryInspector({
             <Suspense fallback={null}>
               <RequestPublicationDialog
                 org={identity.org}
-                memoryId={requesting}
+                memoryId={requesting.id}
+                initialTarget={requesting.target}
                 memoryKey={memoryKey}
                 targets={publicationTargets(identity.namespace, myNamespaces)}
                 ownFirst={!isPersonalCollection(identity.namespace)}

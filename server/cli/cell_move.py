@@ -27,7 +27,7 @@ import httpx
 from pydantic import ValidationError
 
 from server.cli import cell as cell_cli
-from server.cli import cell_each_state, cell_move_copy
+from server.cli import cell_each_state, cell_move_content, cell_move_copy
 from server.cli import cell_move_fence as fence
 from server.cli import cell_move_inventory as inventory
 from server.cli._ch import reads, run_connected, writes
@@ -422,8 +422,9 @@ _BUCKET_PARTS = (
 
 
 async def blockers(cells: Cells, org: str) -> list[str]:
-    """X's rows in a table a move refuses, or whose copy rule this build lacks, and X's
-    upload jobs whose parts are in C1's bucket."""
+    """X's rows in a table a move refuses, or whose copy rule this build lacks, X's upload
+    jobs whose parts are in C1's bucket, and what stops a move of X's content
+    (`cell_move_content.blockers`)."""
     from server.code.domain.index.scip_jobs import RETENTION_DAYS
 
     found = []
@@ -442,7 +443,7 @@ async def blockers(cells: Cells, org: str) -> list[str]:
             if await _has_rows(cells, org, store, name):
                 why = f"waits on the {waits[name]} rule" if name in waits else "stops a move"
                 found.append(f"{store} {name}: holds rows of {org!r} and {why}")
-    return found
+    return found + await cell_move_content.blockers(cells, org)
 
 
 async def tables(

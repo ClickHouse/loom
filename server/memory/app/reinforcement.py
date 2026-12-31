@@ -148,7 +148,7 @@ async def fetch_reinforcement(
     takes the row of the memory a row it reads holds, never another of its identity. `ch`
     is any client with `query_all(sql, params)` (the repo protocols differ only in
     parameter spelling, so this is structural by hand)."""
-    wanted = sorted({(str(ns), str(a), str(u), str(k)) for ns, a, u, k in idents if k})
+    wanted = sorted({(str(ns), str(a), str(u), str(k)) for ns, a, u, k in idents if ns and k})
     if not wanted:
         return {}
     rows = await query_all_sliced(

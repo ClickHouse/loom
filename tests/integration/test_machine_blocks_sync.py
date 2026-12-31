@@ -166,7 +166,14 @@ async def _synced(src: KnowledgeSource, *comments: str) -> str:
     item = {"id": "41", "name": "Checkout fails", "modifiedTime": changed}
     with pipeline_actor(SYNC_WORKER_ACTOR):
         assert await source_sync.write_document(
-            src, item, ISSUE, text, ingested_format="", turn_map=turns
+            src,
+            item,
+            ISSUE,
+            text,
+            ingested_format="",
+            turn_map=turns,
+            # A discussion, whose turn map the link derivation reads.
+            extra_metadata={"source_item_type": "issue_thread"},
         )
     await drain()
     return text

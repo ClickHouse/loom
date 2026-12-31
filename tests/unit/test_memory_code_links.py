@@ -28,6 +28,7 @@ from server.core import leases
 from server.core.ch_params import FIELD_BYTES
 from server.core.errors import IdentityIncompleteError
 from server.core.leases import LeaseBusy
+from server.core.naming import shadow_of
 from server.erasure.store import steps_memory
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters, read_filters_bound, row_in_read_scope
@@ -168,6 +169,10 @@ def world(monkeypatch):
         return [
             _full(
                 {
+                    **{
+                        k: (rows[m] if m in rows else _row(m))[k]
+                        for k in ("namespace", "agent", "user_id", "session_id", "memory_key")
+                    },
                     "memory_id": m,
                     "code_namespace": "code-a",
                     "state": s,
@@ -545,6 +550,134 @@ def _checked_long_ago(monkeypatch) -> datetime:
 
     monkeypatch.setattr(code_links.store, "for_memories", for_memories)
     return then
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restored", [True, False])
+@pytest.mark.parametrize("during", [False, True])
+async def test_ambiguous_policy_rechecks_the_holder_around_judgement(
+    world, monkeypatch, restored, during
+) -> None:
+    world.rows["m"] = _row("m")
+    world.states["m"] = ["changed"]
+    world.policy["agent-a"] = code_change.REVISE
+    calls = 0
+
+    async def heads(org, selected):
+        nonlocal calls
+        calls += 1
+        if calls <= 1 + int(during):
+            return [world.rows["m"]]
+        other = _row("m", agent="other")
+        return [world.rows["m"], other] if restored else [other]
+
+    monkeypatch.setattr(code_links.store, "memory_heads", heads)
+    result = await _apply()
+    assert not result.errors
+    assert world.judged == (["m"] if during else [])
+    assert not _cleared(world)
+    assert not result.suggested
+    assert not any(r["suggestion"] for r in world.cleared)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replace", [False, True])
+@pytest.mark.parametrize("judged", [True, False])
+async def test_ambiguous_policy_rechecks_the_holder_without_a_suggestion(
+    world, monkeypatch, replace, judged
+) -> None:
+    world.rows["m"] = _row("m")
+    world.states["m"] = ["changed"]
+    world.policy["agent-a"] = code_change.REVISE
+
+    async def no_result(*args):
+        if replace:
+            world.rows["m"] = _row("m", agent="other")
+        return None
+
+    async def unsure(claim, link, texts, head, budget, *, writer=""):
+        budget.judgements -= 1
+        return await no_result()
+
+    if judged:
+        monkeypatch.setattr(code_link_policy, "_judge", unsure)
+    else:
+        monkeypatch.setattr(code_link_policy, "_texts", no_result)
+    result = await _apply()
+    assert not result.errors
+    assert not result.suggested
+    assert _cleared(world) == ([] if replace else ["m"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other", ["holder", "writer"])
+async def test_an_ambiguous_policy_page_leaves_the_next_memory_a_turn(
+    world, monkeypatch, other
+) -> None:
+    then = _checked_long_ago(monkeypatch)
+    ids = [f"m{i:03d}" for i in range(105)]
+    for mid in ids:
+        world.rows[mid] = _row(mid)
+        world.states[mid] = ["changed"]
+    world.policy["agent-a"] = code_change.REVISE
+    reads = code_links.store.for_memories
+
+    async def policy_due(org, cns, version, *, limit):
+        checks = {r["memory_id"]: r["checked_at"] for r in world.cleared}
+        return sorted(ids, key=lambda mid: checks.get(mid, then))[:limit]
+
+    async def for_memories(org, selected):
+        rows = await reads(org, selected)
+        link = next(r for r in rows if r["memory_id"] != ids[-1])
+        return rows + [
+            link | {"code_namespace": "code-b"},
+            link | {"fingerprint_version": "old"},
+            link | {"policy_due": 0, "qualified_name": "done"},
+        ]
+
+    async def heads(org, selected):
+        answer = []
+        for mid in selected:
+            if mid == ids[-1] or other == "holder":
+                answer.append(world.rows[mid])
+            if mid != ids[-1]:
+                answer.append(_row(mid, agent="other"))
+        return answer
+
+    monkeypatch.setattr(code_links.store, "policy_due", policy_due)
+    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
+    monkeypatch.setattr(code_links.store, "memory_heads", heads)
+    assert not (await _apply(budget=1)).errors
+    assert world.judged == []
+    first = world.cleared.copy()
+    assert not (await _apply(budget=1)).errors
+    assert world.judged == [ids[-1]]
+    assert _cleared(world) == [ids[-1]]
+    assert [a["memory_id"] for a in first] == ids[:-1]
+    assert all(a["checked_at"] > then and a["policy_due"] == 1 for a in first)
+    assert all(
+        a["code_namespace"] == "code-a" and a["fingerprint_version"] == fingerprint_version()
+        for a in first
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("removed_first", [True, False])
+async def test_ambiguous_policy_can_resume_after_one_copy_is_removed(
+    world, monkeypatch, removed_first
+) -> None:
+    world.rows["m"] = _row("m")
+    world.states["m"] = ["changed"]
+    world.policy["agent-a"] = code_change.REVISE
+    deleted = _row("m", agent="gone", tombstoned_at="2026-01-01")
+
+    async def heads(org, selected):
+        both = [deleted, world.rows["m"]]
+        return both if removed_first else both[::-1]
+
+    monkeypatch.setattr(code_links.store, "memory_heads", heads)
+    assert not (await _apply()).errors
+    assert world.judged == ["m"] and _cleared(world) == ["m"]
 
 
 @pytest.mark.asyncio
@@ -1318,6 +1451,77 @@ async def test_a_hit_is_the_stored_memory_its_leg_read(served) -> None:
     assert [h.code_state for h in unknown] == ["", ""]
 
 
+# The derived shadow of the request's namespace, where a labelled memory is stored and the
+# link worker writes its links under the shadow's name.
+SHADOW = shadow_of("agent-a")
+
+
+@pytest.mark.asyncio
+async def test_a_labelled_hit_reads_the_links_of_the_row_it_was_read_from(served) -> None:
+    """A labelled hit names its target on the wire and keeps the shadow its row is stored
+    in (`_row_namespace`): its code state is its own row's, read at that identity. The
+    target's row at the same identity (the shared version beside a kept one) annotates
+    its own hit alone, and the target's policy rules the labelled memory."""
+    served.heads += [
+        _row("shared", memory_key="k"),
+        _row("kept", memory_key="k", namespace=SHADOW),
+        _row("alone", memory_key="alone", namespace=SHADOW),
+        _row("gone", memory_key="gone", namespace=SHADOW),
+    ]
+    served.links.update(
+        shared=[_link("shared", "moved")],
+        kept=[_link("kept", "changed")],
+        alone=[_link("alone", "changed")],
+        gone=[_link("gone", "missing")],
+    )
+    served.policy["agent-a"] = code_change.FLAG
+    hits = [
+        _hit("k", namespace="agent-a", _row_namespace=SHADOW),
+        _hit("k", namespace="agent-a"),
+        _hit("alone", namespace="agent-a", _row_namespace=SHADOW),
+        _hit("gone", namespace="agent-a", _row_namespace=SHADOW),
+    ]
+    await code_link_reads.annotate_hits(_search(), hits)
+    assert [(h.memory_key, h._row_namespace, h.code_state) for h in hits] == [
+        ("k", SHADOW, "changed"),
+        ("k", "", "moved"),
+        ("alone", SHADOW, "changed"),
+        ("gone", SHADOW, "missing"),  # flagged by the target's policy, not left out
+    ]
+    assert [sorted(i) for i in served.link_reads] == [
+        sorted(
+            [
+                ("agent-a", "a", "-", "-", "k"),
+                (SHADOW, "a", "-", "-", "k"),
+                (SHADOW, "a", "-", "-", "alone"),
+                (SHADOW, "a", "-", "-", "gone"),
+            ]
+        )
+    ]
+    # the target's policy is read for a labelled hit alone too, and under the default one
+    # the labelled memory whose code is all gone is left out
+    hits = [_hit("gone", namespace="agent-a", _row_namespace=SHADOW)]
+    await code_link_reads.annotate_hits(_search(), hits)
+    assert [h.code_state for h in hits] == ["missing"]
+    served.policy.clear()
+    await code_link_reads.annotate_hits(_search(), hits)
+    assert hits == []
+
+
+@pytest.mark.asyncio
+async def test_a_labelled_hit_whose_row_the_heads_read_does_not_serve_takes_no_state(
+    served,
+) -> None:
+    """The heads read decides what a labelled hit's links say: a shadow row it does not
+    serve (a version of a label set the caller does not read) gives no state, and the
+    target's row at the identity gives none to the labelled hit either."""
+    served.heads.append(_row("shared", memory_key="k"))
+    served.links["shared"] = [_link("shared", "missing")]
+    hits = [_hit("k", namespace="agent-a", _row_namespace=SHADOW)]
+    await code_link_reads.annotate_hits(_search(), hits)
+    assert [(h._row_namespace, h.code_state) for h in hits] == [(SHADOW, "")]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["pinned", "own_session", "namespace"])
 async def test_a_hits_heads_are_read_inside_the_requests_scope(served, kind: str) -> None:
@@ -1638,6 +1842,32 @@ async def test_a_startup_row_left_out_for_gone_code_gives_its_place_to_the_next(
     served.links["gone"] = [_link("gone", "missing")]
     lines = await _startup_lines(monkeypatch, served, recent=["gone", "a", "b", "c"], top_k=2)
     assert [ln.split()[1] for ln in lines] == ["[memory:agent-a/a", "[memory:agent-a/b"]
+
+
+@pytest.mark.asyncio
+async def test_a_listed_labelled_row_reads_its_own_links_at_a_session_start(
+    served, monkeypatch
+) -> None:
+    """A session start lists a labelled row from the shadow it is stored in: its code state
+    is that row's, not the one of the target's row at the same identity, whose code is
+    gone; and a labelled row whose code is all gone is left out as any other is, unless
+    its target's policy flags it."""
+    served.heads += [
+        _row("shared", memory_key="k"),
+        _row("kept", memory_key="k", namespace=SHADOW),
+        _row("gone", namespace=SHADOW),
+    ]
+    served.links["shared"] = [_link("shared", "missing")]
+    served.links["kept"] = [{**_link("kept", "changed"), "changed_since": "c0ffee" * 7}]
+    served.links["gone"] = [_link("gone", "missing")]
+    lines = await _startup_lines(monkeypatch, served, recent=["kept", "gone"])
+    (line,) = [ln for ln in lines if ln.startswith("- [memory:")]
+    assert "memory:agent-a/k " in line and "code_state=changed@c0ffeec0ffee" in line
+    # under the target's `flag` policy the labelled row whose code is gone stays, flagged
+    served.policy["agent-a"] = code_change.FLAG
+    lines = await _startup_lines(monkeypatch, served, recent=["gone"])
+    (line,) = [ln for ln in lines if ln.startswith("- [memory:")]
+    assert "memory:agent-a/gone " in line and "code_state=missing" in line
 
 
 @pytest.mark.asyncio
@@ -7497,12 +7727,12 @@ async def test_only_current_links_into_readable_code_are_named(served, monkeypat
 @pytest.mark.asyncio
 async def test_memory_get_serves_a_links_lines_and_what_it_was_written_as(monkeypatch) -> None:
     head = _row("m")
-    stamp = {"memory_id": "m", "inputs_hash": _inputs(head)}
+    stamp = {"namespace": head["namespace"], "memory_id": "m", "inputs_hash": _inputs(head)}
     rows = [
         _full(_moved_link() | stamp),
         _full(_moved_link(state="missing", path="src/gone.py") | stamp),
         _full(_moved_link(code_namespace="code-secret", path="src/z.py") | stamp),
-        _full(_moved_link(path="src/stale.py") | {"memory_id": "m", "inputs_hash": "older"}),
+        _full(_moved_link(path="src/stale.py") | stamp | {"inputs_hash": "older"}),
     ]
 
     async def for_memories(org, ids):

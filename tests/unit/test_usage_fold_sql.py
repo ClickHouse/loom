@@ -3,6 +3,7 @@ page through ties, resume across leaders and fold retractions into the reinforce
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -158,6 +159,29 @@ async def test_late_same_second_totals_are_folded_on_the_next_pass(fold_db: Kept
     assert (await _reinforced(kept))[("o", "a", "k")] == 1 + 4
 
 
+async def test_a_labelled_memorys_credit_folds_only_under_the_namespace_it_is_stored_in(
+    fold_db: KeptCH,
+) -> None:
+    """The fold finds a memory by the org, namespace and id its row is stored under: a
+    labelled row's credit recorded under the derived shadow it is stored in folds into
+    it, and one recorded under the namespace it was labelled from finds no memory there
+    and is skipped."""
+    from server.core.naming import shadow_of
+
+    kept, shadow = fold_db, shadow_of("a")
+    await _memory(kept, ("o", shadow, "k", MID))
+    await _usage(kept, evidence=1)
+    skipped = await usage_fold.run_pass(ch=kept)
+    assert (skipped.folded, skipped.skipped_no_memory) == (0, 1)
+    assert await _reinforced(kept) == {}
+
+    await _usage(kept, evidence=1, namespace=shadow)
+    usage_fold.reset_watermark()
+    folded = await usage_fold.run_pass(ch=kept)
+    assert folded.folded == 1
+    assert await _reinforced(kept) == {("o", shadow, "k"): 1 + 1}
+
+
 @pytest.mark.parametrize("handover", [False, True], ids=["one-pass", "handover-between-batches"])
 async def test_timestamp_ties_larger_than_the_cap_are_not_skipped(
     fold_db: KeptCH, handover: bool
@@ -202,7 +226,7 @@ async def _supervised_fold(kept: KeptCH, cfg: Any = None) -> Any:
     try:
         result = await usage_fold.run_pass(ch=kept, cfg=cfg)
         supervisor._record_status_row(
-            "usage_fold", started=started, success=True, partial=ctx, state=state
+            "usage_fold", started=started, success=True, partial=ctx, state=state, next_wait=60.0
         )
         await status_store.flush()
         return result
@@ -420,10 +444,11 @@ async def test_the_bounded_read_uses_the_projection_and_the_key(fold_db: KeptCH)
         for r in await kept.query_all(f"EXPLAIN indexes = 1 {usage_fold.TOTALS_STATEMENT}", params)
     )
     assert "Condition: ((org, namespace, memory_id) in" in text
-    granules = [
-        line.split("Granules:")[1].strip() for line in text.splitlines() if "Granules:" in line
-    ]
-    selected, total = (int(n) for n in granules[-1].split("/"))
+    # The key's own step: a skip index's step after it reports granules too.
+    key_step = re.split(r"(?m)PrimaryKey *$", text)[-1]
+    granules = re.search(r"Granules: (\d+)/(\d+)", key_step)
+    assert granules is not None, text
+    selected, total = map(int, granules.groups())
     assert selected < total
     assert len(await kept.query_all(usage_fold.TOTALS_STATEMENT, params)) == lim
     # Without the projection the pick reads all 200,000 rows; with it, about a granule.

@@ -40,6 +40,7 @@ _SORT_KEYS = {
         ("session_id", "String"),
         ("chunk_index", "UInt32"),
         ("content_sha256", "FixedString(64)"),
+        ("import_user_id", "String"),
     ),
     "loom.memory_embeddings": (
         *_IDENTITY,

@@ -22,6 +22,7 @@ from server.core.errors import (
     DerivationRequiredError,
     LabelTooWideError,
 )
+from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import (
     DocumentChecksHeld,
     KnowledgeBulkAddInput,
@@ -316,6 +317,71 @@ async def test_a_4xx_of_a_write_alone_answers_its_entry(
             )
 
 
+def _call(*entries: list[dict[str, Any]]) -> KnowledgeBulkAddInput:
+    return KnowledgeBulkAddInput(
+        org="acme", namespace="c", entries=[e for es in entries for e in es]
+    )
+
+
+@pytest.mark.parametrize("pending", ["batch", "alone", "batch, result not known"])
+async def test_a_write_not_yet_published_stops_no_other_entry(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch, pending: str
+) -> None:
+    """Fails when a batch, or an entry written alone, that is committed but not yet published
+    leaves the other entries unwritten or the batch without its audit row: the caller is told
+    not to repeat the call. The refusal names what was refused, by code alone."""
+    batch = writes.handle_knowledge_bulk_add
+
+    async def unpublished(input: KnowledgeBulkAddInput) -> KnowledgeBulkAddOutput:
+        refusal = PublicationPending()
+        answer = await batch(input)
+        refusal.answer = None if "not known" in pending else answer
+        raise refusal
+
+    if pending == "alone":
+        calls.raises["first.md"] = PublicationPending()
+    else:
+        monkeypatch.setattr(writes, "handle_knowledge_bulk_add", unpublished)
+    calls.raises["locked.md"] = HTTPException(
+        status_code=423,
+        detail={"code": "LOCKED", "message": "locked by ana", "reason": "ana"},
+    )
+    with pytest.raises(PublicationPending) as told:
+        await writes.handle_knowledge_bulk_add_op(
+            _call(
+                _entries("plain.md"),
+                _entries("wide.md", labels=["wide"]),
+                _entries("first.md", "locked.md", "last.md", labels=["r1"]),
+            )
+        )
+    assert calls.batched == [["plain.md"]]
+    assert sorted(u for _, u in calls.alone) == ["first.md", "last.md", "locked.md"]
+    audited = [r["subject"]["source_uris"] for r in calls.audited if "source_uris" in r["subject"]]
+    assert audited == ([] if "not known" in pending else [["plain.md"]])
+    detail = told.value.to_detail()
+    assert detail.get("refused_entries") == (
+        None
+        if "not known" in pending
+        else [
+            {"index": 1, "key": "wide.md", "reason": "label_too_wide"},
+            {"index": 3, "key": "locked.md", "reason": "LOCKED"},
+        ]
+    )
+    assert "ana" not in str(detail)
+
+
+async def test_an_entry_that_failed_is_raised_before_a_pending_one(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the call answers that it is committed while an entry of it is not stored:
+    the refusal forbids the retry that stores it."""
+    calls.raises = {"first.md": PublicationPending(), "down.md": BackendUnavailableError("down")}
+    with pytest.raises(BackendUnavailableError, match="down"):
+        await writes.handle_knowledge_bulk_add_op(
+            _call(_entries("first.md", "down.md", labels=["r1"]))
+        )
+
+
 @pytest.mark.parametrize(("transport", "said"), [("mcp", "send labels"), ("http", "no derivation")])
 async def test_a_refused_entry_names_only_mcp_fields_over_mcp(
     calls: Calls, monkeypatch: pytest.MonkeyPatch, transport: str, said: str
@@ -419,3 +485,50 @@ async def test_entries_are_written_alone_at_once_and_answered_in_place(
     assert out.outcomes is not None
     assert [o.source_uri for o in out.outcomes] == uris
     assert [w.source_uri for w in out.written] == uris
+
+
+async def test_the_entries_written_alone_read_the_target_holds_once_before_any_write(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the entries written alone read the target's holds each before their
+    claims, or only over a document at their address that the caller is not served: every
+    one decides over them before its claim (`writes._target_holds`), and they run at once,
+    so the call reads them once before any write. The writes are faked, so the read under
+    each entry's claim, which an entry that reaches its commit makes, is not among these.
+    Holds it cannot read refuse the whole call before the batch or any entry is written,
+    as every entry written alone would answer them."""
+    from server.core import request_work
+    from server.core.errors import HoldsUnreadableError
+    from server.knowledge.domain.legal_holds import EMPTY, HeldSet, HoldsUnreadable
+
+    read: list[str] = []
+    unreadable = False
+
+    async def held_set(org: str, namespace: str) -> HeldSet:
+        read.append(namespace)
+        if unreadable:
+            raise HoldsUnreadable("the holds store did not answer")
+        return EMPTY
+
+    monkeypatch.setattr(writes.legal_holds, "held_set", held_set)
+    uris = [f"d{i}.md" for i in range(3)]
+    call = KnowledgeBulkAddInput(
+        org="acme",
+        namespace="c",
+        entries=[*_entries("plain.md"), *_entries(*uris, labels=["r1"])],
+    )
+    with request_work.bind(request_work.RequestWork()):
+        await writes.handle_knowledge_bulk_add_op(call)
+    assert read == ["c"]
+    assert (calls.batched, sorted(calls.alone)) == (
+        [["plain.md"]],
+        [("c~derived", u) for u in uris],
+    )
+    read.clear()
+    calls.batched.clear()
+    calls.alone.clear()
+    unreadable = True
+    with request_work.bind(request_work.RequestWork()), pytest.raises(HoldsUnreadableError) as e:
+        await writes.handle_knowledge_bulk_add_op(call)
+    assert e.value.message == writes.unreadable_message("retag")
+    assert (read, calls.batched, calls.alone) == (["c"], [], [])

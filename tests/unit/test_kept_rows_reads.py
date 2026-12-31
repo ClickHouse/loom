@@ -614,6 +614,49 @@ async def test_a_delete_takes_the_callers_kept_row_with_the_users_row(
     assert deleting.pairs == [("a", "-")]
 
 
+def _protected() -> Exception:
+    """A protection placed on the kept row since the delete's own check (423)."""
+    from server.memory.domain.protection import MemoryProtectedError
+
+    return MemoryProtectedError("k", "pin", "delete", memory_id="kept", version=1)
+
+
+def _outbox_down() -> Exception:
+    from server.core.errors import GovernanceOutboxUnavailable
+
+    return GovernanceOutboxUnavailable()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "refusal", [_outbox_down, _protected], ids=["a refused record", "a protection placed since"]
+)
+async def test_a_refusal_of_the_kept_row_does_not_say_nothing_changed(
+    deleting: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, refusal: Any
+) -> None:
+    """Fails when the delete, whose user's row went, answers the refusal of the caller's
+    own kept row, its record or its tombstone: governance_outbox_unavailable and a 4xx say
+    nothing changed, and the user's row is gone."""
+    from server.core.errors import BackendUnavailableError
+    from server.memory.api.models_crud import MemoryDeleteInput
+
+    async def tombstone_key(existing: Any, *_: Any, **__: Any) -> Any:
+        if existing.user_id == "Ana":
+            raise refusal()
+        deleting.steps.append(("tombstone", existing.user_id))
+        return (1, 0, 0)
+
+    monkeypatch.setattr(handlers, "_tombstone_key", tombstone_key)
+    deleting.user_row = SimpleNamespace(
+        namespace=NS, user_id="-", actor="human:ana", memory_key="k", input_namespaces=[]
+    )
+    body = MemoryDeleteInput(org=ORG, namespace=NS, agent="a", memory_key="k")
+    with pytest.raises(BackendUnavailableError) as raised:
+        await handlers.handle_memory_delete_op(body)
+    assert type(raised.value) is BackendUnavailableError
+    assert deleting.steps[-1] == ("tombstone", "-")
+
+
 @pytest.mark.asyncio
 async def test_a_delete_takes_the_kept_row_where_the_user_serves_none(
     deleting: SimpleNamespace,

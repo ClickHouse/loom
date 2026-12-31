@@ -22,6 +22,7 @@ from server.core import cell, cell_router, errors
 from server.observability.metrics import auth_refusal_reason
 from server.operations.base import Role
 from server.settings import settings
+from tests._inner_run import run_inner
 
 # The SCIM deactivation read, which conftest stands in for in every test.
 _SCIM_DEACTIVATED = scim.deactivated
@@ -640,6 +641,11 @@ _ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any]]] = {
         {"org": "beta", "per_process": 10},
     ),
     "admin_content_embedding_set": (_INSIGHTS, "ContentEmbeddingSetInput", {"org": "beta"}),
+    "embedding_endpoint_set": (
+        _ACCOUNTS,
+        "EmbeddingEndpointAdminInput",
+        {"org": "beta", "action": "hold"},
+    ),
     "admin_vector_search_report": (_INSIGHTS, "VectorSearchReportInput", {"org": "beta"}),
 }
 
@@ -1544,6 +1550,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/consumers POST": "named",
     "/v1/admin/content_embedding.set POST": "named",
     "/v1/admin/credentials.list POST": "every org: each org's entries its view holds",
+    "/v1/admin/embedding_endpoint.set POST": "named",
     "/v1/admin/events.tail POST": "named",
     "/v1/admin/fleet.cost POST": "every org",
     "/v1/admin/models GET": "the cell's model configuration",
@@ -1926,10 +1933,9 @@ def test_the_transports_check_the_cell_only_after_the_subject() -> None:
 
 def test_every_route_is_tenancy_checked_or_org_free() -> None:
     import os
-    import subprocess
 
     # Route attachment is decided when the app is built, before request handling.
-    check = subprocess.run(
+    check = run_inner(
         [
             sys.executable,
             "-c",
@@ -1941,9 +1947,6 @@ def test_every_route_is_tenancy_checked_or_org_free() -> None:
             "_assert_every_route_is_tenancy_checked_or_org_free as check\n"
             "check()\n",
         ],
-        capture_output=True,
-        text=True,
-        timeout=60,
         env={**os.environ, "LOOM_ENV_FILE": ""},
     )
     assert check.returncode == 0, check.stdout + check.stderr

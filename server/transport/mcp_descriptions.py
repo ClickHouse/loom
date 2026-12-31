@@ -672,8 +672,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "chains, facts past valid_to, expired rows, stale attestations, file "
         "anchors the code index lost), info (unsourced low-confidence rows). "
         "`keys` scopes every check to the keys you wrote. "
-        "`healthy` is errors == 0; `strict=true` also requires zero "
-        "warnings. Each `detail` names the op that fixes it."
+        "`healthy` is errors == 0 with no error check skipped; `strict=true` also "
+        "requires zero warnings and no warning check skipped. Each `detail` names the op "
+        "that fixes it."
     ),
     "mentor.brief": (
         "The store's advice to one agent, with the evidence: what this agent "
@@ -693,8 +694,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "unembedded rows, hand-rolled index rows, leases stored as memories, episodic "
         "blobs, version churn and more vector rows than the scan ceiling; each finding "
         "carries a share, sample keys (never values) and the recipe remedy. `healthy` is "
-        "no critical finding. Run it before reshaping a namespace or when recall abstains "
-        "on facts you know you wrote."
+        "no critical finding, with every rule that could find one run. Run it before "
+        "reshaping a namespace or when recall abstains on facts you know you wrote."
     ),
     "namespace.list_mine": (
         "List namespaces the caller is a member of (own + granted). "
@@ -1038,15 +1039,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         'remember this" or "where did this memory come from".'
     ),
     "memory.dedup_list": (
-        "List memories the dedup worker flagged as semantically near-"
-        "duplicates of each other (pending manual resolution). Use when "
-        "an admin wants to review dedup queue."
+        "List duplicate memories by original for admin review. Skip groups with "
+        "ambiguous_ids. Compare the original with each copy before deciding."
     ),
     "memory.dedup_resolve": (
-        "Resolve one pair from memory.dedup_list: pass its `canonical_id` "
-        "and a `duplicates[].memory_id` as `duplicate_id`; keep_canonical, "
-        "keep_duplicate or keep_both. Call when the user reviews dedup "
-        "queue entries and decides on each."
+        "Decide a pair from memory.dedup_list. Send canonical_id, canonical_key "
+        "as confirm_canonical_key, the copy's memory_id as duplicate_id and "
+        "pair_revision as if_match_pair. Choose keep_canonical, keep_duplicate "
+        "or keep_both."
     ),
     "memory.dedup_collapse": (
         "Collapse every duplicate pair of the namespace onto its canonical "
@@ -1455,8 +1455,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "live and due without `revision`: the run is recorded and answers "
         "its `outcome` (`ran`, `waiting`, `refused`, `failed`) and `reason`. "
         "`source_counts: withheld` = the account does not read the source: "
-        '`from_namespace` is "", the counts over it and `reason` are null '
-        "and `rows` lists the proposals written alone."
+        '`from_namespace` is "", the counts over it and `reason` are null, '
+        "`failed` is 0, and `rows` and `applied` hold only the proposals written "
+        "that every reader of the destination reads: a labelled one is neither "
+        "listed nor counted."
     ),
     "memory.proposal_decide": (
         "Accept, reject or reopen pending proposals by key, only with a decision the "
@@ -1922,9 +1924,15 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     # ---- Conflicts (contradicting memories) ----
     "conflicts.list": (
-        "List unresolved conflicts: memories flagged as contradicting "
-        "another, each with its peers' ids in `conflict_with`. Read it "
-        "before settling one with conflicts.resolve."
+        "List unresolved conflicts and the memory IDs in each row's `conflict_with`. "
+        "Check one pair with conflicts.propose_revision before settling it with conflicts.resolve."
+    ),
+    "conflicts.propose_revision": (
+        "Get a suggestion for `memory_id` and `peer_id` without changing memory "
+        "and check both sources and dates before deciding. "
+        "Use IDs from conflicts.list. Omit `peer_id` to consider all visible peers. "
+        "Suggestions use pins and matching keys. "
+        "Read `note` if there is no suggestion. Ask the owner which fact stands."
     ),
     "conflicts.resolve": (
         "Settle one pair with `peer_id` or omit it for all flagged peers of `memory_id`. "
@@ -2098,9 +2106,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     # One paragraph: the compact and plugin profiles keep the first paragraph alone, and
     # the bundle is how a session reads a directory.
     "code.read": (
-        "Read path:start-end or path + [[start,end]]. Pin ranges with `expected_commit`. "
-        "`prefix` reads one bundle within `token_budget`, whole files or outlines with top bodies. "
-        "`count_only` sizes it."
+        "Read `ranges` as path:start-end strings or path + [[start,end]]. "
+        "Omit `token_budget` for ranges. Pin with `expected_commit`. "
+        "For one bundle use `prefix` with `token_budget`. `count_only` sizes it."
     ),
     "code.files": (
         "Indexed files by NAME: an rg-style glob "
@@ -2266,11 +2274,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "says what was cut and how to narrow."
     ),
     "code.context_pack": (
-        "Briefing at the START of a task, instead of exploring file by file. "
-        "`task` (a change to make, e.g. 'add a new tracker op', or a whole issue): "
-        "where it lives, the files such a change also touches, merged PRs "
-        "that made one, related tests. `pr_number`: a merged PR's precomputed "
-        "pack (files, callers, tests). Neither: a repo orientation map."
+        "For repository orientation use {} once. Answer from the returned tour of "
+        "entry points, call paths, numbered source and tests. In JavaScript read "
+        "`result.structuredContent.context`. Follow up only for a missing requirement. "
+        "Use `task` for a specific change or `pr_number` for a merged PR."
     ),
     "code.review_brief": (
         "A merged PR's review brief, built at merge (and again on a read of "
@@ -2736,7 +2743,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "with `conflict`, and the answer names each kind (`kind`). A kind gives its "
         "total, why its rows wait, the op and role that settle them (`settle_op`, "
         "`settle_role`) and the lowest role it is listed to (`listing_role`); "
-        "`correction` counts for a writer the corrections that writer opened. "
+        "`correction` counts for an admin the namespace's corrections and for a writer "
+        "the ones that writer opened. "
         "`kinds` names the kinds to list (omitted: "
         "all; `[]`: totals only). `items` are memory rows, each kind's most served key "
         "first, with who verified the row and its served reads over `window_days`, never its "
@@ -2747,8 +2755,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "state, an upstream change the resting memory, its writer and the change "
         "(`upstream`), grouped by upstream key, newest change first, with `groups_total` "
         "keys; `upstream_key` lists one key's. `not_listed` names a kind that was not read, "
-        "by role or by a failed read, with no total. `served_recorded: false`: the namespace "
-        "recorded no served read, so the order is by last write. "
+        "by role or by a failed read, with no total. `served_recorded: false`: no served "
+        "read of a row you read is recorded, so the order is by last write. "
         "An item names its steward and who should act, and the runs its key was served to: "
         "`runs`, and `grades` over the `runs_readable` of the newest examined. A null run "
         "number was not recorded; it is not 0. Conflicts carry `open_conflicts`: two rows "
@@ -3207,11 +3215,12 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
         f"`presence: true` also takes a `repo_group`{_GROUP_SOURCE}."
     ),
     "code.grep": (
+        "Find `pattern` in indexed code and tests. "
         "Batch exact code and test literals with path_globs. Keep default bodies for edits; "
         "the `lead` lists callers, tests, PRs. "
         "For excerpts, set `include_body: false` and `context_lines`. "
-        "Omitted match text is in its excerpt. "
         "Use mode=files for paths only and regex=true for RE2.\n\n"
+        "Omitted match text is in its excerpt. "
         "Scope with `path_prefix` or `path_globs`. "
         "For locations, set `include_body: false`, `context_lines: 0`. "
         "Use code.search for behavior, code.edit_context for a known definition. "
@@ -3394,7 +3403,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     "namespace.worklist": (
         "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
         "order that starts with the conflicts; the answer names each kind (`kind`). "
-        "A writer is counted only the corrections that writer opened. "
+        "An admin is counted the namespace's corrections, a writer only the ones that "
+        "writer opened. "
         "A call lists one kind at most: "
         "with no `kinds` it returns no rows and each "
         "kind's `total`, with why it waits and the role that settles it (`settle_role`) "
@@ -3412,8 +3422,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "(`ref`), kind and state, a correction its id (`ref`) and state, an upstream "
         "change the resting memory, its writer and the change (`upstream`). `not_listed` "
         "names a kind that was not read, by role or by a failed read; it has no total. "
-        "`served_recorded: false`: the namespace recorded no served read, so the order is "
-        "by last write; it does not say that nothing was read. "
+        "`served_recorded: false`: no served read of a row you read is recorded, so the "
+        "order is by last write; it does not say that nothing was read. "
         "An item names its steward and who should act, and the runs its key was served to: "
         "`runs`, and `grades` over the `runs_readable` of the newest examined. A null run "
         "number was not recorded; it is not 0."

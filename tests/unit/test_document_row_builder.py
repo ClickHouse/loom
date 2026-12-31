@@ -226,8 +226,11 @@ def test_a_metadata_edit_awaiting_publication_still_reindexes(monkeypatch) -> No
 
     reindexed: list[Any] = []
 
-    async def _upsert(inp, *, read_version=None, review_route="", rewrite=False):
+    async def _upsert(
+        inp, *, read_version=None, review_route="", rewrite=False, duplicate_hints=True
+    ):
         assert review_route == "internal:reindex" and rewrite  # screened as stored text
+        assert not duplicate_hints  # the edit answers no duplicate hint
         reindexed.append((inp.title, read_version))
         return type("Out", (), {"chunks_superseded": 2, "revision": 1})()
 
@@ -264,7 +267,7 @@ def test_a_reindex_refused_after_the_edit_says_the_metadata_was_committed(
     async def _pending(row, **kw):
         raise PublicationPending()
 
-    async def _moved(inp, *, read_version=None, review_route="", rewrite=False):
+    async def _moved(inp, *, read_version=None, review_route="", rewrite=False, **_):
         raise HeadMoved(inp.source_uri)
 
     monkeypatch.setattr(documents_repo, "get_one", _get_one)
@@ -297,8 +300,11 @@ def test_a_metadata_edit_with_nothing_changed_still_reindexes(monkeypatch) -> No
 
     reindexed: list[Any] = []
 
-    async def _upsert(inp, *, read_version=None, review_route="", rewrite=False):
+    async def _upsert(
+        inp, *, read_version=None, review_route="", rewrite=False, duplicate_hints=True
+    ):
         assert review_route == "internal:reindex" and rewrite  # screened as stored text
+        assert not duplicate_hints  # the edit answers no duplicate hint
         reindexed.append(read_version)
         return type("Out", (), {"chunks_superseded": 2, "revision": 1})()
 

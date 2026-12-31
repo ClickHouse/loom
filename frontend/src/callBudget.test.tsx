@@ -410,7 +410,7 @@ const BUDGET: Record<
     view: "memories",
     allow: SHELL_READS,
   },
-  // An org or platform admin in its own org: the header also reads the org's request alerts.
+  // An org admin in its own org: the header also reads the org's request alerts.
   "Sidebar + Header for an org admin (every page)": {
     render: () => (
       <>

@@ -598,6 +598,9 @@ def test_forget_request_over_a_protected_row_keeps_the_capture(
 
 def test_consolidation_keeps_a_protected_member(team: _Team) -> None:
     """The rows a merge may take, which a dry run counts without asking a model."""
+    # The facts differ by one word: at the default threshold they open a conflict, and a
+    # merge takes no row of one.
+    team.call("ann", "namespace.register", agent=AGENT, owner_email="", conflict_threshold=1.0)
     for n in range(3):
         text = f"Refunds take five days to settle, says bank {n}."
         team.set("bot", text, memory_key=f"k{n}", wait_for_verdict=True)
@@ -802,6 +805,8 @@ async def _clear(team: _Team, _: datetime, __: NamespaceSnapshotOutput) -> int:
 
 
 async def _rollback(team: _Team, as_of: datetime, _: NamespaceSnapshotOutput) -> int:
+    from server.memory.app.namespace_rollback import drain_passes
+
     bot = AuthInfo(
         subject="release-bot",
         org=team.org,
@@ -812,6 +817,7 @@ async def _rollback(team: _Team, as_of: datetime, _: NamespaceSnapshotOutput) ->
     set_current_auth(bot)  # the audit row names the caller
     back = NamespaceRollbackInput(org=team.org, namespace=NS, as_of=as_of, dry_run=False)
     out = await handle_namespace_rollback(back)
+    await drain_passes(timeout_s=30)
     assert (out.reinstate, out.skipped_no_head) == (1, 0)
     return out.skipped_protected
 
@@ -892,7 +898,9 @@ def test_a_bulk_change_leaves_a_key_its_shadow_holds_protected(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Ann replaced a memory from what she read elsewhere, and verified it: a row in the
-    target would take its place. The rest of the batch is changed, with one round too."""
+    target would take its place. The rest of the batch is changed, with one round too.
+    The rollback reports the protected target alone. The pass over the shadow must
+    leave Ann's protected row intact without adding it to the bot's count."""
     monkeypatch.setattr(settings, "pg_admission_rounds", 1)
     team.set("bot")
     plain = team.set("bot", memory_key=PLAIN)["memory_id"]

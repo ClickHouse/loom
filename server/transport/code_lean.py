@@ -26,6 +26,8 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter, defaultdict
+from collections.abc import Callable
+from functools import partial
 from io import StringIO
 from typing import Any, NamedTuple
 
@@ -48,6 +50,7 @@ from server.code.domain.units import estimate_json_tokens
 from server.core import request_work
 from server.core.invisible_chars import json_literal
 from server.settings import settings
+from server.transport import code_place_source
 from server.transport.weak_search import weak_search_note
 
 # Accounting counters and ranking internals no agent acts on.
@@ -165,34 +168,42 @@ def _hoist_defaults(out: dict[str, Any]) -> None:
         out.setdefault("defaults", {}).update(defaults)
 
 
-def _lean_callers(out: dict[str, Any]) -> None:
-    """The seed named once; ids only where a caller's name is ambiguous;
+def _lean_calls(out: dict[str, Any], *, incoming: bool) -> None:
+    """The seed named once; ids only where an endpoint's name is ambiguous;
     `calls` / confidence 1.0 are the defaults; zero candidate sites say
     nothing. `edges[].path` stays (the plugin reads it)."""
     edges = [e for e in out.get("edges") or [] if isinstance(e, dict)]
     if not edges:
         return
-    seeds = {e.get("to_symbol") for e in edges}
-    one_seed = len(seeds) == 1 and None not in seeds
-    if one_seed and "seed" not in out:
-        out["seed"] = seeds.pop()
-    names: dict[str, set[str]] = {}
+    names: dict[str, set[str]] = defaultdict(set)
     for e in edges:
-        names.setdefault(str(e.get("from_symbol")), set()).add(str(e.get("from_symbol_id")))
+        for field in ("from_symbol", "to_symbol"):
+            names[str(e.get(field))].add(str(e.get(field + "_id")))
+    # A common destination can be a callee or an override of the seed.
+    target = edges[0].get("to_symbol")
+    one_seed = (
+        incoming
+        and isinstance(target, str)
+        and bool(target)
+        and len(names[target]) == 1
+        and all(e.get("to_symbol") == target for e in edges)
+        and out.get("seed_symbols", [target]) == [target]
+    )
+    if one_seed:
+        out["seed"] = target
+        out.pop("seed_symbols", None)
     lean_edges = []
     for e in edges:
         row = {k: v for k, v in e.items() if not (one_seed and k == "to_symbol")}
-        if len(names.get(str(e.get("from_symbol")), ())) < 2:
-            row.pop("from_symbol_id", None)
-        row.pop("to_symbol_id", None)
+        for field in ("from_symbol", "to_symbol"):
+            if len(names[str(e.get(field))]) == 1:
+                row.pop(field + "_id", None)
         if row.get("edge_kind") == "calls":
             row.pop("edge_kind")
         if isinstance(row.get("confidence"), (int, float)) and row["confidence"] >= 0.999:
             row.pop("confidence")
         lean_edges.append(row)
     out["edges"] = lean_edges
-    if out.get("seed_symbols") == [out.get("seed")]:
-        out.pop("seed_symbols")
     cs = out.get("candidate_sites")
     if isinstance(cs, dict) and not cs.get("total"):
         out.pop("candidate_sites")
@@ -686,61 +697,10 @@ _PLACE_KEYS: tuple[str, ...] = (
     "lessons",
     "lessons_unread",
 )
-PLACE_MATCHING_LINES = 2
-PLACE_LINE_CHARS = 120
-# The first place carries its source when no other result competes with it (it is
-# the only one, or its score is this many times the second's) and the source is
-# short: a body costs its lines on every later request, a missing one a read.
-TOP_SOURCE_LEAD = 2.0
-_QUERY_WORD = re.compile(r"\w{3,}")
-# A three-letter word is common inside longer ones (`set` in `offset`, `for` in
-# `format`): it matches a whole word or one part of an identifier (`set_quota`,
-# `setQuota`). A longer word matches anywhere, so `symbol` finds `free_symbols`.
-_CAMEL_HUMP = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
-_IDENTIFIER_PART = re.compile(r"[^\W_]+")
-# A line the chunker wrote, not source: a continued piece's header, an elided body,
-# a window's pointer to the next, after the language's comment leader if it has one.
-_CHUNK_MARKER = re.compile(r"(?:\S+ )?… (?:continued |body elided )")
 # A leg that proposes a unit neither content leg ranked.
 _VIA_REASON = {"symbol": "exact name", "definition": "named in the query"}
 # What `_compact_as_of` keeps of a fresh index with no warnings.
 _FRESH_AS_OF = {"branch", "status", "commit"}
-
-
-def _source_lines(row: dict[str, Any]) -> tuple[list[str], int]:
-    """The body's lines and the line number of the first, 0 when the body is not the
-    span line for line (a class skeleton, a continued chunk)."""
-    body, start, end = row.get("body"), row.get("start_line"), row.get("end_line")
-    if not isinstance(body, str) or not body:
-        return [], 0
-    lines = body.splitlines()
-    whole = isinstance(start, int) and isinstance(end, int) and len(lines) == end - start + 1
-    return lines, start if whole and isinstance(start, int) else 0
-
-
-def _query_words(query: Any) -> list[str]:
-    words = {word.lower() for word in _QUERY_WORD.findall(str(query or ""))}
-    return sorted(words, key=lambda word: (-len(word), word))[
-        : settings.code_search_places_query_max_words
-    ]
-
-
-def _matching_lines(row: dict[str, Any], words: list[str]) -> list[str]:
-    """The lines holding most of the query's words by length, in source order, each
-    with its line number when the body maps onto the span."""
-    lines, first = _source_lines(row)
-    hits = []
-    for offset, line in enumerate(lines):
-        text = line.strip()
-        if _CHUNK_MARKER.match(text):
-            continue
-        low = text.lower()
-        parts = set(_IDENTIFIER_PART.findall(_CAMEL_HUMP.sub(" ", text).lower()))
-        weight = sum(len(word) for word in words if word in (low if len(word) > 3 else parts))
-        if weight:
-            hits.append((-weight, offset, text[:PLACE_LINE_CHARS]))
-    shown = sorted(sorted(hits)[:PLACE_MATCHING_LINES], key=lambda hit: hit[1])
-    return [f"{first + offset}: {text}" if first else text for _, offset, text in shown]
 
 
 def _place_reason(row: dict[str, Any]) -> str:
@@ -752,23 +712,6 @@ def _place_reason(row: dict[str, Any]) -> str:
     ]
     via = str(row.get("via") or "")
     return ", ".join(ranks) or _VIA_REASON.get(via, via)
-
-
-def _top_source(rows: list[dict[str, Any]]) -> bool:
-    lines, first = _source_lines(rows[0])
-    if not first or len(lines) > settings.code_search_places_source_max_lines:
-        return False
-    if len(rows) == 1:
-        return True
-    lead, second = rows[0].get("score"), rows[1].get("score")
-    return (
-        isinstance(lead, (int, float))
-        and isinstance(second, (int, float))
-        and second > 0
-        and lead >= TOP_SOURCE_LEAD * second
-        # scores of two namespaces are not on one scale
-        and rows[0].get("namespace") == rows[1].get("namespace")
-    )
 
 
 def search_as_places(arguments: dict[str, Any] | None) -> bool:
@@ -807,7 +750,12 @@ def _lessons_within(out: dict[str, Any], room: int) -> dict[str, tuple[int, int,
     return {"lessons": (0, kept, len(lessons))}
 
 
-def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) -> None:
+def _search_places(
+    out: dict[str, Any],
+    served: Any,
+    arguments: dict[str, Any],
+    public_import: tuple[str, str] | None,
+) -> None:
     """The reply as places within the budget. Matching lines leave the last places first,
     then the last places do and `has_more` says so. A call that pages keeps its cursor and
     every place, because the cursor continues after the op's page. The lessons take what the
@@ -816,18 +764,23 @@ def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) 
     rows = [row for row in served or [] if isinstance(row, dict)]
     paging = bool(arguments.get("cursor"))
     if rows:
-        words = _query_words(arguments.get("query"))
+        words = code_place_source.query_words(arguments.get("query"))
         places = []
-        for rank, (row, lean_row) in enumerate(zip(rows, out["results"], strict=True)):
+        for row, lean_row in zip(rows, out["results"], strict=True):
             place = {key: lean_row[key] for key in _PLACE_KEYS if key in lean_row}
             if reason := _place_reason(row):
                 place["reason"] = reason
-            if rank == 0 and _top_source(rows):
-                place["body"] = row["body"]
-            elif lines := _matching_lines(row, words):
-                place["lines"] = lines
             places.append(place)
         budget = _places_budget(arguments)
+        # Keep every place ahead of the first definition, and the definition ahead
+        # of matching lines. Numbering a single match can cost more than its body.
+        if code_place_source.top_source(rows):
+            places[0]["body"] = rows[0]["body"]
+            if budget and estimate_json_tokens(places) > budget:
+                del places[0]["body"]
+        for row, place in zip(rows, places, strict=True):
+            if "body" not in place and (lines := code_place_source.matching_lines(row, words)):
+                place["lines"] = lines
         for place in reversed(places):
             if not budget or estimate_json_tokens(places) <= budget:
                 break
@@ -835,6 +788,10 @@ def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) 
         while not paging and budget and len(places) > 1 and estimate_json_tokens(places) > budget:
             places.pop()
             out["has_more"] = True
+        if budget and not paging and not arguments.get("bodies") and not out.get("abstain"):
+            places = code_place_source.focus_named_function(
+                rows, places, arguments.get("query"), words, public_import=public_import
+            )
         out["results"] = places
         carried = {"results": (0, len(places), len(rows))} if len(places) < len(rows) else {}
         if arguments.get("token_budget") is not None and budget:
@@ -1015,12 +972,12 @@ def _share_edit_test_source(out: dict[str, Any]) -> dict[str, Any]:
     return packed if _text_chars(packed) < _text_chars(out) else out
 
 
-_PER_OP = {
+_PER_OP: dict[str, Callable[[dict[str, Any]], None]] = {
     "code.search": _lean_search,
     "code.symbol": _lean_symbol,
     "code.edit_context": _lean_symbol,
-    "code.callers": _lean_callers,
-    "code.callees": _lean_callers,
+    "code.callers": partial(_lean_calls, incoming=True),
+    "code.callees": partial(_lean_calls, incoming=False),
     "code.outline": _lean_outline,
     "code.grep": _lean_grep,
     "code.enclosing": _lean_enclosing,
@@ -1045,12 +1002,50 @@ LEAN_CODE_OPS: frozenset[str] = frozenset(
 )
 
 
+def tour_evidence(out: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
+    """Give a general orientation a stopping point only when the evidence is present."""
+    if out.get("source") != "orientation" or any(
+        args.get(k) for k in ("pr_number", "task", "page")
+    ):
+        return out
+    text = out.get("context")
+    if not isinstance(text, str) or not text.startswith("Indexed commit "):
+        return out
+    if out.get("degraded") or out.get("partial") or out.get("cut") or "context truncated" in text:
+        return out
+    _, _, tour = text.partition("\n## Runtime tour\n")
+    paths, _, more = tour.partition("\n### Entry points and nearby code\n")
+    nearby, _, tests = more.partition("\n## Test examples\n")
+    if " calls `" not in paths or "→" not in paths or not nearby or not tests.startswith("- `"):
+        return out
+    return {
+        "evidence": {
+            "revision": text.splitlines()[0],
+            "source": "Numbered excerpts are indexed source. Cite their locations directly.",
+            "paths": "Call sites and target spans come from static analysis. "
+            "Dynamic dispatch and branch execution can differ.",
+            "selection": "Ranked examples. Test links use imports or matching names. "
+            "They do not establish test coverage.",
+        },
+        "next": {
+            "action": "answer",
+            "scope": "repository orientation",
+            "reason": "This result already contains the entry points, paths into implementation, "
+            "source citations, related code and tests for a repository overview. "
+            "Select one of the main paths and explain it. Consult another source only for "
+            "a missing requirement or a different revision.",
+        },
+        **out,
+    }
+
+
 def lean_code(
     op_name: str,
     payload: Any,
     arguments: dict[str, Any] | None = None,
     *,
     followups: frozenset[str] = frozenset(),
+    public_import: tuple[str, str] | None = None,
 ) -> Any:
     """The MCP shape of a code.* result (see module docstring)."""
     if not isinstance(payload, dict) or op_name not in LEAN_CODE_OPS:
@@ -1094,7 +1089,7 @@ def lean_code(
             _search_preview(out)
             return out
         if search_as_places(arguments):
-            _search_places(out, payload.get("results"), arguments or {})
+            _search_places(out, payload.get("results"), arguments or {}, public_import)
             return out
     if op_name == "code.edit_context" and out.get("edit_targets") and out.get("definitions"):
         out = _share_edit_test_source(out)

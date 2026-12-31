@@ -144,9 +144,9 @@ const offer = (b, payload, { gh = stubGh().gh, post, env = {}, token = "test-tok
 test("a gh pr create or gh pr edit that ran is a PR call; anything else is not", () => {
   const call = (command, extra = {}) =>
     prCallOf("PostToolUse", { cwd: "/w", tool_name: "Bash", tool_input: { command }, ...extra });
-  assert.deepEqual(call("gh pr create --fill"), { kind: "create", dir: "/w" });
-  assert.deepEqual(call("cd api && gh pr edit 12 --title x"), { kind: "edit", dir: "/w/api" });
-  assert.deepEqual(call("gh pr create --fill && gh pr edit --add-label x"), { kind: "edit", dir: "/w" });
+  assert.deepEqual(call("gh pr create --fill"), { kind: "create", dir: path.resolve("/w") });
+  assert.deepEqual(call("cd api && gh pr edit 12 --title x"), { kind: "edit", dir: path.resolve("/w/api") });
+  assert.deepEqual(call("gh pr create --fill && gh pr edit --add-label x"), { kind: "edit", dir: path.resolve("/w") });
   assert.equal(call("gh pr view 12"), null);
   assert.equal(call("echo gh pr create"), null);
   assert.equal(prCallOf("PostToolUse", { tool_name: "Edit", tool_input: { file_path: "gh" } }), null);
@@ -154,7 +154,7 @@ test("a gh pr create or gh pr edit that ran is a PR call; anything else is not",
   // Claude Code's PowerShell tool, its shell on Windows without Git Bash.
   assert.deepEqual(call("cd api; gh pr edit 12 --title x", { tool_name: "PowerShell" }), {
     kind: "edit",
-    dir: "/w/api",
+    dir: path.resolve("/w/api"),
   });
   // A move it does not follow places nothing after it: the call may run in another checkout.
   assert.equal(call("Set-Location api; gh pr edit 12 --title x", { tool_name: "PowerShell" }), null);
@@ -163,7 +163,10 @@ test("a gh pr create or gh pr edit that ran is a PR call; anything else is not",
     assert.equal(call(`${move}; gh pr create --fill`, { tool_name: "PowerShell" }), null, move);
   assert.equal(call("pushd ../wt2 && gh pr create --fill"), null);
   // A drive function exists only in PowerShell: in Bash, a heredoc line such as `A: yes` moves nothing.
-  assert.deepEqual(call("cat > n.md <<'EOF'\nA: yes\nEOF\ngh pr create --fill"), { kind: "create", dir: "/w" });
+  assert.deepEqual(call("cat > n.md <<'EOF'\nA: yes\nEOF\ngh pr create --fill"), {
+    kind: "create",
+    dir: path.resolve("/w"),
+  });
 });
 
 test("offers once per hash: the stored offer_hash, never the block's hash, decides", async (t) => {

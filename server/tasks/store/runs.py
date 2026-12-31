@@ -1,6 +1,7 @@
 """SQL for the run ledger: `loom.agent_runs` and the reads a run derives from
 the planes that carry its `run_id` / `session_id` (`loom.memory`,
-`loom.search_trace_log`, `loom.agent_turn_usage`, `loom.read_receipts`).
+`loom.agent_turn_usage`, `loom.read_receipts`). The keys a run's searches served are the
+memory plane's read (`server.memory.store.run_traces`).
 
 `loom.agent_runs` is a ReplacingMergeTree on (org, namespace, run_id): every
 write is a whole version row (`run_row` fills the columns a partial row
@@ -663,7 +664,9 @@ async def written_keys(ch: Any, org: str, ns: str, run_id: str, *, scope: ReadFi
     condition admits."""
     params: dict[str, Any] = {"org": org, "rid": run_id, "lim": DERIVED_LIMIT}
     in_scope = scope_and(scope, params)
-    names = await label_scope.where(params, org=org, targets=[ns])
+    names = await label_scope.where(
+        params, org=org, targets=[ns], table="loom.memory", requested=False
+    )
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT memory_key
@@ -685,7 +688,9 @@ async def observation_count(ch: Any, org: str, ns: str, run_id: str, *, scope: R
     admits."""
     params: dict[str, Any] = {"org": org, "rid": run_id}
     in_scope = scope_and(scope, params)
-    names = await label_scope.where(params, org=org, targets=[ns])
+    names = await label_scope.where(
+        params, org=org, targets=[ns], table="loom.memory", requested=False
+    )
     row = await ch.query_one(
         f"""
         SELECT count() AS n FROM loom.memory FINAL
@@ -917,20 +922,6 @@ async def last_request_at(ch: Any, org: str, run_id: str, since: datetime) -> da
     )
     last: datetime | None = (row or {}).get("last")
     return last
-
-
-async def traced_recall_keys(ch: Any, org: str, ns: str, run_id: str) -> list[str]:
-    """Distinct keys memory.search returned under the run, from the trace log."""
-    rows = await ch.query_all(
-        """
-        SELECT DISTINCT arrayJoin(returned_keys) AS memory_key
-        FROM loom.search_trace_log
-        WHERE org = {org:String} AND namespace = {ns:String} AND run_id = {rid:String}
-        LIMIT {lim:UInt32}
-        """,
-        params={"org": org, "ns": ns, "rid": run_id, "lim": DERIVED_LIMIT},
-    )
-    return [str(r["memory_key"]) for r in rows if r.get("memory_key")]
 
 
 @dataclass(frozen=True)
@@ -1238,6 +1229,5 @@ __all__ = [
     "runs_by_id",
     "runs_served",
     "runs_to_grade",
-    "traced_recall_keys",
     "written_keys",
 ]

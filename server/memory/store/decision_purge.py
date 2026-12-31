@@ -569,6 +569,41 @@ async def record_ids(
     return {str(r["memory_key"]): {str(i) for i in r["ids"]} for r in rows}
 
 
+# The ids of a purge's that a row of the namespace at another key holds, by any writer, in
+# any version (no FINAL): its head, a tombstone or its history.
+_IDS_ELSEWHERE: Final = (
+    "SELECT DISTINCT toString(memory_id) AS id FROM ("
+    f"SELECT memory_id, memory_key FROM loom.memory WHERE {_IDS}"
+    f" UNION ALL SELECT memory_id, memory_key FROM loom.memory_versions WHERE {_IDS})"
+    " WHERE memory_key NOT IN {keys:Array(String)}"
+)
+
+
+async def ids_at_other_keys(
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    ids: Collection[str],
+    *,
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """Of `ids`, those a row of `namespace` at a key outside `keys` holds (`_IDS_ELSEWHERE`):
+    a decision living on at another key, as a restore or a move leaves one, whose reviews,
+    links and entity rows a delete by id would take. Read with sequential consistency."""
+    if not ids or not keys:
+        return set()
+    client = ch or _default_client()
+    found: set[str] = set()
+    with sequential_reads(), decision_reads():
+        for part in ch_params.chunks(sorted(set(ids))):
+            rows = await client.query_all(
+                _IDS_ELSEWHERE,
+                {"org": org, "ns": namespace, "ids": part, "keys": sorted(set(keys))},
+            )
+            found.update(str(r["id"]) for r in rows)
+    return found
+
+
 async def shared_keys(
     org: str,
     namespace: str,
@@ -1038,6 +1073,17 @@ async def delete_heads(
     )
 
 
+# The rows a purge deletes by memory id alone, each table with the column naming the id:
+# those the lightweight deletes take by `_IDS`, the review records, and the conflicts by
+# either side. `residue` counts them when its caller names ids no version holds.
+BY_ID_TABLES: Final = (
+    *((table, "memory_id") for table, where in (*_DELETES, *_AFTER_GRAPH) if where == _IDS),
+    ("loom.decision_reviews", "memory_id"),
+    ("loom.memory_record_conflicts", "prior_memory_id"),
+    ("loom.memory_record_conflicts", "incoming_memory_id"),
+)
+
+
 async def residue(
     org: str,
     namespace: str,
@@ -1045,11 +1091,15 @@ async def residue(
     ids: Mapping[str, Collection[str]],
     *,
     identity: Identity = EXTRACTOR,
+    by_id: bool = False,
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """Rows each key has left in `loom.memory`, `loom.memory_versions` and the two entity
     row tables, every incarnation's id counting for its key, and for the shared identity
-    in `loom.shared` and its history. Sequential, no FINAL; a key with none is absent."""
+    in `loom.shared` and its history. With `by_id`, the rows of `BY_ID_TABLES` under those
+    ids count too: a key whose ids its caller read from records or edges, which no version
+    holds once a retention window took them. Sequential, no FINAL; a key with none is
+    absent."""
     client = ch or _default_client()
     params = {**_scope(org, namespace, keys, identity), "ids": _all_ids(ids)}
     owner = {str(i): key for key, held in ids.items() for i in held}
@@ -1069,6 +1119,15 @@ async def residue(
                 for r in await client.query_all(
                     f"SELECT toString(memory_id) AS id, count() AS n FROM {table}"
                     f" WHERE {_IDS} GROUP BY memory_id",
+                    params,
+                ):
+                    if (key := owner.get(str(r["id"]))) is not None:
+                        left[key] += int(r["n"])
+        if params["ids"] and by_id:
+            for table, column in BY_ID_TABLES:
+                for r in await client.query_all(
+                    f"SELECT toString(assumeNotNull({column})) AS id, count() AS n FROM {table}"
+                    f" WHERE {_NS} AND {column} IN {{ids:Array(UUID)}} GROUP BY {column}",
                     params,
                 ):
                     if (key := owner.get(str(r["id"]))) is not None:
@@ -1101,8 +1160,19 @@ async def rows_left(
 
 _DECISIONS: Final = _NS + " AND schema_name = 'decision'"
 # A record row (`record_json`) whose owner or decision maker holds one of the person's keys.
+# The JSON functions read no field of a text that is not valid JSON, while the rewrite,
+# which parses as Python does, reads the refs of one holding a `NaN` or `Infinity` token:
+# such a row is matched by the key as a substring of its text, since the JSON functions
+# read nothing of it. A row whose text is not valid JSON and holds no key is not matched.
+_UNREAD_HOLDS_PERSON: Final = (
+    "(arrayExists(k -> notEmpty(k) AND position(record_json, k) > 0,"
+    " {person_keys:Array(String)}) AND NOT isValidJSON(record_json))"
+)
 _HOLDS_PERSON: Final = " OR ".join(
-    ref_holds(f"JSONExtractString(record_json, '{f}')") for f in REF_FIELDS
+    [
+        *(ref_holds(f"JSONExtractString(record_json, '{f}')") for f in REF_FIELDS),
+        _UNREAD_HOLDS_PERSON,
+    ]
 )
 # A field row of an owner or decision maker ref holding one of them.
 _FIELD_HOLDS_PERSON: Final = ref_field_holds("value_string")
@@ -1114,18 +1184,24 @@ _OF_KEY: Final = _DECISIONS + " AND memory_key = {key:String}"
 _OF_KEYS: Final = _DECISIONS + " AND memory_key IN {keys:Array(String)}"
 # The scrubbed records `rids` of the decision keys `keys`, and what a scrub left of them
 # (`scrub_left` counts it, `records_holding` rewrites the records again): a record row
-# not marked scrubbed or below its record's highest version, in either record table; a
-# field row of a scrubbed text holding a value (`texts`), or below its record's highest
-# version; a conflict row naming one, as `redaction.kind_record_scrubs` selects them.
+# not marked scrubbed, or below its record's highest version and not the copy of that
+# row at the record's first version, in either record table; a field row of a scrubbed
+# text holding a value (`texts`), or below its record's highest version; a conflict row
+# naming one, as `redaction.kind_record_scrubs` selects them.
 _OF_SCRUBBED: Final = _OF_KEYS + " AND record_id IN {rids:Array(UUID)}"
 _FIELDS_OF_SCRUBBED: Final = _DECISIONS + " AND record_id IN {rids:Array(UUID)}"
 
 
 def _unsettled_records(table: str) -> str:
+    """A row of a scrubbed record in `table` a scrub left: one not marked scrubbed, or one
+    that is neither the record's newest row nor a row at its first version holding the
+    newest row's text, the copy the erasure form keeps (`record_rewrites.delete_below`)."""
+    of = f"FROM {table} WHERE {_OF_SCRUBBED} GROUP BY record_id"
     return (
         f"{_OF_SCRUBBED} AND (NOT JSONExtractBool(record_json, 'scrubbed')"
-        f" OR (record_id, version) NOT IN (SELECT record_id, max(version) FROM {table}"
-        f" WHERE {_OF_SCRUBBED} GROUP BY record_id))"
+        f" OR ((record_id, version) NOT IN (SELECT record_id, max(version) {of})"
+        f" AND (record_id, version, record_json) NOT IN"
+        f" (SELECT record_id, min(version), argMax(record_json, version) {of})))"
     )
 
 
@@ -1415,9 +1491,10 @@ async def scrub_left(
     """What kept decisions of `namespace` still hold of their scrubbed versions
     (`record_ids`, of the decision keys `keys`; their texts held by the memory versions
     `memory_versions`, (key, version)) and of their deleted proposals ((key, proposal
-    id)), by table: a record row not marked scrubbed or below its record's highest
-    version, in both record tables; a field row of a scrubbed text holding a value, or
-    below its record's highest version; a conflict row naming one (as
+    id)), by table: a record row not marked scrubbed, or below its record's highest
+    version and not the copy of that row the erasure form keeps at the record's first
+    version (`_unsettled_records`), in both record tables; a field row of a scrubbed text
+    holding a value, or below its record's highest version; a conflict row naming one (as
     `redaction.kind_record_scrubs` selects them); an edge with a quote supporting only
     them or the deleted proposals; one of the memory versions not redacted; a proposal
     still stored. One count() each, however many decisions, sequential; a table with none

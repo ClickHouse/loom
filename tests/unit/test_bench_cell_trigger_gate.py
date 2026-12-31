@@ -17,6 +17,7 @@ import httpx
 import pytest
 
 from bench import cell_trigger_gate as gate
+from tests._inner_run import run_inner
 from tests.unit.memory_rows import CONTENT_KEY, sealed
 
 
@@ -991,6 +992,37 @@ async def test_read_only_preflight_faults_refuse_before_native_setup(monkeypatch
     native.assert_not_called()
     assert connections and all(sql.startswith("SELECT ") for sql in pg.sql + ch.sql)
     assert not any("model_transitions" in sql for sql in ch.sql)
+
+
+@pytest.mark.parametrize("fault", [None, gate.Invalid("exclusive serving source")])
+def test_the_preflight_closes_the_pool_its_proof_opened(monkeypatch, fault):
+    """The driver runs on a second loop, whose close of its own pool refuses while the
+    preflight's loop still holds one."""
+    from server.core import pg
+
+    async def proof(*_a, **_k):
+        pg._pools[asyncio.get_running_loop()] = pool
+        if fault:
+            raise fault
+
+    pool = SimpleNamespace(close=AsyncMock(), terminate=lambda: None)
+    monkeypatch.setattr(gate.asyncpg, "connect", AsyncMock())
+    monkeypatch.setattr(gate.ReadOnlyCH, "open", AsyncMock())
+    monkeypatch.setattr(gate, "_close_pg", AsyncMock())
+    monkeypatch.setattr(gate, "_proof", proof)
+    loop = asyncio.new_event_loop()
+    try:
+        if fault:
+            with pytest.raises(gate.Invalid):
+                loop.run_until_complete(gate._preflight(argparse.Namespace(pg_dsn=""), None))
+        else:
+            loop.run_until_complete(gate._preflight(argparse.Namespace(pg_dsn=""), None))
+        held = loop in pg._pools
+    finally:
+        pg._pools.pop(loop, None)
+        loop.close()
+    assert not held
+    pool.close.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -2009,7 +2041,6 @@ async def test_restore_closes_before_installed_transaction_rollback_can_overrun(
 @pytest.mark.parametrize("kind", ["SystemExit", "KeyboardInterrupt"])
 @pytest.mark.parametrize("phase", ["restore", "close"])
 def test_driver_cleanup_native_failure_stays_inside_its_owner(kind, phase):
-    import subprocess
     import sys
     import textwrap
 
@@ -2056,13 +2087,7 @@ def test_driver_cleanup_native_failure_stays_inside_its_owner(kind, phase):
         asyncio.run(main())
         """
     )
-    result = subprocess.run(
-        [sys.executable, "-c", program, kind, phase],
-        text=True,
-        capture_output=True,
-        timeout=60,
-        check=False,
-    )
+    result = run_inner([sys.executable, "-c", program, kind, phase])
     assert result.returncode == 0, result.stdout + result.stderr
     assert "original-after-driver-cleanup" in result.stdout
 

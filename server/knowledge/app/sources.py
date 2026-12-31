@@ -55,7 +55,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, get_args
 import pydantic
 
 from server.auth import authz, machines, reach
-from server.auth.context import current_auth
+from server.auth.context import caller_in, current_auth
 from server.auth.directory import ClassificationUnavailable
 from server.auth.personal_namespace import is_own_namespace
 from server.auth.reader_identity import check_persons, refused_persons
@@ -1683,8 +1683,8 @@ def _own_assignment(
 ) -> KnowledgeSourceAssignment | None:
     """The assignment's fields inspect answers to the subject that assigned the source,
     which wrote them; None for any other caller and with sign-in off."""
-    auth = current_auth()
-    if config is None or auth is None or subject_in(auth, src.org) != src.registrant_subject:
+    caller = caller_in(src.org)
+    if config is None or not caller or caller != src.registrant_subject:
         return None
     return KnowledgeSourceAssignment(
         ref=config.ref,
@@ -3072,6 +3072,13 @@ async def slack_team_ids(org: str, namespace: str) -> tuple[str, ...]:
     return await store.slack_team_ids(org, namespace)
 
 
+async def registered_source_ids(org: str, namespace: str, kind: str, *, limit: int) -> list[str]:
+    """The id of each source the registry holds for the namespace, active or retired: of
+    `kind`, no worker source among them, or of every kind when `kind` is ''
+    (`store.registered_source_ids`)."""
+    return await store.registered_source_ids(org, namespace, kind, limit=limit)
+
+
 async def document_address(org: str, namespace: str, value: str) -> str | None:
     """The address of the stored document `value` names (`document_addresses_in`); None
     when it names none."""
@@ -3300,8 +3307,9 @@ async def handle_knowledge_source_inspect(
 async def _fill_inspected_sync(
     src: KnowledgeSource, output: KnowledgeSourceInspectOutput, detail: dict[str, Any]
 ) -> None:
-    """Inspect's two reads of its sync block: the live copies a withheld source holds, and
-    the container past the health's bound longest."""
+    """What inspect adds to its sync block: the live copies a withheld source holds (one
+    statement, `count_assigned_copies`, sent for a withheld source alone) and the container
+    past the health's bound longest, worked out from `detail` with no read."""
     if output.sync.copies_withheld is not None:
         output.sync.copies_withheld = await store.count_assigned_copies(
             src.org, src.namespace, src.source_id
@@ -3476,11 +3484,16 @@ async def _served_documents(src: KnowledgeSource) -> list[dict[str, Any]]:
     (`store.source_documents`), less those a read leaves out for the caller: a source
     withheld past its deletion bound (`copy_freshness.served`) and a row the caller's label
     condition hides (`documents.label_hidden`). Every reader of the namespace calls
-    inspect, so it names no document a search would not serve them."""
+    inspect, so it names no document a search would not serve them. The documents read
+    takes every row under the source's tag whatever label columns it carries, so the
+    request holds its store figures back by the target's scope and the org before it
+    (`documents.judged_scope`)."""
+    scope = await documents_repo.judged_scope(src.org, src.namespace)
     docs = await store.source_documents(src.org, src.namespace, domain.source_tag(src.name))
     uris = [str(d.get("source_uri") or "") for d in docs]
     served = await copy_freshness.served(src.org, src.namespace, uris)
-    kept = set(served) - await documents_repo.label_hidden(src.org, src.namespace, served)
+    hidden = await documents_repo.label_hidden(src.org, src.namespace, served, scope=scope)
+    kept = set(served) - hidden
     return [d for d, uri in zip(docs, uris, strict=True) if uri in kept]
 
 
@@ -5433,8 +5446,8 @@ async def _update(
     boards_added, boards_removed = _boards_change(src, updated)
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
-        added=change.added,
-        removed=change.removed,
+        added=source_items_view.update_team_items(updated, change.added),
+        removed=source_items_view.update_team_items(updated, change.removed),
         probe=config.probe if config is not None else covered,
         notice=config.notice if config is not None else "",
         **_registration_answer(updated, links.value),
@@ -6397,9 +6410,10 @@ async def _set_worker_rate_budget(src: KnowledgeSource, budget: dict[str, Any]) 
 
 
 def _registration_answer(src: KnowledgeSource, recording_links: bool) -> dict[str, Any]:
-    """What an update answers of the registration it leaves `src` with."""
+    """What an update answers of the registration it leaves `src` with, a tracker source's
+    team items as `source_items_view.update_team_items` answers them."""
     return {
-        "items": src.items,
+        "items": source_items_view.update_team_items(src, src.items),
         "include": _answered_include(src),
         "config": domain.answered_config(src),
         "repo": src.repo,
@@ -6412,8 +6426,10 @@ async def card_update_registration(src: KnowledgeSource) -> dict[str, Any]:
     """What a card update answers of the registration it leaves as it was: all of it for a
     shared source, whose details are the namespace's (`_source_access`), a chat source's
     channel items as list and inspect show them to the admin who sent it
-    (`source_items_view.update_view`); and only the repository of a connected, crawl or
-    worker source, whose details are its owner's, operator's or worker's."""
+    (`source_items_view.update_view`) and a tracker source's team items as
+    `source_items_view.update_team_items` answers them; and only the repository of a
+    connected, crawl or worker source, whose details are its owner's, operator's or
+    worker's."""
     if src.credential_mode != "shared" or domain.is_worker_source(src):
         return {"repo": src.repo}
     answer = _registration_answer(src, await recording_links_in_force(src))
@@ -8934,8 +8950,9 @@ def _added_switch(input: KnowledgeSourceAddInput, response: Mapping[str, Any]) -
 
 
 def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> dict[str, Any]:
-    """What an add's audit row records: the source as stored, never the
-    credential. `loom.audit_log` outlives the source and must hold no secret."""
+    """What an add's audit row records: the source as stored, its items as
+    `source_items_view.audit_items` names them, never the credential. `loom.audit_log`
+    outlives the source and must hold no secret."""
     tier = {**({} if input.tier is None else {"tier": input.tier}), **_override_audit()}
     if input.credential_mode == "crawl":
         return {
@@ -8965,7 +8982,7 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
         "namespace": input.namespace,
         "name": response["name"],
         "kind": response["kind"],
-        "items": response["items"],
+        "items": source_items_view.audit_items(response, "items"),
         "include": response["include"],
         "config": response["config"],
         "mine_decisions": _added_switch(input, response),
@@ -9019,7 +9036,8 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
 
 
 def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any) -> dict[str, Any]:
-    """Which source changed and the items added and removed, never the credential."""
+    """Which source changed and the items added and removed
+    (`source_items_view.audit_items`), never the credential."""
     if input.derivation is not None:  # sent alone (`_require_derivation_alone`)
         return {
             "org": input.org,
@@ -9100,8 +9118,8 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
         "org": input.org,
         "namespace": input.namespace,
         "name": response["name"],
-        "added": response["added"],
-        "removed": response["removed"],
+        "added": source_items_view.audit_items(response, "added"),
+        "removed": source_items_view.audit_items(response, "removed"),
         "include": response["include"] if input.include is not None else None,
         "mine_decisions": input.mine_decisions,
         **({} if input.recording_links is None else {"recording_links": input.recording_links}),

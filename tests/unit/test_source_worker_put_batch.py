@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import hashlib
 import json
 from collections.abc import Sequence
@@ -18,7 +19,7 @@ import httpx
 import pydantic
 import pytest
 
-from server.core import idempotency, pg
+from server.core import idempotency, pg, rmt_carry
 from server.core.errors import (
     BackendUnavailableError,
     LegalHoldError,
@@ -77,6 +78,7 @@ from tests.unit import test_keep_out_content as kept
 from tests.unit import test_source_worker_mirrored as mirrored
 from tests.unit import test_source_worker_ops as ops
 from tests.unit.principals import acting_as
+from tests.unit.source_claims_fake import FakeLeases
 from tests.unit.test_bulk_screening import CLOUD
 from tests.unit.test_bulk_screening import reads as reads  # the fixture
 from tests.unit.test_source_worker_mirrored import mirror as mirror  # the fixture
@@ -1244,9 +1246,11 @@ def test_a_write_whose_rows_are_in_answers_its_entries_stored(
 ) -> None:
     """Fails when a documents commit answered PUBLICATION_PENDING, or a retirement of the
     older versions that did not finish (OlderNotRetired), fails the batch: the rows are
-    in, and a worker told otherwise sends them again."""
+    in, and a worker told otherwise sends them again; or when the pending commit's effects
+    do not run."""
     src = world.assign()
     claim = ops._claim().claim
+    derived = _derives(monkeypatch)
     if where == "commit":
 
         async def pending(batch: Any, **kw: Any) -> int:
@@ -1264,6 +1268,34 @@ def test_a_write_whose_rows_are_in_answers_its_entries_stored(
     uris = [assigned_uri(src.source_id, f"page-{n}") for n in (1, 2)]
     assert [(r.status, r.source_uri) for r in answer.results] == [("stored", u) for u in uris]
     assert lane.copies(src.source_id) == sorted(uris)
+    assert derived == uris
+
+
+def test_a_pending_batch_whose_effects_outlast_the_claim_answers_its_entries_stored(
+    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the claim's own cut fails entries whose rows are committed: the worker
+    sends them again."""
+    src = world.assign()
+    claim = ops._claim().claim
+    monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 0.0)
+    monkeypatch.setattr(writes, "_CLAIM_RESERVE_S", 0.1)
+    FakeLeases.install(monkeypatch).real_ttl_s = 1.0
+
+    async def pending(batch: Any, **kw: Any) -> int:
+        await lane.insert_many(batch, **kw)
+        raise PublicationPending()
+
+    async def stuck(_: Any) -> None:
+        for held in rmt_carry._claim_writes.get():
+            held.pending.add("an insert")
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(documents_repo, "insert_many", pending)
+    monkeypatch.setattr(writes.document_effects, "after_publish_many", stuck)
+    answer = _batch(claim, _entry("page-1"), _entry("page-2"))
+    assert _statuses(answer) == ["stored", "stored"]
+    assert lane.copies(src.source_id) == [assigned_uri(src.source_id, f"page-{n}") for n in (1, 2)]
 
 
 def test_a_failed_commit_writes_no_entry_and_keeps_no_chunk(
@@ -1457,6 +1489,86 @@ def test_a_derived_sources_undeclared_entry_ends_the_batch_before_it_is_read(
     (uri,) = lane.copies(src.source_id)
     (audit,) = [a for a in lane.audits if a["event_type"] == PUT_BATCH]
     assert audit["subject"]["labels"][address_sha256(uri)]["declaration"] == "external"
+
+
+@pytest.mark.parametrize(
+    ("lost", "answered"),
+    [
+        ("", ("VALIDATION_FAILED", "derived_from_mirror", "input", False, 0)),
+        ("run", ("VALIDATION_FAILED", "derived_from_mirror", "input", False, 0)),
+        ("identity", ("BACKEND_UNAVAILABLE", "derivation_pending", "dependency", True, None)),
+    ],
+)
+def test_an_entry_drawn_from_items_ends_the_batch_with_no_copy(
+    world: ops._World,
+    lane: ops._Library,
+    monkeypatch: pytest.MonkeyPatch,
+    lost: str,
+    answered: tuple[str, str, str, bool, int | None],
+) -> None:
+    """Fails when an entry the worker's per-item reads attribute, or may, is stored or
+    audited, when an entry after it is written, or when it is answered in another class
+    than its put: one they attribute, or whose run lost item reads, which no resend passes,
+    is refused as that one document, so the worker counts it and goes on; one its writer
+    identity's lost reads hold waits for them to leave the window, as every upload of that
+    writer does, retryable after that time."""
+    src = world.assign()
+    claim = ops._claim().claim
+    ops.worker_reads(monkeypatch, lost=lost)
+    answer = _batch(claim, _entry("page-1"), _entry("page-2"))
+    assert _statuses(answer) == ["failed", "not_attempted"]
+    failed = answer.results[0]
+    code, reason, category, retryable, wait = answered
+    assert (failed.error_code, failed.reason, failed.category, failed.retryable) == (
+        code,
+        reason,
+        category,
+        retryable,
+    )
+    window = int(settings.labels_token_run_window_s)
+    assert failed.retry_after_s == (window if wait is None else wait)
+    assert lane.copies(src.source_id) == []
+    assert [a for a in lane.audits if a["event_type"] == PUT_BATCH] == []
+
+
+def test_an_entry_under_the_person_rules_whose_cited_run_lost_reads_fails_alone(
+    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry of a worker whose token follows the person rules, into a
+    namespace that labels people's writes, citing a run that lost reads, is stored, or
+    answered 503 retryable in the dependency class, which the worker waits out once and
+    then ends its turn as a rate limit, on every turn: no resend passes, so it answers
+    `failed` 422 `derivation_required` in the input class, which the worker counts as that
+    document failed while its turn goes on, and the entry after it is not attempted."""
+    src = world.assign()
+    # A service account's own token that names the person kind, as a gateway may sign one.
+    auth = ops._worker(credential_kind="person")
+    claim = ops._claim(auth).claim
+
+    async def person_writes(org: str, namespace: str) -> bool:
+        return True
+
+    async def no_reads(org: str, key: str, **_: Any) -> Any:
+        return dataclasses.replace(write_labels._NO_READS, run_key=key)
+
+    async def cited(org: str, run_id: str, p: Any, *, marked: bool = False) -> Any:
+        return dataclasses.replace(write_labels._NO_READS, run_key=f"run:{run_id}", incomplete=True)
+
+    monkeypatch.setattr(write_labels.namespace_labels, "label_person_writes", person_writes)
+    monkeypatch.setattr(write_labels.run_reads, "marked_reads", no_reads)
+    monkeypatch.setattr(write_labels.run_reads, "cited", cited)
+    answer = _batch(claim, _entry("page-1", derived_from_run="c1"), _entry("page-2"), auth=auth)
+    assert _statuses(answer) == ["failed", "not_attempted"]
+    failed = answer.results[0]
+    assert (failed.error_code, failed.reason, failed.category, failed.retryable) == (
+        "VALIDATION_FAILED",
+        "derivation_required",
+        "input",
+        False,
+    )
+    assert failed.retry_after_s == 0
+    assert lane.copies(src.source_id) == []
+    assert [a for a in lane.audits if a["event_type"] == PUT_BATCH] == []
 
 
 def test_each_entrys_own_label_reaches_its_row(

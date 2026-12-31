@@ -23,12 +23,12 @@ from server.core.datetimes import parse_iso_dt
 from server.core.errors import PreconditionFailedError, caller_text, status_and_detail
 from server.core.hashing import hash_text
 from server.core.logging_config import request_id_var
-from server.core.naming import SENTINEL
-from server.core.principals import subject_in
+from server.core.naming import SENTINEL, shadow_of, target_of
 from server.core.shielded import shielded
-from server.embedding.documents import fit_inputs
+from server.embedding.documents import document_vectors
 from server.identity.domain import ontology_notes
 from server.identity.domain.ontology_notes import SnapshotView
+from server.llm.embedding_route import Stored
 from server.memory.api.models_bulk import (
     FORGOTTEN,
     REJECTED_BEFORE,
@@ -43,7 +43,12 @@ from server.memory.api.models_crud import MemoryDeleteInput
 from server.memory.app import capture_review, link_suggestions, private_echo, user_corrections
 from server.memory.app.assistant_learnings import file_assistant_rules
 from server.memory.app.extract import line_isolation
-from server.memory.app.pipeline_state import PipelineStep, StepCallable, WorkflowState
+from server.memory.app.pipeline_state import (
+    AdoptionTarget,
+    PipelineStep,
+    StepCallable,
+    WorkflowState,
+)
 from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.decision_schema import (
     CONSTRAINT_TAG,
@@ -629,9 +634,9 @@ def _forget_actor(org: str) -> str:
     """Who the audit rows of a request to forget name: the principal as the transport
     names it on a `memory.delete` call's own row, so one exact `actor` filter of
     `audit.list` finds a principal's calls, the requests in their windows and those in
-    the windows they queued. The token's subject as it is in `org` (`subject_in`); with
-    no token the principal of the stage the window runs as, which for a queued window is
-    its enqueuer; then, inside a request, where the address the call arrived on is known
+    the windows they queued. The token's subject as it is in `org` (`context.caller_in`);
+    with no token the principal of the stage the window runs as, which for a queued window
+    is its enqueuer; then, inside a request, where the address the call arrived on is known
     (`single_user_subject`), the one user of a single-user server. With no principal: the
     transport's `anonymous` inside a request, and outside one the stage (the queue's
     worker, for an item with no enqueuer), else `process:loom`, as the store names a
@@ -642,14 +647,14 @@ def _forget_actor(org: str) -> str:
     window the one user of a single-user server sent names the queue's worker. An
     enqueuer whose actor is one of Loom's own pipeline actors, for which `subject_of`
     answers '', is named as that process."""
-    from server.auth.context import current_auth  # lazy, as in `writer_actor`
+    from server.auth.context import caller_in, current_auth  # lazy, as in `writer_actor`
     from server.auth.single_user import single_user_subject
 
     auth = current_auth()
     in_request = bool(request_id_var.get())
     if auth is not None:
         # A token outranks the stage, as in `writer_actor`.
-        stage, principal = "", subject_in(auth, org) if auth.subject else ""
+        stage, principal = "", caller_in(org)
     else:
         stage = pipeline_actor_var.get()
         principal = subject_of(stage)
@@ -849,30 +854,45 @@ async def _plan_segments(state: WorkflowState) -> list[Any]:
 
 
 async def _existing_keys_named(state: WorkflowState, tokens: set[str]) -> set[str]:
-    """Which of `tokens` are live keys of the namespace: the fetched
-    neighbours first, then one bounded lookup for the rest (fail-open)."""
+    """Which of `tokens` are live keys of the namespace the caller is served: the fetched
+    neighbours first, then one bounded lookup for the rest (fail-open). The lookup takes
+    the request's label condition, so a row the caller is not served, a target row that
+    carries a removal they do not hold or a shadow row of a set they do not read, makes no
+    fact an echo. A key without its writer is no prefix of the sort key past the
+    namespace, so the lookup scans the namespace by its names, whose granule at the edge
+    of its rows can hold its derived shadow's: it holds the request's store figures back
+    by the scope before it reads (`request_work.withhold_store_parts_under`). The lookup
+    serves no row, so it notes nothing as served (`request_work.uncollected`): a run's
+    record takes none of the sets its scope lets in."""
     known = {str(m.get("memory_key") or "") for m in state.existing_memories or []}
     found = {t for t in tokens if t in known}
     rest = sorted(t for t in tokens if t not in found)
     if not rest:
         return found
     try:
+        from server.core import label_scope, request_work
         from server.core.ch import get_client
         from server.identity.app.request_scope import request_scope
         from server.identity.domain.read_scope import scope_and
 
-        params: dict[str, Any] = {"org": state.org, "ns": state.namespace, "keys": rest[:64]}
-        # Only keys the caller may read count: another user's key is no echo.
-        in_scope = scope_and(request_scope(), params)
-        rows = await get_client().query_all(
-            f"""
-            SELECT DISTINCT memory_key
-            FROM loom.memory FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL{in_scope}
-            """,
-            params=params,
-        )
+        params: dict[str, Any] = {"org": state.org, "keys": rest[:64]}
+        with request_work.uncollected():
+            label = label_scope.without_requested(
+                await label_scope.scope(state.org, [state.namespace])
+            )
+            await request_work.withhold_store_parts_under(state.org, label)
+            names = label_scope.namespaces_sql(label, params, table="loom.memory")
+            # Only keys the caller may read count: another user's key is no echo.
+            in_scope = scope_and(request_scope(), params)
+            rows = await get_client().query_all(
+                f"""
+                SELECT DISTINCT memory_key
+                FROM loom.memory FINAL
+                WHERE org = {{org:String}} AND {names}
+                  AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL{in_scope}
+                """,
+                params=params,
+            )
         found |= {str(r.get("memory_key") or "") for r in rows or []}
     except Exception as e:  # noqa: BLE001 — fail open: an unknown key is not an echo
         degradations.partial("memory.set_from_messages", "echo_check_skipped", e)
@@ -1101,15 +1121,16 @@ def _repository_tags(state: WorkflowState) -> list[str]:
 async def _stored_neighbours(state: WorkflowState, facts: list[dict[str, Any]]) -> list[list[Any]]:
     """For each fact, the served rows with no end nearest it among this agent's and
     user's in any session, of the capture's repository when its tags name one: what an
-    earlier session may already have stored of this capture's claims. One `embed_many`
-    call for the capture, and the reads bounded like the conflict checks of the write
-    that follows. None for a fact that carries `valid_to`, `foresight` or a `valid_at`
-    other than the time of the latest timestamped turn it cites (`cited_turn_iso`): the
-    verifier compares text and sees no validity. A start equal to that turn's time says
-    when the fact was said, and the call's own `valid_at` default is not read: a fact
-    with either is still compared. None under
-    `append_only`, where every write is its own event, or under a policy that could not
-    be read. Fail-open: with none, no fact is dropped as already stored."""
+    earlier session may already have stored of this capture's claims. One embedding call
+    for the capture, its answer checked as the write's own (`document_vectors`), and the
+    reads bounded like the conflict checks of the write that follows. None for a fact
+    that carries `valid_to`, `foresight` or a `valid_at` other than the time of the latest
+    timestamped turn it cites (`cited_turn_iso`): the verifier compares text and sees no
+    validity. A start equal to that turn's time says when the fact was said, and the
+    call's own `valid_at` default is not read: a fact with either is still compared. None
+    under `append_only`, where every write is its own event, or under a policy that could
+    not be read. Fail-open: with none, or an answer the check refuses, no fact is dropped
+    as already stored."""
     import server.memory.store as memory_repo
     from server.embedding import get_embedder
     from server.memory.app.extract import _message_stamp
@@ -1150,9 +1171,12 @@ async def _stored_neighbours(state: WorkflowState, facts: list[dict[str, Any]]) 
         return [r for r in rows if served_now(r) and r.valid_to is None and r.expires_at is None]
 
     try:
-        # Document vectors, the space the stored rows are in.
-        embedder = get_embedder()
-        vectors = await embedder.embed_many(await fit_inputs(embedder, wanted, path="memory"))
+        # Document vectors, the space the stored rows are in, of the capture's facts, which
+        # an org's embedding route judges as it judges their write: text of the namespace,
+        # or of its derived shadow when per-item reads attribute the capture.
+        stored_in = shadow_of(state.namespace) if state.attributed else state.namespace
+        where = Stored(state.org, stored_in)
+        vectors = await document_vectors(get_embedder(), wanted, path="memory", stored=where)
         found = dict(zip(wanted, await asyncio.gather(*map(_near, wanted, vectors)), strict=True))
     except Exception as e:  # noqa: BLE001 — a failed read must not fail the extraction
         degradations.partial("memory.set_from_messages", "durable_check_skipped", e)
@@ -1218,15 +1242,29 @@ async def _writer_actors(state: WorkflowState) -> set[str]:
     return set(await reader_actors(state.org, writer_actor()))
 
 
-async def _undecided_ids(state: WorkflowState, near: list[list[Any]]) -> frozenset[str]:
-    """The ids of the shown stored rows that read undecided and that this capture's
-    writer wrote: one person never adopts another's idea. The writer's spellings are
-    read only when a shown row reads undecided."""
-    undecided = [r for rows in near for r in rows if memory_stage.row_stage(r) == "undecided"]
+async def _undecided_targets(
+    state: WorkflowState, near: list[list[Any]]
+) -> dict[str, AdoptionTarget]:
+    """Only the writer can adopt an idea. An ID must identify one shown version,
+    even when several facts had the same neighbour."""
+    from server.memory.store.rows import key_in_namespace
+
+    shown = [r for rows in near for r in rows]
+    undecided = [r for r in shown if memory_stage.row_stage(r) == "undecided"]
     if not undecided:
-        return frozenset()
+        return {}
     mine = await _writer_actors(state)
-    return frozenset(str(r.memory_id) for r in undecided if str(r.actor or "") in mine)
+    eligible = {str(r.memory_id) for r in undecided if str(r.actor or "") in mine}
+    targets: dict[str, AdoptionTarget] = {}
+    for row in shown:
+        mid = str(row.memory_id)
+        if mid not in eligible:
+            continue
+        target = AdoptionTarget(mid, row.namespace, key_in_namespace(row), row.version)
+        if targets.setdefault(mid, target) != target:
+            eligible.remove(mid)
+            del targets[mid]
+    return targets
 
 
 async def _step_verify_durable(
@@ -1265,6 +1303,7 @@ async def _step_verify_durable(
         if session
         else facts
     )
+    targets = await _undecided_targets(state, near) if session else {}
     result = await durability_verifier.verify(
         shown,
         clients,
@@ -1276,10 +1315,10 @@ async def _step_verify_durable(
             [(str(r.memory_id), str(r.value or "")[:STORED_VALUE_CHARS]) for r in rows]
             for rows in near
         ],
-        undecided_ids=await _undecided_ids(state, near) if session else frozenset(),
+        undecided_ids=frozenset(targets),
     )
     adopting, kept, dropped = _route_decides(state, result)
-    state.adopting = [(_clean(f), memory_id) for f, memory_id in adopting]
+    state.adopting = [(_clean(f), targets[mid]) for f, mid in adopting]
     # Each restated row under the name it is stored in, a labelled row's derived shadow.
     stored_in = {str(r.memory_id): str(r.namespace) for rows in near for r in rows}
     await _reinforce_restated(
@@ -1545,9 +1584,9 @@ async def _review_rule_holds(state: WorkflowState) -> bool:
 
 
 async def _adopt_one(
-    state: WorkflowState, fact: dict[str, Any], memory_id: str, mine: set[str]
+    state: WorkflowState, fact: dict[str, Any], target: AdoptionTarget, mine: set[str]
 ) -> str | None:
-    """Revise the stored undecided memory `memory_id` into `fact`, the user's decision:
+    """Revise the stored undecided memory `target` into `fact`, the user's decision:
     a new version of the same row, its value the decided statement, without
     `decision:proposed`, its roles joined with the adopter's
     (`memory_stage.adopted_tags`). The memory's key once adopted; None when it is not.
@@ -1559,8 +1598,12 @@ async def _adopt_one(
     from server.memory.app.drops import record_drop
     from server.memory.domain import lock as _lock
     from server.memory.domain.trust import row_content_sha256
+    from server.memory.store.rows import key_in_namespace
     from server.observability.otel import traced
 
+    if target_of(target.namespace) != state.namespace:
+        return None
+    memory_id = target.memory_id
     memory_key: str | None = None
     head: MemoryRow | None = None
     try:
@@ -1568,13 +1611,17 @@ async def _adopt_one(
             head = await memory_repo.get_by_id(
                 memory_id,
                 org=state.org,
-                namespace=state.namespace,
+                namespace=target.namespace,
+                at_key=target.key,
                 fresh=True,
                 strong=True,
                 scope=WHOLE_NAMESPACE,
             )
             if (
                 head is None
+                or head.namespace != target.namespace
+                or key_in_namespace(head) != target.key
+                or head.version != target.version
                 or memory_stage.row_stage(head) != "undecided"
                 or str(head.actor or "") not in mine
                 or _lock.refuses(head, "value")
@@ -1586,9 +1633,11 @@ async def _adopt_one(
             roles = [t.removeprefix(prefix) for t in fact_tags if t.startswith(prefix)]
             out = await update.revise_as_pipeline(
                 state.org,
-                state.namespace,
+                head.namespace,
                 memory_id,
                 str(fact.get("value") or ""),
+                at_key=key_in_namespace(head),
+                if_match_version=head.version,
                 if_match_sha256=row_content_sha256(head),
                 if_match_files=[str(f) for f in head.files or []],
                 tags=memory_stage.adopted_tags(head.tags, roles),
@@ -1606,40 +1655,42 @@ async def _adopt_one(
         log.warning("adoption of %s failed (non-fatal): %s", memory_id, type(e).__name__)
         # On ClickHouse a revision raises after its version row is in when its embedding or
         # its edges fail: the decision landed and is not written a second time.
-        if memory_key and head and await _adoption_landed(state, memory_id, head.version):
+        if memory_key and head and await _adoption_landed(state, head):
             return memory_key
         record_drop(state.org, state.namespace, "extract.adopt", "failed")
         return None
 
 
-async def _adoption_landed(state: WorkflowState, memory_id: str, read_version: int) -> bool:
+async def _adoption_landed(state: WorkflowState, read: MemoryRow) -> bool:
     """Whether a revision that raised landed anyway: the head read again is newer than the
     one revised and no longer reads undecided. An unread head answers False, and the
     decision is written as a new fact."""
     import server.memory.store as memory_repo
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store.rows import key_in_namespace
 
     try:
         head = await memory_repo.get_by_id(
-            memory_id,
+            str(read.memory_id),
+            at_key=key_in_namespace(read),
             org=state.org,
-            namespace=state.namespace,
+            namespace=read.namespace,
             fresh=True,
             strong=True,
             scope=WHOLE_NAMESPACE,
         )
     except Exception as e:  # noqa: BLE001 — an unread head writes the decision as a new fact
-        log.warning("adoption: re-read of %s failed: %s", memory_id, type(e).__name__)
+        log.warning("adoption: re-read of %s failed: %s", read.memory_id, type(e).__name__)
         return False
     return (
         head is not None
-        and head.version > read_version
+        and head.version > read.version
         and memory_stage.row_stage(head) != "undecided"
     )
 
 
 async def _adopt(
-    state: WorkflowState, pairs: list[tuple[dict[str, Any], str]]
+    state: WorkflowState, pairs: list[tuple[dict[str, Any], AdoptionTarget]]
 ) -> list[dict[str, Any]]:
     """Adopt each stored undecided memory a user's decision decided (`_adopt_one`).
     `pairs` holds one fact per row (`_route_decides` settled the others at the verifier
@@ -1661,13 +1712,13 @@ async def _adopt(
         return [f for f, _ in pairs]  # no adoption: each decision is written as a new fact
     mine = await _writer_actors(state)
     unadopted: list[dict[str, Any]] = []
-    for fact, memory_id in pairs:
-        memory_key = await _adopt_one(state, fact, memory_id, mine)
+    for fact, target in pairs:
+        memory_key = await _adopt_one(state, fact, target, mine)
         if memory_key is None:
             unadopted.append(fact)
             continue
         state.adopted += 1
-        state.adopted_links.append((memory_key, memory_id, fact))
+        state.adopted_links.append((memory_key, target.memory_id, fact))
     if state.adopted:
         log.info("set_from_messages: adopted %d undecided memory(s)", state.adopted)
     return unadopted
@@ -1918,7 +1969,8 @@ async def _write_entries(state: WorkflowState, entries: list[_BulkSetEntry]) -> 
     entry carries the types its fact gave its entities (`_BulkSetEntry._types`). A call
     that per-item reads attribute settles each entry by the per-item step, which stores
     it labelled with its items, kept in its person's own scope or withheld
-    (`bulk_labels.write_extracted`); `state.apart` names the rows stored apart."""
+    (`bulk_labels.write_extracted`); `state.apart` names the rows stored apart. Of a batch
+    committed but not yet published, `state.unpublished` holds the refusal to answer."""
     from server.core.ch import get_client
     from server.memory.app.bulk_labels import write_extracted
 
@@ -1942,7 +1994,9 @@ async def _write_entries(state: WorkflowState, entries: list[_BulkSetEntry]) -> 
         bulk_input._propose = state.propose
         bulk_input._replaces = replaces
         bulk_input._states_scope = bulk_input._extracted = True
-        bulk_out, state.apart = await write_extracted(bulk_input, attributed=state.attributed)
+        bulk_out, state.apart, state.unpublished = await write_extracted(
+            bulk_input, attributed=state.attributed
+        )
         _record_bulk_out(state, bulk_out)
         _note_stored(state, entries, bulk_out.written)
         _note_rejected_before(state)

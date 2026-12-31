@@ -33,11 +33,11 @@ type HomeCopy = {
 
 export const homeCopy: Record<SiteLocale, HomeCopy> = {
   en: {
-    title: "ClickHouse Loom: memory for coding agents, linked to your code",
+    title: "ClickHouse Loom: the context plane for coding agents",
     description:
-      "ClickHouse Loom is an open-source, self-hosted memory server that a team's coding agents share. A lesson that names a function or file is linked to that code.",
+      "ClickHouse Loom is the context plane for coding agents: memory, code and docs linked on one self-hosted ClickHouse server. A lesson that names a function or file follows that code and is flagged when it changes.",
     deployment: "Open source · Self-hosted on ClickHouse",
-    heading: "ClickHouse Loom: memory for coding agents, linked to your code",
+    heading: "ClickHouse Loom: the context plane for coding agents",
     lead: "A team's coding agents share one server. A lesson that names a function or file stays linked to that code, including after it changes.",
     run: "Install Loom",
     product: "Explore the product",

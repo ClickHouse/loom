@@ -44,6 +44,10 @@ def _git(root, *args):
             "core.hooksPath=/dev/null",
             "-c",
             "core.fsmonitor=false",
+            # The controller runs as root over the owner's read-only checkout, which git
+            # refuses as another user's repository unless the command names it as safe.
+            "-c",
+            f"safe.directory={root}",
             "-C",
             str(root),
             *args,

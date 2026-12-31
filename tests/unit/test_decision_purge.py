@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import time
-from collections.abc import AsyncIterator, Callable, Collection, Iterator
+from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -88,6 +88,18 @@ class _World:
         self.live_heads: set[str] = set()
         self.prunes: list[dict[str, Any]] = []
         self.prune_fails = False
+        # The ids a row of the namespace at another key holds, in ClickHouse and as the
+        # authority's heads (id -> every key it holds one at, and the key of its newest,
+        # which a read of one head per id picks); the ids each lightweight row delete
+        # took; the ids with rows left in the tables a delete by id takes; and each
+        # residue read's `by_id`.
+        self.elsewhere: set[str] = set()
+        self.pg_heads_at: dict[str, set[str]] = {}
+        self.pg_newest: dict[str, str] = {}
+        self.row_ids: list[dict[str, Any]] = []
+        self.after_graph_ids: list[dict[str, Any]] = []
+        self.by_id_left: set[str] = set()
+        self.by_id: list[bool] = []
 
 
 @pytest.fixture
@@ -149,6 +161,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         org: str, ns: str, keys: list[str], ids: dict, records: list, **kw: Any
     ) -> int:
         note("rows")
+        w.row_ids.append({k: sorted(v) for k, v in ids.items()})
         w.deleted_records.append(list(records))
         w.identities.append(("rows", kw["identity"], kw["derived"]))
         w.kept.append(list(kw["kept"]))
@@ -168,6 +181,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def delete_after_graph(org: str, ns: str, keys: list[str], ids: dict, **kw: Any) -> int:
         note("after_graph")
+        w.after_graph_ids.append({k: sorted(v) for k, v in ids.items()})
         return 1
 
     async def delete_derived(org: str, ns: str, keys: list[str], **kw: Any) -> int:
@@ -216,12 +230,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def residue(org: str, ns: str, keys: list[str], ids: dict, **kw: Any) -> dict[str, int]:
         note("residue")
+        w.by_id.append(kw.get("by_id", False))
         owner = {i: k for k, v in ids.items() for i in v}
         left = {k: 1 for k in keys if k in w.versions_left}
-        for i in w.entity_rows:
+        for i in w.entity_rows | (w.by_id_left if kw.get("by_id") else set()):
             if i in owner:
                 left[owner[i]] = left.get(owner[i], 0) + 1
         return left
+
+    async def ids_at_other_keys(org: str, ns: str, keys: list[str], ids: Any) -> set[str]:
+        note("ids_elsewhere")
+        return set(ids) & w.elsewhere
 
     async def edges_of_decisions(org: str, keys: list) -> dict:
         note("edges")
@@ -295,7 +314,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def heads_by_ids(org: str, ns: str, ids: list[str]) -> dict[str, Any]:
         note("heads_by_ids")
-        return {i: {} for i in ids if i in w.live_heads}
+        newest = {i: {"memory_key": k} for i, k in w.pg_newest.items() if i in ids}
+        return {**{i: {} for i in ids if i in w.live_heads}, **newest}
+
+    async def head_keys_by_ids(org: str, ns: str, ids: list[str]) -> dict[str, set[str]]:
+        note("head_keys_by_ids")
+        return {i: set(keys) for i, keys in w.pg_heads_at.items() if i in ids}
 
     async def prune_names(org: str, candidates: set, *, others: str, params: dict) -> int:
         note("prune")
@@ -322,6 +346,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         "send_mutations": send_mutations,
         "delete_heads": delete_heads,
         "residue": residue,
+        "ids_at_other_keys": ids_at_other_keys,
         "names_held": names_held,
         "links_without_rows": links_without_rows,
     }.items():
@@ -337,6 +362,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(app.pg_memory, "delete_pg_memory_keys", delete_pg)
     monkeypatch.setattr(app.pg_memory, "heads_by_keys", pg_heads)
     monkeypatch.setattr(app.pg_memory, "heads_by_ids", heads_by_ids)
+    monkeypatch.setattr(app.pg_memory, "head_keys_by_ids", head_keys_by_ids)
     monkeypatch.setattr(app.pg_records, "record_ids_of", pg_record_ids)
     monkeypatch.setattr(app.pg_records, "purge_writer_heads", purge_record_heads)
     monkeypatch.setattr(app.pg_records, "writer_head_keys", pg_record_heads)
@@ -378,6 +404,132 @@ def _head(memory_id: str) -> Any:
         session_id="-",
         memory_key="decision:a",
     )
+
+
+@pytest.mark.parametrize(
+    "held_by",
+    ["clickhouse", "postgres"],
+    ids=["a row at another key", "the authority's head at another key"],
+)
+async def test_an_id_a_decision_at_another_key_holds_keeps_its_rows_by_id(
+    world: _World, held_by: str
+) -> None:
+    """A purge of what other decisions left at a key, the ids it carries named by the
+    caller (`with_ids`): one of them, `m-twin`, is also the id of a decision living at
+    another key of the namespace, as a twin's live copy beside the kept edges its stopped
+    move left. Every step by id (the lightweight row deletes, the deletes after the graph,
+    the review records, the authority's rows by id and the mutations) skips that id, and
+    the residue check counts the rows by id of the ids it took (`by_id`). Fails when the
+    shared id is deleted with the key: the live decision loses its reviews, change
+    requests and every row its id names."""
+    world.instant = True
+    world.heads = {}
+    # The key's history carries the twin's id too, as a copy it stopped there left it.
+    world.incarnations = {"decision:a": {"m-twin"}}
+    if held_by == "clickhouse":
+        world.elsewhere = {"m-twin"}
+    else:
+        world.pg_heads_at = {"m-twin": {"decision:b"}, "m-left": {"decision:a"}}
+    done = await app.purge_keys(
+        ORG,
+        [_key("team", "decision:a")],
+        identity=store.EXTRACTOR,
+        lineage=False,
+        cause="moved",
+        pass_id="p",
+        vectors="now",
+        held_at={},
+        with_ids={"decision:a": {"m-twin", "m-left"}},
+    )
+    assert done == [_key("team", "decision:a")]
+    assert world.row_ids == world.after_graph_ids == [{"decision:a": ["m-left"]}]
+    assert world.review_ids == [["m-left"]]
+    assert world.pg_pairs == [[("team", "m-left")]]
+    assert world.by_id == [True]
+    # The residue check counts a row by id that is left under an id the purge took.
+    world.by_id, world.row_ids, world.review_ids = [], [], []
+    world.by_id_left = {"m-left", "m-twin"}
+    again = await app.purge_keys(
+        ORG,
+        [_key("team", "decision:a")],
+        identity=store.EXTRACTOR,
+        lineage=False,
+        cause="moved",
+        pass_id="p",
+        vectors="now",
+        held_at={},
+        with_ids={"decision:a": {"m-twin", "m-left"}},
+    )
+    assert (again, world.by_id) == ([], [True])
+
+
+async def test_an_id_whose_head_stands_at_the_purged_key_is_purged_with_it(
+    world: _World,
+) -> None:
+    """The head at the purged key, the copy an earlier move of a decision made there, is
+    under `m-copy`, as the memory authority reads it, and that move also left history of
+    `m-copy` at another key of the namespace. Fails when that history keeps the id out of
+    the purge: under Postgres the delete by (namespace, id) then skips the head, the
+    residue check finds it at every call, and the key is never confirmed. The id is purged
+    with the key, its head in the authority too."""
+    world.instant = True
+    world.heads = {(ORG, *_key("team", "decision:a")): _head("m-copy")}
+    world.incarnations = {"decision:a": {"m-copy"}}
+    world.elsewhere = {"m-copy"}
+    world.pg_heads_at = {"m-copy": {"decision:a"}}
+    done = await app.purge_keys(
+        ORG,
+        [_key("team", "decision:a")],
+        identity=store.EXTRACTOR,
+        lineage=False,
+        cause="moved",
+        pass_id="p",
+        vectors="now",
+        held_at={"decision:a": 7},
+        with_ids={"decision:a": {"m-copy", "m-left"}},
+    )
+    assert done == [_key("team", "decision:a")]
+    assert [sorted(pairs) for pairs in world.pg_pairs] == [[("team", "m-copy"), ("team", "m-left")]]
+    assert world.review_ids == [["m-copy", "m-left"]]
+    assert world.heads == {}
+
+
+@pytest.mark.parametrize("newer", ["decision:a", "decision:b"])
+async def test_an_id_whose_head_stands_at_the_purged_key_goes_whatever_another_key_holds(
+    world: _World, newer: str
+) -> None:
+    """Two copies of one decision, two earlier moves of it, stand at two keys of the
+    namespace under the one memory id `m-copy`, at different versions, the purged key's
+    or the other's newer; `m-left`, with no head at the purged key, has one at a third.
+    Fails when the purge keeps `m-copy` while its head stands at the purged key, as a read
+    of one head per id (the newest) does when the other key's is newer, or as one that
+    waits for the other key's head does: under Postgres the delete by (namespace, id)
+    then skips the purged key's head, the residue check finds it at every call, and the
+    key waits for a head the narrowing removes only once this key is clear. Fails too
+    when `m-left` is taken, whose decision lives at that third key. The id headed here
+    goes with the key, in both modes alike, its head at the other key with it under
+    Postgres (the narrowing removes every key holding a decision's rows together,
+    `decision_narrowing._moves_left`)."""
+    world.instant = True
+    world.heads = {(ORG, *_key("team", "decision:a")): _head("m-copy")}
+    world.incarnations = {"decision:a": {"m-copy"}}
+    world.elsewhere = {"m-copy"}
+    world.pg_heads_at = {"m-copy": {"decision:a", "decision:b"}, "m-left": {"decision:c"}}
+    world.pg_newest = {"m-copy": newer, "m-left": "decision:c"}
+    done = await app.purge_keys(
+        ORG,
+        [_key("team", "decision:a")],
+        identity=store.EXTRACTOR,
+        lineage=False,
+        cause="moved",
+        pass_id="p",
+        vectors="now",
+        held_at={"decision:a": 7},
+        with_ids={"decision:a": {"m-copy", "m-left"}},
+    )
+    assert done == [_key("team", "decision:a")]
+    assert world.pg_pairs == [[("team", "m-copy")]]
+    assert world.review_ids == [["m-copy"]]
 
 
 async def test_mutations_behind_reads_each_table(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -462,7 +614,9 @@ async def test_a_purge_under_the_callers_leases_deletes_only_the_heads_it_read(
         *,
         leased: Collection[str],
         moved_to: str | None,
+        renamed: Mapping[str, str],
     ) -> list[str]:
+        assert not renamed
         erased.append((leased, moved_to))
         return list(keys)
 
@@ -1098,8 +1252,9 @@ async def test_a_key_whose_lineage_links_are_not_erased_stays_unconfirmed(
         *,
         leased: Collection[str],
         moved_to: str | None,
+        renamed: Mapping[str, str],
     ) -> list[str]:
-        assert not leased and moved_to is None
+        assert not leased and moved_to is None and not renamed
         asked.append((list(keys), dict(ids)))
         return [k for k in keys if k != "decision:b"]
 

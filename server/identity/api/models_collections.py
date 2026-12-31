@@ -18,6 +18,7 @@ from server.identity.api.models import (
     BulkPerItemField,
     DecisionCategoriesField,
     DownRankFactorField,
+    EmbeddingRouteHostField,
     FacetPersonGroupingField,
     MineUploadsField,
     PreferredNamespacesField,
@@ -188,10 +189,11 @@ class CollectionSettingsSetInput(BaseModel):
     """Change only the settings sent of a collection: its archive (the date it is archived
     from, the namespaces that replace it and the factor a down-ranked search multiplies its
     hits by), the categories its mined decisions take, whether decisions are mined from its
-    uploads, its default answer set, its attribution opt-out list, whether reads may group
-    by its person facets and its label settings, a change of the list, the default label or
-    the bots it works for previewed then confirmed, and its limits on the per-item content
-    agents, bots, tokens and CLI logins are served from it."""
+    uploads, the host of the org's embedding route it consents to, its default answer set,
+    its attribution opt-out list, whether reads may group by its person facets and its label
+    settings, a change of the list, the default label or the bots it works for previewed
+    then confirmed, and its limits on the per-item content agents, bots, tokens and CLI
+    logins are served from it."""
 
     org: str
     namespace: str
@@ -200,6 +202,7 @@ class CollectionSettingsSetInput(BaseModel):
     archived_down_rank_factor: DownRankFactorField = None
     decision_categories: DecisionCategoriesField = None
     mine_uploads: MineUploadsField = None
+    embedding_route_host: EmbeddingRouteHostField = None
     assistant_default_namespaces: AnswerDefaultsField = None
     attribution_opt_out_add: OptOutAddField = None
     attribution_opt_out_remove: OptOutRemoveField = None
@@ -237,6 +240,11 @@ class CollectionSettingsSetOutput(BaseModel):
     )
     mine_uploads: bool = Field(
         default=False, description="Whether decisions are mined from its uploads, as stored."
+    )
+    embedding_route_host: str = Field(
+        default="",
+        description="The host of the org's embedding route it consented to, as stored; '' "
+        "for none.",
     )
     attribution_preview: AttributionPreviewField = None
     label_person_writes: bool | None = Field(
@@ -350,6 +358,9 @@ class _CollectionEntry(BaseModel):
     decision_categories: list[str] | None = None
     # Whether decisions are mined from its uploads; null when its registry row was not read.
     mine_uploads: bool | None = None
+    # The host of the org's embedding route it consented to, '' for none; null when its
+    # registry row was not read.
+    embedding_route_host: str | None = None
     # The namespaces an answer here reads when its request names none: whole to an admin
     # of the collection outside a narrowed audience, else only those the caller reaches.
     assistant_default_namespaces: list[str] = Field(default_factory=list)
@@ -394,12 +405,13 @@ class CollectionDeleteOutput(BaseModel):
     deleted: bool  # False when it was already deleted
     erasure_id: str = Field(
         default="",
-        description="The erasure of what the collection held; `erasure.status` follows it.",
+        description="The erasure of what the collection held; `erasure.status` follows it. An "
+        "error met after it was recorded names it in `detail.erasure_id`.",
     )
     erasure_status: str = Field(
         default="",
         description="That erasure's outcome: `completed`, `failed` while the recovery "
         "worker retries it, or `in_progress` while another run of it is still at work or "
-        "when the call stopped it a minute before its write deadline, for the recovery "
-        "worker to resume once its row is stale.",
+        "when the call stopped it a minute before its write deadline or could not write its "
+        "row, for the recovery worker to resume once its row is stale.",
     )

@@ -153,6 +153,12 @@ CALLS: dict[str, Call] = {
     ),
     "sources_changed_since": lambda ch: sources.sources_changed_since(AT, ch=ch),
     "slack_team_ids": lambda ch: sources.slack_team_ids(ORG, NS, ch=ch),
+    "registered_source_ids": lambda ch: sources.registered_source_ids(
+        ORG, NS, "gdrive", limit=1001, ch=ch
+    ),
+    "registered_source_ids_any": lambda ch: sources.registered_source_ids(
+        ORG, NS, "", limit=1001, ch=ch
+    ),
     "worker_restore_inventory": lambda ch: sources.worker_restore_inventory(ch=ch),
     "worker_account_sources": lambda ch: sources.worker_account_sources(ORG, ["c1"], ch=ch),
     "erase_worker_accounts": lambda ch: sources.erase_worker_accounts(ORG, NS, ["c1"], ch=ch),

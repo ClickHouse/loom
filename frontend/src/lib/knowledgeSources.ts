@@ -421,7 +421,8 @@ export interface DependencyHold {
 }
 
 /** A source's failed items: given up for their own failure (`item`), given up while a
- *  dependency did not answer (`dependency`), and waiting for another try (`queued`). */
+ *  dependency did not answer or while an unfinished erasure held back their write
+ *  (`dependency`), and waiting for another try (`queued`). */
 export interface FailedCounts {
   item: number;
   dependency: number;
@@ -888,6 +889,9 @@ export interface KnowledgeSource {
   hold_ids?: string[];
   documents_on_hold?: number;
   deferred_deletions?: Record<string, number> | null;
+  /** True when the admin's labels may hide a document of the namespace: the documents a
+   *  hold preserves count only those they read, and `deferred_deletions` is left out. */
+  hold_counts_withheld?: boolean | null;
   /** Days after an item's own time its copy is deleted for good (0: none), and what that
    *  reaches: "discussions" or "all", "" for a source whose copies live elsewhere. Absent
    *  from an older server. */
@@ -1120,14 +1124,10 @@ export interface SourceExtractor {
   /** The items its scan stopped short in, so the rest of each went unread; absent from an
    *  older server. */
   read_in_part?: number;
-  /** Its audit, to a namespace admin: how its links are read (strong or lead), its
-   *  correct and incorrect labels, the lower bound of their interval (null with no label)
-   *  and the further correct labels that would promote it (null when it passes or none
-   *  would). Absent for anyone else, from an older server, or while the audit is unread. */
+  /** How its links are read (strong or lead), to a namespace admin; its labels and
+   *  interval are the Link audits screen's, over the samples the admin can read. Absent
+   *  for anyone else, from an older server, or while the audit is unread. */
   serving?: string | null;
-  labels?: number | null;
-  lower_bound?: number | null;
-  labels_to_promote?: number | null;
 }
 
 /** A reference extractor Loom ships, which a profile names as `{default: id}`. */

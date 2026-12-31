@@ -10,7 +10,7 @@ import functools
 import json
 import logging
 import math
-from collections.abc import Awaitable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
@@ -29,6 +29,7 @@ from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
     row_in_read_scope,
 )
+from server.llm.embedding_route import Stored
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
 from server.memory.api.models_common import (
     SET_PEERS_MAX,
@@ -91,7 +92,9 @@ from server.memory.store.pg_memory import (
     MEMORY_ROW,
     SEARCH_DOC,
     Admission,
+    AdmissionContendedError,
     AdmissionMoved,
+    HeadMoved,
     PeerErased,
     heads_unchanged,
     write_recheck,
@@ -159,6 +162,10 @@ def count_write(outcome: str) -> None:
     which is all `loom.requests` does — makes all four look like the same
     successful POST, so a namespace that has stopped learning anything new
     is indistinguishable from one that is ingesting steadily.
+
+    `error` also counts a bulk entry never sent, since an earlier entry of its
+    key or the batch before it failed (`bulk_labels`), and one of a batch whose
+    commit's answer was lost, which may be stored.
 
     Outcome is a bounded enum:
 
@@ -491,15 +498,14 @@ async def _store_label_state(w: _SetWrite) -> None:
     """Store the label set and removal entries of the label the write's row stores
     (`_SetWrite.label`, `labels.record_write`), right before the row, so a write refused
     before then leaves none: one over a memory only a person may change, under either name,
-    is refused here as its commit would refuse it, and so is one that repeats a version its
-    request is not served (`early_admission.refuse_hidden_text`). A dry run stores none."""
+    is refused here as its commit would refuse it, a version its request is not served
+    judged as one of another text, as the pass's commit judges it (`admission.unserved`).
+    A dry run stores none."""
     input = w.input
     if input.dry_run:
         return
-    if w.pair is not None:
-        if w.label is not None and labels.carries_label(w.label):
-            await protection_gate.refuse_row(w.memory_row, w.pair.live)
-        await early_admission.refuse_hidden_text(w.memory_row, w.pair)
+    if w.pair is not None and w.label is not None and labels.carries_label(w.label):
+        await protection_gate.refuse_row(w.memory_row, w.pair.live)
     if w.label is not None:
         # A rename's carried label counts no per-item outcome: no read of the move settled it.
         record = labels.record_carried if input._label_carried else labels.record_write
@@ -511,7 +517,8 @@ async def finished[T](w: _SetWrite, step: Awaitable[T]) -> T:
     row is stored, a new version of a kept row with other content or another label set
     withdraws the row's open publication requests (`publish_requests.withdraw_on_revision`),
     but a disclosure's copy leaves those to its target for the disclosure to close as
-    published."""
+    published. A write not yet published raises its refusal with the result as its `answer`,
+    for a caller with other writes to make."""
     out = await settled(w, step)
     if w.inserted:
         from server.memory.app import publish_requests
@@ -522,6 +529,8 @@ async def finished[T](w: _SetWrite, step: Awaitable[T]) -> T:
             w.memory_row,
             published_to=w.input.namespace if w.input._disclosed is not None else "",
         )
+    if isinstance(w.pending, pg_lease.PublicationPending):
+        return pg_lease.answered(out, w.pending)
     if w.pending is not None:
         raise w.pending
     return out
@@ -546,8 +555,9 @@ async def commit_set_rows(
     moved, the commits in between are added to the verdict's peer rows and
     VerdictStale sends the write back to its verdict. What the head recheck holds the
     write to: `pg_memory.write_recheck`, and the key under the other name than the row's
-    too (`_other_name_guard`)."""
-    compare = bool(w.input.if_match_sha256)
+    too (`_other_name_guard`); a write held to the version it read
+    (`MemorySetInput.held_to_read`), to the very heads it read."""
+    compare = w.input.held_to_read
     held = write_recheck(w.head, rows[0], compare=compare, restates=w.restated)
     guard = _other_name_guard(w)
     beside = {
@@ -645,13 +655,16 @@ async def _lift_before_insert(w: _SetWrite, ch: Any) -> None:
     """Move the row's version just above a delete of the key, or a copy of the row it
     replaces, that committed while it was in flight (`write_fence`); the embedding row is
     built from it afterwards. A write with `if_match_sha256` checked the row the delete
-    removed, so it is refused."""
+    removed, so it is refused. A revision's write (`MemorySetInput._revises`) checked the
+    row of the target, which a delete under the shadow name leaves, and is held to the
+    heads it read under both names by the fence (`_insert_version`), so it is lifted as a
+    write without the precondition is."""
     await lift_before_insert(
         w.input.org,
         w.stored_in,
         [w.memory_row],
         [],
-        conditional=bool(w.input.if_match_sha256),
+        conditional=bool(w.input.if_match_sha256) and w.input._revises is None,
         read=_read(w),
         ch=ch,
     )
@@ -924,6 +937,38 @@ def _read_heads(w: _SetWrite) -> dict[IdentityKey, MemoryRow | None]:
     return heads
 
 
+async def _insert_version(
+    w: _SetWrite,
+    ch: Any,
+    *,
+    on_inserted: Callable[[], None],
+    on_send: Callable[[], None] | None = None,
+) -> None:
+    """The write's version row on ClickHouse, over the heads it read (`_read_heads`): a
+    blacklist sweep's deletion since starts it over (HeadMoved). A revision memory.set
+    writes for memory.update or memory.update_by_id (`MemorySetInput._revises`) is held to
+    those very heads inside the fence (`expected_heads`), as the revision is in place: a
+    write or a delete under either name since its read, which need not wait on the key's
+    lock, starts it over too, with nothing stored, and its read refuses it when the version
+    it revises moved (`write._refuse_moved_revision`), as under Postgres."""
+    heads = _read_heads(w)
+    revises = w.input._revises is not None
+    try:
+        await insert_memory_versions(
+            [w.memory_row],
+            ch=ch,
+            expected_heads=heads if revises else None,
+            read_heads=heads,
+            starts_over=True,
+            on_send=on_send,
+            on_inserted=on_inserted,
+        )
+    except AdmissionContendedError:
+        if not revises:
+            raise
+        raise HeadMoved() from None
+
+
 async def _land_plain_clickhouse(
     w: _SetWrite, ch: Any, *, high: bool, verdict: str = "", stub: dict[str, Any] | None = None
 ) -> int:
@@ -958,14 +1003,7 @@ async def _land_plain_clickhouse(
     try:
         try:
             with traced("ch.insert.memory", table="loom.memory"):
-                await insert_memory_versions(
-                    [memory_row],
-                    ch=ch,
-                    read_heads=_read_heads(w),
-                    starts_over=True,
-                    on_send=mark_sent,
-                    on_inserted=mark_inserted,
-                )
+                await _insert_version(w, ch, on_send=mark_sent, on_inserted=mark_inserted)
             if stub:
                 await _insert_stub(stub, ch)
         finally:
@@ -1052,7 +1090,7 @@ async def _set_plain_insert(w: _SetWrite, ch: Any) -> MemorySetOutput:
             await finish_followups(_plain_graph_followups(w, ch), name="memory.set.graph")
     # Non-searchable types skip the conflict check entirely, so there is no
     # verdict to map: the insert always happened.
-    count_write("updated" if had_existing_row else "created")
+    _count_stored(w, "updated" if had_existing_row else "created")
     return MemorySetOutput(
         retyped_from=retyped_from,
         version=version,
@@ -1121,8 +1159,13 @@ async def _set_embed(w: _SetWrite, embedder: Any) -> None:
     )
     retired = restates.set_retired_text(w)
     texts = [embed_text, key_text] if key_text else [embed_text]
+    # The text is the namespace's it lands in, under its label's removals.
+    removals = w.label.reach_removed if w.label is not None else ()
+    stored = Stored(input.org, w.stored_in, removals)
     with traced("embed.compute", model=embedder.model_name, excerpt_len=len(excerpt)):
-        vectors, w.retired_embedding = await restates.embed_with_retired(embedder, texts, retired)
+        vectors, w.retired_embedding = await restates.embed_with_retired(
+            embedder, texts, retired, stored=stored
+        )
     w.embedder = embedder
     w.excerpt = excerpt
     w.embedding = vectors[0]
@@ -1231,6 +1274,11 @@ async def conflict_check(
         person_attested=_attested(w),
         source_trace=str(w.memory_row.get("source_trace") or ""),
     )
+    if input._revises is not None and conflict_result.verdict == "merge":
+        # A revision addressed its row: it is stored as the other row's duplicate, unless
+        # it keeps the text of a row a person stands behind, as a revision in place is.
+        found = conflict_result.existing_memory_id
+        conflict_result = replace(conflict_result, verdict="duplicate", duplicate_of_id=found)
     if w.held and conflict_result.verdict != "merge":  # a merge leaves the row as it is
         conflict_result = protection.undemoted(conflict_result, w.existing)
     if w.stored_apart:
@@ -1585,13 +1633,7 @@ async def _insert_row_and_vector(w: _SetWrite, ch: Any, embedding_row: dict[str,
 
     async def _insert_memory() -> None:
         with traced("ch.insert.memory", table="loom.memory"):
-            await insert_memory_versions(
-                [memory_row],
-                ch=ch,
-                read_heads=_read_heads(w),
-                starts_over=True,
-                on_inserted=mark_inserted,
-            )
+            await _insert_version(w, ch, on_inserted=mark_inserted)
 
     async def _insert_embedding() -> None:
         with traced(
@@ -1713,6 +1755,13 @@ async def _set_dual_write(w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any
     return conflict_result
 
 
+def _count_stored(w: _SetWrite, outcome: str) -> None:
+    """`count_write` for a stored row, but not when its receipt failed: `finished` then
+    raises, which `write.handle_memory_set` counts as an `error`."""
+    if not isinstance(w.pending, BackendUnavailableError):
+        count_write(outcome)
+
+
 async def _set_after_write(
     w: _SetWrite,
     ch: Any,
@@ -1767,7 +1816,7 @@ async def _set_after_write(
         [_projections(), _chunks(), restates.after_set(w, conflict_result, _cfg)]
     )
     # The insert happened either way; the verdict says what kind of row it is.
-    count_write(_set_write_outcome(duplicate_of_id, conflict_result.verdict, had_existing_row))
+    _count_stored(w, _set_write_outcome(duplicate_of_id, conflict_result.verdict, had_existing_row))
     return MemorySetOutput(
         retyped_from=retyped_from,
         version=version,

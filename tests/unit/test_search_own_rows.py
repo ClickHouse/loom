@@ -145,7 +145,15 @@ async def test_the_side_reads_of_a_search_read_the_readers_own_rows(
         input=_input(mention_boost=0.5), all_hits=[hit], namespaces=[NS], actual_work={}
     )
     await ranking._apply_mention_boost(ctx)  # type: ignore[arg-type]
-    await payload._usage_rows(_CH(), ORG, [NS], ["k"], {})  # type: ignore[arg-type]
+    await payload._usage_rows(
+        _CH(),  # type: ignore[arg-type]
+        ORG,
+        [NS],
+        ["k"],
+        user_id=None,
+        session_id=None,
+        session_ids=[],
+    )
     tags, entities, usage = statements
     for sql, params in (tags, entities):
         assert "FROM loom.memory_embeddings FINAL" in sql and _document_term("") in sql
@@ -172,7 +180,14 @@ async def test_a_chunks_parent_classes_read_the_readers_own_rows(
 
     monkeypatch.setattr(lookups.probation, "held_out", lambda: False)
     chunk = {"parent_memory_key": "k"}
-    await lookups.with_parent_classes([chunk], org=ORG, namespace=NS, ch=_CH())  # type: ignore[arg-type]
+    await lookups.with_parent_classes(
+        [chunk],
+        org=ORG,
+        namespace=NS,
+        session_id=None,
+        session_ids=[],
+        ch=_CH(),  # type: ignore[arg-type]
+    )
     [(sql, params)] = statements
     assert "FROM loom.memory_embeddings FINAL" in sql and _document_term("") in sql
     assert _own_bound(params) == ([PLAIN], [ITEMS], ME, ORG)
@@ -278,6 +293,8 @@ def _pg_reads() -> list[Any]:
     from server.memory.store import pg_memory
 
     row = RowKey(SHADOW, "a", "u1", "s1", "k")
+    # a read of every user and session
+    every: dict[str, Any] = {"user_id": None, "session_id": None, "session_ids": []}
     return [
         pytest.param(
             lambda: pg_memory.superseded_heads(ORG, [row], scope=WHOLE_NAMESPACE),
@@ -287,10 +304,10 @@ def _pg_reads() -> list[Any]:
             lambda: pg_memory.chunk_heads(ORG, [(SHADOW, "a", "u1", "k")]), id="chunk_heads"
         ),
         pytest.param(
-            lambda: pg_memory.parent_heads(ORG, NS, [row], ["k"]),
+            lambda: pg_memory.parent_heads(ORG, NS, [row], ["k"], agent=None, run_id=None, **every),
             id="parent_heads",
         ),
-        pytest.param(lambda: pg_memory.usage_rows(ORG, [NS], ["k"]), id="usage_rows"),
+        pytest.param(lambda: pg_memory.usage_rows(ORG, [NS], ["k"], **every), id="usage_rows"),
         pytest.param(
             lambda: pg_memory.live_versions(ORG, [(SHADOW, "a", "u1", "s1", "k", "", 1, "")]),
             id="live_versions",
@@ -304,8 +321,8 @@ def _pg_reads() -> list[Any]:
             id="active_heads_by_ids",
         ),
         pytest.param(
-            lambda: pg_memory.keys_by_ids(ORG, [NS], [NAMED_ID], scope=WHOLE_NAMESPACE),
-            id="keys_by_ids",
+            lambda: pg_memory.successor_heads(ORG, [NS], [NAMED_ID], scope=WHOLE_NAMESPACE),
+            id="successor_heads",
         ),
     ]
 
@@ -360,8 +377,8 @@ def _dedup_reads() -> list[Any]:
             id="superseded_successors",
         ),
         pytest.param(
-            lambda ch: dedup.live_ids_in_scope(ORG, [NS], ids, scope=WHOLE_NAMESPACE, ch=ch),
-            id="live_ids_in_scope",
+            lambda ch: dedup.read_ids_in_scope(ORG, [NS], ids, scope=WHOLE_NAMESPACE, ch=ch),
+            id="read_ids_in_scope",
         ),
     ]
 
