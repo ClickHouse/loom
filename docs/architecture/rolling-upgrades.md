@@ -33748,16 +33748,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       read makes neither test of a row's time. N and N-1 hash different keys for one ask
       (rule 1220) and share no precedent, so neither reads a hash the other stored. A
       precedent stored without this rule under a key N matches is served while its window
-      holds no superseded row; over a superseded row N reads it as changed, synthesizes
-      the answer once more and stores it over the row. The upgrade rewrites and deletes no
-      stored row. No delete statement reads a hash, so each build deletes the rows the
-      other stored by the keys and namespaces they list, as before. The cost: no statement
-      is added to an ask or to a serve, and an ask stores no precedent where the read
-      answers no row for a key of its window. No operator step is needed. After a rollback
-      N-1 matches none of the precedents N stored, which expire by the table's TTL; a
-      rollback needs no step. `tests/unit/test_ask_cache_window_keys.py` and
-      `tests/unit/test_memory_ask_precedents.py` check N's side; the mixed-version gate
-      does not check this rule.
+      holds no superseded row and no row past its `expires_at` or `valid_to`; over a
+      superseded row N reads it as changed, synthesizes the answer once more and stores it
+      over the row. The upgrade rewrites and deletes no stored row. No delete statement
+      reads a hash, so each build deletes the rows the other stored by the keys and
+      namespaces they list, as before. The cost: no statement is added to an ask or to a
+      serve, and an ask stores no precedent where the read answers no row for a key of its
+      window. No operator step is needed. After a rollback N-1 matches none of the
+      precedents N stored, which expire by the table's TTL. A build without this rule that
+      matches N's keys serves those whose window holds no superseded row, reads the others
+      as changed and stores its answer over the row, so while two such builds serve, an
+      ask over a superseded row is synthesized again each time its repeat reaches the
+      other build; a rollback needs no step. `tests/unit/test_ask_cache_window_keys.py`
+      and `tests/unit/test_memory_ask_precedents.py` check N's side; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 
