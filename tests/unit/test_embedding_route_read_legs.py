@@ -1,8 +1,8 @@
 """Reads that embed an org's stored text name where it is stored, so an org whose embedding
 route has its fallback off keeps them while the route serves: an instruction plan's
-close-match check and a capture's durable check go to the route, each call judged by the
-namespace its text is stored in, and text of a derived shadow goes to the deployment's
-embedder."""
+close-match check, a capture's durable check and a skill check's description match go to
+the route, each call judged by the namespace its text is stored in, and text of a derived
+shadow goes to the deployment's embedder."""
 
 from __future__ import annotations
 
@@ -17,6 +17,8 @@ from server.core import label_scope
 from server.core.label_scope import LabelScope
 from server.embedding import routed
 from server.embedding.fake import FakeNGramEmbedder
+from server.identity.app import skill_descriptions
+from server.identity.domain.skill_descriptions import ListedSkill
 from server.llm import embedding_route
 from server.llm.embedding_route import Route
 from server.memory.app import handlers, instructions_plan, pipeline
@@ -208,3 +210,17 @@ async def test_an_attributed_captures_durable_check_is_its_derived_shadows_text(
     compared = await _durable_check(monkeypatch, state)
     assert endpoint.calls == []
     assert len(compared) == 1 and compared != [ROUTED]  # the deployment's embedder's vector
+
+
+async def test_a_routed_orgs_skill_description_check_goes_to_its_route(
+    endpoint: _Endpoint, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the check's embed names no namespace: the route holds it, and the check
+    falls back to exact matching alone."""
+    monkeypatch.setattr(
+        skill_descriptions, "get_embedder", lambda: FakeNGramEmbedder(dim=8, space=SPACE)
+    )
+    peer = ListedSkill(namespace="P", name="ship", description="Ship a release.")
+    scores = await skill_descriptions._similarities(ORG, "P", "Cut a release.", [peer])
+    assert scores == {peer: pytest.approx(1.0)}  # the route's vectors are equal
+    assert endpoint.calls == [(ORG, ["Cut a release.", "Ship a release."])]
