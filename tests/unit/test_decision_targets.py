@@ -5,13 +5,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
+from server.core import rmt_carry
 from server.core.errors import AuthInsufficientError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
+from server.knowledge.app import source_claims
 from server.memory.app import decision_targets as dt
 from server.memory.app import upstream
 from server.memory.domain.decision_digest import claims_digest, outcome_digest
@@ -19,6 +22,7 @@ from server.memory.domain.upstream import Version
 from server.memory.store import records, upstream_reads
 from server.memory.store.past_time import KeyId
 from server.memory.store.records import DecisionRecord, RecordHistory, ScopedRow
+from tests.unit.source_claims_fake import FakeLeases
 
 T0 = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 NOW = T0 + timedelta(days=1)
@@ -494,6 +498,44 @@ async def test_a_hint_stops_walking_once_it_has_named_three(store: Store) -> Non
     found = await dt.namespace_hints("o", [D], home_ns=NS, may_read_ns=reads)
     assert found == {D: tuple(held[:3])}
     assert late == "n09" and late not in asked
+
+
+@pytest.mark.parametrize("wait_s", [0.1, 1.2], ids=["shed", "slow"])
+async def test_a_hint_pass_under_a_source_claim_ends_inside_the_claims_block(
+    store: Store, monkeypatch: pytest.MonkeyPatch, wait_s: float
+) -> None:
+    """Five keys, each held by 100 namespaces: the first holds a live row the writer reads,
+    and the read of each other's rows fails after `wait_s`, short as under load shedding or
+    longer than what the claim leaves past the walk's deadline, so a walk of all of them
+    outlasts the claim's 2 s block. Under the source's claim the walk stops
+    `_HINT_CLAIM_RESERVE_S` before the block ends, cutting the reads under way: the pass
+    ends inside the block, each of the four keys walked first names the holder it finished
+    reading, and the fifth, whose walk would start past that point, names none."""
+    claims = FakeLeases.install(monkeypatch)
+    claims.real_ttl_s = 5.0  # a block of 2 s
+    monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 0.0)
+    monkeypatch.setattr(dt, "_HINT_CLAIM_RESERVE_S", 0.5)
+    keys = [D, D2, D3, D4, "decision:" + "e" * 16]
+    first, held = "n000", [f"n{i:03}" for i in range(100)]
+    store.holders = dict.fromkeys(keys, held)
+    store.rows = {first: {k: [ScopedRow("-", "-", "human:ann", 1, True)] for k in keys}}
+    rows_in_scope = store.rows_in_scope
+
+    async def shed(org: str, namespace: str, keys: list[str], **kw: Any) -> Any:
+        if namespace != first:
+            await asyncio.sleep(wait_s)
+            raise ConnectionError("no connection within the pool wait")
+        return await rows_in_scope(org, namespace, keys, **kw)
+
+    async def reads(ns: str) -> bool:
+        return True
+
+    monkeypatch.setattr(records, "decision_rows_in_scope", shed)
+    began = time.monotonic()
+    async with source_claims.holding_source("o", NS, "kb://doc.md"):
+        found = await dt.namespace_hints("o", keys, home_ns=NS, may_read_ns=reads)
+    assert time.monotonic() - began < 2.0
+    assert found == dict.fromkeys(keys[:4], (first,)) | {keys[4]: ()}
 
 
 @pytest.mark.parametrize("hidden_by", ["reach", "read scope"])

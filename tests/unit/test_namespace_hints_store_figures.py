@@ -24,8 +24,9 @@ it; one that leaves on the request what the check, the label scope or the read o
 it does not name noted (a check a repeat must pass, a platform grant, a degraded read, a
 check that could not be verified); one whose failed lookup answers anything but the error;
 one that fails the pass, or drops a namespace it names, for a failed read of a holder it
-does not name; and one that logs such a failure in more than one line, with the request's
-id, or where diagnostics are not public.
+does not name; and one that logs such failures in more than one line a pass, with the
+request's id, or where diagnostics are not public, or keeps as logged a holder its line does
+not name.
 """
 
 from __future__ import annotations
@@ -845,6 +846,23 @@ async def test_the_walks_failed_reads_are_logged_in_one_line_with_no_request_id(
     assert first == again == {KEY: (PEER,)}
     assert [(OTHER in m and other_b in m and "(2)" in m, rid) for m, rid in seen] == [(True, None)]
     assert logged.seen == seen
+
+
+async def test_a_line_names_five_failed_holders_and_a_later_pass_the_next(
+    held: Holders, failing: _Failing
+) -> None:
+    """The walk's reads of seven holders fail in each of three passes. Each line counts the
+    seven; the first names five of them, the second the other two, and the third logs
+    none: a holder is kept as logged only once a line names it."""
+    many = [f"{OTHER}-{i}" for i in range(7)]
+    failing.holders.update(many)
+    held([APART, *many, PEER, NS])
+    with _root_logged() as logged:
+        for _ in range(3):
+            assert await _failing_hints() == {KEY: (PEER,)}
+    named = [[ns for ns in many if f"{ns} (" in m] for m, _ in logged.seen]
+    assert named == [many[:5], many[5:]]
+    assert all("(7)" in m and rid is None for m, rid in logged.seen)
 
 
 @pytest.mark.parametrize("kind", NOT_PUBLIC)

@@ -1106,9 +1106,15 @@ names. Past the 100th holder it names no namespace: 100 holders sorting before a
 the caller reads, fewer than 3 of them named, keep the hint from naming it. A failed check
 or read does not end the walk, so where every read fails after its wait for a connection, as
 under load shedding (`ch_pool_wait_ms`, 500 ms; `pg_acquire_wait_ms`, 250 ms), each batch
-takes that wait: a key's 25 batches take about 12.5 seconds under ClickHouse, and a write's
-20 keys, 4 at once, about a minute. A read held until `ch_timeout_read_s` makes each batch
-take that long.
+takes that wait, and a key's 25 batches would take about 12.5 seconds under ClickHouse. So
+the walk stops at a deadline (`decision_targets._walk_deadline`): 5 seconds after it starts,
+and inside a source's claim, as in a knowledge write, no later than 6 seconds before the
+claim's 24-second block ends (`rmt_carry.lease_end`), for what the write does there after
+it, since a cut block fails a write already stored. At the deadline it cuts the checks and
+reads under way and names only holders it finished checking and reading, never one it did
+not; a key whose walk would start past it names none, as past the 100th holder. A document's
+pass thus walks for at most 5 seconds, 16 checks at once; a bulk write runs the passes of 8
+documents at once (`link_effects.DECISION_READS`).
 
 So the whole hint pass runs apart from the request, under either authority. Its statements
 count in none of the request's figures (`ch.uncounted_in_request`), and the reads above hold
@@ -1144,10 +1150,11 @@ serve notes its namespace too: more than the answer rests on, never less. The re
 knowledge read passes (`decision_mark_reads.reads_namespace`) counts a grant it could not
 read as no and marks nothing. A holder whose check or read fails in the walk is left out of
 the hint, as one the caller cannot read is, so the answer does not turn on a failure at a
-holder the caller cannot read. Once the walk ends, one line logs the holders it left out,
-each org, holder and error once a day, in an empty context, so no request id or trace
-context rides it, and only where diagnostics are public: under private work, or in a request
-a mirror marked, where `public_log` drops the request's other lines, it logs none
+holder the caller cannot read. Once the walk ends, one line counts the holders it left out
+and names up to 5 that no line named that day, keeping each org, holder and error it names,
+so a later pass names the next, in an empty context, so no request id or trace context rides
+it, and only where diagnostics are public: under private work, or in a request a mirror
+marked, where `public_log` drops the request's other lines, it logs none
 (`decision_targets._log_unread`). A failed lookup, or a failed check or read of a namespace
 the walk named, fails the pass and names no namespace: a knowledge get then shows its
 generic hint (`decision_hints_unread`).

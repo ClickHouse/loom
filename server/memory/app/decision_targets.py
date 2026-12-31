@@ -18,9 +18,11 @@ their history are read from ClickHouse under both authorities.
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import hashlib
 import logging
+import time
 from collections.abc import (
     Awaitable,
     Callable,
@@ -37,7 +39,7 @@ from typing import Any, Final, Literal, NamedTuple, cast
 
 from server.auth.authz import row_in_scope
 from server.auth.fail_closed import noting_unverified_private
-from server.core import request_work
+from server.core import request_work, rmt_carry
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.datetimes import as_aware_utc, to_naive_utc, utc_now
 from server.core.diagnostics import public_diagnostics
@@ -88,9 +90,14 @@ _HINT_HOLDERS_AT_ONCE: Final = 4
 # and the namespaces named, and apart from them the walk of the holders.
 _HINTS: Final = "decision_targets.hints"
 _HINT_WALK: Final = "decision_targets.hint_walk"
+# not a setting: how long a hint pass's walk of holders runs, and under a source's claim
+# how long before the claim's block ends it stops, for what its write does there after it
+_HINT_WALK_S: Final = 5.0
+_HINT_CLAIM_RESERVE_S: Final = 6.0
 # not a setting: the holders one log line of a hint pass's failed checks and reads names
 _UNREAD_NAMED: Final = 5
-# Each (org, holder, error) of a failed check or read in a hint's walk, logged once a day.
+# Each (org, holder, error) of a failed check or read in a hint's walk that a line named:
+# no line names it again that day.
 _UNREAD_LOGGED = LogOnce()
 
 
@@ -496,7 +503,9 @@ async def namespace_hints(
     them in name order: those the caller cannot reach or whose rows lie outside its read
     scope are among them. The walk checks and reads them `_HINT_HOLDERS_AT_ONCE` at a time
     and stops once it has named `ELSEWHERE_MAX`, so a holder it does not name takes the
-    place of none it names; past the bound it names no namespace. What the pass reads
+    place of none it names; past the bound it names no namespace. It also stops at its
+    deadline (`_walk_deadline`), cutting the checks and reads under way: it then names only
+    holders it finished checking and reading, never one it did not. What the pass reads
     grows with records the caller cannot read, so inside a request it runs apart from it,
     as the lookup of an id's holders does (`id_namespace.apart_blocks`): none of its
     statements counts in the request's figures, it reads and fills copies of the request's
@@ -553,7 +562,13 @@ async def namespace_hints(
     async def walk(key: str, held: list[str]) -> list[str]:
         found: list[str] = []
         for part in batched(held, _HINT_HOLDERS_AT_ONCE):
-            checked = await gather_or_cancel(*(walked(key, ns) for ns in part))
+            if (left := deadline - time.monotonic()) <= 0:
+                break
+            try:
+                async with asyncio.timeout(left):
+                    checked = await gather_or_cancel(*(walked(key, ns) for ns in part))
+            except TimeoutError:  # `walked` raises none: the deadline cut the batch
+                break
             found += [h.namespace for h in checked if h is not None]
             if len(found) >= ELSEWHERE_MAX:
                 break
@@ -567,6 +582,7 @@ async def namespace_hints(
         return noting_unverified_private(work, *apart_blocks(scopes=False, shared=_HINTS))
 
     held = await kept(bounded_gather(_HINT_KEYS_AT_ONCE, (holders(k) for k in wanted)))
+    deadline = _walk_deadline()
     named_first = await apart_read(
         bounded_gather(_HINT_KEYS_AT_ONCE, (walk(k, h) for k, h in zip(wanted, held, strict=True))),
         shared=_HINT_WALK,
@@ -583,26 +599,43 @@ async def namespace_hints(
     return {k: tuple(h.namespace for h in at) for k, at in zip(wanted, hints, strict=True)}
 
 
+def _walk_deadline() -> float:
+    """When a hint pass's walk starting now stops (monotonic): `_HINT_WALK_S` on, and
+    under a source's claim (`rmt_carry.lease_end`) no later than `_HINT_CLAIM_RESERVE_S`
+    before the claim's block ends, so the write it runs in still has that long for the
+    rest of its work there: a cut block fails a write that is already stored."""
+    budget = time.monotonic() + _HINT_WALK_S
+    end = rmt_carry.lease_end()
+    return budget if end is None else min(budget, end - _HINT_CLAIM_RESERVE_S)
+
+
 def _log_unread(org: str, unread: list[tuple[str, str]]) -> None:
-    """Log in one line the holders a hint pass's walk left out for a failed check or read,
-    each (`org`, holder, error) once a day (`LogOnce`), and only where diagnostics are
-    public: under private work, or in a request a mirror marked, `public_log` drops every
-    other line of the request, so none is written and no key kept. The line is written in
-    an empty context, so no request id or trace context rides it."""
+    """Log in one line how many holders a hint pass's walk left out for a failed check or
+    read, naming up to `_UNREAD_NAMED` of them that no line named today (`LogOnce`, per
+    `org`, holder and error); only the named are kept, so a later pass names the next. It
+    logs only where diagnostics are public: under private work, or in a request a mirror
+    marked, `public_log` drops every other line of the request, so none is written and no
+    key kept. The line is written in an empty context, so no request id or trace context
+    rides it."""
     if not public_diagnostics():
         return
     day = utc_now().date()
-    fresh = [u for u in sorted(set(unread)) if _UNREAD_LOGGED.first((org, *u), day)]
-    if not fresh:
+    failed = sorted(set(unread))
+    named: list[tuple[str, str]] = []
+    for u in failed:
+        if len(named) == _UNREAD_NAMED:
+            break
+        if _UNREAD_LOGGED.first((org, *u), day):
+            named.append(u)
+    if not named:
         return
-    more = len(fresh) - _UNREAD_NAMED
     contextvars.Context().run(
         log.warning,
-        "namespace hints of org %s left out the holders whose check or read failed (%d): %s%s",
+        "namespace hints of org %s left out the holders whose check or read failed (%d), "
+        "among them %s",
         log_value(org),
-        len(fresh),
-        ", ".join(f"{log_value(ns)} ({error})" for ns, error in fresh[:_UNREAD_NAMED]),
-        f" and {more} more" if more > 0 else "",
+        len(failed),
+        ", ".join(f"{log_value(ns)} ({error})" for ns, error in named),
     )
 
 

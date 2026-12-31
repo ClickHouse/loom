@@ -29538,20 +29538,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       migration, no setting, no stored form, no wire field;
       `decision_targets.namespace_hints`, `pg_records.namespaces_holding`). N walks the
       first 100 namespaces holding an active record at the key in name order, 4 at a time,
-      until it has named 3, so a holder it does not name, one the caller cannot reach or one
-      with no live row at the key in the caller's read scope, takes the place of none it
-      names. Under Postgres its lookup leaves out a mirror's, a code store's and a derived
-      shadow's heads and each head whose writer's memory head at the key carries a removal
-      the caller does not hold, as the ClickHouse lookup's label condition does. Its walk
-      runs with every note of its checks and reads apart (`id_namespace.apart_read`), and
-      each namespace it named is checked and read again without them, so the request keeps
-      only what the checks and reads of a namespace a hint names note: the checks a repeat
-      of the call must pass, the platform grants the call's audit rows name, the audience
-      cut, the mirror marks, the degraded reads and the mark of a check that could not be
-      verified. A holder whose check or read fails in the walk is left out, and once the
-      walk ends one line logs such holders where diagnostics are public, with no request id;
-      a failed lookup, or a failed check or read of a namespace the walk named, fails the
-      pass. N-1 here is a build with the rule _A bare decision key's namespace hints run
+      until it has named 3 or its deadline passes (5 s on, and under a source's claim 6 s
+      before the claim's block ends), so a holder it does not name, one the caller cannot
+      reach or one with no live row at the key in the caller's read scope, takes the place
+      of none it names. Under Postgres its lookup leaves out a mirror's, a code store's and
+      a derived shadow's heads and each head whose writer's memory head at the key carries a
+      removal the caller does not hold, as the ClickHouse lookup's label condition does. Its
+      walk runs with every note of its checks and reads apart (`id_namespace.apart_read`),
+      and each namespace it named is checked and read again without them, so the request
+      keeps only what the checks and reads of a namespace a hint names note: the checks a
+      repeat of the call must pass, the platform grants the call's audit rows name, the
+      audience cut, the mirror marks, the degraded reads and the mark of a check that could
+      not be verified. A holder whose check or read fails in the walk is left out, a check
+      or read under way at the deadline is cut and its holder not named, and once the walk
+      ends one line logs the holders left out where diagnostics are public, with no request
+      id; a failed lookup, or a failed check or read of a namespace the walk named, fails
+      the pass. N-1 here is a build with the rule _A bare decision key's namespace hints run
       apart from the request_. It checks the first 10 holders, so 10 holders sorting before
       a namespace the caller reads, fewer than 3 of them named, keep it from naming that
       one, and under Postgres a shadow's head and a head the caller's labels hide are among
