@@ -176,7 +176,7 @@ def _test_scenario(query: str) -> tuple[str, str] | None:
     return request, call[1]
 
 
-def _named_function(rows: list[dict[str, Any]], query: str) -> int | None:
+def _named_function(symbols: list[str], query: str) -> int | None:
     question, tested = query, ""
     if not asks_for_implementation(query):
         if not (scenario := _test_scenario(query)):
@@ -186,7 +186,6 @@ def _named_function(rows: list[dict[str, Any]], query: str) -> int | None:
         not _RESULT_QUESTION.search(question.rpartition("?")[0]) or _LOOKUP.search(question)
     ):
         return None
-    symbols = [row.get("symbol") or "" for row in rows]
     names = named_targets(
         query, symbols, require_all_within=settings.code_search_places_query_max_words
     )
@@ -195,7 +194,7 @@ def _named_function(rows: list[dict[str, Any]], query: str) -> int | None:
         for i, symbol in enumerate(symbols)
         if (owners := names.get(bare_name(symbol))) is not None and (not owners or symbol in owners)
     ]
-    if len(matches) != 1 or rows[matches[0]].get("kind") != "function":
+    if len(matches) != 1:
         return None
     name = bare_name(symbols[matches[0]])
     if tested and (tested != name or not names[name]):
@@ -209,6 +208,28 @@ def _named_function(rows: list[dict[str, Any]], query: str) -> int | None:
     if any(asks_for_named_callers(s, name) for s in requests or [query]):
         return None
     return matches[0]
+
+
+def public_spelling(query: str) -> tuple[str, str] | None:
+    """Only look up an import if its spelling could focus this question."""
+    if "." not in query or "?" not in query or not settings.code_search_places_source_max_lines:
+        return None
+    names, _ = spelled_names(query, settings.code_search_places_query_max_words + 1)
+    qualified = {parts for parts in names if len(parts) > 1}
+    if len(qualified) != 1 or len(parts := qualified.pop()) != 2:
+        return None
+    package, name = parts
+    if not all(p.isascii() and p.isidentifier() and not p.startswith("_") for p in parts):
+        return None
+    spelling = ".".join(parts)
+    # General symbol matching drops receivers and treats several separators alike.
+    if package != package.lower() or not re.search(
+        rf"(?<![\w.:>]){re.escape(spelling)}(?!\w|\.\w|::|->)", query
+    ):
+        return None
+    if _named_function([spelling], query) is None:
+        return None
+    return package, name
 
 
 def _focus_order(
@@ -376,7 +397,12 @@ def _helper_source(
 
 
 def focus_named_function(
-    rows: list[dict[str, Any]], places: list[dict[str, Any]], query: Any, words: list[str]
+    rows: list[dict[str, Any]],
+    places: list[dict[str, Any]],
+    query: Any,
+    words: list[str],
+    *,
+    public_import: tuple[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """A question about one named function can spend the page's match budget on it."""
     if (
@@ -387,8 +413,18 @@ def focus_named_function(
         or not isinstance(query, str)
     ):
         return places
-    target = _named_function(rows, query)
-    if target is None or target >= len(places) or not places[target].get("lines"):
+    symbols = [row.get("symbol") or "" for row in rows]
+    if public_import:
+        # Match on the public spelling. Keep the defining symbol in the answer.
+        owner, public = public_import
+        symbols = [public if symbol == owner else symbol for symbol in symbols]
+    target = _named_function(symbols, query)
+    if (
+        target is None
+        or target >= len(places)
+        or rows[target].get("kind") != "function"
+        or not places[target].get("lines")
+    ):
         return places
     lines, prefix = _source_lines(rows[target])
     if prefix is None or any(_CHUNK_MARKER.match(line.strip()) for line in lines):

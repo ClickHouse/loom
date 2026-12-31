@@ -1198,7 +1198,8 @@ def test_an_unread_grant_marks_the_unknown_id_of_a_restricted_namespace_past_the
     admin whose claim names it cannot be read. That admin may hold the grant, so the
     answer is marked the server's, as that of a namespace-list erasure is."""
     from server.auth import fail_closed
-    from server.core import request_work
+    from server.core import grant_cache, request_work
+    from server.core.errors import BackendUnavailableError
     from server.erasure.api.erasure import ErasureStatusInput
     from server.erasure.store import ledger as erasure_ledger
     from server.identity.app import namespace_classification
@@ -1206,8 +1207,8 @@ def test_an_unread_grant_marks_the_unknown_id_of_a_restricted_namespace_past_the
     RecordingCH(strict=False).install(monkeypatch)
     restricted = AsyncMock(return_value=frozenset({_PAST}))
     monkeypatch.setattr(namespace_classification, "restricted_set", restricted)
-    unread = AsyncMock(side_effect=ConnectionError("the grants could not be read"))
-    monkeypatch.setattr(authz, "read_grant_role", unread)
+    unread = AsyncMock(side_effect=BackendUnavailableError("the grants could not be read"))
+    monkeypatch.setattr(grant_cache, "grant_map", unread)
     monkeypatch.setattr(tenancy, "acted_for_and_held", AsyncMock(return_value=None))
     row = _saga_row(scope_type, _past_scope(scope_type))
     monkeypatch.setattr(erasure_ledger, "fetch_request_status", AsyncMock(return_value=row))
