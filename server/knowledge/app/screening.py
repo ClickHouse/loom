@@ -44,6 +44,9 @@ from server.observability import metrics
 from server.settings import settings
 
 log = logging.getLogger(__name__)
+# A failed retirement of a hidden document's held rows, the whole line where the request's
+# diagnostics withhold lines: no error, whose type can tell what the rows are.
+_RETIREMENT_FAILED = "screen: the held rows of a document a write replaced stay until its purge"
 
 HELD_SPAN_PURPOSE: Final = "knowledge.held_span"
 HOLD_KEY: Final = SealedKey("knowledge.hold_key", "loom.knowledge_hold_key")
@@ -610,7 +613,8 @@ async def retire_unserved(
     request's counted statements, spans, metrics, memos, `degraded` notes and the lines
     that carry its request id show nothing of a document its caller cannot read. Never
     raises, as `after_stored`: a failure is logged for the operator from no request
-    (`diagnostics.log_apart`)."""
+    (`diagnostics.log_apart`), as `_RETIREMENT_FAILED` with the error's type, or that text
+    alone where the request's diagnostics withhold lines."""
     held = {
         uri: (head, tuple(span.ref for span in s.held))
         for uri, (s, head) in left.items()
@@ -623,10 +627,7 @@ async def retire_unserved(
             await _retire_absent(org, namespace, held)
     except Exception as e:  # noqa: BLE001 — a published row's effects must run
         log_apart(
-            log,
-            logging.WARNING,
-            "screen: the held rows of a document a write replaced stay until its purge: %s",
-            type(e).__name__,
+            log, logging.WARNING, _RETIREMENT_FAILED, "%s: %s", _RETIREMENT_FAILED, type(e).__name__
         )
 
 

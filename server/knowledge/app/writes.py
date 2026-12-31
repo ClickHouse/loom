@@ -58,14 +58,12 @@ from server.core.ch import (
     WriteAttempts,
     decision_reads,
     get_client,
-    op_named,
     own_write_reads,
     sequential_reads,
     write_attempts,
     write_limit_s,
 )
 from server.core.datetimes import naive_utc_now_ms
-from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
@@ -207,7 +205,7 @@ from server.memory.domain.provenance import (
     kept_text_class,
     stricter_class,
 )
-from server.observability import audit, degradations, metrics
+from server.observability import audit, metrics
 from server.observability.event_args import validation_error_text
 from server.observability.otel import traced
 from server.settings import settings
@@ -2490,16 +2488,17 @@ async def _publish_under_claim(
     draft was written stays, as reads resolve the two names by the served one. Every
     publish reads the holds again, whatever the address holds, as a labelled write does
     (`_holds_under_claim`), and a hold on a source tag the publish drops refuses it as for
-    `_seen_under_claim` (`_holds_kept`). The other name's row is read as private work,
-    under the op's name (`ch.op_named`): a publish whose draft recorded none sends no such
-    read."""
+    `_seen_under_claim` (`_holds_kept`). The other name's row is read as private work
+    apart from the request, under the op's name (`labels.unserved_apart`): a publish whose
+    draft recorded none sends no such read, so the request's counted statements, memos,
+    `degraded` notes and the lines that carry its request id leave it out."""
     target, shadow = naming.key_names(body.namespace)
     other = target if body.namespace == shadow else shadow
     held = await _holds_under_claim(body.org, target)
     found = None
     if publish.beside_version:
         # not served: the version the author's write would have removed with its row
-        with private_work(logs_after=True), op_named():
+        with write_labels.unserved_apart():
             found = await documents_repo.get_one(body.org, other, body.source_uri, own_write=True)
     seen = None if _publish_over_none(publish, head) else head
     await _holds_kept(body, head, seen, held=held)
@@ -2549,24 +2548,16 @@ async def _head_after_removing_unserved(
     undone: one refused after `head` went leaves `head` removed, and so does a failure
     storing the row once both went (`commit_text`). Under a hold the retry is refused
     before its claim (`_labelled`, `_other_name_held`), so the removed `head` stays gone
-    while the hold stands. The removals and the reads after them run as private work,
-    under the op's name (`ch.op_named`): a write at an address that holds nothing sends
-    none of them, so the request's counted statements, spans and metrics leave them out.
-    They read and fill copies of the request's memos (`request_work.memos_apart`), their
-    notes reach no `degraded`, and what they log is logged once they end from no request
-    (`private_work` with `logs_apart`), so no line with the request id tells such a
-    document from none."""
+    while the hold stands. The removals and the reads after them run as private work apart
+    from the request, under the op's name (`labels.unserved_apart`): a write at an address
+    that holds nothing sends none of them, so the request's counted statements, spans and
+    metrics leave them out. They read and fill copies of the request's memos, their notes
+    reach no `degraded`, and what they log is logged once they end from no request, so no
+    line with the request id tells such a document from none."""
     if any(_covers(held, doc) for doc in unserved):
         raise _row_key_held()
     await _refuse_served_held(org, served, held, scope)
-    with (
-        degradations.scoped(),
-        private_work(logs_apart=True),
-        op_named(),
-        request_work.memos_apart(),
-        own_write_reads(),
-        _unread_holds_refuse(),
-    ):
+    with write_labels.unserved_apart(), own_write_reads(), _unread_holds_refuse():
         for doc in unserved:
             left = await _remove_landed_over(org, ns, doc, held)
             if doc is head:
@@ -2673,9 +2664,9 @@ async def commit_text(
     those of the values the write's own screen held (`_after_text_row_in`). The head's
     whole-row read under the claim (`heads_under_claim`'s `unserved`), the removals, the
     end, its take-back and that retirement run as private work apart from the request
-    (`labels.unserved_apart`, and `_head_after_removing_unserved` for the removals):
-    copies of its memos, no `degraded` note, and lines logged from no request, a failure's
-    included. A write with a scope reads the target's
+    (`labels.unserved_apart`): copies of its memos, no `degraded` note, and lines logged
+    from no request, a failed take-back's or retirement's included. A write with a scope
+    reads the target's
     holds again under the claim, whatever the address holds (`_holds_under_claim`): the
     hold checks over such a head and the removals decide from them. A removal that cannot
     finish stores no row, and what went before it stays removed
@@ -6086,8 +6077,6 @@ async def _store_bulk_under_claim(
     (`hidden_reads.count_marked`)."""
     org, ns = b.input.org, b.input.namespace
     every = [e for e, _ in writing] + rebuilding + held
-    # A head read before the claims that the call is not served is read whole as private
-    # work, as under a single write.
     heads = await source_claims.heads_under_claim(
         org,
         ns,

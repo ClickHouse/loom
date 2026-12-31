@@ -6733,10 +6733,9 @@ tombstoned one included.
   failed and they stay, or, for `memory.delete`'s judging of the summaries that cite the
   key, that they were left unjudged. `knowledge.upsert` removes a document at the address,
   under either name, that its caller is not served under its own claim before its row, as
-  the same private work, with or without a caller
-  (`writes._head_after_removing_unserved`), but a removal there that cannot finish refuses
-  the write, and what the write ends over a removed head does not all run apart
-  (**Documents** and **Residuals**, below). These reads take a key's, block's, record's or
+  the same private work (`writes._head_after_removing_unserved`), but a removal there that
+  cannot finish refuses the write, and so does a failure ending what a removed head under
+  the write's own name left. These reads take a key's, block's, record's or
   address's rows under both names whatever the caller reads: the pair reads
   (`labels.key_pair`, `key_pairs` and `record_pair`, and `source_claims.document_pair`),
   `memory.set`'s read of its key, the working-memory writes' and deletes' reads of their
@@ -7052,11 +7051,12 @@ tombstoned one included.
   and so does a failure ending what a removed head under the write's own name left
   (**Residuals**). Over a head under the write's own name that the caller is not served,
   removed or deleted before, the same private work reads that head whole under the claim
-  when it names a person, ends what it left (`document_effects.end_left_behind`), takes
-  that end back when the write's row is known not to have landed
-  (`EndedLineage.take_back`), and retires the head's held rows once the row is in
-  (`screening.retire_unserved`); a failure taking back or retiring is logged for the
-  operator from no request. A `knowledge.bulk_add` batch does the same over every head it
+  when its version moved or it names a person, ends what it left
+  (`document_effects.end_left_behind`), takes that end back when the write's row is known
+  not to have landed (`EndedLineage.take_back`), and retires the head's held rows once the
+  row is in (`screening.retire_unserved`); a failure taking back or retiring is logged for
+  the operator from no request with the error's type, or, where the request's diagnostics
+  withhold lines, as a fixed line that names no error. A `knowledge.bulk_add` batch does the same over every head it
   stores over that its caller is not served: it removes the live ones in one commit of
   their tombstones and reads the addresses again as that private work, logs a head that
   stays from no request, places none of their held values again in its own documents, and
@@ -7341,8 +7341,9 @@ tombstoned one included.
   stays. Every publish reads the target's holds before its claim and again under it,
   whatever the address holds, as a labelled write does, so holds that cannot be read
   refuse every publish 503 HOLDS_UNREADABLE alike. The read of the other name's row that a
-  record adds runs as private work, so the publish counts the statements of the same
-  publish at an address that holds nothing. A draft that records neither is published over
+  record adds runs as private work apart from the request (`labels.unserved_apart`), so
+  the publish counts the statements, fills the memos, notes and logs with the request id
+  what the same publish at an address that holds nothing does. A draft that records neither is published over
   the address as stored. The published row's revision, like that of any write over such a
   head, still numbers past the hidden head's, and its answer and every later read of the
   document (`knowledge.get`, list rows, a guarded write's conflict) show that number:

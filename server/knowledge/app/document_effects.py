@@ -79,6 +79,9 @@ from server.observability.budget_shape import note_budget_shape
 from server.observability.metrics import record_document_anchoring
 
 log = logging.getLogger("loom.knowledge.document_effects")
+# A failed take-back over a document its writer is not served, the whole line where the
+# request's diagnostics withhold lines: no error, whose type can tell what the rows are.
+_TAKE_BACK_FAILED = "what a write over a hidden document ended stays"
 
 EFFECTS_CONCURRENCY = 8  # not a setting: documents planned at once (index reads and CPU)
 WAVE_MAX = 100  # not a setting: documents one write wave inserts
@@ -580,9 +583,11 @@ class EndedLineage:
         and actor, and each record one its document's next parse carries on from again
         (`document_parses.carried_again`), as private work apart from the request
         (`labels.unserved_apart`), as the end ran. A failure is logged for the operator
-        from no request (`diagnostics.log_apart`) and leaves them as the end wrote them:
-        the caller answers its own failure, which a write at an address with no hidden
-        document answers too. Its callers start it only when it holds either."""
+        from no request (`diagnostics.log_apart`), as `_TAKE_BACK_FAILED` with the error's
+        type, or that text alone where the request's diagnostics withhold lines, and leaves
+        them as the end wrote them: the caller answers its own failure, which a write at an
+        address with no hidden document answers too. Its callers start it only when it
+        holds either."""
         live = [document_links.link_row(e, tombstoned_at=None) for e in self.edges]
         at = naive_utc_now_ms()
         parses = [document_parses.carried_again(m, v, at=at) for m, v in self.records]
@@ -593,7 +598,9 @@ class EndedLineage:
             log_apart(
                 log,
                 logging.WARNING,
-                "what a write over a hidden document ended stays: %s",
+                _TAKE_BACK_FAILED,
+                "%s: %s",
+                _TAKE_BACK_FAILED,
                 type(e).__name__,
             )
 

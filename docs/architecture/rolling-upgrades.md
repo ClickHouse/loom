@@ -34435,22 +34435,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       migration, no setting, no wire field; `labels.unserved_apart`,
       `document_effects.end_left_behind`, `EndedLineage.take_back`,
       `screening.retire_unserved`, `source_claims.heads_under_claim`,
-      `writes._over_unserved`). On N a write over a head under its own name that its
-      caller is not served reads that head whole under the claim, ends what it left, takes
-      that end back and retires its held rows with copies of the request's memos and a
-      note list of its own, and logs what those steps log, a failure's line included, from
-      no request. A `knowledge.bulk_add` batch does the same for those steps and for the
-      removal of the live heads it stores over that its caller is not served and the read
-      of their addresses after it, and logs a head that stays from no request. N-1 runs the
-      same steps as the same private work, but that work fills the request's memos, its
-      notes reach the request's `degraded`, and its lines carry the request id. So while
-      both builds serve, a request N-1 serves can log a line with its id, note a
-      `degraded` note, or fill a memo that lets a later read of the request skip a
-      statement, each of which depends on a document its caller cannot read; in an org
+      `writes._over_unserved`, `writes._publish_under_claim`). On N a write over a head
+      under its own name that its caller is not served reads that head whole under the
+      claim when its version moved or it names a person, ends what it left, takes that end
+      back and retires its held rows with copies of the request's memos and a note list of
+      its own, and logs what those steps log from no request, a failed take-back's or
+      retirement's line included, which names no error where the request's diagnostics
+      withhold lines. A `knowledge.bulk_add` batch does the same for those steps and for
+      the removal of the live heads it stores over that its caller is not served and the
+      read of their addresses after it, and logs a head that stays from no request; a
+      draft's publish reads the document beside it that its author was not served the same
+      way. N-1 runs the same steps as the same private work, but that work fills the
+      request's memos, its notes reach the request's `degraded`, and its lines carry the
+      request id. So while both builds serve, a request N-1 serves can log a line with its
+      id, note a `degraded` note, or fill a memo that lets a later read of the request skip
+      a statement, each of which depends on a document its caller cannot read; in an org
       that may hold a labelled row both builds hold the store figures back, and a skipped
       statement shows in the ledger row's compute, which counts the statements tagged with
       the request's id. Nothing is stored differently, so a rollback needs no step.
-      `tests/unit/test_hidden_head_write_work.py` checks N's side; the mixed-version gate
+      `tests/unit/test_hidden_head_write_work.py` and
+      `tests/unit/test_hidden_head_draft_publish.py` check N's side; the mixed-version gate
       does not check this rule.
 
 ## What checks them

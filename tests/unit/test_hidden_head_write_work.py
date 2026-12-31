@@ -2476,12 +2476,17 @@ class _Apart(logging.Handler):
 
 
 async def _in_request(
-    seam: _Seam, op: Callable[[], Awaitable[Any]], caplog: pytest.LogCaptureFixture
+    seam: _Seam,
+    op: Callable[[], Awaitable[Any]],
+    caplog: pytest.LogCaptureFixture,
+    *,
+    marked: bool = False,
 ) -> tuple[Any, Counter[str], list[tuple[str, str | None]]]:
     """`op` as one HTTP request whose bag counts its statements and whose request id its
-    log lines carry (`test_hidden_removals_private._call`): its world, whose answer is
-    the op's (or its error) with the names of the memos the request filled, the statements
-    it counted, and every line logged at INFO or above, with its request id."""
+    log lines carry, which a mirror leg marked first when `marked`
+    (`test_hidden_removals_private._call`): its world, whose answer is the op's (or its
+    error) with the names of the memos the request filled, the statements it counted, and
+    every line logged at INFO or above, with its request id."""
     from tests.unit.test_hidden_removals_private import _call, _Running
 
     async def call() -> tuple[Any, list[str]]:
@@ -2498,7 +2503,7 @@ async def _in_request(
     caplog.set_level(logging.INFO, logger=writes.log.name)
     logging.getLogger().addHandler(lines)
     try:
-        world = await _call(_Running(), call, caplog)
+        world = await _call(_Running(), call, caplog, marked=marked)
     finally:
         logging.getLogger().removeHandler(lines)
     return world, _counted(seam.sent[start:]), lines.lines
@@ -2583,15 +2588,20 @@ async def _their_record(names: dict[str, dict[str, DocumentRow]]) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.document_anchors  # the write's effects run
+@pytest.mark.parametrize("marked", [False, True], ids=["unmarked", "mirror-marked"])
 @pytest.mark.parametrize(
     ("fails", "said"),
     [
         ("take-back", "what a write over a hidden document ended stays"),
-        ("retirement", "the held rows of a document a write replaced stay"),
+        ("retirement", "screen: the held rows of a document a write replaced stay until its purge"),
     ],
 )
 async def test_a_failure_over_a_hidden_head_is_logged_from_no_request(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, fails: str, said: str
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    fails: str,
+    said: str,
+    marked: bool,
 ) -> None:
     """Fails when what a failed take-back of what a `knowledge.upsert` ended over a hidden
     document (`EndedLineage.take_back`, once the write's row is known not to have landed),
@@ -2600,7 +2610,9 @@ async def test_a_failure_over_a_hidden_head_is_logged_from_no_request(
     `degraded` note or a memo of the request. A write at an empty address leaves none of
     them, so they would tell the address held a document its writer cannot read. The
     lines are logged for the operator from no request, and the request answers, learns,
-    notes and logs as at an empty address."""
+    notes and logs as at an empty address. In a request a mirror leg marked, whose
+    diagnostics withhold lines, it fails when the failure line names the error's type:
+    there it is the fixed text alone."""
     docs, seam, names = await _op_world(monkeypatch, PLAIN, _upsert_op)
     _labels_possible(monkeypatch)
     _removal_unheld(monkeypatch)
@@ -2615,14 +2627,16 @@ async def test_a_failure_over_a_hidden_head_is_logged_from_no_request(
     else:
         _retirement_fails(monkeypatch)
         _unheld(names, removed=False, content=f"# Theirs\n\nThe key: {HELD}\n")
-    hidden, _, lines = await _in_request(seam, _upsert_op, caplog)
+    hidden, _, lines = await _in_request(seam, _upsert_op, caplog, marked=marked)
     _emptied(docs, seam, names)
-    none, _, _ = await _in_request(seam, _upsert_op, caplog)
+    none, _, _ = await _in_request(seam, _upsert_op, caplog, marked=marked)
     assert hidden.answer == none.answer  # the answer, and the memos the request filled
     assert (hidden.logs, hidden.notes) == (none.logs, none.notes)
     assert hidden.notes == []
-    assert [rid for line, rid in lines if said in line] == [None]
-    assert f"{fails}'s line" in hidden.apart
+    failed = [(line, rid) for line, rid in lines if said in line]
+    assert failed == [(said if marked else f"{said}: RuntimeError", None)]
+    # Where the diagnostics withhold lines, the private work's own lines are dropped.
+    assert (f"{fails}'s line" in hidden.apart) is not marked
 
 
 @pytest.mark.asyncio
