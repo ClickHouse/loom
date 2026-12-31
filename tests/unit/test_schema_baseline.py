@@ -683,7 +683,6 @@ def test_the_journal_files() -> None:
         "547_worker_status_next_wait.sql",
         "548_document_draft_address.sql",
         "549_sql_views_high_row_tags.sql",
-        "550_review_comment_definition.sql",
     ]
 
 
