@@ -2,9 +2,12 @@
 function under its mark, and fails a test that leaves a task behind. The guard it shares
 with the other fixtures that drive a case's own loop (`needs_function_loop`) fails a case
 in the name of the fixture that calls it, and so does the guard of a fixture that drives
-the session loop (`needs_session_loop`)."""
+the session loop (`needs_session_loop`). Each fixture that calls one of the two is read
+for its call."""
 
 from __future__ import annotations
+
+import ast
 
 import pytest
 
@@ -88,6 +91,7 @@ def test_pg_clock_drives_the_loop_and_refuses_misuse(
 # autouse fixture, which reaches every case of its file: the guard refuses a plain function
 # with no mark too, so an autouse fixture of a file that holds one returns before the guard.
 _GUARD_CONFTEST = """
+import pytest
 import pytest_asyncio
 
 from tests.unit.clock_fake import needs_function_loop
@@ -97,6 +101,14 @@ from tests.unit.clock_fake import needs_function_loop
 async def {name}(request):
     needs_function_loop(request)
     yield
+"""
+# An autouse fixture that asks for the guarded one by name, as a fixture does that gives the
+# clock to some cases of its file: the guard names the fixture it is the first line of.
+_ASKS_BY_NAME = """
+
+@pytest.fixture(autouse=True)
+def _asks_for_the_clock(request):
+    request.getfixturevalue("a_clock")
 """
 _GUARD_TESTS = """
 import pytest
@@ -122,19 +134,22 @@ def test_a_plain_function({asked}):
 
 
 @pytest.mark.parametrize(
-    ("name", "autouse"),
-    [("a_clock", False), ("_a_clock_of_every_case", True)],
-    ids=["asked_for", "autouse"],
+    ("name", "reached"),
+    [("a_clock", "asked_for"), ("_a_clock_of_every_case", "autouse"), ("a_clock", "by_name")],
+    ids=["asked_for", "autouse", "asked_for_by_name"],
 )
 def test_the_guard_refuses_every_case_off_the_function_loop_in_its_fixtures_name(
-    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, name: str, autouse: bool
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, name: str, reached: str
 ) -> None:
     monkeypatch.setenv("PYTHONPATH", str(_REPO))
     pytester.makeini(_INNER_INI)
-    pytester.makeconftest(
-        _GUARD_CONFTEST.format(name=name, autouse="autouse=True, " if autouse else "")
+    conftest = _GUARD_CONFTEST.format(
+        name=name, autouse="autouse=True, " if reached == "autouse" else ""
     )
-    pytester.makepyfile(test_inner=_GUARD_TESTS.format(asked="" if autouse else name))
+    pytester.makeconftest(conftest + (_ASKS_BY_NAME if reached == "by_name" else ""))
+    pytester.makepyfile(
+        test_inner=_GUARD_TESTS.format(asked=name if reached == "asked_for" else "")
+    )
     result = pytester.runpytest_subprocess(
         "-p", "no:randomly", "-p", "no:cacheprovider", timeout=INNER_TIMEOUT_S
     )
@@ -210,3 +225,40 @@ def test_the_session_guard_refuses_every_case_off_the_session_loop_in_its_fixtur
             "*a_clock needs an async test function, not a plain one*",
         ]
     )
+
+
+# The fixtures that run a loop on a manual clock, each with the guard its body calls.
+_GUARDED = [
+    ("conftest.py", "pg_clock", "needs_function_loop"),
+    ("test_cell_attach.py", "_trigger_try_clock", "needs_function_loop"),
+    ("test_cell_place_http_deadline.py", "exchange", "needs_function_loop"),
+    ("test_cell_retirement.py", "_request_clock", "needs_function_loop"),
+    ("test_client_metadata.py", "idle_clock", "needs_function_loop"),
+    ("test_code_graph_stats_pass_budget.py", "_pass_deadline_clock", "needs_function_loop"),
+    ("test_directory_control_cleanup.py", "_control_clock", "needs_function_loop"),
+    ("test_live_source_search.py", "idle_clock", "needs_function_loop"),
+    ("test_restore_unsupersede.py", "_key_locks", "needs_function_loop"),
+    ("test_source_repo_search.py", "renewal_clock", "needs_function_loop"),
+    ("test_erasure_mutation_wait.py", "_mutation_clock", "needs_session_loop"),
+    ("test_lease_writes.py", "idle_loop", "needs_session_loop"),
+    ("test_mirror_latch_shared.py", "clock", "needs_session_loop"),
+    ("test_names_replaced.py", "idle_loop", "needs_session_loop"),
+    ("test_org_deletion.py", "clock", "needs_session_loop"),
+]
+
+
+@pytest.mark.parametrize(
+    ("file", "fixture", "guard"), _GUARDED, ids=[f"{row[0]}::{row[1]}" for row in _GUARDED]
+)
+def test_a_fixture_that_runs_a_loop_on_a_manual_clock_calls_its_guard(
+    file: str, fixture: str, guard: str
+) -> None:
+    """Fails when the fixture drops its guard: a case off the fixture's loop then reads a
+    clock that never moves, where the guard fails it at setup."""
+    tree = ast.parse((_REPO / "tests" / "unit" / file).read_text(encoding="utf-8"))
+    [found] = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name == fixture
+    ]
+    assert f"{guard}(request)" in [ast.unparse(statement) for statement in found.body]
