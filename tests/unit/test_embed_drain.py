@@ -1238,3 +1238,147 @@ async def test_each_shards_drain_lease_lives_the_configured_seconds(
     monkeypatch.setattr(settings, "content_embed_drain_lease_ttl_seconds", 45)
     assert (await embed_drain.drain([1, 2])).landed == 1 and world.queue == {}
     assert sorted(taken) == [(f"{embed_drain.LEASE}:1", 45), (f"{embed_drain.LEASE}:2", 45)]
+
+
+# -- the route lane ----------------------------------------------------------------------
+
+
+@pytest.fixture
+def routed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """acme's chunks go to its route's lane, one chunk a request and one call at once; the
+    orgs whose lanes were asked for, in order."""
+    from server.llm import embedding_route
+    from tests.unit.test_embedding_route import _route
+
+    asked: list[str] = []
+
+    async def lane_of(org: str, namespace: str, role: str = "served") -> Any:
+        asked.append(org)
+        return _route(org="acme", concurrency=1) if org == "acme" else None
+
+    monkeypatch.setattr(embedding_route, "lane_of", lane_of)
+    monkeypatch.setattr(embed_drain, "route_inputs", lambda dim: 1)
+    return asked
+
+
+async def test_a_routed_orgs_chunks_land_through_its_lane_beside_the_others(
+    world: _World, base: _Base, routed: list[str]
+) -> None:
+    """Fails when a routed org's chunks go in parts bigger than one route request, or are
+    lost or sent twice on the way through the lane."""
+    world.place(ACME, "team", 11, SERVING)
+    world.place(GLOBEX, "wiki", 12, SERVING)
+    world.write("acme", "team", "doc://a", ["one", "two", "three"])
+    world.write("globex", "wiki", "doc://g", ["four five"])
+    result = await embed_drain.drain([1])
+    assert (result.embedded, result.landed) == (4, 4) and world.queue == {}
+    # acme's three chunks in a request each; globex's one in the deployment's batch.
+    assert [len(call) for call in base.calls] == [1, 1, 1, 1]
+    assert {"acme", "globex"} <= set(routed)
+
+
+async def test_a_route_that_fails_leaves_its_chunks_queued_and_never_stops_the_drain(
+    world: _World, base: _Base, routed: list[str], failures: list[str]
+) -> None:
+    """Fails when a route that did not answer ends the pass as a deployment outage does
+    (the next shard takes no turn), or settles the chunks it failed."""
+    world.place(ACME, "team", 11, SERVING)
+    world.place(GLOBEX, "wiki", 12, SERVING)
+    world.write("acme", "team", "doc://a", ["routed words"])
+    world.write("globex", "wiki", "doc://g", ["served words"])
+    base.down = "routed"
+    result = await embed_drain.drain([1, 2])
+    assert (result.embedded, result.landed) == (1, 1)
+    assert [k[0] for k in world.queue] == [7]  # acme's chunk waits
+    assert "content embedding route" in failures
+    # Shard 2 took its turn: it read acme from its newest row again.
+    assert [r["org"] for r in world.reads if r["above"] is None] == [7, 8, 7]
+
+
+async def test_a_lane_runs_each_routes_calls_and_the_processs_buffers_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a route's parts run more calls at once than its concurrency, one org's
+    two routes share one width, or the lane runs more than the process's reply buffers."""
+    import asyncio
+    import time
+
+    from tests.unit.test_embedding_route import _route
+
+    monkeypatch.setattr(embed_drain, "calls_at_once", lambda: 4)
+    lane = embed_drain._Lane(time.monotonic() + 30)
+    running: Counter[str] = Counter()
+    most: Counter[str] = Counter()
+    gate = asyncio.Event()
+
+    def part(name: str) -> Any:
+        async def run() -> None:
+            running[name] += 1
+            running["*"] += 1
+            most[name] = max(most[name], running[name])
+            most["*"] = max(most["*"], running["*"])
+            await gate.wait()
+            running[name] -= 1
+            running["*"] -= 1
+
+        return run
+
+    served, content = _route(org="a", concurrency=1), _route(org="a", concurrency=2, role="content")
+    for _ in range(4):
+        lane.start(served, part("served"))
+        lane.start(content, part("content"))
+        lane.start(_route(org="b", concurrency=3), part("b"))
+    assert lane.full("a") and lane.full("b") and lane.blocked()
+    await asyncio.sleep(0)
+    gate.set()
+    await lane.finish(cut=False)
+    assert (most["served"], most["content"], most["*"]) == (1, 2, 4)
+    assert not lane.blocked() and lane.freed.is_set()
+
+
+async def test_a_lane_raises_a_parts_error_however_early_the_part_failed() -> None:
+    """Fails when a part that failed before the turn waits on the lane is forgotten, so the
+    turn reports success, or when a cut lane waits on its parts."""
+    import asyncio
+    import time
+
+    from tests.unit.test_embedding_route import _route
+
+    async def broken() -> None:
+        raise RuntimeError("the landing failed")
+
+    lane = embed_drain._Lane(time.monotonic() + 30)
+    lane.start(_route(org="a"), broken)
+    for _ in range(3):
+        await asyncio.sleep(0)  # the part fails and is done before `finish`
+    assert all(task.done() for task in lane.tasks)
+    with pytest.raises(RuntimeError, match="landing failed"):
+        await lane.finish(cut=False)
+    cut = embed_drain._Lane(time.monotonic() + 30)
+    cut.start(_route(org="a"), asyncio.Event().wait)
+    await cut.finish(cut=True)  # cut at once, not waited on
+
+
+async def test_a_route_part_past_the_turns_end_lands_what_its_call_brought_back(
+    world: _World, base: _Base, routed: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the turn's end cuts a part after its route call returned, so the chunk
+    stays queued with its tokens metered and charged, to be embedded and charged again."""
+    import asyncio
+    import time
+
+    world.place(ACME, "team", 11, SERVING)
+    world.write("acme", "team", "doc://a", ["routed words"])
+    metered = world.meter
+
+    async def slow_meter(client: Any, rows: Sequence[dict[str, Any]]) -> None:
+        if any(r["metric"] == store.tokens_metric("m") for r in rows):
+            await asyncio.sleep(0.3)  # past the turn's end
+        await metered(client, rows)
+
+    monkeypatch.setattr(store, "meter", slow_meter)
+    result = embed_drain.Result()
+    await embed_drain._turn(1, time.monotonic() + 0.1, [], embed_drain._Pace(), result)
+    assert (result.embedded, result.landed) == (1, 1) and world.queue == {}
+    tokens = [r for r in world.metering if r["metric"] == store.tokens_metric("m")]
+    assert len(tokens) == 1

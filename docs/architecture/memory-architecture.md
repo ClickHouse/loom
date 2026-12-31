@@ -4172,20 +4172,21 @@ through `guidance_heads`, which reads Postgres heads there.
   list whose answer notes what the request's per-item scope leaves out or asks for (its
   `applied` entry and left-out count: under a scope that counts, or a recency list that
   folds in or asks for the per-item decisions) skips the probe and reads `loom.memory`,
-  which answers it the same with or without a hidden row's ref, and every list under
-  `instruction_state` leaves its statement count and bytes read out of `Server-Timing`. A
-  list that takes the probe reads the shadow's refs whatever the caller's labels serve, so
-  whether it reads `loom.memory` after it, and what its subquery reads, depend on a
-  labelled row's ref the caller does not read, and its ledger row and compute count those
-  statements: only `Server-Timing` leaves them out. A score-ordered list the probe answers
-  empty loads no label scope: it serves no row, so the run's record holds the listed
-  namespace alone, as a loaded scope would leave it, and its coverage reads the audience
-  the gate noted. A `known_version` poll under `instruction_state` is never answered
-  `unchanged`: a sync writes refs and no version of the namespace, so the namespace
-  version stands while the memories the filter matches change. `marker` lists the memory
-  whose id starts with the marker's 12 hex digits and reads `loom.memory` only, since a
-  marker in an open rules pull request has no ref yet. Both are refused beside a time
-  field: they read today's state.
+  which answers it the same with or without a hidden row's ref. A list that takes the
+  probe reads the shadow's refs whatever the caller's labels serve, so whether it reads
+  `loom.memory` after it, and what its subquery reads, depend on a labelled row's ref the
+  caller does not read. So every list under `instruction_state` leaves its statement
+  count and bytes read out of `Server-Timing` and of its ledger row, and its compute out
+  of `cost.summary` except for an org admin
+  ([held rows](../guides/debugging.md#1-capture-the-requests-ids)).
+  A score-ordered list the probe answers empty loads no label scope: it serves no row,
+  so the run's record holds the listed namespace alone, as a loaded scope would leave
+  it, and its coverage reads the audience the gate noted. A `known_version` poll under
+  `instruction_state` is never answered `unchanged`: a sync writes refs and no version
+  of the namespace, so the namespace version stands while the memories the filter
+  matches change. `marker` lists the memory whose id starts with the marker's 12 hex
+  digits and reads `loom.memory` only, since a marker in an open rules pull request has
+  no ref yet. Both are refused beside a time field: they read today's state.
 - **Authorization.** The op names a list of namespaces, so the transport only checks that
   the token reads somewhere in the org (`row_scoped`, role viewer); the handler records
   only in the namespaces where `row_reach` admits the caller at writer, failing closed,
