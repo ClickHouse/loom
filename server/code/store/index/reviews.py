@@ -79,12 +79,16 @@ class ReviewsMixin(CodeRepoBase):
         limit: int = 30,
         humans_only: bool = True,
         before: datetime | None = None,
+        newest_per_definition: bool = False,
     ) -> list[dict[str, Any]]:
         """Inline review comments left on these paths in earlier merged PRs,
         newest first. Bots excluded by default (their comments are checks,
         not conventions); replies to other comments excluded (the convention
         is in the opening comment, the thread is negotiation). A comment on a PR
         merged after the indexed head is left out: it reviews code the index lacks.
+        With `newest_per_definition`, one comment per (path, symbol): a caller that
+        leaves definitions out gets the ones it keeps, however many comments the left-out
+        ones carry.
         With `before` (naive UTC), only comments left before it on PRs the ledger records
         as merged before it: a PR is reviewed before it merges, so a bound on the comment
         alone would keep the review of a PR that merged after the bound."""
@@ -100,9 +104,10 @@ class ReviewsMixin(CodeRepoBase):
             if before is not None
             else ""
         )
+        one_each = "LIMIT 1 BY path, symbol" if newest_per_definition else ""
         rows = await self._ch.query_all(
             f"""
-            SELECT pr_number, comment_id, path, line, author, body, comment_created_at
+            SELECT pr_number, comment_id, path, line, symbol, author, body, comment_created_at
             FROM loom.code_pr_reviews FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND path IN {{paths:Array(String)}} AND tombstoned_at IS NULL
@@ -112,6 +117,7 @@ class ReviewsMixin(CodeRepoBase):
               AND length(body) >= 40
               {_pr_within_head()} {where_before}
             ORDER BY comment_created_at DESC
+            {one_each}
             LIMIT {{limit:UInt32}}
             """,
             {
@@ -133,7 +139,7 @@ class ReviewsMixin(CodeRepoBase):
         pr_numbers: list[int],
         paths: list[str],
         *,
-        lines: tuple[int, int] = (0, 0),
+        within: list[tuple[str, str]] | None = None,
         per_pr: int = 3,
         bots: list[str] | None = None,
         bot_suffixes: list[str] | None = None,
@@ -148,14 +154,13 @@ class ReviewsMixin(CodeRepoBase):
         (the path bloom index prunes the rest); no FINAL: each
         `(pr_number, comment_id)` keeps its newest version (`LIMIT 1 BY`)
         before the tombstone and human filters.
-        Per PR, up to `per_pr` comments whose `line` lies inside `lines`
-        (`(0, 0)` = any line), newest first, and `on_file`: the PR's count
+        Per PR, up to `per_pr` comments placed on a (path, symbol) of `within`
+        (None = every comment), newest first, and `on_file`: the PR's count
         on the paths. A PR with comments on the paths but none in the range
         still returns one row (`in_range = 0`) so its count is known."""
         nums = sorted({int(n) for n in pr_numbers if n})[: pr_reviews.MAX_PRS]
         if not nums or not paths or per_pr <= 0:
             return []
-        lo, hi = lines if lines != (0, 0) else (0, 4294967295)
         return await self._ch.query_all(
             """
             SELECT pr_number, comment_id, path, line, author, excerpt,
@@ -172,7 +177,8 @@ class ReviewsMixin(CodeRepoBase):
                     SELECT pr_number, comment_id, path, line, author, is_bot,
                            tombstoned_at, comment_created_at,
                            substringUTF8(body, 1, {chars:UInt32}) AS excerpt,
-                           (line >= {lo:UInt32} AND line <= {hi:UInt32}) AS in_range
+                           ({anywhere:Bool}
+                            OR concat(path, '\\n', symbol) IN {within:Array(String)}) AS in_range
                     FROM loom.code_pr_reviews
                     WHERE org = {org:String} AND namespace = {ns:String}
                       AND pr_number IN {nums:Array(UInt32)}
@@ -195,8 +201,8 @@ class ReviewsMixin(CodeRepoBase):
                 "ns": ns,
                 "nums": nums,
                 "paths": list(dict.fromkeys(paths))[:20],
-                "lo": max(0, int(lo)),
-                "hi": max(0, int(hi)),
+                "anywhere": within is None,
+                "within": [f"{path}\n{symbol}" for path, symbol in within or []],
                 "chars": max(1, int(excerpt_chars)),
                 "per": int(per_pr),
                 "bots": [b.lower() for b in (bots or [])],

@@ -936,7 +936,7 @@ async def _attach_reviews(
     candidates: list[br.Candidate],
     per_pr: int,
 ) -> None:
-    """Each returned candidate's human review comments on a line inside the range, plus its
+    """Each returned candidate's human review comments on a definition of the range, plus its
     count on the file; one read for all."""
     from server.code.app.index.pr_reviews import reviews_for
 

@@ -1282,7 +1282,7 @@ def _sections_of(texts: dict[str, str]) -> dict[str, list[str]]:
         ],
         "tests": [f"- {texts['test_path']}"],
         "reviews": [
-            f'- {texts["review_path"]}:12 — "a review comment" (#5, @{texts["review_author"]})'
+            f'- {texts["review_path"]} — "a review comment" (#5, @{texts["review_author"]})'
         ],
         "prs": [f"- #5: {texts['related_title']} (1 shared files)"],
         "qa": PACK_TRACKER[2:],
@@ -1332,9 +1332,7 @@ async def _built(
     async def related_tests_for_paths(org: str, ns: str, paths: list[str]) -> list[str]:
         return [texts["test_path"]]
 
-    async def review_comments_for(
-        org: str, ns: str, paths: list[str], *, exclude_pr: int, limit: int
-    ) -> Any:
+    async def review_comments_for(org: str, ns: str, paths: list[str], **_: Any) -> Any:
         return [
             {
                 "pr_number": 5,

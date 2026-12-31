@@ -530,7 +530,8 @@ async def test_introduced_is_the_default_and_reranks_below_the_first_stage(wired
     )  # newest blamed first
     assert {c[-3] for c in diffs} == {M1, TO, S300, S400}
     assert "Stage `introduced`" in out.note and "LAST touched" in out.note
-    assert repo.calls.count("functions") == 1 and repo.calls.count("comments") == 1
+    # the second functions read places the range for the candidates' reviews
+    assert repo.calls.count("functions") == 2 and repo.calls.count("comments") == 1
     assert not [c for c in repo.calls if c.startswith("items")]  # no mentions: no issue read
 
     # warm: diffs served from the cache
@@ -684,7 +685,8 @@ async def test_last_touched_stage_keeps_the_first_stage_shape(wired) -> None:
         "blameless": False,
     }
     assert "Stage `introduced`" not in out.note
-    assert "functions" not in repo.calls and not [c for c in git.calls if c[0] == "diff"]
+    # one functions read places the range for the candidates' reviews; no stage reads more
+    assert repo.calls.count("functions") == 1 and not [c for c in git.calls if c[0] == "diff"]
     # the window not resolving is named before either stage runs
     bad = await h.handle_code_blame_range(_input(to_version="27.9"))
     assert bad.verdict == "unknown" and bad.stage == "introduced" and bad.last_touched == []

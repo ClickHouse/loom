@@ -1534,6 +1534,23 @@ class FilesMixin(CodeRepoBase):
         )
         return {str(r["path"]) for r in rows}
 
+    async def paths_indexed(self, org: str, ns: str, paths: list[str]) -> dict[str, bool]:
+        """path -> whether it is live, for each of `paths` the file table holds a row of:
+        False for a deleted file, absent for a path the index never held. At most 500
+        paths."""
+        wanted = sorted({str(p) for p in paths if p})[:500]
+        if not wanted:
+            return {}
+        rows = await self._ch.query_all(
+            """
+            SELECT path, tombstoned_at IS NULL AS live FROM loom.code_files FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND path IN {paths:Array(String)}
+            """,
+            {"org": org, "ns": ns, "paths": wanted},
+        )
+        return {str(r["path"]): bool(r["live"]) for r in rows}
+
     async def glob_hits(self, org: str, ns: str, globs: list[tuple[str, str]]) -> set[int]:
         """The indexes of `globs` ((literal prefix, RE2) pairs, at most GLOB_PREFIXES_MAX
         distinct prefixes) that match at least one live file. The prefixes bound the read

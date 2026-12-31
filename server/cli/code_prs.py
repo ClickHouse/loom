@@ -156,6 +156,7 @@ async def _backfill_prs_forgejo(args: argparse.Namespace, cfg: Any) -> int:
 
 async def _backfill_reviews(args: argparse.Namespace) -> int:
     from server.clients.github import GitHubError, RateLimited, pr_review_comments
+    from server.code.app.index.review_placement import place_comments
     from server.code.app.pr_keep_out import KeepOut
     from server.code.store.index import CodeRepo
     from server.code.store.pr_reviews_rows import review_rows
@@ -205,6 +206,7 @@ async def _backfill_reviews(args: argparse.Namespace) -> int:
         fetched += 1
         # The marker row for an empty fetch is what makes this command
         # resumable: without it every comment-less PR came back "pending".
+        await place_comments(cfg, {n: comments})
         fetched_rows = review_rows(org, ns, n, comments)
         await keep.blank("code_pr_reviews", fetched_rows)
         await repo.insert_rows("code_pr_reviews", fetched_rows)

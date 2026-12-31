@@ -1294,7 +1294,7 @@ export interface CodeBlameRangeInput {
   from_sha?: string;
   to_sha?: string;
   limit?: number;
-  /** review comments per candidate inside the range (0 = none) */
+  /** review comments per candidate on the definitions of the range (0 = none) */
   reviews_per_pr?: number;
   /** introduced: rank toward the change that introduced the behaviour; last_touched: the blame order only */
   stage?: "introduced" | "last_touched";

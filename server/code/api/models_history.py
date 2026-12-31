@@ -501,7 +501,7 @@ class CodeBlameRangeInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInpu
     A blamed candidate lists every blamed `commits` credited to it (a multi-commit PR's
     commits map to its oldest first-parent merge) and `lines_in_range` (its lines incl.
     blank / comment / brace ones); each candidate carries what reviewers said — up to
-    `reviews_per_pr` human review comments on a line inside the range, newest first —
+    `reviews_per_pr` human review comments on a definition of the range, newest first —
     and `review_count`, the PR's total on the file."""
 
     # The repo-relative file to blame (a leading `/` is stripped).
@@ -530,7 +530,7 @@ class CodeBlameRangeInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInpu
         default=3,
         ge=0,
         le=10,
-        description="review comments per candidate inside the range (0 = none)",
+        description="review comments per candidate on the definitions of the range (0 = none)",
     )
     stage: Literal["introduced", "last_touched"] = Field(
         default="introduced",

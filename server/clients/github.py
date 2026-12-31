@@ -542,6 +542,9 @@ class ReviewComment:
     body: str
     in_reply_to: int
     created_at: datetime
+    original_commit_id: str = ""
+    original_line: int = 0
+    symbol: str = ""
 
 
 def parse_review_comment(d: dict[str, Any]) -> ReviewComment | None:
@@ -560,6 +563,9 @@ def parse_review_comment(d: dict[str, Any]) -> ReviewComment | None:
     is_bot = str(user.get("type") or "") == "Bot" or login.endswith("[bot]")
     line = d.get("line") if d.get("line") is not None else d.get("original_line")
     created = _parse_dt(d.get("created_at")) or naive_utc_now()
+    # `original_line` counts in the file at `original_commit_id`; on the left side it
+    # counts in the diff's base, which that commit's file is not
+    original_line = 0 if d.get("side") == "LEFT" else d.get("original_line")
     return ReviewComment(
         comment_id=cid,
         path=str(d.get("path") or "")[:1000],
@@ -569,6 +575,8 @@ def parse_review_comment(d: dict[str, Any]) -> ReviewComment | None:
         body=body[:2000],
         in_reply_to=int(d.get("in_reply_to_id") or 0),
         created_at=created,
+        original_commit_id=str(d.get("original_commit_id") or "")[:64],
+        original_line=int(original_line or 0),
     )
 
 

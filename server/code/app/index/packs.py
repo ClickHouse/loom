@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from server.code.app.index.review_placement import at_head
 from server.code.domain.symbol_body import UNMAPPABLE_SOURCE_ENDINGS
 from server.code.store.index import CodeRepo
 from server.observability import degradations
@@ -480,15 +481,25 @@ async def _co_change_gaps(
     return render_co_change_gaps(co_changed, changed_paths)
 
 
+# not a setting: the newest comment of each commented definition of a pack's files
+_REVIEW_ROWS = 1000
+
+
 async def _reviews_for(
     repo: CodeRepo, org: str, ns: str, changed_paths: list[str], *, exclude_pr: int
 ) -> list[dict[str, Any]]:
     if not changed_paths:
         return []
     try:
-        return await repo.review_comments_for(
-            org, ns, changed_paths[:50], exclude_pr=exclude_pr, limit=30
+        rows = await repo.review_comments_for(
+            org,
+            ns,
+            changed_paths[:50],
+            exclude_pr=exclude_pr,
+            limit=_REVIEW_ROWS,
+            newest_per_definition=True,
         )
+        return await at_head(repo, org, ns, rows)
     except Exception:  # noqa: BLE001 — a pack section degrades to absence
         return []
 
@@ -508,7 +519,7 @@ def render_review_lines(
         body = " ".join(str(r.get("body") or "").split())
         if len(body) > excerpt_chars:
             body = body[: excerpt_chars - 1].rstrip() + "…"
-        where = f"{path}:{int(r.get('line') or 0)}" if int(r.get("line") or 0) else path
+        where = f"{path}:{r['symbol']}" if r.get("symbol") else path
         out.append(f'- {where} — "{body}" (#{r.get("pr_number")}, @{r.get("author")})')
         if len(out) >= cap:
             break

@@ -305,7 +305,7 @@ Which merged PRs last touched these lines, between release A and B?
 | `from_sha` | `str` | `''` | Window start as a commit sha; give a version or a sha, not both. |
 | `to_sha` | `str` | `''` | Window end as a commit sha; give a version or a sha, not both. |
 | `limit` | `int` | `10` | At most this many candidates (1–25). |
-| `reviews_per_pr` | `int` | `3` | review comments per candidate inside the range (0 = none) |
+| `reviews_per_pr` | `int` | `3` | review comments per candidate on the definitions of the range (0 = none) |
 | `stage` | `Literal['introduced', 'last_touched']` | `'introduced'` | introduced: rank toward the change that introduced the behaviour; last_touched: the blame order only |
 | `mentions` | `str` | `''` | what misbehaves, in words: a candidate whose linked issue or title names them ranks first |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |

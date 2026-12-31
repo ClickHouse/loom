@@ -77,7 +77,7 @@ async def test_one_keyed_read_without_final_for_every_pr() -> None:
         NS,
         [3, 1, 2, 2],
         [PATH],
-        lines=(170, 190),
+        within=[(PATH, "a::f")],
         per_pr=3,
         bots=["mergify"],
         bot_suffixes=["[bot]"],
@@ -89,11 +89,12 @@ async def test_one_keyed_read_without_final_for_every_pr() -> None:
     assert "pr_number IN {nums:Array(UInt32)}" in flat and "path IN {paths:Array(String)}" in flat
     assert "ORDER BY version DESC LIMIT 1 BY pr_number, comment_id" in flat
     assert "is_bot = false" in flat and "LIMIT {limit:UInt32}" in flat
-    assert params["nums"] == [1, 2, 3] and (params["lo"], params["hi"]) == (170, 190)
+    assert params["nums"] == [1, 2, 3]
+    assert (params["anywhere"], params["within"]) == (False, [f"{PATH}\na::f"])
     assert params["per"] == 3 and params["bots"] == ["mergify"] and params["sfx"] == ["[bot]"]
-    # a file-level read (history) takes every line
+    # a file-level read (history) takes every comment
     await repo.review_comments_on_prs(ORG, NS, [1], [PATH])
-    assert (ch.calls[1][1]["lo"], ch.calls[1][1]["hi"]) == (0, 4294967295)
+    assert ch.calls[1][1]["anywhere"] is True
     # nothing to ask → no read
     await repo.review_comments_on_prs(ORG, NS, [], [PATH])
     await repo.review_comments_on_prs(ORG, NS, [1], [PATH], per_pr=0)
@@ -124,8 +125,9 @@ async def test_reviews_for_clamps_skips_and_fails_open() -> None:
     assert await pr.reviews_for(repo, ORG, NS, [], [PATH], per_pr=3) == {}
     assert not ch.calls
     got = await pr.reviews_for(repo, ORG, NS, [10], [PATH], per_pr=50, lines=(170, 190))
-    assert got is not None and got[10][1] == 1 and ch.calls[0][1]["per"] == pr.MAX_PER_PR
-    assert "robot-clickhouse" in ch.calls[0][1]["bots"] and "[bot]" in ch.calls[0][1]["sfx"]
+    params = ch.calls[-1][1]  # after the read of the range's definitions
+    assert got is not None and got[10][1] == 1 and params["per"] == pr.MAX_PER_PR
+    assert "robot-clickhouse" in params["bots"] and "[bot]" in params["sfx"]
     broken = CodeRepo(_CH(fail=True))  # type: ignore[arg-type]
     assert await pr.reviews_for(broken, ORG, NS, [10], [PATH], per_pr=3) is None
 
@@ -178,7 +180,7 @@ async def test_history_rows_carry_reviews_from_one_read(history: _HistoryRepo) -
     out = await hs.handle_code_history(CodeHistoryInput(path=PATH, reviews_per_pr=2))
     assert len(history.review_calls) == 1
     nums, paths, kw = history.review_calls[0]
-    assert nums == [30, 20, 10] and paths == [PATH] and kw["per_pr"] == 2 and kw["lines"] == (0, 0)
+    assert nums == [30, 20, 10] and paths == [PATH] and kw["per_pr"] == 2 and kw["within"] is None
     by = {r["pr_number"]: r for r in out.prs}
     assert by[20]["review_count"] == 4 and [r["reviewer"] for r in by[20]["reviews"]] == ["alice"]
     assert by[30]["reviews"] == [] and by[30]["review_count"] == 0
@@ -227,6 +229,11 @@ async def test_blame_candidates_get_reviews_overlapping_the_range() -> None:
     calls: list[dict[str, Any]] = []
 
     class _Repo:
+        async def functions_for_paths(
+            self, org: str, ns: str, paths: list[str], **_: Any
+        ) -> list[dict[str, Any]]:
+            return [{"path": PATH, "qualified_name": "a::f", "start_line": 150, "end_line": 200}]
+
         async def review_comments_on_prs(
             self, org: str, ns: str, nums: list[int], paths: list[str], **kw: Any
         ) -> list[dict[str, Any]]:
@@ -241,7 +248,8 @@ async def test_blame_candidates_get_reviews_overlapping_the_range() -> None:
         br.Candidate(pr_number=200, lines_blamed=1),
     ]
     await h._attach_reviews(_Repo(), ORG, NS, PATH, (170, 190), cands, 3)  # type: ignore[arg-type]
-    assert len(calls) == 1 and calls[0]["lines"] == (170, 190) and calls[0]["nums"] == [100, 200]
+    assert len(calls) == 1 and calls[0]["nums"] == [100, 200]
+    assert calls[0]["within"] == [(PATH, "a::f")]
     d100, d200 = cands[0].as_dict(), cands[1].as_dict()
     assert d100["review_count"] == 3 and d100["reviews"][0]["line"] == 180
     assert d200["reviews"] == [] and d200["review_count"] == 1
