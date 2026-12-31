@@ -144,6 +144,7 @@ from server.erasure.store import (
     steps_principals,
     steps_proven,
 )
+from server.erasure.store import refusals as refusal_steps
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.predicates import CONSENT_PERSON
 from server.erasure.store.speaker_items import (
@@ -293,6 +294,7 @@ from server.memory.api.models_records import (
 )
 from server.memory.api.models_unreadable import MemoryDeleteUnreadableInput
 from server.memory.app import (
+    blacklist_guard,
     curation,
     decision_cascade_acts,
     decision_current,
@@ -321,6 +323,7 @@ from server.memory.app import (
     run_reads,
     speaker_decisions,
 )
+from server.memory.domain import refusals as refusal_domain
 from server.memory.domain.decision_scope import scope_of
 from server.memory.domain.decision_split import Part, SplitPlan
 from server.memory.domain.lineage import EXTRACTOR_WRITER, LineageEdge
@@ -348,6 +351,7 @@ from server.memory.store import (
     review_gate,
     withheld_writer_keys,
 )
+from server.memory.store import blacklist as blacklist_store
 from server.memory.store import code_links as code_link_store
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import declassify as declassify_store
@@ -3575,6 +3579,162 @@ async def _viewer_compute(client: _SettingsRecorder) -> None:
     assert "compute_cpu_s" in sql
 
 
+# A text longer than `refusals.ANCHOR` tokens, which carries an anchor: the hash of its
+# first run of that many tokens.
+_LONG_TEXT = "one two three four five six seven eight nine ten"
+_LONG_ANCHOR = refusal_domain.literal(refusal_domain.tokens(_LONG_TEXT))[-1][2]
+_REFUSAL_KEY = ("acme", "team", "ada")
+
+
+def _refusal_answers(
+    client: _SettingsRecorder, read: list[str], *, match: bool = False
+) -> Callable[..., Awaitable[Rows]]:
+    """`client.query_all` answering each statement of a ClickHouse refusal probe so that
+    the next one is sent: the policy read and the read of a scope's sizes find an anchor,
+    and each anchor read finds `_LONG_TEXT`'s own, so its passage is looked up too. With
+    `match` the write fence's digest lookup finds a row, so a group's probe matches."""
+    anchor = {"units": 10, "size": 10, "anchor": _LONG_ANCHOR, "held_kind": "namespace"}
+    answers: dict[str, Rows] = {
+        "AS erasure_value": [{"units": 0, "erasure_type": "", "erasure_value": ""}],
+        "AS anchor": [{**anchor, "holder": ""}],
+        "AS held FROM": [{"units": 10, "held_kind": "namespace", "holder": "", "held": "anchor"}],
+    }
+    if match:
+        answers["SELECT 1 FROM loom.memory_refusals"] = [{"1": 1}]
+    return _answering(client, answers, read)
+
+
+def _refusal_probe(
+    probe: Callable[[_SettingsRecorder], Awaitable[Any]],
+    statements: int,
+    *,
+    match: bool = False,
+    legs: Sequence[str] = (),
+) -> Callable[[_SettingsRecorder], Awaitable[None]]:
+    """`probe` answered by `_refusal_answers`: it sends `statements` statements, each at
+    sequential consistency, the first of which holds each of `legs`."""
+
+    async def probed(client: _SettingsRecorder) -> None:
+        read: list[str] = []
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(client, "query_all", _refusal_answers(client, read, match=match))
+            await probe(client)
+        assert len(read) == statements, read
+        assert all(leg in read[0] for leg in legs), read[0]
+        assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
+
+    return probed
+
+
+# The policy read's legs of the unfinished erasures and of those requested since the
+# captures a write lands were accepted (`refusals._CH_OPEN_ERASURES`, `_CH_ERASED_SINCE`).
+_OPEN_ERASURES_LEG = "WHERE status IN ('queued', 'in_progress', 'failed')"
+_ERASED_SINCE_LEG = "WHERE requested_at > {accepted:DateTime64(3)}"
+
+
+def _intake(client: _SettingsRecorder) -> Awaitable[None]:
+    return refusals.check_intake(
+        client,  # type: ignore[arg-type]
+        {"org": "acme", "namespace": "team", "user_id": "ada"},
+        _LONG_TEXT,
+    )
+
+
+async def _landing_intake(client: _SettingsRecorder) -> None:
+    """The intake's check of captures that land after their answer, which refuses them
+    for good when an erasure requested since their acceptance reaches them."""
+    with refusals.landing_captures(datetime(2026, 1, 1)):
+        await _intake(client)
+
+
+async def _blacklist_cache_reads(client: _SettingsRecorder) -> None:
+    """The reads a replica's blacklist cache is loaded by: the watermark, every org's
+    patterns and the patterns of the orgs a refresh reads again."""
+    await blacklist_store.version_watermark(ch=client)  # type: ignore[arg-type]
+    await blacklist_store.active_patterns(ch=client)  # type: ignore[arg-type]
+    await blacklist_store.active_patterns(orgs=["*", "acme"], ch=client)  # type: ignore[arg-type]
+    assert len(client.sent) == 3
+
+
+async def _vector_retirement(client: _SettingsRecorder) -> None:
+    """A vector retirement's erasure-only probe of a tombstone whose head is gone (the
+    policy read and the digest lookup of its excerpt), at sequential consistency. The
+    delete of the vector's older rows that follows is no read, and is sent outside the
+    decision block: the recorder keeps it apart."""
+    row = {
+        "org": "acme",
+        "namespace": "team",
+        "agent": "bot",
+        "user_id": "ada",
+        "session_id": "-",
+        "scope": "user",
+        "embedding_model": "m1",
+        "memory_key": "k",
+        "version": 2,
+        "tombstoned_at": datetime(2026, 1, 1),
+        "content_sha256": "",
+        "content_excerpt": "a value",
+    }
+    deletes: list[dict[str, Any]] = []
+
+    async def execute(sql: str, params: Any = None, settings: Any = None, **_: Any) -> int:
+        deletes.append(ch.statement_settings(sql, settings))
+        return 0
+
+    retired: list[dict[str, Any]] = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "execute", execute)
+        patch.setattr(refusals.index_state, "request_purge", AsyncMock())
+        await refusals._embedding_retirements(
+            client,  # type: ignore[arg-type]
+            [row],
+            [],
+            lambda _uncertain: None,
+            retired,
+        )
+    assert retired == [row] and len(client.sent) == 2, client.sent
+    assert [sent.get("use_query_condition_cache") for sent in deletes] == [None]
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
+
+
+async def _erasure_refusal_capture(client: _SettingsRecorder) -> None:
+    """A user erasure's capture of the refusals the user's rows hold, with ClickHouse
+    alone: the summaries other users hold of the user's memory rows and search
+    documents, then a page of each source, at sequential consistency. The page of the
+    user's memory rows holds one, whose refusals are inserted: a write, sent without the
+    setting. The fence its drain takes is the unit suite's lease store, not the
+    recorder."""
+    columns = ("namespace", "agent", "user_id", "session_id", "memory_key", "version")
+    key = ("team", "bot", "ada", "-", "k", 1)
+    row = {"org": "acme", **dict(zip(columns, key, strict=True)), "value_json": "{}"}
+    page = [{**row, "value": '"a value"', "page_key": key}]
+    inserts: list[tuple[str, Any]] = []
+
+    async def insert(table: str, rows: Any, settings: Any = None, **_: Any) -> None:
+        inserts.append((table, ch.query_settings(settings).get("use_query_condition_cache")))
+
+    read: list[str] = []
+    answers = {"AS page_key FROM loom.memory_versions": page}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", _answering(client, answers, read))
+        patch.setattr(client, "insert", insert)
+        await refusal_steps.capture_user("acme", "ada")
+    assert len(read) == len(refusal_steps._sources()) + 2, read
+    assert inserts == [("loom.memory_refusals", None)]
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
+
+
+async def _native_dependents_capture(client: _SettingsRecorder) -> None:
+    """Under the Postgres authority, the capture of the chunks and search documents of
+    the rows a native delete removes: a page of each, at sequential consistency. No page
+    holds a row, so nothing is recorded on the delete's transaction."""
+    conn = SimpleNamespace(execute=AsyncMock())
+    row = {"org": "acme", "namespace": "team", "agent": "bot", "user_id": "ada"}
+    await refusal_steps.capture_native_chunks(conn, [{**row, "memory_key": "k"}], "ada")
+    assert len(client.sent) == 2, client.sent
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
+
+
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
@@ -3605,6 +3765,82 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "team",
         what="A write",
         ch=c,  # type: ignore[arg-type]
+    ),
+    # The refusal policy's ClickHouse probes, each at sequential consistency: a write's
+    # and the intake's check of its values against their writers' deletions and the
+    # unfinished erasures, and of landing captures against the erasures requested since
+    # their acceptance (the policy read with its erasure legs, the digest lookup, the
+    # anchor read and the passage lookup), which a shared tombstone's and a vector
+    # retirement's probes send too; a read's probe of the values it would serve, of one
+    # group or of each value (the sizes read, the lookup in every probe's scopes, the
+    # anchor read and the passage lookup), which a past-time read sends after its ledger
+    # read; a batch's split, which probes a matched group's rows one at a time; and a
+    # restore's whole-value lookup.
+    "memory intake's refusal probe": _refusal_probe(_intake, 4, legs=[_OPEN_ERASURES_LEG]),
+    "landing captures' refusal probe": _refusal_probe(
+        _landing_intake, 4, legs=[_OPEN_ERASURES_LEG, _ERASED_SINCE_LEG]
+    ),
+    "read's refusal probe": _refusal_probe(
+        lambda c: refusals.refused_values(
+            c,  # type: ignore[arg-type]
+            _REFUSAL_KEY,
+            [_LONG_TEXT],
+            erasure_only=False,
+        ),
+        4,
+    ),
+    "read's refusal probe of each value": _refusal_probe(
+        lambda c: refusals.refused_each(
+            c,  # type: ignore[arg-type]
+            _REFUSAL_KEY,
+            [_LONG_TEXT, "a value"],
+            erasure_only=True,
+        ),
+        4,
+    ),
+    "batch's refused rows": _refusal_probe(
+        lambda c: refusals.refused_rows(
+            c,  # type: ignore[arg-type]
+            [
+                refusals.content_policy_row({"org": "acme", "namespace": "team"}, _LONG_TEXT),
+                refusals.content_policy_row({"org": "acme", "namespace": "team"}, "a value"),
+            ],
+        ),
+        6,
+        match=True,
+    ),
+    "restore's whole-value refusal lookup": _refusal_probe(
+        lambda c: refusals.refused_whole_texts(
+            c,  # type: ignore[arg-type]
+            "acme",
+            "team",
+            [("ada", _LONG_TEXT)],
+        ),
+        1,
+    ),
+    "vector retirement's refusal probe": _vector_retirement,
+    # The reads an erasure records the refusals of its scope from, which refuse its
+    # values from then on: the capture of a scope's rows, and under the Postgres authority
+    # of the dependents of the rows a native delete removes. A user erasure's refusals
+    # copied from ClickHouse into a restored Postgres, which then refuses by them.
+    "erasure's refusal capture": _erasure_refusal_capture,
+    "erasure's refusal capture of native dependents": _native_dependents_capture,
+    "erasure's refusals copied after a restore": _sequential(
+        lambda c: refusal_steps.copy_twin("acme", "user_id", "ada")
+    ),
+    # The blacklist's reads: those a replica's refusal cache is loaded by, the pattern a
+    # remove or a sweep finds by id and authorizes by its scope, and the regexes of a
+    # scope an add is capped by, read at sequential consistency.
+    "blacklist cache reads": _blacklist_cache_reads,
+    "blacklist pattern by id": lambda c: blacklist_store.find_active_pattern(
+        "00000000-0000-4000-8000-00000000000b",
+        org="acme",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "blacklist regexes of a scope": _sequential(
+        lambda c: _through(
+            blacklist_guard, blacklist_guard.scope_program("namespace", "acme", "team"), c
+        )
     ),
     # Whether the restored row of an erasure a reconcile holds back still runs.
     "erasure left to a reconcile": lambda c: ledger.leave_to_reconcile(

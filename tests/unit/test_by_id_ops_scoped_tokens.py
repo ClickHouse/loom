@@ -751,7 +751,7 @@ def updates(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         ch: Any,
         *,
         op: str,
-        relabel: Any,
+        shared: Any,
         own_actor: str,
         labelled: bool,
     ) -> Any:

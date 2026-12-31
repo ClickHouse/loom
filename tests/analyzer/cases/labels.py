@@ -20,12 +20,14 @@ shadow's rows under the scope (`label.list_watermark`). The reads of memory at a
 run again under a scope that reads one of a shadow's two kept sets ("kept"), so their
 version, bounds and reduction statements leave out the other's rows
 (`label.kept.memory_repo.past_time`). A source's held list and its count keep each held
-row by its document's newest row (`label.held_rows`).
+row by its document's newest row (`label.held_rows`). The pinned rows that hold a write's
+key are read in the target and, for a labelled write, among the shadow rows of its own set
+(`label.pinned_key_holders`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from typing import Any
@@ -478,6 +480,41 @@ async def _list_watermark(ch: RecordingCH, c: dict[str, Any]) -> None:
         await reads.readable_shadow_version(ORG, label, kept_sets=(3,), scope=within, ch=ch)
 
 
+async def _not_held(_org: str, _entries: Sequence[str]) -> bool:
+    """The gate's answer for an entry the label scope did not find held: not held now
+    (`conflict_candidates.pinned_key_holders`'s `held_now`)."""
+    return False
+
+
+async def _pinned_key_holders(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The pinned rows that hold a write's key, under a scope that reads one set of the
+    target's shadow: an unlabelled write's in the target alone, a labelled one's beside
+    them the rows of its own set (`label_scope.beside_write`). Where the shadow's sets
+    could not be read, a labelled write reads no row and is refused, 503
+    `label_state_unavailable`."""
+    from server.memory.store import conflict_candidates
+    from server.memory.store.rows import Identity
+
+    entries = ("r1#0",)
+    written = conflict_candidates.WrittenLabel(label_scope.label_identity(entries, 0), entries)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        key = None if targets is None else tuple(sorted(set(targets)))
+        read = (written.label_set_id,)
+        return LabelScope(targets=key, shadows={naming.shadow_of(t): read for t in key or (NS,)})
+
+    writer = Identity(org=ORG, namespace=NS, agent="bot", user_id="alice", session_id="s1")
+    with _installed(load):
+        await conflict_candidates.pinned_key_holders(
+            ch,
+            writer,
+            ["k1"],
+            ["everywhere"],
+            written=conflict_candidates.UNLABELLED if c["set"] == "none" else written,
+            held_now=_not_held,
+        )
+
+
 async def _held_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A page of a source's held list and the held values' count, each keeping a held row
     by its document's newest row under a scope that leaves rows of the namespace out
@@ -557,6 +594,14 @@ def cases() -> list[Case]:
         Case("label.carried_removals", "server.memory.store.label_sets", _carried_removals, {})
     )
     out.append(Case("label.list_watermark", "server.memory.store.reads", _list_watermark, {}))
+    out.append(
+        Case(
+            "label.pinned_key_holders",
+            "server.memory.store.conflict_candidates",
+            _pinned_key_holders,
+            {"set": ("none", "own")},
+        )
+    )
     for name in _OWN_BASES:
         base = by_name[name]
         out.append(
