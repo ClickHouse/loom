@@ -1213,18 +1213,22 @@ def test_an_erasure_the_restored_ledger_shows_completed_before_the_point_is_not_
     step is not counted: it has no line in the report's census list and none on stderr,
     and the census answers 0. The row is read once, with the entry's org and id, the
     run's earliest point and the reconcile's actor; the replay is handed that point too,
-    on a run whose first point is a later one."""
+    on a run whose first and last points are later ones."""
     census = _Census(monkeypatch, residue=2)
     census.trusted = {
         "status": "completed",
         "completed_at": AT,
         "done": {"memory.retire", "verify.residue"},
     }
-    later = T0 + timedelta(minutes=30)
-    points = [f"governance={later.isoformat()}", f"memory={T0.isoformat()}"]
+    later, last = T0 + timedelta(minutes=30), T0 + timedelta(minutes=45)
+    points = [
+        f"governance={later.isoformat()}",
+        f"memory={T0.isoformat()}",
+        f"content={last.isoformat()}",
+    ]
     journal = _journal(ring, [_erasure("user_id", "ada"), _receipt("e-1", AT)])
     run = _run(journal, points=points)
-    assert [p.point for p in run.points] == [later, T0, T0]
+    assert [p.point for p in run.points] == [later, T0, last]
     _replayed(run)
     capsys.readouterr()
     assert asyncio.run(run.census()) == 0
