@@ -745,10 +745,10 @@ async def session_signals(
     under the derived shadow it is stored in, and names its target here. Only `runs`' own
     reports are read, so a kept version's and the shared row's of its id are both the
     session's. From the events, not from the runs' rows, which never name a private note.
-    Raises past `_SIGNALS_MAX`. A run id is no prefix of the sort key past the id, and the
-    read takes the events of every run under both names, so in an org that may hold a
-    labelled row it holds the request's store figures back
-    (`request_work.withhold_store_parts_in`)."""
+    Raises past `_SIGNALS_MAX`. The sort key ends at the id and time, so the read takes the
+    events of every run of those ids under both names, and the ids stored beside them in its
+    granules, whatever its caller reads; in an org that may hold a labelled row it holds the
+    request's store figures back (`request_work.withhold_store_parts_in`)."""
     served = set(namespaces)
     await request_work.withhold_store_parts_in(org)
     rows = await query_all_sliced(

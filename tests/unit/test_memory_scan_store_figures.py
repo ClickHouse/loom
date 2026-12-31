@@ -407,8 +407,9 @@ async def test_under_postgres_the_first_read_goes_out_held_where_a_hidden_row_ma
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """In an org that may hold a labelled row, or under a scope that reads a label set,
-    each Postgres read goes out after the request held its figures back: the wait reads
-    the deliveries owed under every name the scope reads, a shadow's included, and its
+    each Postgres read goes out after the request held its figures back, since each can
+    take a hidden row's version: the heads, the blocks and the pick read every name the
+    scope reads, a shadow's included, and so does the wait for owed deliveries, whose
     refusal is the answer."""
     scope_of(scope)
     _labels(monkeypatch, possible)

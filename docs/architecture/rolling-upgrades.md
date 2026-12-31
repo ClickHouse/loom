@@ -29542,9 +29542,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       gate does not check this rule.
 
 1136. **The scans by namespace name of documents, conversations and records, and the scans
-      of `loom.memory`, `loom.working_memory` and `loom.memory_embeddings` `labels.md`
-      names beside them, hold the request's store figures back** (no migration, no
-      setting, no stored form, no wire field; `request_work.withhold_store_parts_under`,
+      of `loom.memory`, `loom.working_memory` and `loom.memory_embeddings` and the keyed
+      reads of `loom.memory_usage_events` `labels.md` names beside them, hold the
+      request's store figures back** (no migration, no setting, no stored form, no wire
+      field; `request_work.withhold_store_parts_under`,
       `request_work.withhold_store_parts_in`). N holds back the statement count, rows and
       bytes read of a request whose scan by namespace name of the documents, chunks,
       document copies, parses, marks or links, conversation turns, evidence turns,
@@ -29565,14 +29566,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `namespace.summary`, `namespace.tune`, `run.complete`, `run.get`, `conflicts.list`,
       `conflicts.propose_revision`, `memory.proposals`, `memory.dedup_list`,
       `memory.dedup_collapse`, `memory.health`, `procedure.match`, `memory.outcome`,
-      `session.receipt`, the served-reads step of `memory.for_file`, `memory.stack`,
-      `context.pack` and `search.query`, and an import's `memory.set` and
-      `memory.bulk_set` among them, under either memory authority. Its `Server-Timing`
-      carries no `ch` or `pg` part and its ledger row no `out_ch_*`, `out_pg_statements`,
-      `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so while both builds serve,
-      the figures N-1 reports for such a request still grow with a row the caller is not
-      served. Both builds answer the same body and write the same rows. A rollback needs no
-      step. `tests/unit/test_shadow_granule_scans.py` and
+      `session.receipt`, the pick of the served-reads step of `memory.stack`,
+      `context.pack`, `search.query` and `memory.for_file` when the step ends before the
+      figures are reported, and an import's `memory.set` and `memory.bulk_set` among them,
+      under either memory authority. `memory.for_file`'s own scans are not covered here; a
+      separate change holds them. Such a request's `Server-Timing` carries no `ch` or `pg`
+      part and its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
+      `out_pg_wait_ms`. N-1 counts them, so while both builds serve, the figures N-1
+      reports for such a request still grow with a row the caller is not served. Both
+      builds answer the same body and write the same rows. A rollback needs no step.
+      `tests/unit/test_shadow_granule_scans.py` and
       `tests/unit/test_memory_scan_store_figures.py` check N's side; the mixed-version gate
       does not check this rule.
 
