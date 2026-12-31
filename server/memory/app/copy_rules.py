@@ -1061,11 +1061,11 @@ def _bounded(outcomes: list[Outcome], room: int) -> list[Outcome]:
 
 async def _propose(row: Any, judged: Outcome, **write: Any) -> Proposed:
     """`row`, judged new, proposed (`copy_ops.copy_one`), and the row that decided the
-    outcome: the copy the write judged the key again beside, or the locked copy it would
-    replace. A source that changed, a refusal or a failure of the write is decided by no
-    copy. A refusal or a failure is the row's outcome and never fails the run: a 403, 409,
-    422 or 423 is `refused` with a code, and anything else is `failed` with the error's
-    code, for the next run to try again."""
+    outcome: the copy the write judged the key again beside, or the locked or pinned copy
+    it would replace or supersede. A source that changed, a refusal or a failure of the
+    write is decided by no copy. A refusal or a failure is the row's outcome and never
+    fails the run: a 403, 409, 422 or 423 is `refused` with a code, and anything else is
+    `failed` with the error's code, for the next run to try again."""
     try:
         done = await copy_one(row, **write)
         outcome = done.outcome

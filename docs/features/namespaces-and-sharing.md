@@ -1050,7 +1050,7 @@ One memory's refusal does not fail the run. A memory whose source changed betwee
 evaluation and the write is `refused` with `changed`, one whose copy's label names more
 namespaces than `write_label_max_namespaces` or an access mirror is `refused` with
 `label_too_wide` or `derived_from_mirror`, a text on the destination's blacklist is
-`refused` with `blacklisted`, a locked key is `refused` with `held`, and a write that
+`refused` with `blacklisted`, a locked or pinned copy is `refused` with `held`, and a write that
 failed for another reason is `failed` with the error code. A later run tries a `failed`
 memory again.
 

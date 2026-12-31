@@ -227,9 +227,10 @@ async def _write_copy(row: dict[str, Any], value: Any, *, ch: Any) -> bool:
 class Proposed(NamedTuple):
     """What a copy rule's call did with one candidate, an evaluation or a write
     (`copy_one`): its outcome, and the source's copy it was judged beside
-    (`deciding_copy`), or the locked copy a write would replace, with the name it is
-    stored under and its label columns, which decided the outcome unless it is a
-    collision; None for an outcome no copy decided, a proposal written included.
+    (`deciding_copy`), or the locked or pinned copy a write would replace or supersede,
+    with the name it is stored under and its label columns, which decided the outcome
+    unless it is a collision; None for an outcome no copy decided, a proposal written
+    included.
     `everyone` holds when the proposal written is stored under the destination's own name
     with no label set and no removal entry, so every reader of the destination reads it."""
 
@@ -253,11 +254,14 @@ def judged_as_served(trigger: str) -> bool:
 async def caller_served(org: str, namespace: str) -> Callable[[Any], bool]:
     """Whether the caller is served a row at a copy's identity in `namespace` or its
     derived shadow, as a test of one stored row: the request's label scope of `namespace`
-    (`label_scope.admits`), which the run's evaluation read. A worker, and a request with
-    auth off, has no caller to hide a row from, and is served every row."""
+    as the evaluation's read of the rows at the candidates' keys applies it to the live
+    heads (`label_scope.admits` of `loom.memory`), a version an open publication request
+    names included. A worker, and a request with auth off, has no caller to hide a row
+    from, and is served every row."""
     if current_auth() is None:
         return lambda _row: True
-    return partial(label_scope.admits, scope=await label_scope.scope(org, [namespace]))
+    scope = await label_scope.scope(org, [namespace])
+    return partial(label_scope.admits, scope=scope, table="loom.memory")
 
 
 async def copy_one(
@@ -299,10 +303,10 @@ async def copy_one(
     superseded, as private work when the caller is not served it
     (`labels.supersede_unserved`), so the run sends and counts what it does with no such
     version; a run with no caller supersedes it as its own work. An accepted one, which
-    the caller is not served, stays live beside the copy: a proposal retires no fact. A lock
-    on a row the copy would replace answers `refused` with `held` beside that row. The
-    destination's blacklist, a label that cannot be stored and the fences of the insert
-    funnel refuse by raising."""
+    the caller is not served, stays live beside the copy: a proposal retires no fact. A
+    lock or a pin on a row the copy would replace or supersede answers `refused` with
+    `held` beside that row. The destination's blacklist, a label that cannot be stored and
+    the fences of the insert funnel refuse by raising."""
     import server.memory.store as memory_repo
     from server.memory.app.blacklist_guard import enforce_on_insert
     from server.memory.app.embed_queue import queue_written
@@ -350,16 +354,19 @@ async def copy_one(
     # A proposal retires no fact: a live accepted version under the other name, which a
     # judgement above leaves only when the caller is not served it, stays beside the copy.
     beside = other is not None and other.tombstoned_at is None and review_policy.holds_fact(other)
-    # A live head the copy replaces, under either name, is this source's undecided or
-    # rejected copy. The copy resets the lock columns, so it never lands over a locked row.
+    # The live heads the copy replaces or supersedes, under either name: this source's
+    # undecided or rejected copy, or in the owner's run a copy in any state that its caller
+    # is not served, which the judgement above left out. The copy resets the lock and pin
+    # columns, so it never lands over a locked or pinned row.
     live = [
         h for h in (head, None if beside else other) if h is not None and h.tombstoned_at is None
     ]
-    # A lock on the copy the write would replace decides the outcome, as the copy's state
-    # does: the write is `held`, beside that row.
-    locked = next((h for h in live if lock.refuses(h, "value")), None)
-    if locked is not None:
-        return Proposed(Outcome("refused", "held", str(locked.memory_id)), locked.model_dump())
+    # A lock or a pin on a copy the write would replace or supersede decides the outcome, as
+    # the copy's state does, served or not, as either refuses `memory.set`: the write is
+    # `held`, beside that row.
+    held = next((h for h in live if lock.refuses(h, "value") or h.pinned), None)
+    if held is not None:
+        return Proposed(Outcome("refused", "held", str(held.memory_id)), held.model_dump())
     # The new row keeps the id of the copy it replaces that the caller is served, as a write
     # to a held key does; over a copy the caller is not served it takes a new one, as over
     # none.

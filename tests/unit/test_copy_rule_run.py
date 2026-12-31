@@ -10,6 +10,7 @@ may write and fails when another is written.
 from __future__ import annotations
 
 import json
+import uuid
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -48,6 +49,7 @@ from tests.unit.test_copy_rule_preview import (
     SOURCE,
     TEAM,
     _labelled,
+    _labelled_copy,
     _memory,
     _rule,
     _serves_set_7,
@@ -863,18 +865,100 @@ async def test_a_copy_the_owner_is_not_served_under_the_other_name_is_no_copy(
     assert gone == ([] if accepted else [("not served", [one.other])])
 
 
-async def test_a_lock_on_a_copy_the_owner_is_not_served_still_refuses_its_proposal(
-    one: Any, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "hold", [{"lock_mode": "read_only"}, {"pinned": True}], ids=["locked", "pinned"]
+)
+@pytest.mark.parametrize(
+    "where",
+    [
+        {"reach_removed": [_UNHELD]},
+        {"reach_removed": [_UNHELD], "status": "proposed"},
+        {"namespace": shadow_of(TEAM), "label_set_id": 8, "status": "proposed"},
+        {"namespace": shadow_of(TEAM), "label_set_id": 8, "status": "rejected"},
+    ],
+    ids=["accepted_here", "undecided_here", "undecided_under_the_other_name", "rejected_there"],
+)
+async def test_a_lock_or_a_pin_on_a_copy_the_owner_is_not_served_still_refuses_its_proposal(
+    one: Any, monkeypatch: pytest.MonkeyPatch, where: dict[str, Any], hold: dict[str, Any]
 ) -> None:
-    """A lock on the hidden copy the proposal would write over refuses it, `held` beside
-    that copy, which the run answers as a collision. Fails when a lock the owner cannot
-    see is written over."""
+    """A lock or a pin on the hidden copy the proposal would write over, at the identity
+    the run lands on, or supersede under the other name, refuses it, `held` beside that
+    copy, which the run answers as a collision, as either refuses `memory.set`. Fails when
+    a lock or a pin the owner cannot see is written over or superseded."""
     from server.core import label_scope
 
+    gone: list[Any] = []
+
+    async def supersede(rows: list[Any], op: str) -> None:
+        gone.extend(rows)
+
     monkeypatch.setattr(label_scope, "_loader", _hides_r9)
-    one.head = _held(status="proposed", reach_removed=[_UNHELD], lock_mode="read_only")
+    monkeypatch.setattr(labels, "supersede_other_name", supersede)
+    monkeypatch.setattr(labels, "supersede_unserved", supersede)
+    copy = _held(content_sha256=H2, **where, **hold)
+    if copy.namespace == TEAM:
+        one.head = copy
+    else:
+        one.other = copy
     assert await one.copy(trigger="manual") == Outcome("refused", "held", mid("the-copy"))
-    assert one.inserts == []
+    assert (one.inserts, gone, one.proposed.decided_by["memory_id"]) == ([], [], mid("the-copy"))
+
+
+@needs_clickhouse
+async def test_a_copy_a_publication_request_lets_in_keeps_its_id_in_the_preview_and_the_write(
+    preview: Any, one: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The source's undecided copy of an earlier text is stored in the destination's
+    shadow under label set 8, which the caller reads only through an open publication
+    request of that version. Both the preview's read and the write's test of the row admit
+    it as `memory.get` serves it, so the preview names the copy and the run writes the
+    proposal over it under its id, superseding it as the request's own work. Fails when
+    the write judges the copy by another condition than the evaluation, so that the run
+    writes under another id than the preview named."""
+    from server.core import label_scope
+
+    copy_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{TEAM}/a"))
+    request = label_scope.RequestedRow(
+        memory_id=copy_id, label_set_id=8, content_sha256=H2, target=TEAM
+    )
+
+    async def requested(org: str, targets: Any) -> Any:
+        asked = {shadow_of(TEAM): (request,)} if TEAM in (targets or ()) else {}
+        return label_scope.LabelScope(targets=targets, requested=asked)
+
+    gone: list[tuple[str, list[Any]]] = []
+
+    async def other_name(rows: list[Any], op: str) -> None:
+        gone.extend([("served", list(rows))] if rows else [])
+
+    async def unserved(rows: list[Any], op: str) -> None:
+        gone.extend([("not served", list(rows))] if rows else [])
+
+    preview.ch = LocalCH(
+        *_setup(_source("a")), _labelled_copy("a", 8, status="proposed", content_sha256=H2)
+    )
+    monkeypatch.setattr(label_scope, "_loader", requested)
+    monkeypatch.setattr(labels, "supersede_other_name", other_name)
+    monkeypatch.setattr(labels, "supersede_unserved", unserved)
+    out = await run()
+    assert [(r.memory_key, r.status, r.target_memory_id) for r in out.rows] == [
+        ("a", "would_apply", copy_id)
+    ]
+    one.other = _held(
+        namespace=shadow_of(TEAM),
+        label_set_id=8,
+        memory_id=copy_id,
+        status="proposed",
+        content_sha256=H2,
+    )
+    written = await one.copy(trigger="manual")
+    [(row, _, _)] = one.inserts
+    assert (written.status, written.target_memory_id, row["memory_id"]) == (
+        "applied",
+        copy_id,
+        copy_id,
+    )
+    assert gone == [("served", [one.other])]
 
 
 async def test_a_run_with_nobody_present_judges_every_copy(

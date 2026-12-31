@@ -4530,11 +4530,14 @@ tombstoned one included.
     their caller is not served for none, and a proposal over it takes a new id
     ([copy rules](copy-rules.md#outcome)). Still, a live row at the key that is not the
     source's copy refuses the proposal as `collision` whether or not the caller is served
-    it, and so does a lock on a hidden copy the proposal would write over. A requested run
-    judges every copy, since it writes on the owner's standing, so an outcome a copy its
-    service account is not served decided answers as `collision`. The bound of 25
-    undecided proposals counts those the caller is not served, so a new match beside them
-    can answer `deferred`.
+    it, and so does a lock or a pin on a hidden copy the proposal would write over or
+    supersede. A requested run judges every copy, since it writes on the owner's standing,
+    so an outcome a copy its service account is not served decided answers as
+    `collision`. The bound of 25 undecided proposals counts those the caller is not
+    served, so a new match beside them can answer `deferred`. Under the ClickHouse
+    authority a run on another replica within its watermark poll of a new label set
+    (`acl_watermark_poll_seconds`) may not read the proposal just written under that set,
+    and writes the source's proposal again over it, one more version and audit row.
   - **A move's `old_edges_kept`.** `memory.move` answers `old_edges_kept: false` when only
     a row its caller cannot read keeps the old key's edges, so a live link out of the old
     key beside that answer tells the caller that such a row rests there
