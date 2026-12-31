@@ -31466,7 +31466,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_report_reads_work.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1195. **A release or a purge of a held value judges the value's document by the caller's
+1197. **A release or a purge of a held value judges the value's document by the caller's
       label scope** (no migration, no setting, no stored form, no wire field;
       `held_items._admitted_item` calls `documents.label_hidden`, and it and the list call
       `documents.judged_scope` before their first read of `loom.knowledge_held_items`). On
