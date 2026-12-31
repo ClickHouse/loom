@@ -30501,14 +30501,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       operands stay in ClickHouse and the redaction deletes them the same way. After a
       rollback N-1 writes operands that carry the empty string, and the operands N stamped
       keep their hash. The upgrade itself deletes no operand: once every replica runs N,
-      an operator repeats `memory.redact` on each `(memory_id, version)` that a
-      `memory.redact` call stamped `redacted_at` before then, which deletes the operands
-      of its text. `loom.memory_versions` holds the stamp and its `redaction_reason`, and
-      `memory.history` shows both for each version of a memory. A version stamped by a
-      person erasure or a decision's removal (`person erasure`, `source removal`) is left
-      out of the step: a `memory.redact` of it is a caller's redaction, which also deletes
-      the typed records that scrub kept.
-      `tests/unit/test_redact_derived_facts.py` and
+      an operator repeats `memory.redact` on each `(memory_id, version)` stamped
+      `redacted_at` before then, which deletes the operands of its text.
+      `loom.memory_versions` holds the stamp and its `redaction_reason` (the reason, then
+      `|` and who redacted), and `memory.history` shows both for each version of a memory.
+      Only a version whose reason is exactly `person erasure` or `source removal` is left
+      out of the step: a person erasure or a decision's removal scrubbed it and kept typed
+      records, which a `memory.redact` of it, a caller's redaction, deletes. The operands
+      stored with no hash at such a version's key stay until another redaction of the key.
+      A version whose reason is `person erasure` followed by an erasure id is in the step:
+      that scrub kept no record. `tests/unit/test_redact_derived_facts.py` and
       `tests/unit/test_derived_facts_plane.py` check N's side, and
       `tests/integration/test_memory_history_redact.py` the redaction against a running
       server; the mixed-version gate does not check this rule

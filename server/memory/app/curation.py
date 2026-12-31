@@ -123,7 +123,7 @@ from server.memory.store import conflicts as conflicts_repo
 from server.memory.store import operator_edges as operator_edges_repo
 from server.memory.store import protection_gate, record_query
 from server.memory.store.history import HistoryTarget, HistoryVersion, key_versions
-from server.memory.store.rows import Identity, MemoryRow
+from server.memory.store.rows import Identity, IdentityKey, MemoryRow
 from server.observability import audit as _audit
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
@@ -1380,7 +1380,7 @@ async def _scrub_version(
     # the refusals still serves that text, whose operands they then are: a failure here
     # stamps nothing, and no answer cached after the deletes below reads one of them.
     if not _head_holds_text(target, heads.by_name().get(target.namespace)):
-        await purge_operands(org, target, memory_id, version)
+        await purge_operands(at_key, target.content_sha256, memory_id, version)
     # The named version, its copies on the key and every profile version built from it go
     # in one call: two mutations. A failure after them is reported, and a retry reaches
     # the same rows, since the lookups count redacted versions too.
@@ -1717,29 +1717,22 @@ def _live_sha(head: MemoryRow | None) -> str:
     return head.content_sha256 if head is not None else ""
 
 
-async def purge_operands(org: str, target: HistoryTarget, memory_id: str, version: int) -> None:
-    """Delete the operands stated beside `target`'s text at its key and those stored
-    there with no content hash (`redaction.derived_fact_scrub`), and log how many: the
-    first write of a scrub of `version`, so a failure of it stamps nothing."""
+async def purge_operands(key: IdentityKey, sha: str, memory_id: str, version: int) -> None:
+    """Delete the operands stated beside the text of content hash `sha` at `key` and those
+    stored there with no content hash (`redaction.derived_fact_scrub`), and log how many:
+    the first write of a scrub of `version` of the memory `memory_id`, so a failure of it
+    stamps nothing."""
     import server.memory.store as memory_repo
 
-    key = (
-        org,
-        target.namespace,
-        target.agent,
-        target.user_id,
-        target.session_id,
-        target.memory_key,
-    )
-    facts = await memory_repo.purge_derived_facts(key, target.content_sha256)
+    facts = await memory_repo.purge_derived_facts(key, sha)
     if facts:
         log.info(
             "memory.redact deleted %d derived facts of memory %s version %d in %s/%s",
             facts,
             memory_id,
             version,
-            org,
-            target.namespace,
+            key[0],
+            key[1],
         )
 
 

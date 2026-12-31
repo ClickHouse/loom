@@ -1280,11 +1280,14 @@ it was stated beside. It is stored again only by a `memory.bulk_set` entry that 
 version of the key: an entry that restates the stored row unchanged writes none. The
 operands are deleted before the version is stamped, so a redaction that fails there
 stamps nothing. After an upgrade from a server that stored no hash, an operator repeats
-`memory.redact` on each `(memory_id, version)` that a `memory.redact` call stamped
-`redacted_at`, which deletes the operands of its text. A version that a person erasure or
-a decision's removal stamped is left out: a `memory.redact` of it is a caller's
-redaction, which also deletes the typed records that scrub kept
-([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)).
+`memory.redact` on each `(memory_id, version)` stamped `redacted_at` before it, which
+deletes the operands of its text. Only a version whose reason, the part of
+`redaction_reason` before its `|`, is exactly `person erasure` or `source removal` is left
+out: a person erasure or a decision's removal scrubbed it and kept typed records, which a
+`memory.redact` of it, a caller's redaction, deletes. The operands stored with no hash at
+such a version's key stay until another redaction of the key. A version whose reason is
+`person erasure` followed by an erasure id is repeated like any other: that scrub kept no
+record ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)).
 
 A reviewer's reason can quote the value it rejects, so a rejected version that is scrubbed
 loses its `rejection_reason` and stays `rejected`. That holds for the version the call

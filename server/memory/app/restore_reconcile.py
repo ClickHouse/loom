@@ -123,7 +123,7 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
     async with redaction_removal(org, target, memory_id, version):
         # The operands stated beside the head's text at the key: `memory.redact` refuses
         # a live head, so this path deletes them, first, as the version scrub does.
-        await purge_operands(org, target, memory_id, version)
+        await purge_operands(key, target.content_sha256, memory_id, version)
         await memory_repo.redact_versions(
             key,
             memory_id,

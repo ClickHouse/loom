@@ -22,7 +22,7 @@ import pytest
 
 from server.core.hashing import sha256_value
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
-from server.memory.api.models_crud import MemoryRedactInput
+from server.memory.api.models_crud import MemoryRedactInput, MemoryRedactOutput
 from server.memory.app import curation
 from server.memory.app import retrieval as ms
 from server.memory.app.triple_projections import write_derived_facts
@@ -449,6 +449,51 @@ async def test_a_failed_delete_of_the_facts_stamps_no_version(
     )
     assert stamped == []
     assert await _left(ch) == sorted(f.object for f in _FACTS)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("stated_only", [False, True], ids=["derived-row", "kept-decision"])
+async def test_a_person_erasures_scrub_deletes_the_facts_before_its_stamp(
+    monkeypatch: pytest.MonkeyPatch, stated_only: bool
+) -> None:
+    """A person erasure scrubs a version through `redact_version` with no lock test, and
+    with `stated_only` where it keeps the version's decision: either scrub deletes the
+    facts stated beside the text, before it stamps the version. Fails when one of them
+    stamps a version after a delete of the facts that failed, or leaves the facts."""
+    import server.memory.store as memory_repo
+
+    ch, _rows = await _ready(monkeypatch)
+    target = await memory_repo.find_history_target("o", _MID, 2)
+    assert target is not None
+
+    async def scrub() -> MemoryRedactOutput:
+        return await curation.redact_version(
+            "o",
+            target,
+            2,
+            memory_id=_MID,
+            reason="person erasure" if stated_only else "person erasure e1",
+            redacted_by="erasure",
+            gated=False,
+            stated_only=stated_only,
+        )
+
+    purge = memory_repo.purge_derived_facts
+
+    async def failing(*_a: Any, **_k: Any) -> int:
+        raise RuntimeError("the delete of the facts failed")
+
+    stamped = "SELECT version FROM loom.memory_versions WHERE redacted_at IS NOT NULL"
+    monkeypatch.setattr(memory_repo, "purge_derived_facts", failing)
+    with pytest.raises(RuntimeError, match="the delete of the facts failed"):
+        await scrub()
+    assert await ch.query_all(stamped) == []
+
+    monkeypatch.setattr(memory_repo, "purge_derived_facts", purge)
+    out = await scrub()
+    assert out.redacted
+    assert await ch.query_all(stamped) != []
+    assert await _left(ch) == _KEPT
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
