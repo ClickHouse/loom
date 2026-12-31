@@ -560,7 +560,7 @@ async def test_a_record_on_the_readers_own_version_is_counted_as_the_answer_fold
     counts it in `total`. Fails when the page renders the history condition with no table,
     which has no own-row term, so the row shows a confirmation or a request for evidence
     that its filter and its count leave out. A request that reads no set on its own rows
-    folds the record and counts the decision in neither."""
+    neither folds the record nor lists or counts the decision."""
     ch = KeptCH(
         tmp_path,
         *TABLES,
