@@ -12,8 +12,8 @@ the namespace.
 
 A name whose rows the caller may not read whole (`leaves_out`) is planned as the caller sees
 it: the derived shadow always, whose rows are kept by label set, and the namespace itself
-when a removal entry the caller does not hold lapsed there or the removals could not be
-read. The plan and its checks are made of such a name's keys the caller sees change, by
+when a removal entry the caller does not hold lapsed there. The plan and its checks are
+made of such a name's keys the caller sees change, by
 their head and their version as of the instant (`change_rows`, `earliest_version`), and its
 bound of those whose rows it reads whole (`bounded`); the reads that judge the others run as
 private work (`_unseen`). The call writes every key whose head the caller reads: a key whose
@@ -45,6 +45,7 @@ from datetime import datetime
 from typing import Any, Final
 
 import server.memory.store as store
+from server.auth import namespace_labels
 from server.core import audit_label, label_scope, leases, naming, pg, request_work
 from server.core.background import TaskSet
 from server.core.ch import op_named
@@ -88,10 +89,44 @@ async def leaves_out(org: str, name: str) -> bool:
     """Whether the caller's label scope may leave out rows stored under `name`, one of a
     rollback's names (`LabelScope.leaves_out`): the derived shadow always, and the namespace
     itself when it carries a removal entry the caller does not hold, or the removals could
-    not be read. Such a name is planned by the keys the caller sees change (`change_rows`),
-    and the pass writes its keys whose head the caller does not read (`roll_back_apart`).
-    The answer depends on the caller's scope alone."""
+    not be read. The answer depends on the caller's scope alone."""
     return (await reads_scope(org, name)).leaves_out(name)
+
+
+async def refuse_short_scope(org: str, namespace: str) -> None:
+    """Refuse a rollback, a dry run as an applied one, 503 `label_state_unavailable`, while
+    the caller's scope of `namespace` hides rows the caller may read. Either a failure a
+    read again may clear left it short (`LabelStateUnavailable`): `removals_unverified`
+    (the removals could not be read, or the gate check that holds a lapsed entry could not
+    verify), `shadows_unread` (the shadow's label sets, or the grant of a namespace one
+    names, could not be read) or `items_unchecked` (a set that carries items was refused
+    unchecked). Or it is past a bound that refuses again until the org holds less
+    (`LabelSetsPastBound`): `summary_unread` (more removals than `label_removals_max`, the
+    one bound a setting raises), `capped` (more label sets in the shadow than one read
+    loads, `namespace_labels.SETS_READ_MAX`: past them no term reads a set under the
+    Postgres authority, nor one that carries items under ClickHouse) or `items_past_bound`
+    (more sets that carry items, of those whose entries the caller holds, than one check
+    takes, `label_scope.SHADOW_IDS_BOUND_MAX`, or more item rows than it loads,
+    `label_scope.LABEL_ITEM_ROWS_LOADED_MAX`). Under such a scope the plan reads a key
+    whose version then is one of those rows as one with no version the caller reads, so it
+    would delete a key that a whole read sets back. Decided before any memory row is read,
+    from the label state alone: rows the caller does not read move it only by the label
+    sets they add to a bound's count."""
+    scope = await reads_scope(org, namespace)
+    # Both are raised before the rollback ran, so a resend is safe though it is not idempotent.
+    if scope.removals_unverified or scope.shadows_unread or scope.items_unchecked:
+        raise namespace_labels.LabelStateUnavailable(
+            "The label state of the namespace could not be read whole; nothing was planned or"
+            " written.",
+            retryable=True,
+        )
+    if scope.summary_unread or scope.capped or scope.items_past_bound:
+        raise namespace_labels.LabelSetsPastBound(
+            "The label state of the namespace holds more than one read takes; nothing was"
+            " planned or written. It is refused again until the organization holds less; past"
+            " its removal-entry bound, an operator can raise LOOM_LABEL_REMOVALS_MAX.",
+            retryable=True,
+        )
 
 
 async def wait_published(org: str, namespace: str, *, documents: bool) -> None:

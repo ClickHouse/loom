@@ -447,9 +447,9 @@ operation.
   ([syncing a tracker's teams](#syncing-a-trackers-teams)).
 - `knowledge.source.held` ([reference](../reference/operations/knowledge.md#knowledgesourceheld)):
   in the dashboard's **Documents → Sources**, where a source's **Held (N)** link (or
-  **Held values…** in a mirrored source's row menu) lists each held value masked and
-  releases or purges it; `loom sources held` (the SDK CLI). Not served over MCP: only a
-  namespace admin lets a credential back in ([held values](#held-values)).
+  **Held values…** in the row menu of a source with no count) lists each held value
+  masked and releases or purges it; `loom sources held` (the SDK CLI). Not served over
+  MCP: only a namespace admin lets a credential back in ([held values](#held-values)).
 - `knowledge.source.update` ([reference](../reference/operations/knowledge.md#knowledgesourceupdate)):
   in the dashboard, a source's Edit items, which also changes a Slack source's backfill
   window; `loom knowledge source update`; `loom call knowledge.source.update`. Over MCP an
@@ -4086,7 +4086,8 @@ the source never fetches an item it matches. A rule matches by kind:
 - `thread`: one Slack thread by its link, or by `channel_id` and `thread_ts`.
 - `document`: one stored copy by its address, or a Drive or Slack link the server
   resolves to it (`unknown_document` when no document of the namespace has that address
-  or link, `not_a_copy` when the document it names is not a live copy of this source).
+  or link, a copy your labels do not let you read included, `not_a_copy` when the
+  document it names is not a live copy of this source).
   It records why (`reason`: `privacy`, the default, `legal`, `quality` or `other`) and who
   asked (`requester`: an email address or a principal, the caller by default, refused
   otherwise with `requester_invalid`); the preview hash binds both, and any other kind
@@ -7132,7 +7133,9 @@ people, not of named meetings. Every recording option goes in `config`, none in
 - **Who sees the people.** `knowledge.source.list` and `inspect` answer `users`,
   `exclude_users` and `audience_groups` only to an administrator of the namespace; every
   other reader gets the rest of the config, and the number of people read as
-  `users_total` in the sync block.
+  `users_total` in the sync block. A `knowledge.source.update` narrowed to an audience
+  answers them only where the call sent `config`
+  ([reading for an audience](../architecture/sharing.md#reading-for-an-audience)).
 - **The notice.** Such a source copies the meetings of the people it names, so an add,
   and an update that reads more people, takes an exclusion back or reads more days,
   needs `participants_notified: true`, a person's statement that those people were told.
@@ -8189,8 +8192,8 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   were read, to its members, by its name and state to a namespace admin. The audit row
   of an add or an update names each team item of a source with members access only by
   its type, as it does the team items an update removes from a source it leaves with
-  projects alone. An update narrowed to an audience answers no team item of a source
-  with members access, and its audit row names none
+  projects alone. An update narrowed to an audience answers no team item and an empty
+  probe of a source with members access, and its audit row names none
   ([reading for an audience](../architecture/sharing.md#reading-for-an-audience)).
 
 - **Archived and trashed issues.** A trashed issue is removed at the next sync, and comes
@@ -10889,8 +10892,9 @@ the sealing root, so with none set a write that would hold a value answers 422
 A namespace admin lists the values a source's documents hold, and releases or purges each
 one, with `knowledge.source.held`: in **Documents → Sources**, from a
 source's **Held (N)** link (shown while `knowledge.source.list` answers a `held_now`
-above 0, "Held (200+)" past 200), or with `loom sources held --namespace <ns> --name
-<source>`. Over HTTP only; MCP does not serve it.
+above 0, "Held (200+)" past 200), from **Held values…** in the row menu of a source whose
+`held_now` is null (a mirrored source, or one whose count was not read), or with `loom
+sources held --namespace <ns> --name <source>`. Over HTTP only; MCP does not serve it.
 
 - `action: "list"` (the default) answers up to 200 `items` and a `next_cursor` for the
   next page. An item names its document (`source_uri`, `title`), the value's `kind`, the
@@ -10899,9 +10903,18 @@ above 0, "Held (200+)" past 200), or with `loom sources held --namespace <ns> --
   masked. Only the values of each document's live revision are listed. One call reads at
   most five pages of stored rows, so a source whose rows are mostly left out can answer
   fewer items, or none, with a `next_cursor`; the cursor's position is sealed and names
-  no document. On a mirrored source the list holds what the admin may read when it is
-  sent, and a list that held a document's values, sent again with the same idempotency
-  key, reads again.
+  no document. Those pages hold no value of a document whose
+  [labels](../architecture/labels.md#reading-labelled-rows) hide it from the admin, so
+  such values change neither the items nor the cursor. Under the Postgres memory
+  authority a document is judged by its row in ClickHouse until its newer head is
+  published: one the newer head hides still fills the list's pages, though none of its
+  values is listed, and one the newer head makes readable lists none of its values. Where
+  labels hide documents of the namespace from the admin, each page's read also reads the
+  labels of the documents at the held addresses, at most
+  `knowledge_source_held_max_rows_to_read` rows (5,000,000 by default); past it the list
+  answers 422 `SCOPE_TOO_LARGE` with `reason` `held_list_too_large` and lists nothing. On
+  a mirrored source the list holds what the admin may read when it is sent, and a list
+  that held a document's values, sent again with the same idempotency key, reads again.
 - `action: "release"` with `item_id` stores the decision, then rewrites the document's
   head with the value where each placeholder stood. The new revision is cut and embedded
   as any other, so a search finds its words, and a later copy of the same value in the
@@ -11003,14 +11016,16 @@ value, or a purge of a released one, is refused (422, `reason` `held_item_purged
 deleted one included, and on a mirrored source a value of a document the admin may not
 read, answer 404 alike, before the confirm and the legal holds are checked. The list leaves
 out such values with no count. `held_now` is null for a mirrored source, and on a namespace
-source it still counts every held value, those of documents the admin's labels hide
-included. Where labels can hide a document of the namespace, the call's `Server-Timing`
-carries no `ch` or `pg` part. A value that cannot be opened, because the secret it was sealed under is not set,
-answers 503 `BACKEND_UNAVAILABLE` with `reason: "sealing_unavailable"`, `retryable:
-false` and no retry hint; nothing is written. Until every replica screens, the op answers
-503 `OVERLOADED` (`reason: "rollout_incomplete"`). A release or a purge waits longer, until
-every replica runs the build whose purge of older versions keeps a decision: an older
-build's purge deletes it.
+source it counts no value of a document the caller's labels hide, judged as the list's
+pages are, under the same rows budget: past it `held_now` is null and `degraded` names
+`held_counts_unread`. Where labels can hide a document of the namespace, the call's
+`Server-Timing` carries no `ch` or `pg` part, and neither does that of
+`knowledge.source.list`. A value that cannot be opened, because the secret it was sealed
+under is not set, answers 503 `BACKEND_UNAVAILABLE` with `reason: "sealing_unavailable"`,
+`retryable: false` and no retry hint; nothing is written. Until every replica screens,
+the op answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`). A release or a purge
+waits longer, until every replica runs the build whose purge of older versions keeps a
+decision: an older build's purge deletes it.
 Where a [field class](../architecture/sharing.md#field-classes) of the namespace is
 hidden from the request, the list and a release or a purge without its `confirm` are
 refused 403 `field_class_not_granted`, as they mask no title and no preview; one sent

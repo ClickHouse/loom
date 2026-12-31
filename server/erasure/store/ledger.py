@@ -328,7 +328,8 @@ async def list_requests(
     after: tuple[datetime, str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The org's sagas newest first, each with its reversal count, narrowed by
+    """The org's sagas newest first, each with its reversal count and the JSON of the
+    count state its `detail` holds ('' for none, `count_readers.COUNT_STATE`), narrowed by
     `status` and by `scope_where` (bare-column AND fragments over
     erasure_requests, bound by `scope_params`), from just past `after` (the
     `requested_at` and id of the last one read)."""
@@ -369,6 +370,7 @@ async def list_requests(
                e.residue_count AS residue_count, e.verified_at AS verified_at,
                e.mirror_marked AS mirror_marked, e.reference AS reference,
                JSONExtract(e.detail, 'counts', 'Map(String, UInt64)') AS speaker_counts,
+               JSONExtractRaw(e.detail, 'count_state') AS count_state,
                e.speaker_namespaces AS speaker_namespaces, e.n_emails AS n_emails,
                e.n_slack AS n_slack, e.n_names AS n_names, e.n_upstream AS n_upstream
         FROM (
