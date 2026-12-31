@@ -34940,7 +34940,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needs no step. `tests/unit/test_write_verdict_readable_peers.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1324. **Work over a document its writer is not served runs apart from the request** (no
+1326. **Work over a document its writer is not served runs apart from the request** (no
       migration, no setting, no wire field; `labels.unserved_apart`,
       `document_effects.end_left_behind`, `EndedLineage.take_back`,
       `screening.retire_unserved`, `source_claims.heads_under_claim`,
