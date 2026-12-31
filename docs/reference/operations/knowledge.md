@@ -2699,7 +2699,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `name` | `str` | The source updated. |
 | `items` | `list[dict[str, Any]]` | The source's items as now stored; a Slack source's channel items as its channels are shown; on a request narrowed to an audience no team item of a mirrored tracker source. |
 | `include` | `list[str]` | The file kinds a gdrive source reads; [] for another kind. |
-| `config` | `dict[str, Any]` | The config in the form that names ids per kind, or {} when an item has no place in it. |
+| `config` | `dict[str, Any]` | The config in the form that names ids per kind, or {} when an item has no place in it; on a request narrowed to an audience a recording source's people only as the call sent them. |
 | `added` | `list[dict[str, Any]]` | The items this call added, a Slack source's channel items as its channels are shown; on a request narrowed to an audience no team item of a mirrored tracker source. |
 | `removed` | `list[dict[str, Any]]` | The items this call removed, as the source held them, a Slack source's channel items as its channels are shown; on a request narrowed to an audience no team item of a mirrored tracker source. |
 | `confirmed` | `list[str]` | Slack only, [] otherwise: the channels confirm_channels confirmed, on a request narrowed to an audience those of them its view shows. |
@@ -2707,7 +2707,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `repo` | `str` | The repository id the source's documents are tagged `repo:<id>` with; '' none. |
 | `kind_options` | `KnowledgeSourceKindOptions \| None` | A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker source) and for a caller not shown the items. |
 | `author_tag_types` | `list[str] \| None` | The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. |
-| `probe` | `KnowledgeSourceProbe` | What the probe of the added items found, or with none added, of the kept file items a changed `include` probes; nothing checked when neither ran. |
+| `probe` | `KnowledgeSourceProbe` | What the probe of the added items found, or with none added, of the kept file items a changed `include` probes; empty on a request narrowed to an audience for a mirrored recording source or tracker source with member access. |
 | `copies` | `str` | What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`; `withheld_after_acl_bound` for the pause of a mirrored source Loom syncs itself (shared, connected or crawl), whose copies are… |
 | `copies_withheld_at` | `str` | With `copies` `expiring`: when the paused source's copies stop being served unless it is resumed and verified first, ISO UTC; '' otherwise. |
 | `copies_delete_at` | `str` | With `copies` `expiring`: when the paused source's copies are deleted unless it is resumed and verified first, ISO UTC; '' otherwise. |
@@ -2727,7 +2727,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `mailboxes` | `list[KnowledgeSourceMailbox] \| None` | Of a mail source whose mail fields the call set, to a namespace admin: each mailbox with its verdict; left out otherwise. |
 | `applied` | `list[Applied]` | What the call stored that it did not ask for: an acknowledgement left due, `collection_wide_ack` with reason acknowledgement_due, when a card edit names a mailbox the mail source's acknowledgement does not cover, or an attestation of a… |
 | `profile` | `ProfileAnswer \| None` | The link profile after an applied profile change; left out otherwise. |
-| `preview` | `ProfilePreview \| None` | With profile and dry_run: what the change would do to the source's stored items; left out otherwise. |
+| `preview` | `ProfilePreview \| None` | With profile and dry_run: what the change would do to the source's stored items, answered with the source's name and nothing else of it; left out otherwise. |
 | `group_evidence` | `KnowledgeSourceGroupEvidencePreview \| None` | With group_evidence and dry_run: what the change admits; left out otherwise. |
 | `audience_admission` | `KnowledgeSourceAudienceAdmission \| None` | With audience_admission: the enrolments as stored after the call, or with dry_run as it would store them, with what each binding admits; left out otherwise. |
 | `derivation` | `KnowledgeSourceDerivation \| None` | The re-derivation after a call that sent derivation, or after an applied profile change that started one; left out otherwise. |

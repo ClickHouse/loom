@@ -508,8 +508,8 @@ function SourceRow({
             </span>
           )}
           {excluded && <span className="text-xs text-text-muted">{excluded}</span>}
-          {/* An admin's link to the values its documents hold aside; a mirrored source,
-              whose count is not answered, opens them from its row menu. */}
+          {/* An admin's link to the values its documents hold aside; a mirrored source, or
+              one whose count was not read, opens them from its row menu. */}
           {admin && (s.sync.held_now ?? 0) > 0 && (
             <Link component="button" type="button" size="sm" disabled={!idle} onClick={onHeld}>
               {heldLinkText(s.sync.held_now ?? 0)}
@@ -936,12 +936,13 @@ function ScopedSourcesList({
     // A namespace admin's, on a source Loom reads with its own client, and on a connected
     // source its owner's alone; an assigned source's rate is in Edit assignment.
     const rate: RowMenuItem = { label: "Rate…", icon: "speed", onSelect: act("rate") };
-    // A mirrored source's list answers no held count, so its row has no Held link: an
-    // admin opens its held values here, before Privacy and retention….
+    // An admin opens held values here for a source with no Held link: a mirrored one, or a
+    // namespace one whose count was not read (null; an older server answers none).
     const held: RowMenuItem = { label: "Held values…", icon: "lock", onSelect: act("held") };
+    const uncounted = s.access === "mirrored" || (s.access === "namespace" && s.sync.held_now === null);
     const withPrivacy = (items: SourceMenuItem[]): SourceMenuItem[] => {
       const at = items.findIndex((item) => item.label === retire.label);
-      const added = s.access === "mirrored" ? [held, privacy] : [privacy];
+      const added = uncounted ? [held, privacy] : [privacy];
       return manageable && at >= 0 ? [...items.slice(0, at), ...added, ...items.slice(at)] : items;
     };
     // An ended session gives every item a reason, which keeps each focusable; otherwise

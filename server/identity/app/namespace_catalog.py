@@ -100,11 +100,11 @@ async def handle_namespace_taxonomy(
 
 def taxonomy_state_key(input: NamespaceTaxonomyInput, versions: _Versions) -> str:
     """The `code_index_state` key of the taxonomy answer for one shape of request at the
-    namespace's memory, map and decision versions. `v3`: an answer an earlier build
-    published counted stored names apart, so this build never reads one."""
+    namespace's memory, map and decision versions. `v4`: the answer counts a `high` row
+    under no people tag."""
     v, mv, dv = versions
     return (
-        f"taxonomy.v3@{int(v)}:{int(mv)}:{int(dv)}:{int(input.top_n_tags)}"
+        f"taxonomy.v4@{int(v)}:{int(mv)}:{int(dv)}:{int(input.top_n_tags)}"
         f":{int(input.top_n_entities)}:{int(input.top_n_communities)}"
     )
 
@@ -149,7 +149,9 @@ async def _publish_taxonomy(
 async def _scans(ch: Any, input: NamespaceTaxonomyInput) -> list[dict[str, Any]]:
     """The four scans in one round trip: the top tags, `identity.RANKED_PER_LISTED` times
     the top entities asked for (`identity.per_cluster` sums them per cluster), the memory
-    types and the total, each row with a `kind` column."""
+    types and the total, each row with a `kind` column. A `high` row counts under no
+    people tag (`TAGS_WITHOUT_VALUE_SQL`): the answer serves no value."""
+    from server.memory.domain.decision_schema import TAGS_WITHOUT_VALUE_SQL
     from server.memory.domain.entity_sentinels import SENTINEL_ENTITIES
 
     params: dict[str, Any] = {
@@ -163,7 +165,7 @@ async def _scans(ch: Any, input: NamespaceTaxonomyInput) -> list[dict[str, Any]]
     )
     sql = f"""
         SELECT 'tag' AS kind, value, total AS count FROM (
-            SELECT arrayJoin(tags) AS value, count() AS total
+            SELECT arrayJoin({TAGS_WITHOUT_VALUE_SQL}) AS value, count() AS total
             FROM loom.memory FINAL
             WHERE org = {{org:String}} AND {names}
               AND tombstoned_at IS NULL
