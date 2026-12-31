@@ -115,8 +115,9 @@ stand-in agent and do not launch this command against a live deployment.
 
 Tested with Pipecat 1.16.0. That is the Pipecat version in the SDK example's
 recorded native text check
-(`sdk/python/examples/pipecat/README.md`). `clickhouse-loom` 1.4.1 requires
-`pipecat-ai>=1.16,<1.20`, excluding 1.17 and 1.18, so 1.19.x is in range.
+(`sdk/python/examples/pipecat/README.md`). The Pipecat extra of `clickhouse-loom`
+1.4.1 and 1.4.2 requires `pipecat-ai>=1.16,<1.17`. SDK 1.5.0 accepts both
+Pipecat 1.16.x and 1.19.x. It excludes 1.17 and 1.18.
 The package job installs Pipecat 1.16.0 and 1.19.0, the published releases
 that range allows, and runs this package's tests on each. Those tests do not
 repeat the hosted native check. Audio, interruption handling, and a live
@@ -145,29 +146,15 @@ it is a pull request to the Pipecat docs repository:
 
 ## Publish
 
-The ClickHouse Loom release workflow publishes `clickhouse-loom`. It does not
-publish `pipecat-clickhouse-loom`. Maintainers publish this package after the
-change is on `main`.
+A final Loom release publishes this package at the version in `pyproject.toml`.
+The workflow builds the wheel from the source distribution and tests the
+installed wheel with the release's Python SDK. After the SDK reaches PyPI,
+the same job uploads the tested wheel and source distribution. It skips
+files PyPI already has. A candidate publishes only the SDK.
 
-Build from the repository root:
-
-```bash
-uv build integrations/pipecat-clickhouse-loom --out-dir dist/pipecat-clickhouse-loom
-```
-
-The version in `pyproject.toml` is the version to publish. A tag
-`pipecat-clickhouse-loom-vX.Y.Z` must match that version and point at the
-merged commit. PyPI trusted publishing for the project
-`pipecat-clickhouse-loom` must allow the `ClickHouse/loom` repository. When
-the project does not exist yet, configure a pending publisher in the PyPI
-account that will own it. The Langflow extension workflow
-(`.github/workflows/langflow-publish.yml`) is the pattern: a GitHub
-environment for that publisher, then `pypa/gh-action-pypi-publish` uploads the
-wheel and sdist from the tag. This repository does not define that workflow
-for this package. Until a maintainer adds it, they publish the built files
-from a checkout of that tag with the project's trusted publisher, then check
-the public version and an install from PyPI. This change does not upload the
-package.
+Before the first release, register a pending PyPI publisher for
+`pipecat-clickhouse-loom` in the account that will own it. Use the repository
+`ClickHouse/loom`, workflow `release.yml` and environment `pypi`.
 
 ## Changelog
 

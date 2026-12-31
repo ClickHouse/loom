@@ -470,9 +470,16 @@ async def handle_governance_declassify(
     input: GovernanceDeclassifyInput,
 ) -> GovernanceDeclassifyOutput:
     """Dry run or confirm a declassification of `input.namespace`'s rows (module
-    docstring). The transport checked viewer on the target."""
+    docstring). The transport checked viewer on the target. The selection reads every live
+    row of the target and its derived shadow whatever the caller reads, and its condition
+    on the label columns prunes nothing by the tables' sort keys, so the rows and bytes it
+    reads grow with rows that carry no dropped entry, which it neither lists nor counts,
+    those of label sets the caller does not read among them; a confirm's writes read the
+    rows at each key under both names. The request holds its store figures back first,
+    where the org may hold a labelled row (`request_work.withhold_store_parts_in`)."""
     refuse_bots()
     org, target = input.org, input.namespace
+    await request_work.withhold_store_parts_in(org)
     if input.reviewed:
         return await _reviewed(input)
     # The selection reads the target's and its shadow's rows whatever the caller is served,

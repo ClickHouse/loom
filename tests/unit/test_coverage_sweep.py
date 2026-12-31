@@ -437,6 +437,9 @@ async def test_request_level_coverage_sweep_override(monkeypatch) -> None:
     monkeypatch.setattr(extract, "_coverage_sweep", fake_sweep)
 
     class _LLM:
+        provider = "stub"
+        model = "stub"
+
         async def complete(self, system, user, max_tokens=1024, response_format=None):
             from server.llm.client import LLMResult
 
@@ -454,8 +457,8 @@ async def test_request_level_coverage_sweep_override(monkeypatch) -> None:
                 ),
                 tokens_in=1,
                 tokens_out=1,
-                provider="stub",
-                model="stub",
+                provider=self.provider,
+                model=self.model,
             )
 
     monkeypatch.setattr(extract_client, "get_llm_client", lambda: _LLM())

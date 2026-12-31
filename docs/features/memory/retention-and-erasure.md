@@ -9,7 +9,8 @@ seo:
 Loom deletes no memory unless its writer, the namespace owner or the operator asks. Memory
 has no default lifetime. Data leaves in three ways: a writer's expiry or delete, retention
 an owner or operator configured, and an erasure that removes a scope everywhere Loom keeps
-it.
+it. How a code change flags a memory without deleting it, and how a review fits before
+that, is in [memory lifecycle](./lifecycle.md).
 
 ## What is kept, and for how long
 
@@ -126,8 +127,11 @@ suggestion and the capture by id and holds none of its reason or quote, so the e
 adds nothing the erasure of a user must reach. A redaction of a memory's version
 (`memory.redact`) drops the pending suggestions bound to that version at either end, with
 their reason and quote blanked, and deletes every stored version of a suggestion bound to
-it that still holds either, unless the live row still holds the same text. A redaction
-whose scrub fails is not done, and answers an error.
+it that still holds either, unless the live row still holds the same text. Two versions
+stored without a content hash do not hold the same text, and a suggestion is bound to such
+a version by the placeholder they share: a redaction of one drops the pending suggestions
+bound to any of the memory's, the live row's included. A redaction whose scrub fails is
+not done, and answers an error.
 
 A [change an agent asked for](conflicts-and-refusal.md#asking-for-a-change)
 (`loom.memory_change_requests`) holds the suggested text, the reason, who asked and in which
@@ -684,15 +688,19 @@ deletes every cached model response of the org that lists no key (an empty `wind
 [which calls store one](../../architecture/llm-architecture.md#response-cache)): such a
 row names no user, so the step that deletes the cached answers by key deletes them after
 those, and the step that deletes the user's memory rows does so again. The census counts
-the ones stored up to the second the erasure was requested in.
+the ones stored up to the second the erasure was requested in. A replay of the erasure
+after a ClickHouse restore runs the step that deletes the cached answers by key whatever
+the restored checkpoint names ([restoring one
+store](../../operations/backup-and-recovery.md#restoring-one-store)).
 
 A `namespace` erasure deletes the `memory.ask` precedents asked in the namespace and those
-whose window names a memory row of it or of its derived namespace, and the cached
-`memory.ask` answers asked in it. A `user_id` and a `namespace` erasure each move the
-org's write mark before their first step and again once the steps that delete what an
-answer can quote have run, so an answer stored before then is served only after a fresh
-retrieval ([stored answers](search-and-ask.md#memoryask)). A mark is best effort: a failed
-write of one is logged and does not fail the erasure.
+that list a row of it or of its derived namespace (a memory row of their window, or a
+ranked row their window leaves out), and the cached `memory.ask` answers asked in it. A
+`user_id` and a `namespace` erasure each move the org's write mark before their first step
+and again once the steps that delete what an answer can quote have run, so an answer
+stored before then is served only after a fresh retrieval
+([stored answers](search-and-ask.md#memoryask)). A mark is best effort: a failed write of
+one is logged and does not fail the erasure.
 
 ### Removing a person
 

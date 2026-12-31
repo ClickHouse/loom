@@ -254,6 +254,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.conversations:unsave_message",
             "server.knowledge.store.conversations:untitle_emptied_threads",
             "server.knowledge.store.conversations:vector_held",
+            "server.knowledge.store.document_marks:closed_by_delete",
+            "server.knowledge.store.document_marks:decision_episodes",
+            "server.knowledge.store.document_marks:episode_labels",
             "server.knowledge.store.document_purge:_closing_records",
             "server.knowledge.store.document_purge:_plan",
             "server.knowledge.store.document_purge:_purge_slice",
@@ -261,6 +264,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.documents:copies_under",
             "server.knowledge.store.documents:fields_under",
             "server.knowledge.store.documents:holds_protected",
+            "server.knowledge.store.documents:labels_of_versions",
             "server.knowledge.store.documents:protected_in",
             "server.knowledge.store.documents:revision_by_ingestion",
             "server.knowledge.store.documents:written_outside",
@@ -348,9 +352,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.pg_memory:live_heads_of",
             "server.memory.store.pg_memory:live_sibling_heads",
             "server.memory.store.pg_memory:pair_still_held",
-            "server.memory.store.pg_memory:parked_heads",
             "server.memory.store.pg_memory:redact",
             "server.memory.store.pg_memory:settled_head_versions",
+            "server.memory.store.pg_memory:swept_heads",
             "server.memory.store.pg_records:_delete_orphan_heads_sql",
             "server.memory.store.pg_records:live_writer_head",
             "server.memory.store.pg_shared:copy",
@@ -510,6 +514,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.retrieval.side_legs:_pool_page",
             "server.memory.app.retrieval.side_legs:at_cut",
             "server.memory.app.retrieval.side_legs:at_keys",
+            "server.memory.app.search.evidence_support:_key_support_sql",
+            "server.memory.app.search.evidence_support:_served_sql",
             "server.memory.app.search.evidence_support:_support_sql",
             "server.memory.app.search.named_memories:links_of",
             "server.memory.app.search.named_memories:memories_sql",
@@ -913,6 +919,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.reextract:_fact_classes",
             "server.memory.app.sensitivity_sweep:high_with_embedding_count",
             "server.memory.store.embeddings:divergent_namespaces",
+            "server.memory.store.integrity:dangling_links",
             "server.memory.store.integrity:dim0_with_vector_rows",
             "server.memory.store.integrity:drift_sample",
             "server.memory.store.pg_memory:held_in",
@@ -1243,6 +1250,15 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "locates the addresses at the hashes its caller names and serves none of them: "
         "`document_state.stored_at` reads each one's head again under the condition "
         "(`documents.admitted_heads`), so a hidden document answers as one not stored"
+    ),
+    "server.knowledge.store.documents:live_versions_on_replicas": (
+        "a failed text write's settle (`writes._RowSent.unlanded`), under the write's source "
+        "claim: it reads each replica's live version at the write's own addresses and serves "
+        "none of them; the settle compares each with the version the write itself sent, so it "
+        "learns only whether that row landed, which decides whether the write drops its own "
+        "chunks and takes back its own held rows, and whether it gives back the "
+        "derived_from edges it ended (`_hidden_lineage_ended`), and the write answers its "
+        "own error whatever the read finds"
     ),
     **dict.fromkeys(
         (
@@ -1728,6 +1744,39 @@ async def converted_joining_a_directory_read(ch, org, ns):
     )
 
 
+async def converted_bounded_by_a_directory_read(ch, org, ns, key="org"):
+    params = {"org": org, "ns": ns}
+    names = await label_scope.where(params, org=org, targets=[ns])
+    return await ch.query_all(
+        f"SELECT 1 FROM loom.memory FINAL WHERE {names} AND org IN (SELECT org FROM "
+        f"loom.namespaces FINAL WHERE org = {{{key}:String}} AND namespace = {{ns:String}})",
+        params,
+    )
+
+
+async def converted_after_a_directory_subquery(ch, org, ns, key="org"):
+    params = {"org": org, "ns": ns}
+    names = await label_scope.where(params, org=org, targets=[ns])
+    return await ch.query_all(
+        f"SELECT 1 FROM loom.memory FINAL WHERE {names} AND id IN (SELECT id FROM "
+        f"loom.namespaces FINAL WHERE org = {{{key}:String}}) AND namespace = {{ns:String}}",
+        params,
+    )
+
+
+DIRECTORY = "loom.namespaces"
+
+
+async def converted_bounded_by_a_named_directory_read(ch, org, ns):
+    params = {"org": org, "ns": ns}
+    names = await label_scope.where(params, org=org, targets=[ns])
+    return await ch.query_all(
+        f"SELECT 1 FROM loom.memory FINAL WHERE {names} AND org IN (SELECT org FROM "
+        f"{DIRECTORY} FINAL WHERE namespace = {{ns:String}})",
+        params,
+    )
+
+
 async def _condition(params, org, ns):
     return await label_scope.where(params, org=org, targets=[ns])
 
@@ -1812,8 +1861,10 @@ def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
     or a converted read that keeps its own namespace term; or fails one that takes the
     condition itself, through a condition builder, a labelled org scope or a nested
     function, or hands it to a statement builder, or keeps a namespace term on a table
-    without labels read beside it; or passes a term left in a statement that joins a
-    labelled table to one without labels."""
+    without labels read beside it or in a subquery that bounds it, a value formatted
+    between that table and the term, or a table named through a constant; or passes a
+    term left in a statement that joins a labelled table to one without labels, or one
+    after a subquery of a table without labels, which bounds the labelled table's read."""
     module = label_reads.parse("server.fixture", "server/fixture.py", _FIXTURE)
     index = label_reads.analyse([module], {"server.fixture:_statement"})
     reads = {fn.name: fn for fn in index["server.fixture"].functions if fn.tables}
@@ -1828,6 +1879,9 @@ def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
         "converted_keeping_its_term",
         "converted_beside_a_directory_read",
         "converted_joining_a_directory_read",
+        "converted_bounded_by_a_directory_read",
+        "converted_after_a_directory_subquery",
+        "converted_bounded_by_a_named_directory_read",
         "through_builder",
         "org_wide",
         "org_wide_unlabelled",
@@ -1849,7 +1903,11 @@ def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
         "calls_its_parameter",
     }
     kept = {name for name, fn in reads.items() if fn.guarded and label_reads.own_term(fn, module)}
-    assert kept == {"converted_keeping_its_term", "converted_joining_a_directory_read"}
+    assert kept == {
+        "converted_keeping_its_term",
+        "converted_joining_a_directory_read",
+        "converted_after_a_directory_subquery",
+    }
 
 
 _LISTED_FIXTURE = """

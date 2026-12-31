@@ -89,7 +89,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
 from server.auth.context import org_quota_key
-from server.core import ch_params, tenant_pool
+from server.core import ch_params, request_work, tenant_pool
 from server.core.background import gather_pair_or_cancel
 from server.core.ch import (
     decision_reads,
@@ -376,7 +376,7 @@ async def stamps(org: str, namespaces: Sequence[str], *, ch: Any = None) -> _Sta
 class Withheld:
     """What one request leaves out of the documents and chunks it reads. A caller asks
     `namespaces`, `hides_address` (through `kept` when it holds addresses alone), `sql`,
-    `head_terms`, `refuses` or `past_bound_only`, never the fields, so a field a later
+    `head_terms`, `refuses` or `ahead_of_legs`, never the fields, so a field a later
     change adds is honoured by every caller."""
 
     # (namespace, source id) of each source past the bound.
@@ -506,12 +506,22 @@ class Withheld:
             native and (namespace in self.unread_native or namespace in self.unread_clocks)
         )
 
-    def past_bound_only(self) -> Withheld:
-        """The copies of sources past the bound or withheld for an acknowledgement alone:
-        what a read of candidates ahead of the search legs leaves out. Unread stamps, a
-        native withhold and the audience cut stay candidates, since each leg applies the
-        whole withhold and may read what this read could not."""
-        return Withheld(pairs=self.pairs, held_copies=self.held_copies)
+    def ahead_of_legs(self) -> Withheld:
+        """What a read of candidates ahead of the search legs leaves out: the copies of
+        sources past the bound or withheld for an acknowledgement, and the documents a
+        native withhold leaves out, those of `tagged` and, where the withhold cards were
+        not read, every one with a `source:` tag. A copy where the stamps were not read
+        stays a candidate, as a leg that reads the stamps later may serve it, and a counted
+        read names such a copy as unverified; the audience's cut is the legs' alone
+        (`withheld` sets none). A withhold that lifts between this read and a leg's lets
+        that leg serve a document no candidate read saw, one the reader may read by then."""
+        return Withheld(
+            pairs=self.pairs,
+            org=self.org,
+            tagged=self.tagged,
+            unread_native=self.unread_native,
+            held_copies=self.held_copies,
+        )
 
     def sql(self, params: dict[str, Any]) -> str:
         """`hides_address` as a WHERE term over `namespace` and `source_uri` alone, its
@@ -911,18 +921,23 @@ async def kept(
     """`uris` in order, without those `held` leaves out (`Withheld.hides_address`). The
     tags of the addresses that are no copy address are read once for the list
     (`documents.tags_of`, a decision statement), and only while a native withhold applies
-    in the namespace (`Withheld.needs_tags`). A tags read that fails leaves every such
-    address out and notes `source_withhold_unread`. With `strict`, for a caller to whom a
-    missing address means a deleted document, an address left out because something was
-    not read raises `StampsUnread` instead: a copy address where the stamps were not read,
-    any other where the withhold cards, their sources' registrations or clocks rows, or
-    the tags were not."""
+    in the namespace (`Withheld.needs_tags`). That read takes every row at the addresses
+    whatever label columns it carries, and an address it leaves out answers before the
+    reads an address that holds nothing goes on to, so the request holds its store figures
+    back before it where the org may hold a labelled row
+    (`request_work.withhold_store_parts_in`), for every caller. A tags read that fails
+    leaves every such address out and notes `source_withhold_unread`. With `strict`, for a
+    caller to whom a missing address means a deleted document, an address left out because
+    something was not read raises `StampsUnread` instead: a copy address where the stamps
+    were not read, any other where the withhold cards, their sources' registrations or
+    clocks rows, or the tags were not."""
     asked = list(uris)
     native = [uri for uri in asked if not is_copy_address(uri)]
     if strict and held.refuses(namespace, asked):
         raise StampsUnread("the namespace's withhold state was not read")
     tags: Mapping[str, Collection[str]] = {}
     if native and held.needs_tags(namespace):
+        await request_work.withhold_store_parts_in(org)
         try:
             with query_tag("copy_withheld_tags"), decision_reads():
                 tags = await documents.tags_of(org, namespace, native, ch=ch)

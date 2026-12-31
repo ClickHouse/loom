@@ -24,6 +24,7 @@ from server.core import scan_slots
 from server.identity.domain import type_tree
 from server.identity.domain.type_tree import TypeEntry
 from server.knowledge.app import coverage_tally
+from server.llm.embedding_route import Reads
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.term_leg import NamedDefinitions, TermLeg
@@ -91,6 +92,7 @@ def _ctx(**fields: Any) -> SearchContext:
         pool_top_k=10,
         endpoint="",
         prompt_template="",
+        reads=Reads.of("o", (HOME,)),
         actual_work={"embedding_calls": 0, "vector_queries": 0},
     )
 

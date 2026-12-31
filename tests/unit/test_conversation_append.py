@@ -426,6 +426,57 @@ async def test_append_answers_pending_and_its_vector_follows(store, embedder) ->
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("imported", [False, True])
+async def test_inline_data_is_removed_before_storage_and_embedding(store, embedder, imported):
+    from server.knowledge.app import conversations as h
+
+    text = (
+        "look ![](data:image/png;base64,"
+        + "A" * 32000
+        + ") after ✨ DATA:audio/wav;BASE64,YQ==. YQ=="
+    )
+    expected = (
+        "look ![](data:image/png;base64,[elided]) after ✨ DATA:audio/wav;BASE64,[elided]. YQ=="
+    )
+    if imported:
+        await h.handle_conversation_import(_import(text))
+    else:
+        await h.handle_conversation_append(_turn(text))
+        await after_write.drain(timeout_s=1.0)
+    assert [row.content for row in store.messages] == [expected]
+    assert embedder.texts == [expected]
+    assert [row["content_excerpt"] for row in store.embeddings] == [expected]
+
+
+@pytest.mark.asyncio
+async def test_different_inline_images_keep_distinct_message_ids(store, embedder):
+    from server.knowledge.app import conversations as h
+
+    for data in ("YQ==", "Yg=="):
+        turn = _turn("data:image/png;base64," + data).model_copy(update={"msg_id": ""})
+        await h.handle_conversation_append(turn)
+    await after_write.drain(timeout_s=1.0)
+    assert len({row.msg_id for row in store.messages}) == 2
+
+
+@pytest.mark.asyncio
+async def test_inline_data_cannot_change_a_turns_sensitivity(store, embedder):
+    from server.core.errors import ValidationError
+    from server.knowledge.app import conversations as h
+
+    with pytest.raises(ValidationError, match="sensitivity"):
+        await h.handle_conversation_import(_import("data:text/plain;base64,4111111111111111"))
+    assert (store.messages, embedder.texts) == ([], [])
+
+    out = await h.handle_conversation_import(_import(f"{OPENAI_KEY} data:image/png;base64,YQ=="))
+    assert out.not_indexed == "high_sensitivity"
+    assert [row.content for row in store.messages] == [
+        f"{OPENAI_KEY} data:image/png;base64,[elided]"
+    ]
+    assert embedder.texts == []
+
+
+@pytest.mark.asyncio
 async def test_import_embed_failure_reports_not_indexed(store, embedder) -> None:
     """The turn is stored with a vectorless embedding row, and the reply says so."""
     from server.knowledge.app import conversations as h
@@ -474,6 +525,20 @@ async def test_instance_import_saves_once_and_respects_a_later_unsave(store, emb
     assert retry.reason == "duplicate"
     [existing] = store.messages
     assert not existing.is_saved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", ["YQ==", "4111111111111111"])
+async def test_instance_import_keeps_the_stored_text_of_inline_data(
+    store, embedder, payload
+) -> None:
+    from server.knowledge.app import conversations as h
+
+    turn = _import(f"before data:image/png;base64,{payload} after")
+    for writer in ("human:reader", ""):
+        store.messages.clear()
+        assert (await h.import_turn(turn, mapped_writer=writer)).stored
+        assert [row.content for row in store.messages] == [turn.content]
 
 
 @pytest.mark.asyncio

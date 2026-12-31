@@ -387,6 +387,9 @@ async def test_access_sets_of_an_observed_source_admit_only_a_named_fresh_presen
             ),
             False,
         ),
+        # An operator's own sign-in session of its org `ops`, reading acme's namespace
+        # through a platform grant: it presents only in `ops`.
+        (_session("y@example.com", org="ops", roles=(Role.VIEWER, Role.PLATFORM_ADMIN)), False),
     ],
 )
 async def test_only_a_person_who_could_present_is_told_to_connect(world, auth, told):
