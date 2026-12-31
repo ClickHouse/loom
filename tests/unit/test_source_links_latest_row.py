@@ -315,8 +315,8 @@ async def test_a_link_written_again_in_its_tombstones_second_reads_closed_until_
     second. A tombstone wins a tie of one second, so before a merge the link is closed: her
     passage is her own turn, `memory.evidence` lists that turn alone and `memory.backlinks`
     counts one link. A merge keeps the row written last, the live one, and then the link is
-    open, with that row's span: the one order of a link's rows where a read and a merge
-    disagree."""
+    open, with that row's span: one of the two orders of a link's rows where a read and a
+    merge disagree."""
     _labels(monkeypatch)
     ch = _relinked_in_one_second(merged)
     if merged:

@@ -223,6 +223,18 @@ async def select_candidates(
     return [memories[i] for i in picks], False
 
 
+_LINK_COLUMNS = (
+    "namespace, memory_key, memory_id AS link_memory, support_type, char_start, char_end,"
+    " evidence_id, tombstoned_at"
+)
+# The links of the terms' keys under each name they can be stored in.
+_LINKS_OF_TERMS = """org = {org:String}
+              AND namespace IN {linked:Array(String)}
+              AND memory_key IN (
+                SELECT arrayJoin(arrayMap(m -> m.1, arrayConcat(own_memories, cited_memories)))
+              )"""
+
+
 # The link rows behind a set of memory rows. `memory_belief_sources` is a
 # ReplacingMergeTree(created_at) keyed (org, namespace, memory_key, evidence_id), with no
 # memory id in its key. A key repeats across users, agents and sessions, and a capture links
@@ -240,18 +252,6 @@ async def select_candidates(
 # memory a record cites, which need not share the record's key, and of each memory whose
 # newest version is an `external` row no attestation covers (`memory_held`): a record's
 # class is its own, not that of the memory it cites or of the writer's row it stands for.
-_LINK_COLUMNS = (
-    "namespace, memory_key, memory_id AS link_memory, support_type, char_start, char_end,"
-    " evidence_id, tombstoned_at"
-)
-# The links of the terms' keys under each name they can be stored in.
-_LINKS_OF_TERMS = """org = {org:String}
-              AND namespace IN {linked:Array(String)}
-              AND memory_key IN (
-                SELECT arrayJoin(arrayMap(m -> m.1, arrayConcat(own_memories, cited_memories)))
-              )"""
-
-
 def _links_sql(
     by_key: Sequence[MemoryTerm], by_id: Sequence[MemoryTerm], in_scope: str, *, held_out: bool
 ) -> str:
