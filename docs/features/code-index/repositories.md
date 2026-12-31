@@ -920,7 +920,9 @@ loom docs enable --repo acme/widgets --paths 'docs/**/*.md' README.md
 ```
 
 `--repo` takes the code namespace, owner/name, host/owner/name, remote URL or
-`repo:<id>`; a host/owner/name or a URL names the repository on that host only. The command prints `enable_effects` and the paths (`--paths`, else the
+`repo:<id>`; a host/owner/name or a URL names the repository on that host only. A fork
+configured under its original's name is not found by its URL: pass its code namespace or
+`repo:<id>`. The command prints `enable_effects` and the paths (`--paths`, else the
 stored ones, else the server's default), asks the person at the terminal, and only on a
 yes calls `code.repo.set_documents` with the stored link template. It exits 0 when the
 documents are on, now or already, 1 when the answer is no, and 2 when it cannot run:
