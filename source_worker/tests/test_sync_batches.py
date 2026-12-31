@@ -513,6 +513,34 @@ async def test_calls_sent_again_after_an_entry_failed_for_itself_stop_at_the_dea
     assert clock.t == 400 and server.checkpoint == "" and server.commits[-1]["done"]
 
 
+async def test_calls_a_server_keeps_deferring_stop_at_the_deadline() -> None:
+    """Twelve uploads of a 600 s turn, which a batching turn's deadline cuts at 390 s, at a
+    server that defers every call from its first entry, as it does an email thread it
+    defers at a later part in each call, in calls that take 100 s. Fails when the calls
+    sent again after a deferral go on past the deadline into the time the last commit
+    needs, where the claim lapses and the turn ends lost, or when the page's checkpoint is
+    committed over the uploads not sent."""
+    upstream, clock = _ids(12), _Clock()
+    server = _held(_batching(), upstream)
+    server.entry_result = lambda entry, batch: {"status": "not_attempted"}
+
+    def slow(op: str, arguments: dict[str, Any]) -> None:
+        if op == "put_batch":
+            clock.t += 100
+            if clock.t >= server.turn_ends_in_s:
+                server.claim = ""
+
+    server.seam = slow
+
+    report = await _turn(server, upstream, clock=clock)
+
+    assert (report.outcome, report.listing, report.error) == ("done", "partial", "")
+    assert report.counts == {**_NO_COUNTS, "listed": 12}
+    assert _batches(server) == [sorted(upstream.documents)] * 4
+    assert _current(server, upstream) == []
+    assert clock.t == 400 and server.checkpoint == "" and server.commits[-1]["done"]
+
+
 async def test_failed_entries_resend_under_new_seq() -> None:
     """Fails when an entry answered `failed` with a wait is not waited for, when it and
     the entries after it are sent again under the key that answered (the server would

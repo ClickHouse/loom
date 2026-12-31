@@ -1309,18 +1309,18 @@ A turn, in order:
    refused whole for its size or its input, or answered `BATCH_SPLIT`, is sent again in
    halves until the entry at fault goes alone. An entry the server answers
    `not_attempted` as the first of its batch, or after one it did not answer `failed`,
-   was deferred at the call's unfurl deadline: it and the rest go in the next batch,
-   under a deadline of its own. The batch is also sent with the turn's
-   first upload to an id with no copy, whose answer says whether the namespace is over
-   its budget, and with its first past the claim's `remaining_documents`, whose answer
-   says whether the source is at its cap, before the turn fetches more such documents. A
-   refusal of embedding that starts partway through a turn can still cost up to a batch
-   of fetches more than a turn of puts. A reader failure that ends the turn sends the
-   batch before the last commit, so the next turn fetches none of it again, except
-   `reconnect_required`, as nothing more goes under a binding that is gone, and
-   `access_revoked`, whose last commit retires every copy of the source. After a 404 for
-   `put_batch` no `put` is sent past the turn's deadline; the page is not committed, and
-   the next turn reads what was not sent.
+   was deferred at the call's unfurl deadline: it and the rest go again in batches no
+   larger than that one, each under a deadline of its own. The batch is also sent with
+   the turn's first upload to an id with no copy, whose answer says whether the
+   namespace is over its budget, and with its first past the claim's
+   `remaining_documents`, whose answer says whether the source is at its cap, before the
+   turn fetches more such documents. A refusal of embedding that starts partway through
+   a turn can still cost up to a batch of fetches more than a turn of puts. A reader
+   failure that ends the turn sends the batch before the last commit, so the next turn
+   fetches none of it again, except `reconnect_required`, as nothing more goes under a
+   binding that is gone, and `access_revoked`, whose last commit retires every copy of
+   the source. After a 404 for `put_batch` no `put` is sent past the turn's deadline;
+   the page is not committed, and the next turn reads what was not sent.
 5. **Bounds.** The turn stops reading after `SyncLimits.documents_per_turn` uploads
    (500), or 30 seconds before the claim ends, also when that time cuts a reader's
    request after a commit of the turn landed. A turn whose claim answer lists
