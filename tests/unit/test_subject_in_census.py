@@ -1641,17 +1641,20 @@ def _branch_on(call: ast.Call, token: str, parent: dict[ast.AST, ast.AST]) -> bo
 
 def _asks_present(use: ast.Name, parent: dict[ast.AST, ast.AST]) -> bool:
     """Whether this read of the token, or of its `.subject`, asks only whether there is one:
-    compared `is None` or `is not None`, negated with `not`, or tested for truth, alone or
-    under `and` and `or`. Its value is never read."""
+    compared `is None` or `is not None`, negated with `not`, an operand of `and` before its
+    last (its value passes on only when it is falsy), or tested for truth, alone or under
+    `and` and `or`. Its value is never read."""
     node: ast.AST = use
-    if isinstance(parent[node], ast.Attribute) and parent[node].attr == "subject":
-        node = parent[node]
     up = parent[node]
+    if isinstance(up, ast.Attribute) and up.attr == "subject":
+        node, up = up, parent[up]
     if isinstance(up, ast.Compare):
         return all(isinstance(op, (ast.Is, ast.IsNot)) for op in up.ops) and all(
             isinstance(r, ast.Constant) and r.value is None for r in up.comparators
         )
     while isinstance(up, ast.BoolOp):
+        if isinstance(up.op, ast.And) and node is not up.values[-1]:
+            return True
         node, up = up, parent[up]
     if isinstance(up, ast.UnaryOp):
         return isinstance(up.op, ast.Not)
@@ -1708,6 +1711,17 @@ def _asks_present(use: ast.Name, parent: dict[ast.AST, ast.AST]) -> bool:
         ),
         (
             "auth = current_auth()\nreturn auth is not None and subject_in(auth, org) == wants",
+            True,
+        ),
+        ('auth = current_auth()\nreturn auth and subject_in(auth, org) or "-"', True),
+        (
+            "auth = current_auth()\nx = auth.roles\n"
+            'return subject_in(auth, org) if auth is not None and auth.subject else ""',
+            True,
+        ),
+        (
+            "auth = current_auth()\nif auth is None or not auth.subject:\n"
+            '    return ""\nreturn subject_in(auth, org)',
             True,
         ),
         (
