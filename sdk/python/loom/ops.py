@@ -567,6 +567,7 @@ OpName = Literal[
     "org.domain.list",
     "org.domain.remove",
     "org.domain.verify",
+    "org.embedding_endpoint",
     "org.export_ontology",
     "org.get",
     "org.identity_source",
@@ -585,6 +586,7 @@ OpName = Literal[
     "org.retention",
     "org.scim.issue",
     "org.scim.revoke",
+    "org.set_embedding_endpoint",
     "org.set_identity_source",
     "org.set_inherited_ontology",
     "org.set_model_calls",
@@ -1219,6 +1221,7 @@ OP_NAMES: tuple[str, ...] = (
     "org.domain.list",
     "org.domain.remove",
     "org.domain.verify",
+    "org.embedding_endpoint",
     "org.export_ontology",
     "org.get",
     "org.identity_source",
@@ -1237,6 +1240,7 @@ OP_NAMES: tuple[str, ...] = (
     "org.retention",
     "org.scim.issue",
     "org.scim.revoke",
+    "org.set_embedding_endpoint",
     "org.set_identity_source",
     "org.set_inherited_ontology",
     "org.set_model_calls",
@@ -7535,6 +7539,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "org.embedding_endpoint": OpSpec(
+        "org.embedding_endpoint",
+        "OrgEmbeddingEndpointInput",
+        "OrgEmbeddingEndpointBody",
+        "OrgEmbeddingEndpointOutput",
+        True,
+        "org_admin",
+        "experimental",
+        50,
+        False,
+        False,
+    ),
     "org.export_ontology": OpSpec(
         "org.export_ontology",
         "OrgExportOntologyInput",
@@ -7751,6 +7767,18 @@ OPS: dict[str, OpSpec] = {
         "org_admin",
         "experimental",
         100,
+        True,
+        False,
+    ),
+    "org.set_embedding_endpoint": OpSpec(
+        "org.set_embedding_endpoint",
+        "OrgSetEmbeddingEndpointInput",
+        "OrgSetEmbeddingEndpointBody",
+        "OrgEmbeddingEndpointOutput",
+        True,
+        "org_admin",
+        "experimental",
+        30000,
         True,
         False,
     ),
@@ -19919,6 +19947,7 @@ class CredentialsListInput(TypedDict, total=False):
                 "model_provider",
                 "service_secret",
                 "audit_key",
+                "embedding_route",
             ]
         ]
     ]
@@ -19961,6 +19990,7 @@ class CredentialsListBody(TypedDict, total=False):
                 "model_provider",
                 "service_secret",
                 "audit_key",
+                "embedding_route",
             ]
         ]
     ]
@@ -19997,6 +20027,7 @@ class CredentialEntry(TypedDict, total=False):
             "model_provider",
             "service_secret",
             "audit_key",
+            "embedding_route",
         ]
     ]
     org: Required[str]
@@ -47951,6 +47982,48 @@ class OrgDomainVerifyOutput(TypedDict, total=False):
     verified_at: Required[str]
 
 
+class OrgEmbeddingEndpointInput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    role: NotRequired[Literal["served"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class OrgEmbeddingEndpointBody(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    role: NotRequired[Literal["served"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class OrgEmbeddingEndpointOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    role: NotRequired[Literal["served"]]
+    base_url: NotRequired[str]
+    has_key: NotRequired[bool]
+    fallback_to_deployment: NotRequired[bool]
+    concurrency: NotRequired[int]
+    spaces: NotRequired[list["VerifiedSpace"]]
+    state: NotRequired[
+        Literal["none", "verified", "not_verified", "failing", "held", "gateway_required"]
+    ]
+    last_error: NotRequired[str]
+    admitted_host: NotRequired[str]
+    admitted_private: NotRequired[bool]
+    note: NotRequired[str]
+    updated_by: NotRequired[str]
+    updated_at: NotRequired[Optional[str]]
+
+
+class VerifiedSpace(TypedDict, total=False):
+    "An embedding space the endpoint passed verification for."
+
+    model: Required[str]
+    dims: Required[int]
+    verified_at: NotRequired[Optional[str]]
+
+
 class OrgExportOntologyInput(TypedDict, total=False):
     "Export the org's vocabulary as a loom-ontology/1 YAML or JSON file. Org admins"
 
@@ -48550,6 +48623,28 @@ class OrgScimRevokeBody(TypedDict, total=False):
 
 class OrgScimRevokeOutput(TypedDict, total=False):
     revoked: Required[int]
+
+
+class OrgSetEmbeddingEndpointInput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    role: NotRequired[Literal["served"]]
+    base_url: NotRequired[str]
+    api_key: NotRequired[Optional[str]]
+    fallback_to_deployment: NotRequired[bool]
+    concurrency: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class OrgSetEmbeddingEndpointBody(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    role: NotRequired[Literal["served"]]
+    base_url: NotRequired[str]
+    api_key: NotRequired[Optional[str]]
+    fallback_to_deployment: NotRequired[bool]
+    concurrency: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class OrgSetIdentitySourceInput(TypedDict, total=False):

@@ -1573,16 +1573,19 @@ def namespaces_sql(
     for an org-wide read every name but the reserved ones. It holds a label column only
     where a removal lapsed for the request, a shadow is readable, or the removals were not
     read. Applied where version resolution has already happened (a `FINAL` WHERE, the
-    outer level of an `argMax` read), never before it. `shadows_only`: the targets'
-    readable shadows alone, for a read beside one of the targets themselves (`0` when
-    none is readable, `reads_shadows`). A write that revises or deletes rows of `table`
-    passes its writer as `own_actor`: each target's shadow rows that writer wrote are let
-    in too (`OWN_ACTOR_COLUMNS`). `per_item` says which rows whose label carries items are
-    let in (`per_item_scope.Rows`). On such a table, and on a table of a memory row's search
-    documents (`OWN_ACTOR_KEYS`), a row of a set the scope reads on the reader's own rows
-    alone (`LabelScope.own_only`), or under `own` of a set that carries items, is let in
-    when the request wrote it, or wrote that memory row (`_own_sql`). A scope that reads
-    the shadows alone (`LabelScope.shadows_only`) renders as `shadows_only` does."""
+    outer level of an `argMax` read), never before it to decide what is served. A find of
+    keys ahead of a heads read may take it as a pre-filter (`reads._rows_by_ids`): it
+    keeps every key with a version the condition admits, and the heads read judges each
+    head again. `shadows_only`: the targets' readable shadows alone, for a read beside one
+    of the targets themselves (`0` when none is readable, `reads_shadows`). A write that
+    revises or deletes rows of `table` passes its writer as `own_actor`: each target's
+    shadow rows that writer wrote are let in too (`OWN_ACTOR_COLUMNS`). `per_item` says
+    which rows whose label carries items are let in (`per_item_scope.Rows`). On such a
+    table, and on a table of a memory row's search documents (`OWN_ACTOR_KEYS`), a row of
+    a set the scope reads on the reader's own rows alone (`LabelScope.own_only`), or under
+    `own` of a set that carries items, is let in when the request wrote it, or wrote that
+    memory row (`_own_sql`). A scope that reads the shadows alone
+    (`LabelScope.shadows_only`) renders as `shadows_only` does."""
     col, a = _column(column, alias)
     render = _render(scope, per_item, own_actor, table)
     shadows_only = shadows_only or scope.shadows_only
@@ -2425,19 +2428,38 @@ def _merged(target: Any, shadow: Any) -> Any:
     return shadow if target is None else target
 
 
-# The request binding: the platform installs the loader at boot.
+# The request binding: the platform installs the loader at boot, with the check of
+# whether an org may hold a row not every reader of its namespace reads.
 Loader = Callable[[str, tuple[str, ...] | None], Awaitable[LabelScope]]
+LabelsPossible = Callable[[str], Awaitable[bool]]
 _loader: Loader | None = None
+_labels_possible: LabelsPossible | None = None
 
 
-def install(loader: Loader) -> None:
-    """Set the loader every `scope` call of this process asks."""
-    global _loader
-    _loader = loader
+async def _every_org(org: str) -> bool:
+    """The check that comes with a loader installed without one: every org may hold a
+    labelled row, so every read that would ask holds its figures back."""
+    return True
+
+
+def install(loader: Loader, labels_possible: LabelsPossible = _every_org) -> None:
+    """Set the loader every `scope` call of this process asks, and the check
+    `may_hold_labelled_rows` asks, which the platform passes
+    (`namespace_labels.install`)."""
+    global _loader, _labels_possible
+    _loader, _labels_possible = loader, labels_possible
 
 
 def installed() -> bool:
     return _loader is not None
+
+
+async def may_hold_labelled_rows(org: str) -> bool:
+    """Whether a row of `org` may be one that not every reader of its namespace reads, as
+    the installed check answers it (True when it cannot read the org's label state).
+    False in a process with none installed, which has no loader either: every read there
+    takes the plain filter, so no row is hidden from any reader."""
+    return False if _labels_possible is None else await _labels_possible(org)
 
 
 def readiness_check() -> readiness.CheckResult:

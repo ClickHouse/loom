@@ -29153,14 +29153,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`item_links_read.uncounted`, through `ch.uncounted_in_request`) each end read with
       its pages and checks (`item_links_read.node_links`), the head reads and checks that
       find the items a links read starts from (`seed_refs`) and place a search's hits
-      before their links are read (`_placed`), and the alias read of the keys of an issue
-      no check admitted that a closure or a bisect reads the links at (`with_keys` under
-      `closing._readable` and `bisect_causes._cause_ends`), whose statements follow rows
-      the reader's checks drop. Those statements count in no `ch` or `pg` part of
-      `Server-Timing` and in none of the ledger row's statement figures, and carry no
-      request id in `log_comment` (`ch.op_named`), so `cost.summary`'s compute CPU leaves
-      them out; the links reads of a request share one set of copies of its memos and of
-      those bound to its principal (`request_work.memos_apart`,
+      before their links are read (`_placed`), and the head read and check of the item
+      stored at an issue's address that a closure or a bisect reads the links at
+      (`address_keys` under `closing._readable` and `bisect_causes._cause_ends`), whose
+      statements follow rows the reader's checks drop. Those statements count in no `ch`
+      or `pg` part of `Server-Timing` and in none of the ledger row's statement figures,
+      and carry no request id in `log_comment` (`ch.op_named`), so `cost.summary`'s
+      compute CPU leaves them out; the links reads of a request share one set of copies of
+      its memos and of those bound to its principal (`request_work.memos_apart`,
       `context.request_memos_apart`), whose gate checks and item loads start from what the
       request judged and take what it judged since at each links read, so a label scope
       they build again checks no item the request judged before them or between them. A
@@ -29232,7 +29232,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       check this rule.
 
 1128. **`namespace.rollback` reports and audits the keys of the derived shadow as its caller
-      sees them, writes the keys with a row it does not read after the answer, and plans no
+      sees them, writes the keys whose head it does not read after the answer, and plans no
       key whose head already holds its version then** (no migration, no setting, no wire
       field; no stored row changes shape). On N the plan of the shadow holds the keys whose
       head and version as of the instant the caller's label scope admits, and those of which
@@ -29242,42 +29242,51 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       audit row the caller is served leave out a key at which the caller sees nothing
       change, and such a key takes no place in `max_keys`. A key that comes into the
       caller's reads takes none either and is counted past the bound; one that goes out of
-      them takes its place, sorts and is counted as a key created since is, and `sample` is
-      in key order. N writes the keys with a row the caller does not read in a task after
-      the answer, without the bound of `max_keys`, a range of 5,000 heads at a time to the
-      last key, as their heads stood when the call was made, and one such task of a
-      namespace at a time under a lease named for the org and the namespace. A task whose
-      call is older than that of a task of a call without `memory_keys` already spawned
-      writes nothing, and a running task stops at its next page once the task of such a
-      later call is spawned, which each reads from a mark of its own, taken as the task of a
-      call without `memory_keys` is spawned, a lease row the keeper sweep deletes an hour
-      after it was taken, and a task leaves every head written since its call. It writes a
-      key that goes out of the caller's reads only when the call counted it, and leaves one
-      that a required suite holds, a blacklist pattern or a deletion refuses, or the
-      protection keeps. The task audits what it wrote, the keys its checks left (`left`) and
-      those whose heads turned protected since its read (`skipped_protected`) on a
+      them takes its place, sorts and is counted as a key created since is, `sample` is in
+      key order, and the call tombstones its head under the head's label as it tombstones a
+      key created since, with no write of its version then. N's call leaves as gone already
+      a head of either key written since its read, whatever its label, where N-1 tombstones
+      the head of a key created since and writes the version then over the head of a key
+      that goes out of the caller's reads, whichever head it finds as it writes. N writes
+      the keys whose head the caller does not read in a task after the answer, without the
+      bound of `max_keys`, a range of 5,000 heads at a time to the last key, as their heads
+      stood when the call was made, and one such task of a namespace at a time under a lease
+      named for the org and the namespace. A task whose call is older than that of a task of
+      a call without `memory_keys` already spawned writes nothing, and a running task stops
+      at its next page once the task of such a later call is spawned, which each reads from
+      a mark of its own, taken as the task of a call without `memory_keys` is spawned, a
+      lease row the keeper sweep deletes an hour after it was taken, and a task leaves every
+      head written since its call. It writes a version then that is a delete the caller
+      reads as a tombstone of the head under the head's label, and leaves a key that a
+      required suite holds, a blacklist pattern or a deletion refuses, or the protection
+      keeps. The task audits what it wrote, the keys its checks left (`left`) and those
+      whose heads turned protected since its read (`skipped_protected`) on a
       `namespace.rollback` row of its own (`apart: true`) that carries the label of every
       row it wrote, left or kept and every head under them, so only a reader who reads all
       of them is served it. An applied rollback on N leaves the `ch` and `pg` parts out of
       `Server-Timing` and the statement figures out of its ledger row, notes for its ledger
-      and audit rows the row the caller reads of each key it counts that the task writes,
-      the version then of a named key that comes into its reads past the bound too, and logs
-      one line with the counts it answers. N leaves out of the plan a key whose head holds
-      what its version then held, compared as a reinstatement writes each column, so a
-      rollback sent again goes on past the keys an earlier one returned, where N-1 plans
-      them again. N-1 counts every key of the shadow, refuses the whole rollback 409
-      `CHECKS_REQUIRED` or 422 for one of them, and writes them in the caller's batches. N-1
-      takes no lease, spawns no task and takes no mark, so its rollback can write keys of a
-      namespace while N's task writes them, and neither stops an earlier N task nor is
-      ordered against one: the N task goes on by its own instant, leaves the keys N-1 wrote
-      since its call, and sets back to its earlier instant those N-1 left because they
-      already stood as of the later one, until the N-1 rollback is sent again once the task
-      has ended. Each build writes a key over the head it read. While both builds serve, the
-      same rollback can answer other counts and refusals by the replica that served it. Both
-      builds write each key by the shadow's own history, so the rows written are alike, and
-      N-1 reads what N wrote, its audit rows too. No operator step is needed and a rollback
-      needs none. `tests/unit/test_rollback_readable_totals.py` checks N's side; the
-      mixed-version gate does not check this rule.
+      and audit rows the version then of each key that comes into the caller's reads, a
+      named one past the bound too, and logs one line with the counts it answers. N leaves
+      out of the plan a key whose head holds what its version then held, compared as a
+      reinstatement writes each column, so a rollback sent again goes on past the keys an
+      earlier one returned, where N-1 plans them again. N-1 counts every key of the shadow,
+      refuses the whole rollback 409 `CHECKS_REQUIRED` or 422 for one of them, and writes
+      them in the caller's batches. N-1 takes no lease, spawns no task and takes no mark, so
+      its rollback can write keys of a namespace while N's task writes them, and neither
+      stops an earlier N task nor is ordered against one: the N task goes on by its own
+      instant, leaves the keys N-1 wrote since its call, and sets back to its earlier
+      instant those N-1 left because they already stood as of the later one, until the N-1
+      rollback is sent again once the task has ended. Each build writes a key over the head
+      it read. While both builds serve, the same rollback can answer other counts and
+      refusals by the replica that served it, and write other rows: N-1 writes a key that
+      goes out of the caller's reads back to its version then, and a delete the caller reads
+      under a head it does not read as that delete, where N writes a tombstone under the
+      head's label in both cases. The rows of either build are rows of the other's shape, so
+      N-1 reads what N wrote, its audit rows too, and an administrator who reads such a
+      version then, which an N rollback left deleted, returns the key to it with a rollback
+      that names it; a reader without that role cannot. No operator step is needed and a
+      rollback needs none. `tests/unit/test_rollback_readable_totals.py` checks N's side;
+      the mixed-version gate does not check this rule.
 
 1129. **A keyed content call that names a person as its audience is one request with the
       person it was answered for** (`Idempotency-Key`, `_idempotency_key`; no migration,
@@ -29316,15 +29325,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the same write lands on N-1 and is refused on N, by the replica that answers; a
       client that reads the refusal saves the text under a type of no kind, or from a call
       that reads none of the label. A row N-1 stored in the shadow stays: N serves,
-      deletes and redacts it and refuses to revise or restore it, and `memory.move`, the
-      copies (`memory.copy_to`, `memory.cross_promote`, a copy rule's run) and the
-      server's rewrites (a correction plan's `revise`, a curator's rewrite) still store
-      one there on both builds. N's `memory.redact` reads a kind's records under the
-      target, whichever name holds the redacted version, and pairs them with the target's
-      versions alone. A record N-1 wrote beside a shadow row states a text no target
-      version holds, so N pairs it with no version and purges it only when that shadow
-      version is redacted, which names its text; N-1 reads records under the redacted
-      version's own name and purges none for a shadow version. N counts in
+      deletes and redacts it and refuses to revise or restore it, and `memory.move`, a
+      correction plan's item, a disclosure's copy of a kept row and `namespace.restore`
+      still store one there on both builds. N's `memory.redact` reads a kind's records
+      under the target, whichever name holds the redacted version, and pairs them with the
+      target's versions alone. A record N-1 wrote beside a shadow row states a text no
+      target version holds, so N pairs it with no version and purges it only when that
+      shadow version is redacted, which names its text; N-1 reads records under the
+      redacted version's own name and purges none for a shadow version. N counts in
       `records_deleted` the purged records the caller's labels admit, judged by their own
       removal entries and, under ClickHouse, by their writer's newest memory row at the
       key, and N-1 every purged record. A redaction on N also purges the records of the
@@ -29539,7 +29547,300 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_link_effects.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1136. **A decision count of a removal or a restore leaves out a decision its caller is
+1136. **A review record names the version it was made on** (migration
+      `535_decision_review_version.sql`): `loom.decision_reviews` gains `reviewed_version`,
+      `UInt64 DEFAULT 0`. N stores the version of the decision row each record was made on
+      (the head `decision.review`, `memory.verify` or `stewardship.review` acted on; for a
+      correction, the version it wrote), and reads the records of a decision stored in a
+      derived shadow only where that version is the one the request was served or one of the
+      row's versions the request's label scope admits (`decision_reviews.records_of`). N-1
+      stores no version, so a record N-1 writes reads 0: on a decision of a namespace's own
+      name both builds fold it, and on one stored in a shadow N folds it for no reader, while
+      N-1 folds every record of the decision's id, N's included. The record stays. A
+      confirmation N-1 recorded on a shadow-stored decision folds on N only through the
+      attestation columns N-1 wrote for it, which readers fold as that person's confirmation
+      while no record they fold is newer. Those columns are no record of theirs: N decides a
+      repeat on the stored records it folds (`decision_review._answered`,
+      `decision_review._Answered.held`), so when that person confirms again on N the confirm
+      records anew rather than finding the record N-1 wrote or the columns, and their withdraw
+      takes back the record N-1 wrote. A withdraw N-1 records of a confirmation or a mark N
+      recorded on such a decision folds for no reader on N either, so on N the confirmation or
+      mark stands, a mark included where that withdraw reopened the decision: N offers its
+      maker a withdraw, which takes back the record N's answer folds when every record of the
+      decision shows it withdrawn (`decision_review._own_to_withdraw`). Only a namespace
+      admin's withdraw takes another person's mark, the standing one among the records N's
+      answer folds, so a mark N-1 recorded after that withdraw, which N folds for no reader,
+      is no withdraw's target: it stays, and keeps the decision `rejected`
+      (`decision_review._reopens_now`). N also offers a person the withdraw of their own mark
+      standing on an active decision, as a person's edit after the mark leaves one of the
+      namespace's own name too, with `caller_review` `reject`, and answers it
+      `reopened: false`; N-1 offers no such withdraw and answers it 422 `nothing_to_withdraw`,
+      or as a repeat of the caller's newest withdraw (`changed: false`), with nothing written:
+      the mark stays, and N offers its withdraw again. N answers a withdraw sent again as it
+      answered it first, `reopened` where the version its record names was `rejected` in the
+      history, or under the Postgres memory authority in the journal while its publication is
+      owed (`decision_review._reopened_by`); a version the history no longer holds for the
+      caller answers no reopen; a record N-1 stored names version 0, and N answers its repeat
+      as a reopen, since N-1 offers the withdraw of a mark on a rejected decision alone. A
+      mark N-1 recorded on such a decision leaves it `rejected`, since N-1 wrote its status
+      and N's write path reads every record: on N it reads `rejected` with no `marked_wrong`,
+      its marker's withdraw finds no mark of theirs, and no withdraw on N reopens it, since an
+      admin's takes no mark the admin cannot read; the marker's withdraw through N-1 does
+      while N-1 serves. A decision move N-1 runs copies the records whole
+      (`INSERT ... SELECT *`), the column included. After a rollback the column stays and N-1
+      writes and reads beside it; once N serves again, the records N-1 wrote meanwhile fold on
+      no shadow-stored decision until reviewed again. N-1 folds every withdraw, so a record
+      N-1 and N each took back reads withdrawn on both builds. No operator step is needed.
+      `tests/unit/test_decision_trust_reviews.py`,
+      `tests/unit/test_decision_reviews_store.py`, `tests/unit/test_conflicts_stored_rows.py`,
+      `tests/unit/test_decision_review.py` and `tests/unit/test_decision_review_op.py` check
+      N's side, and the mixed-version gate does not check this rule.
+
+1137. **The review queue and change requests serve a decision or a pin stored in the
+      namespace's derived shadow** (no migration, no wire change, no stored form). A
+      labelled write can store a decision's or a pin's row in the shadow. N's
+      `decision.review_queue` lists such a decision to a caller whose label scope reads
+      its row. Once it read the heads, it reads the decision's review records under the name
+      its row is stored in, and of such a decision only those made on the version it serves
+      or on one of the row's versions the caller's label scope admits, as `decision.review`
+      and the trust fields read them; its page statements count a record of such a decision
+      by the same test (`store.review_queue._counted`), so no record of a version the caller
+      does not read lists, filters, counts or offers to withdraw such a decision, and none
+      N-1 wrote, which names version 0 (see **A review record names the version it was
+      made on**). It names the
+      decision's pending proposed revision, which both builds store under the namespace's
+      name, since the extractor proposes over the namespace's own rows alone. N's
+      `decision.review` of such a decision reads its grants on the namespace, and its
+      edges, re-derivations, proposals and active record under the namespace's key, where
+      both builds store them; it confirms, marks and declines it, and writes its review
+      records and status where the row is stored. A correction or an accepted revision
+      rewrites the decision beside its record, which is kept in the namespace itself, so
+      for a decision stored in the shadow N answers 404 as for a decision with no live
+      record, with nothing written. N's queue and N's trust fields offer neither a
+      correction nor an accept of it, open or refused, and name no `owner_inactive` kind
+      for it, since N's `decision.review` corrects no decision stored there; N's trust
+      fields read the caller's grants on the namespace, and the decision's edges, active
+      record and re-derivations under the namespace's key, as N's `decision.review` does.
+      N-1 lists no such decision. Its trust fields name no pending revision of it; they
+      read the grants on the shadow's name, which no grant names, so N-1's `memory.get`
+      judges a writer of the namespace as a reader below writer: it refuses them `correct`
+      and `reject` (`writer_required`), and `confirm` unless they took part in a mined
+      decision's source (`writer_required` on a recorded decision, `not_participant` or
+      `no_participant_emails` on a mined one), offers an admin no reopening of a mark
+      another person made, and still offers a person the withdrawal of their own
+      confirmation, correction or mark; and they read its edges, active record and
+      re-derivations under the shadow's key, where none is stored, so N-1 serves such a
+      decision, a person's kept version included, no people fields, and a mined one no
+      source and no re-derivation. N-1's `decision.review` reads the grants there too, so
+      it refuses a review that needs the writer's role, and reads the proposals, edges,
+      re-derivations and active record under the shadow's key, where none is stored: it
+      answers 409 `no_pending_revision` for a revision that N's queue offers, with nothing
+      written, so a reviewer whose review reaches an N-1 replica sends it again; and it
+      confirms, for a person who took part in its source, and lets a person withdraw
+      their own confirmation, correction or mark of, a mined decision stored in the
+      shadow whose sources are being restated, which N refuses 409 `rederiving`
+      until the re-derivation ends. N's marked view counts and lists a mark
+      only while the caller reads the rejected row it names, under the record's name and
+      identity; N-1 counts every reject record of the namespace. N's queue and the
+      worklist's owner count take a decision's shared version stored in the namespace
+      alone; N-1's owner count also counts the decisions stored in the shadow its reader
+      reads, a reader's own kept version included, which neither build's queue lists under
+      `owner_inactive`. N's `decision.review` acts on the shared version, and reads, notes
+      and writes no kept version; N-1's acts on the head a read by id serves the caller,
+      which is the caller's own kept version when that is newer, so the same review lands
+      on another row by the build that serves it. N's trust fields offer and refuse no
+      review action on a person's kept version of a decision, and name no kind or pending
+      revision on it. N files `memory.suggest_change` on a pin stored in the shadow the
+      caller reads. It settles a change by its memory's one shared head under the names of
+      the namespace's key, whoever may read it, leaves the change open while each name
+      holds one, and files, shows and decides it on the newest shared head its caller
+      reads, never on a person's kept version. N-1 answers 404 for such a pin, and reads
+      the namespace alone, so any list of the changes on an N-1 replica
+      (`memory.change_requests`, `namespace.worklist`, the count a new request is held to)
+      writes `closed` for a change N filed on a pin stored in the shadow, taking its
+      memory for gone. That change stays closed after the upgrade, and a later
+      `memory.suggest_change` of it files it again. N's `instructions` plan names a memory
+      given by its full id that only the shadow holds, which N-1 refuses as `not_found`,
+      and N's upstream notes name a successor stored there, where N-1 names none. A
+      rollback needs no step: N stores nothing N-1 reads otherwise.
+      `tests/unit/test_review_queue_sql.py`, `tests/unit/test_review_queue.py`,
+      `tests/unit/test_review_queue_kinds.py`, `tests/unit/test_decision_owners.py`,
+      `tests/unit/test_decision_trust_reviews.py`, `tests/unit/test_change_requests.py`,
+      `tests/unit/test_decision_review_revisions.py`,
+      `tests/unit/test_decision_review_op.py`, `tests/unit/test_decision_review_marks.py`,
+      `tests/unit/test_heads_by_ids.py`, `tests/unit/test_instructions_plan.py` and
+      `tests/unit/test_upstream_notes.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1138. **A narrowing's switch names no decision that rows of the mirror leave `refused`**
+      (no migration, no setting, no wire field; no stored row changes shape;
+      `assigned_sources._named_for_a_person`, `decision_narrowing.NAMED_REASONS`). The
+      `decisions_left` note of a `knowledge.source.worker_assign` that narrows a source
+      names, on N, the decisions its run left `edited` or `unread`; N-1 also names those
+      left `refused` (`refused: <key>`), which what the mirror holds at the copy's key
+      decides. While both serve, a switch N-1 answers can name such a decision. The split
+      does the same on both builds, and so do its marks and the retirement worker's
+      counts. Nothing is stored, so a rollback needs no step.
+      `tests/unit/test_assigned_switch_plan.py` and `tests/unit/test_decision_narrowing.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1139. **A copy of a decision's or another kind's row refuses a label stored apart, and a
+      run hands a refused write's place to a deferred candidate** (no migration; no wire
+      field removed). A copy keeps its source's type and tags. N refuses `memory.copy_to`
+      and `memory.cross_promote` of a decision's, requirement's, hypothesis's or
+      experiment's row, or of a row tagged a decision, whose copy's label names a
+      namespace or a person: 422 `label_too_wide`, `detail.cause` `record`,
+      `detail.namespaces` the label's namespaces, before anything is written. N's copy
+      rule run reports such a row `refused` with the new row reason `kind_row_apart`, and
+      hands the place of every refused write, up to 25 a run, to the next candidate the
+      bound deferred, so it can write more of a rule's deferred candidates than N-1 in one
+      run, never more proposals than the bound. N records a run that proposed nothing
+      because every place went to a write it refused or that failed as `ran`, where N-1
+      records `waiting`, `deferred`; either build's next run replaces the row. N-1 stores
+      such a copy in the destination's derived shadow, beside no typed record, and leaves
+      a refused write's place empty. So during the upgrade the same copy lands on N-1 and
+      is refused on N, by the replica that answers, and a run on N-1 proposes the row a
+      run on N refuses; a client that reads the refusal saves the text in the destination
+      with `memory.set` under a type of no kind. A row reason is a plain string on the
+      wire: the N-1 dashboard words `kind_row_apart` as a reason it does not know, and an
+      earlier CLI prints the code. A copy N-1 stored in the shadow stays: N serves,
+      deletes and redacts it and refuses to revise or restore it. After a rollback N-1
+      stores such copies again; a rollback needs no step. `tests/unit/test_copy_labels.py`
+      and `tests/unit/test_copy_rule_run.py` check N's side, and the mixed-version gate
+      does not check this rule.
+
+1140. **A read of memory at keys or ids that can take a row its caller is not served holds
+      the request's store figures back** (no migration, no setting, no stored form, no wire
+      field; `request_work.withhold_store_parts_under`,
+      `request_work.withhold_store_parts_in`). N holds back the statement count, rows and
+      bytes read of a request whose `reads.get_by_key`, `get_by_id`, `get_many_by_keys`,
+      `head_versions_by_keys`, `label_heads_by_keys`, `statuses_by_ids`, `versions_by_ids`,
+      `heads_by_ids`, `own_heads_by_ids` or `live_heads` over named namespaces reads under a
+      scope whose condition reads a label column; and, in an org that may hold a labelled
+      row, of a request where one of them reads under any other scope (the plain filter of
+      its target, whose merged granule at the edge of the namespace's rows can hold rows of
+      a derived shadow sorted beside it, or a shadow's own name), or that reads with a
+      write's own-writer clause or reads a key's or an id's heads whatever its caller reads
+      (`get_by_key_for_write`, `heads_by_ids_for_write`, `kind_heads_for_write`,
+      `live_heads_of_key`, `label_heads_by_identity_keys`, `settling_heads_by_ids`,
+      `records.active_records_of_key`, a Postgres keyed `memory.record.write`):
+      `memory.get`, `memory.get_by_id`, `memory.bulk_get`, `memory.statuses`,
+      `memory.dedup_resolve`, `memory.set`, `memory.pin`, `memory.update_by_id`,
+      `memory.unpin`, `memory.delete`, `memory.bulk_set` and `memory.record.write` among
+      them. Its `Server-Timing` carries no `ch` or `pg` part and its ledger row no
+      `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N runs the
+      lookup of the namespaces that hold an id (`reads.live_heads` with no namespace,
+      `past_time.namespaces_of_id`) and each holder's reach check
+      (`id_namespace._holders_verdicts`) apart from the request: uncounted, on copies of its
+      memos, and what the label scopes the lookup builds note stays in the lookup. So an op
+      addressed by id (`memory.get_by_id`, `memory.update_by_id`, `memory.verify` and
+      `memory.apply_everywhere` among them) reports other statements, rows and bytes than
+      N-1 does: fewer for the lookup's own, which `cost.summary` charges to no call, and
+      more where N-1 took a gate check, an item load, a collection's limits or the
+      publication requests from a scope the lookup built. N also leaves out what such a
+      scope noted, which N-1 keeps: a shadow it let in on the run's record of reads, a
+      failed count in the `include_per_item` entry, a platform grant's
+      `namespace.platform_access` audit row, a handler check on the stored answer, an
+      audience cut, a mirror mark and a degraded read. N reads the publication requests
+      naming the caller before the lookup where the request's label scopes read the rows
+      those requests let in (a per-item scope that serves admitted items and rows, as the
+      transports bind an op of no census class, a write by id among them): a caller named in
+      no open request reads none, and one named in some reads them once a request whatever
+      the id's holders, one statement and, for each request, the check of its place, whose
+      writer check notes a handler check and, under a platform grant, a
+      `namespace.platform_access` row, where N-1 read them only when a scope the lookup
+      built or a later read did. So a failed read marks the answer the server's on N where
+      N-1 may answer it whole. A gate or item check that a scope the lookup built could not
+      verify marks no answer on N, whichever holder's scope it was, where N-1 marks the
+      answer the server's, a hidden holder's scope included: on N a miss whose head such a
+      check left out in a namespace the caller reaches answers as a plain miss, which N-1
+      marks. N reads no head of an id that is no UUID. While both builds serve, what N-1
+      reports and records for such a request still follows a version at the key or a holder
+      of the id that the caller is not served. A rollback needs no step.
+      `tests/unit/test_keyed_read_store_figures.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
+1141. **A links read asks no reach for a row its label scope drops and keeps a check's
+      notes only for a row it keeps, and an issue's keys take the aliases of the item at
+      its address only where the caller may read it** (no migration, no setting, no wire
+      field; no stored row changes shape; `item_links_read.visible`,
+      `link_targets.readable_rows`, `reach.withheld_held`,
+      `item_links_read.address_keys`). N's check of the rows a links read found asks the
+      gate for the caller's reach only of the rows its label scope admits; N-1 asks it of
+      every ordinary row, so a row the label scope drops (a derived shadow's row of a set
+      the caller lacks, a row with a removal entry it does not hold) runs the gate on its
+      namespace there. N holds back what each check of those rows notes until the withheld
+      copies are read, which it also reads in a namespace the request's audience cut, and
+      notes it only for a namespace with a row that read keeps; N-1 notes every check. So
+      a dropped row, or one withheld from reads, leaves on N-1 alone a
+      `namespace.platform_access` audit row and a check the stored answer of an idempotent
+      call records, for an operator a platform grant admits on its namespace, and the
+      audience's cut of that namespace, which marks the reply's coverage; a dropped row
+      also reads the namespace's withheld copies on N-1 alone. N checks the pages
+      `knowledge.inspect` lists as built from a document, the documents resting on a
+      decision and the replacers `links_read.serve` serves to a get, a search page or a
+      list the same way, and counts those checks and withheld-copies reads in no part of
+      the request; N-1 counts them. N-1 checks a replacer as an address a page names, so a
+      withheld replacer leaves its namespace's audit pair, recorded check and audience
+      cut, and counts its gate and withheld-copies statements, on N-1 alone. A read that
+      checks addresses a caller or a stored link names, such as `knowledge.inspect`'s text
+      check or a confirm, notes every check that admits on both. The keys of an issue a
+      closure or a bisect reads the links at take, on N, the aliases of the item stored at
+      its address only when the caller may read that item live, and on N-1 those of
+      whatever item is stored there; so a readable `fixes` or `caused_by` link toward the
+      alias of an item the caller may not read, a deleted one included, adds a change to
+      the closure or names a cause on N-1 and not on N. N reads that item's aliases as the
+      request's own work, and only for an item the caller may read. Every read of links
+      takes the first two: `knowledge.get` with `links`, a search's link expansion and
+      link filters, the decision chain, a tracker's edges and item graph over Loom's
+      store, the mention reads of entity suggestions and address decisions, a source
+      profile's and an extractor audit's link reads, `code.bisect_candidates` and the
+      closing reads. While both serve, a request's answer, audit rows, recorded checks,
+      coverage and figures follow the build that served it. A rollback needs no step.
+      `tests/unit/test_item_links_labelled.py`, `tests/unit/test_links_read.py`,
+      `tests/unit/test_resting_documents.py`, `tests/unit/test_check_texts.py`,
+      `tests/unit/test_bisect_causes.py` and `tests/unit/test_code_closing.py` check N's
+      side; the mixed-version gate does not check this rule.
+
+1142. **The other reads at keys, ids or a block's identity that can take a row their caller
+      is not served hold the request's store figures back too** (no migration, no setting,
+      no stored form, no wire field; `request_work.withhold_store_parts_under`,
+      `request_work.withhold_store_parts_in`). N holds back the statement count, rows and
+      bytes read of a request whose `reads.kind_heads`, `heads_at_keys`, `actors_by_key`,
+      `served_heads_holding`, `key_holds_established_fact`, `whole_rows`, `rows_at_keys`,
+      `guidance_heads`, `row_dates`, `fetch_holds`, `high_memory_ids`, `evidence_marks`,
+      history read (`history.list_history`, `versions_by_hashes`, `key_versions`), past-time
+      statement (`past_time.scope_filled`, `heads_filled`, `ladder`, `holders_at`,
+      `key_of_id`, `_authority_heads`), upstream read (`upstream_reads.version_states`,
+      `holds_state_rows` and `keys_of_ids`, which `heads_filled` builds,
+      `changed_upstreams`, `upstream_reads._ladder` and `pg_head_versions`), decision row,
+      record or run record read (`records.key_row_facts`, `decision_rows_in_scope`,
+      `active_decision_records`, `records._run_records`) or working-memory render reads
+      under a scope whose condition reads a label column; and, in an org that may hold a
+      labelled row, of a request where one of them reads under any other scope (the plain
+      filter or a derived shadow's own name; an org that holds no labelled row holds no
+      shadow row, so such a request keeps its figures there), or that reads the rows at a
+      key whatever its caller reads (`served_key_rows`, `pending_heads_by_keys`,
+      `fact_ids_by_keys`, `key_heads_across_sessions`, `_judged`, `judged_heads`,
+      `procedure_fields`, `working_memory._block_rows` and `_pg_write`,
+      `source_claims.document_pair`, and a copy rule's, a user correction's or a move's read
+      of every row at a key): `memory.search`, `memory.get` and `memory.get_by_id` at a past
+      time or with their `upstream_changes`, `memory.history`, `memory.chain`,
+      `memory.delete`, `memory.backlinks`, `memory.provenance`, `memory.export_evidence`,
+      `memory.proposal_decide`, `memory.copy_rule.run`, `memory.user_corrections.accept`,
+      `memory.move`, `decision.pr_block`, `run.get`, the linked runs' decisions of
+      `code.why`, `code.catch_up` and `code.review_brief`, the decision parts of knowledge
+      reads but the org-wide lookup of a bare key's namespace hints
+      (`records.namespaces_holding`), the `working_memory.*` ops and the knowledge writes by
+      address among them. Its `Server-Timing` carries no `ch` or `pg` part and its ledger
+      row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1
+      counts them, so while both builds serve, the figures N-1 reports for such a request
+      still grow with a row at the key that the caller is not served. Both builds answer the
+      same body and write the same rows. A rollback needs no step.
+      `tests/unit/test_reads_at_keys_store_figures.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1143. **A decision count of a removal or a restore leaves out a decision its caller is
       not served** (no migration, no setting, no stored form, no wire field;
       `decision_lineage.removal_effects`, `decision_lineage.restorable_counts`,
       `decision_lineage.restore_for_document`, `decision_lineage._admitted_heads`,

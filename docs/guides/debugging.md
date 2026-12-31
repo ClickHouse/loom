@@ -45,8 +45,14 @@ the caller is served, for a delete of one version of a key of a searchable type
 (`memory.delete_version`, and the deletes `memory.apply` and `memory.set_from_messages` make
 at the version they read), whose put-back of the chunks that version shares reads rows the
 caller may not be served, and for a blacklist sweep (`blacklist.sweep`, or `blacklist.add`
-with `sweep`), which also removes matches its caller cannot read.
-A missing run in a named namespace can still show counts.
+with `sweep`), which also removes matches its caller cannot read. They are omitted too for a
+read by key, id or working-memory block, at a past time too, under a label scope that can
+leave a version at the key out, and, in an org that may hold a labelled row, for every such
+read, a write's read of a key's head or versions and a change request's settling included,
+or a knowledge write by address: a namespace's rows share storage granules with the rows of
+the names sorted beside it, a labelled shadow's among them
+([reading labelled rows](../architecture/labels.md#reading-labelled-rows)). A missing run in
+a named namespace can still show counts.
 
 `Server-Timing` often answers "why was it slow". A large `ch` duration or byte count points
 at the query. A large `pg` duration or statement count points at the Postgres statements: a
@@ -58,23 +64,30 @@ much larger than `handler` points at the time before the handler: a busy event l
 calls (embedding, rerank, LLM), which count in `app` but not against the budget. A large
 `handler` with a small `provider`, `ch` and `pg` points at the local embedder's inference,
 which runs in Loom's process, or at a Postgres connection outside the pool, such as a source
-write waiting for its source's lock. A call over MCP gets no header, and a request that
-reads below the whole namespace (a token pinned to a user, or an `own_user` or `own_session`
+write waiting for its source's lock. A large `handler` with a small `ch` can also be the
+request's private work, such as the measure, source-name and grouped `idp_group` reads of
+`cost.summary`, or a read that fills a process cache of state past the caller's scope, such
+as an org's vector index state, when the request finds it expired. Private work counts in no
+`ch` or `pg` part and no `out_ch_*` or `out_pg_*` figure ([query
+attribution](../architecture/clickhouse.md#query-attribution)). A call over MCP gets no
+header, and a request that reads below the whole namespace (a token pinned to a user, or
+an `own_user` or `own_session`
 [read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)) or is
 [marked](../architecture/live-broker.md#marked-requests) gets no `ch` or `pg` part. The
 ledger row of a request that reads the whole namespace, of an MCP call, of a narrowed
-request and of a marked one carries the same figures as `out_provider_wait_ms`,
-`out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` and `out_pg_wait_ms`.
+request and of a marked one carries the same figures as `out_provider_wait_ms`, `out_ch_*`,
+`out_pg_statements`, `out_pg_elapsed_ms` and `out_pg_wait_ms`.
 
 A request that Loom omits the database details for because of a live mirror, a cleared
-namespace, `audit.list`, `memory.delete_version`, a version delete or a blacklist sweep
-(above) is a held request, over HTTP and MCP alike. Its ledger row leaves out the statement
-figures: it has no `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`,
-`out_ch_elapsed_ms`, `out_ch_refused`, `out_pg_statements`, `out_pg_elapsed_ms` or
-`out_pg_wait_ms`. Each refused statement and each connection checkout adds to the last two,
-so they grow with the statements. An admin of the namespace reads that row through
-`erasure.export`, and its bytes read would count rows its caller may not be admitted to.
-`latency_ms`, `out_provider_wait_ms`, the stage timings (`out_stage_ms`),
+namespace, `audit.list`, `memory.delete_version`, a version delete, a blacklist sweep, a
+label scope, or a read at a key or a knowledge write by address in an org that may hold a
+labelled row (above) is a held request, over HTTP and MCP alike. Its ledger row leaves out
+the statement figures: it has no `out_ch_statements`, `out_ch_read_rows`,
+`out_ch_read_bytes`, `out_ch_elapsed_ms`, `out_ch_refused`, `out_pg_statements`,
+`out_pg_elapsed_ms` or `out_pg_wait_ms`. Each refused statement and each connection checkout
+adds to the last two, so they grow with the statements. An admin of the namespace reads that
+row through `erasure.export`, and its bytes read would count rows its caller may not be
+admitted to. `latency_ms`, `out_provider_wait_ms`, the stage timings (`out_stage_ms`),
 `out_ch_share_wait_ms` and `out_ch_share_peak` stay. An operator finds a held request's
 statements in `system.query_log` by its request id
 ([below](#2-join-the-request-across-systems)). An absent entry reads as not recorded, never

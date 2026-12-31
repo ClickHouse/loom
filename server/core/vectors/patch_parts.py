@@ -19,7 +19,7 @@ import logging
 import time
 from typing import Any
 
-from server.core.ch import shared_work
+from server.core.ch import shared_work, uncounted_in_request
 from server.core.ch_names import split_table
 
 log = logging.getLogger(__name__)
@@ -57,8 +57,8 @@ async def probe_patch_parts(ch: Any, table: str = TABLE) -> int | None:
     """Active patch parts of `table`; None when the read fails."""
     db, name = split_table(table)
     try:
-        # The reading is the process's: it is not sent as one caller's.
-        with shared_work():
+        # The reading is the process's: it is not sent as one caller's, nor counted on one.
+        with shared_work(), uncounted_in_request():
             rows = await ch.query_all(PATCH_PARTS_SQL, params={"db": db, "t": name})
         value = int(rows[0].get("patch_parts") or 0) if rows else 0
     except Exception as e:  # noqa: BLE001 — the probe is advisory; a failure reads as "not patch-free"

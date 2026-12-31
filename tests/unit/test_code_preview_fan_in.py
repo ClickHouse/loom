@@ -104,6 +104,7 @@ async def test_only_corroborated_file_leaders_compete_on_caller_count(preview):
     "kwargs",
     [
         {"query": "where are message dispatch tests"},
+        {"query": "[CI crash] Message dispatch fails when the queue is empty"},
         {"vector": (0,)},
         {"paths": ("src/a.py", "src/conftest.py")},
         {"paths": ("src/a.py", "src/client_tests.py")},
