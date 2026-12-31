@@ -30340,7 +30340,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_label_reached_erase.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1161. **A redaction deletes the operands stated beside the text it scrubs**
+1159. **A redaction deletes the operands stated beside the text it scrubs**
       (`540_derived_facts_content_sha256.sql` adds `loom.derived_facts.content_sha256`,
       default the empty string; no setting, no wire field; `write_derived_facts` in
       `server/memory/app/triple_projections.py`, `derived_fact_scrub` in
