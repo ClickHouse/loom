@@ -29072,23 +29072,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1125. **A read of memory at a past time counts only the versions its caller may read
       toward the 256 versions of a key it walks** (no migration, no setting, no wire
       field; `past_time.versions_at`, `past_time.versions_naming`, `past_time.judge`,
-      `past_time.read_versions`). N reads each key's versions at or below the record time
-      down to its 256th version the caller's labels admit, with every hidden version above
-      it, and judges whether an answer is `cut` by those readable versions alone. N-1
-      reads the newest 256 versions whatever their labels. Where a key holds hidden
-      versions among its newest 256, the builds answer differently on a read by key, on
-      `memory.list` and `memory.search` with a time field, and on the reads of a run's
-      served versions: about a world time N can serve a readable version that N-1 leaves
-      unread, where N-1 answers with no version and a `cut` gap, and a key with fewer than
-      256 readable versions never answers `cut` on N. `complete`, the gap counts and the
-      coverage sentence can differ between builds with them. A read of named versions
-      reads a key a second time only when the version asked is below the newest readable
-      version of a full list, so N can send one statement fewer than N-1. Under a scope
-      whose labels read label columns, N's statement counts the readable versions above
-      each version with a window function: it reads the same rows and bytes as N-1's,
-      returns the hidden versions above the 256th readable one too, and took about a
-      third more time on a page of 4,096 keys (measured in the change). The change stores
-      nothing, so a rollback needs no step.
+      `past_time.read_versions`, `past_time._holds`). N reads each key's versions at or
+      below the record time down to its 256th version the caller's labels admit, with
+      every hidden version above it and its value empty, and judges whether an answer is
+      `cut` by those readable versions alone. N-1 reads the newest 256 versions whatever
+      their labels. Where a key holds hidden versions among its newest 256, the builds
+      answer differently on a read by key, on `memory.list` and `memory.search` with a
+      time field, and on the reads of a run's served versions: about a world time N can
+      serve a readable version that N-1 leaves unread, where N-1 answers with no version
+      and a `cut` gap, and a key with fewer than 256 readable versions never answers `cut`
+      on N. `complete`, the gap counts and the coverage sentence can differ between builds
+      with them. A read by key holds the caller's identity when its newest version under
+      one of the namespace's names is readable, even below 256 or more hidden versions
+      under the other name, where N-1 finds no readable version, widens to the user's
+      other identities with `holders_at` and a second `versions_at`, and can answer with
+      another identity's version. A read of named versions reads a key a second time only
+      when the version asked is below the newest readable version of a full list, so N
+      sends one statement fewer for each version asked below a list N-1 judged full and N
+      does not. Under a scope whose labels read label columns, N's statement counts the
+      readable versions above each version with a window function: it reads the same rows
+      and bytes as N-1's, returns the hidden versions above the 256th readable one too,
+      and took about a quarter more time on a page of 4,096 keys (measured in the change).
+      It names at most 4,096 keys and fails past 1,048,576 rows, which N answers with the
+      422 of a request too broad, where N-1 returns at most 256 rows a key and never
+      refuses so. The change stores nothing, so a rollback needs no step.
       `tests/unit/test_past_time_list_hidden_keys.py` checks N's side; the mixed-version
       gate does not check this rule.
 

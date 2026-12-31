@@ -1331,7 +1331,7 @@ The other labelled tables follow the same placement:
   names the key for its life at the bound. The head check answers before the label check,
   so a read by key answers so, and that namespace counts the key so. Under a user erasure
   the fence drops such a key when a consolidation wrote a version of it, hidden or not,
-  judging every version at or below the bound, where a read by key judges its 256 newest
+  judging every version at or below the bound, where a read by key stops at its 256th readable one
   (`past_time.Head.consolidated`); that namespace drops it only for a readable one, so the
   page then counts the key in no gap where that namespace counts it. The statement runs
   with the query condition cache off, since it reads the rows the condition refuses to
@@ -1367,18 +1367,22 @@ The other labelled tables follow the same placement:
   (`past_time.bounds_and_heads`) and the identity a read by key widens to
   (`past_time.holders_at`) read the ones the condition leaves out too, since the guards
   judge the version that decides whatever the caller may read: the bytes read that
-  `Server-Timing` sums for such a key grow with its hidden versions by design. Their cap of
-  256 versions a key counts the versions the condition admits alone
-  (`past_time._versions_sql`): a key's versions are read down to its 256th readable one,
-  with every hidden version above it, so a hidden version neither takes the place of a
-  readable one nor fills the list. Whether a read is `cut`, and whether a read of named
+  `Server-Timing` sums for such a key grow with its hidden versions by design. The reads of
+  a key's versions (`past_time.versions_at`, and `past_time.versions_naming` for a read of
+  named versions) cap each key at 256 versions the condition admits: a key's versions are
+  read down to its 256th readable one, with every hidden version above it, so a hidden
+  version neither takes the place of a readable one nor fills the list. A hidden version
+  comes with its value, stored text and JSON text empty, since nothing serves it. Whether
+  a read is `cut`, whether the caller's identity holds the key, and whether a read of named
   versions reads a key again below a full list (`app.past_time.read_versions`), are judged
-  by the readable versions read alone. The rows such a statement returns, and the memory
-  it holds, grow with the hidden versions above that readable one. A read by
-  key at a past time widens past the caller's own identity when that identity's newest
-  version at the bound under each of the namespace's names is one the condition leaves out
-  (`past_time._holds`), as `past_time.holders_at` judges every other identity and as a
-  read with no time field falls back past a hidden head of its own. `namespace.rollback`
+  by the readable versions read alone. The rows such a statement returns grow with the
+  hidden versions above that readable one, up to 1,048,576 rows: 256 readable versions of
+  each of 4,096 keys, the most one statement names. A statement past that is refused with the 422
+  of a request too broad, so the refusal depends on hidden versions as the ceiling on rows
+  read does. A read by key at a past time widens past the caller's own identity when that
+  identity's newest version at the bound under each of the namespace's names is one the
+  condition leaves out (`past_time._holds`), as `past_time.holders_at` judges every other
+  identity and as a read with no time field falls back past a hidden head of its own. `namespace.rollback`
   is bounded by the oldest version of the namespace and the oldest of its derived shadow,
   each read by its own name with no label condition
   (`history.earliest_version_in_namespace`).

@@ -150,9 +150,9 @@ _VERSIONS_FROM = """
 # many at once
 WALK_KEYS_MAX = 4096
 # not a setting: the most rows one read of the versions returns under a label scope, the
-# versions the request may read of `WALK_KEYS_MAX` keys with full lists. A read past it
-# holds that many hidden versions above the lowest the walk reads, and is refused as too
-# broad rather than load them into this process.
+# versions the request may read of `WALK_KEYS_MAX` keys with full lists. Only hidden
+# versions above the lowest one the walk reads take a read past it, which is refused as
+# too broad rather than load them into this process.
 VERSION_ROWS_MAX = WALK_KEYS_MAX * VERSIONS_PER_KEY
 
 
@@ -331,9 +331,9 @@ class Head:
     expires_at: datetime | None
     created_at: datetime
     # A consolidation wrote a version of the key, hidden or not: every version at or
-    # below the bound, where a read by key judges its 256 newest. Only `heads_behind`'s
-    # list form reads it, for a key it counts for a hidden deciding version, whose versions
-    # its caller does not read, so the erasure fence judges them
+    # below the bound, where a read by key judges them down to the 256th it may read.
+    # Only `heads_behind`'s list form reads it, for a key it counts for a hidden deciding
+    # version, whose versions its caller does not read, so the erasure fence judges them
     # (`app.past_time.Fence.drops`). Under the fence a key it counts with no readable
     # history row keeps the judgement of a namespace without the hidden versions: it
     # carries False, so a hidden consolidated version does not drop it. False elsewhere,
@@ -1158,10 +1158,10 @@ async def heads_behind(
     page counts each of those as a read by key answers it and, but for the erasure fence,
     as that namespace counts it, and no such key is on the page. Each carries whether a
     consolidation wrote a version of it, hidden or not (`Head.consolidated`): every
-    version at or below the bound, where a read by key judges its 256 newest. Under a
-    user erasure the fence drops the key for it, where that namespace drops it only for a
-    readable one. A key with no readable history row carries no such flag, so under the
-    fence it keeps that namespace's judgement.
+    version at or below the bound, where a read by key judges them down to the 256th it
+    may read. Under a user erasure the fence drops the key for it, where that namespace
+    drops it only for a readable one. A key with no readable history row carries no such
+    flag, so under the fence it keeps that namespace's judgement.
 
     A deleted head is left out, and so are the keys of a user under an unfinished
     erasure (`_UNFENCED`). One statement, over the scope's range of the heads and of the
@@ -1225,9 +1225,10 @@ async def heads_behind(
         # Of the keys the naming statement leaves out where a namespace without the hidden
         # versions names them: `held`, the newest version the request may read, and
         # `consolidated`, whether a consolidation wrote a version, hidden or not, of every
-        # version at or below the bound, where a read by key judges its 256 newest. The
-        # settle window bounds only the heads of keys with no readable history row: a key
-        # named for its life at the bound counts whenever its head today was first written.
+        # version at or below the bound, where a read by key judges them down to the 256th
+        # it may read. The settle window bounds only the heads of keys with no readable
+        # history row: a key named for its life at the bound counts whenever its head
+        # today was first written.
         sql = f"""
         SELECT {_KEY_COLS}, newest, first_write, head_tombstoned_at, head_expires_at,
                namespace, label_set_id, actor, consolidated
