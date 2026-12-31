@@ -29947,6 +29947,36 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_erasure_receipt_counts.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1147. **A completed namespace or namespace-list erasure tells an org admin the counts of
+      the erased namespaces' own rows where the state its run recorded shows none could be
+      hidden** (no migration, no setting, no wire field; `count_readers.cut_for`,
+      `count_readers.NAMESPACE_STEPS`, `count_readers.NAMESPACE_STORES`,
+      `count_state.with_recorded`, `count_state.recorded_again`; the key `count_state` of
+      the ledger row's `detail`). N records, before a namespace or namespace-list
+      erasure's steps, whether the org may hold a labelled row, whether an erased name has
+      a mirror, and the erased names an org admin's own reach does not open by itself, and
+      the run of N that completes the saga records them again, stamped with its
+      completion time. For a completed saga whose state that run stamped, naming no
+      labelled row and no mirror, N answers `erasure.status` and `erasure.request` to an
+      org admin on its own token with no narrowed audience who reads each recorded name
+      with the rows and residue of the steps and stores of reach `scope` (and `platform`
+      for one who also wields `platform_admin`), the held documents and the owner notices'
+      documents; every other step `rows_affected` 0 with the note `withheld`, every other
+      store no `residue` or `rows`, `census` and `derived_outside_scope` null, and
+      `counts_withheld` true. Its `erasure.list` row keeps the residue, reversals and held
+      documents and answers `counts_withheld` false. A saga N-1 registered holds no state,
+      and one a run of N-1 completed holds none stamped with its completion time, since
+      N-1 keeps the `detail` it read: N answers both without counts, as rule 1146 says, for
+      as long as their rows are kept, and does the same for a state it could not record.
+      While both builds serve, N-1 answers every caller the counts, as rule 1146 says, and
+      ignores the key. N's dashboard and `loom` CLI show each count N tells and each store
+      left out as withheld; a dashboard N-1 served shows such a store as not counted. A
+      rollback needs no step: N-1 ignores the key, and a saga it completes tells N's org
+      admin no count.
+      `tests/unit/test_erasure_admin_counts.py` and
+      `tests/unit/test_erasure_count_readers.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

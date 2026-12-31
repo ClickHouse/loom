@@ -1252,8 +1252,9 @@ export interface ErasureListRow extends ErasureHoldFields {
   /** Rows tombstoned by this erasure that were later restored. Non-zero
    *  means "completed" status overstates what's actually erased. */
   reversals_count: number;
-  /** The row leaves the receipt's counts out, as `ErasureStatus.counts_withheld` says;
-   *  absent from a server a release behind. */
+  /** The row leaves the receipt's counts out, as `ErasureStatus.counts_withheld` says,
+   *  false where an org admin is told the scope counts; absent from a server a release
+   *  behind. */
   counts_withheld?: boolean;
   /** The request's ticket id; '' when none was given (absent from a server a release behind). */
   reference?: string;
@@ -1422,7 +1423,8 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
    *  absent from a server a release behind, which counts them. */
   counts_withheld?: boolean;
   /** Every store the saga reached, with what it left, each without `residue` and `rows`
-   *  where `counts_withheld` is true; `null` while it runs, without a complete census and
+   *  where `counts_withheld` is true, but for a store of the scope counts an org admin is
+   *  told; `null` while it runs, without a complete census and
    *  for a receipt written without it; `[]` for a withheld mirror receipt; absent from a
    *  server a release behind. */
   copies_reached?: CopyReached[] | null;
