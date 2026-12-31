@@ -53,6 +53,7 @@ from server.embedding import get_embedder
 from server.embedding.bound import bounded_embed
 from server.identity.app.request_scope import request_scope
 from server.knowledge.app import vector_index_read
+from server.llm.embedding_route import Reads
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app import past_time
 from server.memory.app.past_time import (
@@ -217,7 +218,10 @@ async def _query_vector(input: MemorySearchInput, embedder: Any) -> list[float] 
     if input.search_mode == "lexical":
         return None
     try:
-        return await bounded_embed(embedder, input.query)
+        # The search at another time reads the addressed namespace's history alone.
+        return await bounded_embed(
+            embedder, input.query, reads=Reads.of(input.org, (input.namespace,))
+        )
     except Exception as e:  # noqa: BLE001 — the words leg answers when the embedder cannot
         log.warning("past-time search: query embed failed, words leg only: %s", type(e).__name__)
         degradations.partial("embedder", "words_leg_only", e)
@@ -687,9 +691,10 @@ async def _private_hits(
     started_s: int,
 ) -> tuple[RankedRead, list[_Served]]:
     """The namespace's own rows of `ranked` the guards serve (`past_time.read_ranked`), as
-    hits in rank order. The legs rank rows of the history, so a key whose head the
-    history holds no row of is no candidate: the read counts each such key of the
-    search's scope among those left out (`past_time.heads_behind`)."""
+    hits in rank order. The legs rank rows of the history the request may read, so a key
+    whose history holds none of those is no candidate: the read counts each key of the
+    search's scope with a head it may read whose name's history holds none of those
+    among those left out (`past_time.heads_behind`)."""
     scores = {c.key: c.score for c in ranked.judged}
     # The cap of a search with no time field: none for a query that reads every row of
     # a key. It runs on the candidates the rule kept, before any text is read.

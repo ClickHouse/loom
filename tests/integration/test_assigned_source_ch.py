@@ -649,9 +649,7 @@ async def test_two_passes_retire_each_copy_once(worker_source_org: Any) -> None:
 def test_an_erasure_during_a_turn_ends_it_and_leaves_no_row(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
-    """Fails when a turn goes on uploading into a namespace whose erasure has started
-    (its next op is not answered CLAIM_LOST), or the erasure's census finds a row of
-    the namespace left."""
+    """The turn loses its claim when erasure retires the source. No row survives."""
     import hashlib
     import time
     from concurrent.futures import ThreadPoolExecutor
@@ -705,17 +703,30 @@ def test_an_erasure_during_a_turn_ends_it_and_leaves_no_row(
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         erasing = pool.submit(erase)
-        # The turn uploads on while the erasure starts. Its first step retires the
-        # source, and from then every op of the turn is refused; the refusal gives the
-        # turn's lease up, which that step waits for.
-        answers = []
-        while not erasing.done() and (not answers or answers[-1].status_code == 200):
-            answers.append(put(len(answers) + 1))
+        # The ledger may hold a write before the first step retires the source.
+        # Keep asking until the refusal that gives up the lease that step waits for.
+        n = 1
+        held = False
+        while not erasing.done():
+            answer = put(n)
+            if answer.status_code == 503:
+                detail = answer.json()["detail"]
+                assert detail["code"] == "BACKEND_UNAVAILABLE" and not detail["outcome_unknown"]
+                assert "waits for an unfinished erasure" in detail["message"]
+                held = True
+            elif answer.status_code == 200:
+                assert not held, "the turn resumed after erasure held its write"
+                assert answer.json()["status"] == "stored"
+                n += 1
+            else:
+                break
             time.sleep(0.5)  # inside the upload bucket's burst for the saga's whole run
+        else:
+            answer = put(n)
         erased = erasing.result(timeout=180)
-    lost = answers[-1] if answers[-1].status_code != 200 else put(999)
-    assert lost.status_code == 409 and lost.json()["detail"]["code"] == "CLAIM_LOST", lost.text
-    assert all(a.json()["status"] == "stored" for a in answers if a.status_code == 200)
+    assert answer.status_code == 409 and answer.json()["detail"]["code"] == "CLAIM_LOST", (
+        answer.text
+    )
     assert erased.status_code == 200, erased.text[:300]
     receipt = erased.json()
     assert receipt["status"] == "completed", receipt

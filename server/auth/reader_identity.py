@@ -187,7 +187,11 @@ _ROWS_MAX: Final = 128
 # verified account `accounts` matches, with its link's signed domain and issuer, and each
 # verified alias `aliases` matches, a row of its person with no password and no link; at
 # most `limit` rows. The outer SELECT carries the LIMIT: after a bare UNION ALL it binds its
-# last branch.
+# last branch. It takes in every account of the org, `loom.namespaces` being sorted by
+# `(org, namespace)`, and every org's SSO links twice: in the verified-email check
+# (`VERIFIED_EMAIL_SQL`) and in the join of the links, whose `org` filter prunes nothing,
+# `loom.sso_links` sorting by `email` first. So it is private work inside a request
+# (`resolve_reader`), and the request counts none of it.
 _CONTACT_ROWS_SQL: Final = """
 SELECT * FROM (
     SELECT n.namespace AS namespace, n.owner_email AS owner_email,
@@ -258,28 +262,32 @@ async def resolve_reader(org: str, subject: str, *, ch: Any = None) -> ReaderIde
     their person (`alias_rows.admitted`, a second statement only when an alias is found); a
     pending alias proves nothing. The person is the canonical subject, which an alias's
     address names too. Under Postgres from the registry's, the links' and the aliases'
-    heads."""
+    heads. Every read is private work inside a request, which counts none of it: the
+    contact rows take in every account of the org and every org's SSO links
+    (`_CONTACT_ROWS_SQL`), as the subject's canonical handle and the aliases' admission
+    take in every account (`aliases._rows`)."""
     from server.auth import alias_rows
     from server.auth.aliases import canonical_subject
-    from server.core.ch import get_client, own_write_reads
+    from server.core.ch import get_client, own_write_reads, uncounted_in_request
 
     if not org or not subject:
         return None
     ch = ch or get_client()
     with own_write_reads():
         canonical = await canonical_subject(org, subject, ch=ch)
-        if pg.enabled():
-            rows = await pg_sso_links.reader_rows(org, subject, canonical, _ROWS_MAX + 1)
-        else:
-            rows = await ch.query_all(
-                _READER_SQL,
-                params={
-                    "org": org,
-                    "sub": subject,
-                    "owner": canonical,
-                    "person": canonical.lower(),
-                },
-            )
+        with uncounted_in_request():  # `_CONTACT_ROWS_SQL`
+            if pg.enabled():
+                rows = await pg_sso_links.reader_rows(org, subject, canonical, _ROWS_MAX + 1)
+            else:
+                rows = await ch.query_all(
+                    _READER_SQL,
+                    params={
+                        "org": org,
+                        "sub": subject,
+                        "owner": canonical,
+                        "person": canonical.lower(),
+                    },
+                )
         if len(rows) > _ROWS_MAX:
             return None
         # An alias arm's row has no namespace: an account row always has one.
@@ -304,9 +312,10 @@ async def resolve_readers(
     answers as `resolve_reader` answers it: one with an address is read as the handle of
     the one verified account or tying alias that holds it, else as itself, with every
     account and tying alias of that handle. A subject past `_ROWS_MAX` rows, two accounts'
-    rows, or a read that reached its bound answers None. A failed read raises."""
+    rows, or a read that reached its bound answers None. Every read is private work inside
+    a request, as `resolve_reader` says. A failed read raises."""
     from server.auth import alias_rows
-    from server.core.ch import get_client, own_write_reads
+    from server.core.ch import get_client, own_write_reads, uncounted_in_request
 
     wanted = list(dict.fromkeys(s for s in subjects if s))
     if not org or not wanted:
@@ -317,11 +326,12 @@ async def resolve_readers(
         for part in [wanted] if pg.enabled() else ch_params.chunks(wanted):
             subs = sorted({s.lower() for s in part})
             cap = (_ROWS_MAX + 1) * len(subs)
-            if pg.enabled():
-                rows = await pg_sso_links.reader_rows_many(org, subs, cap)
-            else:
-                params = {"org": org, "subs": subs, "cap": cap}
-                rows = await ch.query_all(_READERS_SQL, params=params)
+            with uncounted_in_request():  # `_CONTACT_ROWS_SQL`
+                if pg.enabled():
+                    rows = await pg_sso_links.reader_rows_many(org, subs, cap)
+                else:
+                    params = {"org": org, "subs": subs, "cap": cap}
+                    rows = await ch.query_all(_READERS_SQL, params=params)
             if len(rows) >= cap:
                 out.update(dict.fromkeys(part))
                 continue

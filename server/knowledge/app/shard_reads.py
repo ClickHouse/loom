@@ -411,6 +411,7 @@ async def list_page(
             after=(entry.ns_id, after) if after is not None else None,
             limit=limit,
             window=window,
+            owned=content_directory.owned_keys(held, shard),
         )
         return await hedged(
             shard,
@@ -549,6 +550,7 @@ async def _narrow(
             start=start,
             inclusive=inclusive,
             limit=limit,
+            owned=content_directory.owned_keys(held, shard),
         )
         return await hedged(
             shard,

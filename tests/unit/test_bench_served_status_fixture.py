@@ -356,6 +356,7 @@ async def test_seed_writes_checks_and_records_a_copy(
         assert body["session_id"] == step.get("session_id", "-")
         assert body["namespace"] == register["namespace"]
         if op == "memory.set":
+            assert body["wait_for_verdict"] is True
             assert body["memory_key"] == step["key"]
             assert body["run_id"] == step.get("run_id", "-")
             assert body.get("proposed", False) == step.get("proposed", False)

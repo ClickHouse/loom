@@ -1,0 +1,230 @@
+"""Closing a pull request must only retire its own unfinished checks."""
+
+from __future__ import annotations
+
+import re
+from http.client import HTTPMessage
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
+
+import yaml
+
+from scripts.ops import pr_cleanup
+from tests.unit.workflow_expressions import expression_value
+
+ROOT = Path(__file__).resolve().parents[2]
+
+REPO = {"id": 10, "owner": {"login": "contributor"}}
+HEAD = {"repo": REPO, "ref": "fix/a&b", "sha": "abc"}
+CLOSED = {"number": 42, "state": "closed", "head": HEAD}
+RUN = {
+    "id": 1,
+    "event": "pull_request",
+    "status": "in_progress",
+    "conclusion": None,
+    "head_branch": HEAD["ref"],
+    "head_repository": REPO,
+    "head_sha": HEAD["sha"],
+    "pull_requests": [{"number": 42}],
+}
+
+
+class Github:
+    def __init__(self, *runs: dict[str, Any]) -> None:
+        self.runs = runs
+        self.prs = [CLOSED]
+        self.state = "closed"
+        self.lookups = 0
+        self.posts: list[str] = []
+        self.queries: list[dict[str, list[str]]] = []
+
+    def __call__(self, path: str, *, method: str = "GET") -> Any:
+        if method == "POST":
+            self.posts.append(path)
+            return None
+        query = parse_qs(urlsplit(path).query)
+        if path.startswith("actions/runs?"):
+            assert not self.posts
+            self.queries.append(query)
+            rows = [r for r in self.runs if "status" not in query or r["status"] in query["status"]]
+            start = (int(query["page"][0]) - 1) * 100
+            return {"workflow_runs": rows[start : start + 100]}
+        if path.startswith("pulls?"):
+            assert query["head"] == ["contributor:fix/a&b"]
+            return self.prs
+        assert path == "pulls/42"
+        self.lookups += 1
+        return {"state": self.state}
+
+
+def test_close_only_cancels_this_pull_requests_unfinished_checks() -> None:
+    api = Github(
+        RUN,
+        dict(RUN, id=2, event="dynamic", head_branch="refs/pull/42/head"),
+        dict(RUN, id=3, status="completed", conclusion="success"),
+        dict(RUN, id=4, pull_requests=[{"number": 43}]),
+        dict(RUN, id=5, pull_requests=[{"number": 42}, {"number": 43}]),
+        dict(RUN, id=6, event="dynamic", head_branch="refs/heads/main"),
+        dict(RUN, id=7, event="dynamic", head_branch="refs/pull/420/head"),
+        *(
+            dict(RUN, id=8, event=e)
+            for e in ("push", "workflow_dispatch", "pull_request_target", "schedule")
+        ),
+    )
+    pr_cleanup.cleanup(api, CLOSED)
+    assert api.queries == [{"head_sha": ["abc"], "page": ["1"], "per_page": ["100"]}]
+    assert api.posts == ["actions/runs/1/cancel", "actions/runs/2/cancel"]
+
+
+def test_unlinked_run_needs_one_matching_closed_head_with_no_open_sibling() -> None:
+    run = dict(RUN, pull_requests=[])
+    api = Github(run)
+    pr_cleanup.cleanup(api, CLOSED)
+    assert api.posts == ["actions/runs/1/cancel"]
+    for candidates in (
+        [],
+        [dict(CLOSED, head=dict(HEAD, repo={"id": 99}))],
+        [dict(CLOSED, head=dict(HEAD, sha="def"))],
+        [dict(CLOSED, head=dict(HEAD, ref="other"))],
+        [CLOSED, dict(CLOSED, number=43)],
+        [CLOSED, dict(CLOSED, state="open", number=43)],
+    ):
+        api = Github(run)
+        api.prs = candidates
+        pr_cleanup.cleanup(api, CLOSED)
+        assert not api.posts
+
+
+def test_sweep_includes_reruns_and_paginates_before_cancelling() -> None:
+    api = Github(
+        *([dict(RUN, event="push")] * 100),
+        dict(RUN, id=2, run_attempt=2),
+        dict(RUN, id=3, status="queued", pull_requests=[]),
+        dict(RUN, id=4, status="pending"),
+    )
+    pr_cleanup.cleanup(api, None)
+    assert set(api.posts) == {f"actions/runs/{i}/cancel" for i in (2, 3, 4)}
+
+
+def test_delayed_close_cannot_cancel_a_reopened_pull_request() -> None:
+    api = Github(RUN, dict(RUN, id=2, pull_requests=[]))
+    api.state = "open"
+    pr_cleanup.cleanup(api, CLOSED)
+    assert not api.posts
+    assert api.lookups == 1
+
+
+def test_reopen_while_cancelling_stops_later_cancellations() -> None:
+    api = Github(RUN, dict(RUN, id=2), dict(RUN, id=3))
+
+    def reopen(path: str, *, method: str = "GET") -> Any:
+        if method == "POST":
+            api.state = "open"
+        return api(path, method=method)
+
+    pr_cleanup.cleanup(reopen, CLOSED)
+    assert api.posts == ["actions/runs/1/cancel"]
+    assert api.lookups == 2
+
+
+def test_concurrent_completion_does_not_block_other_cancellations() -> None:
+    api = Github(RUN, dict(RUN, id=2))
+
+    def race(path: str, *, method: str = "GET") -> Any:
+        if path == "actions/runs/1/cancel":
+            raise HTTPError(path, 409, "completed", HTTPMessage(), None)
+        return api(path, method=method)
+
+    pr_cleanup.cleanup(race, CLOSED)
+    assert api.posts == ["actions/runs/2/cancel"]
+
+
+def test_cleanup_runs_only_the_trusted_script() -> None:
+    workflow = yaml.load(
+        (ROOT / ".github/workflows/pr-cleanup.yml").read_text(), Loader=yaml.BaseLoader
+    )
+    assert set(workflow["on"]) == {"pull_request_target", "schedule"}
+    assert workflow["on"]["pull_request_target"] == {"types": ["closed"]}
+    assert workflow["permissions"] == {}
+    job = workflow["jobs"]["cleanup"]
+    assert job["permissions"] == {"contents": "read", "actions": "write", "pull-requests": "read"}
+    checkout, execute = job["steps"]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert checkout["with"] == {
+        "ref": "refs/heads/main",
+        "sparse-checkout": "/scripts/ops/pr_cleanup.py",
+        "sparse-checkout-cone-mode": "false",
+        "persist-credentials": "false",
+    }
+    assert execute["run"] == "python3 -I scripts/ops/pr_cleanup.py"
+
+
+def test_edits_only_run_contract_checks_on_open_pull_requests() -> None:
+    workflow = yaml.load(
+        (ROOT / ".github/workflows/stable-contracts.yml").read_text(), Loader=yaml.BaseLoader
+    )
+    assert "edited" in workflow["on"]["pull_request"]["types"]
+    for state in ("open", "closed"):
+        event = SimpleNamespace(action="edited", pull_request=SimpleNamespace(state=state))
+        context = {"github.event": event}
+        for job in workflow["jobs"].values():
+            assert expression_value(job["if"], {"N": None, "C": context.__getitem__}) is (
+                state == "open"
+            )
+
+
+def _concurrency_group(workflow: dict[str, Any], event: str, prefix: str = "") -> str:
+    values = {
+        "github.workflow": workflow["name"],
+        "github.event": SimpleNamespace(number=42),
+        "github.event_name": event,
+        "github.ref": "refs/pull/42/merge" if event == "pull_request" else "refs/heads/main",
+        "github.sha": "abc",
+        "github.run_attempt": "1",
+        "inputs.prefix": prefix,
+        "inputs.dry_run": False,
+        "inputs.release": False,
+    }
+
+    def render(match: re.Match[str]) -> str:
+        return str(expression_value(match[1], {"N": None, "C": values.__getitem__}))
+
+    return re.sub(r"\${{(.*?)}}", render, workflow["concurrency"]["group"])
+
+
+def test_close_takes_every_pull_request_group_without_running_code() -> None:
+    directory = ROOT / ".github/workflows"
+    workflows = {
+        path.name: yaml.load(path.read_text(), Loader=yaml.BaseLoader)
+        for path in directory.glob("*.yml")
+    }
+    listener = workflows["pr-cleanup.yml"]
+    assert "concurrency" not in listener
+    assert "concurrency" in listener["jobs"]["cleanup"]
+    job = listener["jobs"]["retire"]
+    assert "needs" not in job and "concurrency" not in job
+    assert job["uses"] == "./.github/workflows/pr-retire.yml"
+    assert job["with"] == {"prefix": "${{ matrix.prefix }}"}
+    assert job["if"] == "github.event_name == 'pull_request_target' && github.run_attempt == '1'"
+    assert job["strategy"]["fail-fast"] == "false"
+    called = workflows["pr-retire.yml"]
+    assert set(called["on"]) == {"workflow_call"}
+    assert called["concurrency"]["cancel-in-progress"] == "true"
+    assert called["permissions"] == {}
+    assert list(called["jobs"]) == ["retire"]
+    assert called["jobs"]["retire"]["if"] == "github.event.action != 'closed'"
+    assert called["jobs"]["retire"]["steps"] == [{"run": "exit 1"}]
+    groups = [
+        _concurrency_group(called, "pull_request_target", prefix)
+        for prefix in job["strategy"]["matrix"]["prefix"]
+    ]
+    groups.append(_concurrency_group(workflows["ci-pr-closed.yml"], "pull_request_target"))
+    assert sorted(groups) == sorted(
+        _concurrency_group(w, "pull_request")
+        for w in workflows.values()
+        if "pull_request" in w["on"]
+    )
+    assert all("-refs/pull/42/merge" in group for group in groups)

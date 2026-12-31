@@ -684,8 +684,8 @@ def _leading(
     )
 
 
-# A read of a term's leading postings uses the key's order.
-_IN_ORDER = {"optimize_read_in_order": 1}
+# Read leading postings in key order without buffering past the branch limit.
+_IN_ORDER = {"optimize_read_in_order": 1, "read_in_order_use_buffering": 0}
 
 
 async def seed_scores(
