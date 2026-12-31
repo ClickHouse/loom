@@ -1223,6 +1223,16 @@ async def test_a_read_looks_for_a_value_that_holds_one_bracket_as_a_heading_is_c
             ["rate=5 limit cap", "limit > cap", "limit cap"],
             id="two closing brackets",
         ),
+        pytest.param(
+            "rate=5 > <h2>limit",
+            ["rate=5 h2limit", "<h2>limit", "h2limit", "limit"],
+            id="opening heading tag after the attributes",
+        ),
+        pytest.param(
+            "Home > Plans</h2>",
+            ["Home Plans/h2", "Home > Plans", "Home Plans"],
+            id="closing heading tag after a bracket of the value",
+        ),
     ],
 )
 def test_a_bracket_a_value_holds_as_written_adds_only_the_forms_the_cleaner_reads(
@@ -1230,10 +1240,11 @@ def test_a_bracket_a_value_holds_as_written_adds_only_the_forms_the_cleaner_read
 ) -> None:
     """Fails when a value that holds a bracket no heading is cleaned of gains a form
     with a bracket put before or after it that the cleaner does not read, or the text
-    after its `>` where neither `=` nor a quote nor the name of an inline tag stands
-    before that; or loses the form without its brackets, the form that keeps them
-    without the one emphasis or code mark before them, or the text after its `>` where
-    `=` stands before that."""
+    after its `>`, with or without the heading tag it ends with, where neither `=` nor
+    a quote nor the name of an inline tag stands before that; or loses the form without
+    its brackets, the form that keeps them without the one emphasis or code mark before
+    them, or the text after its `>` where `=` stands before that, as it stands and
+    without the heading tag it begins with."""
     assert list(field_masking._forms([stored])) == forms
 
 
