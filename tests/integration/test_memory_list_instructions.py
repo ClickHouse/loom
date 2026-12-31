@@ -12,8 +12,6 @@ import time
 import uuid
 from typing import Any
 
-import pytest
-
 from tests.integration._resources import unique_org
 from tests.integration.test_instructions import AGENT, _marker, _ok, _post, _Repo
 
@@ -72,27 +70,12 @@ def test_instruction_state_skips_undone_declines(
     assert _list(repo, ns, instruction_state="declined") == []
 
 
-# Five rules that say different things, so none is judged a duplicate of another and
+# Two rules that say different things, so neither is judged a duplicate of the other and
 # left out of a list.
 _RULES = {
     "conventions/commits": "Sign off every commit.",
-    "conventions/format": "Run the formatter before each commit.",
-    "conventions/migrations": "Number a migration and never edit one that shipped.",
-    "conventions/reviews": "Ask for a review before a merge.",
     "conventions/tests": "Write the failing test before the fix.",
 }
-
-
-def _sync_one_more(repo: _Repo, token: str, namespace: str, markers: list[str]) -> None:
-    """Sync `markers`, the last of which no earlier sync carried, until the answer counts
-    it: `present` counts the refs a call wrote, so the lines an earlier sync carried add
-    nothing to it, and under the Postgres memory authority the lookup reads ClickHouse's
-    copy of the memory, which can lag a write by seconds."""
-    for _ in range(30):
-        if repo.sync(token, [namespace], markers)["present"] == 1:
-            return
-        time.sleep(1)
-    pytest.fail("the marker never resolved")
 
 
 def test_a_poll_under_instruction_state_lists_what_a_sync_changed(
@@ -104,35 +87,30 @@ def test_a_poll_under_instruction_state_lists_what_a_sync_changed(
     org, ns = unique_org("list-poll"), f"app-{uuid.uuid4().hex[:6]}"
     repo = _Repo(control_plane_url, mint_test_token, org, uuid.uuid4().hex[:10])
     keys = sorted(_RULES)
-    markers = [_marker(repo.remember(ns, key, value=_RULES[key])) for key in keys]
+    # Each write waits for its verdict: one that landed on its row after the list below
+    # would move the namespace's version.
+    markers = [
+        _marker(repo.remember(ns, key, value=_RULES[key], wait_for_verdict=True)) for key in keys
+    ]
     writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"])
     repo.sync_until_present(writer, [ns], markers[:1])
     plain = {"org": org, "namespace": ns, "agent": AGENT}
     in_file = plain | {"instruction_state": "present"}
 
-    # A round: the list, a sync that carries one line more, the poll, then the same poll
-    # with no filter. A write's verdict can land on its row after the write answered and
-    # move the namespace's version, so a round whose last read is not `unchanged` proves
-    # nothing and the next one adds the next line.
-    for carried in range(2, len(keys) + 1):
-        listed = _ok(control_plane_url, repo.admin, "memory.list", in_file)
-        known = listed["namespace_version"]
-        assert sorted(_keys(listed["entries"])) == keys[: carried - 1]
-        _sync_one_more(repo, writer, ns, markers[:carried])
-        polled = in_file | {"known_version": known}
-        poll = _ok(control_plane_url, repo.admin, "memory.list", polled)
-        unfiltered = plain | {"known_version": known}
-        stood = _ok(control_plane_url, repo.admin, "memory.list", unfiltered)
-        if stood.get("unchanged"):
-            break
-        time.sleep(1)
-    else:
-        pytest.fail("the namespace's version moved in every round")
+    listed = _ok(control_plane_url, repo.admin, "memory.list", in_file)
+    known = listed["namespace_version"]
+    assert _keys(listed["entries"]) == keys[:1]
+    # The second line's ref is the one this sync writes.
+    repo.sync_until_present(writer, [ns], markers, written=1)
+    poll = _ok(control_plane_url, repo.admin, "memory.list", in_file | {"known_version": known})
+    stood = _ok(control_plane_url, repo.admin, "memory.list", plain | {"known_version": known})
+
     # The version stood from the list to the last read, across the sync and the poll.
-    assert stood["entries"] == [] and stood["namespace_version"] == known
+    assert stood.get("unchanged") and stood["entries"] == []
+    assert stood["namespace_version"] == known
     assert not poll.get("unchanged")
-    assert sorted(_keys(poll["entries"])) == keys[:carried]
-    assert (poll["total"], poll["namespace_version"]) == (carried, known)
+    assert sorted(_keys(poll["entries"])) == keys
+    assert (poll["total"], poll["namespace_version"]) == (2, known)
 
 
 def test_refs_ride_projected_entries(control_plane_url: str, mint_test_token: Any) -> None:

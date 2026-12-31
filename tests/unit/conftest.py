@@ -158,22 +158,18 @@ def every_row_read(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def list_counts_day(monkeypatch: pytest.MonkeyPatch) -> Iterator[datetime]:
-    """`memory.list` remembers no count yet and reads its clock at the time yielded, noon
-    of one UTC day. The key of a remembered count ends in the UTC day
-    (`query._list_counts_cache`), so a case that asserts a count is remembered, or read
-    again, takes this fixture: its lists fall on one day, and it moves the day itself by
-    setting `query.naive_utc_now` again. The remembered counts are emptied after the case
-    as before it."""
+def list_counts_day(monkeypatch: pytest.MonkeyPatch) -> datetime:
+    """`memory.list` reads its clock at the time returned, noon of one UTC day. The key of
+    a remembered count ends in the UTC day (`query._list_counts_cache`), so a case that
+    asserts a count is remembered, or read again, takes this fixture: its lists fall on
+    one day, and it moves the day itself by setting `query.naive_utc_now` again."""
     from datetime import datetime
 
     from server.memory.app import query
 
     noon = datetime(2031, 5, 1, 12)
-    query.reset_list_counts_cache()
     monkeypatch.setattr(query, "naive_utc_now", lambda: noon)
-    yield noon
-    query.reset_list_counts_cache()
+    return noon
 
 
 @pytest.fixture(autouse=True)

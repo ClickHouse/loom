@@ -286,8 +286,7 @@ _list_counts_cache: TtlCache[tuple[Any, ...], tuple[int, int]] = TtlCache(
 
 
 def reset_list_counts_cache() -> None:
-    """Tests. A unit case that asserts a count is remembered takes the `list_counts_day`
-    fixture, which calls this and holds the UTC day the key ends in."""
+    """Tests."""
     _list_counts_cache.clear()
 
 
