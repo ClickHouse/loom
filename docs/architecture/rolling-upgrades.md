@@ -34330,15 +34330,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `entity_read.readable_namespaces`, `use_guidance._readable_documents`,
       `decision_trust._reads`, `decision_trust._roles`,
       `event_ref_reads.out_of_date_slot`, `kept_count.kept_count`,
-      `code_refs.readable_repo_ids`, `namespace_lifecycle.reaches`, `binding._gated`,
-      `dupcheck_fanout._may_read_tracker`, `readable._gated`, `facet_reads.counts`,
-      `facet_reads.query`, `field_masking.refuse_hidden`,
-      `field_masking.refuse_classed_items`, `field_masking.masked_texts`,
-      `field_masking.mask_live_results`, `field_masking._page` and
-      `link_graph._markdown`). Rule 1278 keeps the marks of a page read's own checks
-      through private work; this rule keeps every mark noted inside these checks, the
-      gate's label step's among them, which any gate check notes when the caller's reach
-      on a label's namespace could not be read. On N, such a check marks the request
+      `code_refs.readable_repo_ids`, `namespace_lifecycle.reaches`, `binding._gated` and
+      `dupcheck_fanout._may_read_tracker`). Rule 1278 keeps the marks of a page read's own
+      checks through private work; this rule keeps every mark noted inside these checks,
+      the gate's label step's among them, which any gate check notes when the caller's
+      reach on a label's namespace could not be read. On N, such a check marks the request
       inside the private work a request with a mirror runs its page reads in, as it does
       outside it, when its namespace is one the caller is served or names, or when the
       answer already notes the same unverified check (`mark_namespaces_unverified`,
@@ -34349,16 +34345,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       repository read's for a grant it could not verify (`code_refs.readable_repo_ids`),
       and the mark of the label scope a session's writers' read builds
       (`conversations.deletable_sessions`). So such a list, search, inspect, pack, stack,
-      consolidation dry run, source inspect, synthesis or fresh read counts as the
-      server's failure in its ledger row's `status_class` (the deployment's event views).
-      N-1 drops those marks inside the private work and counts the request as answered. A
-      document's replacers and dependants keep the label step's mark on both builds,
-      through the `item_links_read.uncounted` block their read runs in. Both builds answer
-      the same body and write the same data rows; only the ledger row's `status_class`
-      differs by the replica while both serve. A rollback needs no step.
-      `tests/unit/test_gate_label_marks_kept.py` and
-      `tests/unit/test_gate_label_marks_kept_reads.py` check N's side; the mixed-version
-      gate does not check this rule.
+      consolidation dry run or source inspect counts as the server's failure in its ledger
+      row's `status_class` (the deployment's event views). N-1 drops those marks inside
+      the private work and counts the request as answered. A document's replacers and
+      dependants keep the label step's mark on both builds, through the
+      `item_links_read.uncounted` block their read runs in. Both builds answer the same
+      body and write the same data rows; only the ledger row's `status_class` differs by
+      the replica while both serve. A rollback needs no step.
+      `tests/unit/test_gate_label_marks_kept.py` checks N's side; the mixed-version gate
+      does not check this rule.
 
 1305. **A `memory.restore` tombstones a version under the other name that its caller is
       not served as private work** (no migration, no setting, no stored form, no wire
@@ -34380,6 +34375,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       person may change, an accepted fact beside a restored proposal). A rollback needs no
       step. `tests/unit/test_restore_labelled_key.py` checks N's side; the mixed-version
       gate does not check this rule.
+
+1306. **The checks of a read's named namespaces and of its field classes keep the label
+      step's mark through a mirror read's private work** (no migration, no setting, no
+      stored form, no wire field; `fail_closed.keeping_unverified` in `readable._gated`,
+      `facet_reads.counts`, `facet_reads.query`, `field_masking.refuse_hidden`,
+      `field_masking.refuse_classed_items`, `field_masking.masked_texts`,
+      `field_masking.mask_live_results`, `field_masking._page` and
+      `link_graph._markdown`). Rule 1304 keeps the gate's label step's mark at the checks
+      it names; N keeps it at these too: the checks of the namespaces a read names or
+      covers (`readable`) and the role checks that decide which field classes a read shows
+      of the namespaces the caller names, is served or may read (`field_access.held`,
+      through `field_masking.masking_for`). When one of them could not read the caller's
+      reach on a label's namespace inside the private work a request with a mirror runs
+      its page reads in, N marks the request, so such a search, pack, stack, synthesis or
+      fresh read counts as the server's failure in its ledger row's `status_class` (the
+      deployment's event views). N-1 drops that mark inside the private work and counts
+      the request as answered. While both builds serve, the same request counts as the
+      server's failure on an N replica and as answered on an N-1 replica, so the share of
+      such mirrored reads counted as server failures grows as N replicas take over; it
+      stays where it was in an org whose label reach is always read. Both builds answer
+      the same body and write the same data rows; only the ledger row's `status_class`
+      differs. A rollback needs no step. `tests/unit/test_gate_label_marks_kept_reads.py`
+      checks N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
