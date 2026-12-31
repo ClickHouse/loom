@@ -180,7 +180,7 @@ async def handle_remove(input: PersonRemoveInput) -> PersonRemoveOutput:
         out.grants_revoked = await _revoke_grants(org, names, actor)
         if own:
             erased = await namespace_purge.erase_namespaces(
-                org, own, requester=actor, external=True
+                org, own, requester=actor, external=True, answers_its_id=True
             )
             out.erasure_ids.append(_completed(erased.erasure_id, erased.status))
         if input.erase_rows:
@@ -370,9 +370,9 @@ async def _revoke_org_admin(org: str, rows: list[str], actor: str) -> bool:
 
 
 def _completed(erasure_id: str, status: str) -> str:
-    """`erasure_id`, once its saga completed. One that failed, or handed what was left to
-    recovery near its deadline, answers 503 before anything is released: the release
-    blanks the owner and the address its resumed steps read."""
+    """`erasure_id`, once its saga completed. One that failed, handed what was left to
+    recovery near its deadline, or could not write its row, answers 503 before anything is
+    released: the release blanks the owner and the address its resumed steps read."""
     if status != "completed":
         raise BackendUnavailableError(
             f"erasure {erasure_id} is {status}, so nothing was released: read it with "

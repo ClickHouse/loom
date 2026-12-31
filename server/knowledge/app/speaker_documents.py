@@ -70,7 +70,7 @@ from server.knowledge.store import sources as sources_store
 from server.knowledge.store import speaker_matches as store
 from server.knowledge.store.document_purge import PurgeResult
 from server.knowledge.store.documents import DocumentRow
-from server.knowledge.store.pg_documents import HeadMoved
+from server.knowledge.store.pg_documents import HeadMoved, HeadUnpublished
 from server.knowledge.store.speaker_matches import (
     IdentifiedId,
     LabelCount,
@@ -745,19 +745,37 @@ class SpeakerHeadsUnpublished(Exception):
         )
 
 
+class SpeakerDocumentsWrittenSince(Exception):
+    """A document of a namespace that a step records as gone or removes was written or
+    deleted after its removal read it. The removal's delete tombstones an address only
+    at the version the removal read, and under the Postgres authority the removal is
+    refused before any record over a head a write committed since its read, so nothing
+    is deleted there: the removal is asked again, reads the address again and decides
+    on what it reads there then."""
+
+    def __init__(self, namespace: str) -> None:
+        super().__init__(
+            f"a document of {quoted_name(namespace)} was written after its removal read "
+            "it; the removal is asked again and reads the address again"
+        )
+
+
 async def _funnel[T](org: str, ns: str, uris: Sequence[str], call: Awaitable[T]) -> T:
     """`call`, a write of the removal funnel for an erasure. The funnel's refusal over a
-    head ClickHouse does not hold at its version (`HeadUnpublished` or `HeadMoved`,
-    worded for the caller of a delete) is raised as `SpeakerHeadsUnpublished`, with the
-    documents of `uris` that have such a head counted (`unpublished_heads`), at least
-    the refused one."""
+    head ClickHouse does not hold at its version (`HeadUnpublished`) is raised as
+    `SpeakerHeadsUnpublished`, with the documents of `uris` that have such a head
+    counted (`unpublished_heads`), at least the refused one. Its refusal of an address
+    written after the removal read it (any other `HeadMoved`) is raised as
+    `SpeakerDocumentsWrittenSince`, with no read. Neither text names an address."""
     try:
         return await call
-    except HeadMoved as e:
+    except HeadUnpublished as e:
         waiting = 0
         for part in ch_params.chunks(sorted(uris)):
             waiting += len(await unpublished_heads(org, ns, part))
         raise SpeakerHeadsUnpublished(ns, max(waiting, 1)) from e
+    except HeadMoved as e:
+        raise SpeakerDocumentsWrittenSince(ns) from e
 
 
 @dataclass(frozen=True, slots=True)
@@ -1192,7 +1210,8 @@ async def remove_deleted(
     alone and answered in `moved`: the removal record names the head it finds, and the
     erasure's one record of the address would name what was written there since.
     `SpeakerHeadsUnpublished` when the funnel refuses the call over a head ClickHouse
-    does not hold at its version."""
+    does not hold at its version, `SpeakerDocumentsWrittenSince` when it refuses the call
+    for an address written after the removal read it."""
     if not docs:
         return document_removals.RemoveResult()
     return await _funnel(
@@ -1233,7 +1252,8 @@ async def purge_deleted(
     since kept. Records go `purged` and each address done gets a purged audit row; an
     address restored before its record joins `left` after a tombstone again, and
     `SpeakerHeadsUnpublished` is raised when the funnel refuses that tombstone over a
-    head ClickHouse does not hold at its version."""
+    head ClickHouse does not hold at its version, `SpeakerDocumentsWrittenSince` when it
+    refuses it for an address written after `tombstone_again` read it."""
     if not docs:
         return PurgeResult(done=[], left=[], statements=0)
     records = await document_removals.removed_records_of(org, ns, sorted(docs))
@@ -1390,7 +1410,8 @@ async def erase_derived(
     still the document this call read (`expected`; a revision gets a fresh doc_id), so one
     revised before the removal's own read is answered with them. `SpeakerHeadsUnpublished`
     when the funnel refuses a removal over a head ClickHouse does not hold at its
-    version."""
+    version, `SpeakerDocumentsWrittenSince` when it refuses one for an address written
+    after the removal read it."""
     if not revisions:
         return PurgeResult(done=[], left=[], statements=0), []
     facts = await document_state.head_facts(org, ns, sorted(revisions))

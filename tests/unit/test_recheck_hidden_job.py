@@ -321,6 +321,36 @@ def test_a_recheck_whose_job_row_is_gone_leaves_a_copy_numbered_one_past_the_liv
     assert len(world.documents) == 1
 
 
+def test_a_recheck_an_unfinished_erasure_holds_back_deletes_its_copy(
+    world: World,  # noqa: F811
+    copies: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a recheck whose row an unfinished erasure of the namespace held back
+    leaves the chunk version it copied, or waits as for an insert that may yet land: the
+    refusal is raised before the row is sent, so the copy is deleted, the published
+    version stays whole and the job retries."""
+    from server.core.errors import ErasureUnfinished
+
+    resets: list[tuple[str, str]] = []
+
+    async def reset(org: str, ns: str) -> None:
+        resets.append((org, ns))
+
+    monkeypatch.setattr(chunk_writes, "reset_after_erasure", reset)
+    before = _written_unchecked(world, HIDDEN_PAGE)
+    stored = len(world.chunks)
+    job_id = _recheck(world)
+    world.fail_document = ErasureUnfinished("held", whole_namespace=True)
+    assert _run(world, job_id) == "pending" and world.left_to_expire == 0
+    [(uri, version)] = world.deleted
+    assert uri == URI and version > before["version"]
+    assert len(world.chunks) == stored
+    assert {c["doc_version"] for c in world.chunks} == {before["version"]}
+    assert len(world.documents) == 1 and resets == [("o", "ns")]
+    assert world.job(job_id)["error_code"] == "retrying"  # type: ignore[index]
+
+
 @pytest.mark.parametrize(
     ("raised", "state", "outcome"),
     [

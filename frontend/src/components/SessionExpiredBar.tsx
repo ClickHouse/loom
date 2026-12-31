@@ -6,6 +6,7 @@ import { SSO_REQUEST_PATH } from "../lib/boot";
 // The cross-tab handler rides in this chunk: App fetches it as it loads, and the shell's
 // own chunk stays within its budget.
 export { tokenChangedElsewhere } from "../lib/tokenElsewhere";
+export { PendingRequestBanner } from "./PendingRequestBanner";
 
 /**
  * "Your session ended": the server refused the stored token mid-session. The page stays

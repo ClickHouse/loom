@@ -637,7 +637,9 @@ class LabelTooWideError(ValidationError):
     reads, the declared labels or the cited items (`limit` 1); `source_copy`, a source
     worker's copy, which is stored in its namespace, names one (`limit` 0); `record`, a
     typed record, which is stored in its namespace too, names a namespace or a person, or
-    removes a namespace its writer's memory row does not (`limit` 0). Not retryable."""
+    removes a namespace its writer's memory row does not, or a decision's or another kind's
+    row, stored beside its record, would be stored apart from its namespace (`limit` 0).
+    Not retryable."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str], limit: int, cause: str) -> None:
         super().__init__(
@@ -1446,9 +1448,10 @@ class MemoryMovedError(LoomServerError):
 
 
 class IdempotentConflictError(LoomServerError):
-    """409 — the idempotency key was sent before with another body: the write it keyed is
-    already recorded. Send a new key for a new write; the first body sent again with this
-    key replays that write's answer."""
+    """409 — the idempotency key was sent before with another body, or with the same body
+    for a person audience that resolves to another person or narrows the read otherwise:
+    the write it keyed is recorded. Send a new key for a new write; the first call sent
+    again for the audience it was answered for replays that write's answer."""
 
     code = "IDEMPOTENT_CONFLICT"
     status_code = 409
@@ -3031,7 +3034,7 @@ class BackendUnavailableError(LoomServerError):
 
     code = "BACKEND_UNAVAILABLE"
     status_code = 503
-    failure_dependency = "store"  # a background pass holds on it, charging no item
+    failure_dependency: str | None = "store"  # a background pass holds on it, charging no item
 
     def __init__(
         self,
@@ -3126,6 +3129,25 @@ class DerivationPendingError(BackendUnavailableError):
         self.extra["category"] = "configuration"
         # No resend passes, so the row's retry step does not apply.
         self.extra["next_step"] = RUN_INCOMPLETE_NEXT_STEP
+
+
+class ErasureUnfinished(BackendUnavailableError):
+    """503 `BACKEND_UNAVAILABLE`, retryable: an unfinished erasure may reach the rows a
+    write would store, so nothing was stored. Memory intake waits so
+    (`server.memory.store.refusals`), and so does a document, a working-memory block, a
+    context offload, and a conversation turn, its vector or its save, stored under a
+    namespace that an unfinished erasure of its target, of a list that names it, or of the
+    turn's own session may reach (`server.erasure.domain.stored_hold`). Raised before
+    anything is sent: the write was not tried and no store is down (no
+    `failure_dependency`), so a background writer holds back only that scope.
+    `whole_namespace` is false only when session erasures refuse it, which reach their own
+    sessions' rows: a send of the namespace's other sessions may land."""
+
+    failure_dependency = None  # the store answered: a background pass holds only that scope
+
+    def __init__(self, message: str = "", *, whole_namespace: bool = False) -> None:
+        super().__init__(message)
+        self.whole_namespace = whole_namespace
 
 
 class GovernanceOutboxUnavailable(BackendUnavailableError):

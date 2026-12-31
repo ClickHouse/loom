@@ -13,9 +13,10 @@ never counted."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import date
@@ -25,7 +26,7 @@ from server.auth.authz import row_reach
 from server.auth.machines import require_fleet_cached
 from server.auth.single_user import single_user_person
 from server.code.app.member_writes import admitted_as_code_member
-from server.core import label_scope, leases
+from server.core import audit_label, label_scope, leases
 from server.core.background import create_deferred_task
 from server.core.ch import get_client, sequential_reads
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
@@ -44,7 +45,7 @@ from server.core.hashing import sha256_value
 from server.core.ifc import copied_class
 from server.core.instances import fleet_at_cached
 from server.core.logging_config import request_id_var
-from server.core.naming import SENTINEL, is_shadow, named, target_of
+from server.core.naming import SENTINEL, is_shadow, key_names, named, target_of
 from server.core.read_envelope import NextCall
 from server.core.ttl_cache import TtlCache
 from server.identity.app import reviewers
@@ -91,7 +92,7 @@ from server.memory.domain.trust import row_content_sha256
 from server.memory.domain.worklist import CHANGE_REQUEST, Caller, Entry
 from server.memory.store import change_requests as store
 from server.memory.store import history, reads, refusals
-from server.memory.store.rows import MemoryRow
+from server.memory.store.rows import MemoryRow, key_in_namespace
 from server.observability import audit, invocation
 from server.operations.base import Role
 
@@ -167,8 +168,9 @@ async def _sendable(change: RefusedChange) -> bool:
     """Whether the caller can ask a person for `change`: an agent's call that the refusal
     answers (`protection.unanswered`); by a writer, which a member of a code namespace may not
     be; on a fleet that holds requests; for a memory it may read, stored in the namespace
-    itself, since a request finds none in the derived shadow; and with no text that a request
-    does not store: one written from a namespace that the memory's readers may not read
+    itself, since the call offered names the namespace the memory is stored under and no
+    caller sends a derived shadow's reserved name; and with no text that a request does not
+    store: one written from a namespace that the memory's readers may not read
     (`RefusedChange.apart`), one that is `high`, that the blacklist refuses, that was deleted
     or that UTF-8 cannot encode."""
     if not _agents_call() or protection.unanswered_now():
@@ -240,26 +242,54 @@ async def _readable(org: str, namespace: str) -> Callable[[Any], bool]:
 
 
 async def _head(org: str, namespace: str, memory_id: str) -> MemoryRow | None:
-    """The current head of `memory_id`, None for one the caller may not read."""
-    heads = await reads.heads_by_ids(org, namespace, [memory_id], strong=True)
-    head = heads.get(memory_id)
-    if head is None or not row_in_read_scope(request_scope(), head.user_id, head.session_id):
-        return None
-    return head
+    """The current shared head of `memory_id` the caller reads (`_shown_heads`), None for
+    one the caller may not read."""
+    return (await _shown_heads(org, namespace, [memory_id])).get(memory_id)
+
+
+async def _shown_heads(org: str, namespace: str, ids: Collection[str]) -> dict[str, MemoryRow]:
+    """The shared head of each of `ids` the caller reads (`_newest_readable`), read with
+    sequential consistency: the version a change is filed and decided against."""
+    found = await reads.settling_heads_by_ids(org, namespace, sorted(set(ids)), strong=True)
+    return _newest_readable(found, await _readable(org, namespace))
+
+
+def _newest_readable(
+    found: Mapping[str, list[MemoryRow]], readable: Callable[[Any], bool]
+) -> dict[str, MemoryRow]:
+    """The newest of each memory's shared heads (`reads.settling_heads_by_ids`) that
+    `readable` keeps, each noted for the request's audit rows (`audit_label.note`). A change
+    request is filed, shown and decided on the version every reader is served, never on a
+    person's kept version, and an older shared head under the other name of the
+    namespace's key stands in for a newer one the caller does not read."""
+    shown: dict[str, MemoryRow] = {}
+    for mid, heads in found.items():
+        head = next((h for h in heads if readable(h)), None)
+        if head is not None:
+            audit_label.note(head)
+            shown[mid] = head
+    return shown
 
 
 async def _head_at_key(org: str, namespace: str, memory_key: str) -> MemoryRow | None:
     """The head the caller may read at `memory_key`: of several, the one that is pinned or
     protected. 409 AMBIGUOUS_KEY when more than one is."""
     from server.memory.api.models_crud import MemoryUpdateInput
-    from server.memory.app.update import ambiguous_key, live_rows_for_key
+    from server.memory.app.update import ambiguous_key, candidate_key, live_rows_for_key
 
     asked = MemoryUpdateInput(org=org, namespace=namespace, memory_key=memory_key)
     rows = await live_rows_for_key(asked, get_client())
     ids = [str(r["memory_id"]) for r in rows]
-    heads = await reads.heads_by_ids(org, namespace, ids, strong=True)
-    readable = await _readable(org, namespace)
-    held = [head for head in heads.values() if readable(head)]
+    shown = await _shown_heads(org, namespace, ids)
+    # A request follows the ID. Do not file it for another copy after a restore.
+    candidates = {
+        (str(row["memory_id"]), row["namespace"], candidate_key(row, memory_key)) for row in rows
+    }
+    held = [
+        head
+        for mid, head in shown.items()
+        if (mid, head.namespace, key_in_namespace(head)) in candidates
+    ]
     guarded = [head for head in held if _guarded(head)]
     if len(guarded) > 1:
         raise ambiguous_key(
@@ -278,12 +308,22 @@ def _guarded(head: MemoryRow) -> bool:
 
 
 async def _bases(
-    org: str, namespace: str, wanted: Sequence[tuple[str, str, int]]
+    org: str, namespace: str, wanted: Collection[tuple[str, int]]
 ) -> dict[tuple[str, int], MemoryRow]:
-    """The stored versions of each (memory id, key, version), by id and version."""
-    pairs = sorted({(key, version) for _, key, version in wanted})
-    rows = await history.fetch_version_rows(org, namespace, pairs)
-    return {(str(r.memory_id), int(r.version)): r for r in rows}
+    """The stored shared versions of each (key, version) of `wanted`, by memory id and
+    version, under each name of the namespace's key (`naming.key_names`): a version written
+    before a labelled write moved the memory is stored under the name it held then. A kept
+    version (`label_scope.holds_kept`) is left out: a change is judged on the shared side."""
+    held = sorted(set(wanted))
+    found = await asyncio.gather(
+        *(history.fetch_version_rows(org, name, held) for name in key_names(namespace))
+    )
+    return {
+        (str(r.memory_id), int(r.version)): r
+        for rows in found
+        for r in rows
+        if not label_scope.holds_kept(r.input_namespaces)
+    }
 
 
 # ---------------------------------------------------------------- the open changes
@@ -291,11 +331,13 @@ async def _bases(
 
 async def _open_changes(
     org: str, namespace: str, *, memory_id: str = ""
-) -> tuple[list[Group], dict[str, MemoryRow]]:
-    """The changes that wait, newest first, and the current head of each memory named,
-    whoever may read it. Every page is read: settled ones never hide an open one."""
+) -> tuple[list[Group], dict[str, list[MemoryRow]]]:
+    """The changes that wait, newest first, and the shared heads of each memory named under
+    each name of the namespace's key, whoever may read them, newest first
+    (`reads.settling_heads_by_ids`). Every page is read: settled ones never hide an open
+    one."""
     waiting: list[Group] = []
-    heads: dict[str, MemoryRow] = {}
+    heads: dict[str, list[MemoryRow]] = {}
     after: Group | None = None
     while True:
         page = await store.open_page(org, namespace, after=after, memory_id=memory_id)
@@ -309,25 +351,33 @@ async def _open_changes(
 
 
 async def _settled(
-    org: str, namespace: str, groups: Collection[Group], heads: dict[str, MemoryRow]
+    org: str, namespace: str, groups: Collection[Group], heads: dict[str, list[MemoryRow]]
 ) -> set[Group]:
-    """The changes of `groups` that their memories settled. `heads` holds the current heads
-    read so far, and gains those of `groups`."""
+    """The changes of `groups` that their memories settled, each judged by its memory's
+    one shared head under the names of the namespace's key, whoever may read it, so a
+    change is closed for every caller at once and a person's kept version settles none. A
+    memory with a shared head under each name (a labelled write whose retirement of the
+    other version failed) settles none of its changes: the caller who does not read the
+    newer head is served the older one, which the change may still be asked of. `heads`
+    holds the heads read so far, and gains those of `groups`."""
     ids = {g.memory_id for g in groups}
-    heads |= await reads.heads_by_ids_for_write(org, namespace, sorted(ids - heads.keys()))
-    based = [
-        (g.memory_id, heads[g.memory_id].memory_key, g.base_version)
+    heads |= await reads.settling_heads_by_ids(org, namespace, sorted(ids - heads.keys()))
+    split = {mid for mid, found in heads.items() if len(found) > 1}
+    newest = {mid: found[0] for mid, found in heads.items() if mid not in split}
+    based = {
+        (newest[g.memory_id].memory_key, g.base_version)
         for g in groups
-        if g.action in NEEDS_BASE and g.memory_id in heads
-    ]
+        if g.action in NEEDS_BASE and g.memory_id in newest
+    }
     bases = await _bases(org, namespace, based) if based else {}
     return {
         g
         for g in groups
-        if is_settled(
+        if g.memory_id not in split
+        and is_settled(
             g.action,
             g.value_sha256,
-            heads.get(g.memory_id),
+            newest.get(g.memory_id),
             bases.get((g.memory_id, g.base_version)),
         )
     }
@@ -355,10 +405,10 @@ async def open_total(org: str, namespace: str) -> int:
 
 
 async def _cards(org: str, namespace: str) -> list[Card]:
-    """The cards of the memories the caller may read, the one asked about last first."""
+    """The cards of the memories the caller may read, the one asked about last first, each
+    shown by its newest shared head the caller reads (`_newest_readable`)."""
     waiting, heads = await _open_changes(org, namespace)
-    readable = await _readable(org, namespace)
-    return cards(waiting, {mid: head for mid, head in heads.items() if readable(head)})
+    return cards(waiting, _newest_readable(heads, await _readable(org, namespace)))
 
 
 # ---------------------------------------------------------------- memory.suggest_change
@@ -433,7 +483,7 @@ async def _base_read(input: SuggestChangeInput, head: MemoryRow) -> MemoryRow | 
     if version in (0, int(head.version)):
         return head
     mid = str(head.memory_id)
-    bases = await _bases(input.org, input.namespace, [(mid, head.memory_key, version)])
+    bases = await _bases(input.org, input.namespace, [(head.memory_key, version)])
     return bases.get((mid, version))
 
 

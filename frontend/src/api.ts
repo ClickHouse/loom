@@ -1319,7 +1319,9 @@ export interface MemoryById
   content_sha256?: string;
   memory_id: string;
   memory_type?: string | null;
+  version_text?: string | null;
   review_text?: { outcome: string; reasoning: string; alternatives: string[] };
+  review_record_version?: string;
   namespace: string;
   /** The identity that holds the row under its key; a read by key names all three. */
   agent?: string;
@@ -1575,6 +1577,8 @@ export interface ClaimReleaseResponse {
 }
 
 export interface MyNamespaceEntry {
+  /** Known from namespace.get when checking a link under a replacement token. */
+  restricted?: boolean;
   namespace: string;
   role: "viewer" | "writer" | "admin" | "jwt";
   /** The role the token holds there, as the server's gate answers it: on a `jwt` row, and on
@@ -1631,6 +1635,14 @@ export interface CompletableEntry {
 export type MineRows = MyNamespaceEntry[] & {
   completes_registration?: CompletableEntry[];
   token_roles_read?: boolean;
+  /** Denials already confirmed in this tab when a later list could not check roles. */
+  denied?: ReadonlySet<string>;
+  /** A new direct grant on a previously restricted namespace limits any broader claim. */
+  grantOnly?: ReadonlySet<string>;
+  /** Held restrictions while a replacement sign-in still needs its membership list. */
+  listUnread?: boolean;
+  /** A previously refused link whose new grant could not be verified yet. */
+  reachUnread?: string;
 };
 
 /** POST /v1/namespace.mark_seen: the caller's visit to `namespace`, which takes it up:

@@ -77,6 +77,17 @@ export function duplicateLabels(groups: MemoryDuplicateCluster[]) {
   };
 }
 
+/** A restore can keep an ID under several writers. A second holder may be outside the list. */
+export function ambiguousIds(group: MemoryDuplicateCluster) {
+  const shared = new Set(group.ambiguous_ids);
+  const seen = new Set([group.canonical_id]);
+  for (const { memory_id } of group.duplicates) {
+    if (seen.has(memory_id)) shared.add(memory_id);
+    seen.add(memory_id);
+  }
+  return [...shared];
+}
+
 export function DuplicateReview({
   scope,
   groups: loaded,
@@ -98,7 +109,13 @@ export function DuplicateReview({
   const mounted = useMounted();
   const eligible = groups.filter(
     (g) =>
-      g.bulk_revision && g.canonical_id && g.canonical_key && g.dup_count > 0 && g.dup_count === g.duplicates.length,
+      g.bulk_revision &&
+      g.canonical_id &&
+      g.canonical_key &&
+      g.dup_count > 0 &&
+      g.dup_count === g.duplicates.length &&
+      !ambiguousIds(g).length &&
+      g.duplicates.every((d) => d.pair_revision !== ""),
   );
   const identify = duplicateLabels(open ? groups : []);
   const choices = eligible.map((group) => ({ group, choice: plan(group, policy) }));
@@ -110,11 +127,12 @@ export function DuplicateReview({
   const removed = selected.flatMap((p) => p.remove);
   const resting = useRestingOn(scope, open ? removed.map((m) => m.memory_key) : []);
   const busy = progress !== null;
+  if (groups.every((g) => ambiguousIds(g).length > 0)) return null;
   if (!eligible.length)
     return (
       <p className="text-sm text-text-muted">
-        These groups need individual review. Bulk cleanup skips incomplete groups, linked redirects, and protected or
-        time-limited memories.
+        No group is ready for bulk cleanup. Check each group for shared IDs, missing copies, linked redirects, or
+        protected or time-limited memories.
       </p>
     );
 
@@ -137,7 +155,14 @@ export function DuplicateReview({
     let firstError: unknown;
     const results = await inTurn(selected, 3, async ({ group, keep }) => {
       const now = current.get(group.canonical_id);
-      if (now?.bulk_revision !== group.bulk_revision || now?.dup_count !== group.dup_count) return false;
+      if (
+        !now ||
+        now.bulk_revision !== group.bulk_revision ||
+        now.dup_count !== group.dup_count ||
+        ambiguousIds(now).length ||
+        now.duplicates.some((d) => d.pair_revision === "")
+      )
+        return false;
       try {
         // The other copies name the original. Promote its replacement only after
         // every sibling is gone, or a failed decision would orphan those siblings.
@@ -213,8 +238,9 @@ export function DuplicateReview({
         />
         {eligible.length < groups.length && (
           <p className="text-sm text-text-muted">
-            {groups.length - eligible.length} left for individual review. Bulk cleanup skips incomplete groups, linked
-            redirects, and protected or time-limited memories.
+            {groups.length - eligible.length} {groups.length - eligible.length === 1 ? "group" : "groups"} excluded from
+            bulk cleanup. Loom skips groups with shared IDs, incomplete groups, linked redirects, and protected or
+            time-limited memories.
           </p>
         )}
         {skipped.length > 0 && (

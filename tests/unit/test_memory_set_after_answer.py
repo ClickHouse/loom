@@ -49,6 +49,7 @@ from tests.unit.test_memory_set_verdict import (
     _Embedder,
     _existing_row,
     _input,
+    _kept_version,
     _peer,
     _wire,
 )
@@ -499,6 +500,24 @@ async def test_a_failure_after_the_insert_still_judges_the_stored_row(
     assert _tables(ch) == ["loom.memory", "loom.memory_embeddings"]
     assert len(calls.check) == 1
     assert outcomes == ["error"]
+
+
+@pytest.mark.asyncio
+async def test_a_late_merge_bumps_the_shared_row_when_the_writer_holds_a_kept_version_of_it(
+    monkeypatch,
+) -> None:
+    """The row, stored in the namespace, merged into the shared row after the answer, and
+    the read of its canonical answers the writer's kept version of it. Fails when the
+    evidence takes the name of that read: the kept version would be reinforced by a write
+    that restated the shared row."""
+    ch, calls = _wire(monkeypatch, _duplicate("merge"))
+    _heads(monkeypatch, ch, _kept_version())
+    marks = _judged(monkeypatch)
+    await write_mod.handle_memory_set(_new())
+    await _steps_ran()
+    assert len(marks) == 1
+    bumps = [(u["namespace"], u["memory_id"], u["event_type"]) for u in calls.usage]
+    assert bumps == [("personal", _PEER_ID, "evidence")]
 
 
 @pytest.mark.asyncio
@@ -1009,7 +1028,7 @@ def _stored_beside_a_peer(monkeypatch, ch: Any) -> Any:
         return row
 
     async def query_all(sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
-        if "SELECT DISTINCT agent, user_id, session_id, memory_key" in sql:
+        if "SELECT DISTINCT namespace, agent, user_id, session_id, memory_key" in sql:
             return [row for row in ch.heads.values() if row["memory_id"] in params["ids"]]
         if "FROM loom.memory_embeddings FINAL" in sql:
             newest = {identity_key(d): d for d in sorted(_documents(ch), key=_version)}

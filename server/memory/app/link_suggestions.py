@@ -149,8 +149,10 @@ async def heads_in_scope(
 ) -> dict[str, MemoryRow]:
     """The live head of each of `ids` inside `scope`, by id. A suggestion names its ends by
     id, so another identity's row at the same key never answers for one. A deleted row, a
-    row no longer the head of its key and a row outside `scope` are absent."""
-    heads = await reads.heads_by_ids(org, namespace, sorted(set(ids)), strong=strong)
+    row no longer the head of its key, a row outside `scope` and a row stored in the
+    derived shadow are absent: an accept writes the namespace's own rows
+    (`kind_records.adopt_kinds`, the links)."""
+    heads = await reads.own_heads_by_ids(org, namespace, sorted(set(ids)), strong=strong)
     return {
         mid: head
         for mid, head in heads.items()

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import time
 from collections.abc import AsyncIterator, Coroutine, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -30,6 +31,20 @@ class Take:
     jitter: bool
 
 
+class _Lease:
+    """What `leases._claim_block` uses of a lease: the names of one take of `fake`."""
+
+    def __init__(self, fake: FakeLeases, names: list[str]) -> None:
+        self.name, self.renewed_at = names[0], time.monotonic()
+        self._fake, self._names = fake, names
+
+    def let_expire(self) -> None:
+        self._fake.busy.update(self._names)
+
+    async def release(self) -> None:
+        """The take's own exit releases the names."""
+
+
 @dataclass
 class FakeLeases:
     # Every take, in order.
@@ -42,6 +57,9 @@ class FakeLeases:
     down: bool = False
     # How many releases ran.
     released: int = 0
+    # With a value, each block is the real one of a claim of this TTL (`leases._claim_block`):
+    # it is cut off at its share of it, and a send without an answer keeps the names busy.
+    real_ttl_s: float | None = None
 
     @classmethod
     def install(cls, monkeypatch: pytest.MonkeyPatch, *, heads: bool = True) -> FakeLeases:
@@ -78,7 +96,14 @@ class FakeLeases:
             return
         self.held.update(ordered)
         try:
-            yield True
+            if self.real_ttl_s is None:
+                yield True
+            else:
+                lease: Any = _Lease(self, ordered)
+                async with leases._claim_block(
+                    [lease], ordered[0], ttl_s=self.real_ttl_s, settle_writes=settle_writes
+                ):
+                    yield True
         finally:
             self.held.difference_update(ordered)
             self.released += 1

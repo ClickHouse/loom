@@ -7,13 +7,7 @@ import sys
 from collections.abc import Iterator
 from functools import cache
 
-from server.core.ascii_case import (
-    DOTTED_CAPITAL_I,
-    DOTTED_I,
-    KELVIN_SIGN,
-    ascii_lower,
-    translation,
-)
+from server.core.ascii_case import DOTTED_I, KELVIN_SIGN, ascii_lower, translation
 
 
 def _code_points() -> Iterator[str]:
@@ -47,7 +41,7 @@ def _reads(text: str, name: str) -> bool:
         return ascii_lower(text) == name
     source, target, spelling = lowered
     assert len(set(source)) == len(source) == len(target), name
-    fold = ascii_lower(text).replace(DOTTED_CAPITAL_I, DOTTED_I)
+    fold = ascii_lower(text).replace("\u0130", DOTTED_I)
     return fold.translate(str.maketrans(source, target)) == spelling
 
 
@@ -83,8 +77,9 @@ def test_every_text_that_lowers_to_a_name_is_read_for_it() -> None:
 def test_a_text_is_read_for_a_name_only_when_it_lowers_to_the_name_or_its_other_sigma() -> None:
     """A text is read for a name exactly when it lowers to the name, or to the name with
     a sigma in its other form: checked for each character of a name replaced by every
-    character with a lower case of its own, the Kelvin sign and `İ` among them. A
-    character LIKE reads as a wildcard stands only for itself."""
+    character with a lower case of its own, the Kelvin sign and `İ` among them, and by
+    `%`, `_` and a backslash, which the statement compares as it does any other
+    character: each is read only where the name holds it."""
     names = ("lee", "kim", "\u00e5sa", "\u01c6ak", "иван", "i\u0307nce", "ince", "οδός")
     names += ("σίσυφος", "\U00010428\U00010429", "é%b_c\\d@x.io")
     for name in names:
@@ -102,6 +97,6 @@ def test_a_name_in_lower_case_holds_no_capital() -> None:
     """What the translation rests on: `İ` is the one character `str.lower()` turns into
     more than one, and a lowered character lowers to itself, so no character of a name in
     lower case is a capital a translation would change."""
-    assert [c for c in _code_points() if len(c.lower()) != 1] == [DOTTED_CAPITAL_I]
-    assert DOTTED_CAPITAL_I.lower() == DOTTED_I
+    assert [c for c in _code_points() if len(c.lower()) != 1] == ["\u0130"]
+    assert "\u0130".lower() == DOTTED_I
     assert all(c.lower().lower() == c.lower() for c in _code_points())

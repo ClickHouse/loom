@@ -6,10 +6,11 @@ from __future__ import annotations
 import operator
 from typing import Annotated
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import Applied, AudienceEcho, AudienceInput
+from server.memory.domain.labels import LabelSet
 from server.memory.domain.okf_evidence import IMPORT_MAX_ITEMS
 from server.operations.arguments import PerItemInput
 from server.operations.base import LEDGER_WITHHELD
@@ -139,6 +140,9 @@ class MemoryImportEvidenceInput(BaseModel):
     # Stamped into memory_chunks.source_url when the chunk carries none. A source that
     # does not start with `okf:`, as `okf:<file>` does, is stored behind `okf:`.
     source_trace: str = Field(default="okf:import", max_length=512)
+    # The label the call's chunks were stored under, for its audit row; None when it
+    # computed none (no chunk to write).
+    _label: LabelSet | None = PrivateAttr(default=None)
 
 
 class MemoryImportEvidenceOutput(BaseModel):

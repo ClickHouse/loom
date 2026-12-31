@@ -224,6 +224,8 @@ class DecisionClient:
         action: Literal["confirm", "correct", "reject", "withdraw", "accept", "decline"],
         *,
         if_match_sha256: str = "",
+        if_version: int | str | None = None,
+        if_record_version: str | None = None,
         outcome: str | None = None,
         reasoning: str | None = None,
         alternatives: Sequence[str] | None = None,
@@ -240,7 +242,10 @@ class DecisionClient:
         Only a person reviews; a service account's confirm is recorded as checked by a
         process. `confirm`, `correct`, `reject` and `accept` name the `content_sha256` you
         read (`memory.get_by_id`) in `if_match_sha256` and are refused with 409 when the
-        text changed since. Writers of the decision's namespace confirm any decision; a
+        text changed since. Read with `include_review_text=True`. Send `version_text` as
+        `if_version` and `review_record_version` as `if_record_version` to catch a new
+        owner or due date even when only the record changed.
+        Writers of the decision's namespace confirm any decision; a
         person who took part in the item it was mined from, matched by a verified email, a
         verified alias or a person key, confirms with read access. A confirm also confirms
         the owner and decision maker it names.
@@ -277,6 +282,10 @@ class DecisionClient:
         }
         if if_match_sha256:
             payload["if_match_sha256"] = if_match_sha256
+        if if_version is not None:
+            payload["if_version"] = if_version
+        if if_record_version is not None:
+            payload["if_record_version"] = if_record_version
         if proposed_revision_id:
             payload["proposed_revision_id"] = proposed_revision_id
         given = {

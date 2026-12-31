@@ -4059,6 +4059,7 @@ def test_a_chunk_at_the_longest_bundle_path_is_sent_and_built_into_its_row_whole
     call for it or builds its row with another value: the field has no length bound of
     its own."""
     from server.memory.app.evidence_transfer import _chunk_row
+    from server.memory.domain.labels import LabelSet
 
     file = "/".join(["evidence", *(["d" * 255] * 15), "f" * 243 + ".md"])
     assert len(file) == 4095
@@ -4075,7 +4076,8 @@ def test_a_chunk_at_the_longest_bundle_path_is_sent_and_built_into_its_row_whole
     totals = asyncio.run(run)
     assert (totals["chunks_written"], totals["failed"]) == (1, 0)
     taken = OPERATIONS_BY_NAME["memory.import_evidence"].input_model.model_validate(sent[0])
-    row = _chunk_row(taken, taken.chunks[0], None, "fake-embed", _NOW)
+    unlabelled = LabelSet((), (), "bot", "agent", declaration="implicit")
+    row = _chunk_row(taken, taken.chunks[0], None, unlabelled, "fake-embed", _NOW)
     assert row["source_url"] == f"okf:{file}"
 
 
