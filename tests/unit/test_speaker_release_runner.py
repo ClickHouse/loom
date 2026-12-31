@@ -980,7 +980,7 @@ async def test_a_release_whose_removal_is_refused_fails_its_call_and_every_row_o
     assert OTHER not in warning.getMessage() and PLANNING not in warning.getMessage()
     assert world.gone[(NS, OTHER)] == said
     assert not [c for c in world.calls if c.startswith("purge_deleted:")]
-    # The removal record is written by the call into the funnel that is not refused.
+    # `remove_deleted` writes the removal record: none exists where it is refused.
     assert ((NS, OTHER) in world.privacy) == (call == "purge_deleted")
     run = await hold_waits._run_groups(ORG, NS, groups, None)
     assert not run.left and dict(run.finished) == {"speaker": rows}
