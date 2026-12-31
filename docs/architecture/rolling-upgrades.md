@@ -33485,6 +33485,40 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_compliance_window.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1273. **A labelled hit that a search annotates, a session start lists or `memory.ask` grounds
+      takes its code state from its own row's links in the derived shadow** (no migration,
+      no setting, no stored form, no wire field; `code_link_reads._identity` names the hit's
+      row by the namespace it is stored under, and a labelled memory takes its target's
+      `code_change_policy`). N reads a labelled hit's links and head at the identity of its
+      row in `<namespace>~derived`, where the link worker writes them: the hit carries its
+      `code_state`, `code_changed_since`, `code_rev` and `code_moved`, a search or a session
+      start leaves it out when its code is all gone (unless the target's policy is `flag` or
+      a person holds it) and ranks it lower when its code changed, and `memory.ask` names
+      it in its staleness note. N-1 reads them under the target's name: a labelled hit shows
+      no code state, or that of the target's row at the same identity (the shared version
+      beside a person's kept one), whose links can leave it out or rank it lower. While both
+      builds serve, one search can answer either way by the replica it reaches, and a later
+      page carries the code state of the build that read its first page. A rollback needs no
+      step. `tests/unit/test_memory_code_links.py`, `tests/unit/test_memory_code_staleness.py`
+      and `tests/unit/test_code_link_heads_store_figures.py` check N's side; the
+      mixed-version gate does not check this rule.
+
+1274. **A document rule resolves its address under the caller's label scope** (no
+      migration, no setting, no wire field; no stored row changes shape;
+      `source_set_rules._resolve_documents`, `sources.document_addresses_in`). Of a
+      source whose copies live in its namespace, `knowledge.source.set_rules` on N
+      resolves each `document` rule's address under the caller's label scope, its store
+      figures held back: a copy whose newest row carries a removal entry the caller does
+      not hold is refused as `unknown_document`, as an address that holds nothing, and is
+      neither counted, sampled nor deleted. N-1 resolves every copy: it previews, writes
+      such a rule and deletes the copy at once. So while both serve, the same call can be
+      refused on N and answered on N-1, and a rule N-1 wrote is listed and enforced by
+      both builds. A rule N-1 left unswept is swept by the governance pass on either
+      build, not by sending it again to N. A copy that carries no removal entry is
+      resolved the same on both. A rollback needs no step.
+      `tests/unit/test_source_set_rules.py` and `tests/unit/test_document_address.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 1273. **A completed namespace or namespace-list erasure tells an org admin the counts of
       the erased namespaces' own rows where the state its run recorded shows none could be
       hidden** (no migration, no setting, no wire field; `count_readers.cut_for`,
