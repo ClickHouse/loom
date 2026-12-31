@@ -608,6 +608,9 @@ def _location() -> CodeUnit:
         "How does load handle missing files?",
         "Why is the default empty?",
         "How does find() choose an index?",
+        "Both modules define load. What happens when I register both?",
+        "Where is load() defined, and what happens when it fails?",
+        "What does the file export? How does load() recover from failure?",
         "In what order are callbacks invoked?",
     ],
 )
@@ -635,6 +638,7 @@ async def test_names_alone_cannot_establish_behavior(
         "Which file defines load?",
         "What does this module export?",
         "What does this file define?",
+        "How do I find the definition of load?",
         "load",
     ],
 )

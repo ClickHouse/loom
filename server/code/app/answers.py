@@ -375,22 +375,30 @@ async def _grounded_answer(
     return result
 
 
+def _asks_about_behavior(question: str) -> bool:
+    """A request for behavior can follow setup prose or a location question."""
+    if re.search(r"\b(?:why|what\s+(?:happens|if|values?)|in\s+what\s+order)\b", question, re.I):
+        return True
+    for clause in re.split(r"[?;\n]", question):
+        request = re.search(
+            r"\b(?:(?:how|when)\s+(?:does|do|did|is|are|will|would)|what\s+(?:does|do))\b",
+            clause,
+            re.I,
+        )
+        if request and not re.search(
+            r"\b(?:find|locate|locations?|(?:define|declare|export)s?|defined|declared|"
+            r"callers?|references?)\b(?!\s*\()",
+            clause[request.end() :],
+            re.I,
+        ):
+            return True
+    return False
+
+
 def _disclose_locations(result: AskResult, question: str) -> None:
     """The model can locate code by name. An explanation needs source."""
     note = "The model saw only names and locations."
-    navigation = re.search(
-        r"\b(?:where|locations?|which (?:files?|paths?)|(?:define|declare|export)s?|"
-        r"defined|declared|callers?|references?|list (?:all|the|every))\b(?!\()",
-        question,
-        re.IGNORECASE,
-    )
-    behavior = re.search(
-        r"\b(?:why|(?:how|when) (?:does|do|did|is|are|will|would)|"
-        r"what (?:happens|if|does|do|values?)|in what order)\b",
-        question,
-        re.IGNORECASE,
-    )
-    if behavior and not navigation:
+    if _asks_about_behavior(question):
         _mark_incomplete(
             result,
             "only code locations fit the context budget",
