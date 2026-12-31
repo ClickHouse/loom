@@ -727,11 +727,13 @@ def _delay_until_due(
     A wait no longer than `interval` counts at most the current interval. A longer one (an
     idle wait, or a behind wait or backoff longer than the interval) counts at most the
     current idle interval, or the longer of the current interval and behind wait for a
-    worker with no idle interval. So a lowered interval or idle interval holds no first
-    pass to the old one. The delay is the time left until the due time plus the phase its
-    name picks within the shorter of DUE_SPREAD_SECONDS and its crc32 `stagger`. The
-    trigger is `rerun` for a cut pass with no wait, which resumes from the cursor
-    `resume_cursor` reads, `overdue` once the due time has passed, else `interval`."""
+    worker with no idle interval. So a lowered setting holds no first pass to its old value
+    where it is the bound: the interval, the idle interval for a longer wait, or, for a
+    worker with no idle interval, a behind wait longer than the current interval. The delay
+    is the time left until the due time plus the phase its name picks within the shorter of
+    DUE_SPREAD_SECONDS and its crc32 `stagger`. The trigger is `rerun` for a cut pass with
+    no wait, which resumes from the cursor `resume_cursor` reads, `overdue` once the due
+    time has passed, else `interval`."""
     now = time.time()
     age = now - last.timestamp()
     current = float(spec.interval_seconds)
