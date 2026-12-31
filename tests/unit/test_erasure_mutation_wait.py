@@ -21,7 +21,7 @@ from server.erasure.store import steps_memory as memory_steps
 from server.erasure.workers import recovery
 from server.settings import settings
 from server.workers.registry import pass_deadline_seconds
-from tests.unit.clock_fake import ManualClock, idle_time
+from tests.unit.clock_fake import ManualClock, idle_time, needs_session_loop
 
 
 def _mutation(reason: str = "", *, done: bool = False) -> dict[str, Any]:
@@ -161,11 +161,12 @@ async def test_a_mutation_never_observed_returns_none_after_the_grace(monkeypatc
 
 
 @pytest.fixture
-async def _mutation_clock(monkeypatch) -> AsyncIterator[ManualClock]:
+async def _mutation_clock(request, monkeypatch) -> AsyncIterator[ManualClock]:
     """The loop and the mutation wait on one manual clock, which moves only while every
     task waits: a 1 s poll sleep moves it 1 s, and `asyncio.timeout` reads it. It starts
     on a whole second, so each 1 s and 5 s step lands exactly and the 45 s bound is
     reached on the poll the test expects."""
+    needs_session_loop(request)
     loop = asyncio.get_running_loop()
     with idle_time(loop, ManualClock(t=float(math.ceil(loop.time())))) as clock:
         monkeypatch.setattr(erasure_mutations, "time", clock)

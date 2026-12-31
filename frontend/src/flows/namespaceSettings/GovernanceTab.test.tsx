@@ -621,7 +621,7 @@ function listedCollection(): CollectionEntry {
 }
 
 describe("the Governance tab's per-item limits", () => {
-  // Fails when a collection's admin, or an org or platform admin who is not its admin, misses
+  // Fails when a collection's admin, or an org admin who is not its admin, misses
   // either limit, or a namespace's dialog, whose save goes through namespace.register, which
   // does not take them, shows one.
   it("shows both limits on a collection's settings to whoever opens them and neither on a namespace's", async () => {

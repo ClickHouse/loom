@@ -226,8 +226,10 @@ def _apply(c: httpx.Client, ns: str, target: dict, **more) -> httpx.Response:
 
 
 def _text(key: str) -> str:
-    # Unlike any other row's text, so no write is judged against a pinned peer.
-    return f"{key} {uuid.uuid4().hex} {uuid.uuid4().hex}"
+    # Keep rows distinct from pinned peers without random digit runs that can
+    # look like card numbers and add a sensitivity tag.
+    letters = str.maketrans("0123456789", "ghijklmnop")
+    return f"{key} {uuid.uuid4().hex.translate(letters)} {uuid.uuid4().hex.translate(letters)}"
 
 
 def _seed_old(c: httpx.Client, ns: str) -> None:
