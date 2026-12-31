@@ -795,22 +795,23 @@ class KeyTakenError(LoomServerError):
 class ScopeTooLargeError(ValidationError):
     """422 — the scope is too large: a search, a coding-agent report, a source's retention
     preview or a cost summary by group would read past its bound. A memory.search or
-    memory.search_trace of a namespace past `search_scope_ceiling_rows` vector rows: narrow
-    it with read_scope (own_user with user_id, own_session with session_id), user_id,
-    session_id or session_ids, or an agent under scope private. A `code.agent_use` or
-    `code.agent_sessions` read past its budget: fewer days (since_days), one branch or one
-    client. A `knowledge.source.set_retention` whose preview would read more than 200,000
-    of the source's documents or chat threads in scope past the cut-off: set a longer
-    retention first and shorten it in steps. A `cost.summary` grouped by `idp_group` under
-    the Postgres authority, for an org whose groups hold more than
-    `cost_group_members_ceiling_rows` member rows (`field` `group_by`, with `ceiling`):
-    group by other dimensions. A content read by a bot that can write whose answer holds
-    more items than Loom reads to record which namespaces its run read (`reason`
-    `answer_too_large`), which was not sent: ask for fewer items. A search's `facets` or
-    `facet_counts` (`field` `facets`) over namespaces whose live sources are more than one
-    read takes: narrow the namespaces. A `knowledge.query` facets dataset (`field`
-    `datasets`) over a namespace whose live sources are more than one read takes, which
-    its `sources` and `kinds` do not narrow."""
+    memory.search_trace of a namespace past `search_scope_ceiling_rows` vector rows (`field`
+    `read_scope`, with `ceiling`, and with `vector_rows` only for a caller whose labels were
+    read and hide no row of the namespace): narrow it with read_scope (own_user with
+    user_id, own_session with session_id), user_id, session_id or session_ids, or an agent
+    under scope private. A `code.agent_use` or `code.agent_sessions` read past its budget:
+    fewer days (since_days), one branch or one client. A `knowledge.source.set_retention`
+    whose preview would read more than 200,000 of the source's documents or chat threads in
+    scope past the cut-off: set a longer retention first and shorten it in steps. A
+    `cost.summary` grouped by `idp_group` under the Postgres authority, for an org whose
+    groups hold more than `cost_group_members_ceiling_rows` member rows (`field` `group_by`,
+    with `ceiling`): group by other dimensions. A content read by a bot that can write whose
+    answer holds more items than Loom reads to record which namespaces its run read
+    (`reason` `answer_too_large`), which was not sent: ask for fewer items. A search's
+    `facets` or `facet_counts` (`field` `facets`) over namespaces whose live sources are
+    more than one read takes: narrow the namespaces. A `knowledge.query` facets dataset
+    (`field` `datasets`) over a namespace whose live sources are more than one read takes,
+    which its `sources` and `kinds` do not narrow."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422
@@ -2570,19 +2571,19 @@ class OverloadedError(LoomServerError):
     documents, a repository documents option with a collection, link rules, path facets
     or `{doc_path}` (`code.repo.set_documents`), a `namespace.register` or
     `collection.settings_set` that sets an archive field (`archived_on`,
-    `preferred_namespaces`, `archived_down_rank_factor`), `decision_categories` or
-    `mine_uploads`, turns `memory_protection` on, changes the attribution opt-out list
-    (its dry run too), changes `facet_person_grouping` or changes the default answer set, a
-    `namespace.register_ontology` that sends a relation field, a derived rule or an entity
-    kind's spec, a `memory_schema.register` or `.propose` that declares a `link`,
-    an archive import (`knowledge.source.import_archive`), a source's assignment to a
-    worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
-    an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
-    `.update`), an assignment or its preview with `access: mirrored`, a
-    `knowledge.source.add` with `access: observed` (not its dry run), a push source's
-    assignment or its preview, a table source's that sets `owner_webhook` or `derived`, a
-    `webhook.register` with `source.erasure_notice`, a `webhook.register` naming
-    `source.state_changed` while a live replica lacks the outbox's source columns, a
+    `preferred_namespaces`, `archived_down_rank_factor`), `decision_categories`,
+    `mine_uploads` or `embedding_route_host`, turns `memory_protection` on, changes the
+    attribution opt-out list (its dry run too), changes `facet_person_grouping` or changes
+    the default answer set, a `namespace.register_ontology` that sends a relation field, a
+    derived rule or an entity kind's spec, a `memory_schema.register` or `.propose` that
+    declares a `link`, an archive import (`knowledge.source.import_archive`), a source's
+    assignment to a worker subject, its preview and a pause, a resume or a
+    `discover_org_wide` change of an assigned source (`knowledge.source.worker_assign`,
+    `.worker_assign_preview`, `.update`), an assignment or its preview with
+    `access: mirrored`, a `knowledge.source.add` with `access: observed` (not its dry run),
+    a push source's assignment or its preview, a table source's that sets `owner_webhook` or
+    `derived`, a `webhook.register` with `source.erasure_notice`, a `webhook.register`
+    naming `source.state_changed` while a live replica lacks the outbox's source columns, a
     `knowledge.source.push_configure` with `scheme: standard_webhooks`, a source's
     environment tier (a `knowledge.source.add` that stores a `tier`, and every
     `knowledge.source.update` with `tier` or `tier_override_reason`), a live source's
@@ -2653,7 +2654,10 @@ class OverloadedError(LoomServerError):
     confirmed); a `knowledge.source.worker_assign`, its preview or a
     `knowledge.source.update` that sends mail fields while a store of people's addresses
     the personal-mailbox guard reads cannot be read (`reason: "person_stores_unread"`,
-    `retry_after_s` 5; nothing was written); and a `memory.set_from_messages` sent to the
+    `retry_after_s` 5; nothing was written); an `org.set_embedding_endpoint` whose
+    verification the endpoint asked to wait for, or which the process had no room to send
+    (`reason: "embedding_route_busy"`, `retry_after_s` the endpoint's wait or 1; nothing
+    was saved); and a `memory.set_from_messages` sent to the
     queue that per-item reads attribute, and so is extracted in the request, while an
     earlier window its caller queued for the session still waits in the queue
     (`reason: "windows_queued"`, `retry_after_s` the queue's cadence; nothing was

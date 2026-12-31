@@ -638,6 +638,8 @@ def test_a_unified_listing_by_date_pages_past_top_k_and_by_its_cut(tenant: Tenan
     def docs(out: dict[str, Any]) -> list[str]:
         return [hit["source_uri"] for hit in (out.get("knowledge") or {}).get("results") or []]
 
+    # written_since counts writes in the first page's second as a change.
+    _next_second()
     first = _settled(tenant, "search.query", body, docs, 10)
     listed, page = docs(first), first
     for _ in range(MAX_PAGES):
@@ -986,12 +988,16 @@ async def test_a_cut_live_query_continues_through_its_handle(
     assert datetime.now(UTC) < datetime.fromisoformat(handle["expires_at"])
 
 
+def _next_second() -> None:
+    time.sleep(1.05 - time.time() % 1)
+
+
 def _quiet_instant() -> datetime:
     """An instant in a second no write of the test shares: a retirement is recorded to
     the second."""
-    time.sleep(1.05 - time.time() % 1)
+    _next_second()
     at = datetime.now(UTC)
-    time.sleep(1.05 - time.time() % 1)
+    _next_second()
     return at
 
 

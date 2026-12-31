@@ -9,7 +9,7 @@ import type { RequestOpts } from "../api";
  *  tests/unit/test_repo_groups_domain.py keeps them equal. */
 export const GROUP_NAME_PATTERN = "^[a-z0-9][a-z0-9-]{0,62}$";
 export const MIN_GROUP_MEMBERS = 2;
-export const MAX_GROUP_MEMBERS = 16;
+export const MAX_GROUP_MEMBERS = 64;
 export const GROUP_DESCRIPTION_MAX = 280;
 
 /** A repository group as one caller sees it. Not `RepoGroup`, which views/Code.tsx uses

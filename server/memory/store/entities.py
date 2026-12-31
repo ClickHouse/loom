@@ -11,7 +11,7 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, NamedTuple
 
-from server.core import label_scope, naming, org_registry
+from server.core import label_scope, naming, org_registry, request_work
 from server.core.error_summary import error_summary
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -446,11 +446,15 @@ async def held_entity_spellings(
     joins the entity filter and matches no row, which costs a share of the entity boost
     and never a result, and the read stays on the `entities` skip index without a merge.
     For the same reason it reads the namespaces by their names alone: a spelling only a
-    row the request may not read holds matches no row the search serves."""
+    row the request may not read holds matches no row the search serves. So the rows and
+    bytes it reads grow with such a row, and a label scope that can leave one out holds the
+    request's store figures back (`request_work.withhold_store_parts_under`)."""
     if not spellings:
         return set()
     params: dict[str, Any] = {"org": org, "spellings": list(spellings), "n": len(spellings)}
-    sql = await label_scope.filled(
+    label = await label_scope.scope(org, namespaces)
+    await request_work.withhold_store_parts_under(org, label)
+    sql = label_scope.fill(
         """
         SELECT DISTINCT arrayJoin(arrayIntersect(entities, {spellings:Array(String)})) AS entity
         FROM loom.memory_embeddings
@@ -459,9 +463,8 @@ async def held_entity_spellings(
           AND hasAny(entities, {spellings:Array(String)})
         LIMIT {n:UInt32}
         """,
+        label,
         params,
-        org=org,
-        targets=namespaces,
         table="loom.memory_embeddings",
     )
     rows = await ch.query_all(sql, params=params)

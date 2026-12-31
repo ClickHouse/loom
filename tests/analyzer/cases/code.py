@@ -435,6 +435,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, embedding_model=MODEL, paths=["src/a.py", "src/b.py"], limit=2001
     )
     await repo.name_candidates(ORG, NS, ["f", "g"])
+    await repo.return_types_for_qualified(ORG, NS, ["pkg::f"])
     await repo.pending_embed_chunks(ORG, NS, MODEL, 3, 100, include_poisoned=tests_flag)
     # The recovery worker's scan for every repo in one statement,
     # keyed above a version watermark, and the keyed FINAL read of what it found

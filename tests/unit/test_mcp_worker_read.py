@@ -336,6 +336,7 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
             rl_ns=request.namespace,
             rl_org=request.org,
             toolset=None,
+            schema_profile=None,
             listing=lambda: mcp_listing(None, None),
             reads_by_address=lambda: True,
             fenced_structured=False,

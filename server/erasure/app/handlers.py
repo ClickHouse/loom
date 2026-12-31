@@ -1219,12 +1219,13 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         )
     subjects: tuple[tuple[str, str], ...] = ((input.scope_type, input.scope_value),)
     if person is not None:
-        # Resolving who is a Loom user can read the org's whole ledger: the first page
-        # does, and its cursors carry the answer.
+        # Resolving who is a Loom user can read the org's whole ledger, or the exported
+        # namespaces' for a namespace admin: the first page does, and its cursors carry the
+        # answer.
         if cursor is not None:
             loom_users = cursor.user_ids
         else:
-            loom_users = await person_export.loom_users(input.org, person.scope)
+            loom_users = await person_export.loom_users(person)
         person = replace(person, loom_users=loom_users)
         # The per-user sections are an org-wide requester's alone, read with its view,
         # and only for a person who is a Loom user.
