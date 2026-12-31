@@ -2147,7 +2147,7 @@ async def _authority(org: str, name: str, need: Need) -> tuple[str, DbSource]:
     auth = current_auth()
     if auth is None:
         return key, src  # auth off: dev mode
-    subject = caller_in(org)
+    subject = subject_in(auth, org)
     # Names no namespace: the caller may not see them all.
     refusal = f"principal {subject!r} does not administer tracker source {name!r}"
     if not src.namespaces:
@@ -2278,7 +2278,7 @@ async def _require_admin(auth: AuthInfo, org: str, namespace: str) -> None:
     reset()  # this decision's own reads, not an earlier one's in the request
     if not await _admits(auth, org, namespace, flagged=True):
         refused_unverified()
-        subject = caller_in(org)
+        subject = subject_in(auth, org)
         raise AuthInsufficientError(
             f"principal {quoted_name(subject)} does not administer tracker namespace "
             f"{quoted_name(namespace)}"

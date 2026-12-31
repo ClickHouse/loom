@@ -917,8 +917,8 @@ async def test_only_an_own_admin_grant_widens_a_restricted_branch(
     class _Grants(_CH):
         async def query_all(self, sql, params=None):
             seen.append(params["subs"])
-            mine = [r for r in rows if r["subject"].lower() in params["subs"]]
-            return [r | {"namespace": "code-weave-rc"} for r in mine]
+            held = [r for r in rows if r["subject"].lower() in params["subs"]]
+            return [r | {"namespace": "code-weave-rc"} for r in held]
 
     async def aliases(org: str, subject: str, **_: Any) -> list[str]:
         # The directory ties the member's email to the member alone.

@@ -178,7 +178,7 @@ async def test_an_admin_of_another_namespace_of_the_source_is_refused(_cfg) -> N
 
 
 async def test_a_refusal_names_an_operator_of_another_org_as_it_is_in_the_org(
-    monkeypatch: pytest.MonkeyPatch,
+    _cfg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A platform admin of another org is `platform:<subject>` in ORG, in a refusal too,
     never the member of ORG who shares its handle."""
@@ -186,10 +186,14 @@ async def test_a_refusal_names_an_operator_of_another_org_as_it_is_in_the_org(
     async def _refuses(auth: Any, org: str, namespace: str, *, flagged: bool) -> bool:
         return False
 
+    await handle_tracker_source_add(_add_input())
     monkeypatch.setattr(h, "_admits", _refuses)
     operator = principal("platform_admin", org="ops", namespaces=("*",), subject="bob")
-    with acting_as(operator), pytest.raises(AuthInsufficientError, match="'platform:bob'"):
+    with pytest.raises(AuthInsufficientError, match="'platform:bob'"):
         await h._require_admin(operator, ORG, PRIVATE)
+    # `_authority` reads the request's token
+    with acting_as(operator), pytest.raises(AuthInsufficientError, match="'platform:bob'"):
+        await h._authority(ORG, SOURCE, "one")
 
 
 @pytest.mark.parametrize(
