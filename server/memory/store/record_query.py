@@ -462,20 +462,20 @@ def _build_record_query_at(
     return label_scope.fill(sql, label, params), params
 
 
-# The term that leaves out of a read of records each active record the request may not
-# read by its writer's memory row at the key, as `hidden_records` judges it: a record
-# carries the removals that row had when it was written, so it lacks one the row took
-# since, and none of it is served. memory.record.query's page leaves the record out, before
-# its LIMIT (`_build_record_query`, and `_read_records` at a past time); where a record
-# history starts, none of that record's versions counts (`_read_records` in
-# `record_history_start`); in the record conflicts, no conflict row that quotes it is
-# served (`record_conflicts`). The term tests the record id of the read's own rows
-# (`/*of*/`, '' or their alias with its dot). At run time it reads the records
-# `hidden_records` judges (`_judged_records`), of the schema and key a statement asks
-# where it names them (`/*r_keys*/`, `/*w_keys*/`, `_record_keys`), into a set of their
-# writers; reads `loom.memory` under FINAL in the namespace itself and none of its shadows
-# (`/*writers*/`), where each writer's row at the key is, keeping each row in that set
-# whose newest version, deleted or not, carries a removal the request does not hold
+# The term that leaves out of a read of records each active record the request may not read
+# by its writer's memory row at the key, as `hidden_records` judges it: a record carries the
+# removals that row had when it was written, so it lacks one the row took since, and none of
+# it is served. memory.record.query's page leaves the record out, before its LIMIT
+# (`_build_record_query`, and at a past time `_read_now` through `_read_records`); where a
+# record history starts, none of that record's versions counts (`_read_now` in
+# `record_history_start`, through `_read_records`); in the record conflicts, no conflict row
+# that quotes it is served (`record_conflicts`). The term tests the record id of the read's
+# own rows (`/*of*/`, '' or their alias with its dot). At run time it reads the records
+# `hidden_records` judges (`_judged_records`), of the schema and key a statement asks where
+# it names them (`/*r_keys*/`, `/*w_keys*/`, `_record_keys`), into a set of their writers;
+# reads `loom.memory` under FINAL in the namespace itself and none of its shadows
+# (`/*writers*/`), where each writer's row at the key is, keeping each row in that set whose
+# newest version, deleted or not, carries a removal the request does not hold
 # (`/*removals*/`, `label_scope.removals_and`); and reads the judged records again for the
 # ids of those the kept rows wrote. So it reads the namespace's memory rows at most, and
 # every set it builds is bound by the namespace's judged records, or by those of the key

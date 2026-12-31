@@ -10,7 +10,7 @@ extractor serves an empty maker, as every decision read does.
 
 Under a label scope whose condition reads a label column (`LabelScope.reads_labels`: one
 that leaves out a removal, or reads label sets of a derived shadow), the statement serves
-only the records the request reads now (`record_query._read_records`): a record whose
+only the records the request reads now (`record_query._read_now`): a record whose
 current row the scope leaves out, or the key's active record when the request may not read
 its writer's memory row, since a version written before that row took a removal lacks it,
 is left out before the statement's LIMIT, so the page is that of a namespace that never

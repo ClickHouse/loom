@@ -304,8 +304,9 @@ async def test_a_reader_who_may_read_the_record_is_served_it_first(
     """A reader who holds the removal, or reads both of the shadow's sets, is served
     agent-a's record at the head of each page, beside the shown ones, with `truncated` set
     while more follow, and its read sends no statement that reads a writer's memory row.
-    A reader of the namespace's rows alone keeps the request's store figures in an org
-    that holds no labelled row; a reader of the shadow's sets holds them back."""
+    A reader of the namespace's rows alone keeps the request's store figures while the
+    org's label check answers that it holds no labelled row (none is installed here); a
+    reader of the shadow's sets holds them back."""
     store, reader = await world("holder", hidden=how)
     reader[0] = holder
     held = holder.reads_labels

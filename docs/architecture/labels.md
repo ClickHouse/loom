@@ -1520,20 +1520,21 @@ The other labelled tables follow the same placement:
   (`LabelScope.reads_labels`: it leaves out a removal, or reads label sets of the derived
   shadow), at a past time it serves a record only when the request reads it now, its
   current row admitted after `FINAL` and, under a removal, its writer's row too
-  (`record_query._read_now`; `_read_records`, as the record conflicts judge a record), so
-  a record whose current row was sent again above the bound with a removal or under a
-  label set the request does not read takes no place either. A scope that reads shadow
-  sets and leaves out no removal admits every row of the namespace itself, so the
-  statement tests a row of the namespace by its name and a row of the shadow by the
-  shadow's records the scope reads, a set bound by the shadow's records. So the page and
-  its `truncated` are those of a namespace that never held the record. The request's store
-  figures are held back by the scope before the statement, as the reads at keys hold them
+  (`record_query._read_now`, which under a scope that leaves out rows of the namespace
+  takes the set the record conflicts quote from, `_read_records`), so a record whose
+  current row was sent again above the bound with a removal or under a label set the
+  request does not read takes no place either. So the page and its `truncated` are those
+  of a namespace that never held the record. The request's store figures are held back by
+  the scope before the statement, as the reads at keys hold them
   (`record_admission.admit_record_read`, `request_work.withhold_store_parts_under`). Under
   a removal, beside its own read the statement reads the schema's records under `FINAL`
   twice at present and three times at a past time, and the namespace's writers' memory
-  rows once; under a scope that reads shadow sets and leaves out no removal, a past-time
-  statement and its history start each read the shadow's records of the schema under
-  `FINAL` once more.
+  rows once. A scope that reads shadow sets and leaves out no row of the namespace
+  (`LabelScope.narrows` is false) admits every row of the namespace itself, so a past-time
+  statement and its history start test a row of the namespace by its name and a row of the
+  shadow by the shadow's records the scope reads, a set bound by the shadow's records: the
+  statement reads the shadow's records of the schema under `FINAL` once more, and the
+  history start the shadow's records of every schema.
 - A record conflict row carries no label columns and quotes the values of the two
   records its fold compared. While the condition leaves out rows of the namespace,
   `memory.record.conflicts` takes a row only when both of its records are records of the

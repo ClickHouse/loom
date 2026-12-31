@@ -30453,20 +30453,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `record_history_start`). Under a label scope that leaves out a removal of the
       namespace, N leaves out in the query's statement each active record whose writer's
       memory row at the key carries a removal the request does not hold, at present and at
-      a past time, and at a past time, under any scope whose condition reads a label
-      column (`LabelScope.reads_labels`: one that leaves out a removal, or reads label
-      sets of the derived shadow), each record whose current row the scope leaves out;
-      where a past-time read's record history starts, N counts only the versions of those
-      records the request reads now. N-1 drops those records after the statement's
-      `LIMIT`; where the history starts it leaves out, as N does, an active record whose
-      writer's row carries a removal the request does not hold, but counts the versions of
-      a record whose current row the scope leaves out. So, while both serve, a page N-1
-      serves beside such a record holds fewer records than its `limit` with `truncated`
-      set, or none, where N serves a full page of the records the reader reads; a
-      past-time page N-1 leaves empty that way also asks where the record history starts,
-      and N-1 can answer an earlier `retained_from` and no `before_retained_history` gap
-      where N answers the history of the records the reader reads. N holds the request's
-      store figures back by its scope before the statement
+      a past time; at a past time, under any scope whose condition reads a label column
+      (`LabelScope.reads_labels`: one that leaves out a removal, or reads label sets of
+      the derived shadow), it also leaves out each record whose current row the scope
+      leaves out; where a past-time read's record history starts, N counts only the
+      versions of those records the request reads now. N-1 drops those records after the
+      statement's `LIMIT`; where the history starts it leaves out, as N does, an active
+      record whose writer's row carries a removal the request does not hold, but counts
+      the versions of a record whose current row the scope leaves out. So, while both
+      serve, a page N-1 serves beside such a record holds fewer records than its `limit`
+      with `truncated` set, or none, where N serves a full page of the records the reader
+      reads; a past-time page N-1 leaves empty that way also asks where the record history
+      starts, and N-1 can answer an earlier `retained_from` and no
+      `before_retained_history` gap where N answers the history of the records the reader
+      reads. N holds the request's store figures back by its scope before the statement
       (`request_work.withhold_store_parts_under`): always under a scope whose condition
       reads a label column, and under any other in an org that may hold a labelled row, so
       its `Server-Timing` carries no `ch` part and its ledger row no `out_ch_*`. N-1 holds
