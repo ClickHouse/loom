@@ -487,12 +487,13 @@ async def rows_by_key(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The namespace's live rows under `keys` whose status is one of `statuses`, every
-    identity holding one: each with its `id` and full key. A key is held once by each
-    agent, user and session that wrote it, so the read stops at `limit` rows for each
-    slice of `keys` it sends. As in `pinned_rows`, a set the caller reads only on their
-    own rows yields only those rows. The read excludes requested versions. With
-    `present`, it also excludes expired rows before the limit unless expiry only
-    demotes them (`integrity.PRESENT_SQL`)."""
+    identity holding one: each with its `id` and full key. A person's kept version holds
+    the shared row's id and identity under the shadow: the two are one row here, and one
+    toward `limit`. A key is held once by each agent, user and session that wrote it, so
+    the read stops at `limit` rows for each slice of `keys` it sends. As in
+    `pinned_rows`, a set the caller reads only on their own rows yields only those rows.
+    The read excludes requested versions. With `present`, it also excludes expired rows
+    before the limit unless expiry only demotes them (`integrity.PRESENT_SQL`)."""
     if not keys:
         return []
     params: dict[str, Any] = {
@@ -502,7 +503,7 @@ async def rows_by_key(
         "lim": int(limit),
     }
     sql = await label_scope.filled(
-        f"SELECT {_ROW} {_LIVE} AND memory_key IN {{keys:Array(String)}}"
+        f"SELECT DISTINCT {_ROW} {_LIVE} AND memory_key IN {{keys:Array(String)}}"
         f"{f' AND {PRESENT_SQL}' if present else ''} LIMIT {{lim:UInt32}}",
         params,
         org=org,

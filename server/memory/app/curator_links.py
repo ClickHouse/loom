@@ -56,9 +56,6 @@ async def dangling(org: str, namespace: str, cap: int) -> tuple[list[LinkFinding
     )
     if len(rows) > cap:
         return [], True
-    # A person's kept version holds the shared row's identity and id under the shadow: the
-    # two rows are one fact.
-    held = {(str(r["id"]), key_in_namespace(r)): r for r in rows}
     findings = [
         LinkFinding(
             str(r["id"]),
@@ -66,6 +63,6 @@ async def dangling(org: str, namespace: str, cap: int) -> tuple[list[LinkFinding
             gone[str(r["memory_key"])][0],
             len(gone[str(r["memory_key"])]),
         )
-        for r in held.values()
+        for r in rows
     ]
     return sorted(findings, key=lambda f: (f.at_key[-1], f.at_key, f.memory_id)), False

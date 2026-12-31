@@ -706,7 +706,13 @@ def _store(
     async def rows_by_key(
         org: str, ns: str, keys: list[str], *, statuses: tuple[str, ...], limit: int, **_: Any
     ) -> list[dict[str, Any]]:
-        return [r for r in live if r["memory_key"] in keys and r["status"] in statuses][:limit]
+        # One row for each id and identity, before the limit, as the statement answers.
+        held = {
+            (r["id"], *(r[c] for c in ("agent", "user_id", "session_id", "memory_key"))): r
+            for r in live
+            if r["memory_key"] in keys and r["status"] in statuses
+        }
+        return list(held.values())[:limit]
 
     report_reads: list[str] = []
 
@@ -3898,6 +3904,24 @@ async def test_a_linked_fact_and_its_kept_version_take_one_place(
         assert [(i.memory_key, i.memory_id) for i in stale.items] == facts[:limit]
         counted = await curator_status.count_sections(ORG, NS, ["stale"], limit)
         assert counted == {"stale": (min(limit, 3), "")}
+
+
+async def test_a_kept_version_takes_no_place_under_the_scan_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the kept version of a listed fact counts toward the cap, so that a full
+    list reads as too large, or when one more fact than the cap does not."""
+    rows = [_row(n + 1, f"k{n:04}") for n in range(store.SCAN_CAP)]
+    pairs = [(r["memory_key"], "gone") for r in rows]
+    copy = rows[0] | {"namespace": naming.shadow_of(NS)}
+    other = _row(store.SCAN_CAP + 1, "k0000") | {"user_id": "dana"}
+    for extra, code, listed in (([copy], "", 2), ([copy, other], "too_large", 0)):
+        _store(monkeypatch, rows=[*rows, *extra], dangling=pairs)
+        stale = (await _status(sections=["stale"], limit=2)).stale
+        assert stale is not None
+        assert (stale.links_unavailable, len(stale.items)) == (code, listed)
+        counted = await curator_status.count_sections(ORG, NS, ["stale"], 2)
+        assert counted["stale"][0] == listed
 
 
 async def test_links_that_were_not_judged_are_not_nothing_dangling(

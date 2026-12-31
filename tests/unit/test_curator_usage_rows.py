@@ -346,6 +346,24 @@ async def test_a_breadth_candidates_days_are_its_own_copys(kept_only: None) -> N
     assert await curator.served_days_of(ORG, sorted(candidates), window_days=7, ch=ch) == {X: 1}
 
 
+@pytest.mark.parametrize("present", [True, False])
+async def test_a_kept_version_takes_no_place_of_the_limit(person: None, present: bool) -> None:
+    """The shared row and its kept version are one row of the read by key, and one toward
+    its limit. Fails when the copy takes a place another fact would have, or when another
+    writer's row of the key is taken for a copy."""
+    other = _memory_row(NS, "sam", Z, 0, "d" * 64, "other")
+    ch = LocalCH(*TABLES, SHARED, KEPT_COPY, other)
+
+    async def ids(limit: int) -> list[str]:
+        rows = await curator.rows_by_key(
+            ORG, NS, ["k"], statuses=SERVED, limit=limit, present=present, ch=ch
+        )
+        return sorted(r["id"] for r in rows)
+
+    assert await ids(10) == [X, Z]
+    assert await ids(2) == [X, Z]
+
+
 # A set the reader reads on the rows it wrote alone, and that writer.
 OWN_SET = 21
 WRITER = "human:pat"
