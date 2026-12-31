@@ -116,9 +116,12 @@ async def _keys(admin: Any, org: str, report_id: str) -> list[str]:
 
 
 async def _stored(admin: Any, org: str) -> list[dict[str, Any]]:
-    """Every report of an org as the table holds it, each with its keys."""
+    """Every report of an org as the table holds it, each with its keys and its `ctid`. An
+    update writes a row version at another `ctid`, so a write that sets a row to the values
+    it holds shows between two reads."""
     rows = await admin.fetch(
-        "SELECT * FROM loom.knowledge_reports WHERE org = $1 ORDER BY namespace, report_id", org
+        "SELECT ctid, * FROM loom.knowledge_reports WHERE org = $1 ORDER BY namespace, report_id",
+        org,
     )
     return [dict(row) for row in rows]
 

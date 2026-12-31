@@ -2777,11 +2777,19 @@ and covers every document the code ingest pass keeps for it in the namespace
 `unknown_repository`. A document target, an `if_removed` one and a removed one may also be
 a Google Drive or Slack link to a stored document: the hold stores and answers the
 document's address, and a link that names no live document, nor one deleted within the
-89-day restore window, is refused as `unknown_document`. While a hold covers a document, `knowledge.delete`,
-`knowledge.bulk_delete`, `knowledge.move` and `knowledge.source.exclude` answer 423
-`LEGAL_HOLD`, and so does a write that would drop its `source:<name>` tag. The document
-stays searchable. How it is built, and why a hold refuses a table TTL:
-[legal holds](../../architecture/legal-holds.md). An operator leaves
+89-day restore window, is refused as `unknown_document`. When your labels may hide a
+document of the namespace, a document target is held as every address it may name a
+document by instead: the value as typed and each of its other forms, a link's thread and
+channel-day among them, so one link can add several targets, a copy you cannot read is
+held too, and nothing is refused as `unknown_document`. Removing a target the hold names
+removes that target alone; removing another value removes each of its forms the hold names
+that no kept target's forms give. A hold's answers show a copy you cannot read as an
+address that holds nothing
+([who sees a hold](../../architecture/legal-holds.md#who-sees-a-hold)). While a hold
+covers a document, `knowledge.delete`, `knowledge.bulk_delete`, `knowledge.move` and
+`knowledge.source.exclude` answer 423 `LEGAL_HOLD`, and so does a write that would drop
+its `source:<name>` tag. The document stays searchable. How it is built, and why a hold
+refuses a table TTL: [legal holds](../../architecture/legal-holds.md). An operator leaves
 `LOOM_RETENTION_DOCUMENTS_DAYS` and `LOOM_RETENTION_CHUNKS_DAYS` unset while holds are in
 use: `place` refuses them, but nothing stops them being set after a hold is placed, and
 their table TTL would delete documents the hold keeps.

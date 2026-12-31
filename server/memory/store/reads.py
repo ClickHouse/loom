@@ -1908,8 +1908,9 @@ async def key_heads_across_sessions(
     """The newest version of each of `memory_keys` across the sessions of the identity
     `(org, namespace, agent, user_id)` that `scope` may read, tombstones and every status
     included: `memory_key`, `deleted`, `head_status`, `head_sha256`, `head_sensitivity`,
-    `head_valid_to`, and `head_version`, `head_input_namespaces`, `head_label_set_id` and
-    `head_reach_removed`, which a caller judges under the request's label scope.
+    `head_valid_to`, and `head_version`, `head_actor` (its writer), `head_input_namespaces`,
+    `head_label_set_id` and `head_reach_removed`, which a caller judges under the request's
+    label scope.
     Sequentially consistent, since a write decides on the answer; under Postgres, the
     authority's heads. The heads are read whatever the request's label scope admits, so in
     an org that may hold one its caller is not served the request holds its store figures
@@ -1939,6 +1940,7 @@ async def key_heads_across_sessions(
                argMax(sensitivity, version) AS head_sensitivity,
                argMax(tuple(valid_to), version).1 AS head_valid_to,
                max(version) AS head_version,
+               argMax(actor, version) AS head_actor,
                argMax(input_namespaces, version) AS head_input_namespaces,
                argMax(label_set_id, version) AS head_label_set_id,
                argMax(reach_removed, version) AS head_reach_removed

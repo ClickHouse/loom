@@ -813,8 +813,9 @@ label](../architecture/labels.md#default-label) and every label and removal the 
 ([labels](../architecture/labels.md#lapsed-removals)). A copy keeps the source's type and tags, so a copy of a
 decision's, requirement's, hypothesis's or experiment's row, or of one tagged a decision, whose label names a namespace
 or a person is refused 422 `label_too_wide` with `detail.cause` `record`: such a row is stored in its namespace, beside
-its typed record ([typed records](../architecture/labels.md#typed-records)). The Python SDK reaches it through
-`agent.client`:
+its typed record ([typed records](../architecture/labels.md#typed-records)). So is a copy of any row not kept for one
+person whose label stores it apart to a `target_key` that holds such a row you read: copy it under another key, one
+that holds no such row. The Python SDK reaches it through `agent.client`:
 
 ```python
 from loom import Agent
@@ -3589,7 +3590,9 @@ the rows that carry entities, its documents and records (the `available` of `con
 `graph`, `documents` and `records`), the rows this agent wrote that are documents or
 checkpoints, its writes marked duplicates after their answer, the credited keys no live row
 answers, and the length of the most read key's value. A reader from whom a teammate's
-private notes are hidden is told the counts of a namespace without them. These counts and
+private notes are hidden is told the counts of a namespace without them. A record counts
+only while the caller reads its writer's memory row: one whose writer's row took a removal
+the caller does not hold after the record was written is not counted. These counts and
 the repository count are the token's for one audience: its audience claim on every call
 when it holds one, else the audience its request reads for (the `audience` it sends or the
 person a bot reads for), so one token is told each audience's counts apart. When a claim
