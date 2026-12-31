@@ -58,7 +58,7 @@ A unit file whose cases run this tree's code as real processes stays in `tests/u
 
 ## Shared unit helpers
 
-Each helper is narrow and typed, and a new one comes with a test of its own; an underscore module with none is held by the tests that import it. A helper builds the input or plays a boundary; the scenario and its assertions stay in the test.
+Each helper is narrow and typed, and a new one comes with a test of its own; a module with none is held by the tests that import it. A helper builds the input or plays a boundary; the scenario and its assertions stay in the test.
 
 | Module                                 | What it gives a test                                                                                                                                                                                    |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
