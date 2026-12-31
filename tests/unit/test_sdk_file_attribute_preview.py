@@ -131,6 +131,10 @@ async def test_a_stale_opening_or_checkout_prevents_the_comparison() -> None:
         "In one file, where does cargo.tracking read its code?",
         "In a single file, where does cargo.tracking read its code?",
         "In the same file, where does cargo.tracking read its code?",
+        "I need a single-file answer. Where does cargo.tracking read its code?",
+        "In a single  file, where does cargo.tracking read its code?",
+        "Where is cargo.tracking used?",
+        "Where was cargo.tracking referenced?",
     ],
 )
 async def test_a_different_owner_or_request_does_not_select_the_branch(query: str) -> None:
@@ -274,6 +278,20 @@ async def test_a_class_can_write_to_the_module_namespace(path: str, name: str) -
 async def test_a_type_parameter_can_hide_the_import(name: str) -> None:
     text = _FACTORY[_MODULE].replace(f"def {name}(", f"def {name}[Badge](")
     assert not await _inspect(edits=_FACTORY | {_MODULE: text}, links=_NESTED)
+
+
+@pytest.mark.parametrize("name", ["normalize", "tracking"])
+async def test_another_class_can_write_a_mangled_global(name: str) -> None:
+    alias = "_Override__" + name
+    edits = {p: s.replace(name, alias) for p, s in _FILES.items()}
+    edits[_MODULE] += f"class Override:\n    global __{name}\n    __{name} = str\n"
+    assert not await _inspect(_QUERY.replace(name, alias), edits=edits)
+
+
+async def test_another_class_can_write_a_mangled_attribute() -> None:
+    edits = {p: s.replace("normalize", "_Override__normalize") for p, s in _FACTORY.items()}
+    edits[_MODULE] += "class Override:\n    Badge.__normalize = str\n"
+    assert not await _inspect(edits=edits, links=_NESTED)
 
 
 async def test_an_excluded_child_can_still_set_a_package_attribute() -> None:

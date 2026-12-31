@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from collections.abc import Mapping
 from types import ModuleType
 from typing import Any
@@ -27,6 +28,7 @@ from loom.file_validators import _bindings
 from loom.pointers import _TEST_PATH, implementation_path
 
 _Lines = tuple[tuple[str, tuple[int, ...]], ...]
+_USES = re.compile(r"\b(?:called|invoked|referenced|used|usages?|references?|call sites?)\b", re.I)
 # These attributes can already exist before the package initializer runs.
 _IMPLICIT = frozenset(dir(ModuleType)).union(
     "__name__ __file__ __loader__ __doc__ __spec__ __package__ __path__ __cached__ "
@@ -141,8 +143,6 @@ def _target(
             if (
                 len(classes) != 1
                 or _bindings(tree)[owner] != 1
-                # The class body can bind the same private name under two spellings.
-                or method.startswith(("__", "_" + owner.lstrip("_") + "__"))
                 or method in hidden
                 or method in _bindings(tree)
                 or method in _bindings(origin)
@@ -201,6 +201,9 @@ def _compare(edge: Link, key: str, checked: dict[str, str], files: set[str]) -> 
     if not helper or guard.test.end_lineno != guard.lineno or call.end_lineno != call.lineno:
         return ()
     watched = {key, *edge.caller.qualified.split("::")[1:], *edge.target.qualified.split("::")[1:]}
+    # A class body mangles private names even on a global or another class.
+    if any(n.startswith("_") and "__" in n and not n.endswith("__") for n in watched):
+        return ()
     if _replaced(origin, watched, _caches(fn, guard)) or _replaced(target, watched):
         return ()
     left = _lines(a, guard.lineno, call.lineno)
@@ -224,13 +227,15 @@ def suggest(
     if catalog._links_omitted or not query.isascii() or "." not in query or not query.endswith("?"):
         return ()
     anchors = _ordered_anchors(query)
+    words = " ".join(query.replace("-", " ").split())
     if (
         len(anchors) != 1
         or anchors[0].count(".") != 1
         or query.count(anchors[0]) != 1
-        or _OTHER_INTENT.search(query)
-        or _OTHER_OWNER.search(query)
-        or _ONE_LOCATION.search(query)
+        or _OTHER_INTENT.search(words)
+        or _OTHER_OWNER.search(words)
+        or _USES.search(words)
+        or _ONE_LOCATION.search(words)
         or _SEARCH_SCOPE.search(query)
         or _limited(query)
         or _file_match(query, preview)
