@@ -31723,7 +31723,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the mixed-version gate checks that the stored entities are at N's version while both
       builds answer `insights.query`.
 
-1198. **A `memory.for_file` holds the request's store figures back where a row it reads may
+1208. **A `memory.for_file` holds the request's store figures back where a row it reads may
       be one its caller is not served** (no migration, no setting, no stored form, no wire
       field; `request_work.withhold_store_parts_under`,
       `request_work.withhold_store_parts_in`). N holds back the statement count, rows and
