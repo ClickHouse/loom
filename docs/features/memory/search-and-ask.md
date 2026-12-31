@@ -723,8 +723,12 @@ from the tags the search legs already read with each hit:
   per namespace, key and turn, with no memory id in its key, so a later link of another
   memory with the same key replaces a memory's link to that turn, and a later live link
   ends a tombstone. A link is read by its latest row, the one a merge keeps, and dated by
-  it; a tombstone wins a tie of one second. A turn two memories of one key link in
-  different seconds is the passage of the memory of the later link alone, merged or not.
+  it. A turn two memories of one key link in different seconds is the passage of the
+  memory of the later link alone, and a link written again in a later second than its
+  tombstone is open, merged or not. `created_at` is whole seconds and a tombstone wins a
+  tie, so a link written again in its tombstone's second is closed until a merge keeps the
+  row written last; of two live links of one second the read takes the first it meets until
+  a merge keeps the one written last.
 - Under `source`, a shared row other than a governed definition, and a record, are
   served the passage linked to their key, as a fact is; a governed definition keeps its
   whole value. A shared row's `next` there is the one the `unit` step named, which

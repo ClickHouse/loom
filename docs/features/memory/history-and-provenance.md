@@ -747,10 +747,17 @@ one. For a conversation's exact wording, `memory.recall` searches the stored tur
 `loom.memory_belief_sources` keeps one row per namespace, key and turn, with no memory id
 in its key: another user's row can share the key, so a later link of another memory with
 the same key replaces a memory's link to a turn, and a later live link ends a tombstone.
-`memory.evidence` reads each link by its latest row, the one a merge keeps, a tombstone
-winning a tie of one second, and lists the links whose latest row names the memory and is
-live, before a merge as after it. A turn linked under both the namespace and its derived
-shadow is listed once, with the span of its latest link.
+`memory.evidence` reads each link by its latest row, the one a merge keeps, and lists the
+links whose latest row names the memory and is live. Where the rows carry different
+seconds of `created_at`, the answer is the same before a merge as after it: a turn two
+memories link in different seconds is listed for the memory of the later link alone, and a
+link written again in a later second than its tombstone is listed. `created_at` is whole
+seconds. A tombstone wins a tie, so a link written again in its tombstone's second is left
+out until a merge keeps the row written last, and of two live links of one second the read
+takes the first it meets until a merge keeps the one written last. A turn linked under both
+the namespace and its derived shadow is listed once, with the span of its latest link. The
+evidence count of `memory.backlinks` counts the key's links whose latest row is live, the
+same way.
 
 An item also names the recorded turn it came from. A capture may send each message's
 `msg_id`, its id in the conversation recorded under the request's `session_id`; the Claude

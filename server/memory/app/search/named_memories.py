@@ -1,5 +1,6 @@
 """The memories of `loom.memory` that search hits name, by which a read keeps the evidence
-links of those memories alone. A key repeats across users, agents and sessions, and
+links of those memories alone, and the latest row of each link those reads keep them from
+(`latest_links_sql`). A key repeats across users, agents and sessions, and
 `loom.memory_belief_sources` has no identity or label columns, so a read by key alone answers
 for other rows too: the deep pass of memory.ask, `bodies="source"` and the evidence support
 count read links through them."""
@@ -178,6 +179,29 @@ def memories_sql(
         for term in terms
         for more in [(f", {term.name} AS name" if named else "") + probation]
     )
+
+
+def latest_links_sql(columns: str, where: str) -> str:
+    """`columns` of the latest row of each name, key and turn of `loom.memory_belief_sources`
+    among the rows `where` selects: the merge, done in the read. The table is a
+    ReplacingMergeTree(created_at) keyed (org, namespace, memory_key, evidence_id), with no
+    memory id in its key, and a capture links every row of a key it wrote or adopted to the
+    same turns, so a later row of another memory of the key replaces a memory's link to a
+    turn, and a later live row ends a tombstone. `LIMIT 1 BY` the table's key after `ORDER
+    BY created_at DESC` keeps the row a merge keeps whenever the rows carry different
+    seconds, reading the granules `where` selects in the key's order. `created_at` is whole
+    seconds and a tombstone wins a tie: a live row written in the same second as its
+    tombstone reads closed whichever came last, where a merge keeps the one written last, and
+    of two live rows of one second the read keeps the first it meets until a merge keeps the
+    one written last. A caller tests the memory and the tombstone outside, on the rows kept:
+    a test inside would keep a row a later one replaced."""
+    return f"""
+            SELECT {columns}
+            FROM loom.memory_belief_sources
+            WHERE {where}
+            ORDER BY namespace, memory_key, evidence_id, created_at DESC,
+                     tombstoned_at IS NOT NULL DESC
+            LIMIT 1 BY namespace, memory_key, evidence_id"""
 
 
 def terms_names(scope: label_scope.LabelScope) -> list[str]:

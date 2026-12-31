@@ -101,6 +101,7 @@ from server.memory.app.past_time import HistoryGuard, history_guard
 from server.memory.app.provenance import writer_actor
 from server.memory.app.read_coverage import present_read_coverage
 from server.memory.app.read_receipts import note_selected
+from server.memory.app.search.named_memories import latest_links_sql
 from server.memory.app.upstream_worklist import dependents_total
 from server.memory.domain import protection, trust
 from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision, is_decision_key
@@ -364,6 +365,19 @@ async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutpu
     )
 
 
+# The live belief-source links of a key, each judged by its latest row, as a merge keeps it
+# (`named_memories.latest_links_sql`): a tombstone ends a link, and a live row written in a
+# later second than its tombstone opens it again.
+_EVIDENCE_COUNT_SQL = (
+    "SELECT count() AS c FROM ("
+    + latest_links_sql(
+        "namespace, memory_key, evidence_id, tombstoned_at",
+        "org = {o:String} AND namespace = {n:String} AND memory_key = {k:String}",
+    )
+    + ") WHERE tombstoned_at IS NULL"
+)
+
+
 async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklinksOutput:
     """What points at one memory: version chain, digests whose lineage names it, typed links
     in and out, the links of the memories resting on it, evidence count, the memories
@@ -435,16 +449,7 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         limit=lim,
         order="newest",
     )
-    # Both link tables are ReplacingMergeTree(created_at): a tombstone is a newer
-    # version of the same key, so only the latest version says whether it is live.
-    ev = await ch.query_all(
-        "SELECT count() AS c FROM ("
-        "  SELECT evidence_id, argMax(tombstoned_at, created_at) AS tomb_latest "
-        "  FROM loom.memory_belief_sources "
-        "  WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String} "
-        "  GROUP BY evidence_id HAVING tomb_latest IS NULL)",
-        base,
-    )
+    ev = await ch.query_all(_EVIDENCE_COUNT_SQL, base)
     from server.memory.app import graph_support
     from server.memory.store import graph_reads
 

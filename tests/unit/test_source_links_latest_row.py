@@ -1,11 +1,12 @@
-"""The source passages of `memory.search` with `bodies="source"` (`payload._source_passages`)
-and the links `memory.evidence` lists (`evidence_reads._belief_links`) read a memory's links
-as the link table holds them after a merge, before one too, when the rows of a key and turn
-carry different seconds. `memory_belief_sources` keeps one row per key and turn and holds no
-memory id in its key, so a later row of another memory of the same key and turn replaces a
-memory's link, and a later live row of a link ends its tombstone: each read judges a link by
-its latest row, a tombstone winning a tie of one second, then keeps the links of the
-memories it names. Every statement runs on clickhouse-local."""
+"""The source passages of `memory.search` with `bodies="source"` (`payload._source_passages`),
+the links `memory.evidence` lists (`evidence_reads._belief_links`) and the evidence count of
+`memory.backlinks` read a memory's links as the link table holds them after a merge, before
+one too, when the rows of a key and turn carry different seconds. `memory_belief_sources`
+keeps one row per key and turn and holds no memory id in its key, so a later row of another
+memory of the same key and turn replaces a memory's link, and a later live row of a link
+ends its tombstone: each read judges a link by its latest row, a tombstone winning a tie of
+one second (`named_memories.latest_links_sql`), then keeps the links of the memories it
+names. Every statement on the link table runs on clickhouse-local."""
 
 from __future__ import annotations
 
@@ -17,7 +18,8 @@ from server.core import label_scope
 from server.core.label_scope import LabelScope
 from server.memory.api.models_lifecycle import MemoryEvidenceInput
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
-from server.memory.app import evidence_reads
+from server.memory.api.models_temporal import MemoryBacklinksInput
+from server.memory.app import curation, evidence_reads
 from server.memory.app.search import payload
 from server.memory.app.search.named_memories import memory_name
 from server.memory.domain.search_types import RecordParent
@@ -156,6 +158,23 @@ def _tied(merged: bool) -> LocalCH:
     )
 
 
+def _relinked_in_one_second(merged: bool) -> LocalCH:
+    """Alice's row links the shared turn, the link is tombstoned, and a later capture links
+    the turn to her row again, all three in the same whole second and each in its own part,
+    the live row written last, which a merge keeps; her link to her own turn is written an
+    hour later."""
+    return LocalCH(
+        *TABLES,
+        _memory("alice", ALICE),
+        _link(ALICE, SHARED_TURN, "2024-10-01 08:00:00"),
+        _link(ALICE, SHARED_TURN, "2024-10-01 08:00:00", tombstoned=True),
+        _link(ALICE, SHARED_TURN, "2024-10-01 08:00:00", span=(2, 5)),
+        _link(ALICE, ALICE_TURN, "2024-10-01 09:00:00"),
+        *TURNS,
+        *_merge(merged),
+    )
+
+
 def _labels(monkeypatch: pytest.MonkeyPatch, *, unheld: tuple[str, ...] = ()) -> None:
     """The caller reads the namespace and holds none of the removal entries `unheld`."""
 
@@ -212,6 +231,31 @@ async def _evidence(ch: LocalCH, memory_id: str) -> list[tuple[str, int, int]]:
     return [(str(r["eid"]), int(r["char_start"]), int(r["char_end"])) for r in links]
 
 
+class _LinksOnly:
+    """A client that runs each statement on the link table on `ch` and answers every other
+    read of `memory.backlinks` with no rows."""
+
+    def __init__(self, ch: LocalCH) -> None:
+        self.ch = ch
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        if "loom.memory_belief_sources" in sql:
+            return await self.ch.query_all(sql, params)
+        return []
+
+
+async def _backlinks(monkeypatch: pytest.MonkeyPatch, ch: LocalCH) -> int:
+    """The live links of `home` that `memory.backlinks` counts, its key served."""
+
+    async def served(org: str, namespace: str, keys: Any) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(curation, "unserved_ends", served)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _LinksOnly(ch))
+    asked = MemoryBacklinksInput(org="o", namespace=NS, agent="a", memory_key="home")
+    return (await curation.handle_memory_backlinks(asked)).evidence_count
+
+
 @pytest.mark.parametrize("merged", [False, True])
 async def test_a_link_another_memory_of_its_key_wrote_later_serves_only_that_memory(
     monkeypatch: pytest.MonkeyPatch, merged: bool
@@ -250,15 +294,39 @@ async def test_a_link_replaced_by_a_row_the_caller_is_not_served_stays_closed(
 async def test_a_link_written_again_after_its_tombstone_is_live(
     monkeypatch: pytest.MonkeyPatch, merged: bool
 ) -> None:
-    """The latest row of alice's link to the shared turn is live, so it is her oldest link
-    and her passage, with the span that row carries, and `memory.evidence` lists it first,
-    before a merge as after it. Fails before a merge when the link's tombstone is read with
-    `argMax(tombstoned_at, created_at)`, which skips the live row's NULL and returns the
-    earlier tombstone, or when a span is read from the link's oldest row."""
+    """The latest row of alice's link to the shared turn, a second later than its
+    tombstone, is live, so it is her oldest link and her passage, with the span that row
+    carries, `memory.evidence` lists it first, and `memory.backlinks` counts it beside her
+    other link, before a merge as after it. Fails before a merge when the link's tombstone
+    is read with `argMax(tombstoned_at, created_at)`, which skips the live row's NULL and
+    returns the earlier tombstone, or when a span is read from the link's oldest row."""
     _labels(monkeypatch)
     ch = _relinked(merged)
     assert await _passage(monkeypatch, ch, _row("alice")) == ("the shared turn", (2, 5))
     assert await _evidence(ch, ALICE) == [(SHARED_TURN, 2, 5), (ALICE_TURN, 0, 10)]
+    assert await _backlinks(monkeypatch, ch) == 2
+
+
+@pytest.mark.parametrize("merged", [False, True])
+async def test_a_link_written_again_in_its_tombstones_second_reads_closed_until_a_merge(
+    monkeypatch: pytest.MonkeyPatch, merged: bool
+) -> None:
+    """Alice's link to the shared turn is written, tombstoned and written again in one
+    second. A tombstone wins a tie of one second, so before a merge the link is closed: her
+    passage is her own turn, `memory.evidence` lists that turn alone and `memory.backlinks`
+    counts one link. A merge keeps the row written last, the live one, and then the link is
+    open, with that row's span: the one order of a link's rows where a read and a merge
+    disagree."""
+    _labels(monkeypatch)
+    ch = _relinked_in_one_second(merged)
+    if merged:
+        assert await _passage(monkeypatch, ch, _row("alice")) == ("the shared turn", (2, 5))
+        assert await _evidence(ch, ALICE) == [(SHARED_TURN, 2, 5), (ALICE_TURN, 0, 10)]
+        assert await _backlinks(monkeypatch, ch) == 2
+    else:
+        assert await _passage(monkeypatch, ch, _row("alice")) == ("alice turn", (0, 10))
+        assert await _evidence(ch, ALICE) == [(ALICE_TURN, 0, 10)]
+        assert await _backlinks(monkeypatch, ch) == 1
 
 
 @pytest.mark.parametrize("merged", [False, True])
@@ -266,14 +334,15 @@ async def test_a_link_and_its_tombstone_stamped_in_one_second_serve_nothing(
     monkeypatch: pytest.MonkeyPatch, merged: bool
 ) -> None:
     """A merge keeps the tombstone of alice's link to the shared turn, written last in the
-    same second as the link: her passage is her own turn and `memory.evidence` lists that
-    turn alone, before a merge too, read in the order the parts were written. Fails when a
-    tie between a link's rows goes to the row the read meets first, which keeps the live
-    row until a merge."""
+    same second as the link: her passage is her own turn, `memory.evidence` lists that turn
+    alone and `memory.backlinks` counts that link alone, before a merge too, read in the
+    order the parts were written. Fails when a tie between a link's rows goes to the row the
+    read meets first, which keeps the live row until a merge."""
     _labels(monkeypatch)
     ch = _tied(merged)
     assert await _passage(monkeypatch, ch, _row("alice")) == ("alice turn", (0, 10))
     assert await _evidence(ch, ALICE) == [(ALICE_TURN, 0, 10)]
+    assert await _backlinks(monkeypatch, ch) == 1
 
 
 async def test_memory_evidence_lists_a_turn_linked_under_two_names_once() -> None:
@@ -295,42 +364,3 @@ async def test_memory_evidence_lists_a_turn_linked_under_two_names_once() -> Non
         (SHARED_TURN, 1, 4),
         (ALICE_TURN, 0, 10),
     ]
-
-
-class _Sent:
-    """A client that keeps each statement and answers none."""
-
-    def __init__(self) -> None:
-        self.sql: list[str] = []
-
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
-        self.sql.append(" ".join(sql.split()))
-        return []
-
-
-async def test_each_read_tests_the_memory_after_it_picks_a_links_latest_row(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Which of two rows tied on a second a read meets first depends on its plan, so each
-    statement sorts with the tie-break; and each tests the memory and the tombstone outside
-    the pick, which reads the link table by key alone. Fails when a read tests the memory
-    inside the pick or sorts with no tie-break."""
-    _labels(monkeypatch)
-    sent = _Sent()
-    monkeypatch.setattr(payload, "get_client", lambda: sent)
-    asked = MemorySearchInput(org="o", namespace=NS, query="q", bodies="source")
-    await payload._source_passages([_row("alice")], asked)
-    evidence = MemoryEvidenceInput(org="o", namespace=NS, agent="a", memory_key="home")
-    await evidence_reads._belief_links(sent, evidence, ALICE, NS)
-    assert len(sent.sql) == 2
-    kept = []
-    for sql in sent.sql:
-        links = sql.split("FROM loom.memory_belief_sources", 1)[1]
-        picked, after = links.split(" LIMIT 1 BY namespace, ", 1)
-        assert picked.endswith("created_at DESC, tombstoned_at IS NOT NULL DESC")
-        assert "memory_id" not in picked and "has(" not in picked
-        kept.append(after)
-    assert (
-        "WHERE tombstoned_at IS NULL AND has(read_memories, (memory_key, link_memory))" in (kept[0])
-    )
-    assert ") WHERE memory_id = {mid:UUID} AND tombstoned_at IS NULL GROUP BY" in kept[1]

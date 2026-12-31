@@ -4416,10 +4416,12 @@ turn, the one a merge keeps, or by its tombstone where a live row and a tombston
 the whole second of `created_at`, before they keep the links of the memories they read: a
 turn two memories of one key link in different seconds opens for the memory of the later
 row alone, whether or not the caller is served that row, and a link written again in a
-later second than its tombstone opens, merged or not. Two live rows of one second tie, and
-until a merge keeps the one written last the turn opens for the memory of the row the read
-meets first (`deep_evidence._links_sql`, `payload._source_links_sql`,
-`evidence_reads._belief_links`). The evidence
+later second than its tombstone opens, merged or not. A link written again in its
+tombstone's second stays closed until a merge keeps the row written last. Two live rows of
+one second tie, and until a merge keeps the one written last the turn opens for the memory
+of the row the read meets first (`named_memories.latest_links_sql`, read by
+`deep_evidence._links_sql`, `payload._source_links_sql`, `evidence_reads._belief_links` and
+the evidence count of `memory.backlinks`). The evidence
 support count that `memory.search` weighs in its confidence (`evidence_support` in
 `calibration_explanation`) reads the same memories and links, in one statement: the live
 links of the memories the hits name, each counted once, and none of another row of a hit's
