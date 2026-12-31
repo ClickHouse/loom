@@ -1295,7 +1295,8 @@ export interface WaitingOnHold {
   hold_id: string | null;
   /** The namespace of the hold and its documents. */
   namespace: string;
-  /** 0 where the receipt's `counts_withheld` is true: the hold is named alone. */
+  /** 0 where the receipt withholds its hold counts (`holdCountsWithheld`): the hold is
+   *  named alone. */
   documents: number;
   /** Turns of a speaker erasure the hold keeps. */
   turns: number;
@@ -1304,8 +1305,9 @@ export interface WaitingOnHold {
 /** The hold fields of `erasure.status` and `erasure.list`, answered to an admin of the
  *  namespaces they count only (absent otherwise, and from a server a release behind). */
 export interface ErasureHoldFields {
-  /** Documents the erasure skipped because a legal hold covered them, finished or not. */
-  held_skipped?: number;
+  /** Documents the erasure skipped because a legal hold covered them, finished or not;
+   *  null where the receipt withholds its counts and tells no scope counts. */
+  held_skipped?: number | null;
   /** Per hold, the documents not erased yet; absent when none waits. */
   waiting_on_holds?: WaitingOnHold[];
   /** The scope reaches namespaces whose holds the caller may not read, so both fields

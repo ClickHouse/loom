@@ -4,11 +4,11 @@
 tell an org admin the counts of a store or a step whose rows it reads
 (docs/architecture/labels.md#erasure-receipts).
 
-The state is read from the label state, the mirror registry and the namespace directory,
-never from a row the steps count, and is kept in the ledger row's `detail`, so a reader
-decides on it after the steps deleted what it would otherwise have read. A state that
-cannot be read is not recorded, and a reader whose scope cannot be read is told nothing:
-both withhold the counts.
+The state is read from the label state as the store holds it, not as one process keeps it,
+and from the namespace directory, never from a row the steps count, and is kept in the
+ledger row's `detail`, so a reader on any replica decides on it after the steps deleted
+what it would otherwise have read. A state that cannot be read is not recorded, and a
+reader whose scope cannot be read is told nothing: both withhold the counts.
 """
 
 from __future__ import annotations
@@ -19,13 +19,11 @@ from datetime import datetime
 
 from server.auth import authz, namespace_labels, reach, sharing
 from server.auth import context as auth_context
-from server.auth.directory import ClassificationUnavailable, directory
+from server.auth.directory import ClassificationUnavailable, directory, repositories_read_once
 from server.auth.jwt import AuthInfo
-from server.core import label_scope
 from server.core.error_summary import error_summary
 from server.core.errors import BACKEND_NOT_NOW
 from server.core.naming import is_reserved_name
-from server.erasure.app import saga_steps
 from server.erasure.domain import receipts
 from server.erasure.domain.count_readers import COUNT_STATE, SCOPES, CountState, Reader, state_of
 from server.erasure.domain.scopes import scope_namespaces
@@ -41,29 +39,30 @@ def erased_names(scope_type: str, scope_value: str) -> list[str]:
 
 async def hidden_names(org: str, names: Sequence[str]) -> tuple[str, ...]:
     """Those of `names` an org admin's own reach does not open by itself: a restricted
-    namespace, a collection, a repository, or a namespace under a default label. Raises
-    when the directory or the label state cannot be read."""
+    namespace, a collection, a repository, or a namespace under a default label. The
+    repository registry is read once for them all (`repositories_read_once`). Raises when
+    the directory or the label state cannot be read."""
     if not names:
         return ()
     restricted = set(directory().restricted_code_namespaces(org))
     restricted |= set(await directory().restricted_set(org))
     labelled = await namespace_labels.labelled_names(org)
     hidden = set()
-    for ns in names:
-        if sharing.is_collection(ns) or ns in restricted or ns in labelled:
-            hidden.add(ns)
-        elif await directory().is_repository(org, ns, self_service_off_too=True):
-            hidden.add(ns)
+    with repositories_read_once(names):
+        for ns in names:
+            if sharing.is_collection(ns) or ns in restricted or ns in labelled:
+                hidden.add(ns)
+            elif await directory().is_repository(org, ns, self_service_off_too=True):
+                hidden.add(ns)
     return tuple(sorted(hidden))
 
 
-async def _read(org: str, names: Sequence[str], *, mirrors: bool | None = None) -> CountState:
-    """The state as it reads now; `mirrors` when the caller counted them already."""
-    if mirrors is None:
-        mirrors = bool(await saga_steps.mirrors_of(org, names))
+async def _read(org: str, names: Sequence[str]) -> CountState:
+    """The state as the stores hold it now: the org's label state read from the store
+    (`namespace_labels.may_hold_labelled_rows_now`), never this process's copy, which a
+    process with no label scope loader answers as holding none."""
     return CountState(
-        labels=await label_scope.may_hold_labelled_rows(org),
-        mirrors=mirrors,
+        labels=await namespace_labels.may_hold_labelled_rows_now(org),
         hidden=await hidden_names(org, names),
     )
 
@@ -83,24 +82,18 @@ async def with_recorded(detail: str, org: str, scope_type: str, scope_value: str
 
 
 async def recorded_again(
-    detail: str,
-    org: str,
-    scope_type: str,
-    scope_value: str,
-    *,
-    mirrors: int,
-    completed_at: datetime,
+    detail: str, org: str, scope_type: str, scope_value: str, *, completed_at: datetime
 ) -> str:
     """The completed row's `detail`, with the state its request recorded read again and
-    joined to it (`CountState.joined`), stamped with `completed_at`: a labelled row, a
-    mirror or a hidden name that appeared while the steps ran is kept. `mirrors` is the
-    mirrors the run reached. A `detail` without a state keeps none, and one whose state
-    cannot be read again keeps it unstamped, which tells no count."""
+    joined to it (`CountState.joined`), stamped with `completed_at`: a labelled row or a
+    hidden name that appeared while the steps ran is kept. A `detail` without a state keeps
+    none, and one whose state cannot be read again keeps it unstamped, which tells no
+    count."""
     state = state_of(detail)
     if state is None or scope_type not in SCOPES:
         return detail
     try:
-        now = await _read(org, erased_names(scope_type, scope_value), mirrors=mirrors > 0)
+        now = await _read(org, erased_names(scope_type, scope_value))
     except Exception as e:  # noqa: BLE001 — the erasure completes whether or not its counts can be told
         log.warning("erasure: count state of %s unread again: %s", scope_type, error_summary(e))
         return detail
@@ -125,18 +118,20 @@ async def _reads_each(org: str, auth: AuthInfo, names: Sequence[str]) -> bool:
     if not names:
         return True
     try:
-        if set(names) - set(await hidden_names(org, names)):
-            return False
-        readable: set[str] = set()
-        if any(sharing.is_collection(ns) for ns in names):
-            readable = set(await auth_context.readable_collections(org) or ())
-        gate = authz.CachedGate(auth, org, hides_answer=False)
-        for ns in names:
-            if sharing.is_collection(ns):
-                if ns not in readable:
-                    return False
-            elif await auth_context.org_wide_read_shows(gate, ns) is not True:
+        # One read of the repository registry for the names' classification and grants.
+        with repositories_read_once(names):
+            if set(names) - set(await hidden_names(org, names)):
                 return False
+            readable: set[str] = set()
+            if any(sharing.is_collection(ns) for ns in names):
+                readable = set(await auth_context.readable_collections(org) or ())
+            gate = authz.CachedGate(auth, org, hides_answer=False)
+            for ns in names:
+                if sharing.is_collection(ns):
+                    if ns not in readable:
+                        return False
+                elif await auth_context.org_wide_read_shows(gate, ns) is not True:
+                    return False
     except (ClassificationUnavailable, *BACKEND_NOT_NOW):  # read as unread: no count is told
         return False
     return True

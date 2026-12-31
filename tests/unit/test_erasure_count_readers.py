@@ -17,7 +17,8 @@ from server.auth import namespace_labels, reach
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
 from server.core import label_scope
-from server.erasure.app import count_state, saga_steps
+from server.erasure.api.erasure import ErasureRequestInput
+from server.erasure.app import count_state, saga, saga_steps
 from server.erasure.domain import count_readers, receipts
 from server.erasure.domain.count_readers import (
     NAMESPACE_STEPS,
@@ -31,11 +32,13 @@ from server.erasure.domain.count_readers import (
 from server.erasure.store import census
 from server.erasure.store.steps_pg import pg_census
 from server.operations.base import Role
+from tests.unit.ch_fake import RecordingCH
 
 ORG = "acme"
 ENDED = datetime(2000, 1, 1, 12, 0, 0)
 STAMP = receipts.reached_stamp(ENDED)
-CLEAR = CountState(labels=False, mirrors=False, hidden=(), at=STAMP)
+CLEAR = CountState(labels=False, hidden=(), at=STAMP)
+RUN = "00000000-0000-4000-8000-00000000000a"
 ADMIN = Reader(org_admin=True, platform_admin=False, reads_hidden=True)
 ORG_ADMIN = AuthInfo(
     subject="owner@example.com",
@@ -94,9 +97,7 @@ def test_the_instance_transfers_are_told_to_a_platform_admin_alone() -> None:
         {"scope_type": "speaker"},
         {"status": "failed"},
         {"status": "in_progress"},
-        {"state": None},
         {"state": replace(CLEAR, labels=True)},
-        {"state": replace(CLEAR, mirrors=True)},
         {"state": replace(CLEAR, at="")},
         {"state": replace(CLEAR, at=receipts.reached_stamp(datetime(2000, 1, 2)))},
         {"reader": replace(ADMIN, org_admin=False)},
@@ -109,12 +110,18 @@ def test_a_receipt_tells_no_count_unless_its_scope_state_status_and_reader_all_l
 ) -> None:
     """A user erasure takes the user's rows in every namespace, their own personal
     collection included; a session's and a speaker's have rules of their own; a receipt that
-    did not complete counts every store in its residue; and a state that is missing, says
-    the org may hold a labelled row or a name had a mirror, or was not recorded again by
-    the run that completed the saga, or a caller who is no org admin or does not read a
-    hidden name, lets no count through."""
+    did not complete counts every store in its residue; and a state that says the org may
+    hold a labelled row, or was not recorded again by the run that completed the saga, or
+    a caller who is no org admin or does not read a hidden name, lets no count through."""
     reader = kw.pop("reader", ADMIN)
     assert _cut(["memory.tombstone"], ["loom.memory"], reader=reader, **kw) is None
+
+
+@pytest.fixture
+def postgres_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The census as the Postgres authority counts it: every ClickHouse store, and those it
+    counts under that authority alone (`Substrate.pg_only`)."""
+    monkeypatch.setattr(census.pg, "enabled", lambda: True)
 
 
 def _namespace_substrates() -> dict[str, census.Substrate]:
@@ -126,6 +133,7 @@ def _namespace_substrates() -> dict[str, census.Substrate]:
 _NOT_CENSUS = {census.OBJECT_RESIDUE, receipts.NONCURRENT_RESIDUE, receipts.PROCESS_CACHES}
 
 
+@pytest.mark.usefixtures("postgres_too")
 def test_every_store_the_table_names_is_counted_by_the_namespace_column_alone() -> None:
     """Fails when the table tells a census key whose namespace count reaches past the
     erased namespaces' own rows (`ns_pred`, `ns_also`: another namespace's answers, a
@@ -143,10 +151,12 @@ def test_every_store_the_table_names_is_counted_by_the_namespace_column_alone() 
     assert NAMESPACE_STEPS[census._OBJECT_OWNER] is NAMESPACE_STORES[census.OBJECT_RESIDUE]
 
 
+@pytest.mark.usefixtures("postgres_too")
 def test_every_step_the_table_names_is_a_namespace_step_whose_stores_it_names_alike() -> None:
     """Fails when the step table names a step a namespace saga does not run, or a step
-    whose census keys (Postgres's too) the store table leaves out or gives another reach:
-    a store reached answers its step's rows."""
+    whose census keys the store table leaves out or gives another reach: a store reached
+    answers its step's rows. The keys are the Postgres tables and every ClickHouse store,
+    those counted under the Postgres authority alone included."""
     ran = {name for name, _ in saga_steps.steps_for("namespace")}
     owned: dict[str, list[str]] = {}
     for step, keys in census.step_owners("namespace").items():
@@ -170,15 +180,18 @@ def test_a_state_reads_only_in_its_own_shape() -> None:
         json.dumps({count_readers.COUNT_STATE: []}),
         json.dumps({count_readers.COUNT_STATE: {**CLEAR.as_detail(), "labels": 0}}),
         json.dumps({count_readers.COUNT_STATE: {**CLEAR.as_detail(), "hidden": [1]}}),
-        json.dumps({count_readers.COUNT_STATE: {"labels": False, "mirrors": False}}),
+        json.dumps({count_readers.COUNT_STATE: {"labels": False, "hidden": []}}),
     ):
         assert state_of(broken) is None, broken
+    assert count_readers.state_in(json.dumps(CLEAR.as_detail())) == CLEAR
+    for raw in ("", "not json", "[]", json.dumps({**CLEAR.as_detail(), "at": 0})):
+        assert count_readers.state_in(raw) is None, raw
 
 
 def test_a_state_recorded_again_keeps_every_yes_and_every_hidden_name() -> None:
-    first = CountState(labels=False, mirrors=True, hidden=("b",))
-    again = CountState(labels=True, mirrors=False, hidden=("a",))
-    assert first.joined(again, STAMP) == CountState(True, True, ("a", "b"), STAMP)
+    first = CountState(labels=True, hidden=("b",))
+    again = CountState(labels=False, hidden=("a",))
+    assert first.joined(again, STAMP) == CountState(True, ("a", "b"), STAMP)
 
 
 class _Directory:
@@ -197,24 +210,24 @@ class _Directory:
         return namespace == "repo"
 
 
+# The label state as the store answers it, before a test stands in for it.
+_STORED_LABELS = namespace_labels.may_hold_labelled_rows_now
+
+
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """An org whose label state answers `labels`, whose names have a mirror when
-    `mirrors`, with one restricted namespace, one restricted code namespace, one
-    repository and one namespace under a default label."""
-    held = {"labels": False, "mirrors": False}
+    """An org whose stored label state answers `labels`, with one restricted namespace,
+    one restricted code namespace, one repository and one namespace under a default
+    label."""
+    held = {"labels": False}
 
     async def may_hold(org: str) -> bool:
         return held["labels"]
 
-    async def mirrors_of(org: str, names: Any, **_: Any) -> dict[str, str]:
-        return {"acl-1": names[0]} if held["mirrors"] else {}
-
     async def labelled(org: str) -> frozenset[str]:
         return frozenset({"labelled"})
 
-    monkeypatch.setattr(label_scope, "may_hold_labelled_rows", may_hold)
-    monkeypatch.setattr(saga_steps, "mirrors_of", mirrors_of)
+    monkeypatch.setattr(namespace_labels, "may_hold_labelled_rows_now", may_hold)
     monkeypatch.setattr(namespace_labels, "labelled_names", labelled)
     kept = directory_mod._directory
     directory_mod.use_directory(_Directory())  # type: ignore[arg-type]
@@ -222,10 +235,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     directory_mod.use_directory(kept)
 
 
-async def test_the_request_records_the_label_state_mirrors_and_hidden_names(world: Any) -> None:
-    """The state is read from the label state, the mirror registry and the directory before
-    any step: each erased name a restricted, a collection, a repository or a default label
-    keeps from an org admin's own reach is named, and the plan already in `detail` stays."""
+async def test_the_request_records_the_label_state_and_hidden_names(world: Any) -> None:
+    """The state is read from the label state and the directory before any step: each
+    erased name a restricted, a collection, a repository or a default label keeps from an
+    org admin's own reach is named, and the plan already in `detail` stays."""
     names = ["plain", "secret", "code-secret", "col-team", "repo", "labelled"]
     detail = await count_state.with_recorded(
         json.dumps({"label_reach": "org"}), ORG, "namespace_list", json.dumps(names)
@@ -233,13 +246,11 @@ async def test_the_request_records_the_label_state_mirrors_and_hidden_names(worl
     recorded = json.loads(detail)
     assert recorded["label_reach"] == "org"
     assert state_of(detail) == CountState(
-        labels=False,
-        mirrors=False,
-        hidden=("code-secret", "col-team", "labelled", "repo", "secret"),
+        labels=False, hidden=("code-secret", "col-team", "labelled", "repo", "secret")
     )
-    world.update(labels=True, mirrors=True)
+    world["labels"] = True
     assert state_of(await count_state.with_recorded("", ORG, "namespace", "plain")) == CountState(
-        labels=True, mirrors=True, hidden=()
+        labels=True, hidden=()
     )
     assert await count_state.with_recorded("", ORG, "user_id", "u-7") == ""
 
@@ -252,27 +263,122 @@ async def test_a_state_that_cannot_be_read_is_not_recorded(world: Any) -> None:
 
 
 async def test_the_completing_run_records_the_state_again_and_stamps_it(world: Any) -> None:
-    """The completing run joins what appeared while the steps ran (a labelled row, a mirror
-    the run reached) to the request's state and stamps it with its completion; a row whose
-    request recorded none (an older build's) gets none, and one whose state cannot be read
-    again keeps it unstamped."""
+    """The completing run joins what appeared while the steps ran (a labelled row) to the
+    request's state and stamps it with its completion; a row whose request recorded none
+    (an older build's) gets none, and one whose state cannot be read again keeps it
+    unstamped."""
     first = await count_state.with_recorded("", ORG, "namespace", "plain")
     world["labels"] = True
-    again = await count_state.recorded_again(
-        first, ORG, "namespace", "plain", mirrors=2, completed_at=ENDED
-    )
-    assert state_of(again) == CountState(labels=True, mirrors=True, hidden=(), at=STAMP)
-    assert (
-        await count_state.recorded_again(
-            "", ORG, "namespace", "plain", mirrors=0, completed_at=ENDED
-        )
-        == ""
-    )
+    again = await count_state.recorded_again(first, ORG, "namespace", "plain", completed_at=ENDED)
+    assert state_of(again) == CountState(labels=True, hidden=(), at=STAMP)
+    assert await count_state.recorded_again("", ORG, "namespace", "plain", completed_at=ENDED) == ""
     directory_mod.use_directory(_Directory(broken=True))  # type: ignore[arg-type]
-    kept = await count_state.recorded_again(
-        first, ORG, "namespace", "plain", mirrors=0, completed_at=ENDED
-    )
+    kept = await count_state.recorded_again(first, ORG, "namespace", "plain", completed_at=ENDED)
     assert kept == first and state_of(kept) is not None and not state_of(kept).at  # type: ignore[union-attr]
+
+
+@pytest.mark.label_state
+async def test_a_process_with_no_label_loader_records_the_labelled_rows_the_store_holds(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the state takes the label state as this process keeps it. In a process
+    with no label scope loader (the workers child that runs namespace_gc and the recovery
+    worker, the CLI) `label_scope.may_hold_labelled_rows` answers no, so the request and
+    the completing run would record and stamp "no labelled row" for an org that holds one.
+    The org's removal entries and label sets are read from the store at each recording,
+    never kept, and a read that fails records no state."""
+    monkeypatch.setattr(namespace_labels, "may_hold_labelled_rows_now", _STORED_LABELS)
+    monkeypatch.setattr(label_scope, "_labels_possible", None)
+    assert await label_scope.may_hold_labelled_rows(ORG) is False
+    ch = (
+        RecordingCH()
+        .on("FROM loom.label_removals", [])
+        .on("FROM loom.label_sets", [{"held": 1}])
+        .install(monkeypatch)
+    )
+    first = await count_state.with_recorded("", ORG, "namespace", "plain")
+    assert state_of(first) == CountState(labels=True, hidden=())
+    again = await count_state.recorded_again(first, ORG, "namespace", "plain", completed_at=ENDED)
+    assert state_of(again) == CountState(labels=True, hidden=(), at=STAMP)
+    assert len(ch.statements("FROM loom.label_removals")) == 2
+    assert len(ch.statements("FROM loom.label_sets")) == 2
+
+    def unread(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise RuntimeError("label removals unread")
+
+    RecordingCH().on("FROM loom.label_removals", unread).install(monkeypatch)
+    assert await count_state.with_recorded("", ORG, "namespace", "plain") == ""
+
+
+async def test_the_hidden_names_read_the_repository_registry_once(world: Any) -> None:
+    """Fails when the state asks the repository registry about each erased name with a
+    statement of its own: a namespace_gc batch names hundreds, read before the steps and
+    again at completion."""
+    asked: list[bool] = []
+
+    class Counting(_Directory):
+        async def is_repository(self, org: str, namespace: str, **_: Any) -> bool:
+            asked.append(directory_mod.repositories_read() is not None)
+            return namespace == "repo"
+
+    directory_mod.use_directory(Counting())  # type: ignore[arg-type]
+    names = json.dumps(["plain", "repo", "other"])
+    detail = await count_state.with_recorded("", ORG, "namespace_list", names)
+    assert state_of(detail) == CountState(labels=False, hidden=("repo",))
+    assert asked == [True, True, True]
+
+
+async def test_the_completed_row_holds_the_state_stamped_with_its_completion(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `saga._record_completed` writes the completed row without recording the
+    state again: the request's unstamped state would tell no count, and a labelled row
+    written while the steps ran would not be kept."""
+    written: dict[str, Any] = {}
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    async def no_waits(*_: Any, **__: Any) -> list[Any]:
+        return []
+
+    async def checkpoint(**kw: Any) -> None:
+        written.update(detail=kw["row"]["detail"], completed_at=kw["completed_at"])
+
+    async def emit(**_: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(saga.pg, "enabled", lambda: False)
+    monkeypatch.setattr(saga.webhooks, "announce_erasure", nothing)
+    monkeypatch.setattr(saga.governance_journal, "record", nothing)
+    monkeypatch.setattr(saga.erasure_ledger, "waiting", no_waits)
+    monkeypatch.setattr(saga, "checkpoint", checkpoint)
+    monkeypatch.setattr(saga.audit, "emit", emit)
+    first = await count_state.with_recorded("", ORG, "namespace", "plain")
+    world["labels"] = True  # a labelled row written while the steps ran
+    run = saga._Run(
+        input=ErasureRequestInput(
+            org=ORG, scope_type="namespace", scope_value="plain", requester="ci"
+        ),
+        row={  # type: ignore[typeddict-item]
+            "id": RUN,
+            "org": ORG,
+            "scope_type": "namespace",
+            "scope_value": "plain",
+            "requester": "ci",
+            "actor": "human:ci",
+            "attempts": 1,
+            "requested_at": ENDED,
+            "detail": first,
+        },
+        erasure_id=RUN,
+        requested_at=ENDED,
+        completed=set(),
+        scope_value="plain",
+    )
+    await saga._record_completed(run)
+    stamp = receipts.reached_stamp(written["completed_at"])
+    assert state_of(written["detail"]) == CountState(labels=True, hidden=(), at=stamp)
 
 
 async def test_the_reader_is_an_org_admin_on_its_own_token_with_no_narrowed_audience(

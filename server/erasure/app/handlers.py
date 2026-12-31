@@ -88,8 +88,7 @@ from server.erasure.app.saga import (
 from server.erasure.app.saga_steps import folded_spellings
 from server.erasure.app.speaker_authz import SagaScope, saga_view
 from server.erasure.domain import count_readers, export_pages
-from server.erasure.domain.count_readers import SCOPES as COUNTED_SCOPES
-from server.erasure.domain.count_readers import Cut, apply_cut, cut_for, state_of
+from server.erasure.domain.count_readers import CountState, Cut, apply_cut, state_in, state_of
 from server.erasure.domain.failure_reason import (
     caller_audit_subject,
     kept_as_stored,
@@ -409,9 +408,9 @@ async def handle_erasure_request(
         return ErasureRequestOutput.model_validate(codes_only(out.model_dump()))
     left_out = None
     if withheld:
-        left_out = await _counts_cut(
-            {**row, "org": input.org, "scope_type": input.scope_type},
-            auth,
+        left_out = await _CountsTold(input.org, auth).cut(
+            {**row, "scope_type": input.scope_type},
+            state_of(str(row.get("detail") or "")),
             status=out.status,
             completed_at=out.completed_at,
             steps=[s.step for s in out.steps],
@@ -430,32 +429,51 @@ async def handle_erasure_request(
     return out
 
 
-async def _counts_cut(
-    row: Mapping[str, Any],
-    auth: AuthInfo | None,
-    *,
-    status: str,
-    completed_at: datetime | None,
-    steps: Collection[str],
-    stores: Collection[str],
-) -> Cut | None:
-    """The counts of a namespace or namespace-list receipt, whose ledger row is `row`, that
-    the caller with a principal `auth` is not told (`count_readers.cut_for`); None when it
-    is told none. Decided from the state the row's `detail` recorded, checked first, and
-    from the caller's scope, read only for a state that lets a count through; never from a
-    count. `steps` and `stores` are the receipt's steps and its census keys and stores
-    reached."""
-    scope_type = str(row.get("scope_type") or "")
-    if auth is None or scope_type not in COUNTED_SCOPES or row.get("mirror_marked"):
-        return None
-    state = state_of(str(row.get("detail") or ""))
-    stamp = reached_stamp(completed_at) if completed_at is not None else ""
-    if state is None or not state.vouches(stamp):
-        return None
-    reader = await count_state.reader(str(row["org"]), auth, state)
-    return cut_for(
-        scope_type, status, state, reader, completed_stamp=stamp, steps=steps, stores=stores
-    )
+class _CountsTold:
+    """The counts of an org's namespace and namespace-list receipts that the caller with a
+    principal `auth` is not told (`count_readers.cut_for`), for one request. Decided from
+    the state each ledger row recorded, checked first, and from the caller's scope, read
+    only for a state that lets a count through and once for each set of hidden names the
+    request's states hold; never from a count."""
+
+    def __init__(self, org: str, auth: AuthInfo | None) -> None:
+        self.org, self.auth = org, auth
+        self._readers: dict[tuple[str, ...], count_readers.Reader] = {}
+
+    async def cut(
+        self,
+        row: Mapping[str, Any],
+        state: CountState | None,
+        *,
+        status: str,
+        completed_at: datetime | None,
+        steps: Collection[str] = (),
+        stores: Collection[str] = (),
+    ) -> Cut | None:
+        """The counts of the receipt whose ledger row is `row` and recorded state `state`
+        that the caller is not told; None when it is told none. `steps` and `stores` are
+        the receipt's steps and its census keys and stores reached, none for a list row,
+        which holds only counts of the erased namespaces."""
+        scope_type = str(row.get("scope_type") or "")
+        if self.auth is None or scope_type not in count_readers.SCOPES or state is None:
+            return None
+        stamp = reached_stamp(completed_at) if completed_at is not None else ""
+        if row.get("mirror_marked") or not state.vouches(stamp):
+            return None
+        if (reader := self._readers.get(state.hidden)) is None:
+            reader = await count_state.reader(self.org, self.auth, state)
+            self._readers[state.hidden] = reader
+        return count_readers.cut_for(
+            scope_type, status, state, reader, completed_stamp=stamp, steps=steps, stores=stores
+        )
+
+    async def tells_row(self, row: Mapping[str, Any]) -> bool:
+        """Whether the counts of an `erasure.list` row are told: from its state as the list
+        statement extracts it (`count_state`), with no step or store, since a row holds
+        only counts of the erased namespaces."""
+        state = state_in(str(row.get("count_state") or ""))
+        status, completed_at = str(row["status"]), row.get("completed_at")
+        return await self.cut(row, state, status=status, completed_at=completed_at) is not None
 
 
 def _withhold_store_figures(scope_type: str) -> bool:
@@ -1611,9 +1629,9 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
     left_out = None
     if withheld:
         reached = out.copies_reached or []
-        left_out = await _counts_cut(
+        left_out = await _CountsTold(str(row["org"]), auth).cut(
             row,
-            auth,
+            state_of(str(row.get("detail") or "")),
             status=str(out.status),
             completed_at=row.get("completed_at"),
             steps=[c.step for c in reached if c.step],
@@ -2252,36 +2270,6 @@ def _shown_scope_of_row(r: Mapping[str, Any]) -> str:
     return shown_scope(str(r["scope_type"]), str(r["scope_value"]))
 
 
-class _ListCounts:
-    """Whether `erasure.list` tells the caller a row's counts, which a row holds only of
-    the scope's namespaces (its residue, reversals and held documents): as `erasure.status`
-    tells them (`_counts_cut`), from the count state the row's `detail` holds. The caller's
-    scope is read once for each set of hidden names the page's states hold."""
-
-    def __init__(self, org: str, auth: AuthInfo | None) -> None:
-        self.org, self.auth = org, auth
-        self._readers: dict[tuple[str, ...], count_readers.Reader] = {}
-
-    async def whole(self, row: Mapping[str, Any]) -> bool:
-        scope_type, raw = str(row["scope_type"]), str(row.get("count_state") or "")
-        if self.auth is None or scope_type not in COUNTED_SCOPES or not raw:
-            return False
-        try:
-            state = state_of({count_readers.COUNT_STATE: json.loads(raw)})
-        except ValueError:
-            return False
-        completed_at = row.get("completed_at")
-        stamp = reached_stamp(completed_at) if completed_at is not None else ""
-        if state is None or not state.vouches(stamp):
-            return False
-        if (reader := self._readers.get(state.hidden)) is None:
-            reader = await count_state.reader(self.org, self.auth, state)
-            self._readers[state.hidden] = reader
-        status = str(row["status"])
-        cut = cut_for(scope_type, status, state, reader, completed_stamp=stamp, steps=(), stores=())
-        return cut is not None
-
-
 async def handle_erasure_list(input: ErasureListInput) -> ErasureListOutput:
     """Audit-shaped roll-up of the org's erasures the caller may see: the
     org-wide view for an org admin, the namespace sagas of the caller's own
@@ -2326,10 +2314,10 @@ async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:
             cursor_scope, rows[-1]["requested_at"], str(rows[-1]["id"])
         )
     caller = auth is not None
-    told = _ListCounts(input.org, auth)
+    told = _CountsTold(input.org, auth)
     withheld = [
         bool(r.get("mirror_marked"))
-        or (counts_withheld(str(r["scope_type"]), caller=caller) and not await told.whole(r))
+        or (counts_withheld(str(r["scope_type"]), caller=caller) and not await told.tells_row(r))
         for r in rows
     ]
     rows = [

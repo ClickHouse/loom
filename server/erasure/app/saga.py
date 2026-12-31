@@ -990,12 +990,7 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
     # The count state the request recorded, read again now its steps ran and stamped with
     # this completion: what decides which counts each reader is told.
     row["detail"] = await count_state.recorded_again(
-        row["detail"],
-        input.org,
-        input.scope_type,
-        input.scope_value,
-        mirrors=int(run.verify.get("mirrors") or 0),
-        completed_at=completed_at,
+        row["detail"], input.org, input.scope_type, input.scope_value, completed_at=completed_at
     )
     # Before the completed row: a read or the write of the waiting rows that fails here
     # leaves this erasure open, and its next run ends the waits. After that row no run

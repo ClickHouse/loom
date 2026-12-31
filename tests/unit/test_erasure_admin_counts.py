@@ -2,12 +2,12 @@
 is not (docs/architecture/labels.md#erasure-receipts).
 
 A completed receipt answers an org admin of the org the rows of each step and store that
-hold the erased namespaces' rows alone, once the request recorded, before its steps, that
-the org held no labelled row and no erased name had a mirror, and the run that completed
-the saga recorded it again; each erased name an org admin's reach does not open by itself
-the admin must read. Every other step and store (the org's idempotency rows, the rows of
-other namespaces that quote the scope's, one the table does not name) stays withheld, and
-so does the instance-transfer step unless the admin is a platform admin too. Each case
+hold only the erased namespaces' rows it is served, once the request recorded, before its
+steps, that the org held no labelled row, and the run that completed the saga recorded it
+again; each erased name an org admin's reach does not open by itself the admin must read.
+Every other step and store (the org's idempotency rows, the rows of other namespaces that
+quote the scope's, the turns of other writers, one the table does not name) stays
+withheld, and so does the instance-transfer step unless the admin is a platform admin too. Each case
 compares the answer with and without a row the admin is not served. Any other caller, a
 receipt an older build wrote or completed, and a receipt whose state lets no count through
 answer no count. CH-free."""
@@ -28,14 +28,13 @@ from server.auth import directory as directory_mod
 from server.auth import namespace_labels
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core import label_scope
 from server.erasure.api.erasure import (
     ErasureListInput,
     ErasureRequestInput,
     ErasureRequestOutput,
     ErasureStatusInput,
 )
-from server.erasure.app import handlers, hold_waits, label_reach, saga_steps
+from server.erasure.app import handlers, hold_waits, label_reach
 from server.erasure.domain import owner_notices, receipts
 from server.erasure.store import ledger as erasure_ledger
 from server.operations.base import Role
@@ -62,21 +61,22 @@ NAMESPACE_ADMIN = AuthInfo(
 SCOPES = [("namespace", "team"), ("namespace_list", json.dumps(["ops", "team"]))]
 SCOPE_IDS = ["namespace", "namespace_list"]
 # The state a request recorded and the completing run stamped, in an org with no labelled
-# row, of names with no mirror and none an org admin's reach leaves out.
-CLEAR: dict[str, Any] = {"labels": False, "mirrors": False, "hidden": [], "at": STAMP}
+# row, of names none of which an org admin's reach leaves out.
+CLEAR: dict[str, Any] = {"labels": False, "hidden": [], "at": STAMP}
 
 
 def _reached(hidden: bool) -> list[dict[str, Any]]:
     """The stores a completed run reached: its census left nothing in any, and a row the
     admin is not served (an idempotency row of another caller, another namespace's answer
-    quoting the scope's memory, a transfer bundle) moves the rows its step removed."""
+    quoting the scope's memory, a transfer bundle, a turn another writer wrote outside the
+    admin's session reach) moves the rows its step removed."""
     extra = 1 if hidden else 0
     return [
         {"store": "loom.memory", "residue": 0, "rows": 5, "step": "memory.tombstone"},
         {
             "store": "loom.conversations",
             "residue": 0,
-            "rows": None,
+            "rows": 3 + extra,
             "step": "conversations.tombstone",
         },
         {
@@ -236,19 +236,19 @@ async def test_an_org_admin_reads_the_counts_of_the_scope_s_own_stores_and_no_ot
     monkeypatch: pytest.MonkeyPatch, scope_type: str, scope_value: str
 ) -> None:
     """Fails when `erasure.status` withholds from an org admin the rows and residue of a
-    store only the erased namespaces hold (the memories, the conversations, the process
-    caches), the documents a hold keeps there or its sources' copies, in an org that held
-    no labelled row; or when it tells the admin a count a row it is not served moves: the
-    org's idempotency rows, another namespace's answers, the instance transfers, the rows
-    of other namespaces a label reach plan left outside, or the census, which names their
-    keys."""
+    store only the erased namespaces hold, all of it rows the admin reads (the memories,
+    the process caches), the documents a hold keeps there or its sources' copies, in an
+    org that held no labelled row; or when it tells the admin a count a row it is not
+    served moves: the org's idempotency rows, another namespace's answers, the instance
+    transfers, other writers' turns, the rows of other namespaces a label reach plan left
+    outside, or the census, which names their keys."""
     set_current_auth(ORG_ADMIN)
     plain = await _status(monkeypatch, _row(scope_type, scope_value, hidden=False))
     hidden = await _status(monkeypatch, _row(scope_type, scope_value, hidden=True))
     assert hidden.model_dump() == plain.model_dump()
     assert _counts(hidden) == {
         "loom.memory": (0, 5),
-        "loom.conversations": (0, None),
+        "loom.conversations": (None, None),
         "loom.idempotency": (None, None),
         "loom.code_answers": (None, None),
         "loom.instance_transfer_orgs": (None, None),
@@ -275,6 +275,37 @@ async def test_a_platform_admin_who_is_an_org_admin_also_reads_the_instance_tran
     assert counts["loom.instance_transfer_orgs"] == (0, 2)
     assert counts["loom.memory"] == (0, 5)
     assert counts["loom.idempotency"] == (None, None)
+
+
+# The stores of the conversation step, each holding turns or what they derive.
+CONVERSATION_STORES = (
+    "loom.conversations",
+    "loom.conversation_threads",
+    "loom.conversation_embeddings",
+)
+
+
+async def test_an_org_admin_is_told_no_count_of_the_turns_another_writer_wrote(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an org admin is told how many turns, threads or turn embeddings the
+    erasure removed. The erased namespace holds turns `writer@example.com` wrote, and a
+    caller reads another writer's turns only within its session reach, which an org
+    admin's role does not widen: those rows move counts the admin is not served, while the
+    memories' rows are told."""
+    set_current_auth(ORG_ADMIN)
+    row = _row("namespace", "team", hidden=True)
+    detail = json.loads(row["detail"])
+    detail[receipts.COPIES_REACHED] += [
+        {"store": store, "residue": 0, "rows": rows, "step": "conversations.tombstone"}
+        for store, rows in (("loom.conversation_threads", 1), ("loom.conversation_embeddings", 4))
+    ]
+    row["detail"] = json.dumps(detail, default=str)
+    counts = _counts(await _status(monkeypatch, row))
+    assert {store: counts[store] for store in CONVERSATION_STORES} == dict.fromkeys(
+        CONVERSATION_STORES, (None, None)
+    )
+    assert counts["loom.memory"] == (0, 5)
 
 
 async def test_an_org_admin_reads_a_restricted_name_s_counts_only_while_it_reads_the_name(
@@ -310,7 +341,6 @@ async def test_an_org_admin_reads_a_restricted_name_s_counts_only_while_it_reads
 # Receipts whose counts no principal is told, each with the caller who reads it.
 WITHHELD: dict[str, tuple[AuthInfo, dict[str, Any]]] = {
     "labelled_rows": (ORG_ADMIN, {"state": {**CLEAR, "labels": True}}),
-    "mirrors": (ORG_ADMIN, {"state": {**CLEAR, "mirrors": True}}),
     "older_build": (ORG_ADMIN, {"state": None}),
     "not_recorded_again": (ORG_ADMIN, {"state": {**CLEAR, "at": ""}}),
     "completed_by_another_run": (
@@ -328,8 +358,8 @@ async def test_a_receipt_whose_state_or_reader_lets_no_count_through_answers_non
     monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     """A receipt answers no count, as `receipts.uncounted` cuts it, to a caller who is no
-    org admin, and to any caller when its org may hold a labelled row, an erased name had a
-    mirror, its state is missing (a row an older build registered), was not recorded again
+    org admin, and to any caller when its org may hold a labelled row, its state is missing
+    (a row an older build registered), was not recorded again
     by the run that completed it (an older build's run, or another run since), is in a
     shape this build does not read, or the saga did not complete."""
     auth, kw = WITHHELD[case]
@@ -400,9 +430,6 @@ def _request_stubs(
     async def may_hold(org: str) -> bool:
         return labels
 
-    async def no_mirrors(*_: Any, **__: Any) -> dict[str, str]:
-        return {}
-
     @asynccontextmanager
     async def no_session() -> Any:
         yield
@@ -422,6 +449,7 @@ def _request_stubs(
             status="completed",
             steps=[
                 {"step": "memory.tombstone", "rows_affected": 5},
+                {"step": "conversations.tombstone", "rows_affected": 3 + extra},
                 {"step": "idempotency.delete", "rows_affected": 7 + extra},
                 {"step": "instance_transfers.drop", "rows_affected": extra},
                 {"step": "verify.residue", "rows_affected": 0},
@@ -436,8 +464,7 @@ def _request_stubs(
     monkeypatch.setattr(handlers, "_admin_of_scope_namespace", admin)
     monkeypatch.setattr(hold_waits, "require_holds_rollout", nothing)
     monkeypatch.setattr(label_reach, "plan_detail", no_plan)
-    monkeypatch.setattr(label_scope, "may_hold_labelled_rows", may_hold)
-    monkeypatch.setattr(saga_steps, "mirrors_of", no_mirrors)
+    monkeypatch.setattr(namespace_labels, "may_hold_labelled_rows_now", may_hold)
     monkeypatch.setattr(handlers, "saga_session", no_session)
     monkeypatch.setattr(handlers, "begin_erasure", begin)
     monkeypatch.setattr(handlers, "_run_recorded", run)
@@ -455,9 +482,9 @@ async def test_the_org_admin_who_requests_an_erasure_reads_its_scope_s_step_rows
     monkeypatch: pytest.MonkeyPatch, scope_type: str, scope_value: str
 ) -> None:
     """Fails when `erasure.request` withholds from the org admin who made it the rows of a
-    step that deletes only the erased namespaces' rows, or tells it the rows of a step a
-    row it is not served moves, or when the request registers the saga without the state
-    it read before any step."""
+    step that deletes only the erased namespaces' rows it reads, or tells it the rows of a
+    step a row it is not served moves (another writer's turns among them), or when the
+    request registers the saga without the state it read before any step."""
     set_current_auth(ORG_ADMIN)
     seen = _request_stubs(monkeypatch, hidden=False)
     plain = await _request(scope_type, scope_value)()
@@ -466,13 +493,13 @@ async def test_the_org_admin_who_requests_an_erasure_reads_its_scope_s_step_rows
     assert hidden.model_dump() == plain.model_dump()
     assert [(s.step, s.rows_affected, s.notes) for s in hidden.steps] == [
         ("memory.tombstone", 5, ""),
+        ("conversations.tombstone", 0, "withheld"),
         ("idempotency.delete", 0, "withheld"),
         ("instance_transfers.drop", 0, "withheld"),
         ("verify.residue", 0, "withheld"),
     ]
     assert json.loads(seen["registered"] or "{}").get("count_state") == {
         "labels": False,
-        "mirrors": False,
         "hidden": [],
         "at": "",
     }

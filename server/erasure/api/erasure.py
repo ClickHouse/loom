@@ -351,10 +351,11 @@ class ErasureRequestOutput(BaseModel):
     # instance-transfer rows, the derived shadow's rows of every label set, and rows of
     # other namespaces that quote the scope's. A completed namespace or namespace-list
     # erasure still tells an org admin its scope counts where its run recorded that the
-    # org held no labelled row and no erased name had a mirror, and the admin reads each
-    # restricted namespace, collection, repository or labelled namespace it erased: the
-    # steps and stores that hold the erased namespaces' rows alone (and for a platform
-    # admin the instance transfers), the held documents and the sources' copies.
+    # org held no labelled row, and the admin reads each restricted namespace, collection,
+    # repository or labelled namespace it erased: the steps and stores that hold only rows
+    # of the erased namespaces an org admin is served (not the conversation turns; and for
+    # a platform admin the instance transfers), the held documents and the sources'
+    # copies.
     counts_withheld: bool = False
     # Request fields the server did not apply: the removed `purge`.
     ignored_args: list[str] = Field(default_factory=list)
@@ -499,11 +500,11 @@ class ErasureStatusOutput(BaseModel):
     # whole: the org's idempotency and instance-transfer rows, the derived shadow's rows of
     # every label set, and rows of other namespaces that quote the scope's. A completed
     # namespace or namespace-list erasure still tells an org admin its scope counts where
-    # its run recorded that the org held no labelled row and no erased name had a mirror,
-    # and the admin reads each restricted namespace, collection, repository or labelled
-    # namespace it erased: the rows and residue of the stores that hold the erased
-    # namespaces' rows alone (and for a platform admin the instance transfers), the held
-    # documents and the owner notices' documents.
+    # its run recorded that the org held no labelled row, and the admin reads each
+    # restricted namespace, collection, repository or labelled namespace it erased: the
+    # rows and residue of the stores that hold only rows of the erased namespaces an org
+    # admin is served (not the conversation turns; and for a platform admin the instance
+    # transfers), the held documents and the owner notices' documents.
     counts_withheld: bool = False
     # When the rows the saga deleted had left every active ClickHouse part (UTC): the first
     # time the compaction pass found every table the saga deletes rewritten since the saga
