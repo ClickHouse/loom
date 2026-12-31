@@ -568,26 +568,27 @@ _HIDDEN = "'personal-kim-abc123' is not a namespace of org 'acme'"
 
 
 @pytest.mark.parametrize(
-    ("failure", "why", "wait"),
+    ("failure", "wait"),
     [
-        (RuntimeError("the journal write failed"), "", 1),
-        (OverloadedError(_ROLLOUT, retry_after_s=30), f" (OVERLOADED: {_ROLLOUT})", 30),
-        (AuthInsufficientError(_UNTOLD), f" (AUTH_INSUFFICIENT: {_UNTOLD})", 1),
-        (NamespaceNotFoundError(_HIDDEN), f" (NAMESPACE_NOT_FOUND: {_HIDDEN})", 1),
+        (RuntimeError("the journal write failed"), 1),
+        (OverloadedError(_ROLLOUT, retry_after_s=30), 30),
+        (AuthInsufficientError(_UNTOLD), 1),
+        (NamespaceNotFoundError(_HIDDEN), 1),
     ],
     ids=["raw", "rollout", "unread grant", "hidden"],
 )
 def test_an_erasure_from_the_window_that_fails_before_it_answers_names_each_spelling(
-    steps, monkeypatch, failure, why, wait
+    steps, monkeypatch, caplog, failure, wait
 ) -> None:
     """The window token's subject was kim's verified email, it was given
     `personal-kim-abc123`, and the second read's erasure of it fails before it answers: a
     store's error, a refusal while a rollout runs, or a refusal of its authorization, whose
     read changed since the read check before it. The 503 comes before its release, after
     kim's account's release untied the email from her, so it names a removal for each
-    spelling, with a refusal's code, message and wait, and the removal of the email erases
-    and releases the namespace. Fails when the error is answered as it is, which names no
-    spelling: a removal of kim no longer reaches it."""
+    spelling, with a refusal's wait, and the removal of the email erases and releases the
+    namespace. Fails when the error is answered as it is, which names no spelling: a
+    removal of kim no longer reaches it; or when the message carries the cause's own text,
+    which asks for some other step, or the log loses it."""
     new = "personal-kim-abc123"
     steps.made = [(new, "kim@acme.example")]
     erase = namespace_purge.erase_namespaces
@@ -601,10 +602,11 @@ def test_an_erasure_from_the_window_that_fails_before_it_answers_names_each_spel
     with pytest.raises(BackendUnavailableError) as e:
         _remove()
     assert e.value.message == (
-        f"the erasure of '{new}' failed before it answered{why}, so the release after it did "
-        f"not run: {_RESEND}"
+        f"the erasure of '{new}' failed before it answered, so the release after it did not "
+        f"run: {_RESEND}"
     )
     assert e.value.extra["retry_after_s"] == wait
+    assert any(r.exc_info and r.exc_info[1] is failure for r in caplog.records)
     assert [c[1] for c in steps.calls if c[0] == "release"] == _OWN
     monkeypatch.setattr(namespace_purge, "erase_namespaces", erase)
     steps.calls.clear()

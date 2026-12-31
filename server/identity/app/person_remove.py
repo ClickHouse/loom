@@ -21,7 +21,6 @@ from server.core.errors import (
     NotFoundError,
     PreconditionFailedError,
     ValidationError,
-    caller_text,
 )
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
@@ -241,21 +240,22 @@ def _resend(names: list[str]) -> str:
 async def _erase_own(org: str, own: list[str], actor: str, again: str) -> str:
     """Erase the person's own namespaces `own` in one erasure: its id, once it completed
     (`_completed`). Any failure before the erasure answered answers 503 ending with `again`,
-    a refusal too: its authorization reads what `_refuse_unread` just read, so it refuses
-    only when that read changed, and a resend reads it again."""
+    a refusal too, with the refusal's wait: its authorization reads what `_refuse_unread`
+    just read, so it refuses only when that read changed, and a resend reads it again."""
     try:
         erased = await namespace_purge.erase_namespaces(
             org, own, requester=actor, external=True, answers_its_id=True
         )
     except Exception as e:  # re-raised as 503 naming the removal that finishes it
         log.exception("person.remove: the erasure in org %s failed", log_value(org))
-        why, wait = "", 1
-        if isinstance(e, LoomServerError):  # written for the caller: its code, text and wait
-            why, wait = f" ({caller_text(e)})", e.extra.get("retry_after_s") or 1
-        # The dashboard shows this message as it is, so it names no wire field.
+        wait = 1
+        if isinstance(e, LoomServerError):
+            wait = e.extra.get("retry_after_s") or 1
+        # The dashboard shows this message as it is, so it names no wire field; the cause's
+        # own text, which can ask for some other step, stays in the log above.
         raise BackendUnavailableError(
-            f"the erasure of {', '.join(map(quoted_name, own))} failed before it "
-            f"answered{why}, so the release after it did not run: {again}",
+            f"the erasure of {', '.join(map(quoted_name, own))} failed before it answered, "
+            f"so the release after it did not run: {again}",
             retry_after_s=wait,
         ) from e
     return _completed(erased.erasure_id, erased.status, again)
