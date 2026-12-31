@@ -65,7 +65,7 @@ def _primary_keys(ch: Captured) -> list[tuple[list[str], str, Kept, Kept]]:
         line["explain"] for line in run([], f"EXPLAIN indexes = 1 {sql}", params, path=ch.path)
     )
     out = []
-    # A skip index adds a `PrimaryKeyExpand` step, which names no key.
+    # Under FINAL, a used skip index adds a `PrimaryKeyExpand` step, which lists no keys.
     for analysis in re.split(r"PrimaryKey$", plan, flags=re.MULTILINE)[1:]:
         lines = [line.strip(" │├└─") for line in analysis.splitlines()]
         at = lines.index("Keys:")
