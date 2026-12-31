@@ -38,10 +38,10 @@ import math
 import time
 from typing import Any
 
-from server.auth.context import org_quota_key
-from server.core import label_scope, tenant_pool
+from server.auth.context import set_org_keys
+from server.core import label_scope
 from server.core.background import detached_task
-from server.core.ch import set_query_tag, set_quota_key
+from server.core.ch import set_query_tag
 from server.core.errors import BackendUnavailableError, ScopeTooLargeError
 from server.core.ttl_cache import TtlCache
 from server.memory.store import embeddings
@@ -81,10 +81,7 @@ async def refresh(org: str, namespace: str) -> None:
     again at once."""
     key = (org, namespace)
     set_query_tag("memory.scan_ceiling_count")
-    # The org's work, as a call's own statement is: its quota key and its key in the pools'
-    # tenant reserve.
-    set_quota_key(org_quota_key(org))
-    tenant_pool.set_key(org)
+    set_org_keys(org)
     try:
         rows = await vector_rows(org, namespace)
     except Exception as e:  # noqa: BLE001 — an advisory count must not fail anything

@@ -145,6 +145,11 @@ def test_only_one_public_behavior_on_a_compact_first_page(option: dict[str, Any]
     assert _request(**option)._public_spelling is None
 
 
+def test_a_method_input_is_not_another_import_spelling() -> None:
+    req = _request(query='What does cache.load("config.json") return on a miss?')
+    assert req._public_spelling == ("cache", "load")
+
+
 def test_verified_import_changes_source_only() -> None:
     req = _request()
     out = _page()

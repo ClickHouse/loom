@@ -862,16 +862,12 @@ namespace, and to the namespace's admins. `erasure.list` shows it to its request
 org admins, less the restricted namespaces they cannot see. It shows for 6 days, and its
 ledger rows expire after 7: its `erasure.completed` audit row is the lasting record.
 
-A session erasure's receipt carries its state, steps, times and reason codes, and no count:
-its census counts the org's instance-transfer rows, which only a platform admin reads, and
-its steps delete the derived shadow's turns of every label set, which its requester and the
-namespace's admins may not be served. `erasure.status`, `erasure.list` and
-`erasure.request` answer `residue_count` 0, `residue` `{}`, `census` and `copies_reached`
-null, each step's `rows_affected` 0, and a residue failure as
-`verify.residue: ErasureResidueError` without its counts; its audit rows keep no count
-either. The dashboard's erasure details say what it left behind only once it completed, and
-"Counts withheld" for one that failed after its census. The ledger row keeps the counts for
-the recovery worker.
+A session erasure's receipt carries its state, steps, times and reason codes, and no count,
+for every reader, auth off too: its census counts the org's instance-transfer rows, which
+only a platform admin reads, and its steps delete the derived shadow's turns of every label
+set, which its requester and the namespace's admins may not be served. Its answers set
+`counts_withheld` ([counts withheld](#counts-withheld) lists what that leaves out), and its
+audit rows keep no count either.
 
 `erasure.request` refuses the scope with `503 OVERLOADED` (`retry_after_s` 30) until every
 live replica runs a build that knows it ([rolling upgrades](../../architecture/rolling-upgrades.md)).
@@ -1457,8 +1453,9 @@ content.
 `erasure.status` (and `erasure.request`'s answer) carries the receipt of the latest run's
 census. `census` is null when the latest ledger row holds no census that counted every
 store: a run in progress, a census that could not run or left a store uncounted, or a row
-written by a build that keeps no census. A session erasure's receipt holds no count
-([one session](#one-session)). The receipt's fields:
+written by a build that keeps no census. A caller with a principal reads a namespace,
+namespace-list or user erasure's receipt without its counts, and every reader a session
+erasure's ([counts withheld](#counts-withheld)). The receipt's fields:
 
 - `census`: every substrate the census counted and its count, zeros included. Keys are table
   names, `pg:<table>` for the Postgres authority, `copy:<table>` for a
@@ -1553,12 +1550,79 @@ exception the record does not bound: an indexing process keeps the text of up to
 Python modules it read for re-exports, the least recently read leaving first, until it
 restarts.
 
-The receipt is Loom's count. Keep the answer: `erasure.status` serves the ledger row for 89
-days after the request, and the `erasure.completed` audit row, which carries the census too,
-is written after the completed row on a best-effort basis and kept for
-`LOOM_RETENTION_AUDIT_LOG_DAYS`. When the requester got no answer (a saga the recovery
-worker finished, one run detached, a call that timed out), read `erasure.status` within 89
-days.
+The receipt's counts are Loom's own: its census and steps took them. Keep the answer:
+`erasure.status` serves the ledger row for 89 days after the request, with its counts to a
+caller who reads them ([counts withheld](#counts-withheld)). When the requester got no
+answer (a saga the recovery worker finished, one run detached, a call that timed out), read
+`erasure.status` within 89 days. The counts outlive the ledger row in two places. The
+`erasure.completed` audit row keeps the scope, the requester, the steps with their rows,
+the census and the stores past the census; it is written after the completed row on a
+best-effort basis, kept for `LOOM_RETENTION_AUDIT_LOG_DAYS`, and served whole with auth
+off and without its counts to a caller with a principal. The [governance
+journal](../../architecture/governance-journal.md#evidence-records)'s `erasure.receipt`
+record keeps `[store, rows, residue]` for each store reached, which the host's
+`loom reconcile` reads. While the ledger row lasts,
+`loom erasure-re-verify` prints a failed erasure's last reason and a fresh census.
+
+#### Counts withheld
+
+`erasure.status`, `erasure.list` and `erasure.request` answer a namespace, namespace-list
+or user erasure's receipt without its counts to a caller with a principal, and a session
+erasure's to every reader, and then set `counts_withheld` true. A speaker erasure's receipt
+keeps its counts, which its own rules decide, and a scope this rule does not name withholds
+them from every reader. Each census of those scopes counts the org's idempotency rows, of
+every caller, and its instance-transfer rows, which only a platform admin reads. Their
+steps delete the derived shadow's rows of every label set, rows of other namespaces that
+quote or link the scope's, and a user's rows in restricted namespaces and collections an
+org admin's view hides. No caller is served all of them, and the saga takes each count
+once, so it cannot be taken again for one reader once the rows are gone. So the decision
+rests on the scope and the caller alone, before any count is read, and leaves out every
+count:
+
+- `residue_count` 0, `residue` `{}`, and `census` and `derived_outside_scope` null;
+- each `copies_reached` record kept with its store, label, step, `gone_by` and `note`, and
+  its `residue` and `rows` null;
+- each step's `rows_affected` 0, each owner notice's `documents` null, and on
+  `erasure.list` `reversals_count` 0;
+- `held_skipped` null, and each `waiting_on_holds` entry with its hold and namespace and
+  its `documents` 0: a hold keeps the derived shadow's documents too;
+- a residue failure as `verify.residue: ErasureResidueError`, without its counts.
+
+The state, steps, times, reason codes and `verified_at` stay: a completed erasure's census
+found nothing in scope, whoever reads it. Two bits follow from rows a caller may not read,
+and both are the erasure's outcome, which every reader of the receipt is told: `status`
+says whether any row was left, and a failure reason kept whole that names the bucket's
+missing noncurrent-version expiry (above), rather than `verify.residue:
+ErasureResidueError`, says the bucket's earlier versions were the only rows left.
+
+The request that runs the saga holds its store figures back whenever its caller is withheld
+the counts: its `Server-Timing` carries no `ch` or `pg` part and its ledger row no statement
+figures. That covers `erasure.request` and each op that runs one of these sagas:
+`collection.delete`, `person.remove` (its namespace erasure, and its user erasure with
+`erase_rows`) and `conversation.delete`. A user erasure's `memories_written_left`, a live
+read, counts for a caller with a principal only the rows its label scope admits, since a
+lapsed removal hides a row from its caller. Each owner notice tells a source's owner how
+many of its copies the erasure reached, by webhook or mail: that count is of the source's
+own records, which its owner holds, so it tells the owner of no row they cannot read.
+
+With auth off no reader is hidden a row, so the counts stay, as they do for the host's own
+commands. A mirror's receipt is codes only for every reader and sets `counts_withheld` too.
+`loom erasure status` and `loom erasure request` print a `Counts: withheld` line for such a
+receipt. The dashboard's erasure details show each store reached as "withheld", say what
+an erasure left behind only once it completed, and show "Counts withheld" for one that
+failed after its census.
+
+The audit rows (`erasure.completed`, `erasure.failed`, `erasure.abandoned`) are written
+whole, a session erasure's and a mirror's apart, and cut as they are read: `audit.list`,
+`erasure.export` and the [evidence pack](../observability/evidence-pack.md) serve a caller
+with a principal no step's rows, census, rows or residue of the stores past the census
+(`reach_extra`), residue count or residue failure counts, rows written by an older build
+included, and `audit.list` answers such a row with `row_hash` `''`. A completed saga's row
+keeps its counts for a reader of a scope that keeps them. A failed or abandoned saga's row
+names no scope, so a caller with a principal reads it without its counts whatever the scope.
+A snapshot's audit tail leaves the counts out for every caller, auth off included, as the
+file leaves the server. A session erasure's rows keep no count for anyone, and a mirror's
+keep its codes.
 
 #### Sources left without a reader
 
