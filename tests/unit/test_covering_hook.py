@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 import pytest
@@ -672,6 +672,21 @@ def _headings_masked(text: str) -> str:
     )
 
 
+def _classed(
+    monkeypatch: pytest.MonkeyPatch, *, auth: Iterable[str] = (), billing: Iterable[str] = ()
+) -> None:
+    """The repository's document of the hook world holds each value of `auth`, and the
+    billing page each of `billing`, under a field class hidden from the caller."""
+    classed = classed_world(
+        monkeypatch,
+        [Declaration(ns, "symbol", "customer_id", "facet:specs/symbol") for ns in (TRUNK, SESSION)],
+    )
+    for value in auth:
+        classed.value(AUTH, value, ns=TRUNK, field="symbol")
+    for value in billing:
+        classed.value(BILLING, value, ns=SESSION, field="symbol")
+
+
 def _classed_inside_loom_s_words(monkeypatch: pytest.MonkeyPatch, lines: Iterable[str]) -> None:
     """Both documents of the hook world hold, under a field class hidden from the caller,
     a value inside a word of their heading and values that lie inside the longer words
@@ -680,15 +695,12 @@ def _classed_inside_loom_s_words(monkeypatch: pytest.MonkeyPatch, lines: Iterabl
     word of the label above a text shown in place of a nearer one; the repository's
     document the words a location names a copied repository's file by. The billing page
     holds one more inside a word of its address."""
-    classed = classed_world(
-        monkeypatch,
-        [Declaration(ns, "symbol", "customer_id", "facet:specs/symbol") for ns in (TRUNK, SESSION)],
-    )
     codes = _inside_a_code(lines)
-    for value in ("valid", "ata", "path", "nam", *codes):
-        classed.value(AUTH, value, ns=TRUNK, field="symbol")
-    for value in ("Round", "bil", "dat", "out", "edge", "name", "uri", "path", "poss", *codes):
-        classed.value(BILLING, value, ns=SESSION, field="symbol")
+    _classed(
+        monkeypatch,
+        auth=("valid", "ata", "path", "nam", *codes),
+        billing=("Round", "bil", "dat", "out", "edge", "name", "uri", "path", "poss", *codes),
+    )
 
 
 @pytest.mark.asyncio
@@ -785,6 +797,74 @@ async def test_a_mark_line_keeps_the_fence_of_the_decision_it_quotes_around_a_ma
         for x in (stored.line, stored.short_line, stored.checkout.changes, stored.checkout.predates)
     )
     assert MASKED in row.line and prompt_fence.has_fence(row.line)
+
+
+@pytest.mark.asyncio
+async def test_a_mask_finds_a_value_as_a_hook_line_writes_a_character_that_renders_as_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A line of the file hook writes a character that renders as nothing as `⟨U+XXXX⟩`
+    before a mask reads it. A value of a field class hidden from the caller that holds
+    such a character reads `masked` in the section text printed, in the anchor phrase of
+    a row's line and in a fenced title, as in the row's field beside each, and no served
+    string holds the character or its escape. Fails when a mask looks for no form of a
+    spelling with such a character so written."""
+    joiner = "\u200c"
+    text = f"## Token validation\n\nTokens are checked by validate{joiner}Token before any call.\n"
+    index, hashes = indexed(text, {("Token validation",): "tv"})
+    world = hook_world(monkeypatch, marked=False)
+    world.anchors[0]["section_sha256"] = hashes["tv"]
+    world.anchors[1]["declared"] = f"src/zo{joiner}ne/**"
+    world.indexes[(TRUNK, AUTH)] = index
+    world.texts[(TRUNK, AUTH)] = text
+    _classed(monkeypatch, auth=[f"validate{joiner}Token"], billing=[f"zo{joiner}ne"])
+
+    got = await _hook()
+
+    nearest, other = got.rows
+    assert nearest.text == f"    Tokens are checked by {MASKED} before any call."
+    assert other.line == BILLING_LINE.replace("src/**", f"src/{MASKED}/**")
+    assert other.anchor.declared == f"src/{MASKED}/**"
+    assert got.rendered.splitlines()[1:4] == [AUTH_LINE, nearest.text, other.line]
+    assert not [s for s in _served(got) if joiner in s or "⟨U+200C⟩" in s]
+
+    title = f"Bill{joiner}ing spec"
+    hook_world(
+        monkeypatch,
+        documents=[
+            page_document(AUTH, namespace=TRUNK, tags=[KIND_TAG], actor="worker:repo-documents"),
+            page_document(BILLING, title=title, source_class="external"),
+        ],
+    )
+    _classed(monkeypatch, billing=[f"Bill{joiner}ing"])
+
+    copied = await _hook()
+
+    page = copied.rows[1]
+    nonce = prompt_fence.new_nonce(title)
+    fenced = f"<<data title {nonce}>> {MASKED} spec <</data {nonce}>>"
+    assert page.line == f"  - [specs/billing.md] › Rounding (covers src/**) (title: {fenced})"
+    assert page.title == f"{MASKED} spec"
+    assert not [s for s in _served(copied) if joiner in s or "⟨U+200C⟩" in s]
+
+
+def _strings(value: Any) -> Iterator[str]:
+    """Each string `value` holds, a dumped model or a list of them, in order."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from _strings(v)
+    elif isinstance(value, list | tuple):
+        for v in value:
+            yield from _strings(v)
+
+
+def _served(got: HookDocuments) -> list[str]:
+    """Each string the documents part serves: its block, its two headers and the strings
+    of its rows, of its marks and of the sections that describe a symbol."""
+    models = [*got.rows, *got.marks, *got.anchored]
+    return [got.rendered, got.header, got.marks_header, *_strings([m.model_dump() for m in models])]
 
 
 @pytest.mark.asyncio

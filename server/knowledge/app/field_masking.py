@@ -4,8 +4,9 @@ A facet field a source's profile declares with a class is classed in the namespa
 source is registered in. To a caller whose access there does not include the class
 (`field_access.held`), its cells read `masked`, and so does every spelling of a value the
 item holds under it (as stored, with every run of whitespace one space, in that form as a
-heading is cleaned, and in the form quotes are compared in, each composed and decomposed),
-at any revision, in every content field of the answer (`server.operations.content`). A
+heading is cleaned, and in the form quotes are compared in, each composed and decomposed,
+and each of these with every character drawn as nothing written as `⟨U+XXXX⟩`), at any
+revision, in every content field of the answer (`server.operations.content`). A
 whole word is read in the text served, except in a text that spells cleaned headings
 (`_CLEANED`), where a spelling is found wherever its characters stand and each word it
 stands in reads `masked` with it; the passage around a quote is also read in the stored
@@ -64,6 +65,7 @@ from server.core.field_classes import (
     origin_source,
     text_terms,
 )
+from server.core.invisible_chars import escape_invisible
 from server.core.listed_names import quoted_name
 from server.core.naming import is_mirror_name, target_of
 from server.core.ttl_cache import TtlCache
@@ -597,7 +599,9 @@ def _forms(spellings: Iterable[str]) -> Iterator[str]:
     and in the form quotes are compared in (`compared_text`), which the passage around a
     quote is cut from; and, for a spelling past ASCII, the spelling and each of these with
     its letters composed and with them decomposed (NFC, NFD). A form shorter than
-    MIN_TERM_CHARS is left out, as a stored spelling that short is."""
+    MIN_TERM_CHARS is left out, as a stored spelling that short is. The spelling and each
+    form are also yielded with every character drawn as nothing written as `⟨U+XXXX⟩`
+    (`escape_invisible`), as a line of the file hook writes one before a mask reads it."""
     for s in spellings:
         forms = [" ".join(s.split()), compared_text(s)]
         if not _HEADING_MARKUP.isdisjoint(s):
@@ -618,7 +622,8 @@ def _forms(spellings: Iterable[str]) -> Iterator[str]:
                     forms += [cleaned, *(" ".join(u.split()) for u in unmarked)]
         if not s.isascii():
             forms += [unicodedata.normalize(to, f) for to in ("NFC", "NFD") for f in (s, *forms)]
-        for form in dict.fromkeys(forms):
+        spelled = dict.fromkeys([s, *forms])
+        for form in dict.fromkeys(w for f in spelled for w in (f, escape_invisible(f))):
             if form != s and len(form) >= MIN_TERM_CHARS:
                 yield form
 
