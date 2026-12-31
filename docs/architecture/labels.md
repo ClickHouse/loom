@@ -6996,31 +6996,31 @@ tombstoned one included.
   there are that head's, not orphans, so these steps retire none of them. The delete sends
   the statements a missing document's sends, the head check under Postgres included, but
   for the confirm reads the Postgres authority sends for a head in its state, and answers
-  as for one. Under Postgres a head there above the row the delete read, one
-  ClickHouse does not hold, refuses the delete 409, or answers `conflict` when guarded,
-  when the caller may be served it. One that carries a removal the caller does not hold
-  reads as none, and the delete runs over what ClickHouse holds below it as with no head
-  above, but for the address's chunks, which it counts and retires none of: they may be
-  that head's own at any version, as a metadata edit keeps an older version's and a
-  deleted head can leave some below its tombstone, and stay for whoever is served it. A
-  deleted row there the caller is served is deleted again with its dataset snapshots up to
-  its version, as with no chunks there, and a row the caller is not served reads as none.
-  Once those steps answered, still under the address's claim and before the answer goes
-  out, it removes the hidden documents with their chunks as private work, as a delete
-  served a document removes the hidden one beside it. A deleted head the caller is not
-  served is left: what its delete left behind, chunks or a dataset snapshot, goes with a
-  delete by a caller served it. The target's legal holds cover the address under both
-  names: the delete checks them before its claim on the address and the target's head,
-  read through the request's label scope, so a head the caller is not served reads as none
-  and a hold reaches a hidden document only by its address, as it reaches a missing one;
-  under the claim it checks them again on the own source tags of a served shadow document,
-  the one it deletes or one it removes with the target's, since a removed one a hold kept
-  would be served next. Its governance records are filed under the target. A document
-  removed unserved goes unjudged and unannounced, and one a hold covers stays and is not
-  named. A failure removing a document the caller is not served is logged from no request
-  and leaves it, so the answer is unchanged. A served document under the other name that
-  stays fails the call, since it would be served next: a hold placed since the check keeps
-  it (423), as do holds that cannot be read (503), a head that moved since its read or one
+  as for one. Under Postgres a head there above the row the delete read, one ClickHouse
+  does not hold, refuses the delete 409, or answers `conflict` when guarded, when the
+  caller may be served it. One that carries a removal the caller does not hold reads as
+  none, and the delete runs over what ClickHouse holds below it as with no head above, but
+  for the address's chunks, which it counts and retires none of: they may be that head's
+  own at any version, as a metadata edit keeps an older version's and a deleted head can
+  leave some below its tombstone, and stay for whoever is served it. A deleted row there
+  the caller is served is deleted again with its dataset snapshots up to its version, as
+  with no chunks there, and a row the caller is not served reads as none. Once those steps
+  answered, still under the address's claim and before the answer goes out, it removes the
+  hidden documents with their chunks as private work, as a delete served a document
+  removes the hidden one beside it. A deleted head the caller is not served is left: what
+  its delete left behind, chunks or a dataset snapshot, goes with a delete by a caller
+  served it. The target's legal holds cover the address under both names: the delete
+  checks them before its claim on the address and the target's head, read through the
+  request's label scope, so a head the caller is not served reads as none and a hold
+  reaches a hidden document only by its address, as it reaches a missing one; under the
+  claim it checks them again on the own source tags of a served shadow document, the one
+  it deletes or one it removes with the target's, since a removed one a hold kept would be
+  served next. Its governance records are filed under the target. A document removed
+  unserved goes unjudged and unannounced, and one a hold covers stays and is not named. A
+  failure removing a document the caller is not served is logged from no request and
+  leaves it, so the answer is unchanged. A served document under the other name that stays
+  fails the call, since it would be served next: a hold placed since the check keeps it
+  (423), as do holds that cannot be read (503), a head that moved since its read or one
   ClickHouse does not hold (409,
   [storage authority](storage-authority.md#knowledge-documents)) and a failure removing
   it.
@@ -7047,10 +7047,10 @@ tombstoned one included.
   ids up to the version it retires (`datasets._ids`), so the hidden head's catalog row
   adds no statement. One residual stays: any such head over a live document the caller is
   served refuses the call 409, served or not, as the commit of that document's tombstone
-  would, where the same call without the head deletes the document. The request holds its store
-  figures back from its first statement in an org that may hold a labelled row, since its
-  hold check before the claims and the target's read under them take each address's head
-  whatever label columns it carries. It checks the target's legal
+  would, where the same call without the head deletes the document. The request holds its
+  store figures back from its first statement in an org that may hold a labelled row,
+  since its hold check before the claims and the target's read under them take each
+  address's head whatever label columns it carries. It checks the target's legal
   holds as `knowledge.delete` does, before its claims and again on the own source tags of
   each served shadow document it deletes, and deletes the served shadow documents in a
   commit of their own before the
