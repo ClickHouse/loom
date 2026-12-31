@@ -797,8 +797,8 @@ async def _ground_and_cut(run: _AskRun, window_rel_floor: float | None) -> None:
         from server.memory.domain.relevance_gate import similarity_floor_cut
 
         # A governed definition and a row of the bound code index are not measured: the
-        # similarity of neither is a cosine to the question, so neither is the best row
-        # the others are held against, and neither is cut.
+        # similarity of neither says whether the row answers the question, so neither is
+        # the best row the others are held against, and neither is cut.
         knee = similarity_floor_cut(
             [
                 m
