@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
+
+from server.knowledge.domain.source_push import HINT_KINDS, PROVIDER_KINDS
+from server.operations.base import CREDENTIAL
 
 
 class PushSourceInput(BaseModel):
@@ -16,9 +21,18 @@ class PushConfigureInput(PushSourceInput):
     Polling remains enabled. Requires a namespace admin and a configured HTTPS
     public base URL. Drive creates bounded change channels; Notion requires
     manual verification before confirmation; Linear takes its webhook secret
-    at confirmation after the provider has its notification address."""
+    at confirmation after the provider has its notification address. A
+    Standard Webhooks setup takes its sender's `whsec_` secret at confirmation,
+    and is refused with OVERLOADED (`reason: "rollout_incomplete"`) while a
+    live replica runs a build that cannot verify its deliveries."""
 
     enabled: bool = Field(default=True, description="Enable a fresh setup; false disables push.")
+    scheme: Literal["provider", "standard_webhooks"] = Field(
+        default="provider",
+        description="How deliveries are signed: `provider`, the provider's own scheme "
+        f"({', '.join(sorted(PROVIDER_KINDS))}), or `standard_webhooks` "
+        f"({', '.join(sorted(HINT_KINDS))}); default provider.",
+    )
     agent: str = Field(default="-", description="The configuring agent, default '-'.")
     user_id: str = Field(default="-", description="The configuring user, default '-'.")
     session_id: str = Field(default="-", description="The configuring session, default '-'.")
@@ -41,7 +55,8 @@ class PushConfirmInput(PushSourceInput):
 
     For Notion, first verify in the provider UI and name the inspected challenge
     fingerprint. For Linear, supply the signing secret of the webhook created
-    with this generation's notification address.
+    with this generation's notification address. For a Standard Webhooks setup,
+    supply the `whsec_` signing secret its sender signs with, 24 to 64 bytes.
     """
 
     generation: str = Field(..., max_length=36, description="The pending setup generation.")
@@ -54,7 +69,9 @@ class PushConfirmInput(PushSourceInput):
         default="",
         max_length=512,
         repr=False,
-        description="The Linear webhook signing secret; empty for Notion.",
+        description="The Linear webhook signing secret, or the `whsec_` secret of a "
+        "Standard Webhooks setup; empty for Notion.",
+        json_schema_extra=CREDENTIAL,
     )
 
 
@@ -62,6 +79,11 @@ class PushStatusOutput(BaseModel):
     enabled: bool = False
     status: str = "disabled"
     provider: str = ""
+    scheme: str = Field(
+        default="",
+        description="How the setup's deliveries are signed: `provider` (the provider's own "
+        "scheme) or `standard_webhooks`; empty when the source holds no setup.",
+    )
     generation: str = ""
     callback_url: str = ""
     provider_id: str = ""
@@ -74,4 +96,10 @@ class PushStatusOutput(BaseModel):
         description="When a verified change notification last recorded a sync request for "
         "this source, ISO UTC; a notification that joined a waiting request does not move "
         "it; empty when none has.",
+    )
+    hint_share: float | None = Field(
+        default=None,
+        description="Since a notification first requested a sync pass: of the documents "
+        "that notifications' passes and scheduled passes wrote, the share that "
+        "notifications' passes wrote, 0 to 1. Null until one of them wrote a document.",
     )

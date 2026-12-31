@@ -97,6 +97,13 @@
           },
           "source_resource_id": {
             "type": "string"
+          },
+          "supersedes": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5,
+            "type": "array"
           }
         },
         "required": [
@@ -110,7 +117,7 @@
     },
     {
       "name": "loom_memory_delete",
-      "description": "WHAT: Tombstone a memory by key (14-day recovery in the dashboard). The row is found across every agent and session in the namespace; `found: false` = no live row — `tombstoned: false` is never success. WHEN: Explicit user request — 'forget that I…', 'delete X in Loom'.",
+      "description": "WHAT: Tombstone a memory by key (no undo: its value stays refused). The row is found across every agent and session in the namespace; `found: false` = no live row — `tombstoned: false` is never success. WHEN: Explicit user request — 'forget that I…', 'delete X in Loom'.",
       "inputSchema": {
         "properties": {
           "namespace": {
@@ -195,6 +202,7 @@
       "inputSchema": {
         "properties": {
           "namespace": {
+            "description": "The namespace to write to; MCP fills your default one.",
             "type": "string"
           },
           "run_id": {
@@ -239,6 +247,26 @@
             },
             "type": "array"
           },
+          "stage": {
+            "description": "`undecided` for an idea nobody has settled ('maybe', 'what if we'); default decided.",
+            "enum": [
+              "decided",
+              "undecided"
+            ],
+            "type": "string"
+          },
+          "only_for": {
+            "description": "Keep a one-off ('for now') to this `session` or `branch` (tag `branch:<name>`), under a key no rule has.",
+            "enum": [
+              "session",
+              "branch"
+            ],
+            "type": "string"
+          },
+          "private": {
+            "description": "Save this for the person only: their own namespace, shown beside this one.",
+            "type": "boolean"
+          },
           "entities": {
             "items": {
               "type": "string"
@@ -271,7 +299,6 @@
           },
           "on_expire": {
             "enum": [
-              "",
               "tombstone",
               "demote",
               "anonymize"
@@ -297,7 +324,6 @@
           },
           "sensitivity": {
             "enum": [
-              "",
               "low",
               "medium",
               "high"
@@ -308,6 +334,7 @@
             "type": "boolean"
           },
           "proposed": {
+            "description": "Store as a proposal, searchable once an admin of the namespace accepts it; default false.",
             "type": "boolean"
           },
           "citations": {
@@ -357,7 +384,7 @@
                 "type": "string"
               },
               "namespace": {
-                "description": "The namespace that holds the document: a knowledge hit's `namespace`; empty means the request's",
+                "description": "The namespace that holds the document: a knowledge hit's `namespace`; leave it out for the request's",
                 "maxLength": 128,
                 "type": "string"
               },
@@ -512,9 +539,9 @@
           "query": {
             "type": "string"
           },
-          "phrase": {
+          "contains": {
             "type": "string",
-            "description": "Exact phrase past-session turns must hold (an error string, a flag)."
+            "description": "Exact text every hit must hold (an error string, a flag); sections that cannot match text are skipped."
           },
           "top_k": {
             "anyOf": [
@@ -526,20 +553,18 @@
               }
             ],
             "default": 5,
-            "minimum": 1,
-            "maximum": 100
+            "minimum": 1
           },
           "tags": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "Filter memory and knowledge by ANY supplied tag; profile, conversations and tracker search ignore tags."
+            "description": "Memory and knowledge with ANY of these tags; no other section takes tags."
           },
           "recipe": {
             "type": "string",
             "enum": [
-              "",
               "fast",
               "balanced",
               "quality",
@@ -552,15 +577,15 @@
           },
           "page": {
             "type": "string",
-            "description": "`memory.next_page` of a previous response."
+            "description": "The `page` of a previous response's `next`."
           },
           "explain": {
             "type": "boolean",
-            "description": "A `why:` note per memory hit: its ranking terms and provenance."
+            "description": "A `why:` note per memory hit: ranking terms, provenance."
           },
           "live": {
             "type": "boolean",
-            "description": "Search the asker's connected sources without storing results."
+            "description": "Search connected and namespace live sources; nothing kept."
           },
           "reviewed_only": {
             "type": "boolean",
@@ -569,6 +594,10 @@
           "include_scoped": {
             "type": "boolean",
             "description": "Also memories kept for one session, branch or person; true when the user means this task, session or branch."
+          },
+          "include_superseded": {
+            "type": "boolean",
+            "description": "Also replaced facts: what held before."
           },
           "known_as_of": {
             "type": "string",
@@ -586,8 +615,7 @@
               "none",
               "unit"
             ],
-            "default": "excerpt",
-            "description": "Memory: excerpt (200 chars), full (1,200 chars; a summary its head), unit (whole values within 4,000 tokens)"
+            "description": "Memory: unset or full is the stored clip (1,200 chars; a summary its head), excerpt (200 chars)"
           }
         },
         "required": [

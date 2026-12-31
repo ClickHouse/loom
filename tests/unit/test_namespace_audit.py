@@ -1,20 +1,26 @@
 """namespace.audit — how a namespace is being used.
 
 Each finding fires on a fake ClickHouse that answers by the substring that
-identifies its SQL; a failing check lands in `skipped`; `healthy` is "no
-critical"; shares are bounded; samples never carry a value.
+identifies its SQL; a failing check lands in `skipped`; `healthy` is no
+critical finding with every rule that could find one run (`VERDICT_RULES`);
+shares are bounded; samples never carry a value.
 """
 
 from __future__ import annotations
 
+import ast
 import inspect
+import re
+import textwrap
 import uuid
 from datetime import datetime
 from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.core.hashing import sha256_value_json
+from server.identity.api.models_findings import ReportCoverage
 from server.identity.api.models_namespace_catalog import NamespaceAuditInput, NamespaceAuditOutput
 from server.identity.app import namespace_audit as na
 from server.identity.domain.read_scope import honours_read_scope
@@ -64,11 +70,11 @@ M_HOT = "reads >= {hot:UInt32}"
 M_INDEX = "substring(value, 1, {index_clip:UInt32})"
 M_DOUBLE = "AND JSONType(value) = 'String' AND JSONType(JSONExtractString(value))"
 M_PREFIX = "length(value) > {clip:UInt32}"
-M_OVER = "length(value) > {advisory:UInt32}"
+M_OVER = "value_len > {advisory:UInt32}"
 M_UNEMB = "AS error_class"
 M_HASHKEY = "match(memory_key, {hash_key_re:String})"
-M_COORD = "hasAny(splitByChar('/', lower(m.memory_key))"
-M_EPI = "length(value) > {episodic_chars:UInt32}"
+M_COORD = "{coord_segs:Array(String)}"
+M_EPI = "value_len > {episodic_chars:UInt32}"
 M_VER = "FROM loom.memory_versions FINAL"
 M_SCAN = "AS vector_rows"
 # The one read after the checks: the live revision of every sampled row.
@@ -147,9 +153,24 @@ async def test_empty_namespace_lists_every_check_as_info_and_is_healthy(
     assert all(f.count == 0 and f.share == 0.0 and f.samples == [] for f in out.findings)
     assert out.skipped == []
     assert out.window_seconds == 7 * 86400 and out.summary.get_search_ratio == 0.0
-    # every read is scoped to the namespace and binds the caller's values, never interpolates them
-    assert all("{org:String}" in s and "{ns:String}" in s for s in ch.sqls)
-    assert all(p["org"] == "o" and p["ns"] == "ns" for p in ch.params)
+    # every read is scoped to the namespace and binds the caller's values, never
+    # interpolates them: the call ledger and the scan ceiling's count by the plain filter,
+    # each memory table by the label condition under that table's parameter names (the
+    # rows and their history `ls_`, the vectors `lv_`). How each table's condition renders
+    # where the two differ is the own-only case on clickhouse-local below.
+    rows, vectors = "(namespace = {ls_t0:String})", "(namespace = {lv_t0:String})"
+    scope_of = {
+        "loom.agent_events": "namespace = {ns:String}",
+        "loom.memory": rows,
+        "loom.memory_versions": rows,
+        "loom.memory_embeddings": vectors,
+    }
+    for sql, p in zip(ch.sqls, ch.params, strict=True):
+        read = [t for t in scope_of if re.search(rf"\bFROM {re.escape(t)}\b", sql)]
+        scopes = ["namespace = {ns:String}"] if M_SCAN in sql else [scope_of[t] for t in read]
+        assert "{org:String}" in sql and read and all(s in sql for s in scopes), sql
+        assert p["org"] == "o" and p["ns"] == "ns"
+        assert M_SCAN in sql or p["ls_t0"] == p["lv_t0"] == "ns"
     # the audit's own reads bind its parameters; the scan ceiling's count is the store's
     own = [p for sql, p in zip(ch.sqls, ch.params, strict=True) if M_SCAN not in sql]
     assert all(p["win"] == 7 * 86400 for p in own)
@@ -274,6 +295,8 @@ async def test_hand_rolled_index_rows_finding_and_scan_cap(monkeypatch: pytest.M
     assert "hand_rolled_index_rows" not in [f.code for f in out2.findings]
     assert out2.skipped == ["hand_rolled_index_rows: 20001 live rows exceed the 20000-row scan cap"]
     assert not any(M_INDEX in s for s in ch2.sqls)
+    # The scan cannot grade critical: the report is incomplete and its findings decide.
+    assert out2.coverage.complete is False and out2.healthy is True
 
 
 # ---------------------------------------------------------------------------
@@ -404,7 +427,9 @@ async def test_hash_keys_warning_at_a_quarter(monkeypatch: pytest.MonkeyPatch) -
 
 
 @pytest.mark.asyncio
-async def test_coordination_as_memory_joins_the_hot_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_coordination_as_memory_looks_up_the_hot_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     rows = [
         {
             "total": 2,
@@ -427,11 +452,17 @@ async def test_coordination_as_memory_joins_the_hot_keys(monkeypatch: pytest.Mon
     assert f.samples[0] == {"memory_key": "sre/v1/leases/worker", "value_chars": 59, "reads": 116}
     assert "working_memory" in f.remedy and "never embedded" in f.remedy
     sql = next(s for s in ch.sqls if M_COORD in s)
-    assert "LEFT JOIN" in sql and "HAVING read_key != '' AND reads >= {hot:UInt32}" in sql
+    # The ledger is read once, and each key's reads are looked up in its hot keys.
+    assert sql.count("HAVING read_key != '' AND reads >= {hot:UInt32}") == 1
+    # FINAL reads `value` only for the keys that can match.
+    assert (
+        "FROM loom.memory FINAL PREWHERE "
+        "transform(memory_key, hot_keys.1, hot_keys.2, toUInt64(0)) >= {hot:UInt32} OR " in sql
+    )
     assert ch.params[0]["coord_segs"] == list(na.COORDINATION_SEGMENTS)
     # A short value is a lease only when it is also FEW WORDS — a
     # 158-char lesson in prose read 32× by key is a memory, not a pointer.
-    assert "length(splitByWhitespace(m.value)) < {coord_words:UInt32}" in sql
+    assert "length(splitByWhitespace(value)) < {coord_words:UInt32}" in sql
     assert ch.params[0]["coord_words"] == na.COORDINATION_MAX_WORDS == 8
     assert "8 words" in f.detail
     assert "lease" in na.COORDINATION_SEGMENTS and "freezes" in na.COORDINATION_SEGMENTS
@@ -495,6 +526,7 @@ async def test_a_failing_check_is_skipped_not_raised_and_the_rest_return(
     codes = [f.code for f in out.findings]
     assert "unembedded_rows" not in codes and "version_churn" not in codes
     assert len(codes) == len(na.FINDING_CODES) - 2
+    # Neither skipped check can grade critical, so the findings decide.
     assert out.healthy is True
 
 
@@ -512,10 +544,14 @@ async def test_a_failing_summary_read_is_skipped_and_checks_still_run(
     ]
     assert out.summary.gets == 0 and out.summary.live_rows == 10
     assert len(out.findings) == len(na.FINDING_CODES) - 1
+    # `exact_key_store` grades by the ledger summary's counts.
+    assert out.healthy is False
 
 
 @pytest.mark.asyncio
-async def test_healthy_is_false_only_on_criticals(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_warnings_alone_are_healthy_and_one_critical_finding_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # warnings alone: healthy
     out, _ = await _run(monkeypatch, {M_LIVE: _live(10, 1), M_OVER: _value_rows(3, 1, ["a"])})
     assert out.warnings >= 1 and out.criticals == 0 and out.healthy is True
@@ -523,6 +559,75 @@ async def test_healthy_is_false_only_on_criticals(monkeypatch: pytest.MonkeyPatc
     out2, _ = await _run(monkeypatch, {M_LIVE: _live(10, 1), M_DOUBLE: _value_rows(9, 1, ["a"])})
     assert out2.criticals == 1 and out2.healthy is False
     assert out2.criticals + out2.warnings + out2.infos == len(out2.findings)
+
+
+# The read each rule of `VERDICT_RULES` fails by; the projection fails by its wait.
+_VERDICT_READS = {
+    "summary_live": M_LIVE,
+    "summary_ledger": M_LEDGER,
+    "exact_key_store": M_HOT,
+    "double_encoded_values": M_DOUBLE,
+}
+
+
+@pytest.mark.parametrize("rule", na.VERDICT_RULES)
+@pytest.mark.asyncio
+async def test_a_skipped_rule_the_verdict_rests_on_answers_not_healthy(
+    monkeypatch: pytest.MonkeyPatch, rule: str
+) -> None:
+    """The two checks that can grade critical, the summary reads their counts and shares
+    come from and the wait for the projection: with one of them skipped the report holds
+    no critical finding and does not answer healthy."""
+    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.memory.app.search import pg_validation
+
+    by_marker: dict[str, Any] = {M_LIVE: _live(10, 1)}
+    if rule == pg_validation.PROJECTION:
+
+        async def behind(*_: object, **__: object) -> bool:
+            raise ProjectionBehindError("behind")
+
+        monkeypatch.setattr(pg_validation, "admit", behind)
+    else:
+        by_marker[_VERDICT_READS[rule]] = RuntimeError("read failed")
+    out, _ = await _run(monkeypatch, by_marker)
+    assert rule in out.coverage.rules_skipped
+    assert out.criticals == 0 and out.healthy is False
+
+
+@pytest.mark.asyncio
+async def test_double_encoded_rows_are_not_healthy_while_the_live_summary_read_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nine of ten live rows double-encoded grade critical against the live summary's row
+    count. With that read failed the share has no population and the finding grades
+    warning: the report holds no critical finding and does not answer healthy."""
+    double = _value_rows(9, 1, ["a"])
+    out, _ = await _run(monkeypatch, {M_LIVE: _live(10, 1), M_DOUBLE: double})
+    assert _finding(out, "double_encoded_values").severity == "critical"
+    assert out.criticals == 1 and out.healthy is False
+    out, _ = await _run(monkeypatch, {M_LIVE: RuntimeError("read failed"), M_DOUBLE: double})
+    assert _finding(out, "double_encoded_values").severity == "warning"
+    assert "summary_live" in out.coverage.rules_skipped
+    assert out.criticals == 0 and out.healthy is False
+
+
+def test_verdict_rules_name_every_check_that_can_grade_critical() -> None:
+    """A check grades critical by the constant or by the `critical_share` it passes on.
+    Those checks are the finding codes of `VERDICT_RULES`: a check that learns to grade
+    critical joins the tuple, or a report that skipped it would answer healthy."""
+
+    def grades_critical(code: str) -> bool:
+        source = textwrap.dedent(inspect.getsource(getattr(na._Audit, code)))
+        return any(
+            (isinstance(node, ast.Constant) and node.value == "critical")
+            or (isinstance(node, ast.keyword) and node.arg == "critical_share")
+            for node in ast.walk(ast.parse(source))
+        )
+
+    grading = {code for code in na.FINDING_CODES if grades_critical(code)}
+    assert grading == set(na.VERDICT_RULES) & set(na.FINDING_CODES)
+    assert grading == {"exact_key_store", "double_encoded_values"}
 
 
 @pytest.mark.asyncio
@@ -596,19 +701,19 @@ def test_split_drops_aggregates_and_any_value_bearing_column() -> None:
 
 @pytest.mark.asyncio
 async def test_no_sample_read_selects_the_value_column(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The value-shape reads select `length(value)`, never `value`; the reads that
+    """The value-shape reads select `value_len`, never `value`; the reads that
     fetch values are the index scan and the citation's value read (which hashes
     them), and neither returns a value."""
     import re
 
     _out, ch = await _run(monkeypatch, {})
-    for sql in ch.sqls:
-        if M_INDEX in sql or "count() OVER ()" not in sql:
-            continue
-        projection = sql.split("SELECT", 1)[1].split("FROM", 1)[0]
-        assert not re.search(
-            r"(?<![\w.(])(m\.)?value(?![\w_(])", projection.replace("m.value)", ")")
-        ), sql
+    samples = [s for s in ch.sqls if M_INDEX not in s and "SELECT count() OVER ()" in s]
+    # The sample rows' select list, past the WITH clause a statement may start with.
+    projections = {s: s.split("SELECT count() OVER ()", 1)[1].split("FROM", 1)[0] for s in samples}
+    for sql, projection in projections.items():
+        assert not re.search(r"(?<![\w.(])value(?![\w(])", projection), sql
+    coordination = next(s for s in samples if M_COORD in s)
+    assert "value_chars" in projections[coordination]
 
 
 def test_no_check_reads_query_text() -> None:
@@ -762,6 +867,29 @@ def test_cli_table_renders_from_a_sample_output() -> None:
     assert lines[-1] == "  skipped: version_churn: TimeoutError"
 
 
+def _not_judged_output() -> NamespaceAuditOutput:
+    """A report with no critical finding whose `exact_key_store` did not run."""
+    return _sample_output().model_copy(
+        update={
+            "findings": [],
+            "skipped": ["exact_key_store: telemetry_unavailable"],
+            "coverage": ReportCoverage(
+                rules_run=[], rules_skipped=["exact_key_store"], complete=False
+            ),
+            "healthy": False,
+            "criticals": 0,
+        }
+    )
+
+
+def test_cli_table_reads_not_judged_with_no_critical_finding() -> None:
+    lines = na.render_table(_not_judged_output()).splitlines()
+    assert lines[0].endswith("window 3d, NOT JUDGED (0 critical, 0 warning, 0 info)")
+    assert lines[-1] == "  skipped: exact_key_store: telemetry_unavailable"
+    healthy = _not_judged_output().model_copy(update={"healthy": True, "skipped": []})
+    assert "window 3d, healthy (0 critical" in na.render_table(healthy).splitlines()[0]
+
+
 def test_cli_registers_audit_namespace_with_a_window_in_days() -> None:
     import argparse
 
@@ -779,7 +907,7 @@ def test_cli_registers_audit_namespace_with_a_window_in_days() -> None:
         parser.parse_args(["audit-namespace", "--org", "o"])
 
 
-def test_cli_command_prints_the_table_or_json_and_exits_on_criticals(
+def test_cli_command_prints_the_table_or_json_and_exits_1_when_not_healthy(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     import argparse
@@ -788,12 +916,12 @@ def test_cli_command_prints_the_table_or_json_and_exits_on_criticals(
     from server.cli import reports as cli
     from server.identity.app import namespace_audit as handler_mod
 
-    sample = _sample_output()
+    reports = [_sample_output()]
     calls: list[NamespaceAuditInput] = []
 
     async def fake_handle(inp: NamespaceAuditInput) -> NamespaceAuditOutput:
         calls.append(inp)
-        return sample
+        return reports[-1]
 
     class _Client:
         connected = False
@@ -814,6 +942,11 @@ def test_cli_command_prints_the_table_or_json_and_exits_on_criticals(
     parsed = json.loads(capsys.readouterr().out)
     assert parsed["healthy"] is False and parsed["summary"]["gets"] == 6606
     assert [f["code"] for f in parsed["findings"]] == ["exact_key_store", "double_encoded_values"]
+    # A report with no critical finding whose deciding rule did not run exits 1 too.
+    reports.append(_not_judged_output())
+    args.json = False
+    assert cli._cmd_audit_namespace(args) == 1
+    assert "NOT JUDGED (0 critical" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------
@@ -824,6 +957,7 @@ def test_cli_command_prints_the_table_or_json_and_exits_on_criticals(
 def _revision(key: str, version: int, *, agent: str = "writer", mid: str = "") -> dict[str, Any]:
     # As the citation read returns it: the id under `id`.
     return {
+        "namespace": "ns",
         "memory_key": key,
         "id": mid or _mid(key),
         "version": version,
@@ -1049,7 +1183,6 @@ async def test_a_row_is_cited_with_the_hash_of_the_value_memory_get_serves(
 ) -> None:
     # memory.get hashes the value it serves, decoded: an object from the JSON column, and
     # a string value, which is stored raw (not JSON).
-    ident = {"agent": "writer", "user_id": "-", "session_id": "-"}
     out, ch = await _run(
         monkeypatch,
         {
@@ -1057,8 +1190,8 @@ async def test_a_row_is_cited_with_the_hash_of_the_value_memory_get_serves(
             M_OVER: _value_rows(2, 900, ["a", "b"]),
             M_CITE: [_revision("a", 1), _revision("b", 1)],
             M_VALUE: [
-                {**ident, "memory_key": "a", "version": 1, "value": '{"b": 1}'},
-                {**ident, "memory_key": "b", "version": 1, "value": "Tuesdays."},
+                {**_revision("a", 1), "value": '{"b": 1}'},
+                {**_revision("b", 1), "value": "Tuesdays."},
             ],
         },
     )
@@ -1089,14 +1222,13 @@ async def test_a_value_over_the_hash_bound_is_cited_without_reading_it(
     assert not any(M_VALUE in sql for sql in ch.sqls)
     # A value exactly at the bound is hashed, and the value read carries the bound too.
     at = {**_revision("at", 1), "value_len": 100}
-    ident = {"agent": "writer", "user_id": "-", "session_id": "-", "memory_key": "at"}
     out, ch = await _run(
         monkeypatch,
         {
             M_LIVE: _live(1, 1),
             M_OVER: _value_rows(1, 100, ["at"]),
             M_CITE: [at],
-            M_VALUE: [{**ident, "version": 1, "value": '"x"'}],
+            M_VALUE: [{**_revision("at", 1), "value": '"x"'}],
         },
     )
     assert [e.content_sha256 for e in _finding(out, "oversized_values").evidence] == [
@@ -1138,14 +1270,13 @@ async def test_a_high_sensitivity_row_is_cited_without_its_hash(
 async def test_a_row_revised_between_the_two_reads_is_cited_without_a_hash(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    newer = {"agent": "writer", "user_id": "-", "session_id": "-", "memory_key": "a"}
     out, _ = await _run(
         monkeypatch,
         {
             M_LIVE: _live(1, 1),
             M_OVER: _value_rows(1, 900, ["a"]),
             M_CITE: [_revision("a", 1)],
-            M_VALUE: [{**newer, "version": 2, "value": '"latte"'}],
+            M_VALUE: [{**_revision("a", 2), "value": '"latte"'}],
         },
     )
     # Version 1 is cited: version 2's value is not its hash, so none is given.
@@ -1345,7 +1476,7 @@ async def test_the_ledger_summary_counts_a_dashboard_write_but_no_inspector_read
             found = await self.query_all(sql, params)
             return found[0] if found else None
 
-    audit = na.new_audit(_inp(), ch=_Local())
+    audit = await na.new_audit(_inp(), ch=_Local())
     await audit.summary_ledger()
     s = audit.summary
     assert (s.gets, s.searches, s.sets, s.inspector_calls) == (1, 0, 1, 2)
@@ -1376,14 +1507,18 @@ async def test_writes_with_no_ledger_skip_the_ledger_checks_instead_of_passing_t
     assert out.coverage.complete is False
     # coordination_as_memory still runs its key-segment arm, which reads no ledger.
     assert "coordination_as_memory" in codes
+    # `exact_key_store` could grade critical and did not run.
+    assert out.criticals == 0 and out.healthy is False
 
     # A ledger that has the window's calls: every check runs and the gap reads clean.
     out, _ = await _run(monkeypatch, {M_LIVE: live, M_LEDGER: {"ledger_calls": 9}})
     assert _finding(out, "telemetry_unavailable").count == 0
     assert "exact_key_store" in {f.code for f in out.findings}
+    assert out.healthy is True
     # A quiet namespace has nothing to count: no gap either.
     out, _ = await _run(monkeypatch, {M_LIVE: _live(10, 1), M_LEDGER: {"ledger_calls": 0}})
     assert _finding(out, "telemetry_unavailable").severity == "info"
+    assert out.healthy is True
 
 
 @pytest.mark.asyncio
@@ -1498,7 +1633,7 @@ async def test_an_audit_run_twice_still_sees_writes_the_ledger_never_recorded() 
         _ledger_row("worker.entity_extractor", kind="worker"),
     ]
     ch = _LocalCH(["memory", "agent_events", "agent_events_private"], rows)
-    audit = na.new_audit(_inp(window_seconds=3600), ch=ch)
+    audit = await na.new_audit(_inp(window_seconds=3600), ch=ch)
     await na.run_checks(audit, ["telemetry_unavailable"])
     gap = _finding(audit, "telemetry_unavailable")
     assert gap.severity == "warning" and gap.count == 1
@@ -1511,7 +1646,7 @@ async def test_an_audit_run_twice_still_sees_writes_the_ledger_never_recorded() 
     )
     for closer in closers:
         closed = _LocalCH(["memory", "agent_events", "agent_events_private"], [*rows, closer])
-        audit = na.new_audit(_inp(window_seconds=3600), ch=closed)
+        audit = await na.new_audit(_inp(window_seconds=3600), ch=closed)
         await na.run_checks(audit, ["telemetry_unavailable"])
         assert _finding(audit, "telemetry_unavailable").count == 0, closer
 
@@ -1521,7 +1656,7 @@ async def test_an_audit_run_twice_still_sees_writes_the_ledger_never_recorded() 
 async def test_a_workers_revision_of_an_old_row_is_not_an_unrecorded_write() -> None:
     # Created two days ago, relabelled by a sweep ten minutes ago, with no call in the window.
     old = _memory_row("team/fact", minutes_ago=10, created_minutes_ago=2 * 24 * 60)
-    audit = na.new_audit(
+    audit = await na.new_audit(
         _inp(window_seconds=3600),
         ch=_LocalCH(["memory", "agent_events", "agent_events_private"], [old]),
     )
@@ -1561,7 +1696,7 @@ async def test_version_churn_counts_rewrites_and_drops_status_changes() -> None:
         version("u1", "cycle/key", 2, "d", deleted=True),
         version("u1", "cycle/key", 3, "d"),
     ]
-    audit = na.new_audit(_inp(), ch=_LocalCH(["memory_versions"], rows))
+    audit = await na.new_audit(_inp(), ch=_LocalCH(["memory_versions"], rows))
     await audit.version_churn()
     f = _finding(audit, "version_churn")
     assert f.count == 15
@@ -1589,12 +1724,12 @@ async def test_a_hot_short_procedure_is_not_coordination_state() -> None:
         *reads,
     ]
     ch = _LocalCH(["memory", "agent_events", "agent_events_private"], rows)
-    audit = na.new_audit(_inp(window_seconds=3600), ch=ch)
+    audit = await na.new_audit(_inp(window_seconds=3600), ch=ch)
     await audit.coordination_as_memory()
     f = _finding(audit, "coordination_as_memory")
     assert sorted(s["memory_key"] for s in f.samples) == ["lease/y", "state/x"]
     # With no ledger for the window only the key-segment arm runs.
-    audit = na.new_audit(_inp(window_seconds=3600), ch=ch)
+    audit = await na.new_audit(_inp(window_seconds=3600), ch=ch)
     audit.telemetry_gap = True
     await audit.coordination_as_memory()
     gap = _finding(audit, "coordination_as_memory")
@@ -1633,7 +1768,7 @@ async def test_a_held_model_call_is_a_backlog_and_an_empty_row_is_neither() -> N
         "now() - INTERVAL 30 MINUTE, 'high')",
     ]
     ch = _LocalCH(["memory", "memory_embeddings"], rows)
-    audit = na.new_audit(_inp(), ch=ch)
+    audit = await na.new_audit(_inp(), ch=ch)
     await audit.summary_live()
     await audit.index_backlog()
     await audit.unembedded_rows()
@@ -1641,6 +1776,120 @@ async def test_a_held_model_call_is_a_backlog_and_an_empty_row_is_neither() -> N
     assert sorted(s["memory_key"] for s in backlog.samples) == ["held/row", "retrying/row"]
     assert backlog.severity == "warning"  # older than the grace
     assert [s["memory_key"] for s in _finding(audit, "unembedded_rows").samples] == ["failed/row"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_backlog_row_is_paired_with_the_vector_of_its_own_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller reads label set 7 of the derived shadow, so the backlog reads the rows
+    and the vectors of both names. Each key is held under both names and has a vector
+    under one of them alone. Fails when the anti-join pairs the rows on their identity
+    without the namespace: the row of either name would read as embedded by the other's
+    vector, and the backlog would be empty."""
+    from server.core.naming import shadow_of
+
+    shadow = shadow_of("ns")
+
+    async def load(_org: str, targets: tuple[str, ...]) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows={shadow: (7,)})
+
+    def row(key: str, namespace: str) -> str:
+        return (
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+            "memory_type, value, version, created_at, updated_at, label_set_id) VALUES ('o', "
+            f"'{namespace}', 'bot', '-', '-', '{key}', 'semantic', 'v', 1, "
+            "now() - INTERVAL 30 MINUTE, now() - INTERVAL 30 MINUTE, "
+            f"{7 if namespace == shadow else 0})"
+        )
+
+    def vector(key: str, namespace: str) -> str:
+        return (
+            "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
+            "memory_key, embedding_model, embedding_dim, embedding, memory_key_embedding, "
+            f"status, version, label_set_id) SELECT 'o', '{namespace}', 'bot', '-', '-', "
+            f"'{key}', 'm', 3072, v, v, 'active', 1, {7 if namespace == shadow else 0} "
+            "FROM (SELECT arrayWithConstant(3072, toBFloat16(0)) AS v)"
+        )
+
+    rows = [
+        # the shadow's row is embedded, the namespace's is not
+        row("shadow/embedded", "ns"),
+        row("shadow/embedded", shadow),
+        vector("shadow/embedded", shadow),
+        # the namespace's row is embedded, the shadow's is not
+        row("target/embedded", "ns"),
+        vector("target/embedded", "ns"),
+        row("target/embedded", shadow),
+    ]
+    monkeypatch.setattr(label_scope, "_loader", load)
+    audit = await na.new_audit(_inp(), ch=_LocalCH(["memory", "memory_embeddings"], rows))
+    await audit.summary_live()
+    await audit.index_backlog()
+    backlog = _finding(audit, "index_backlog")
+    assert backlog.count == 2
+    assert sorted(s["memory_key"] for s in backlog.samples) == [
+        "shadow/embedded",
+        "target/embedded",
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_set_read_on_the_callers_own_rows_reads_each_table_by_its_own_writer_term(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller reads set 8 of the derived shadow on its own rows alone
+    (`LabelScope.own_only`). The rows' condition finds the writer in `actor`; the vectors'
+    table names no writer, so its condition finds it on the memory row of the vector's key.
+    The caller's row with no vector is a backlog and its given-up vector is unembedded; the
+    other writer's are neither. Fails when the audit renders one table's condition for the
+    other: the vectors' reads then name a column their table lacks."""
+    from server.core.naming import shadow_of
+
+    shadow = shadow_of("ns")
+
+    async def load(_org: str, targets: tuple[str, ...]) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=targets, org="o", own_only={shadow: frozenset({8})}, own_actor="me"
+        )
+
+    def row(key: str, actor: str) -> str:
+        return (
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+            "memory_type, value, version, created_at, updated_at, label_set_id, actor) VALUES "
+            f"('o', '{shadow}', 'bot', '-', '-', '{key}', 'semantic', 'v', 1, "
+            f"now() - INTERVAL 30 MINUTE, now() - INTERVAL 30 MINUTE, 8, '{actor}')"
+        )
+
+    def given_up(key: str) -> str:
+        return (
+            "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
+            "memory_key, embedding_model, embedding_dim, embedding, memory_key_embedding, "
+            "embed_last_error, embed_failed_at, status, version, label_set_id) SELECT 'o', "
+            f"'{shadow}', 'bot', '-', '-', '{key}', 'm', 0, v, v, 'ValueError: too long', "
+            "now(), 'active', 1, 8 FROM (SELECT arrayWithConstant(3072, toBFloat16(0)) AS v)"
+        )
+
+    rows = [
+        row("mine/pending", "me"),
+        row("mine/failed", "me"),
+        given_up("mine/failed"),
+        row("theirs/pending", "other"),
+        row("theirs/failed", "other"),
+        given_up("theirs/failed"),
+    ]
+    monkeypatch.setattr(label_scope, "_loader", load)
+    audit = await na.new_audit(_inp(), ch=_LocalCH(["memory", "memory_embeddings"], rows))
+    await audit.summary_live()
+    await audit.summary_embeddings()
+    await audit.index_backlog()
+    await audit.unembedded_rows()
+    assert (audit.summary.live_rows, audit.summary.unembedded_rows) == (2, 1)
+    assert [s["memory_key"] for s in _finding(audit, "index_backlog").samples] == ["mine/pending"]
+    unembedded = _finding(audit, "unembedded_rows")
+    assert [s["memory_key"] for s in unembedded.samples] == ["mine/failed"]
 
 
 def test_the_backlog_grace_is_validates_default() -> None:
@@ -1670,6 +1919,8 @@ async def test_a_window_within_the_ledger_lag_skips_the_telemetry_check(
     )
     assert "telemetry_unavailable: window within the ledger lag" in out.skipped
     assert "telemetry_unavailable" not in {f.code for f in out.findings}
+    # The ledger checks run, so the findings decide.
+    assert out.healthy is True
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -1682,7 +1933,7 @@ async def test_a_copied_row_is_not_an_unrecorded_write() -> None:
         "VALUES ('o', 'ns', 'bot', '-', '-', 'team/fact', 'semantic', 'v', 1, "
         "now() - INTERVAL 10 MINUTE, now() - INTERVAL 10 MINUTE, 'source')"
     )
-    audit = na.new_audit(
+    audit = await na.new_audit(
         _inp(window_seconds=3600),
         ch=_LocalCH(["memory", "agent_events", "agent_events_private"], [copied]),
     )
@@ -1700,7 +1951,7 @@ async def test_a_procedure_read_over_mcp_is_left_out_of_the_object_store_gauge()
         *(_ledger_row("memory.get", arg_key="runbook/restart") for _ in range(25)),
         *(_ledger_row("memory.get", arg_key="team/fact") for _ in range(21)),
     ]
-    audit = na.new_audit(
+    audit = await na.new_audit(
         _inp(window_seconds=3600),
         ch=_LocalCH(["memory", "agent_events", "agent_events_private"], rows),
     )
@@ -1734,7 +1985,7 @@ async def test_a_hooks_reads_of_its_rows_are_left_out_of_the_object_store_gauge(
         # A read of several keys names none, and stays counted.
         _ledger_row("memory.bulk_get"),
     ]
-    audit = na.new_audit(
+    audit = await na.new_audit(
         _inp(window_seconds=3600),
         ch=_LocalCH(["memory", "agent_events", "agent_events_private"], rows),
     )
@@ -1747,7 +1998,7 @@ async def test_a_hooks_reads_of_its_rows_are_left_out_of_the_object_store_gauge(
     exact = _finding(audit, "exact_key_store")
     assert exact.count == 4 and exact.severity == "info" and exact.samples == []
     # Counted, the same reads are an object store: 254 gets beside the typed 30, no search.
-    counted = na.new_audit(
+    counted = await na.new_audit(
         _inp(window_seconds=3600),
         ch=_LocalCH(["memory", "agent_events", "agent_events_private"], rows),
     )
@@ -1758,13 +2009,96 @@ async def test_a_hooks_reads_of_its_rows_are_left_out_of_the_object_store_gauge(
     assert _finding(counted, "exact_key_store").severity == "critical"
 
 
+def _version(key: str, version: int, value: str, *, deleted: bool = False) -> str:
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_type, value, version, tombstoned_at) VALUES ('o', 'ns', 'bot', '-', '-', "
+        f"'{key}', 'semantic', '{value}', {version}, {'now()' if deleted else 'NULL'})"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_coordination_judges_each_key_by_its_newest_version() -> None:
+    """The key filter runs before FINAL picks a key's newest version: a hot key counts by
+    that version's value, a deleted one not at all, and a lock key without any reads."""
+    prose = "a sentence " * 20
+    tables = ["memory", "agent_events", "agent_events_private"]
+    versions = [
+        # Each version stays in a part of its own, for FINAL to choose between.
+        "SYSTEM STOP MERGES loom.memory",
+        _version("team/pointer", 1, prose),
+        _version("team/pointer", 2, "next=7"),
+        _version("team/note", 1, "next=7"),
+        _version("team/note", 2, prose),
+        _version("team/gone", 1, "next=7"),
+        _version("team/gone", 2, "next=7", deleted=True),
+        _version("team/cold", 1, "next=7"),
+        _version("sre/v1/lock/next", 1, prose),
+    ]
+    reads = [
+        _ledger_row("memory.get", key=key)
+        for key in ("team/pointer", "team/note", "team/gone")
+        for _ in range(na.HOT_KEY_READS)
+    ]
+    ch = _LocalCH(tables, [*versions, *reads])
+    audit = await na.new_audit(_inp(window_seconds=3600, sample_limit=5), ch=ch)
+    await audit.summary_live()
+    await audit.coordination_as_memory()
+    f = _finding(audit, "coordination_as_memory")
+    assert [(s["memory_key"], s["value_chars"], s["reads"]) for s in f.samples] == [
+        ("team/pointer", 6, na.HOT_KEY_READS),
+        ("sre/v1/lock/next", len(prose), 0),
+    ]
+    assert (f.count, f.bytes) == (2, 6 + len(prose))
+    # With no ledger for the window only the key segments are looked at.
+    gap = await na.new_audit(_inp(window_seconds=3600, sample_limit=5), ch=ch)
+    await gap.summary_live()
+    gap.telemetry_gap = True
+    await gap.coordination_as_memory()
+    f = _finding(gap, "coordination_as_memory")
+    assert [s["memory_key"] for s in f.samples] == ["sre/v1/lock/next"]
+    # With gets but no key read often enough, the hot keys are empty: the same.
+    cold_reads = [_ledger_row("memory.get", key="team/pointer")]
+    cold = await na.new_audit(
+        _inp(window_seconds=3600, sample_limit=5), ch=_LocalCH(tables, [*versions, *cold_reads])
+    )
+    await cold.summary_live()
+    await cold.coordination_as_memory()
+    f = _finding(cold, "coordination_as_memory")
+    assert [(s["memory_key"], s["reads"]) for s in f.samples] == [("sre/v1/lock/next", 0)]
+
+
+@pytest.mark.asyncio
+async def test_an_audit_waits_for_publication_in_the_shadows_it_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core.naming import shadow_of
+    from server.memory.app.search import pg_validation
+
+    shadow = shadow_of("ns")
+    seen: list[str] = []
+
+    async def load(_org: str, targets: tuple[str, ...]) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows={shadow: (7,)})
+
+    async def published(_org: str, names: list[str]) -> bool:
+        seen.extend(names)
+        return True
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg_validation, "admit", published)
+    await _run(monkeypatch, {M_LIVE: _live(10, 1)})
+    assert seen == ["ns", shadow]
+
+
 @pytest.mark.asyncio
 async def test_an_unpublished_projection_reads_on_and_marks_the_report_incomplete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Under Postgres, a wait for ClickHouse to publish the namespace's commits that runs
-    out does not fail the report: it reads what ClickHouse holds, sequentially, and names
-    the projection in `skipped` and `coverage`."""
+    out does not fail the report: it reads what ClickHouse holds, sequentially, names
+    the projection in `skipped` and `coverage`, and does not answer healthy."""
     from server.core.ch import sequential_reads_active
     from server.memory.app.pg_admission import ProjectionBehindError
     from server.memory.app.search import pg_validation
@@ -1785,6 +2119,7 @@ async def test_an_unpublished_projection_reads_on_and_marks_the_report_incomplet
     assert seen == [True]
     assert "projection" in out.coverage.rules_skipped and not out.coverage.complete
     assert any(s.startswith("projection: PROJECTION_BEHIND: ") for s in out.skipped)
+    assert out.healthy is False
 
 
 @pytest.mark.asyncio
@@ -1804,13 +2139,13 @@ async def test_a_postgres_down_at_the_citation_read_leaves_the_findings_uncited(
     async def down(*_: object, **__: object) -> dict[Any, Any]:
         raise pg.PostgresUnavailableError()
 
-    async def held(_org: str, _namespace: str, keys: list[str], **_: object) -> set[str]:
+    async def held(_org: str, _namespaces: list[str], keys: list[str], **_: object) -> set[str]:
         return set(keys)  # the sample judgement, before the citation read, was answered
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_validation, "admit", published)
     monkeypatch.setattr(pg_memory, "live_keys", held)
-    monkeypatch.setattr(pg_memory, "heads_by_keys", down)
+    monkeypatch.setattr(pg_memory, "served_key_heads", down)
     out, _ = await _run(
         monkeypatch,
         {
@@ -1869,7 +2204,7 @@ async def test_scan_ceiling_warns_past_the_setting_and_counts_the_rows_past_it(
     assert all(f.code != "namespace_over_scan_ceiling" for f in off.findings)
     # read once per report: switched off mid-report, the check judges the report's ceiling
     monkeypatch.setattr(settings, "namespace_scan_ceiling_rows", 1000)
-    audit = na.new_audit(_inp(), _CH({M_SCAN: {"vector_rows": 1250}}))
+    audit = await na.new_audit(_inp(), _CH({M_SCAN: {"vector_rows": 1250}}))
     monkeypatch.setattr(settings, "namespace_scan_ceiling_rows", 0)
     await na.run_checks(audit, audit.codes(), summary_steps=())
     got = [f for f in audit.findings if f.code == "namespace_over_scan_ceiling"]
@@ -1899,8 +2234,8 @@ async def test_under_postgres_a_sample_of_a_key_the_authority_does_not_hold_is_l
     judged every finding's keys. A hot key is a key callers read and is not judged."""
     asked: list[Any] = []
 
-    async def _held(org: str, namespace: str, keys: Any) -> set[str]:
-        asked.append((org, namespace, sorted(keys)))
+    async def _held(org: str, label: label_scope.LabelScope, keys: Any) -> set[str]:
+        asked.append((org, label.targets, sorted(keys)))
         return {"kept"}
 
     monkeypatch.setattr(na, "keys_held", _held)
@@ -1914,7 +2249,7 @@ async def test_under_postgres_a_sample_of_a_key_the_authority_does_not_hold_is_l
             M_VER: _churn_rows(["kept", "gone"]),
         },
     )
-    assert asked == [("o", "ns", ["gone", "kept"])]
+    assert asked == [("o", ("ns",), ["gone", "kept"])]
     churn = _finding(out, "version_churn")
     assert [s["memory_key"] for s in churn.samples] == ["kept"]
     assert (churn.count, churn.samples_complete) == (18, False)
@@ -1952,21 +2287,28 @@ async def test_the_authority_judges_sample_keys_only_under_postgres(
     from server.memory.store import pg_memory
 
     async def _live_keys(
-        org: str, namespace: str, keys: list[str], *, deleted: bool = False
+        org: str,
+        namespaces: list[str],
+        keys: list[str],
+        *,
+        deleted: bool = False,
+        label: label_scope.LabelScope,
     ) -> set[str]:
-        return {(org, namespace, tuple(keys), deleted)}  # type: ignore[arg-type]
+        assert label is scope
+        return {(org, tuple(namespaces), tuple(keys), deleted)}  # type: ignore[arg-type]
 
+    scope = label_scope.LabelScope(targets=("ns",))
     monkeypatch.setattr(pg_memory, "live_keys", _live_keys)
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    assert await finding_evidence.keys_held("o", "ns", ["b", "a"]) is None
+    assert await finding_evidence.keys_held("o", scope, ["b", "a"]) is None
     # On ClickHouse the samples are the rows it matched, each one listed.
     out, _ = await _run(monkeypatch, {M_LIVE: _live(2, 1), M_VER: _churn_rows(["kept", "gone"])})
     churn = _finding(out, "version_churn")
     assert [s["memory_key"] for s in churn.samples] == ["kept", "gone"] and churn.samples_complete
     monkeypatch.setattr(pg, "enabled", lambda: True)
     # One statement for the batch: each key once, in a stable order, a deleted head counted.
-    held = await finding_evidence.keys_held("o", "ns", ["b", "a", "b"])
-    assert held == {("o", "ns", ("a", "b"), True)}
+    held = await finding_evidence.keys_held("o", scope, ["b", "a", "b"])
+    assert held == {("o", ("ns",), ("a", "b"), True)}
 
 
 @pytest.mark.asyncio
@@ -1983,7 +2325,7 @@ async def test_under_postgres_the_sample_of_a_deleted_key_is_listed(
     tombstoned = {"kept": False, "deleted": True}  # the authority's heads; none of `gone`
 
     async def _live_keys(
-        _org: str, _namespace: str, keys: list[str], *, deleted: bool = False
+        _org: str, _namespaces: list[str], keys: list[str], *, deleted: bool = False, **_: object
     ) -> set[str]:
         return {k for k in keys if k in tombstoned and (deleted or not tombstoned[k])}
 

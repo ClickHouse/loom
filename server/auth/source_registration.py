@@ -9,13 +9,23 @@ from dataclasses import dataclass
 
 from pydantic import TypeAdapter, ValidationError
 
-from server.auth import aliases, authz, revocation, scim, tenancy
+from server.auth import aliases, authz, org_host, revocation, scim, tenancy
+from server.auth.bot_flags import NO_FLAGS
 from server.auth.context import current_auth
-from server.auth.jwt import AuthInfo, AuthorizationClaims, SigningAuthority, _check_not_revoked
+from server.auth.fail_closed import marks_unverified
+from server.auth.jwt import (
+    AuthInfo,
+    AuthorizationClaims,
+    SigningAuthority,
+    _check_not_revoked,
+    _check_org_scim,
+    _check_revoked_in_org,
+)
 from server.auth.reader_identity import resolve_reader
 from server.core import cell, grant_cache
 from server.core.ch import own_write_reads
 from server.core.errors import ORG_REFUSED
+from server.core.principals import subject_in
 from server.core.secrets_at_rest import seal, unseal
 from server.operations.base import Role
 from server.settings import settings
@@ -23,7 +33,15 @@ from server.settings import settings
 PURPOSE = "knowledge_crawl.approval"
 _now = time.time
 _CLAIMS = TypeAdapter(AuthorizationClaims)
-_CLAIM_FIELDS = frozenset(field.name for field in dataclasses.fields(AuthorizationClaims))
+# The claims a sealed approval holds: every claim but a bot's flags, the org_admin role a
+# `read_only` one holds at viewer, and `ceiling_bound` (a strict bot's call for a person),
+# which no flagged caller seals (`capture`). The frame is the one a build without flags
+# seals and reads, so either build loads the other's approvals.
+_CLAIM_FIELDS = frozenset(
+    field.name
+    for field in dataclasses.fields(AuthorizationClaims)
+    if field.name not in ("bot_flags", "org_admin_at_viewer", "ceiling_bound")
+)
 _SIGNING_FIELDS = frozenset(field.name for field in dataclasses.fields(SigningAuthority))
 
 
@@ -62,9 +80,14 @@ class AdminPermit:
         `validate` methods default to that instead, since they are those repeats."""
         if org != self._approval.scope.org or current_auth() is not self._auth:
             raise Refused()
-        await self._approval.validate(fresh=fresh)
+        # The presenter's own claims, judged on the host it calls, which only narrows them.
+        await self._approval._validate(fresh)
         if current_auth() is not self._auth:
             raise Refused()
+        # Decided here and not by the gate, which notes what it admits: a stored answer
+        # of the call records this check too.
+        scope = self._approval.scope
+        authz.note_admitted(self._auth, scope.org, scope.namespace, Role.ADMIN)
 
 
 async def current_permit(scope: Scope, *, fresh: bool = True) -> AdminPermit:
@@ -72,13 +95,9 @@ async def current_permit(scope: Scope, *, fresh: bool = True) -> AdminPermit:
     caches, as an indexed read does."""
     scope.check()
     auth = current_auth()
-    if (
-        not isinstance(auth, AuthInfo)
-        or not auth.has_role(Role.ORG_ADMIN)
-        or not authz.may_act_in_org(auth, scope.org)
-    ):
+    if not isinstance(auth, AuthInfo) or not authz.org_admin_of(auth, scope.org):
         raise Refused()
-    registrant = await aliases.canonical_subject(scope.org, auth.subject)
+    registrant = await aliases.canonical_subject(scope.org, subject_in(auth, scope.org))
     metadata = _CLAIMS.validate_json(json.dumps(dataclasses.asdict(auth)), strict=True)
     permit = AdminPermit(auth, Approval(scope, registrant, metadata))
     await permit.validate(scope.org, fresh=fresh)
@@ -86,21 +105,25 @@ async def current_permit(scope: Scope, *, fresh: bool = True) -> AdminPermit:
 
 
 async def capture(auth: AuthInfo, scope: Scope) -> tuple[str, str]:
-    """Seal the current caller's exact authorization for this one source generation."""
+    """Seal the current caller's exact authorization for this one source generation. A
+    bot with flags, or a ceiling-bound call, seals none: the frame cannot hold them, and
+    an approval without them would serve the bot wider."""
     scope.check()
     if not isinstance(auth, AuthInfo) or current_auth() is not auth:
+        raise Refused()
+    if auth.bot_flags != NO_FLAGS or auth.ceiling_bound:
         raise Refused()
     if auth.signing_authority is None or not auth.signing_authority.current():
         raise Refused()
     await authz.check_authorized(auth, Role.ADMIN, scope.org, scope.namespace)
-    if not auth.has_role(Role.ORG_ADMIN) or current_auth() is not auth:
+    if not authz.org_admin_of(auth, scope.org) or current_auth() is not auth:
         raise Refused()
-    registrant = await aliases.canonical_subject(scope.org, auth.subject)
+    registrant = await aliases.canonical_subject(scope.org, subject_in(auth, scope.org))
     frame = {
         "format": 1,
         "scope": dataclasses.asdict(scope),
         "registrant": registrant,
-        "claims": dataclasses.asdict(auth),
+        "claims": {k: v for k, v in dataclasses.asdict(auth).items() if k in _CLAIM_FIELDS},
     }
     encoded = seal(PURPOSE, json.dumps(frame, sort_keys=True, separators=(",", ":")))
     approval = load(encoded, scope, registrant=registrant)
@@ -168,18 +191,19 @@ class Approval:
 
     async def _revocations(self) -> None:
         claims = self.claims
-        _check_not_revoked(
-            {
-                "sub": claims.subject,
-                "iat": claims.issued_at,
-                "jti": claims.token_id,
-                "sid": claims.session_id,
-                "parents": list(claims.parents),
-                "creator": claims.creator,
-                "parent_subjects": list(claims.parent_subjects),
-                "parent_iats": list(claims.parent_iats),
-            }
-        )
+        decoded = {
+            "sub": claims.subject,
+            "iat": claims.issued_at,
+            "jti": claims.token_id,
+            "sid": claims.session_id,
+            "parents": list(claims.parents),
+            "creator": claims.creator,
+            "parent_subjects": list(claims.parent_subjects),
+            "parent_iats": list(claims.parent_iats),
+        }
+        _check_not_revoked(decoded)
+        _check_org_scim(decoded, claims.org)
+        _check_revoked_in_org(decoded, claims.org)
         # The worker checks current storage, not only the request verifier's bounded snapshot.
         ids = [v for v in (claims.token_id, claims.session_id, *claims.parents) if v]
         oldest = (
@@ -191,9 +215,19 @@ class Approval:
         ]
         if claims.creator:
             subjects.append((claims.creator, oldest))
+        # `validate` requires org_admin (`authz.org_admin_of`), which a token keeps until its
+        # verify refuses it (`jwt._check_org_admin_kept`): the token's own holders, whose
+        # subject an on-behalf call moved to `impersonated_by`.
+        if Role.ORG_ADMIN in claims.roles and claims.org not in ("", "*"):
+            own = [(claims.impersonated_by or claims.subject, claims.issued_at), *subjects[1:]]
+            subjects += [(revocation.org_admin_key(claims.org, s), iat) for s, iat in own]
         if claims.impersonated_by:
             subjects.append((claims.impersonated_by, claims.issued_at))
-        cutoffs = await revocation.cutoffs([*ids, *(s for s, _ in subjects)])
+        # A subject's revocation in the org and the org's own SCIM revocation of it count as
+        # its own row, as at verify.
+        cutoffs = await revocation.cutoffs(
+            [*ids, *(s for s, _ in subjects)], org=revocation.token_scope(claims.org)
+        )
         if any(key in cutoffs for key in ids) or any(
             subject in cutoffs and (issued is None or revocation.kills(cutoffs[subject], issued))
             for subject, issued in subjects
@@ -201,8 +235,23 @@ class Approval:
             raise Refused()
 
     async def validate(self, *, fresh: bool = True) -> None:
-        """`fresh` re-reads the registrant's grants, groups and collections, as the worker and
-        registration need; an indexed read uses the cached reads every request uses."""
+        """`fresh` re-reads the registrant's grants, groups and collections, as the worker
+        and registration need; an indexed read uses the cached reads every request uses. The
+        claims are the registrant's, so they are judged off any host, as the crawl worker
+        judges them: the host of a request that reads the source, where a platform admin's
+        role counts as nothing (`AuthInfo.wielded_roles`), does not change them."""
+        unbound = org_host.bind("")  # no host org, whatever the reading request's host
+        try:
+            await self._validate(fresh)
+        finally:
+            org_host.unbind(unbound)
+
+    @marks_unverified
+    async def _validate(self, fresh: bool) -> None:
+        """A refusal made after a read it needed failed (a grant, an account, a namespace
+        classification) is marked `unverified`, so a caller can tell a failed read from a
+        refusal (`crawl_sources._refusals` answers it 503). A tenancy row this cell cannot
+        read raises the cell check's 503 rather than refusing."""
         scope, claims = self.scope, self.claims
         scope.check()
         if (
@@ -212,11 +261,10 @@ class Approval:
             or not claims.signing_authority.current()
             or claims.issued_at is None
             or claims.issued_at > _now() + settings.jwt_leeway_seconds
-            or not claims.has_role(Role.ORG_ADMIN)
-            or not authz.may_act_in_org(claims, scope.org)
+            or not authz.org_admin_of(claims, scope.org)
             or claims.expires_at is not None
             and _now() > claims.expires_at + settings.jwt_leeway_seconds
-            or not await tenancy.is_held(scope.org)
+            or not await tenancy.is_held(scope.org, unread_raises=True)
         ):
             raise Refused()
         try:
@@ -224,17 +272,18 @@ class Approval:
         except ORG_REFUSED:
             raise Refused() from None
         await self._revocations()
-        identity = await resolve_reader(scope.org, claims.subject)
+        identity = await resolve_reader(scope.org, subject_in(claims, scope.org))
         if identity is None or identity.subject != self.registrant:
             raise Refused()
-        if await scim.any_deactivated(list(identity.emails)):
+        if await scim.any_deactivated(list(identity.emails), org=scope.org):
             raise Refused()
-        # Same metadata and role law as a real request, with fresh target grants and lineage.
+        # Same metadata and role law as a real request, with fresh target grants and lineage:
+        # the registrant's own, never the audience of the request that reads the source.
         if fresh:
-            spellings = await aliases.verified_spellings(scope.org, claims.subject)
+            spellings = await aliases.verified_spellings(scope.org, subject_in(claims, scope.org))
             grant_cache.invalidate(scope.org, [*spellings, claims.creator, *claims.parent_subjects])
             grant_cache.invalidate(scope.org, kind=grant_cache.GROUPS)
             grant_cache.invalidate(scope.org, kind=grant_cache.COLLECTIONS)
         with own_write_reads():
             await authz.check_acted_for(claims, scope.org)
-            await authz._check_authorized_claims(claims, Role.ADMIN, scope.org, scope.namespace)
+            await authz._check_caller(claims, Role.ADMIN, scope.org, scope.namespace)

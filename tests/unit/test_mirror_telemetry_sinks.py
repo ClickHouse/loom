@@ -18,9 +18,10 @@ from starlette.background import BackgroundTask
 from starlette.responses import PlainTextResponse
 
 from server.core import diagnostics, request_work
-from server.observability import otel, otel_langfuse
+from server.observability import metrics, otel, otel_exporters, otel_langfuse
 from server.observability.otel_privacy import asgi_meter_provider, public_span_processor
 from server.transport.request_scope import HTTPApplication
+from tests.unit.insert_encoding import OtelEncodingClient
 
 
 @pytest.fixture(autouse=True)
@@ -144,6 +145,51 @@ def test_operation_metrics_keep_ordinary_values_and_drop_marked(monkeypatch, tra
         )
 
 
+def test_search_fold_counts_drop_private_work_and_marked_requests(monkeypatch):
+    # A search that read mirrored items folds copies that each have their own access list.
+    counter = Mock()
+    monkeypatch.setattr(metrics, "_search_collapsed", counter)
+    folded = {"same_text": 2, "document": 1}
+    with diagnostics.private_work():
+        metrics.record_search_collapsed(folded)
+    with request_work.http_owner({}):
+        mark()
+        metrics.record_search_collapsed(folded)
+    counter.add.assert_not_called()
+    metrics.record_search_collapsed(folded)
+    assert counter.add.call_count == 2
+    counter.add.assert_any_call(2, attributes={"reason": "same_text"})
+
+
+def test_root_log_handler_flushes_only_public_records_on_shutdown(monkeypatch):
+    # The SDK allows only one global provider per process. The handler uses its own.
+    monkeypatch.setattr("opentelemetry.logs.set_logger_provider", Mock())
+    for name in ("_logger_provider", "_log_handler", "_tracer_provider", "_meter_provider"):
+        monkeypatch.setattr(otel, name, None)
+    client = OtelEncodingClient()
+    monkeypatch.setattr(client, "close", Mock())
+    monkeypatch.setattr(otel_exporters, "_make_ch_client_for_otel", lambda: client)
+    exporter = otel_exporters._make_clickhouse_log_exporter("loom")
+    logger = logging.getLogger(__name__)
+    otel._attach_log_handler(Resource({}), exporter)
+    handler = otel._log_handler
+    try:
+        assert handler in logging.getLogger().handlers
+        with request_work.http_owner({}):
+            mark()
+            logger.warning("private-canary")
+        logger.warning("ordinary")
+    finally:
+        otel.shutdown()
+
+    assert handler not in logging.getLogger().handlers
+    client.close.assert_called_once_with()
+    rows = [row for table, batch in client.inserts if table == "otel_logs" for row in batch]
+    (public,) = [row for row in rows if row["ScopeName"] == __name__]
+    assert public["Body"] == "ordinary"
+    assert public["LogAttributes"]["code.file.path"] == __file__
+
+
 def test_batch_export_after_owner_reset_contains_only_ordinary_spans(local_traces):
     provider, exporter = local_traces
     tracer = provider.get_tracer("example")
@@ -180,7 +226,7 @@ def test_langfuse_does_not_inspect_count_or_export_marked_spans(monkeypatch):
     inner, span_filter = Mock(), Mock()
     span_filter.keep.return_value = True
     monkeypatch.setattr(otel_langfuse.genai, "stamp_identity", Mock())
-    processor = otel_langfuse._langfuse_processor_class()(inner, span_filter)
+    processor = otel_langfuse._LangfuseSpanProcessor(inner, span_filter)
     span = object()
     with request_work.http_owner({}):
         mark()
@@ -210,6 +256,7 @@ def test_meter_preserves_identity_histogram_arguments_and_records():
         unit="s",
         description="Elapsed time",
         explicit_bucket_boundaries_advisory=(0.1, 1.0),
+        _attributes_advisory=("http.route",),
     )
     raw = inner.get_meter.return_value.create_histogram.return_value
     inner.get_meter.return_value.create_histogram.assert_called_once_with(
@@ -217,6 +264,7 @@ def test_meter_preserves_identity_histogram_arguments_and_records():
         unit="s",
         description="Elapsed time",
         explicit_bucket_boundaries_advisory=(0.1, 1.0),
+        _attributes_advisory=("http.route",),
     )
     context = object()
     with request_work.http_owner({}):

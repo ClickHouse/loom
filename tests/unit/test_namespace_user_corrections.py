@@ -18,7 +18,7 @@ from server.identity.api.models import (
     NamespaceRegisterInput,
 )
 from server.identity.app import namespace as h
-from server.identity.app import user_corrections_switch as switch
+from server.identity.app.capture_switches import USER_CORRECTIONS
 from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
 from server.knowledge.api.models_anchors import DocumentRulesOut
 from server.memory.domain import user_corrections as uc
@@ -119,10 +119,10 @@ async def test_a_created_namespace_waits_only_to_turn_counting_off(fleet: _Fleet
             org="o", namespace="n", owner_email="o@x", user_corrections=on
         )
 
-    await switch.admit_user_corrections_change(sent(True), None, ch=None)
+    await USER_CORRECTIONS.admit(sent(True), None, ch=None)
     assert fleet.asked == []
     with pytest.raises(OverloadedError, match="user_corrections"):
-        await switch.admit_user_corrections_change(sent(False), None, ch=None)
+        await USER_CORRECTIONS.admit(sent(False), None, ch=None)
     assert fleet.asked == [uc.MIGRATION]
 
 
@@ -153,8 +153,8 @@ async def test_get_and_list_return_column(monkeypatch: pytest.MonkeyPatch) -> No
     async def _no_guide(org: str, namespaces: list[str]) -> dict[str, Any]:
         return {}
 
-    async def _every_collection(org: str) -> tuple[str, dict[str, Any]]:
-        return "", {}
+    async def _every_collection(org: str) -> None:
+        return None
 
     async def _no_rules(org: str, namespace: str) -> DocumentRulesOut:
         return DocumentRulesOut(namespace=namespace)
@@ -162,7 +162,7 @@ async def test_get_and_list_return_column(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr("server.memory.app.namespace_types.list_type_configs", _no_types)
     monkeypatch.setattr(h.document_rules, "served_of", _no_rules)
     monkeypatch.setattr(h.namespace_guides, "summaries", _no_guide)
-    monkeypatch.setattr("server.auth.context.collection_clause", _every_collection)
+    monkeypatch.setattr("server.auth.context.readable_collections", _every_collection)
     for stored, served in ((None, None), (0, False), (1, True)):
         reads = _Reads(_stored(user_corrections=stored))
         monkeypatch.setattr(h, "get_client", lambda reads=reads: reads)

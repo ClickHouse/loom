@@ -15,6 +15,10 @@ export interface CoordinationScenario {
    *  `limit`; an answer or a dismissal closes the question. Another inbox's call falls back to
    *  `installApi`. Mutable: a test may push a question after the page loaded. */
   questions?: QuestionSeed[];
+  /** The `withheld` a `question.answer` dry run answers (recorded as
+   *  `question.answer:dry_run`, closing nothing); default none, an answer stored for every
+   *  reader. */
+  answerWithheld?: Record<string, unknown>;
   /** `decision.precedents`' answer. */
   precedents?: Record<string, unknown>[];
   /** `task.counts`' per-inbox rows for the selected namespace, beside the questions. */
@@ -58,7 +62,6 @@ const NO_RUN = {
   run: null,
   recalled: -1,
   recalled_keys: [],
-  memories_written: [],
   observations: 0,
   turns: 0,
   unpriced_turns: 0,
@@ -423,13 +426,21 @@ async function routeQuestions(
   });
   await page.route("**/v1/question.answer", async (route) => {
     const body = bodyOf(route.request().postDataJSON());
-    record("question.answer", body);
+    const dryRun = body.dry_run === true;
+    record(dryRun ? "question.answer:dry_run" : "question.answer", body);
     const t = byId(body.question_id);
     if (!t) return route.fulfill({ status: 404, json: { detail: { code: "RESOURCE_NOT_FOUND", message: "" } } });
     const brief = bodyOf(t.brief);
     const choice = body.choice === "recommended" ? String(brief.recommended) : String(body.choice);
     const options = Array.isArray(brief.options) ? brief.options.filter(isRecord) : [];
     const label = String(options.find((o) => o.id === choice)?.label ?? "Other");
+    if (dryRun) {
+      const answer = { choice, label, text: "", note: "", answered_by: "", answered_via: "dashboard" };
+      const withheld = scenario.answerWithheld ?? null;
+      return route.fulfill({
+        json: { question_id: t.task_id, status: "answered", answer, next: "", withheld, dry_run: true },
+      });
+    }
     close(t, { status: "done", outcome: { choice, answered_via: "dashboard" } });
     await route.fulfill({
       json: {
@@ -452,8 +463,8 @@ async function routeQuestions(
     record("decision.precedents", bodyOf(route.request().postDataJSON()));
     await route.fulfill({ json: { precedents: scenario.precedents ?? [] } });
   });
-  await page.route("**/v1/decision.chain", async (route) => {
-    await route.fulfill({ json: { seed_decision: null, chain: [] } });
+  await page.route("**/v1/memory.chain", async (route) => {
+    await route.fulfill({ json: { seed_decision: null, nodes: [], edges: [] } });
   });
 }
 

@@ -13,7 +13,7 @@ def test_no_call_has_no_transport() -> None:
 
 
 def test_each_call_binds_its_transport_and_resets_after() -> None:
-    with invocation.mcp_call({}, {}, "memory.get"):
+    with invocation.mcp_call({}, {}, "memory.get", toolset="core"):
         assert call_transport() == "mcp"
     with invocation.http_call({}, "memory.get"):
         assert call_transport() == "http"

@@ -335,6 +335,18 @@ def test_worst_state_of_a_decision_mark() -> None:
     assert marks.worst_state(m) == "deleted"
 
 
+def test_a_decision_mark_of_worked_outcomes_does_not_demote() -> None:
+    """AC9: an outcome recorded as working leaves the document's rank alone; any other
+    change beside it, a revision here, ranks it lower."""
+    worked = replace(_decision(), worked=True)
+    m = _decision_mark(worked, replace(worked, key=ADDRESS_B))
+    assert not marks.demotes(m, body_marks={})
+    revised = replace(_decision(ADDRESS_B), change_kind="revised", worked=None)
+    m = _decision_mark(worked, revised)
+    assert marks.demotes(m, body_marks={})
+    assert marks.demotes(_decision_mark(_decision()), body_marks={})  # it did not work
+
+
 def test_close_order_names_every_close_how() -> None:
     assert set(marks.CLOSE_ORDER) == set(get_args(marks.CloseHow))
     assert len(marks.CLOSE_ORDER) == len(set(marks.CLOSE_ORDER))

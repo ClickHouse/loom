@@ -6,6 +6,7 @@ Skips without LOOM_BASE_URL."""
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import datetime, timedelta
 from typing import Any
@@ -15,7 +16,15 @@ import pytest
 
 from tests import end_user_issuer
 from tests.integration._eventually import ACL_OPS, acl_change_adopted, wait_until
-from tests.integration._resources import unique_org
+from tests.integration._resources import (
+    connected,
+    grant_rows,
+    stored_grants,
+    stored_groups,
+    stored_tree,
+    tree_rows,
+    unique_org,
+)
 from tests.integration._sources import CONFIG, NAME, retirement, seed_source
 
 pytestmark = pytest.mark.slow
@@ -31,6 +40,9 @@ class Gateway:
     def call(
         self, user: str, op: str, payload: dict[str, Any], *, agent: str = ""
     ) -> httpx.Response:
+        # The fixtures supply their own content, including when the gateway writes for a user.
+        if op in {"knowledge.upsert", "memory.set"}:
+            payload = {"labels": [], **payload}
         headers = {"Authorization": f"Bearer {end_user_issuer.mint(self.org, user, agent=agent)}"}
         r = httpx.post(
             f"{self.base}/v1/{op}", json={"org": self.org, **payload}, headers=headers, timeout=60
@@ -115,6 +127,15 @@ def test_a_document_added_to_a_shared_collection_reaches_the_group_at_once(gw: G
         ).status_code
         == 403
     )
+
+
+def test_a_personal_search_includes_the_collection_granted_to_everyone(gw: Gateway) -> None:
+    company = _collection(gw, "alice", f"col-company-{uuid.uuid4().hex[:6]}")
+    nonce = _nonce()
+    _add(gw, "alice", company, f"Company handbook {nonce}")
+    gw.ok("alice", "grants.create", {"namespace": company, "subject": "everyone", "role": "viewer"})
+    answer = gw.ok("bob", "search.query", {"namespace": "@me", "query": nonce})
+    assert {hit["namespace"] for hit in answer["knowledge"]["results"]} == {company}
 
 
 def test_a_removed_member_and_a_revoked_grant_read_nothing(gw: Gateway) -> None:
@@ -470,21 +491,23 @@ def test_a_users_erasure_leaves_no_trace_and_keeps_others_documents(
     )
     root = mint_test_token(org=gw.org, namespaces=["*"], roles=["platform_admin"], subject="root")
 
-    def _exported(token: str) -> set[tuple[str, str]]:
-        r = httpx.post(
+    def _export(token: str) -> httpx.Response:
+        return httpx.post(
             f"{control_plane_url}/v1/erasure.export",
             json={"org": gw.org, "scope_type": "user_id", "scope_value": "bob", "requester": "ops"},
             headers={"Authorization": f"Bearer {token}"},
             timeout=60,
         )
-        assert r.status_code == 200, r.text
-        return {(row["namespace"], row["source_uri"]) for row in r.json()["knowledge"]["rows"]}
 
-    # The org admin may erase bob's rows in collections it cannot read, not read
-    # them; bob's own personal collection is his to have exported.
-    assert {u for _, u in _exported(admin)} == {"doc/mine"}
-    everything = _exported(root)
-    assert (col, bobs) in everything and {u for _, u in everything} == {bobs, "doc/mine"}
+    # The org admin may erase bob's rows in collections it cannot read, not read them; bob's
+    # own personal collection is his to have exported. A platform admin holds no role in the
+    # org and exports nothing of it.
+    exported = _export(admin)
+    assert exported.status_code == 200, exported.text
+    rows = exported.json()["knowledge"]["rows"]
+    assert {row["source_uri"] for row in rows} == {"doc/mine"}
+    refused = _export(root)
+    assert refused.status_code == 403, refused.text
     r = httpx.post(
         f"{control_plane_url}/v1/erasure.request",
         json={
@@ -503,16 +526,8 @@ def test_a_users_erasure_leaves_no_trace_and_keeps_others_documents(
         "AND superseded_at IS NULL",
         parameters={"o": gw.org},
     ).result_rows[0][0]
-    grants = ch_client.query(
-        "SELECT count() FROM loom.namespace_grants FINAL WHERE org = {o:String} "
-        "AND subject = 'user:bob' AND revoked_at IS NULL",
-        parameters={"o": gw.org},
-    ).result_rows[0][0]
-    groups = ch_client.query(
-        "SELECT count() FROM loom.principal_groups FINAL WHERE org = {o:String} "
-        "AND has(members, 'user:bob') AND NOT deleted",
-        parameters={"o": gw.org},
-    ).result_rows[0][0]
+    grants = sum(g["subject"] == "user:bob" and g["revoked_at"] is None for g in _grants_of(gw.org))
+    groups = sum("user:bob" in g["members"] and not g["deleted"] for g in _groups_of(gw.org))
     edited = ch_client.query(
         "SELECT count() FROM loom.documents FINAL WHERE org = {o:String} AND namespace = {n:String}"
         " AND source_uri = {u:String} AND superseded_at IS NULL",
@@ -549,16 +564,13 @@ def test_a_users_erasure_leaves_no_trace_and_keeps_others_documents(
     assert [row["message_id"] for row in rows] == ["m1"], rows
 
 
-def test_a_create_cut_short_is_finished_by_its_creator_alone(gw: Gateway, ch_client: Any) -> None:
+def test_a_create_cut_short_is_finished_by_its_creator_alone(gw: Gateway) -> None:
     import time
 
     name = f"col-cut-{uuid.uuid4().hex[:6]}"
     # The tree row and the creator's grant landed; the directory row did not.
-    ch_client.insert(
-        "loom.collections",
-        [[gw.org, name, "", "user:alice", 0, time.time_ns()]],
-        column_names=["org", "namespace", "parent", "owner", "deleted", "version"],
-    )
+    row = {"org": gw.org, "namespace": name, "parent": "", "owner": "user:alice"}
+    _plant_tree_row(row | {"deleted": False, "version": time.time_ns()})
     assert gw.call("bob", "collection.create", {"namespace": name}).status_code == 409
     out = gw.ok("alice", "collection.create", {"namespace": name})
     assert out["created"] is True
@@ -603,11 +615,7 @@ def test_a_grant_row_on_a_personal_collection_opens_nothing(gw: Gateway, ch_clie
         {"namespace": "@me", "source_uri": "doc/mine", "content": nonce},
     )
     alices = personal_name(gw.org, "user:alice")
-    ch_client.insert(
-        "loom.namespace_grants",
-        [[gw.org, alices, "user:bob", "admin", "test", time.time_ns(), "active"]],
-        column_names=["org", "namespace", "subject", "role", "granted_by", "version", "status"],
-    )
+    _plant_grant(gw.org, alices, "user:bob", time.time_ns())
     r = gw.call("bob", "knowledge.search", {"namespace": alices, "query": nonce})
     assert r.status_code == 403
     assert gw.call("bob", "namespace.join", {"namespace": alices}).status_code in (403, 422)
@@ -726,11 +734,7 @@ def test_a_grant_planted_on_a_name_keeps_it_from_becoming_a_collection(
     import time
 
     name = f"col-planted-{uuid.uuid4().hex[:6]}"
-    ch_client.insert(
-        "loom.namespace_grants",
-        [[gw.org, name, "user:mallory", "admin", "test", time.time_ns(), "active"]],
-        column_names=["org", "namespace", "subject", "role", "granted_by", "version", "status"],
-    )
+    _plant_grant(gw.org, name, "user:mallory", time.time_ns())
     assert gw.call("alice", "collection.create", {"namespace": name}).status_code == 409
     assert (
         gw.call("mallory", "knowledge.search", {"namespace": name, "query": "q"}).status_code == 403
@@ -910,12 +914,12 @@ def test_an_erased_users_id_leaves_the_collections_and_grants_they_made(
             parameters={"o": gw.org},
         ).result_rows[0][0]
         for table, where in (
-            ("loom.namespace_grants", "granted_by = 'user:bob'"),
-            ("loom.collections", "owner = 'user:bob'"),
             ("loom.namespaces", "owner_email = 'user:bob'"),
             ("loom.subject_last_seen", "subject = 'user:bob'"),
         )
     }
+    left["loom.namespace_grants"] = sum(g["granted_by"] == "user:bob" for g in _grants_of(gw.org))
+    left["loom.collections"] = sum(r["owner"] == "user:bob" for r in _tree_of(gw.org))
     assert left == dict.fromkeys(left, 0), left
     assert _ledgered() == 0, "bob's calls stay in the ledger for cost, with no subject"
     carol = gw.ok("carol", "collection.list", {})["collections"]
@@ -1162,7 +1166,7 @@ def test_a_document_says_which_agent_and_session_wrote_it_and_what_it_is(gw: Gat
 
 
 def test_only_collection_admins_change_its_spend_policy_and_keep_other_settings(
-    gw: Gateway,
+    gw: Gateway, ch_client: Any
 ) -> None:
     tag = uuid.uuid4().hex[:8]
     collection = _collection(gw, "alice", f"col-budget-{tag}")
@@ -1200,6 +1204,19 @@ def test_only_collection_admins_change_its_spend_policy_and_keep_other_settings(
     assert gw.ok("alice", "namespace.get", {"namespace": collection}) == before
     changed = gw.ok("alice", "collection.budget_set", {**patch, "budget_alert_inbox": own_inbox})
     assert changed["changed"] and changed["daily_cost_cap_usd"] == 0.25
+
+    # The policy change is audited under the collection admin who made it. No API caller
+    # here reads the row: audit.list is not open to an end user, an org admin reads no
+    # collection it holds no grant on, and a platform admin holds no role in the org.
+    def audited() -> list[tuple[str, str]]:
+        return ch_client.query(
+            "SELECT actor, namespace FROM loom.audit_log WHERE org = {o:String}"
+            " AND namespace = {n:String} AND event_type = 'collection.budget_set'",
+            parameters={"o": gw.org, "n": collection},
+        ).result_rows
+
+    (row,) = wait_until(audited, max_wait=30, description="the budget write's audit row")
+    assert tuple(row) == ("user:alice", collection)
     after = gw.ok("alice", "namespace.get", {"namespace": collection})
     expected = {
         **before,
@@ -1226,3 +1243,40 @@ def test_only_collection_admins_change_its_spend_policy_and_keep_other_settings(
     assert wrong_route.status_code == 403
     assert "namespace.register is not open to an end user" in wrong_route.text
     assert gw.ok("alice", "namespace.get", {"namespace": collection}) == restored
+
+
+def _grants_of(org: str) -> list[dict[str, Any]]:
+    """Every grant row of `org`, where the server stores it."""
+    from server.core.ch import get_client
+
+    return asyncio.run(connected(lambda: stored_grants(get_client(), org)))
+
+
+def _plant_grant(org: str, namespace: str, subject: str, version: int) -> None:
+    """An admin grant written straight to the store, as no op would write it."""
+    from server.core.ch import get_client
+
+    row = {"org": org, "namespace": namespace, "subject": subject, "role": "admin"}
+    row |= {"granted_by": "test", "version": version, "status": "active"}
+    asyncio.run(connected(lambda: grant_rows(get_client(), [row])))
+
+
+def _groups_of(org: str) -> list[dict[str, Any]]:
+    """Every group of `org` with its members, where the server stores them."""
+    from server.core.ch import get_client
+
+    return asyncio.run(connected(lambda: stored_groups(get_client(), org)))
+
+
+def _tree_of(org: str) -> list[dict[str, Any]]:
+    """Every collection tree row of `org`, where the server stores it."""
+    from server.core.ch import get_client
+
+    return asyncio.run(connected(lambda: stored_tree(get_client(), org)))
+
+
+def _plant_tree_row(row: dict[str, Any]) -> None:
+    """A tree row written straight to the store, as no op would write it."""
+    from server.core.ch import get_client
+
+    asyncio.run(connected(lambda: tree_rows(get_client(), [row])))

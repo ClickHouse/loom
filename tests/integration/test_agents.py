@@ -48,7 +48,7 @@ def _row(**changed: Any) -> Any:
 async def _trust(**changed: Any) -> machines.Machine:
     """A trust, saved: `ensure_namespace` reads it again under its claim before it writes."""
     m = _row(**changed)
-    await machines.save(m, by="it")
+    await machines.save(m, by="it", active=True)
     return m
 
 
@@ -143,18 +143,39 @@ async def test_data_or_a_run_under_the_name_with_no_row_stops_the_agent(
 
 async def test_a_released_namespace_is_dropped_from_the_bots_naming_it(ch: Any) -> None:
     org, name = unique_org("agents"), f"bot{uuid.uuid4().hex[:6]}"
+    # Values that are not the columns' defaults: a column the rewrite reset would show.
     bot: machines.Machine = {
-        **_row(),
+        **_row(jwks_uri="https://issuer.example/keys", max_agents=7),
         "name": name,
         "org": org,
         "ns_roles": [("team-a", "writer"), ("team-b", "viewer")],
+        "public_keys": machines.public_jwks(machines.generate_key()[1]),
         "agent_claim": "",
+        "max_token_s": 1800,
+        "max_access_token_s": 7200,
     }
-    await machines.save(bot, by="it")
-    assert await machines.forget_namespace(org, "team-a", "it") == [name]
+    disabled: machines.Machine = {
+        **bot,
+        "name": f"{name}-off",
+        "ns_roles": [("team-a", "admin")],
+        "public_keys": "",
+        "agent_claim": "agent_id",
+    }
+    await machines.save(bot, by="it", active=True)
+    await machines.save(disabled, by="it-disabler", active=False)
+    assert sorted(await machines.forget_namespace(org, "team-a")) == [name, disabled["name"]]
+    # Each bot reads as it was saved, without the released pair.
     kept = await machines.get(name)
-    assert kept is not None and kept["ns_roles"] == [("team-b", "viewer")]
-    assert kept["issuer"] == bot["issuer"]  # every other column carried forward
+    assert kept == {**(kept or {}), **bot, "ns_roles": [("team-b", "viewer")]}
+    kept = await machines.get(disabled["name"], active_only=False)
+    assert kept == {**(kept or {}), **disabled, "ns_roles": []}
+    # The disabled bot stays disabled, and each row keeps its writer.
+    assert await machines.get(disabled["name"]) is None
+    saved = {r["name"]: r for r in await machines.listed() if r["org"] == org}
+    assert {n: (r["active"], r["updated_by"]) for n, r in saved.items()} == {
+        name: (1, "it"),
+        disabled["name"]: (0, "it-disabler"),
+    }
 
 
 async def test_an_agent_is_never_a_sign_in_and_owns_its_namespace(ch: Any) -> None:
@@ -723,18 +744,18 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> Any:
     test's event loop: the real operations, handlers, gates and grant cache on a server
     that requires a token, over the store of the `ch` fixture."""
     import httpx
-    from fastapi import FastAPI
 
     from server.auth.context import set_current_auth
     from server.identity.domain.read_scope import WHOLE_NAMESPACE, bind_request_read_filters
     from server.settings import settings
     from server.transport import http as http_transport
     from server.transport import mcp
+    from server.transport.request_scope import HTTPApplication
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
     monkeypatch.setattr(settings, "mcp_auth_mode", "required")
-    app = FastAPI()
+    app = HTTPApplication()
     app.include_router(http_transport.build_router())
     mcp.attach(app)
     transport = httpx.ASGITransport(app=app)

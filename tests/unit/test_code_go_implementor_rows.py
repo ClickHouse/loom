@@ -86,7 +86,7 @@ def test_type_rows_are_wanted_when_methods_cover_the_interface() -> None:
     assert [
         (e.edge_kind, e.from_qualified_name, e.to_qualified_name, e.confidence) for e in edges
     ] == [
-        ("inherits", "root.clickhouse::clickhouse", "lib.driver.driver::Conn", 0.8),
+        ("inherits", "/.clickhouse::clickhouse", "lib.driver.driver::Conn", 0.8),
     ]
 
 
@@ -109,5 +109,5 @@ def test_extractor_merges_the_type_rows_from_the_lane_context() -> None:
     assert [
         (e.from_qualified_name, e.to_qualified_name) for e in with_rows if e.edge_kind == "inherits"
     ] == [
-        ("root.clickhouse::clickhouse", "lib.driver.driver::Conn"),
+        ("/.clickhouse::clickhouse", "lib.driver.driver::Conn"),
     ]

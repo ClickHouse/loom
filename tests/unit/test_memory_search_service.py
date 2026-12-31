@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 from typing import Any
 
 import pytest
 
+from server.core import bm25
 from server.memory.app.retrieval import (
     SearchHit,
     SearchQuery,
@@ -15,18 +17,24 @@ from server.memory.app.retrieval import (
     vector_search,
     vector_search_trace,
 )
+from server.memory.app.retrieval.lexical import bm25_lexical_expr
+from server.memory.app.search_bm25 import _bm25_sigmoid_params
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, run
 
 
 @pytest.fixture(autouse=True)
-def _key_axis_pinned(monkeypatch: pytest.MonkeyPatch):
+def _key_axis_and_codes_pinned(monkeypatch: pytest.MonkeyPatch):
     """The deployment default is "auto", which probes
     the namespace's key reuse through the client before the fact leg runs;
     these shape tests stub one statement, so they pin the axis off unless a
-    test sets it."""
+    test sets it. A codes-first fact read probes the table's patch parts through
+    the client first, so the reads are exact unless a test asks for
+    `codes_first_reads`."""
     from server.settings import settings as _pinned
 
     monkeypatch.setattr(_pinned, "memory_search_key_axis", "off")
+    monkeypatch.setattr(_pinned, "vector_search_quantized_codes", False)
     yield
 
 
@@ -35,7 +43,7 @@ class StubCH:
         self.query_all_calls: list[tuple[str, dict[str, Any]]] = []
         self.query_all_returns: list[list[dict[str, Any]]] = []
 
-    async def query_all(self, sql, params=None):
+    async def query_all(self, sql, params=None, *, settings=None, external_data=None):
         self.query_all_calls.append((sql, params or {}))
         return self.query_all_returns.pop(0) if self.query_all_returns else []
 
@@ -128,6 +136,28 @@ async def test_optional_filters_thread_through() -> None:
     assert params["type"] == "procedural"
     assert params["user_id"] == "alice@example.com"
     assert params["run_id"] == "r-7"
+
+
+@pytest.mark.asyncio
+async def test_memory_types_filters_in() -> None:
+    ch = StubCH()
+    ch.query_all_returns.append([])
+    await vector_search(_q(memory_types=("decision", "hypothesis")), ch=ch)
+    sql, params = ch.query_all_calls[0]
+    assert "e.memory_type IN {types:Array(String)}" in sql
+    assert params["types"] == ["decision", "hypothesis"]
+    assert "non_searchable" not in params
+
+
+@pytest.mark.asyncio
+async def test_memory_type_wins_over_memory_types() -> None:
+    ch = StubCH()
+    ch.query_all_returns.append([])
+    await vector_search(_q(memory_type="decision", memory_types=("hypothesis",)), ch=ch)
+    sql, params = ch.query_all_calls[0]
+    assert "e.memory_type = {type:String}" in sql
+    assert "{types:Array(String)}" not in sql
+    assert params["type"] == "decision" and "types" not in params
 
 
 @pytest.mark.asyncio
@@ -297,17 +327,28 @@ async def test_chunk_hit_is_dated_by_its_conversation() -> None:
 def test_chunk_date_sql_switch() -> None:
     """`memory_search_chunk_date_source` picks the dating: `session` joins the
     digest and coalesces it first; `parent` is the event anchor only."""
-    from server.memory.app.retrieval.chunks import _chunk_date_sql
+    from server.memory.app.retrieval.chunks import _PARENT_KEYS, _chunk_date_sql
 
-    sel, join = _chunk_date_sql("session")
+    params: dict[str, Any] = {}
+    sel, join = _chunk_date_sql(_q(), params, "session", keys=_PARENT_KEYS)
     assert "ss.session_date" in sel and "loom.session_summaries" in join
     assert "pd.pd_memory_key = c.parent_memory_key" in join
-    sel_p, join_p = _chunk_date_sql("parent")
+    # The digest's table carries no label column: its namespace is the bound `ns`.
+    assert "{ns:String}" in join
+    params_p: dict[str, Any] = {}
+    sel_p, join_p = _chunk_date_sql(_q(), params_p, "parent", keys=_PARENT_KEYS)
     assert "ss.session_date" not in sel_p and "session_summaries" not in join_p
     assert "pd.temporal_anchor" in sel_p
-    # The clauses bind only parameters every chunk query already carries.
+    # Both sides are keyed: the parents by the keys given, the digests by `all_sess`.
+    assert "AND session_id IN {all_sess:Array(String)}" in join
     for clause in (join, join_p):
-        assert "{org:String}" in clause and "{ns:String}" in clause
+        assert "AND tombstoned_at IS NULL\n              AND memory_key IN {pd_keys:" in clause
+    # The parents' dates are read under the search's label condition and, for a private
+    # read that names an agent, among that agent's rows; both are bound in `params`.
+    for clause, bound in ((join, params), (join_p, params_p)):
+        assert "{org:String}" in clause and "(namespace = {ls_t0:String})" in clause
+        assert "{pd_keys:Array(String)} AND agent = {agent:String}" in clause
+        assert bound == {"ls_t0": _q().namespace, "agent": _q().agent}
 
 
 @pytest.mark.asyncio
@@ -438,6 +479,7 @@ async def test_vector_search_trace_exposes_entity_boost_and_rank_score() -> None
                 "agent": "a",
                 "user_id": "u",
                 "session_id": "s",
+                "source_class": "external",
             }
         ]
     )
@@ -450,13 +492,36 @@ async def test_vector_search_trace_exposes_entity_boost_and_rank_score() -> None
     # What the Postgres authority's check reads (`trace._served`).
     assert (h.version, h.content_sha256, h.identity) == (7, "c" * 64, ("a", "u", "s"))
     sql = " ".join(ch.query_all_calls[0][0].split())
-    for column in ("version", "content_sha256", "agent", "user_id", "session_id"):
+    for column in ("version", "content_sha256", "agent", "user_id", "session_id", "source_class"):
         assert f"e.{column} AS {column}" in sql
+    # the class that fences a copied hit's excerpt on memory.search_trace
+    assert h.source_class == "external"
 
 
 @pytest.mark.asyncio
-async def test_include_top_n_unmatched_fetches_recency_pool() -> None:
-    """include_top_n_unmatched adds a bounded fallback pool after primary miss."""
+@pytest.mark.parametrize(
+    ("asked", "order", "reinforcement"),
+    [
+        (
+            {"search_mode": "rrf"},
+            "ORDER BY reinforcement_count DESC, confidence DESC, freshness DESC",
+            0.01 * 3,
+        ),
+        ({"search_mode": "semantic"}, "ORDER BY confidence DESC, freshness DESC", 0.0),
+        (
+            {"search_mode": "rrf", "personalization": "none"},
+            "ORDER BY confidence DESC, freshness DESC",
+            0.0,
+        ),
+    ],
+    ids=["by_use", "semantic_takes_no_priors", "personalization_none_takes_no_priors"],
+)
+async def test_include_top_n_unmatched_fetches_recency_pool(
+    asked: dict[str, str], order: str, reinforcement: float
+) -> None:
+    """include_top_n_unmatched adds a bounded fallback pool after primary miss, sorted by
+    use first unless the query ranks on relevance alone. The row's three uses add 0.01
+    each to its score only when the pool is sorted by use."""
     ch = StubCH()
     ch.query_all_returns.extend(
         [
@@ -479,14 +544,15 @@ async def test_include_top_n_unmatched_fetches_recency_pool() -> None:
     )
 
     out = await vector_search(
-        _q(query_text="", include_top_n_unmatched=1, search_mode="semantic"),
+        _q(query_text="", include_top_n_unmatched=1, **asked),
         ch=ch,
     )
 
     assert [h.memory_key for h in out] == ["older_but_useful"]
     assert out[0].score_components["unmatched_confidence"] > 0
+    assert out[0].score_components["unmatched_reinforcement"] == reinforcement
     unmatched_sql, unmatched_params = ch.query_all_calls[-1]
-    assert "ORDER BY reinforcement_count DESC, confidence DESC, freshness DESC" in unmatched_sql
+    assert order in unmatched_sql
     assert unmatched_params["unmatched_limit"] == 1
 
 
@@ -617,9 +683,45 @@ async def test_bm25_hybrid_uses_aligned_bm25_tokens() -> None:
         ch=ch,
     )
 
-    _, params = ch.query_all_calls[0]
+    sql, params = ch.query_all_calls[0]
     assert params["query_tokens"] == ["deploy", "deploys"]
     assert params["bm25_idfs"] == [1.0, 2.0]
+
+    words = f"arrayMap(t -> lowerUTF8(t), {bm25.words_sql('e.content_excerpt')})"
+    assert bm25.token_counts_sql(words, "{query_tokens:Array(String)}") in sql
+    assert "countSubstringsCaseInsensitive(e.content_excerpt, tok)" not in sql
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_bm25_hybrid_counts_whole_words_not_substrings() -> None:
+    tokens = ["art", "log", "row", "key", "set", "run", "café"]
+    examples = {
+        "partition catalog arrow monkey reset pruning": [0, 0, 0, 0, 0, 0, 0],
+        "ART; art": [2, 0, 0, 0, 0, 0, 0],
+        "artful art ART": [2, 0, 0, 0, 0, 0, 0],
+        "CAFÉ café": [0, 0, 0, 0, 0, 0, 2],
+        "caféteria artful": [0, 0, 0, 0, 0, 0, 0],
+    }
+    idfs = [1.0] * len(tokens)
+    avgdl = 40.0
+    params: dict[str, Any] = {"rows": list(examples)}
+    expr = bm25_lexical_expr(_q(bm25_idfs=idfs, bm25_avgdl=avgdl), params, tokens)
+    rows = run(
+        [],
+        f"SELECT e.content_excerpt, {expr} AS score "
+        "FROM (SELECT arrayJoin({rows:Array(String)}) AS content_excerpt) AS e",
+        params,
+    )
+    mid, steep = _bm25_sigmoid_params(len(tokens), sum(idfs) * (bm25.K1 + 1))
+    assert {row["content_excerpt"] for row in rows} == set(examples)
+    for row in rows:
+        text = row["content_excerpt"]
+        raw = sum(
+            bm25.term(tf, idf, dl=len(text.encode()), avgdl=avgdl)
+            for tf, idf in zip(examples[text], idfs, strict=True)
+        )
+        expected = 1.0 / (1.0 + math.exp(-steep * (raw - mid)))
+        assert row["score"] == pytest.approx(expected, abs=1e-6)
 
 
 @pytest.mark.asyncio
@@ -1063,6 +1165,111 @@ async def test_the_fact_statement_names_the_query_vector_once(mode: str, key_axi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("key_axis", [False, True])
+async def test_in_a_large_namespace_bm25_hybrid_asks_its_neighbour_test_of_the_nearest_rows(
+    monkeypatch: pytest.MonkeyPatch, codes_first_reads: None, key_axis: bool
+) -> None:
+    """A distance in the fact read's WHERE is the exact distance of every row of the scope,
+    so the read takes nothing from the codes. A search that reads whole a namespace past
+    `memory_search_bm25_codes_min_rows`, on a codes-first read, asks "within 0.6" of the
+    nearest rows, which the codes serve; every other search keeps the distance in the
+    WHERE."""
+    from server.core.vectors import codes_state, patch_parts
+    from server.memory.app import scan_ceiling
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_search_bm25_codes_min_rows", 10)
+    coded = {f"{patch_parts.TABLE}.embedding"}
+    codes_state.set_coded(coded)
+
+    async def statement(vector_rows: int, mode: str = "bm25_hybrid", **narrowed: Any) -> str:
+        filters = {"agent": "*", **narrowed}
+        q = _q(search_mode=mode, key_axis=key_axis, query_text="deploy", **filters)
+        scan_ceiling._keep((q.org, q.namespace), vector_rows)
+        ch = StubCH()
+        await vector_search(q, ch=ch)
+        sql = next(s for s, _ in ch.query_all_calls if "{internal_limit:UInt32}" in s)
+        lines = [ln for ln in sql.splitlines() if not ln.lstrip().startswith("--")]
+        return " ".join(" ".join(lines).split())
+
+    cut = " ORDER BY value_distance ASC LIMIT {internal_limit:UInt32} SETTINGS "
+    in_where = await statement(10)  # at the bound, not past it
+    read, tail = in_where.split(cut)
+    assert read.endswith(
+        "OR hasAnyTokens(e.content_excerpt_lemma, {query_lemma_tokens:Array(String)}) "
+        "OR value_distance < 0.6)"
+    )
+    assert tail.startswith(
+        "merge_tree_min_rows_for_concurrent_read = "
+        f"{settings.vector_scan_concurrent_read_min_rows}, "
+        "vector_search_index_fetch_multiplier = "
+    )
+    assert in_where.count("{q:Array(Float32)}") == 1
+
+    # past it: the statement is that one with the distance test replaced by a set, the
+    # rows within 0.6 among the scope's nearest LIMIT rows
+    past = await statement(11)
+    scope, predicate = read.split(" WHERE ", 1)[1].rsplit(" AND (hasAnyTokens(", 1)
+    nearest = (
+        "(e.agent, e.user_id, e.session_id, e.memory_key) IN ( "
+        "SELECT agent, user_id, session_id, memory_key FROM ( "
+        "SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, "
+        "e.memory_key AS memory_key, "
+        "cosineDistance(e.embedding, query_vector) AS value_distance "
+        "FROM loom.memory_embeddings AS e "
+        "PREWHERE e.org = {org:String} AND e.namespace IN {lk_n:Array(String)} AND e.scope = {scope:String} "
+        f"WHERE {scope} "
+        "ORDER BY value_distance ASC LIMIT {internal_limit:UInt32} ) "
+        "WHERE value_distance < 0.6)"
+    )
+    assert "hasAnyTokens(" not in scope and "value_distance" not in scope
+    assert past == in_where.replace("OR value_distance < 0.6)", f"OR {nearest})")
+    # the inner read names the vector the outer statement bound: one copy of it
+    assert past != in_where and past.count("{q:Array(Float32)}") == 1
+
+    # a search narrowed to an agent, a user or a session reads its own rows
+    for narrowed in ({"agent": "bot"}, {"user_id": "u"}, {"session_id": "s"}):
+        assert await statement(11, **narrowed) == await statement(10, **narrowed)
+    # a search at another time ranks the heads of then, not the namespace
+    then = {"as_of_set": ("SELECT 1", {})}
+    assert await statement(11, **then) == await statement(10, **then)
+    # the other modes' fact reads test no distance, and ask for no count of the namespace
+    for mode in ("semantic", "hybrid", "rrf"):
+        assert await statement(11, mode) == await statement(10, mode)
+        scan_ceiling.reset()
+        other = _q(search_mode=mode, agent="*", query_text="deploy")
+        await vector_search(other, ch=StubCH())
+        # no count runs, and none ran: a finished one, failed too, is kept
+        assert not scan_ceiling._refreshing
+        assert scan_ceiling._counts.get((other.org, other.namespace)) is None
+    # the bound at 0 is off
+    monkeypatch.setattr(settings, "memory_search_bm25_codes_min_rows", 0)
+    assert await statement(11) == in_where
+    monkeypatch.setattr(settings, "memory_search_bm25_codes_min_rows", 10)
+    # a column that carries no codes, or one never read: the flag serves nothing there
+    for reading in (set(), None):
+        codes_state.set_coded(reading)
+        assert await statement(11) == in_where
+    codes_state.set_coded(coded)
+    # a patch part on the table: ClickHouse skips the codes there, so the read is exact
+    patch_parts.set_reading(1)
+    patched = await statement(11)
+    assert patched.split(cut)[0] == in_where.split(cut)[0]
+    assert "vector_search_use_quantized_codes" not in patched.split(cut)[1]
+    patch_parts.set_reading(0)
+    assert await statement(11) == past
+    # an exact read, whose sort computes every row's distance either way
+    monkeypatch.setattr(settings, "vector_search_quantized_codes", False)
+    exact = await statement(11)
+    assert exact.split(cut)[0] == in_where.split(cut)[0]
+    assert exact.split(cut)[1].startswith(
+        "merge_tree_min_rows_for_concurrent_read = "
+        f"{settings.vector_scan_concurrent_read_min_rows}, "
+        "query_plan_direct_read_from_text_index = 0"
+    )
+
+
+@pytest.mark.asyncio
 async def test_key_axis_defaults_to_the_setting(monkeypatch) -> None:
     from server.settings import settings
 
@@ -1300,20 +1507,62 @@ async def test_a_record_gives_way_to_a_stronger_fact_of_its_key_whoever_wrote_it
     assert [(h.memory_key, h.source) for h in out] == [("profile_theme", "fact")]
 
 
+@pytest.mark.asyncio
+async def test_a_labelled_record_is_read_with_its_shadow_and_label() -> None:
+    """`memory_records` is a labelled head table: a labelled record is stored in its
+    target's derived shadow. The leg reads its namespace and label columns, notes them for
+    the run's record, as no receipt names a record, and keeps them on the hit, which a
+    parked page tests its reader against."""
+    from server.core import request_work
+    from server.memory.app.retrieval.side_legs import _search_memory_records
+
+    ch = StubCH()
+    ch.query_all_returns.append(
+        [
+            {
+                "record_id": "r1",
+                "namespace": "ns~derived",
+                "label_set_id": 7,
+                "reach_removed": ["finance#0:default_label"],
+                "input_namespaces": ["finance"],
+                "parent_memory_key": "profile_theme",
+                "schema_name": "preference",
+                "record_json": '{"theme": "dark"}',
+                "lexical_score": 1.0,
+                "rank_score": 0.8,
+            }
+        ]
+    )
+    with request_work.collect_served() as served:
+        (hit,) = await _search_memory_records(ch, _q(query_text="what theme do I use"))
+    assert hit.row_namespace == "ns~derived"
+    assert hit.label == (7, ("finance#0:default_label",), ("finance",))
+    assert served.label_sets == {("ns~derived", 7)} and served.namespaces == {"ns"}
+    assert served.removals == {"finance#0"}
+    sql, _ = ch.query_all_calls[0]
+    assert "r.namespace AS namespace" in sql and "r.label_set_id AS label_set_id" in sql
+
+
 def test_a_record_hit_names_no_memory_row() -> None:
     from server.memory.app.retrieval.side_legs import _record_hits
+    from server.memory.domain.search_types import RecordParent
 
     (hit,) = _record_hits(
         [
             {
                 "record_id": "r1",
                 "parent_memory_key": "k",
+                "cited_memory_id": "",
+                "identity_agent": "a",
+                "user_id": "u1",
                 "session_id": "s1",
             }
         ]
     )
     # read and keyed like any hit that names no row; its session stays as provenance
     assert (hit.identity, hit.session_id) == (None, "s1")
+    # its writer's own row of the key is what it stands for
+    assert hit.record_parent == RecordParent("", "a", "u1", "s1")
 
 
 @pytest.mark.asyncio

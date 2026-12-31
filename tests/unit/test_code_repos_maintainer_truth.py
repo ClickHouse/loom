@@ -10,7 +10,6 @@ Request buttons speak (token_scope | not_member | closed)."""
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
@@ -23,6 +22,7 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.code.app import index_status
 from server.code.app import repos as repos_mod
+from server.core.errors import AuthInsufficientError
 from server.operations.base import Role
 from tests.unit.code_fixtures import repo_config
 
@@ -320,6 +320,8 @@ async def test_directory_state_reads_admin_grants_for_all_keys_once(monkeypatch)
     class _CH:
         async def query_all(self, sql, params=None):
             statements.append(" ".join(sql.split()))
+            if "SELECT person, address FROM loom.person_aliases" in sql:  # no email alias
+                return []
             if "contact_email" in sql:  # the alias pair
                 return [{"owner_email": ME, "contact_email": "me@example.com"}]
             if "FROM loom.namespaces FINAL" in sql:
@@ -491,7 +493,7 @@ def _wire_inheriting_account(
     if account_fails:
         monkeypatch.setattr(service_accounts, "_creator_row", _unreadable)
     else:
-        monkeypatch.setattr(service_accounts, "inheriting_creator", _inherits)
+        monkeypatch.setattr(service_accounts, "read_inheriting_creator", _inherits)
     monkeypatch.setattr(grant_cache, "grant_map", _map)
     return asked
 
@@ -521,10 +523,9 @@ def _gate_reads_no_classification(monkeypatch) -> None:
     ("token_kw", "asked_orgs", "inherited"),
     [
         ({}, [ORG], True),
-        ({"org": "*"}, [ORG, "other"], True),
         ({"subject": "sa:child", "creator": "sa:bot"}, [], False),
     ],
-    ids=["inherits", "org-wide", "delegated"],
+    ids=["inherits", "delegated"],
 )
 async def test_directory_state_reads_an_inheriting_account_through_its_creator(
     monkeypatch, token_kw: dict[str, str], asked_orgs: list[str], inherited: bool
@@ -535,7 +536,7 @@ async def test_directory_state_reads_an_inheriting_account_through_its_creator(
     one; not on a repository its directory row or the classification snapshot restricts,
     where the gate reads no inheritance, nor on another org's entry from a same-named
     namespace of its own org. Its standing stays its own rows. It reads the account row in
-    each entry's org, as the gate does, so an org-wide (`*`) token inherits too. The gate,
+    the token's own org alone. The gate,
     handed that role, admits a token whose claim leaves the repository out. A delegated
     token reads as its creator, whose gate reads no inheritance (`authz._check_delegated`),
     so it gains nothing more."""
@@ -704,44 +705,53 @@ async def test_a_failed_creator_grant_map_read_leaves_each_gate_its_own_read(
 
 
 @pytest.mark.asyncio
-async def test_an_org_wide_token_reads_its_account_rows_a_few_at_a_time(monkeypatch) -> None:
-    """An org-wide token reaches every configured org. Its account-row and grant-map reads
-    each hold a ClickHouse connection, so one listing runs a few at a time
-    (`repos._READS_AT_ONCE`) and leaves the pool to other requests."""
+async def test_a_token_of_every_org_lists_no_grant_standing_or_inheritance(monkeypatch) -> None:
+    """A token of org `*` claims no org's namespaces and acts in no org
+    (`authz.may_act_in_org`), so the listing reads no spelling, no grant and no account row
+    for it: it lists no role, standing or inherited role on any org's entry."""
+    asked = _wire_inheriting_account(monkeypatch)
+    state = await repos_mod._repo_directory_state(_sa_token(org="*"))
+    assert asked == []
+    assert state.roles == state.standing == state.own_roles == {}
+
+
+@pytest.mark.asyncio
+async def test_inheritance_reads_the_account_row_of_the_tokens_own_org_alone(monkeypatch) -> None:
+    """The account row and the creator's grant map are read once, in the token's own org:
+    an entry of another org inherits nothing, whatever the creator holds there."""
     import server.core.grant_cache as grant_cache
     from server.auth import service_accounts
 
-    in_flight = peak = 0
-
-    async def _held(result: Any) -> Any:
-        nonlocal in_flight, peak
-        in_flight += 1
-        peak = max(peak, in_flight)
-        await asyncio.sleep(0)
-        in_flight -= 1
-        return result
+    asked: list[tuple[str, str]] = []
 
     async def _inherits(org: str, sub: str, **_k: Any) -> str | None:
-        return await _held("ann")
+        asked.append((org, sub))
+        return "ann"
 
     async def _map(org: str, subject: str) -> grant_cache.GrantMap:
-        return await _held(grant_cache.GrantMap(ranks={"code-x": 1}))
+        asked.append((org, subject))
+        return grant_cache.GrantMap(ranks={"code-x": 1})
 
-    monkeypatch.setattr(service_accounts, "inheriting_creator", _inherits)
+    monkeypatch.setattr(service_accounts, "read_inheriting_creator", _inherits)
     monkeypatch.setattr(grant_cache, "grant_map", _map)
-    keys = [(f"org-{i:02d}", "code-x") for i in range(20)]
-    roles = await repos_mod._inherited_roles("*", "sa:bot", keys, {}, set())
-    assert roles == dict.fromkeys(keys, "viewer")
-    assert peak == repos_mod._READS_AT_ONCE
+    keys = [(f"org-{i:02d}", "code-x") for i in range(3)]
+    roles = await repos_mod._inherited_roles("org-01", "sa:bot", keys, {}, set())
+    assert roles == {("org-01", "code-x"): "viewer"}
+    assert asked == [("org-01", "sa:bot"), ("org-01", "ann")]
+    assert await repos_mod._inherited_roles("*", "sa:bot", keys, {}, set()) == {}
 
 
 @pytest.mark.asyncio
 async def test_a_failed_account_row_read_reads_as_no_inheritance(monkeypatch) -> None:
     """A failed read of the account row reads as no inheritance
-    (`service_accounts.inheriting_creator`), as the gate's own read does: the listing keeps the
-    grants it read (`maintained` set), and the account's own grants and request stand
-    alone."""
+    (`service_accounts.read_inheriting_creator`), as the gate's own read does: the listing
+    keeps the grants it read (`maintained` set), the account's own grants and request stand
+    alone, and the answer notes the lost read, naming no org. A listing whose read works
+    notes nothing."""
+    from server.observability import degradations
+
     asked = _wire_inheriting_account(monkeypatch, account_fails=True)
+    degradations.begin()
     state = await repos_mod._repo_directory_state(_sa_token())
     assert asked == [ORG]  # the failing read ran
     assert state.maintained is not None
@@ -751,6 +761,50 @@ async def test_a_failed_account_row_read_reads_as_no_inheritance(monkeypatch) ->
         (ORG, MASTER): "pending",
         (ORG, LOWER): "member",
     }
+    assert degradations.current() == ["identity: account_row_unread (RegistryUnreadable)"]
+
+    _wire_inheriting_account(monkeypatch)
+    degradations.begin()
+    state = await repos_mod._repo_directory_state(_sa_token())
+    assert state.roles[(ORG, MASTER)] == "viewer"  # read through the creator
+    assert degradations.current() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("refusal", "unverified"),
+    [(PermissionError, False), (PermissionError, True), (AuthInsufficientError, True)],
+    ids=["refused", "refused-without-a-read", "coded-refusal-without-a-read"],
+)
+async def test_a_refusal_made_without_a_read_is_noted(
+    monkeypatch, refusal: type[PermissionError], unverified: bool
+) -> None:
+    """A refusal the gate marks `unverified` was made without a read the check needed: the
+    listing lists or hides the entry as for any refusal and notes that the gate could not
+    check, as it does for a check that raised. The note carries no text of the refusal,
+    which names the entry: the entry with no directory row is hidden. A plain refusal is
+    the answer and notes nothing."""
+    from server.observability import degradations
+
+    async def _refused(
+        _auth: Any, _role: Any, org: str = "", namespace: str = "", **_k: Any
+    ) -> None:
+        exc = refusal(f"viewer is required on namespace '{org}/{namespace}'")
+        if unverified:
+            exc.unverified = True  # type: ignore[attr-defined]
+        raise exc
+
+    monkeypatch.setattr(authz, "check_authorized", _refused)
+    monkeypatch.setattr(nc, "is_restricted_cached", lambda _org, _ns: False)
+    token = replace(_login_token(), roles=(Role.VIEWER,))
+    state = repos_mod._DirectoryState(
+        {(ORG, BRANCH): "open"}, {(ORG, BRANCH): "code"}, {}, {}, set()
+    )
+    degradations.begin()
+    assert await repos_mod._listing_gate(token, _cfg(BRANCH), state) is False  # request-only
+    assert await repos_mod._listing_gate(token, _cfg(MASTER), state) is None  # no row: hidden
+    # The whole note: no reason, so no org and no entry name rides in it.
+    assert degradations.current() == (["identity: listing_gate_unchecked"] if unverified else [])
 
 
 @pytest.mark.asyncio
@@ -805,11 +859,11 @@ async def test_directory_state_caller_grants_failure_leaves_the_gate_its_own_rea
 
 
 @pytest.mark.asyncio
-async def test_an_org_wide_token_reads_the_callers_spellings_in_each_org(monkeypatch) -> None:
-    """A `*` token reaches every configured org, and the directory ties a person's
-    spellings per org: the caller's grants are read under each org's own, as the gate
-    reads them in the entry's org, so a grant stored under the email tied in one org
-    counts there and not in another."""
+async def test_a_platform_admin_reads_the_callers_spellings_in_each_org(monkeypatch) -> None:
+    """A platform admin acts in every org, and the directory ties a person's spellings per
+    org: the caller's grants are read under each org's own, as the gate reads them in the
+    entry's org, so a grant stored under the email tied in one org counts there and not in
+    another. In another org it is `platform:<subject>` (`subject_in`)."""
     import server.code.domain.index.repos as repos
     import server.core.ch as ch_mod
     from server.auth import aliases
@@ -819,13 +873,12 @@ async def test_an_org_wide_token_reads_the_callers_spellings_in_each_org(monkeyp
         org=other, namespace="code-there", repo="x/y", git_branch="main", org_readable=False
     )
     monkeypatch.setattr(repos, "configured_repos", lambda: [_cfg(MASTER), there])
-    tied = {ORG: [ME, "me@example.com"], other: [ME, "Avery@Other.Example"]}
+    tied = {(ORG, ME): [ME, "me@example.com"], (other, f"platform:{ME}"): [f"platform:{ME}"]}
 
     async def _spellings(org: str, subject: str, **_k: Any) -> list[str]:
-        return tied.get(org, [subject])
+        return tied.get((org, subject), [subject])
 
-    # The other org's email stored on this org's entry is not the caller's spelling here.
-    stored = [(other, "code-there", "Avery@Other.Example"), (ORG, MASTER, "avery@other.example")]
+    stored = [(other, "code-there", f"platform:{ME}"), (ORG, MASTER, "me@example.com")]
     seen: dict[str, Any] = {}
 
     class _CH:
@@ -841,21 +894,45 @@ async def test_an_org_wide_token_reads_the_callers_spellings_in_each_org(monkeyp
 
     monkeypatch.setattr(aliases, "subject_aliases", _spellings)
     monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
-    state = await repos_mod._repo_directory_state(replace(_login_token(), org="*"))
-    assert seen["subs"] == [
-        (ORG, ME),
-        (ORG, "me@example.com"),
-        (other, ME),
-        (other, "avery@other.example"),
-    ]
-    assert state.standing == {(other, "code-there"): "member"}
+    admin = replace(_login_token(), roles=(Role.PLATFORM_ADMIN,))
+    state = await repos_mod._repo_directory_state(admin)
+    assert seen["subs"] == [(ORG, ME), (ORG, "me@example.com"), (other, f"platform:{ME}")]
+    assert state.standing == {(ORG, MASTER): "member", (other, "code-there"): "member"}
 
 
 @pytest.mark.asyncio
-async def test_a_platform_admin_keeps_its_grants_in_an_org_it_acts_in(monkeypatch) -> None:
-    """A platform admin may act in every org (`authz.may_act_in_org`), and the gate reads
-    its grant in the entry's org, so the listing reads its spellings there too: the
-    repository it maintains in another org keeps its role."""
+async def test_a_row_under_public_is_no_grant_of_a_caller_tied_to_that_handle(monkeypatch) -> None:
+    """Fails when the listing reads a grant row under the reserved subject `public` as the
+    caller's, for a caller whose older account's login handle it is: the row is the public
+    principal's, which the gate counts for no person, so the entry would name a role and
+    a standing the gate refuses."""
+    import server.code.domain.index.repos as repos
+    import server.core.ch as ch_mod
+    from server.auth import aliases
+
+    monkeypatch.setattr(repos, "configured_repos", lambda: [_cfg(MASTER)])
+
+    async def _tied(org: str, subject: str, **_k: Any) -> list[str]:
+        return [subject, "Public"]
+
+    class _CH:
+        async def query_all(self, sql, params=None):
+            if "FROM loom.namespaces FINAL" in sql or "GROUP BY org, namespace" in sql:
+                return []
+            held = {"org": ORG, "namespace": MASTER, "status": "active", "role": "admin"}
+            return [{**held, "spelling": "public"}] if (ORG, "public") in params["subs"] else []
+
+    monkeypatch.setattr(aliases, "subject_aliases", _tied)
+    monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
+    state = await repos_mod._repo_directory_state(_login_token())
+    assert (state.roles, state.standing) == ({}, {})
+
+
+@pytest.mark.asyncio
+async def test_a_platform_admin_holds_no_members_grant_in_another_org(monkeypatch) -> None:
+    """A platform admin may act in every org (`authz.may_act_in_org`), and there it is
+    `platform:<subject>`: a member of the other org who shares its handle lends it no
+    grant, standing or role. Its `platform:` grant there is its own."""
     import server.code.domain.index.repos as repos
     import server.core.ch as ch_mod
     from server.auth import aliases
@@ -877,8 +954,21 @@ async def test_a_platform_admin_keeps_its_grants_in_an_org_it_acts_in(monkeypatc
     monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
     admin = replace(_login_token(), org="dev", roles=(Role.PLATFORM_ADMIN,))
     state = await repos_mod._repo_directory_state(admin)
-    assert state.roles == {(ORG, MASTER): "admin"}
-    assert state.standing == {(ORG, MASTER): "member"}
+    assert state.roles == state.standing == {}
+
+    held = (ORG, f"platform:{ME}")
+
+    class _Granted(_CH):
+        async def query_all(self, sql, params=None):
+            if "FROM loom.namespaces FINAL" in sql or "GROUP BY org, namespace" in sql:
+                return []
+            if held not in params["subs"]:
+                return []
+            return [{"org": ORG, "namespace": MASTER, "status": "active", "role": "viewer"}]
+
+    monkeypatch.setattr(ch_mod, "get_client", lambda: _Granted())
+    state = await repos_mod._repo_directory_state(admin)
+    assert state.roles == {(ORG, MASTER): "viewer"}
 
 
 @pytest.mark.asyncio

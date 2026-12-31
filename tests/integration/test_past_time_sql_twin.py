@@ -34,9 +34,12 @@ _STATUSES = (
 )
 _HISTORIES = 1_000
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
-# The start of a read and the ledger's clock margin, as the server binds them for the
-# erasure fence the statement applies.
-_FENCE = {"since_s": int(datetime.now(UTC).timestamp()), "margin_s": 60}
+
+
+def _fence() -> dict[str, int]:
+    """The start of a read, now, and the ledger's clock margin, as the server binds them
+    for the erasure fence the statement applies."""
+    return {"since_s": int(datetime.now(UTC).timestamp()), "margin_s": 60}
 
 
 @pytest.fixture
@@ -90,7 +93,11 @@ def _history(rng: random.Random, start: datetime) -> list[SimpleNamespace]:
 
 
 def _insert(
-    ch: Any, org: str, histories: dict[str, list[SimpleNamespace]], user_id: str = "-"
+    ch: Any,
+    org: str,
+    histories: dict[str, list[SimpleNamespace]],
+    user_id: str = "-",
+    table: str = "loom.memory_versions",
 ) -> None:
     columns = [
         "org",
@@ -140,7 +147,7 @@ def _insert(
         for key, rows in histories.items()
         for r in rows
     ]
-    ch.insert("loom.memory_versions", data, column_names=columns)
+    ch.insert(table, data, column_names=columns)
 
 
 def _instants(rng: random.Random, histories: dict[str, list[SimpleNamespace]]) -> list[int]:
@@ -193,7 +200,8 @@ async def test_sql_reduction_agrees_with_function(store_client, ch_client) -> No
             scope=WHOLE_NAMESPACE,
             after=None,
             limit=_HISTORIES + 1,
-            **_FENCE,
+            **_fence(),
+            world=None,
             ch=store_client,
         )
         listed = {r.key[3]: r.head_version for r in got}
@@ -236,7 +244,8 @@ async def test_scope_too_large_refused_on_the_count(
                 scope=WHOLE_NAMESPACE,
                 after=None,
                 limit=10,
-                **_FENCE,
+                **_fence(),
+                world=None,
                 ch=store_client,
             )
 
@@ -310,7 +319,8 @@ async def test_a_key_whose_head_rows_differ_is_returned_for_the_caller_to_judge(
             scope=WHOLE_NAMESPACE,
             after=None,
             limit=10,
-            **_FENCE,
+            **_fence(),
+            world=None,
             ch=store_client,
         )
         if before == held():  # no merge folded rows while the statement ran
@@ -332,6 +342,7 @@ async def test_the_as_of_set_holds_a_key_whose_head_rows_differ(store_client, ch
     expiry, so the statement reads the `active` row as the head of some and the
     `rejected` row as the head of others. A merge may fold two rows into one: the test
     asserts on the rows the history held at the call."""
+    from server.core import label_scope
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store.past_time import ScopeQuery
     from server.memory.store.past_time_search import SearchSet, as_of_set
@@ -371,7 +382,8 @@ async def test_the_as_of_set_holds_a_key_whose_head_rows_differ(store_client, ch
         served=("active", "conflicted"),
         excluded_types=("episodic",),
     )
-    as_of = as_of_set(search, version + 999, scope=WHOLE_NAMESPACE, **_FENCE)
+    label = label_scope.every_row("twin")
+    as_of = as_of_set(search, version + 999, scope=WHOLE_NAMESPACE, label=label, **_fence())
     for _ in range(5):
         before = held()
         rows = await store_client.query_all(as_of.by_version(), as_of.params)
@@ -455,7 +467,8 @@ async def test_head_rows_that_differ_in_a_filtered_column_are_returned_and_flagg
                 scope=WHOLE_NAMESPACE,
                 after=None,
                 limit=10,
-                **_FENCE,
+                **_fence(),
+                world=None,
                 ch=store_client,
             )
             if before == held():  # no merge folded rows while the statement ran
@@ -517,7 +530,8 @@ async def test_the_keys_of_a_user_under_an_unfinished_erasure_are_not_named(
             scope=WHOLE_NAMESPACE,
             after=None,
             limit=10,
-            **_FENCE,
+            **_fence(),
+            world=None,
             ch=store_client,
         )
         return [(r.key[1], r.key[3]) for r in got]
@@ -574,9 +588,14 @@ async def test_change_kinds_sql_agrees_with_function(store_client, ch_client) ->
     start = datetime.now(UTC).replace(microsecond=0) - timedelta(days=2)
     histories = {f"k{i:04d}": _history(rng, start) for i in range(_HISTORIES)}
     _insert(ch_client, org, histories)
+    # Each key's head is its newest version, which the head check the statement applies
+    # serves: a delete whose history holds it, no `high` version, no window.
+    heads = {key: [max(rows, key=lambda r: r.version)] for key, rows in histories.items()}
+    _insert(ch_client, org, heads, table="loom.memory")
     bounds = _instants(rng, histories)
     windows = [tuple(sorted(rng.sample(bounds, 2))) for _ in range(12)]
     windows.append((bounds[0] - 10**12, bounds[-1] + 10**12))
+    now_s = int(datetime.now(UTC).timestamp())
     kinds_seen: Counter[str] = Counter()
     for since_ns, until_ns in windows:
         expected = {
@@ -584,7 +603,7 @@ async def test_change_kinds_sql_agrees_with_function(store_client, ch_client) ->
             for key, rows in histories.items()
             if (change := _expected_change(rows, since_ns, until_ns)) is not None
         }
-        query = ChangeQuery(org, "twin", "a", None, None, since_ns, until_ns)
+        query = ChangeQuery(org, "twin", "a", None, None, since_ns, until_ns, now_s)
         got = await changed_keys(
             query,
             scope=WHOLE_NAMESPACE,

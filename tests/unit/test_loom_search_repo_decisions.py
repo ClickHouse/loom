@@ -17,17 +17,20 @@ import server.memory.app.loom_search.repo_decisions as repo_decisions
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.code.domain.index import repos
+from server.core.read_envelope import finish_coverage
 from server.memory.api.models_search import (
     MemorySearchInput,
     MemorySearchOutput,
     _MemorySearchHit,
 )
-from server.memory.app.ask.reader_render import render_reader_block
+from server.memory.app.ask.reader_render import reader_block, reader_instructions
 from server.memory.app.search.scoring import per_key_fetch
 from server.memory.app.search.telemetry import credit_merged_hits
 from server.memory.app.search_tag_filter import stamp_row_tags
 from server.memory.domain import code_change
-from server.memory.domain.search_types import SearchHit
+from server.memory.domain.search_types import Looked, SearchHit
+from server.observability import degradations
+from tests.unit._search_plan import NO_DEADLINE, answered, search_plan, turns_found
 from tests.unit.checked_repo_search_fakes import install_repo_search
 from tests.unit.memory_search_fakes import install_search_fakes
 
@@ -86,9 +89,7 @@ def _svc_hit(key: str, *, sim: float, mtype: str) -> SearchHit:
 
 
 async def _no_conversations(*a: Any) -> Any:
-    from server.knowledge.api.models_conversations import ConversationSearchOutput
-
-    return ConversationSearchOutput(hits=[])
+    return turns_found()
 
 
 def _output(hits: list[_MemorySearchHit]) -> MemorySearchOutput:
@@ -130,7 +131,7 @@ async def _assemble(
 ) -> dict[str, Any]:
     """The loom_search payload search_sections assembles around a memory
     leg that answers `out` (no knowledge hits) for a search addressed to
-    `namespace`; `explain` keeps every row."""
+    `namespace`, with its finished coverage block; `explain` keeps every row."""
     from server.knowledge.api.models_knowledge import KnowledgeSearchOutput
 
     async def memory_leg(inp: MemorySearchInput, *, repo_namespace: str) -> MemorySearchOutput:
@@ -142,22 +143,41 @@ async def _assemble(
     _stub_side_legs(monkeypatch)
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory_leg)
     install_repo_search(monkeypatch, knowledge_leg)
-    return await fanout.search_sections(
-        org=ORG,
-        namespace=namespace,
-        agent="a",
-        query=BASE.query,
-        top_k=5,
-        tags=[],
-        kinds_first=[],
-        namespace_scope=namespace_scope,
-        recipe="",
-        bodies="excerpt",
-        page=page,
-        explain=explain,
-        repo_namespace=TRUNK,
-        tracker_plan=None,
+    payload, cov = await fanout.search_sections(
+        await search_plan(
+            org=ORG,
+            namespace=namespace,
+            agent="a",
+            query=BASE.query,
+            top_k=5,
+            tags=[],
+            kinds_first=[],
+            namespace_scope=namespace_scope,
+            recipe="",
+            bodies="excerpt",
+            page=page,
+            explain=explain,
+            repo_namespace=TRUNK,
+            tracker_plan=None,
+        ),
+        NO_DEADLINE,
     )
+    return {**payload, "coverage": finish_coverage(cov, empty=False, view="full").model_dump()}
+
+
+def _held_back(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The held-back counts of each leg that holds some back."""
+    return {
+        leg["leg"]: leg["held_back"] for leg in payload["coverage"]["legs"] if leg.get("held_back")
+    }
+
+
+def _lead(payload: dict[str, Any]) -> str | None:
+    """The home fact that led and held other hits back: the first memory row; None when
+    no fact led or nothing was held back for it."""
+    if not any(h["reason"] == "home_fact_leads" for h in _held_back(payload).values()):
+        return None
+    return payload["memory"]["results"][0]["memory_key"]
 
 
 def _gate(allowed: set[str]):
@@ -212,6 +232,27 @@ PLANES = {
 async def _leg(monkeypatch, repo_ns: str, calls: list[Any], planes=PLANES, inp=BASE):
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search(planes, calls))
     return await repo_decisions.memory_with_repo_decisions(inp, repo_namespace=repo_ns)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("match", ["named", "ordinary", "demoted"])
+async def test_a_repository_reference_cannot_jump_a_settled_home_key(
+    monkeypatch: pytest.MonkeyPatch, match: str
+) -> None:
+    named = _hit("accounts/review", 0.12, "me")
+    named.status = "active"
+    if match != "ordinary":
+        named.score_components["named_match"] = 1.0
+    named._code_settled = match == "demoted"
+    reference = _hit("policy", 0.88, TRUNK, mtype="decision")
+    reference.content_excerpt = "Read accounts/review for the policy."
+    planes = {"me": [named], TRUNK: [reference]}
+    asked = BASE.model_copy(update={"query": named.memory_key})
+    out = await _leg(monkeypatch, TRUNK, [], planes, asked)
+    order = [h.memory_key for h in out.results]
+    assert order == (
+        ["accounts/review", "policy"] if match == "named" else ["policy", "accounts/review"]
+    )
 
 
 @pytest.mark.asyncio
@@ -340,10 +381,23 @@ async def test_a_failing_slow_or_abstaining_decision_search_leaves_the_base(
     monkeypatch.setattr(
         "server.memory.app.search.handle_memory_search", _search(PLANES, [], delay=0.05)
     )
-    assert await repo_decisions.search_repo_decisions(BASE, TRUNK) is None
+    assert await repo_decisions.search_repo_decisions(BASE, TRUNK) == "dropped"
     # the decision search abstains: its hits are not an answer
-    monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search({}, []))
+    empty = _search({}, [])
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", empty)
+    degradations.begin()
     assert await repo_decisions.search_repo_decisions(BASE, TRUNK) is None
+    assert degradations.current() == []
+
+    # its vector leg failed open: that it found none says nothing
+    async def fails_open(inp: MemorySearchInput) -> MemorySearchOutput:
+        out = await empty(inp)
+        out._looked = Looked(failed=[TRUNK])
+        return out
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", fails_open)
+    assert await repo_decisions.search_repo_decisions(BASE, TRUNK) == "dropped"
+    assert degradations.current() == ["loom_search: repo_decisions_dropped (vector_leg_empty)"]
 
 
 @pytest.mark.asyncio
@@ -389,6 +443,7 @@ async def test_the_decision_search_is_merged_llm_free_and_carries_the_tokens_rea
     try:
         set_current_auth(pinned)
         readmit = BASE.model_copy(update={"floor_mode": "readmit"})
+        readmit._ranks_settled = frozenset({"stage"})
         assert await repo_decisions.search_repo_decisions(readmit, TRUNK) is not None
         (settled,) = resolved
         assert (settled.user_id, settled.read_scope) == ("alice", "own_user")
@@ -398,9 +453,10 @@ async def test_the_decision_search_is_merged_llm_free_and_carries_the_tokens_rea
         assert (settled.top_k, settled.legs, settled.memory_type) == (fetch, ["memory"], "decision")
         assert settled.floor_mode == "drop"
         assert _is_llm_free(settled) and settled._merged_into_parent
-        # an own_user token that names no user is refused, and the leg answers nothing
+        assert settled._ranks_settled == readmit._ranks_settled
+        # an own_user token that names no user is refused, and the leg is dropped
         set_current_auth(unresolvable)
-        assert await repo_decisions.search_repo_decisions(BASE, TRUNK) is None
+        assert await repo_decisions.search_repo_decisions(BASE, TRUNK) == "dropped"
     finally:
         set_current_auth(None)
 
@@ -492,18 +548,19 @@ async def test_capture_consent_is_narrowed_to_the_repository_before_any_leg(
     async def narrow_to(org, namespaces):
         order.append(f"narrow:{','.join(namespaces)}")
 
-    async def search_sections(**kw):
-        order.append(f"search:{kw['repo_namespace']}")
-        return {
-            "namespaces_skipped": [],
-            "memory": {"results": []},
-            "knowledge": {"results": []},
-            "profile": {"results": []},
-            "conversations": {"results": []},
-        }
+    async def search_sections(plan, deadline):
+        order.append(f"search:{plan.repo_namespace}")
+        return answered(
+            {
+                "memory": {"results": []},
+                "knowledge": {"results": []},
+                "profile": {"results": []},
+                "conversations": {"results": []},
+            }
+        )
 
     monkeypatch.setattr("server.auth.fanout.namespaces_to_search", namespaces_to_search)
-    monkeypatch.setattr(handler, "repo_namespace_in_scope", repo_ns)
+    monkeypatch.setattr("server.memory.app.loom_search.plan.repo_namespace_in_scope", repo_ns)
     monkeypatch.setattr("server.observability.capture_consent.narrow_to", narrow_to)
     monkeypatch.setattr(handler, "search_sections", search_sections)
     await handler.handle_search(SearchInput(org=ORG, namespace="me", agent="a", query="why"))
@@ -763,11 +820,16 @@ async def test_a_later_page_keeps_the_repository_docs_and_skips_the_decisions(
         return KnowledgeSearchOutput(results=[doc] if repo_namespace else [], embedding_model="f")
 
     monkeypatch.setattr("server.auth.fanout.namespaces_to_search", namespaces_to_search)
-    monkeypatch.setattr(handler, "repo_namespace_in_scope", repo_ns)
+    monkeypatch.setattr("server.memory.app.loom_search.plan.repo_namespace_in_scope", repo_ns)
     monkeypatch.setattr("server.observability.capture_consent.narrow_to", narrow_to)
     _stub_side_legs(monkeypatch)
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory_leg)
     install_repo_search(monkeypatch, knowledge_leg)
+
+    async def parked(op: str, org: str, namespace: str, handle: str) -> Any:
+        return "page/p2", 10, {"v": 2, "hits": []}  # the page is still parked
+
+    monkeypatch.setattr("server.memory.app.loom_search.parked.read_page", parked)
     out = await handler.handle_search(
         SearchInput(org=ORG, namespace="me", agent="a", query="why", page="p2")
     )
@@ -799,8 +861,8 @@ async def test_a_decision_answer_first_withholds_leaves_the_mcp_text(monkeypatch
 
     out = _output([_hit("home_fact", 0.8, "me"), _hit("decision:evict", 0.5, TRUNK, "decision")])
     payload = await _assemble(monkeypatch, out)
-    assert payload["withheld"]["memory"] == 1
-    text = mcp_tools.search_answer(payload, {"query": BASE.query}, "me", "s1")["content"][0]["text"]
+    assert _held_back(payload)["memory"]["count"] == 1
+    text = mcp_tools.search_answer(payload, {"query": BASE.query}, "me")["content"][0]["text"]
     assert "[home_fact]" in text and "decision:evict" not in text
 
 
@@ -863,6 +925,7 @@ async def test_a_later_page_says_a_hits_code_changed_on_its_plain_line(monkeypat
         return ["changed", "fresh"][: len(rows)]
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     monkeypatch.setattr(guidance, "guidance_code_states", changed)
     content = search_pages.encode_page(
         query=BASE.query,
@@ -871,6 +934,7 @@ async def test_a_later_page_says_a_hits_code_changed_on_its_plain_line(monkeypat
         tail=tail,
         namespaces_searched=["me"],
         namespaces_skipped=[],
+        tag_filter=[["repo:kj"], "exact_any", []],  # what a BASE first page parks
     )
 
     class _Parked:
@@ -882,7 +946,7 @@ async def test_a_later_page_says_a_hits_code_changed_on_its_plain_line(monkeypat
     parked = await handle_memory_search(BASE.model_copy(update={"page": handle}))
     assert parked.reader_block == ""
     payload = await _assemble(monkeypatch, parked, page=handle)
-    answer = mcp_tools.search_answer(payload, {"query": BASE.query, "page": handle}, "me", "s1")
+    answer = mcp_tools.search_answer(payload, {"query": BASE.query, "page": handle}, "me")
     assert (
         "  - [evict_rule] (ns=me) (code_state=changed)"
         " (its code changed since it was written: check before relying on it)"
@@ -1017,14 +1081,33 @@ async def test_an_excerpt_quoting_another_rows_head_cannot_carry_that_row(monkey
     served row whose excerpt quotes a withheld row's exact paragraph start
     does not bring the withheld row back, and keeps its own text whole."""
     withheld = _hit("decision:evict", 0.5, TRUNK, "decision")
-    quoted = render_reader_block([withheld], BASE.query, label_namespace=TRUNK)
+    quoted = reader_block([withheld], BASE.query, label_namespace=TRUNK)[0]
     lead = _hit("home_fact", 0.8, "me")
     lead.content_excerpt = f"see below\n\n{quoted}"
     payload = await _assemble(monkeypatch, _output([lead, withheld]))
     assert [h["memory_key"] for h in payload["memory"]["results"]] == ["home_fact"]
-    assert payload["memory"]["reader_block"] == render_reader_block(
-        [lead], BASE.query, label_namespace=TRUNK
+    assert (
+        payload["memory"]["reader_block"]
+        == reader_block([lead], BASE.query, label_namespace=TRUNK)[0]
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("copied", ["withheld", "lead"])
+async def test_the_reading_rule_is_said_of_the_block_rendered_from_the_served_rows(
+    monkeypatch, copied: str
+) -> None:
+    """The memory section's reading rule ends with the line on the markers only when the
+    block rendered from the served rows fences a copy: not when the only copied row is
+    one the leg's block held and the section withholds."""
+    withheld = _hit("decision:evict", 0.5, TRUNK, "decision")
+    lead = _hit("home_fact", 0.8, "me")
+    (withheld if copied == "withheld" else lead).source_class = "external"
+    out = _output([lead, withheld])
+    out.reader_instructions = reader_instructions(fenced=True)  # the leg's block fenced it
+    memory = (await _assemble(monkeypatch, out))["memory"]
+    assert [h["memory_key"] for h in memory["results"]] == ["home_fact"]
+    assert memory["reader_instructions"] == reader_instructions(fenced=copied == "lead")
 
 
 @pytest.mark.asyncio
@@ -1062,9 +1145,10 @@ async def test_a_decision_pushes_no_home_match_out(monkeypatch) -> None:
     )
     assert [h.memory_key for h in out.results] == ["note-a", "decision:evict", "note-b"]
     assert out.candidates_total == 3 and out.next_page == ""
-    section = out.model_dump()
+    section = fanout.memory_section(out.model_dump(), BASE.query, BASE.namespace)
+    assert "cut" not in section and "next_page" not in section
     text = "\n".join(mcp_tools._memory_section_lines(section, section["results"], top_k=2))
-    assert "next_page serves the rest" not in text
+    assert "reads the rest" not in text
 
 
 def test_a_decision_goes_after_the_last_home_hit_that_matched_better() -> None:
@@ -1171,16 +1255,13 @@ async def test_two_rows_of_one_decision_key_count_as_one_decision(monkeypatch) -
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("top_k", "explain", "kept"),
-    [(10, None, True), (20, None, False), (20, True, True), (10, False, False)],
+    [(10, None, False), (50, None, False), (50, True, True), (10, False, False)],
 )
 async def test_merged_decisions_explain_as_the_home_search_does(
     monkeypatch, top_k, explain, kept
 ) -> None:
-    # the pass asks with explain=True, and its merged hits keep or drop their
-    # score_components by the caller's top_k and explain
-    from server.settings import settings
-
-    monkeypatch.setattr(settings, "memory_search_excerpt_bodies_k", 15)
+    # the pass asks with explain=True, and its merged hits keep their score_components
+    # only under the caller's explain=True, at any top_k
     calls: list[Any] = []
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search(PLANES, calls))
     inp = BASE.model_copy(update={"top_k": top_k, "explain": explain})
@@ -1192,12 +1273,39 @@ async def test_merged_decisions_explain_as_the_home_search_does(
 
 
 @pytest.mark.asyncio
-async def test_merged_decisions_follow_the_home_searchs_settled_top_k(monkeypatch) -> None:
-    # a role ceiling settles the home search at 10: its hits are explained and credited
-    # at 10, so are the decisions merged into them, though the request asked for 20
-    from server.settings import settings
+@pytest.mark.parametrize("repo_ns", [TRUNK, ""])
+async def test_the_home_search_names_search_query_for_a_larger_budget(
+    search_env, monkeypatch, repo_ns
+) -> None:
+    """Through the real memory.search, with and without a repository's decisions merged: a
+    shared row whose copy the body budget leaves out keeps its clip, and its `next` names
+    search.query with a larger body_budget_tokens, the call that serves it whole there."""
+    import json
+    from dataclasses import replace
 
-    monkeypatch.setattr(settings, "memory_search_excerpt_bodies_k", 15)
+    from server.memory.domain.cut_mark import SEARCH_QUERY_LARGER_BUDGET_NEXT
+    from server.memory.domain.search_types import SHARED_AGENT
+    from server.memory.store import shared as shared_repo
+
+    async def copies(org: str, namespace: str, keys: list[str]) -> dict[str, tuple[str, int]]:
+        return {k: (json.dumps("step " * 4_000), 1) for k in keys}  # 5,000 tokens
+
+    monkeypatch.setattr(shared_repo, "shared_values", copies)
+    shared = _svc_hit("release/checklist", sim=0.9, mtype="semantic")
+    search_env.hits_by_ns["me"] = [replace(shared, identity=(SHARED_AGENT, "-", "-"))]
+    inp = BASE.model_copy(
+        update={"render": "", "tags": [], "namespace_scope": "this", "bodies": "unit"}
+    )
+    out = await repo_decisions.memory_with_repo_decisions(inp, repo_namespace=repo_ns)
+    (row,) = out.results
+    assert (row.memory_key, row.content_excerpt) == ("release/checklist", shared.content_excerpt)
+    assert row.body_truncated is True and row.next == SEARCH_QUERY_LARGER_BUDGET_NEXT
+
+
+@pytest.mark.asyncio
+async def test_merged_decisions_follow_the_home_searchs_settled_top_k(monkeypatch) -> None:
+    # a role ceiling settles the home search at 10: its hits are credited at 10, so are
+    # the decisions merged into them, though the request asked for 20
     search = _search(PLANES, [])
 
     async def capped(inp: MemorySearchInput) -> MemorySearchOutput:
@@ -1213,7 +1321,7 @@ async def test_merged_decisions_follow_the_home_searchs_settled_top_k(monkeypatc
 
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", capped)
     monkeypatch.setattr("server.memory.app.search.telemetry.credit_merged_hits", credit)
-    inp = BASE.model_copy(update={"top_k": 20})
+    inp = BASE.model_copy(update={"top_k": 20, "explain": True})
     out = await repo_decisions.memory_with_repo_decisions(inp, repo_namespace=TRUNK)
     (decision,) = [h for h in out.results if h.memory_key == "decision:evict"]
     assert not getattr(decision, "_elide", frozenset()) and credited == [10]
@@ -1274,8 +1382,7 @@ async def test_loom_search_never_lifts_a_fact_the_search_moved_to_lead(monkeypat
     far = _hit("unrelated", 0.1, "me")  # a lead fact withholds it
     out = MemorySearchOutput(results=[chunk, fact, far], embedding_model="fake")
     payload = await _assemble(monkeypatch, out, namespace_scope="this")
-    lead = (payload.get("withheld") or {}).get("lead")
-    assert lead == ("where_i_live" if moved is None else None)
+    assert _lead(payload) == ("where_i_live" if moved is None else None)
 
 
 @pytest.mark.asyncio
@@ -1298,4 +1405,35 @@ async def test_a_fact_the_search_ranked_down_never_leads_from_the_top(
     far = _hit("unrelated", 0.1, "me")  # a lead fact withholds it
     out = MemorySearchOutput(results=[*rows, far], embedding_model="fake")
     payload = await _assemble(monkeypatch, out, namespace_scope="this")
-    assert (payload.get("withheld") or {}).get("lead") == lead
+    assert _lead(payload) == lead
+
+
+def test_the_reads_a_memory_section_names_carry_the_audience_the_search_named() -> None:
+    """Fails when the memory section's next page, or the read of the document a decision's
+    quote was said in, drops the audience the search was cut to: the reader's next call
+    would find the page expired or read for the caller alone."""
+    from datetime import UTC, datetime
+
+    from server.auth import reach
+    from server.memory.api.models_trust import QuoteOut
+    from server.memory.app.decision_trust import TrustFields
+
+    trust = TrustFields(
+        origin="meeting",
+        quote=QuoteOut(text="we ship on friday", said_at=datetime(2026, 1, 2, tzinfo=UTC)),
+        source_title="Planning",
+        quote_source=("team", "meetings/planning.md"),
+    )
+    dumped = {"results": [], "next_page": "page/abc@0"}
+    with reach.bound(reach.Reach(org="acme", audience=reach.parse_audience("group:g"))):
+        section = fanout.memory_section(dict(dumped), "launch", "team")
+        quote = fanout.decision_quote(trust)
+    assert section["cut"]["next"]["arguments"]["audience"] == "group:g"
+    assert quote is not None and quote.next is not None
+    assert quote.next.arguments == {
+        "source_uri": "meetings/planning.md",
+        "namespace": "team",
+        "audience": "group:g",
+    }
+    plain = fanout.memory_section(dict(dumped), "launch", "team")
+    assert "audience" not in plain["cut"]["next"]["arguments"]

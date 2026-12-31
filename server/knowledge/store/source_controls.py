@@ -8,11 +8,12 @@ take the column default (one writer per key)."""
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
 from server.core import ch_params
+from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
@@ -25,12 +26,19 @@ TABLE_KEPT = "loom.knowledge_source_kept_items"
 KEPT_ITEMS_READ = 100_000  # not a setting: twice the default per-source document bound
 _CHANGES_READ = 10_000  # not a setting: a bound on one statement
 _FLEET_READ = 100_000  # not a setting: one row per source or change of the deployment
+_CHANGE_COLUMNS = (
+    "source_name, toString(source_id) AS source_id, change_id, cause, rule_id, state, "
+    "deletes_at, documents, by_type, previous, next, confirmed_by, created_at, changed_at, "
+    "reason, requester, version"
+)
 NIL_SOURCE_ID = "00000000-0000-0000-0000-000000000000"
 
 
 _CONTROLS_COLUMNS = (
     "source_name, toString(source_id) AS source_id, retention_days, retention_scope, "
-    "follow_store, recording_links, optout_reaction, updated_by, updated_at, version"
+    "follow_store, recording_links, optout_reaction, secret_policy, secret_allow_patterns, "
+    "exclude_authors, bot_threads_exclude, bot_threads_keep_channels, bot_threads_keep_authors, "
+    "backfill_days, unfurl_json, disclosure, mining_json, updated_by, updated_at, version"
 )
 
 
@@ -88,10 +96,49 @@ def controls_row(
         "follow_store": int(controls.follow_store),
         "recording_links": int(controls.recording_links),
         "optout_reaction": controls.optout_reaction,
+        "secret_policy": controls.secret_policy,
+        "secret_allow_patterns": list(controls.secret_allow_patterns),
+        "exclude_authors": list(controls.exclude_authors),
+        "bot_threads_exclude": int(controls.bot_threads.exclude),
+        "bot_threads_keep_channels": list(controls.bot_threads.keep_channels),
+        "bot_threads_keep_authors": list(controls.bot_threads.keep_authors),
+        "backfill_days": controls.backfill_days,
+        "unfurl_json": controls.unfurl_json,
+        # '' for the default, as a row an older build writes stores it.
+        "disclosure": "" if controls.discloses else controls.disclosure,
+        "mining_json": controls.mining_json,
         "updated_by": actor,
         "updated_at": utc_now(),
         "version": version,
     }
+
+
+# What a controls row holds beside its controls: its key, its identity and its stamp.
+_ROW_KEY = frozenset(
+    {
+        "org",
+        "namespace",
+        "source_name",
+        "agent",
+        "user_id",
+        "session_id",
+        "updated_by",
+        "updated_at",
+        "version",
+    }
+)
+
+
+def disclosure_off_row(
+    src: KnowledgeSource, row: Mapping[str, Any], *, actor: str, version: int
+) -> dict[str, Any]:
+    """The stored controls `row` of `src` (`read_controls`) with disclosure `off`: every
+    other control as the row holds it, never decoded, so a row this build does not read
+    keeps its values. The one row written over controls that do not decode, since `off`
+    restricts whatever they hold. KeyError for a row that lacks a control."""
+    base = controls_row(src, Controls(src.source_id), "", actor=actor, version=version)
+    carried = {c: base[c] if c in _ROW_KEY else row[c] for c in base}
+    return {**carried, "disclosure": "off"}
 
 
 async def insert_controls(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
@@ -138,9 +185,7 @@ async def read_changes(
     out: list[dict[str, Any]] = []
     for part in ch_params.chunks(sorted(set(names))):
         rows = await client.query_all(
-            "SELECT source_name, toString(source_id) AS source_id, change_id, cause, rule_id, "
-            "state, deletes_at, documents, by_type, previous, next, confirmed_by, created_at, "
-            f"changed_at, version FROM {TABLE_CHANGES} FINAL "
+            f"SELECT {_CHANGE_COLUMNS} FROM {TABLE_CHANGES} FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} "
             "AND source_name IN {names:Array(String)} AND state IN {states:Array(String)} "
             "AND (state != 'applied' OR {since:Nullable(DateTime64(3, 'UTC'))} IS NULL "
@@ -156,6 +201,24 @@ async def read_changes(
         )
         out += [dict(r) for r in rows]
     return out
+
+
+async def removal_change_of(
+    org: str, namespace: str, name: str, source_id: str, *, ch: _CHClient | None = None
+) -> dict[str, Any] | None:
+    """The change row a removal of the source id with its documents wrote (cause
+    `source_removed`), read on the primary; None when the removal kept its documents, or
+    was recorded by a build before the cause. One keyed statement, and a decision one: a
+    row missed retires restorably the copies of a removal for good."""
+    # toString: in WHERE, `source_id` names the select list's String alias of the column.
+    with sequential_reads(), decision_reads():  # written just before the retired row read
+        return await (ch or _default_client()).query_one(
+            f"SELECT {_CHANGE_COLUMNS} FROM {TABLE_CHANGES} FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND source_name = {name:String} AND toString(source_id) = {source_id:String} "
+            "AND cause = 'source_removed' ORDER BY changed_at DESC LIMIT 1",
+            params={"org": org, "ns": namespace, "name": name, "source_id": source_id},
+        )
 
 
 def change_row(src: KnowledgeSource, change: Change, *, version: int) -> dict[str, Any]:
@@ -179,6 +242,8 @@ def change_row(src: KnowledgeSource, change: Change, *, version: int) -> dict[st
         "confirmed_by": change.confirmed_by,
         "created_at": change.created_at,
         "changed_at": change.changed_at,
+        "reason": change.reason,
+        "requester": change.requester,
         "version": version,
     }
 
@@ -284,6 +349,16 @@ async def controls_in_force(*, ch: _CHClient | None = None) -> set[tuple[str, st
         "SELECT org, namespace, source_name, toString(source_id) AS source_id "
         f"FROM {TABLE_CONTROLS} FINAL WHERE retention_days > 0 OR follow_store = 1 "
         f"LIMIT {_FLEET_READ}"
+    )
+    return {_key(r) for r in rows}
+
+
+async def following_sources(*, ch: _CHClient | None = None) -> set[tuple[str, str, str, str]]:
+    """(org, namespace, name, source_id) of every source whose controls follow the store:
+    one keys-only statement over the deployment."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT org, namespace, source_name, toString(source_id) AS source_id "
+        f"FROM {TABLE_CONTROLS} FINAL WHERE follow_store = 1 LIMIT {_FLEET_READ}"
     )
     return {_key(r) for r in rows}
 

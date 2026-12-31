@@ -282,7 +282,7 @@ describe("Runs paging, sorting and search on the server", () => {
     await waitFor(() => expect(lastOpts()).toMatchObject({ orderBy: "duration_asc" }));
     expect(header("Took")).toHaveAttribute("aria-sort", "ascending");
 
-    fireEvent.click(within(header("Relied on")).getByRole("button", { name: "Relied on" }));
+    fireEvent.click(within(header("Used")).getByRole("button", { name: "Used" }));
     await waitFor(() => expect(lastOpts()).toMatchObject({ orderBy: "relied_on_desc" }));
     fireEvent.click(within(header("Started")).getByRole("button", { name: "Started" }));
     await waitFor(() => expect(lastOpts()).toMatchObject({ orderBy: "started_desc" }));
@@ -313,7 +313,7 @@ describe("Runs paging, sorting and search on the server", () => {
     server(30);
     render(<Runs />);
     await screen.findByRole("button", { name: "goal 1" });
-    expect(screen.queryByText(/memories relied on/)).toBeNull();
+    expect(screen.queryByText(/memories used/)).toBeNull();
     expect(screen.queryByText(/Newest 200 runs/)).toBeNull();
   });
 
@@ -338,7 +338,9 @@ describe("Runs paging, sorting and search on the server", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Search runs" }), { target: { value: "nothing" } });
     // The typed words, bare, among the runs the default fold keeps.
     expect(
-      await screen.findByText((_, el) => el?.textContent === "No runs with memory activity match nothing"),
+      await screen.findByText(
+        (_, el) => el?.textContent === "No runs with reported memory use or writes match nothing",
+      ),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     expect(await screen.findByRole("button", { name: "goal 1" })).toBeInTheDocument();
@@ -349,9 +351,46 @@ describe("Runs paging, sorting and search on the server", () => {
     server(3);
     render(<Runs />);
     await screen.findByRole("button", { name: "goal 1" });
-    fireEvent.click(screen.getByText("Show runs with no memory activity"));
+    fireEvent.click(screen.getByText("Show runs with no reported memory use or writes"));
     fireEvent.change(screen.getByRole("textbox", { name: "Search runs" }), { target: { value: "nothing" } });
     expect(await screen.findByText((_, el) => el?.textContent === "No runs match nothing")).toBeInTheDocument();
+  });
+
+  // Fails when a status pick or Clear filters keeps the fold: a run that failed or was
+  // cancelled with nothing threaded through it stays hidden until the box is ticked.
+  it("a status pick and Clear filters show the runs with no reported memory use or writes", async () => {
+    const runs = [
+      run(1),
+      run(2, { status: "failed", memories_used: [] }),
+      run(3, { status: "cancelled", memories_used: [] }),
+    ];
+    listRunsPage.mockImplementation(async (_id, opts = {}) => {
+      const kept = runs.filter(
+        (r) =>
+          (!opts.status || r.status === opts.status) &&
+          (opts.memoryActivity !== "with" || r.memories_used.length > 0) &&
+          (!opts.q || r.goal.includes(opts.q)),
+      );
+      return { runs: kept, total: kept.length, paged: true };
+    });
+    render(<Runs />);
+    await screen.findByRole("button", { name: "goal 1" });
+    expect(screen.queryByRole("button", { name: "goal 2" })).toBeNull();
+    const statuses = within(screen.getByRole("group", { name: "Filter runs by status" }));
+    fireEvent.click(statuses.getByRole("button", { name: "Failed" }));
+    expect(await screen.findByRole("button", { name: "goal 2" })).toBeInTheDocument();
+    fireEvent.click(statuses.getByRole("button", { name: "Cancelled" }));
+    expect(await screen.findByRole("button", { name: "goal 3" })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Show runs with no reported memory use or writes" })).toBeChecked();
+    // Folded again, a search that finds nothing offers Clear filters, which lifts the fold too.
+    fireEvent.click(statuses.getByRole("button", { name: "All" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Show runs with no reported memory use or writes" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Search runs" }), { target: { value: "goal 2" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Clear filters" }));
+    for (const goal of ["goal 1", "goal 2", "goal 3"]) {
+      expect(await screen.findByRole("button", { name: goal })).toBeInTheDocument();
+    }
+    expect(lastOpts()).toMatchObject({ status: "", q: "", memoryActivity: "" });
   });
 
   it("with a status picked too, says the filters in force match nothing, not the words", async () => {
@@ -362,8 +401,9 @@ describe("Runs paging, sorting and search on the server", () => {
       within(screen.getByRole("group", { name: "Filter runs by status" })).getByRole("button", { name: "Failed" }),
     );
     fireEvent.change(screen.getByRole("textbox", { name: "Search runs" }), { target: { value: "nothing" } });
+    // A status lifts the fold, so the sentence counts every run.
     expect(
-      await screen.findByText((_, el) => el?.textContent === "No runs with memory activity match the filters in force"),
+      await screen.findByText((_, el) => el?.textContent === "No runs match the filters in force"),
     ).toBeInTheDocument();
   });
 
@@ -399,10 +439,10 @@ describe("Runs paging, sorting and search on the server", () => {
     render(<Runs />);
     await screen.findByRole("button", { name: "goal 1" });
     fireEvent.change(screen.getByLabelText("Search runs"), { target: { value: "zzz" } });
-    await screen.findByText(/^No runs (with memory activity )?match/);
+    await screen.findByText(/^No runs (with reported memory use or writes )?match/);
     fireEvent.change(screen.getByLabelText("Search runs"), { target: { value: "goal" } });
     await waitFor(() => expect(lastOpts()).toMatchObject({ q: "goal" }));
-    expect(screen.queryByText(/^No runs (with memory activity )?match/)).toBeNull();
+    expect(screen.queryByText(/^No runs (with reported memory use or writes )?match/)).toBeNull();
     answer({ runs: [run(1)], total: 1, paged: true });
     await screen.findByRole("button", { name: "goal 1" });
   });
@@ -554,7 +594,7 @@ describe("Runs paging, sorting and search on the server", () => {
     await waitFor(() => expect(lastOpts()).toMatchObject({ limit: 200 }));
     await screen.findByRole("button", { name: "goal 51" });
     fireEvent.change(screen.getByLabelText("Search runs"), { target: { value: "nothing like this" } });
-    expect(await screen.findByText(/^No runs (with memory activity )?match/)).toBeInTheDocument();
+    expect(await screen.findByText(/^No runs (with reported memory use or writes )?match/)).toBeInTheDocument();
   });
 
   // Runs that started together keep run.list's order: run_id in the direction of the sort.

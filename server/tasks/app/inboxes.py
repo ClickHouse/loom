@@ -117,13 +117,14 @@ async def handle_inbox_register(input: InboxRegisterInput) -> InboxRegisterOutpu
         "is_deleted": 0,
     }
     await repo.insert_inbox_version(row)
+    repo.forget_inbox_row(input.org, input.inbox)
     return InboxRegisterOutput(inbox=_inbox_payload(row), created=existing is None)
 
 
 async def handle_inbox_list(input: InboxListInput) -> InboxListOutput:
     if input.mine_everywhere:
         rows = await repo.list_inboxes(input.org, limit=input.limit)
-        subject = _caller_subject()
+        subject = _caller_subject(input.org)
         # The inboxes the caller may post to; a filter never marks the answer unverified.
         keep = []
         for r in rows:

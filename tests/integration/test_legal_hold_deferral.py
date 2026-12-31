@@ -2,7 +2,8 @@
 authority (CI runs the file in the ClickHouse parts and in `integration-postgres`): a
 removed source's held document stays readable and waits on the hold, a release with
 the dry run's hash lets the release leg retire it restorably, a deferral added after
-the preview makes the release stale, a document another hold keeps waits on, a document
+the preview makes the release stale, a document another hold keeps waits on, the SDK's
+`loom holds release` sent without its confirm prints its dry run's preview, a document
 a person rewrote during the hold stays, and the retired-version purge keeps a held
 document's older versions.
 
@@ -19,23 +20,25 @@ import asyncio
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.knowledge.app import document_removals, hold_release, legal_holds, source_sync, writes
 from server.knowledge.app.hold_release import LegResult
-from server.knowledge.domain.removals import Removal
+from server.knowledge.domain.removals import Decided, Removal
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import retired_purge as purge_store
 from server.knowledge.workers import retired_purge as purge_worker
 from server.memory.domain.provenance import pipeline_actor
 from tests.integration._in_process import run
 from tests.integration._resources import unique_org
-from tests.integration._sources import seed_source
+from tests.integration._sources import CONFIG, retirement, seed_source
 
 NAME = "weekly-planning"
 COLUMNS = [
@@ -139,6 +142,7 @@ def _defer(org: str, ns: str, uri: str, *holds: int) -> None:
             source_name=NAME,
             pass_id="p_test",
             actor=SYNC_WORKER_ACTOR,
+            decided=Decided("source_removed"),
         )
     )
 
@@ -168,7 +172,7 @@ def _release(api: _Api, hold_id: str) -> dict[str, Any]:
     )
 
 
-def test_a_removed_sources_held_document_waits_and_a_release_retires_it(
+def test_a_removed_sources_held_document_waits_and_a_release_removes_it_for_good(
     control_plane_url: str, ch_client: Any, mint_test_token: Any
 ) -> None:
     org, tag = unique_org("lhdefer"), uuid.uuid4().hex[:6]
@@ -180,27 +184,30 @@ def test_a_removed_sources_held_document_waits_and_a_release_retires_it(
     _write(org, ns, held, *free)
     _seed_hold(ch_client, org, ns, 1, ("document", held), ("document", later))
 
+    # The request removes the free copies for good before it answers; the held one waits.
     removed = api.ok("knowledge.source.remove", name=NAME, confirm=NAME, delete_documents=True)
-    assert (removed["documents_pending"], removed["documents_on_hold"]) == (4, 1)
-    run(lambda: source_sync.run_sync(org=org, namespace=ns, only=NAME))
+    assert (removed["documents_pending"], removed["documents_on_hold"]) == (0, 1)
+    assert removed["change_id"].startswith("pc_")
     assert api.live(held) and not any(api.live(u) for u in free)
     (record,) = _records(org, ns, "deferred")
-    assert (record.source_uri, record.cause, record.hold_ids) == (held, "source_retired", (1,))
-    pending = ch_client.query(
-        "SELECT pending_delete FROM loom.knowledge_sources FINAL WHERE org = {o:String}"
-        " AND namespace = {n:String} AND name = {name:String}",
-        parameters={"o": org, "n": ns, "name": NAME},
-    ).result_rows
-    assert pending == [(False,)]
+    assert (record.source_uri, record.cause, record.hold_ids) == (held, "source_removed", (1,))
+    # The held copy keeps the name while the request is on the row.
+    again = {"name": NAME, "kind": "gdrive", "config": CONFIG, "credential": "{}"}
+    refused = api.call("knowledge.source.add", **again)
+    assert refused.status_code == 422, refused.text[:400]
+    assert refused.json()["detail"]["code"] == "SOURCE_DELETE_PENDING"
+    run(lambda: source_sync.run_sync(org=org, namespace=ns, only=NAME))
+    assert api.live(held)
+    assert retirement(ch_client, org, ns, "pending_delete") == [(False,)]
 
     got = api.ok("knowledge.legal_hold.get", hold_id="H-1", waiting_only=True)
-    assert got["hold"]["deferred_deletions"] == {"source_retired": 1}
+    assert got["hold"]["deferred_deletions"] == {"source_removed": 1}
     assert [(d["source_uri"], d["deferred_cause"]) for d in got["documents"]] == [
-        (held, "source_retired")
+        (held, "source_removed")
     ]
 
     preview = api.ok("knowledge.legal_hold.release", hold_id="H-1", dry_run=True)
-    assert preview["would_run"]["deferred_deletions"] == {"source_retired": 1}
+    assert preview["would_run"]["deferred_deletions"] == {"source_removed": 1}
     stale_hash = preview["would_run"]["preview_sha256"]
     assert len(stale_hash) == 64
     # A second deferral after the preview: the release with its hash is stale.
@@ -217,11 +224,23 @@ def test_a_removed_sources_held_document_waits_and_a_release_retires_it(
     leg = _leg(org, ns)
     assert (leg.released, leg.cancelled, leg.kept) == (2, 0, 0)
     assert not api.live(held) and not api.live(later)
-    assert sorted(r.source_uri for r in _records(org, ns, "removed")) == sorted([held, later])
+    # Every record names the source's removal: the removal for good's of the held and the
+    # free copies, and the release's of the copy deferred after it.
+    removed = _records(org, ns, "removed")
+    assert sorted((r.source_uri, r.cause) for r in removed) == sorted(
+        [(u, "source_removed") for u in (held, *free)] + [(later, "source_retired")]
+    )
+    assert {r.mechanism for r in removed} == {"source_removed"}
     waiting = api.ok("knowledge.legal_hold.get", hold_id="H-1", waiting_only=True)
     assert waiting["documents"] == []
-    back = api.ok("knowledge.restore", source_uri=held)
-    assert back["restored"] is True and api.live(held)
+    # The removal for good is final; the restorable retirement restores.
+    gone = api.ok("knowledge.restore", source_uri=held)
+    assert (gone["restored"], gone["reason"], gone["purge_cause"]) == (
+        False,
+        "purged",
+        "source_removed",
+    )
+    assert api.ok("knowledge.restore", source_uri=later)["restored"] is True and api.live(later)
 
 
 def test_a_document_another_hold_keeps_waits_after_a_release(
@@ -244,6 +263,52 @@ def test_a_document_another_hold_keeps_waits_after_a_release(
     assert (leg.released, leg.cancelled) == (0, 0)
     assert [r.source_uri for r in _records(org, ns, "deferred")] == [uri]
     assert api.live(uri)
+
+
+def test_the_sdk_command_previews_a_release_sent_without_its_confirm_as_its_dry_run_does(
+    control_plane_url: str,
+    ch_client: Any,
+    mint_test_token: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`loom holds release` off a terminal while a deletion waits on the hold: the server
+    asks for the confirm with what the release lets run and no hold, and the command
+    prints the preview of its dry run, the hold's matter in its first line, and releases
+    nothing."""
+    from loom import cli, cli_holds
+
+    org, tag = unique_org("lhdefer"), uuid.uuid4().hex[:6]
+    ns, uri = f"lhd-cli-{tag}", f"doc://asked-{tag}.md"
+    token = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ana@acme.com")
+    api = _Api(control_plane_url, token, org, ns)
+    _write(org, ns, uri)
+    _seed_hold(ch_client, org, ns, 1, ("document", uri))
+    _defer(org, ns, uri, 1)
+    waits = api.ok("knowledge.legal_hold.release", hold_id="H-1", dry_run=True)["would_run"]
+    assert waits["deferred_deletions"] == {"source_retired": 1}
+    monkeypatch.delenv("LOOM_PROFILE", raising=False)
+    monkeypatch.setenv("LOOM_API_KEY", token)
+    monkeypatch.setattr("loom.credentials.CREDENTIALS_FILE", tmp_path / "credentials")
+    monkeypatch.setattr("loom.transport.TOKEN_FILE", tmp_path / "token")
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+
+    def holds(*flags: str) -> tuple[int, list[str]]:
+        capsys.readouterr()
+        argv = ["holds", "release", "H-1", "--namespace", ns, "--org", org]
+        code = cli.main([*argv, "--server", control_plane_url, *flags])
+        return code, capsys.readouterr().out.splitlines()
+
+    code, asked = holds()
+    dry_run, previewed = holds("--dry-run")
+    assert (code, dry_run) == (1, 0)
+    assert asked[0].startswith(f"Releasing H-1 ({ns}, Matter 2026-14) stops preserving its ")
+    # The refused release prints its dry run's preview, then how to apply it; the dry run
+    # goes on with how to list what waits and the command that releases.
+    assert asked[-1] == cli_holds._OFF_TERMINAL
+    assert len(asked) > 2 and asked[:-1] == previewed[: len(asked) - 1]
+    assert api.ok("knowledge.legal_hold.get", hold_id="H-1")["hold"]["state"] == "active"
 
 
 def test_a_document_a_person_rewrote_during_the_hold_stays(

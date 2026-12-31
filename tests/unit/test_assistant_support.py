@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from server.assistant.domain import support as rule
-from server.assistant.domain.steps import Step, steps_of
+from server.assistant.domain.steps import step_of
 from server.operations import toolsets
 
 CITABLE = toolsets.ASSISTANT_CITABLE_OPS
@@ -319,6 +319,19 @@ def test_every_assistant_op_says_how_its_receipt_shows_it_found_nothing(op: Any)
         assert _field_type(op.output_model, "found") is bool, name
 
 
+def test_a_search_of_memory_and_documents_counts_the_hits_of_both() -> None:
+    from server.observability.event_args import project_result
+
+    assert "search.query" in CITABLE
+    result = {
+        "memory": {"results": [{"memory_key": "a"}, {"memory_key": "b"}]},
+        "knowledge": {"results": [{"source_uri": "kb://acme/guide.md"}]},
+    }
+    assert project_result(result, op_name="search.query")["out_hits"] == "3"
+    empty = {"memory": {"results": []}, "knowledge": {"results": []}}
+    assert project_result(empty, op_name="search.query")["out_hits"] == "0"
+
+
 def test_call_receipts_name_the_ops_that_found_data() -> None:
     calls = rule.derive(
         [
@@ -354,11 +367,13 @@ def test_derive_reads_a_row_as_found_unless_it_says_it_found_nothing() -> None:
 
 @pytest.mark.parametrize(
     ("operation", "label"),
-    [("knowledge.search", "Searched documents"), ("knowledge.get", "Read a document")],
+    [("knowledge.search", "Searching documents"), ("knowledge.get", "Reading a document")],
 )
 def test_empty_read_receipts_keep_their_step_and_support(operation: str, label: str) -> None:
     rows = [rule.CallRow(operation, out_found="false", out_hits="0")]
-    assert steps_of([operation]) == [Step(operation, label, True)]
+    empty = {"found": False, "results": []}
+    step = step_of(operation, {}, empty, ok=True, origin="model_tool", duration_ms=0)
+    assert (step.ok, step.label) == (True, label)
     assert (
         rule.support_of(
             [], text="An answer", calls=rule.derive(rows), citable=CITABLE, no_data=NO_DATA

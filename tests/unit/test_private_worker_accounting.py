@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import time
-from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import Any
 
@@ -19,8 +18,6 @@ from tests.unit.test_private_diagnostics import spans as spans  # real recording
 
 @pytest.fixture(autouse=True)
 def isolated(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(pass_context, "_current", ContextVar("test_pass", default=None))
-    monkeypatch.setattr(cost_accumulator, "_current", ContextVar("test_cost", default=None))
     monkeypatch.setattr(status, "_registry", status.WorkerStatusRegistry())
 
 
@@ -29,7 +26,7 @@ async def test_private_worker_wrapper_omits_root_span_and_registry_figures(
 ) -> None:
     tracer, exporter = spans
 
-    async def run() -> source_sync.PassResult:
+    async def run(**_: Any) -> source_sync.PassResult:
         with private_sync.scope():
             pass_context.note_failure(RuntimeError("private title"), "private address")
         return source_sync.PassResult(changed=10000)
@@ -140,7 +137,8 @@ def test_private_failures_never_increase_a_later_ordinary_pass_streak(
     monkeypatch.setattr(supervisor, "_publish_partial", lambda *args: None)
     monkeypatch.setattr(supervisor, "_publish_streak", lambda *args: published.append(args))
     monkeypatch.setattr(supervisor, "_finish_pass", lambda *args, **kwargs: None)
-    spec = SimpleNamespace(name=worker.WORKER)
+    # `needs_llm`: an ordinary pass's streak is published as 0 while the worker is held.
+    spec = SimpleNamespace(name=worker.WORKER, needs_llm=False)
     ctx = pass_context.PassContext(worker=worker.WORKER, private_work=True, count=17)
     streak = supervisor._after_pass(
         spec, None, ctx, supervisor.LoopState(), started=time.monotonic(), streak=0
@@ -156,7 +154,7 @@ def test_private_failures_never_increase_a_later_ordinary_pass_streak(
 async def test_private_worker_error_log_has_no_aggregate_count(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    async def run() -> source_sync.PassResult:
+    async def run(**_: Any) -> source_sync.PassResult:
         with private_sync.scope():
             pass_context.note_failure(RuntimeError("SYNC_FAILED"))
         return source_sync.PassResult(

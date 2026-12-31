@@ -86,6 +86,9 @@ class _Store:
     async def live_call_misses_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
         return []
 
+    async def live_registrations_for_path(self, org: str, ns: str, path: str) -> list[Any]:
+        return []
+
     async def live_files_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
         return [{"org": "o", "namespace": "n", "path": path, "version": 1, "tombstoned_at": None}]
 
@@ -187,8 +190,8 @@ async def test_a_file_deleted_in_a_round_reads_its_contract_rows_once_and_retire
     )
     async with RoundReads(store, "o", "n") as reads:
         stats = await tombstone_file(reads, "o", "n", path=path, embedding_model="m")
-        # a deleted path was never prefetched: one store read
-        assert store.reads == [("code_contract_facets", path)]
+        # a deleted path was never prefetched: one store read of each facet table
+        assert store.reads == [("code_test_facets", path), ("code_contract_facets", path)]
         assert stats.contracts_tombstoned == 2
     # the round wrote what it buffered when it closed, the contract rows before the file row
     tables = [t for t, _ in store.inserted]

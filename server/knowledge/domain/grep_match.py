@@ -51,6 +51,7 @@ class DocText:
     # The hidden passages the served text lists, as (first line, last line, reason) in
     # line order: a matching line inside one is labelled with its reason.
     hidden: tuple[tuple[int, int, str], ...] = ()
+    source_class: str = ""  # the document's, which its lines carry
 
 
 @dataclass(frozen=True)
@@ -62,6 +63,7 @@ class Found:
     before: tuple[str, ...]
     after: tuple[str, ...]
     hidden: str = ""  # the reason of the listed hidden passage the line lies in
+    source_class: str = ""  # the document's (`DocText.source_class`)
 
 
 @dataclass(frozen=True)
@@ -83,14 +85,14 @@ class Scanned:
 
 def build(pattern: str, mode: Mode, ignore_case: bool) -> GrepMatcher:
     """The matcher of a request; ValidationError (422, reason `bad_pattern`) naming what RE2
-    refused, or a literal holding a line break."""
+    refused, with its `refused` and `position`, or a literal holding a line break."""
     if mode == "literal" and ("\n" in pattern or "\r" in pattern):
         raise ValidationError(LINE_BREAK, reason="bad_pattern")
     source = re2.escape(pattern) if mode == "literal" else pattern
     try:
         rx = compile_caller_regex(source, case_sensitive=not ignore_case, match_only=True)
     except ValidationError as e:
-        raise ValidationError(e.message, reason="bad_pattern") from None
+        raise ValidationError(e.message, reason="bad_pattern", **e.extra) from None
     if mode == "literal" and not ignore_case:
         return GrepMatcher(
             rx,
@@ -209,6 +211,7 @@ def _document_lines(
                 tuple(_cut(lines[k], 0) for k in range(lo - 1, n - 1)),
                 tuple(_cut(lines[k], 0) for k in range(n, hi)),
                 _hidden_at(row.hidden, n),
+                row.source_class,
             )
         )
         shown = max(n, hi)

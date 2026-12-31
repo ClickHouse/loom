@@ -24,28 +24,61 @@ class _CH:
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
         if "session_summaries" in sql:
             return self.digests
+        # The chunks the caller admits at the page's positions (`_links_of`).
+        if "AS sha" in sql:
+            return []
 
         return [
-            {"session_id": "s", "chunk_index": 0, "content": "plain talk", "embedding_dim": 2},
-            {"session_id": "s", "chunk_index": 1, "content": "about the vault", "embedding_dim": 2},
             {
+                "namespace": "n",
                 "session_id": "s",
+                "import_user_id": "",
+                "chunk_index": 0,
+                "content": "plain talk",
+                "embedding_dim": 2,
+            },
+            {
+                "namespace": "n",
+                "session_id": "s",
+                "import_user_id": "",
+                "chunk_index": 1,
+                "content": "about the vault",
+                "embedding_dim": 2,
+            },
+            {
+                "namespace": "n",
+                "session_id": "s",
+                "import_user_id": "",
                 "chunk_index": 2,
                 "content": f"the key is {_KEY}",
                 "embedding_dim": 2,
             },
-            {"session_id": "s", "chunk_index": 3, "content": "plain words", "embedding_dim": 0},
+            {
+                "namespace": "n",
+                "session_id": "s",
+                "import_user_id": "",
+                "chunk_index": 3,
+                "content": "plain words",
+                "embedding_dim": 0,
+            },
         ]
 
 
 @pytest.fixture
-def evidence(monkeypatch: pytest.MonkeyPatch, no_blacklisted_values) -> list[list[dict[str, Any]]]:
-    async def _links(_ch: Any, **_k: Any) -> dict[tuple[str, int], list[str]]:
-        return {("s", 0): ["k"], ("s", 1): ["vault"], ("s", 2): [], ("s", 3): []}
+def evidence(
+    monkeypatch: pytest.MonkeyPatch, no_blacklisted_values: None, every_row_read: None
+) -> list[list[dict[str, Any]]]:
+    async def _links(_ch: Any, **_k: Any) -> dict[tuple[str, str, int, str, str], list[str]]:
+        return {
+            ("n", "s", 0, "", ""): ["k"],
+            ("n", "s", 1, "", ""): ["vault"],
+            ("n", "s", 2, "", ""): [],
+            ("n", "s", 3, "", ""): [],
+        }
 
-    async def _high_keys(_org: str, _ns: str, keys: Any, **_k: Any) -> set[str]:
+    async def _marks(_org: str, _ns: str, keys: Any, **_k: Any) -> memory_repo.EvidenceMarks:
         # `vault` had a high version; its current source is a plain fact.
-        return {"vault"} & set(keys)
+        return memory_repo.EvidenceMarks({"vault"} & set(keys), set(keys))
 
     from tests.unit.memory_store import seed_summary_sources
 
@@ -75,7 +108,7 @@ def evidence(monkeypatch: pytest.MonkeyPatch, no_blacklisted_values) -> list[lis
     seed_summary_sources(monkeypatch, digests)
     monkeypatch.setattr(evidence_transfer, "get_client", lambda: _CH(digests))
     monkeypatch.setattr(chunk_links, "chunk_memory_keys", _links)
-    monkeypatch.setattr(memory_repo, "high_keys", _high_keys)
+    monkeypatch.setattr(memory_repo, "evidence_marks", _marks)
     audits: list[list[dict[str, Any]]] = []
 
     async def _emit_many(_event: str, **kw: Any) -> None:

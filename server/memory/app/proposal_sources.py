@@ -1,10 +1,11 @@
 """Whether the source each listed proposal states can still be read by the caller.
 
 A proposal's `source_trace` is what its writer stated: a conversation, a reviewed
-learning, a run, two sessions compared, an imported document. Loom stores it and does
-not verify that the text came from it. For the rows of one page this module reads, once
-a kind, which of the stated references exist where the caller may read them, each kind
-through the function its own read op uses and inside the request's `(org, namespace)`.
+learning, a run, two sessions compared, an imported document, a memory of another
+namespace. Loom stores it and does not verify that the text came from it. For the rows
+of one page this module reads, once a kind, which of the stated references exist where
+the caller may read them, each kind through the function its own read op uses and inside
+the request's `(org, namespace)`, except a memory's, read in the namespace it names.
 
 A source that does not exist and one the caller may not read are one state,
 `unavailable`, which serves no reference. A kind whose read op refuses the caller is
@@ -17,12 +18,16 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 
+import server.memory.store as memory_repo
 from server.core import ch_params
+from server.identity.app.restricted_access import reads_named_namespace
 from server.identity.domain.read_scope import ReadFilters
-from server.knowledge.app import conversations, document_reads
+from server.knowledge.app import conversations, source_claims
+from server.knowledge.app.citations import MAX_NAMESPACES
 from server.knowledge.domain.assigned_source import is_copy_address
 from server.memory.api.models_proposals import ProposalSource
 from server.memory.app.learning_access import candidate_visible
+from server.memory.app.read_receipts import note_served_rows_aside
 from server.memory.domain.provenance import SourceState, classify_trace, settled_state
 from server.memory.store import learnings as learnings_repo
 from server.observability import degradations
@@ -40,7 +45,11 @@ async def _learnings(org: str, namespace: str, refs: list[str], scope: ReadFilte
     kinds: dict[str, str] = {}
     for part in ch_params.chunks(refs):
         kinds |= await learnings_repo.candidate_kinds(org, namespace, part)
-    visible = {kind: await candidate_visible(org, namespace, kind) for kind in set(kinds.values())}
+    # The proposals are listed either way; this picks whether a source reads `unavailable`.
+    visible = {
+        kind: await candidate_visible(org, namespace, kind, hides_answer=False)
+        for kind in set(kinds.values())
+    }
     return {candidate for candidate, kind in kinds.items() if visible[kind]}
 
 
@@ -68,13 +77,49 @@ async def _contrasts(org: str, namespace: str, refs: list[str], scope: ReadFilte
 
 
 async def _documents(org: str, namespace: str, refs: list[str], scope: ReadFilters) -> set[str]:
-    """The addresses that hold a live document of the namespace, which every read scope
-    reads. An assigned source's copy is admitted for one reader by its access list,
-    which a listing does not check: its address is not looked up."""
+    """The addresses that hold a live document of the namespace that `knowledge.get`
+    serves the caller: under the namespace or its derived shadow, the newest head the
+    request's label scope admits (`source_claims.served_document_heads`), less what a read
+    of the namespace withholds (`copy_freshness.served`). The read scope (`ReadFilters`)
+    narrows no document; the label scope does. An assigned source's copy is admitted for
+    one reader by its access list, which a listing does not check: its address is not
+    looked up. Each head found is noted on the run's record beside the reply's own rows
+    (`read_receipts.note_served_rows_aside`), so the record takes its set whatever the
+    reply notes."""
     found: set[str] = set()
     for part in ch_params.chunks([r for r in refs if not is_copy_address(r)]):
-        found |= set(await document_reads.document_heads(org, namespace, part))
+        heads = await source_claims.served_document_heads(org, namespace, part)
+        note_served_rows_aside(heads.values())
+        found |= set(heads)
     return found
+
+
+async def _memories(org: str, namespace: str, refs: list[str], scope: ReadFilters) -> set[str]:
+    """The `<namespace>/<key>` references whose key is undeleted in a namespace the caller
+    reads, under any agent, user and session its read scope reaches. Not the request's
+    namespace: the one each reference names, checked once and read in one bulk read,
+    every named namespace side by side. A page reads at most the citation check's
+    `MAX_NAMESPACES` namespaces, the first it names; a reference into any other is not
+    found."""
+    keys: dict[str, list[str]] = {}
+    for ref in refs:
+        named, _, key = ref.partition("/")
+        if named in keys or len(keys) < MAX_NAMESPACES:
+            keys.setdefault(named, []).append(key)
+
+    async def held(named: str, wanted: list[str]) -> set[str]:
+        if not await reads_named_namespace(
+            org, named, op="memory.proposals", transport="proposal_source"
+        ):
+            return set()
+        at = memory_repo.Identity(org=org, namespace=named, agent="*", user_id="*", session_id="*")
+        found: set[str] = set()
+        for part in ch_params.chunks(wanted):
+            rows = await memory_repo.get_many_by_keys(at, part, scope=scope)
+            found |= {f"{named}/{r.memory_key}" for r in rows}
+        return found
+
+    return set().union(*await asyncio.gather(*(held(n, k) for n, k in keys.items())))
 
 
 _Read = Callable[[str, str, list[str], ReadFilters], Awaitable[set[str]]]
@@ -85,6 +130,7 @@ _READS: dict[str, _Read] = {
     "run": _runs,
     "contrast": _contrasts,
     "document": _documents,
+    "memory": _memories,
 }
 
 

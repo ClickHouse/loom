@@ -6,14 +6,16 @@ file, retire one, dismiss draft cases, and read or record the results of its cas
   loom suites show finance --namespace team --out suite.json
   loom suites publish suite.json --namespace team
   loom suites publish suite.json --namespace team --apply
+  loom suites publish suite.json --namespace team --repin --apply
   loom suites retire finance --namespace team --apply
   loom suites drafts dismiss finance draft-3f9a1c0b7e42 --namespace team --apply
   loom suites results --key billing/refund-window --sha256 <hash> --namespace team
   loom suites submit results.json --namespace team --apply
+  loom suites decisions sample --namespace team --status
 
 A regression suite names the memory keys, key prefixes and documents it covers and the
-cases a change to them must not break. Every action needs the admin role on the
-namespace.
+cases a change to them must not break. `decisions label` needs the writer role on the
+namespace, and every other action the admin role.
 
 `list` prints one line a suite, as `knowledge.suites.list` lists them: its name, its
 revision, whether it is required, how many cases it holds, how many drafts wait, and
@@ -21,7 +23,9 @@ revision, whether it is required, how many cases it holds, how many drafts wait,
 
 `show` prints one suite as `knowledge.suites.get` reads it: who published the revision
 and when, what it covers, each case with its prompt, its expectation, its withdrawn
-statement and the runs and reports it was written from, and the drafts that wait.
+statement, the runs and reports it was written from and the evidence it pins, and the
+drafts that wait. A case whose pinned evidence changed since it was published is marked
+`drifted`: its results stop counting until a publish pins the current evidence.
 `--revision N` reads a past revision, without the drafts. `--out FILE` writes the file
 `publish` takes instead, readable by its owner alone: it holds the expectations an
 agent under test is graded against.
@@ -34,6 +38,17 @@ revision the file was made from, and 0 creates a suite. A suite that moved past 
 revision refuses the publish: read the new revision, merge, and publish again. A file
 without `source_uris` and `source_uri_prefixes` keeps the suite's documents, and one
 without `required` keeps its requirement.
+
+A case's `pins` name the evidence it rests on: a document by its address (`key`), a
+memory key (`key`) or an indexed file (`path`), each of the suite's namespace. A pin
+with an empty `revision` is stored at the item's current revision; one with the
+revision the suite stores is kept as stored. `--repin` empties every pin's `revision`
+and `digest` before the dry run or the send, so the publish pins the current
+evidence of every case and clears what drifted. A dry run counts a case whose stored
+pins the file sends with an empty revision as changed and marks it `re-pinned`: it does
+not read the items, and `--apply` publishes nothing when each is still at its stored
+revision and nothing else changed. A pin whose item is gone cannot be pinned again:
+remove it from the file, or remove its case.
 
 Without `--apply`, `publish` reads the suite and prints what the file adds to, removes
 from and changes in its current revision, and whether `--apply` would be refused. With
@@ -53,15 +68,21 @@ does first. A dismissed draft cannot be brought back. An agent files a draft wit
 `results` prints how the cases went for one content of a memory key (`--key`) or of a
 document (`--source-uri`), named by its hash (`--sha256`): the state, one line a case
 with its outcome, its kind, the outcome on the published state and what changed, who
-recorded the set and what produced it.
+recorded the set and what produced it. A drifted case is marked and left out of the
+passed, failed and unavailable counts.
 
 `submit` records how the cases went: the file is the body of
 `knowledge.suites.submit_results` without `org` and `namespace`, `-` for standard
 input. Without `--apply` it prints what the file would record and sends nothing. It
 exits 0 whatever state the set leaves: a job reads `.state` with `--json`.
 
+`decisions sample`, `decisions label` and `decisions report` draw a deployment decision
+stratum of the namespace, label its sampled items and report its figures against the
+decision quality gate (`loom suites decisions --help`).
+
 `--json` prints the operation's answer. Without `--apply`, `publish`, `retire`,
-`drafts dismiss` and `submit` print the body `--apply` would send instead.
+`drafts dismiss`, `submit` and the writes of `decisions` print the body `--apply` would
+send instead.
 
 Exit 0 when a read or a dry run was printed and when a write was taken, a publish of a
 file the suite already holds included. Exit 1 when the server refused the call or the
@@ -78,9 +99,9 @@ import json
 import os
 import re
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from loom import cli_output
 from loom.cli_apply import APPLY_HINT, add_apply_flags
@@ -89,6 +110,8 @@ from loom.cli_curator import _line, _plural, _session, _session_options
 from loom.cli_memory import _write_owner_only
 from loom.cli_proposals import _age
 from loom.cli_reports import _table
+
+_T = TypeVar("_T")
 
 LIST_OP = "knowledge.suites.list"
 GET_OP = "knowledge.suites.get"
@@ -107,8 +130,8 @@ _SELECTIONS = (
 )
 # The two selections a suite file may leave out: the suite then keeps its own.
 _DOCUMENT_LISTS = ("source_uris", "source_uri_prefixes")
-# The fields that make two cases differ. The origin is not one: the server keeps the
-# stored one.
+# The fields that make two cases differ, beside their pins (`_pins`). The origin is
+# not one: the server keeps the stored one.
 _COMPARED = ("kind", "prompt", "expectation", "withdrawn")
 # The drafts one `knowledge.suites.dismiss_drafts` call takes.
 _DISMISSED_AT_MOST = 200
@@ -122,15 +145,23 @@ class _Usage(Exception):
     """A usage error found before any request: the words after the action's name."""
 
 
-def _action(actions: Any, name: str, help: str) -> argparse.ArgumentParser:
-    """One action with the options every one takes, `--json` aside."""
+def _action(
+    actions: Any,
+    name: str,
+    help: str,
+    *,
+    description: str | None = __doc__,
+    namespace_help: str = "the namespace of the suites",
+) -> argparse.ArgumentParser:
+    """One action with the options every one takes, `--json` aside: `description` is the
+    text of its help, and `namespace_help` the help of its `--namespace`."""
     p: argparse.ArgumentParser = actions.add_parser(
         name,
         help=help,
-        description=__doc__,
+        description=description,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    p.add_argument("--namespace", required=True, metavar="NS", help="the namespace of the suites")
+    p.add_argument("--namespace", required=True, metavar="NS", help=namespace_help)
     _session_options(p)
     return p
 
@@ -163,6 +194,11 @@ def _publish_parser(actions: Any) -> None:
         actions, "publish", "publish a suite file as the next revision; a dry run without --apply"
     )
     p.add_argument("file", metavar="FILE", help="the suite file, or - for standard input")
+    p.add_argument(
+        "--repin",
+        action="store_true",
+        help="pin the current evidence: send every pin with an empty revision and digest",
+    )
     add_apply_flags(
         p, sends="publish the file", dry_run="print what the file would change, send nothing"
     )
@@ -229,7 +265,7 @@ def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "suites",
         help="list, read, publish and retire a namespace's regression suites, dismiss draft "
-        "cases, and read or record case results",
+        "cases, read or record case results, and draw, label and report on a decision sample",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -244,6 +280,10 @@ def add_parser(sub: Any) -> None:
     _drafts_parser(actions)
     _results_parser(actions)
     _submit_parser(actions)
+    # Imported here: the module takes its helpers from this one.
+    from loom import cli_suites_decisions
+
+    cli_suites_decisions.add_parser(actions)
 
 
 def _rows(value: object) -> list[Mapping[str, Any]]:
@@ -267,10 +307,11 @@ def _field(label: str, value: object) -> str:
 
 
 def _tally(answer: Mapping[str, Any]) -> str:
-    """The cases of a result set by their outcome."""
+    """The cases of a result set by their outcome, and the drifted ones when there are."""
+    drifted = f", {_line(answer['drifted'])} drifted" if answer.get("drifted") else ""
     return (
         f"{_line(answer.get('passed', 0))} passed, {_line(answer.get('failed', 0))} failed, "
-        f"{_line(answer.get('unavailable', 0))} unavailable"
+        f"{_line(answer.get('unavailable', 0))} unavailable{drifted}"
     )
 
 
@@ -307,17 +348,27 @@ def _origin(entry: Mapping[str, Any]) -> str:
     return f"run {_line(entry.get('namespace'))}/{_line(entry.get('run_id'))}"
 
 
+def _pin(pin: Mapping[str, Any]) -> str:
+    """A pinned item: its kind, its key or path, the revision and the start of the
+    digest it was pinned at."""
+    named = pin.get("path") if pin.get("kind") == "commit" else pin.get("key")
+    digest = str(pin.get("digest") or "")[:12]
+    return f"{_line(pin.get('kind'))} {_line(named or '')} @ {_line(pin.get('revision'))} {digest}"
+
+
 def _case_lines(case: Mapping[str, Any]) -> list[str]:
     """A case's prompt, then its expectation, its withdrawn statement and its origin,
-    each when the case holds one."""
+    each when the case holds one, then one line a pin."""
     held = {name: _line(case.get(name) or "") for name in ("prompt", "expectation", "withdrawn")}
     held["origin"] = "; ".join(_origin(entry) for entry in _rows(case.get("origin")))
-    return [f"      {name:<13}{text}" for name, text in held.items() if text or name == "prompt"]
+    lines = [f"      {name:<13}{text}" for name, text in held.items() if text or name == "prompt"]
+    return lines + [f"      {'pin':<13}{_pin(pin)}" for pin in _rows(case.get("pins"))]
 
 
 def render_show(suite: str, answer: Mapping[str, Any], *, drafts: bool) -> str:
     """One revision of a suite: who published it and when, each selection with its
-    entries, each case, and with `drafts` the drafts that wait."""
+    entries, each case marked when its pinned evidence drifted, and with `drafts` the
+    drafts that wait."""
     required = "required" if answer.get("required") else "not required"
     at = answer.get("written_at")
     lines = [
@@ -329,9 +380,12 @@ def render_show(suite: str, answer: Mapping[str, Any], *, drafts: bool) -> str:
         names = _names(answer.get(field))
         lines += [_field(label, len(names)), *(f"    {_line(name)}" for name in names)]
     cases = _rows(answer.get("cases"))
-    lines.append(_field("cases", len(cases)))
+    drifted = set(_names(answer.get("drifted")))
+    count = f"{len(cases)}, {len(drifted)} drifted" if drifted else len(cases)
+    lines.append(_field("cases", count))
     for case in cases:
-        lines.append(f"    {_line(case.get('case_id'))}  {_line(case.get('kind'))}")
+        mark = "  drifted" if case.get("case_id") in drifted else ""
+        lines.append(f"    {_line(case.get('case_id'))}  {_line(case.get('kind'))}{mark}")
         lines += _case_lines(case)
     waiting = _rows(answer.get("drafts")) if drafts else []
     if drafts:
@@ -436,20 +490,46 @@ def _selection_diff(label: str, held: Sequence[str], sent: object) -> tuple[list
     return [_field(label, f"{len(added)} added, {len(removed)} removed"), *_marked(marks)], True
 
 
+def _pins(case: Mapping[str, Any]) -> dict[tuple[str, str, str], str]:
+    """A case's pins: the revision each names, by kind, key and path."""
+    return {
+        (str(pin.get("kind") or ""), str(pin.get("key") or ""), str(pin.get("path") or "")): str(
+            pin.get("revision") or ""
+        )
+        for pin in _rows(case.get("pins"))
+    }
+
+
+def _repinned(held: Mapping[str, Any], sent: Mapping[str, Any]) -> bool:
+    """Whether the file sends a pin the case stores with an empty revision: the publish
+    stores the item's current revision, which a dry run does not read."""
+    before = _pins(held)
+    return any(not revision and before.get(item) for item, revision in _pins(sent).items())
+
+
 def _same_case(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
-    """Whether two cases ask and expect the same, a field one lacks reading as empty."""
-    return all((a.get(name) or "") == (b.get(name) or "") for name in _COMPARED)
+    """Whether two cases ask and expect the same, a field one lacks reading as empty,
+    and pin the same items at the same revisions. A pin sent with an empty revision is
+    a change: the item may have a new revision with the same digest, which is no drift."""
+    same = all((a.get(name) or "") == (b.get(name) or "") for name in _COMPARED)
+    return same and _pins(a) == _pins(b)
 
 
 def _cases_diff(
-    held: Sequence[Mapping[str, Any]], sent: Sequence[Mapping[str, Any]], drafts: set[str]
+    held: Sequence[Mapping[str, Any]],
+    sent: Sequence[Mapping[str, Any]],
+    drafts: set[str],
+    drifted: set[str],
 ) -> tuple[list[str], bool]:
     """The block of the cases, by id, and whether the file changes them. An added case
-    under the id of one of `drafts` takes that waiting draft."""
+    under the id of one of `drafts` takes that waiting draft; a changed case of
+    `drifted` (the cases whose pinned evidence changed) is marked, and so is one whose
+    stored pins the file sends with an empty revision."""
     before = {str(case.get("case_id")): case for case in held}
     after = {str(case.get("case_id")): case for case in sent}
     added, removed = after.keys() - before.keys(), before.keys() - after.keys()
     changed = {i for i in after.keys() & before.keys() if not _same_case(before[i], after[i])}
+    repinned = {i for i in changed if _repinned(before[i], after[i])}
     if not (added or removed or changed):
         return [_field("cases", f"{len(before)}, no change")], False
     marks = {
@@ -460,7 +540,15 @@ def _cases_diff(
     counts = f"{len(added)} added, {len(removed)} removed, {len(changed)} changed"
     return [
         _field("cases", f"{len(before)} -> {len(after)}: {counts}"),
-        *_marked(marks, dict.fromkeys(added & drafts, " (a waiting draft)")),
+        *_marked(
+            marks,
+            {
+                **dict.fromkeys(changed & drifted, " (drifted)"),
+                **dict.fromkeys(repinned - drifted, " (re-pinned)"),
+                **dict.fromkeys(repinned & drifted, " (drifted, re-pinned)"),
+                **dict.fromkeys(added & drafts, " (a waiting draft)"),
+            },
+        ),
     ], True
 
 
@@ -485,12 +573,13 @@ def render_would_publish(
     exists = bool(read.get("found"))
     current = read.get("revision", 0) if exists else 0
     drafts = {str(draft.get("case_id")) for draft in _rows(read.get("drafts"))}
+    drifted = set(_names(read.get("drifted")))
     blocks = [
         *(
             _selection_diff(label, _names(read.get(field)), body.get(field))
             for field, label, _ in _SELECTIONS
         ),
-        _cases_diff(_rows(read.get("cases")), _rows(body["cases"]), drafts),
+        _cases_diff(_rows(read.get("cases")), _rows(body["cases"]), drafts, drifted),
         _required_diff(bool(read.get("required")), body.get("required")),
     ]
     if exists and not any(changed for _, changed in blocks):
@@ -526,7 +615,8 @@ def _retire_body(suite: str, read: Mapping[str, Any]) -> dict[str, Any]:
 
 def render_results(namespace: str, target: str, answer: Mapping[str, Any]) -> str:
     """The newest result set for one content: the suite, its revision and the state, one
-    line a case, then what produced the set, who recorded it and the earlier sets."""
+    line a case marked when it drifted, then what produced the set, who recorded it and
+    the earlier sets."""
     if not answer.get("covered"):
         return f"no suite of {_line(namespace)} covers {target}"
     revision = _line(answer.get("revision", 0))
@@ -542,6 +632,7 @@ def render_results(namespace: str, target: str, answer: Mapping[str, Any]) -> st
             _line(case.get("kind")),
             f"baseline {_line(case.get('baseline') or '-')}",
             _line(case.get("change")),
+            "drifted" if case.get("drifted") else "",
         )
         for case in _rows(answer.get("cases"))
     ]
@@ -581,17 +672,24 @@ def render_would_record(body: Mapping[str, Any]) -> list[str]:
     ]
 
 
+def _in_session(
+    args: argparse.Namespace, base_url: str | None, go: Callable[[Any], Awaitable[_T]]
+) -> _T:
+    """What `go` returns, its calls made on `--namespace` in one stored session."""
+
+    async def run() -> _T:
+        async with _session(args, base_url) as agent:
+            return await go(agent)
+
+    return asyncio.run(run())
+
+
 def _ask(
     args: argparse.Namespace, base_url: str | None, op: str, body: Mapping[str, Any]
 ) -> dict[str, Any]:
     """The answer of one call of `op` on `--namespace` with the stored session."""
-
-    async def go() -> dict[str, Any]:
-        async with _session(args, base_url) as agent:
-            answer: dict[str, Any] = await agent.call(op, body)
-            return answer
-
-    return asyncio.run(go())
+    answer: dict[str, Any] = _in_session(args, base_url, lambda agent: agent.call(op, body))
+    return answer
 
 
 def _printed(args: argparse.Namespace, answer: Mapping[str, Any], lines: Sequence[str]) -> int:
@@ -619,6 +717,8 @@ def _would_send(body: Mapping[str, Any]) -> int:
 
 def _said(args: argparse.Namespace) -> str:
     """The action as it is typed after `loom suites`."""
+    if args.action == "decisions":
+        return f"decisions {args.decisions_action}"
     return "drafts dismiss" if args.action == "drafts" else str(args.action)
 
 
@@ -674,8 +774,22 @@ def _show(args: argparse.Namespace, base_url: str | None) -> int:
     return _printed(args, answer, lines)
 
 
+def repinned(body: Mapping[str, Any]) -> dict[str, Any]:
+    """The suite file with every pin's revision and digest empty: its publish pins each
+    item's current revision."""
+    cases = [
+        {**case, "pins": [{**pin, "revision": "", "digest": ""} for pin in pins]}
+        if (pins := _rows(case.get("pins")))
+        else case
+        for case in body["cases"]
+    ]
+    return {**body, "cases": cases}
+
+
 def _publish(args: argparse.Namespace, base_url: str | None) -> int:
     body = _suite_file(args.file)
+    if args.repin:
+        body = repinned(body)
     if args.dry_run and args.json:
         return _would_send(body)
     if args.dry_run:
@@ -851,8 +965,12 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom suites <action>`. A file, an `--out` or a list of ids the command
     cannot use is exit 2 before any request; a request that fails raises, as every
     command's does."""
+    # Imported here: the module takes its helpers from this one.
+    from loom import cli_suites_decisions
+
+    runners = {**_RUNNERS, "decisions": cli_suites_decisions.run}
     try:
-        return _RUNNERS[args.action](args, base_url)
+        return runners[args.action](args, base_url)
     except _Usage as e:
         print(f"loom suites {_said(args)}: {e}", file=sys.stderr)
         return 2

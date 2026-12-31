@@ -202,7 +202,7 @@ def _claims(monkeypatch: pytest.MonkeyPatch, publish: Any) -> list[Any]:
     monkeypatch.setattr(pg_memory, "release", release)
     monkeypatch.setattr(pg_memory, "hold_back", release)
     monkeypatch.setattr(app, "_publish_marked", publish)
-    claim = {"org": "o", "attempts": 0, "taken_over": False, "isolate": False}
+    claim = {"org": "o", "attempts": 0, "taken_over": False, "isolate": False, "undecoded": None}
     return [
         SimpleNamespace(
             **claim, namespace=ns, seq=i, suspect=suspect, deadline=time.monotonic() + 30
@@ -532,10 +532,12 @@ def _args(*argv: str) -> argparse.Namespace:
     return p.parse_args(["drain", "--out", "x.json", *argv])
 
 
-def test_the_gate_shape_is_the_default() -> None:
+def test_the_gate_shape_is_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
     args = _args()
     assert (args.backlog, args.namespaces, args.updates) == (20_000, 500, False)
     assert (args.batch_rows, args.interval, args.lanes, args.max_seconds) == (None,) * 3 + (3600,)
+    interval = type(settings).model_fields["pg_publish_interval_ms"].default
+    monkeypatch.setattr(settings, "pg_publish_interval_ms", interval)  # the module's is 250
     assert drain.delivery_settings()["defaults"]
 
 

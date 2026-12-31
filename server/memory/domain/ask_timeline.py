@@ -18,6 +18,8 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 from typing import Any
 
+from server.memory.domain.prompt_fence import printed_key
+
 _MAX_ROWS = 24
 
 
@@ -84,7 +86,9 @@ def timeline_block(
     max_rows: int = _MAX_ROWS,
 ) -> tuple[str, int]:
     """Render the timeline. Returns ``(block, dated_rows)``; an empty block
-    when no memory in the window carries a date."""
+    when no memory in the window carries a date. A key stands outside every fence and
+    prints by the fence's label rule (`prompt_fence.printed_key`), as the window below
+    prints it."""
 
     dated: list[tuple[date, Any]] = []
     undated: list[Any] = []
@@ -98,7 +102,7 @@ def timeline_block(
     prev: date | None = None
     for d, m in dated[:max_rows]:
         delta = (now - d).days
-        key = str(getattr(m, "memory_key", "") or "")
+        key = printed_key(str(getattr(m, "memory_key", "") or ""))
         conf = getattr(m, "temporal_confidence", None)
         pin = ""
         if isinstance(conf, (int, float)) and 0 < float(conf) < 0.7:
@@ -116,7 +120,8 @@ def timeline_block(
     if len(dated) > max_rows:
         lines.append(f"- … {len(dated) - max_rows} more dated memories not listed")
     if undated:
-        keys = ", ".join(f"[{getattr(m, 'memory_key', '')}]" for m in undated[:8])
+        stored = (getattr(m, "memory_key", "") for m in undated[:8])
+        keys = ", ".join(f"[{printed_key(k)}]" for k in stored)
         more = f" and {len(undated) - 8} more" if len(undated) > 8 else ""
         lines.append(f"- undated: {keys}{more}")
     return "\n".join(lines), len(dated)

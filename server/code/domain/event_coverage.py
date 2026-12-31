@@ -18,7 +18,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from server.code.domain.index.remote import parse_remote, repo_tag
+from server.code.domain.index.remote import AmbiguousHost, entry_tag, parse_remote
 from server.code.domain.index.repos import RepoConfig
 from server.settings import settings
 
@@ -137,7 +137,7 @@ def coverage_cause(cfg: RepoConfig | None, *, has_head: bool) -> CoverageCause:
     if cfg.source != "registry" and not has_head:
         return "awaiting_first_index"
     if cfg.pr_source != "github":
-        return "forge_merged_only"  # a Forgejo host: merged PRs, no issues
+        return "forge_merged_only"  # a Forgejo host or git history: merged PRs, no issues
     if not cfg.github_token:
         # A self-service entry takes only the token given when it was added, never
         # LOOM_CODE_GITHUB_TOKEN, so telling the operator to set that would change nothing.
@@ -149,12 +149,14 @@ def coverage_cause(cfg: RepoConfig | None, *, has_head: bool) -> CoverageCause:
 
 def forge_host(cfg: RepoConfig) -> str:
     """The host of the entry's remote, read as `RepoConfig.provider` reads it; '' when
-    neither the remote nor the repository parses."""
+    the parser reads a host from neither the remote nor the repository."""
     for value in (cfg.git_remote, cfg.repo):
         if not value:
             continue
         try:
             return parse_remote(value).host
+        except AmbiguousHost as refused:
+            return refused.host
         except ValueError:
             pass
     return ""
@@ -163,7 +165,7 @@ def forge_host(cfg: RepoConfig) -> str:
 def display_repo(cfg: RepoConfig) -> str:
     """The repository as coverage names it: `github.com/o/r`, or `cfg.repo`, which keeps
     the host of any other forge. Never `cfg.label`, which is org/namespace."""
-    return f"github.com/{cfg.repo}" if cfg.provider == "github" else cfg.repo
+    return f"github.com/{cfg.remote_repo}" if cfg.provider == "github" else cfg.repo
 
 
 def fix_text(cov: EventCoverage) -> str:
@@ -197,11 +199,11 @@ def gap_of(cov: EventCoverage) -> OutOfDateGap | None:
 def coverage_for(cfg: RepoConfig | None, cause: CoverageCause, *, tag: str = "") -> EventCoverage:
     """The coverage of the entry `cfg` for `cause`, as a surface that serves one entry to a
     caller who may read it shows it: `{host}` reads the entry's own forge host. `tag` is
-    the `repo:` tag the caller asked about, derived from the entry's remote when not
+    the `repo:` tag the caller asked about, the entry's own (`entry_tag`) when not
     given. None: the repository is not indexed here and `tag` is all that is known of it."""
     repo = display_repo(cfg) if cfg else ""
     if cfg and not tag:
-        tag = repo_tag(cfg.git_remote or cfg.repo)
+        tag = entry_tag(cfg.git_remote, cfg.repo)
     if not cause:
         return EventCoverage(repo=repo, repo_tag=tag, state="on", line="on")
     text = CAUSES[cause]

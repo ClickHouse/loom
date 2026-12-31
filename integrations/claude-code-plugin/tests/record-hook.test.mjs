@@ -17,18 +17,24 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertMode, hostEnv, withTmpdir } from "./host-env.mjs";
-import { removeSandbox } from "./hook-sandbox.mjs";
-import { RECORDERS, WAITED, mergedAnswer } from "../hooks/loom-record.mjs";
+import { UNHURRIED, removeSandbox } from "./hook-sandbox.mjs";
+import { PROMPT_HOOK_ANSWER_MS, RECORDERS, WAITED, mergedAnswer, waitedScripts } from "../hooks/loom-record.mjs";
 import { codeStashPath } from "../lib/after-tool.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
+import { noteConnectionRun, noteDerivationRefused } from "../lib/run-citation.mjs";
 import { readRunState, recalledStashPath, writeRunBegun } from "../lib/run-hook.mjs";
 import { appendChecks } from "../lib/run-checks.mjs";
+import { likelyUsed, noteServed } from "../lib/likely-used.mjs";
+import { readLog } from "../lib/session-log.mjs";
 import { venvPython } from "../lib/test-gate.mjs";
 import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
+import { takeLease } from "../lib/cursor-lease.mjs";
+import { noticesPath, readNotices } from "../lib/save-report.mjs";
 import { JOURNAL_MAX_CHARS, appendTurn, journalPath } from "../lib/turn-journal.mjs";
 import { durablePath, readDurable, writeDurable } from "../lib/durable-state.mjs";
 import { OFF_GOAL, offAllows } from "../lib/off-record-gate.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
+import { addShown, shown } from "../lib/shown-records.mjs";
 import { agentLine, confirmationText } from "../lib/session-switches.mjs";
 import { writeRecording } from "../lib/recording.mjs";
 import { askedDecisionsNotice } from "../lib/asked-decisions.mjs";
@@ -67,7 +73,7 @@ async function heldLoom({ replies = {}, now = [], refuse = () => null } = {}) {
       const op = String(req.url).replace("/v1/", "");
       if (op === "working_memory.set") notes.push(JSON.parse(sent).content);
       ops.push(op);
-      bodies.push({ op, raw: sent });
+      bodies.push({ op, raw: sent, headers: req.headers });
       const refusal = refuse(op, sent);
       if (refusal) {
         // A refusal may come late (`delayMs`).
@@ -574,14 +580,16 @@ test("a copy that dies before it records leaves its job file and no cursor, and 
     const r = await runHook("Stop", box, loom.url, { ...dyingCopy(box), LOOM_NAMESPACE_HEALTH: "off" });
     assert.deepEqual(r, { code: 0, stdout: "", stderr: "" });
     // The job file and nothing else: no cursor was written, so the next Stop
-    // starts from the same turns. The run's live-state marker is the hook's
-    // own write, made before the copy starts.
-    const left = fs.readdirSync(box.tmp).filter((name) => !name.startsWith("loom-run-progress-"));
+    // starts from the same turns. The run's live-state marker and the
+    // suggestion count's state are the hook's own writes.
+    const own = /^loom-(?:run-progress|suggest)-/;
+    const left = fs.readdirSync(box.tmp).filter((name) => !own.test(name));
     assert.equal(left.length, 1, String(left));
     assert.match(left[0], /^loom-record-Stop-\d{13}-\d+\.json$/);
     const job = path.join(box.tmp, left[0]);
     assertMode(job, 0o600);
-    assert.deepEqual(loom.ops, []);
+    // The hook's own suggestion count; the dead copy sent nothing.
+    assert.deepEqual(loom.ops, ["memory.suggestions"]);
     // The replay skills/loom-status/reference.md names for such a file.
     const replay = await runLauncher(["Stop", "-", job], env(box, loom.url));
     assert.deepEqual(replay, { code: 0, stdout: "", stderr: "" });
@@ -603,6 +611,88 @@ test("one Stop hand-off carries every recording script's write", async () => {
     assert.deepEqual(r, { code: 0, stdout: "", stderr: "" });
     await arrived(loom, ["observe.crystallize", "cost.record_turns", "working_memory.set", "conversation.append"]);
   } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a Stop's writes cite the run the session's connection reads under, and none with the run ledger off", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    writeRunBegun(SESSION, `cc-${SESSION}`, { tmp: box.tmp });
+    noteConnectionRun(SESSION, `cc-${SESSION}`, { tmp: box.tmp });
+    await runHook("Stop", box, loom.url, { LOOM_NAMESPACE_HEALTH: "off" });
+    const ops = ["observe.crystallize", "working_memory.set", "conversation.append"];
+    await arrived(loom, ops);
+    await quiet(box);
+    for (const op of ops) {
+      const sent = loom.bodies.filter((b) => b.op === op).map((b) => JSON.parse(b.raw));
+      assert.ok(sent.length > 0, op);
+      for (const body of sent) assert.equal(body.derived_from_run, `cc-${SESSION}`, op);
+    }
+    // With the run ledger off the same writes cite none.
+    const off = sandbox();
+    const before = loom.bodies.length;
+    try {
+      writeRunBegun(SESSION, `cc-${SESSION}`, { tmp: off.tmp });
+      noteConnectionRun(SESSION, `cc-${SESSION}`, { tmp: off.tmp });
+      await runHook("Stop", off, loom.url, { LOOM_NAMESPACE_HEALTH: "off", LOOM_RUN_LEDGER: "off" });
+      await until(() => ops.every((op) => loom.bodies.slice(before).some((b) => b.op === op)));
+      await quiet(off);
+      const later = loom.bodies.slice(before).filter((b) => ops.includes(b.op));
+      assert.ok(later.length >= ops.length);
+      for (const b of later) assert.equal("derived_from_run" in JSON.parse(b.raw), false, b.op);
+    } finally {
+      await removeSandbox(off);
+    }
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a prompt's memory recall reads under the run the session's writes cite", async () => {
+  const box = sandbox();
+  indexed(box);
+  const loom = await heldLoom({ replies: { "context.pack": PACK } });
+  loom.release();
+  try {
+    writeRunBegun(SESSION, `cc-${SESSION}`, { tmp: box.tmp });
+    noteConnectionRun(SESSION, `cc-${SESSION}`, { tmp: box.tmp });
+    const r = await prompt(box, loom.url, PROMPT.prompt, POINTERS);
+    assert.equal(r.code, 0, r.stderr);
+    await arrived(loom, ["context.pack"]);
+    const read = loom.bodies.find((b) => b.op === "context.pack");
+    // The run label files what the recall served under the run, so a write citing it is labelled from it.
+    assert.equal(read.headers["x-loom-run-id"], `cc-${SESSION}`);
+    await quiet(box);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("the first prompt's recall is read before the copy that begins the run is started, so it labels no write", async () => {
+  const box = sandbox();
+  indexed(box);
+  const loom = await heldLoom({ replies: { "context.pack": PACK, "run.begin": { run_id: `cc-${SESSION}` } } });
+  loom.release();
+  const copy = heldCopy(box);
+  try {
+    const r = await prompt(box, loom.url, PROMPT.prompt, { ...POINTERS, ...copy.env });
+    assert.equal(r.code, 0, r.stderr);
+    // The hook is back with the recall's answer and its copy has asked nothing: the read went
+    // under the run's id before any begin, and the server records a read only once a run began.
+    await arrived(loom, ["context.pack"]);
+    assert.equal(loom.bodies.find((b) => b.op === "context.pack").headers["x-loom-run-id"], `cc-${SESSION}`);
+    assert.equal(loom.ops.includes("run.begin"), false);
+    copy.go();
+    await arrived(loom, ["run.begin"]);
+    await quiet(box);
+  } finally {
+    copy.go();
     await loom.close();
     await removeSandbox(box);
   }
@@ -713,8 +803,127 @@ test("mergedAnswer: the gates that hold a stop as one block, each reason on its 
   assert.equal(mergedAnswer("Stop", [null, undefined, null]), null);
 });
 
+test("a brief follows the switch line and the whole stays within PRIMER_TEXT_MAX when a script answers 20,000 characters", async () => {
+  const { PRIMER_TEXT_MAX } = await import("../lib/session-start.mjs");
+  const answer = (text) => ({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: text } });
+  const block = (id, text) => `<loom-recalled-data id="${id}">\n${text}\n</loom-recalled-data id="${id}">`;
+  const brief = `Loom workstream brief work/x (revision 2, saved 1 minute ago).\n${block("b", "Goal: ship x")}`;
+  const switched = { person: "Loom: this session continues x.", agent: "", briefs: [brief] };
+  const big = answer(block("r", "r".repeat(20_000)));
+  const small = answer("Loom recall for this prompt: one line.");
+  const context = (answers) =>
+    mergedAnswer("UserPromptSubmit", answers, switched, { maxBytes: PRIMER_TEXT_MAX }).hookSpecificOutput
+      .additionalContext;
+  // Whole contexts go from the last, never cut inside one.
+  assert.equal(context([small, big]), [switched.person, brief, small.hookSpecificOutput.additionalContext].join("\n"));
+  assert.equal(context([big, small]), [switched.person, brief].join("\n"));
+  assert.equal(
+    mergedAnswer("UserPromptSubmit", [big], switched, { maxBytes: PRIMER_TEXT_MAX }).systemMessage,
+    switched.person,
+  );
+});
+
+// Fails when the limit counts characters: Codex keeps hook text inline by its bytes, and
+// a context of two-byte characters can be within the limit's characters and past its bytes.
+test("a brief's limit counts UTF-8 bytes, not characters", async () => {
+  const { PRIMER_TEXT_MAX } = await import("../lib/session-start.mjs");
+  const answer = (text) => ({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: text } });
+  const switched = { person: "Loom: this session continues x.", agent: "", briefs: ["Loom workstream brief work/x."] };
+  const wide = "é".repeat(6_000);
+  assert.ok(wide.length < PRIMER_TEXT_MAX && Buffer.byteLength(wide) > PRIMER_TEXT_MAX);
+  const merged = mergedAnswer("UserPromptSubmit", [answer(wide)], switched, { maxBytes: PRIMER_TEXT_MAX });
+  assert.equal(merged.hookSpecificOutput.additionalContext, [switched.person, ...switched.briefs].join("\n"));
+});
+
+test("without a brief no script context is dropped", () => {
+  const answer = (text) => ({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: text } });
+  const big = "r".repeat(20_000);
+  assert.equal(
+    mergedAnswer("UserPromptSubmit", [answer(big)], { person: "Loom: x.", agent: "" }).hookSpecificOutput
+      .additionalContext,
+    `Loom: x.\n${big}`,
+  );
+});
+
+test("beside a brief a script's context is counted as it is printed, with its escapes", async () => {
+  const { PRIMER_TEXT_MAX } = await import("../lib/session-start.mjs");
+  const answer = (text) => ({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: text } });
+  const switched = { person: "Loom: this session continues x.", agent: "", briefs: ["Loom workstream brief work/x."] };
+  const lead = [switched.person, ...switched.briefs].join("\n");
+  const context = (text, lines = switched) =>
+    mergedAnswer("UserPromptSubmit", [answer(text)], lines, { maxBytes: PRIMER_TEXT_MAX }).hookSpecificOutput
+      .additionalContext;
+  // What is left for the scripts' contexts after the lead and its line end.
+  const room = PRIMER_TEXT_MAX - lead.length - 1;
+  assert.equal(context("r".repeat(room)), `${lead}\n${"r".repeat(room)}`);
+  // As long as built, five characters longer as printed: it goes whole.
+  assert.equal(context(`\u202e${"r".repeat(room - 1)}`), lead);
+  // One that fills the room as printed stays, its mark as an escape.
+  assert.equal(context(`\u202e${"r".repeat(room - 6)}`), `${lead}\n\\u202e${"r".repeat(room - 6)}`);
+  // The lead is counted as printed too: a mark in the brief takes five characters of the room.
+  const marked = { ...switched, briefs: ["Loom workstream brief work/x\u202e"] };
+  assert.equal(context("r".repeat(room), marked), lead.replace(/\.$/, "\\u202e"));
+  assert.equal(context("r".repeat(room - 5), marked), `${lead.replace(/\.$/, "\\u202e")}\n${"r".repeat(room - 5)}`);
+});
+
 /** The install option that turns the prompt's code pointers on. */
 const POINTERS = { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" };
+
+test("a prompt's hook prints a recalled memory with what is not drawn escaped", async () => {
+  const box = sandbox();
+  indexed(box);
+  const rendered = "- use the unit suite \u202e\u{e0049} kept";
+  const pack = { ...PACK, blocks: [{ ...PACK.blocks[0], rendered }] };
+  const loom = await heldLoom({
+    replies: { "code.search": SEARCH, "context.pack": pack },
+    now: ["code.search", "context.pack"],
+  });
+  try {
+    const r = await runLauncher(
+      ["UserPromptSubmit"],
+      env(box, loom.url, POINTERS),
+      payload("UserPromptSubmit", box, PROMPT),
+    );
+    assert.equal(r.code, 0);
+    assert.equal(r.stderr, "");
+    const { additionalContext } = JSON.parse(r.stdout).hookSpecificOutput;
+    assert.ok(additionalContext.includes("- use the unit suite \\u202e\\udb40\\udc49 kept"), additionalContext);
+    assert.doesNotMatch(additionalContext, /[\u202e\u{e0049}]/u);
+    loom.release();
+    assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a no-recall prompt is heard and not searched", async () => {
+  // Its words reach the topic gate, so the prompt after it on the same subject is a follow-up.
+  const box = sandbox();
+  const loom = await heldLoom({ replies: { "context.pack": PACK } });
+  loom.release();
+  const packs = () => loom.ops.filter((op) => op === "context.pack").length;
+  const ask = async (prompt) => {
+    const mode = { LOOM_PROMPT_RECALL: "topic" };
+    const r = await runLauncher(
+      ["UserPromptSubmit"],
+      env(box, loom.url, mode),
+      payload("UserPromptSubmit", box, { prompt }),
+    );
+    assert.equal(r.code, 0, r.stderr);
+    return packs();
+  };
+  try {
+    assert.equal(await ask("why does the login test fail on the second attempt?"), 1);
+    assert.equal(await ask("loom: no-recall\nUnrelated: the billing export drops cents"), 1);
+    assert.equal(await ask("Next: the billing export drops cents"), 1);
+    assert.equal(await ask("Unrelated: avatars"), 2);
+    assert.ok(await quiet(box));
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
 
 test("a prompt's hook prints what both lookups found and waits for neither the run's open nor the audit", async () => {
   const box = sandbox();
@@ -832,6 +1041,35 @@ test("after a shell command one hook prints the file's memory and its test line,
       loom.ops.slice(quietFrom).filter((op) => op !== "observe.record"),
       [],
     );
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("after a loom_op call the hook compares a code answer with the checkout, and starts nothing for a memory op", async () => {
+  const box = sandbox();
+  changedCheckout(box);
+  indexed(box);
+  const loom = await heldLoom();
+  loom.release();
+  const commit = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: box.cwd }).toString().trim();
+  const answer = { as_of: { commit }, citations: [{ path: "src/app.py", line: 1 }] };
+  const call = (op) => ({
+    tool_name: `${LOOM_TOOL}loom_op`,
+    tool_input: { op, arguments: {} },
+    tool_response: { structuredContent: answer },
+  });
+  const run = (op) => runLauncher(["PostToolUse"], env(box, loom.url), payload("PostToolUse", box, call(op)));
+  const started = (op) => waitedScripts("PostToolUse", call(op), { LOOM_MODE: "both" });
+  try {
+    assert.deepEqual(started("code.verify_citations"), ["loom-mentor-hint", "loom-code-note"]);
+    assert.deepEqual(started("memory.search"), ["loom-mentor-hint"]);
+    const cited = await run("code.verify_citations");
+    assert.equal(cited.stderr, "");
+    assert.match(context(cited), /^Loom: the lines for src\/app\.py are from the indexed commit; [^\n]*$/);
+    assert.deepEqual(await run("memory.search"), { code: 0, stdout: "", stderr: "" });
+    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
   } finally {
     await loom.close();
     await removeSandbox(box);
@@ -1531,7 +1769,8 @@ test("where no copy asked, the first Stop asks and later ones pass", async () =>
   try {
     assert.match(JSON.parse((await stop()).stdout).reason, /exact_key_store/);
     assert.deepEqual(await stop(), { code: 0, stdout: "", stderr: "" });
-    assert.deepEqual(loom.ops, ["namespace.audit"]);
+    // The suggestion count, which no prompt read either, is asked once too.
+    assert.deepEqual([...loom.ops].sort(), ["memory.suggestions", "namespace.audit"]);
   } finally {
     await loom.close();
     await removeSandbox(box);
@@ -1550,17 +1789,18 @@ test("a Stop asks in place when the prompt's copy asked long ago and left no ver
       { script: HEALTH },
     );
   const asked = (ago) => writeJsonFile(sessionStatePath("nshealth", SESSION, { tmp: box.tmp }), { asked_at: ago });
+  const audits = () => loom.ops.filter((op) => op === "namespace.audit");
   try {
     // Past the 8 s bound, inside twice that: a copy that looked the checkout up
     // before a slow request can still be at work, and is not asked over.
     asked(Date.now() - 9000);
     assert.deepEqual(await stop(), { code: 0, stdout: "", stderr: "" });
-    assert.deepEqual(loom.ops, []);
+    assert.deepEqual(audits(), []);
     // A copy killed between its ask and its answer leaves this behind.
     asked(Date.now() - 60000);
     assert.match(JSON.parse((await stop()).stdout).reason, /exact_key_store/);
     assert.deepEqual(await stop(), { code: 0, stdout: "", stderr: "" });
-    assert.deepEqual(loom.ops, ["namespace.audit"]);
+    assert.deepEqual(audits(), ["namespace.audit"]);
   } finally {
     await loom.close();
     await removeSandbox(box);
@@ -2144,9 +2384,10 @@ test("an off prompt's copy replayed after the session is back on journals nothin
   }
 });
 
-test("an off PreCompact runs nothing", async () => {
+test("a compaction off the record clears shown records and sends nothing", async () => {
   const box = sandbox();
   offRecord(box);
+  withTmpdir(box.tmp, () => addShown(SESSION, "", ["memory:n/k"]));
   const loom = await heldLoom();
   loom.release();
   try {
@@ -2155,6 +2396,10 @@ test("an off PreCompact runs nothing", async () => {
     await quiet(box);
     assert.deepEqual(loom.ops, []);
     assert.equal(fs.existsSync(sessionStatePath("wm", SESSION, { tmp: box.tmp })), false);
+    assert.deepEqual(
+      withTmpdir(box.tmp, () => shown(SESSION)),
+      [],
+    );
   } finally {
     await loom.close();
     await removeSandbox(box);
@@ -2424,7 +2669,8 @@ test("a test run in code mode is reported at once with its check, and the close 
 });
 
 test("a session that went off the record sends no commit made while it was off, after a commit or at its close", async () => {
-  for (const wentOff of [false, true]) {
+  // The commits one session sends in the report after a `git commit` and in its close, with the commit it made.
+  const sent = async (wentOff) => {
     const box = sandbox();
     const now = Date.now();
     const git = (args, at) =>
@@ -2454,7 +2700,7 @@ test("a session that went off the record sends no commit made while it was off, 
     const loom = await heldLoom();
     loom.release();
     try {
-      const hookEnv = env(box, loom.url, { LOOM_NAMESPACE_HEALTH: "off" });
+      const hookEnv = env(box, loom.url, { ...UNHURRIED, LOOM_NAMESPACE_HEALTH: "off" });
       // Back on the record, a `git commit` that made nothing: HEAD is still the commit made while off.
       const call = payload("PostToolUse", box, {
         tool_name: "Bash",
@@ -2472,14 +2718,19 @@ test("a session that went off the record sends no commit made while it was off, 
       const [report] = reports(loom);
       const done = JSON.parse(loom.bodies.find((b) => b.op === "run.complete").raw);
       const shas = (body) => (body.commits ?? []).map((c) => c.sha);
-      // A session that never went off sends the commit, and its close the range since the run's start.
-      assert.deepEqual(shas(report), wentOff ? [] : [made], `report, went off: ${wentOff}`);
-      assert.deepEqual(shas(done), wentOff ? [] : [made], `close, went off: ${wentOff}`);
+      return { report: shas(report), close: shas(done), made };
     } finally {
       await loom.close();
       await removeSandbox(box);
     }
-  }
+  };
+  // A session that never went off sends the commit, and its close the range since the run's start.
+  const on = await sent(false);
+  assert.deepEqual(on.report, [on.made], "report, went off: false");
+  assert.deepEqual(on.close, [on.made], "close, went off: false");
+  const off = await sent(true);
+  assert.deepEqual(off.report, [], "report, went off: true");
+  assert.deepEqual(off.close, [], "close, went off: true");
 });
 
 test("the copy holds for a report the run's limit of checks refuses, so the report without them lands", async () => {
@@ -2542,6 +2793,68 @@ test("a close the run's limit of checks refuses goes again without them, so the 
     assert.deepEqual(refused.checks, [check]);
     const { checks: _refused, ...rest } = refused;
     assert.deepEqual(closed, rest);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a call is noted once, and a server that refuses the likely used keys still gets the close", async () => {
+  const box = sandbox();
+  begin(box);
+  const loom = await heldLoom({
+    refuse: (op, raw) =>
+      op === "run.complete" && JSON.parse(raw).memories_likely_used ? { status: 422, body: { detail: [] } } : null,
+  });
+  loom.release();
+  const noted = () => withTmpdir(box.tmp, () => readLog("likely-used", SESSION)).map((line) => line.e);
+  const run = (event, extra) => runLauncher([event], env(box, loom.url), payload(event, box, extra));
+  try {
+    const note = { keys: ["ch-port"], text: "- [ch-port] Start it with `make ch-up`; on a clash, `make ch-down`." };
+    withTmpdir(box.tmp, () => noteServed(SESSION, "", [note]));
+    await run("UserPromptSubmit", { prompt: "on a clash run make ch-down" });
+    await run("PostToolUse", { tool_input: { command: "make ch-up" } });
+    await run("PostToolUseFailure", { tool_input: { command: "make ch-down" }, error: "exit 2" });
+    assert.deepEqual(noted(), ["served", "said", "call", "call"]);
+    assert.equal((await run("SessionEnd")).code, 0);
+    await until(() => loom.ops.filter((op) => op === "run.complete").length === 2);
+    await quiet(box);
+    const [refused, closed] = loom.bodies.filter((b) => b.op === "run.complete").map((b) => JSON.parse(b.raw));
+    const { memories_likely_used: likely, ...rest } = refused;
+    assert.deepEqual(likely, ["ch-port"]);
+    assert.deepEqual(closed, rest);
+    // Off the record neither a prompt nor a call is noted.
+    offRecord(box);
+    await run("UserPromptSubmit", { prompt: "run make seed" });
+    await run("PostToolUse", { tool_input: { command: "make seed" } });
+    assert.deepEqual(noted(), ["served", "said", "call", "call"]);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a session that went off the record names no likely used key at its close, back on the record too", async () => {
+  const box = sandbox();
+  begin(box);
+  const loom = await heldLoom();
+  loom.release();
+  const run = (event, extra) => runLauncher([event], env(box, loom.url), payload(event, box, extra));
+  try {
+    const note = { keys: ["ch-port"], text: "- [ch-port] Start it with `make ch-up`." };
+    withTmpdir(box.tmp, () => noteServed(SESSION, "", [note]));
+    await run("PostToolUse", { tool_input: { command: "make ch-up" } });
+    assert.deepEqual(
+      withTmpdir(box.tmp, () => likelyUsed(SESSION)),
+      ["ch-port"],
+    );
+    for (const prompt of ["loom: off-record", "loom: on-record"]) await run("UserPromptSubmit", { prompt });
+    assert.equal((await run("SessionEnd")).code, 0);
+    await arrived(loom, ["run.complete"]);
+    await quiet(box);
+    const close = JSON.parse(loom.bodies.find((b) => b.op === "run.complete").raw);
+    assert.equal(close.metadata.off_record, true);
+    assert.equal("memories_likely_used" in close, false);
   } finally {
     await loom.close();
     await removeSandbox(box);
@@ -2845,6 +3158,394 @@ test("an off session reports only its turn and wait", async () => {
       ],
     );
   } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+// --- loom: save ------------------------------------------------------------
+
+const started = (n) =>
+  `Loom: saving this session's last ${n} turns now. Loom reports what was kept at your next prompt.`;
+const KEPT = "Loom kept 1 memory from your save: Use one header a line.";
+const PENDING = "Loom: your save is still being processed; the result comes with a later prompt.";
+
+/** Write `events` to the sandbox session's notices file, as hand-offs and flushers do. */
+function notices(box, events) {
+  const file = noticesPath(SESSION, { tmp: box.tmp });
+  for (const ev of events) fs.appendFileSync(file, `${JSON.stringify(ev)}\n`, { mode: 0o600 });
+}
+
+/** A save `id` sent a minute ago, its flusher running for ten more, and, unless `outcome` is null, what it kept. */
+function savedEarlier(box, id = "aaaaaaaaaaaa", outcome = { n: 1, proposed: 0 }) {
+  const at = Date.now() - 60_000;
+  notices(box, [
+    { e: "sent", id, trigger: "save", n: 4, at, exit_at: at + 600_000 },
+    ...(outcome
+      ? [{ e: "done", id, ...outcome, titles: [{ t: "Use one header a line", scope: "" }], keys: ["k1"], at }]
+      : []),
+  ]);
+}
+
+const prompt = (box, url, text, extra) =>
+  runLauncher(["UserPromptSubmit"], env(box, url, extra), payload("UserPromptSubmit", box, { prompt: text }));
+
+/** The window a save posted: its body. */
+const savedWindow = (loom) =>
+  JSON.parse(
+    loom.bodies.find((b) => b.op === "memory.set_from_messages" && JSON.parse(b.raw).defer === false)?.raw ?? "null",
+  );
+
+test("a bare save is blocked with its line and starts no recorder copy", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    const r = await prompt(box, loom.url, "loom: save");
+    assert.equal(r.code, 0, r.stderr);
+    await arrived(loom, ["memory.set_from_messages"]);
+    const body = savedWindow(loom);
+    const [{ id }] = withTmpdir(box.tmp, () => readNotices(SESSION));
+    assert.ok(body.extra_tags.includes(`save:${id}`));
+    assert.deepEqual(JSON.parse(r.stdout), { decision: "block", reason: started(body.messages.length) });
+    assert.equal(
+      body.messages.some((m) => m.content.includes("loom: save")),
+      false,
+      "the switch line is not sent",
+    );
+    await quiet(box);
+    assert.deepEqual(
+      loom.ops.filter((op) => op.startsWith("run.")),
+      [],
+      "a blocked prompt starts no copy",
+    );
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a verbatim save with more lines keeps the memory and blocks the prompt", async () => {
+  const box = sandbox();
+  const loom = await heldLoom({ replies: { "memory.set": { status: "active" } } });
+  loom.release();
+  try {
+    const r = await prompt(box, loom.url, 'loom: save "Keep ledger row ids stable"\nnow fix the parser');
+    assert.equal(r.code, 0, r.stderr);
+    const sets = loom.bodies.filter((b) => b.op === "memory.set").map((b) => JSON.parse(b.raw));
+    assert.equal(sets.length, 1);
+    const [{ memory_key: key, value, tags }] = sets;
+    assert.equal(value, "Keep ledger row ids stable");
+    assert.ok(tags.includes("source_role:user"), tags.join(" "));
+    assert.deepEqual(JSON.parse(r.stdout), {
+      decision: "block",
+      reason: `Loom kept: "Keep ledger row ids stable" (${key}). Not meant? Ask the agent to delete ${key}. Your other lines were not run; send them again without the save line.`,
+    });
+    await quiet(box);
+    // No extraction, and a blocked prompt starts no copy: the lines after it went nowhere.
+    assert.deepEqual(
+      loom.ops.filter((op) => op === "memory.set_from_messages" || op.startsWith("run.")),
+      [],
+    );
+    assert.equal(
+      loom.bodies.some((b) => b.raw.includes("now fix the parser")),
+      false,
+    );
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("due notices ride on the next prompt that reaches the model", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    savedEarlier(box);
+    const r = await prompt(box, loom.url, "fix the bug");
+    const answer = JSON.parse(r.stdout);
+    assert.equal(answer.systemMessage, KEPT);
+    assert.ok(answer.hookSpecificOutput.additionalContext.startsWith(`${KEPT} Memory keys: k1.`));
+    // Told once.
+    assert.equal((await prompt(box, loom.url, "and the next")).stdout.includes("Loom kept"), false);
+    await quiet(box);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a write refused for want of a run is told at the next prompt, after the due save line, once", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    savedEarlier(box);
+    noteDerivationRefused(
+      SESSION,
+      "working_memory.set",
+      { namespace: "team" },
+      { cause: "run_not_begun" },
+      {
+        tmp: box.tmp,
+      },
+    );
+    const answer = JSON.parse((await prompt(box, loom.url, "fix the bug")).stdout);
+    const told =
+      "Loom did not store this session's working-memory note in team: its label_person_writes setting labels " +
+      "each write from the run it cites, and the session's run has not begun yet. What the session writes once it has is stored.";
+    assert.ok(answer.systemMessage.startsWith(`${KEPT} ${told}`), answer.systemMessage);
+    assert.ok(answer.hookSpecificOutput.additionalContext.includes(told));
+    assert.equal((await prompt(box, loom.url, "and the next")).stdout.includes("did not store"), false);
+    await quiet(box);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("Codex: the prompt the agent answers carries the refusal for it to relay, once; a switch-only prompt leaves it due", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    noteDerivationRefused(
+      SESSION,
+      "working_memory.set",
+      { namespace: "team" },
+      { cause: "no_run_client" },
+      {
+        tmp: box.tmp,
+      },
+    );
+    const codexPrompt = (text) =>
+      runLauncher(
+        ["UserPromptSubmit", "codex"],
+        env(box, loom.url),
+        payload("UserPromptSubmit", box, { prompt: text }),
+        {
+          script: path.join(root, "hooks", "loom-session-switch.mjs"),
+        },
+      );
+    const context = (r) => (r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.additionalContext : "");
+    assert.equal(context(await codexPrompt("loom: help")).includes("did not store"), false);
+    const line = context(await codexPrompt("fix the bug"))
+      .split("\n")
+      .at(-1);
+    assert.ok(
+      line.startsWith("Tell the user once: Loom did not store this session's working-memory note in team: "),
+      line,
+    );
+    assert.ok(line.includes("label_person_writes") && line.includes("Namespace settings → Governance"), line);
+    assert.equal(context(await codexPrompt("and the next")).includes("did not store"), false);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a blocked prompt delivers no notice", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    savedEarlier(box);
+    const help = JSON.parse((await prompt(box, loom.url, "loom: help")).stdout);
+    assert.equal(help.decision, "block");
+    assert.equal(help.reason.includes("Loom kept"), false);
+    assert.equal(JSON.parse((await prompt(box, loom.url, "fix the bug")).stdout).systemMessage, KEPT);
+    await quiet(box);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("Claude Code: a save with lines after it gets no pending line on its own prompt", async () => {
+  const box = sandbox();
+  // The save is refused at once: its outcome may be written before the hook answers, and still waits.
+  const loom = await heldLoom({
+    refuse: (op) => (op === "memory.set_from_messages" ? { status: 422, body: { detail: { code: "X" } } } : null),
+  });
+  loom.release();
+  try {
+    const r = await prompt(box, loom.url, "loom: save\nfix the bug");
+    await arrived(loom, ["memory.set_from_messages"]);
+    const answer = JSON.parse(r.stdout);
+    const line = started(savedWindow(loom).messages.length);
+    assert.equal(answer.systemMessage, line);
+    assert.ok(answer.hookSpecificOutput.additionalContext.startsWith(line));
+    await until(() => withTmpdir(box.tmp, () => readNotices(SESSION)).some((ev) => ev.e === "failed"));
+    const next = JSON.parse((await prompt(box, loom.url, "next")).stdout);
+    assert.match(next.systemMessage, /^Loom: the save failed \(X\)\./);
+    await quiet(box);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("the next prompt says the save is pending once", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    savedEarlier(box, "bbbbbbbbbbbb", null);
+    const first = JSON.parse((await prompt(box, loom.url, "fix the bug")).stdout);
+    assert.equal(first.systemMessage, PENDING);
+    assert.equal((await prompt(box, loom.url, "and the next")).stdout.includes(PENDING), false);
+    await quiet(box);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a save with lines after it answers within 28 s when every waited script runs past its wait", async () => {
+  const box = sandbox();
+  indexed(box);
+  // The lookups are held; the save's post and its report answer.
+  const loom = await heldLoom({ now: ["memory.set_from_messages", "memory.list", "session.brief_save"] });
+  try {
+    // At this bound each lookup holds past 30 s, and so would each wait (2 bounds + 9 s) uncapped.
+    const t0 = Date.now();
+    const r = await prompt(box, loom.url, "loom: save\nwhere are merges scheduled?", {
+      ...POINTERS,
+      LOOM_HOOK_TIMEOUT_MS: "40000",
+    });
+    const took = Date.now() - t0;
+    assert.ok(took < 30_000 && took >= PROMPT_HOOK_ANSWER_MS - 3000, `answered after ${took} ms`);
+    await arrived(loom, ["memory.set_from_messages"]);
+    assert.equal(JSON.parse(r.stdout).systemMessage, started(savedWindow(loom).messages.length));
+    loom.release();
+    await quiet(box);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("the closing exit does not cut a switch action", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    // Another hand-off holds the memory lease: the save waits 2 s for it.
+    takeLease("memory", SESSION, { trigger: "Stop", holdMs: 600_000, now: Date.now() - 5 * 60_000, tmp: box.tmp });
+    const r = await prompt(box, loom.url, "loom: save\nfix the bug", { LOOM_HOOK_EXIT_MS: "500" });
+    assert.equal(
+      JSON.parse(r.stdout).systemMessage,
+      'Loom: nothing to save. Loom took this session\'s turns 5 minutes ago; they can take a minute to be findable. To keep one sentence as written, type loom: save "<sentence>".',
+    );
+    await quiet(box);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+// --- loom: work ------------------------------------------------------------
+
+/** A brief_get answer for a workstream closed three days ago. */
+const closedWorkstream = (name) => ({
+  found: true,
+  brief_key: `work/${name}`,
+  revision: 2,
+  project: "work",
+  branch: "main",
+  actor: "human:tester",
+  updated_at: new Date(Date.now() - 4 * 86_400_000).toISOString().slice(0, 19),
+  closed_at: new Date(Date.now() - 3 * 86_400_000).toISOString().slice(0, 19),
+  closed_by: "human:tester",
+  branches: ["main"],
+  repos: [],
+  sections: { goal: "Move the ledger to the new store.", status: "", next_steps: [], open_questions: [] },
+});
+
+test("a due brief opens the context of the next prompt that reaches the model, once", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    const text = "Loom workstream brief work/ledger-move (revision 2, saved 1 minute ago).";
+    notices(box, [{ e: "brief", id: "brief:1", key: "work/ledger-move", text, at: Date.now() }]);
+    const answer = JSON.parse((await prompt(box, loom.url, "fix the bug")).stdout);
+    assert.ok(answer.hookSpecificOutput.additionalContext.startsWith(text));
+    assert.equal(answer.systemMessage, undefined, "the person reads no brief");
+    assert.equal((await prompt(box, loom.url, "and the next")).stdout.includes(text), false);
+    await quiet(box);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a work switch with lines after it at the action's 12 s bound answers within 28 s with the switch line", async () => {
+  const box = sandbox();
+  indexed(box);
+  // The workstream's lookup and its reopen answer late; every waited lookup is held.
+  const late = { "session.brief_get": closedWorkstream("ledger-move"), "session.brief_close": { state: "open" } };
+  const loom = await heldLoom({
+    refuse: (op) => (late[op] ? { status: 200, body: late[op], delayMs: 5000 } : null),
+  });
+  try {
+    const t0 = Date.now();
+    const r = await prompt(box, loom.url, "loom: work ledger-move\nwhere are merges scheduled?", {
+      ...POINTERS,
+      LOOM_HOOK_TIMEOUT_MS: "8000",
+    });
+    const took = Date.now() - t0;
+    assert.ok(took < 30_000, `answered after ${took} ms`);
+    const answer = JSON.parse(r.stdout);
+    const line =
+      "Loom: reopened ledger-move (closed 3 days ago; branches: main). The agent gets its brief with your next prompt; its next steps may be out of date.";
+    assert.equal(answer.systemMessage, line);
+    assert.ok(
+      answer.hookSpecificOutput.additionalContext.startsWith(`${line}\nLoom workstream brief work/ledger-move `),
+    );
+    assert.deepEqual(
+      loom.bodies.filter((b) => b.op === "session.brief_close").map((b) => JSON.parse(b.raw).state),
+      ["open"],
+    );
+    const rec = readDurable(durablePath("sessions", SESSION, { env: { HOME: box.home } }));
+    assert.equal(rec.value.work.name, "ledger-move");
+    loom.release();
+    await quiet(box);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a Stop's copy that starts after the session's close reports nothing of the closed run", async () => {
+  const box = sandbox();
+  begin(box);
+  const loom = await heldLoom();
+  loom.release();
+  const copy = heldCopy(box);
+  try {
+    const stop = await runHook("Stop", box, loom.url, { ...copy.env, LOOM_NAMESPACE_HEALTH: "off" });
+    assert.equal(stop.code, 0, stop.stderr);
+    // The Stop is back and its copy has not started: its job waits.
+    jobOf(box, "Stop");
+    // The session ends at once (a headless one does): its close's copy runs first.
+    const end = await runHook("SessionEnd", box, loom.url);
+    assert.equal(end.code, 0, end.stderr);
+    await arrived(loom, ["run.complete"]);
+    assert.ok(await until(() => handedOff(box).length === 1), `left behind: ${handedOff(box)}`);
+    // The Stop's copy starts now: its other records go out, and no report of the run, which is closed.
+    copy.go();
+    assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
+    await quiet(box);
+    await arrived(loom, ["cost.record_turns"]);
+    assert.deepEqual(reports(loom), []);
+    assert.deepEqual(
+      withTmpdir(box.tmp, () => readRunState(SESSION)),
+      { run_id: `cc-${SESSION}` },
+    );
+  } finally {
+    copy.go();
     await loom.close();
     await removeSandbox(box);
   }

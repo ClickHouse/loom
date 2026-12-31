@@ -17,7 +17,7 @@ import asyncio
 import logging
 import time
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from itertools import batched, groupby
@@ -40,8 +40,9 @@ from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.errors import caller_text
+from server.core.state_keys import scope_key
 from server.knowledge.app import anchor_baselines, mark_writes
-from server.knowledge.app.anchor_subject import MIRROR_LIMITS, DocumentAnchors, Edit
+from server.knowledge.app.anchor_subject import MIRROR_LIMITS, DocumentAnchors, Edit, retry_cursor
 from server.knowledge.domain import anchor_check, anchor_grammar, hidden_text
 from server.knowledge.domain.anchor_check import (
     CHECKED_MARK,
@@ -87,6 +88,8 @@ class AnchorPassResult:
     repositories: int = 0  # repositories visited
     rechecked: int = 0
     wide_ranges: int = 0
+    since_walks: int = 0  # changes whose versions were read for the commit that made them
+    since_capped: int = 0  # changes given their newest commit: too many versions to read
     raised: int = 0  # part entries opened
     advanced: int = 0  # open parts that took a new state or commit
     returned: int = 0
@@ -104,6 +107,7 @@ class AnchorPassResult:
     links_busy: int = 0  # links leg: pages another holder kept, queued for the reconcile
     replaced_closed: int = 0  # mark parts closed `replaced`
     links_cycles: int = 0  # links leg: full cycles over every org's edges finished
+    decision_parts_closed: int = 0  # settle focus items: decision parts closed
     errors: list[str] = field(default_factory=list)
     # repositories left alone because this host has no mirror of them, each with why
     skipped: list[str] = field(default_factory=list)
@@ -138,7 +142,7 @@ def lease_name(org: str, cns: str) -> str:
 
 def _gate_cursor(org: str, cns: str) -> Cursor[dict[str, str]]:
     """When the documents clause first held the repository's gate."""
-    return Cursor(f"gate/{org}/{cns}", {}, namespace=CURSOR_NS)
+    return Cursor(scope_key("gate/", org, cns), {}, namespace=CURSOR_NS)
 
 
 @dataclass(frozen=True)
@@ -225,7 +229,7 @@ async def follow_all(result: AnchorPassResult, *, until: float) -> None:
         for k in trunks
         if work.dirty(k)
         or work.detail(k).backlog
-        or f"retry/{k[0]}/{k[1]}" in retries
+        or retry_cursor(*k).name in retries
         or _sweep_due(work.detail(k), now)
         or work.body_marks_due(k) is not None
     }
@@ -387,6 +391,8 @@ async def _under_lease(
     if due is not None and await body_marks_refresh(org, repo_id, due):
         body_marks = due  # kept while a document stays busy: the next pass retries
     result.wide_ranges += files.wide_ranges
+    result.since_walks += files.since_walks
+    result.since_capped += files.since_capped
     anchored = await document_anchors.holds_live(org, cns)
     return _detail(
         p,
@@ -703,9 +709,13 @@ async def _cited_names(p: _Pass, rows: Sequence[AnchorRow]) -> dict[SectionOf, l
     return out
 
 
-async def repository_rows() -> list[dict[str, Any]]:
+async def repository_rows(
+    readable: Callable[[Iterable[str]], Awaitable[Iterable[str]]] | None = None,
+) -> list[dict[str, Any]]:
     """One row per trunk with a pass detail for `workers.status`: failing first, then by
-    lag, at most REPOSITORY_ROWS_MAX, with the marks raised and cleared in a day."""
+    lag, at most REPOSITORY_ROWS_MAX, with the marks raised and cleared in a day. With
+    `readable`, only the trunks of the orgs it answers for the orgs of the pass details:
+    the others are dropped before the cut, so it and the mark counts cover listed rows."""
     rows, _ = await code.state_rows_for_keys([PASS_KEY])
     now = naive_utc_now()
     listed: list[dict[str, Any]] = []
@@ -731,6 +741,9 @@ async def repository_rows() -> list[dict[str, Any]]:
             }
         )
     listed.sort(key=lambda r: (r["state"] != "failed", -r["lag_s"]))
+    if readable is not None:
+        kept = set(await readable({r["org"] for r in listed}))
+        listed = [r for r in listed if r["org"] in kept]
     listed = listed[:REPOSITORY_ROWS_MAX]
     counts = await document_marks.repository_counts(
         [(r["org"], r["repo_id"]) for r in listed if r["repo_id"]], since_s=86_400

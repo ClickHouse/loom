@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { RECORDERS, WAITED, matchesTool, waitedScripts } from "../hooks/loom-record.mjs";
 import { READ_LOOKUP_TIMEOUT_MS } from "../lib/file-context.mjs";
 import { isLoomTool } from "../lib/mentor-hint.mjs";
+import { OFFER_BUDGET_MS } from "../lib/pr-offer.mjs";
 import { parsePayload } from "../lib/loom-client.mjs";
 import { ghIssueSearchInCommand, parseBashBulkSegments } from "../lib/shell-command.mjs";
 import { hostStarts } from "./hook-if.mjs";
@@ -295,16 +296,48 @@ test("the launcher runs each waited script for the tools it is for, in a mode th
     assert.deepEqual(failed("sed -i s/1/2/ src/app.py", mode), [], mode);
   }
   assert.deepEqual(waitedScripts("PostToolUseFailure", { tool_name: "Edit" }, { LOOM_MODE: "both" }), []);
+  // The error recall, off unless it is set, is loaded for a failed shell command that may
+  // have done something, where the memory plane runs.
+  const recalled = (tool_name, command, mode = "both", more = {}) =>
+    waitedScripts(
+      "PostToolUseFailure",
+      { tool_name, tool_input: { command }, ...more },
+      { LOOM_MODE: mode, LOOM_ERROR_RECALL: "on" },
+    );
+  assert.deepEqual(recalled("Bash", "make up"), ["loom-error-recall"]);
+  assert.deepEqual(recalled("PowerShell", "make up", "memory"), ["loom-error-recall"]);
+  assert.deepEqual(recalled("Bash", "pytest -q"), ["loom-test-report", "loom-error-recall"]);
+  assert.deepEqual(recalled("Bash", "make up", "code"), []);
+  assert.deepEqual(recalled("Edit", "make up"), []);
+  assert.deepEqual(recalled("Bash", "rg -n up Makefile"), []);
+  assert.deepEqual(recalled("Bash", "make up", "both", { is_interrupt: true }), []);
+  // A `gh pr create` or `gh pr edit` that ran loads the PR offer in every mode (the
+  // ledger's), and the launcher waits for it past the offer's own budget.
+  for (const mode of ["both", "memory", "code"]) {
+    for (const command of ["gh pr create --fill", "cd sub && gh pr edit 5 --title x"]) {
+      assert.ok(shell(command, mode).includes("loom-pr-offer"), `${command} ${mode}`);
+      assert.deepEqual(failed(command, mode), [], `${command} ${mode}`);
+    }
+    assert.ok(!shell("gh pr view 5", mode).includes("loom-pr-offer"), mode);
+    const powershell = { tool_name: "PowerShell", tool_input: { command: "gh pr create --fill" } };
+    assert.ok(waitedScripts("PostToolUse", powershell, { LOOM_MODE: mode }).includes("loom-pr-offer"), mode);
+  }
+  const offer = WAITED.PostToolUse.find((row) => row.script === "loom-pr-offer");
+  assert.equal(offer.waitMs, OFFER_BUDGET_MS + 1000);
   assert.deepEqual(after("Read", "both"), ["loom-file-context"]);
   assert.deepEqual(after("Grep", "both"), ["loom-file-context"]);
   assert.deepEqual(after("mcp__plugin_clickhouse-loom_loom__loom_search", "both"), ["loom-mentor-hint"]);
+  assert.deepEqual(after("mcp__plugin_clickhouse-loom_loom__loom_code_grep", "both"), [
+    "loom-mentor-hint",
+    "loom-code-note",
+  ]);
   assert.deepEqual(after("mcp__other__tool", "both"), []);
   assert.deepEqual(after("Glob", "both"), []);
   // A mode loads its own plane's scripts alone.
   assert.deepEqual(after("Bash", "code"), ["loom-test-gate"]);
   assert.deepEqual(after("Read", "code"), []);
   assert.deepEqual(after("Edit", "code"), ["loom-blast-radius"]);
-  assert.deepEqual(after("mcp__plugin_clickhouse-loom_loom__loom_code_grep", "code"), []);
+  assert.deepEqual(after("mcp__plugin_clickhouse-loom_loom__loom_code_grep", "code"), ["loom-code-note"]);
   assert.deepEqual(after("Bash", "memory"), ["loom-file-context"]);
   assert.deepEqual(after("Edit", "memory"), []);
   const at = (event, mode, env = {}) => waitedScripts(event, {}, { LOOM_MODE: mode, ...env });
@@ -345,21 +378,28 @@ test("at a prompt the launcher loads a lookup's script, and loom-prompt-rows, on
   assert.deepEqual(at({ LOOM_PROMPT_PACK: "off", LOOM_MODE: "code" }), []);
   assert.deepEqual(at({ ...PACK, LOOM_PROMPT_PACK: "off" }), ["loom-prompt-rows", "loom-prompt-recall"]);
   assert.deepEqual(at({ CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "sometimes" }), ["loom-prompt-rows", "loom-prompt-recall"]);
-  // The recall turned off, or set to a value that names no mode.
-  assert.deepEqual(at({ LOOM_PROMPT_RECALL: "off" }), ["loom-prompt-pack", "loom-prompt-rows"]);
-  assert.deepEqual(at({ CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "always" }), ["loom-prompt-pack", "loom-prompt-rows"]);
-  assert.deepEqual(at({ ...PACK, CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "off" }), [
+  // The recall turned off, or set to a value that names no mode: its script still tells
+  // the team vocabulary, unless that is off too.
+  assert.deepEqual(at({ LOOM_PROMPT_RECALL: "off" }), ["loom-prompt-pack", "loom-prompt-rows", "loom-prompt-recall"]);
+  const NO_VOCABULARY = { LOOM_VOCABULARY: "off" };
+  assert.deepEqual(at({ ...NO_VOCABULARY, LOOM_PROMPT_RECALL: "off" }), ["loom-prompt-pack", "loom-prompt-rows"]);
+  assert.deepEqual(at({ CLAUDE_PLUGIN_OPTION_VOCABULARY: "false", CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "always" }), [
     "loom-prompt-pack",
     "loom-prompt-rows",
   ]);
+  assert.deepEqual(at({ ...PACK, ...NO_VOCABULARY, CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "off" }), [
+    "loom-prompt-pack",
+    "loom-prompt-rows",
+  ]);
+  assert.deepEqual(at(NO_VOCABULARY), ["loom-prompt-pack", "loom-prompt-rows", "loom-prompt-recall"]);
   // The lines loom-prompt-rows prints are the test report's: its switch leaves the script unloaded, and the
   // lookups as they are.
   for (const off of [{ LOOM_TEST_REPORT: "off" }, { CLAUDE_PLUGIN_OPTION_TEST_REPORT: "false" }]) {
     assert.deepEqual(at(off), ["loom-prompt-pack", "loom-prompt-recall"]);
-    assert.deepEqual(at({ ...off, LOOM_PROMPT_PACK: "off", LOOM_PROMPT_RECALL: "off" }), []);
+    assert.deepEqual(at({ ...off, ...NO_VOCABULARY, LOOM_PROMPT_PACK: "off", LOOM_PROMPT_RECALL: "off" }), []);
   }
   // With both lookups off loom-prompt-rows is the one loaded.
-  assert.deepEqual(at({ LOOM_PROMPT_PACK: "off", LOOM_PROMPT_RECALL: "off" }), ["loom-prompt-rows"]);
+  assert.deepEqual(at({ ...NO_VOCABULARY, LOOM_PROMPT_PACK: "off", LOOM_PROMPT_RECALL: "off" }), ["loom-prompt-rows"]);
   // Everything a prompt gets turned off: no script is loaded, whatever the others say.
   for (const silenced of [{ LOOM_PROMPT_CONTEXT: "off" }, { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" }]) {
     assert.deepEqual(at({ ...PACK, LOOM_PROMPT_RECALL: "on", ...silenced }), []);

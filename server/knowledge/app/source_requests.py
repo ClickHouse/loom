@@ -7,19 +7,25 @@ markers of every org once, from its resume cursor, and walks them in key order u
 its time is spent. A marker costs no read while its earliest next try (kept in this
 process) is ahead, while the prompt turns' shared document allowance of this sync
 interval is spent, and while another process holds the source's turn lease. Otherwise
-the pass runs the sync worker's own turn on the source (`source_sync._sync_one` with
-`prompt`), which settles the marker under the namespace's sources lease
+the pass runs the sync worker's own turn on the source (`source_sync._sync_one` in a
+`Pass` with `prompt`), which settles the marker under the namespace's sources lease
 (`source_sync._prompt_start`): a marker with no request, or for a source whose last turn
 did not end ok, starts no turn, so a failing source gets no more provider requests than
 polling gives it. A marker waits while the gap since the source's last turn has not
 passed, and for a sync interval after a turn that served a request and found nothing to
 write; a waiting marker is read again after one gap at most, since a person's request
-ends that hold.
+ends that hold. While an embedder or store outage holds this process's passes
+(`dependency_holds`), a pass starts no turn; a held extractor service holds only the
+files routed to it (`source_sync._fetchable`).
 
-All prompt turns together handle `knowledge_source_sync_documents_per_pass` documents
-per sync interval, counted in this process, so the turns of a deployment handle at most
-twice that setting per interval however many sources are asked for. A prompt turn mines
-nothing: mining stays with the sync worker's pass.
+All prompt turns together handle `knowledge_source_sync_documents_per_turn` documents
+per sync interval, counted in this process, however many sources are asked for: one
+turn's share of the sync worker's. A pass's archive import legs share
+`source_sync.ARCHIVE_PROMPT_LEG_MAX_S`, so a marker behind an import still starts within a
+minute. A github prompt turn lists only the boards whose last listing started a sync
+interval before (`github_boards.step`). A prompt turn is therefore a reduced turn, which a
+workers pod does not count as a recent one (`source_sync._turned_lately`): the next pass
+to reach the source runs the sync worker's turn on it.
 
 The worker stopped, or a marker lost, costs latency only: the request is
 `requested_at` in the source's sync state, which the sync worker's pass serves.
@@ -35,7 +41,7 @@ from dataclasses import dataclass, field
 from server.code.app.index import repo_registry
 from server.code.domain.index.repos import require_registry_read
 from server.core import leases, org_registry
-from server.knowledge.app import source_sync
+from server.knowledge.app import content_sync, dependency_holds, source_sync
 from server.knowledge.domain.sources import CUT_TIME, KnowledgeSource, turn_lease_name
 from server.knowledge.store import source_requests as markers
 from server.settings import settings
@@ -62,7 +68,7 @@ class _Process:
         """Documents the prompt turns may still handle in this sync interval."""
         if now - self.window_started >= float(settings.knowledge_source_sync_interval_seconds):
             self.window_started, self.spent = now, 0
-        return max(0, int(settings.knowledge_source_sync_documents_per_pass) - self.spent)
+        return max(0, int(settings.knowledge_source_sync_documents_per_turn) - self.spent)
 
 
 _PROCESS = _Process()
@@ -85,7 +91,13 @@ async def run_once() -> source_sync.PassResult:
     process = _PROCESS
     now = time.monotonic()
     allowed = process.allowance(now)
-    run = source_sync.Pass(budget=source_sync._budget(), left=allowed)
+    run = source_sync.Pass(
+        budget=source_sync._budget(),
+        left=allowed,
+        leg_time=source_sync.LegTime(source_sync.ARCHIVE_PROMPT_LEG_MAX_S),
+        prompt=True,
+        content_gate=content_sync,
+    )
     result = source_sync.PassResult()
     process.not_before = {k: at for k, at in process.not_before.items() if at > now}
     # A marker of an org that is not active on this cell stays, for a pass once it is.
@@ -102,6 +114,8 @@ async def run_once() -> source_sync.PassResult:
             if run.budget.exhausted():
                 result.cut_on(CUT_TIME)
                 break
+            if dependency_holds.held_shared() is not None:
+                break  # an outage holds every turn: the next pass starts at this marker
             # The next pass scans past the last marker walked, served or not.
             pass_context.set_cursor(json.dumps(list(marker)))
             if org_registry.takes_work(marker[0], refused):
@@ -132,7 +146,7 @@ async def _serve(
     # The marker's key is all the pass knows of the source; the turn reads the rest.
     src = KnowledgeSource(org=org, namespace=namespace, name=name, kind="", source_id="")
     try:
-        await source_sync._sync_one(src, run, result, prompt=True)
+        await source_sync._sync_one(src, run, result)
     except source_sync.NoPromptTurn as held:
         if held.wait_s > 0:
             # At most a gap: a person's request ends a hold, which outlasts the gap.

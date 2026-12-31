@@ -13,7 +13,7 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration._resources import unique_org
+from tests.integration._resources import from_outside, unique_org
 
 AGENT = "release-bot"
 NS = "support"
@@ -37,7 +37,16 @@ CASES = [
 # Every id and text of a case: none of it is in a listing's answer.
 CASE_WORDS = [str(case[field]) for case in CASES for field in case if field != "kind"]
 CONFIG = {"model": "scripted", "grader": "table", "trials": "1 of 1"}
-CHECK_FIELDS = ("suite", "revision", "state", "passed", "failed", "unavailable", "required")
+CHECK_FIELDS = (
+    "suite",
+    "revision",
+    "state",
+    "passed",
+    "failed",
+    "unavailable",
+    "drifted",
+    "required",
+)
 
 
 def _post(base: str, token: str, op: str, body: dict[str, Any]) -> httpx.Response:
@@ -81,8 +90,10 @@ def _setup(url: str, mint_test_token: Any) -> tuple[str, dict[str, str]]:
 
 
 def _propose(url: str, token: str, base: dict[str, str], key: str, value: str, **more: Any) -> str:
-    """Write `value` as a proposal under `key` and return its memory id."""
-    body = {**base, "agent": AGENT, "memory_key": key, "value": value, "proposed": True, **more}
+    """Write `value` as a proposal under `key` and return its memory id: content from
+    outside Loom (`labels: []`) unless `more` declares otherwise. Each token reads NS alone."""
+    body = {**base, "agent": AGENT, "memory_key": key, "value": value, "proposed": True}
+    body = from_outside("memory.set", {**body, **more})
     wrote = _ok(url, token, "memory.set", body)
     assert wrote["status"] == "proposed", wrote
     return str(wrote["memory_id"])
@@ -141,7 +152,7 @@ def test_the_listing_and_the_results_read_give_one_state(url: str, mint_test_tok
     assert set(rows) == set(wrote.values())
     # Before any set is recorded every covered row reads `missing`, with no count.
     assert {tuple(p["checks"][f] for f in CHECK_FIELDS) for p in rows.values()} == {
-        ("finance", 1, "missing", 0, 0, 0, False)
+        ("finance", 1, "missing", 0, 0, 0, 0, False)
     }
 
     def row(name: str) -> dict[str, Any]:
@@ -172,6 +183,7 @@ def test_the_listing_and_the_results_read_give_one_state(url: str, mint_test_tok
                 "passed": passed,
                 "failed": failed,
                 "unavailable": unavailable,
+                "drifted": 0,
                 "required": False,
             }, name
 
@@ -225,6 +237,7 @@ def test_a_viewer_lists_the_state_and_no_case(url: str, mint_test_token: Any) ->
         "passed": 2,
         "failed": 1,
         "unavailable": 0,
+        "drifted": 0,
         "required": False,
     }
     # The whole answer, as sent: the value's own words are in it, a case's are not.

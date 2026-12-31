@@ -102,6 +102,23 @@ async def heads(
     return [dict(r) for r in await _fetch(conn, sql, *args)]
 
 
+async def pinned_cases(
+    org: str, namespace: str, revisions: dict[str, int], *, conn: Any | None = None
+) -> dict[str, list[str]]:
+    """`suites.pinned_cases` from `loom.suite_revisions`: each named revision's cases that
+    hold a pin, as the JSON of their `case_id` and `pins` alone, by suite."""
+    sql = (
+        "SELECT r.suite, coalesce((SELECT array_agg(jsonb_build_object("
+        "'case_id', c->'case_id', 'pins', c->'pins')::text) "
+        "FROM jsonb_array_elements(r.cases::jsonb) c WHERE c ? 'pins'), '{}') AS pinned "
+        "FROM loom.suite_revisions r WHERE r.org = $1 AND r.namespace = $2 "
+        "AND (r.suite, r.revision) IN (SELECT * FROM unnest($3::text[], $4::int[]))"
+    )
+    names = list(revisions)
+    rows = await _fetch(conn, sql, org, namespace, names, [revisions[n] for n in names])
+    return {str(r["suite"]): list(r["pinned"]) for r in rows if r["pinned"]}
+
+
 # --- result sets ----------------------------------------------------------------------
 
 # The deciding set's order among one group's, as `suite_results._DECIDES`.
@@ -115,23 +132,26 @@ async def newest_counts(
     target_kind: str,
     lim: int,
     *,
+    cases: bool = False,
     conn: Any | None = None,
 ) -> list[dict[str, Any]]:
     """Per group of the sets of kind `target_kind` that name one of `keys` (memory key or
     address, suite, content hash, revision): how many sets it holds and its deciding
-    set's outcomes, at most `lim` groups."""
+    set's outcomes, at most `lim` groups; with `cases`, that set's `case_ids` and
+    `candidate` too."""
+    picked = "case_ids, candidate" if cases else "candidate"
     sql = (
-        "SELECT memory_key, suite, content_sha256, suite_revision, sets, candidate "
+        f"SELECT memory_key, suite, content_sha256, suite_revision, sets, {picked} "
         "FROM (SELECT DISTINCT ON (memory_key, suite, content_sha256, suite_revision) "
         "memory_key, suite, content_sha256, suite_revision, count(*) OVER w AS sets, "
-        "candidate, recorded_at FROM loom.suite_result_sets r "
+        f"{picked}, recorded_at FROM loom.suite_result_sets r "
         "WHERE r.org = $1 AND r.namespace = $2 "
         "AND r.memory_key = ANY($3::text[]) AND r.target_kind = $4 "
         "WINDOW w AS (PARTITION BY memory_key, suite, content_sha256, suite_revision) "
         f"ORDER BY memory_key, suite, content_sha256, suite_revision, {_DECIDES}) g LIMIT $5"
     )
     rows = await _fetch(conn, sql, org, namespace, keys, target_kind, lim)
-    return [_with_counts(dict(r)) for r in rows]
+    return [_with_counts(dict(r), "candidate" if cases else "") for r in rows]
 
 
 async def sets_for(
@@ -174,12 +194,35 @@ def _with_counts(row: dict[str, Any], keep: str = "") -> dict[str, Any]:
 # --- drafts ---------------------------------------------------------------------------
 
 
-def _pending_sql(*, one_suite: bool, narrowed: bool, columns: str) -> str:
+# A new namespace can look like a single row to the planner. Group once by case
+# so it cannot scan every revision again for each draft. A dismissal and a case
+# in any published revision both disqualify the id, regardless of write order.
+# Only expand revisions in suites that have drafts. Read the suite names once
+# (at most MAX_SUITES). A join can repeat that read for every revision.
+_PENDING_IN_NAMESPACE = """
+    SELECT suite, case_id, min(drafted_at) AS drafted_at
+    FROM (
+        SELECT suite, case_id, drafted_at, true AS pending
+        FROM loom.suite_drafts WHERE org = $1 AND namespace = $2 AND content <> ''
+        UNION ALL
+        SELECT suite, case_id, NULL, false
+        FROM loom.suite_drafts WHERE org = $1 AND namespace = $2 AND content = ''
+        UNION ALL
+        SELECT suite, unnest(case_ids) COLLATE "C", NULL, false
+        FROM loom.suite_revisions WHERE org = $1 AND namespace = $2
+        AND suite = ANY(ARRAY(
+            SELECT DISTINCT suite FROM loom.suite_drafts
+            WHERE org = $1 AND namespace = $2 AND content <> ''
+        ))
+    ) cases
+    GROUP BY suite, case_id HAVING bool_and(pending)
+"""
+
+
+def _pending_sql(*, narrowed: bool, columns: str) -> str:
     """The drafts no row dismisses and no revision holds: `$3` the suite, `$4` the ids
     asked."""
-    where = "d.org = $1 AND d.namespace = $2"
-    if one_suite:
-        where += " AND d.suite = $3"
+    where = "d.org = $1 AND d.namespace = $2 AND d.suite = $3"
     if narrowed:
         where += " AND d.case_id = ANY($4::text[])"
     return (
@@ -205,7 +248,6 @@ async def pending(
     """The suite's pending drafts, or those of them `case_ids` names, oldest first, at
     most `lim`: each with its case as stored, who filed it and when."""
     sql = _pending_sql(
-        one_suite=True,
         narrowed=case_ids is not None,
         columns=", d.content, d.drafted_by, d.drafted_at",
     )
@@ -220,7 +262,7 @@ async def pending_ids(
     org: str, namespace: str, suite: str, case_ids: Sequence[str], *, conn: Any | None = None
 ) -> list[str]:
     """The ids of `case_ids` that name a pending draft of the suite, in order; no text."""
-    sql = _pending_sql(one_suite=True, narrowed=True, columns="")
+    sql = _pending_sql(narrowed=True, columns="")
     rows = await _fetch(conn, f"{sql} ORDER BY d.case_id", org, namespace, suite, list(case_ids))
     return [str(r["case_id"]) for r in rows]
 
@@ -229,7 +271,7 @@ async def pending_counts(
     org: str, namespace: str, suite: str, *, conn: Any | None = None
 ) -> dict[str, int]:
     """How many drafts of each suite (or `suite` alone) are pending."""
-    inner = _pending_sql(one_suite=bool(suite), narrowed=False, columns="")
+    inner = _pending_sql(narrowed=False, columns="") if suite else _PENDING_IN_NAMESPACE
     sql = f"SELECT suite, count(*) AS pending FROM ({inner}) p GROUP BY suite"
     args = [org, namespace, suite] if suite else [org, namespace]
     rows = await _fetch(conn, sql, *args)
@@ -242,11 +284,10 @@ async def pending_suites(
     """The suites that hold a pending draft, at most `lim`, the one whose oldest pending
     draft was filed first leading, then by name: each with how many it holds (`pending`),
     when the oldest was filed (`oldest_at`) and how many such suites there are (`total`)."""
-    inner = _pending_sql(one_suite=False, narrowed=False, columns=", d.drafted_at")
     sql = (
         "SELECT s.suite, s.pending, s.oldest_at, count(*) OVER () AS total FROM ("
         "SELECT p.suite, count(*) AS pending, min(p.drafted_at) AS oldest_at "
-        f"FROM ({inner}) p GROUP BY p.suite) s "
+        f"FROM ({_PENDING_IN_NAMESPACE}) p GROUP BY p.suite) s "
         f"ORDER BY s.oldest_at, s.suite LIMIT {int(lim)}"
     )
     return [dict(r) for r in await _fetch(conn, sql, org, namespace)]

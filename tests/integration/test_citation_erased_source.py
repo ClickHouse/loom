@@ -22,13 +22,14 @@ from tests.integration._resources import unique_org
 
 OP = "knowledge.citations.check"
 # Every field of one citation's answer.
-FIELDS = {"verdict", "reason", "recheck", "text_sha256", "discussion"}
+FIELDS = {"verdict", "reason", "recheck", "text_sha256", "discussion", "state"}
 MISSING = {
     "verdict": "unchecked",
     "reason": "missing",
     "recheck": "",
     "text_sha256": "",
     "discussion": None,
+    "state": "unresolved",
 }
 
 

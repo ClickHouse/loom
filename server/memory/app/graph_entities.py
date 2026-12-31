@@ -72,7 +72,10 @@ async def _listed(
     Before the relink pass has gone past the namespace the ranking's first
     `limit * spare` rows are read, as they were. After it the first `limit * WINDOW`
     are tested; when fewer than `limit` pass and the ranking holds more, it is read
-    again to `limit * SCAN`, the rest are tested, and the answer is what was found."""
+    again to `limit * SCAN`, the rest are tested, and the answer is what was found. None
+    for a request that reads none of the namespace's graph (`graph_support.withheld`)."""
+    if await graph_support.withheld(org, [namespace]):
+        return []
     params = {"org": org, "ns": namespace}
     kept = keep or (lambda entity: True)
     if not await graph_support.applies(org, namespace):

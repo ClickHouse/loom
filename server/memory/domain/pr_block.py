@@ -21,7 +21,9 @@ from dataclasses import dataclass
 from typing import Final, Literal
 
 from server.code.domain.run_links import TRAILER_IDS, trailer_run_ids
+from server.core.html_comments import OPEN, comment_close
 from server.knowledge.domain.section_split import closes_fence, fence_marker
+from server.memory.domain.decision_schema import DECISION_KEY
 from server.memory.domain.decision_statement import collapse_ws
 from server.memory.domain.sensitivity import mask_high
 
@@ -40,7 +42,7 @@ MAX_ALTERNATIVES: Final = 5  # not a setting: the block's format shows at most f
 ZWSP: Final = "\u200b"
 
 Stage = Literal["decided", "proposed"]
-BrokenReason = Literal["one_marker", "two_blocks", "end_first", "bad_start"]
+BrokenReason = Literal["one_marker", "two_blocks", "end_first", "bad_start", "bad_end"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,11 +74,11 @@ class Found:
     """A well-formed block in a body."""
 
     start: int  # offset in the sent body of the start marker line
-    end: int  # offset just past the closing "-->" (its newline stays outside)
+    end: int  # offset just past the "-->" or "--!>" that closes the end comment
     version: int
     keys: tuple[str, ...]  # the marker's keys=, each once
     sha: str  # the marker's sha256=
-    below: str  # LF text after the start line through the closing "-->"
+    below: str  # LF text after the start line through that close
     entries: tuple[SentEntry, ...]
     run_ids: tuple[str, ...]  # its Loom-Run lines, at most MAX_RUN_LINES
 
@@ -104,7 +106,7 @@ class Spliced:
     error: Literal["", "body_too_long", "block_markers_broken"] = ""
 
 
-_KEY = r"decision:[0-9a-f]{16}"
+_KEY = DECISION_KEY.pattern
 _MARKER_WORDS = "<!-- loom:decisions-"
 _START_WORDS = _MARKER_WORDS + "start"
 _END_WORDS = _MARKER_WORDS + "end"
@@ -116,7 +118,8 @@ START_RE = re.compile(
     r" sha256=(?P<sha>[0-9a-f]{12}) -->[ \t]*$"
 )
 _END_LOOSE = re.compile(r"<!-- loom:decisions-end\b[^\n]*")
-_CLOSE = re.compile(r"^-->[ \t]*$", re.M)
+# The end comment closes where HTML closes it (`comment_close`). Loom writes `-->` alone on
+# a line and a run id holds no `>`: a rendered block closes there.
 # One fold. Its lines between the summary and the key line never start a fold, so a fold
 # with no key line is no entry and never swallows the next one.
 _FOLD = re.compile(
@@ -224,18 +227,22 @@ def find_block(body: str) -> Found | Broken | None:
     if e.start() < s.start():
         return Broken("end_first")
     m = START_RE.match(s.group(0))
-    close = _CLOSE.search(lf, e.end())
-    if m is None or close is None:
+    if m is None:
         return Broken("bad_start")
+    close = comment_close(lf, e.start())
+    # Loom writes no `<!--` inside the end comment: one there is another comment's opener,
+    # reached because the end comment lost its own close, and a splice would delete it.
+    if close is None or OPEN in lf[e.start() + len(OPEN) : close.start]:
+        return Broken("bad_end")
     return Found(
         start=_offset(body, s.start()),
-        end=_offset(body, close.end()),
+        end=_offset(body, close.end),
         version=int(m["v"]),
         keys=tuple(dict.fromkeys(k for k in m["keys"].split(",") if k)),
         sha=m["sha"],
-        below=lf[s.end() + 1 : close.end()],
+        below=lf[s.end() + 1 : close.end],
         entries=_entries(lf[s.end() : e.start()]),
-        run_ids=tuple(trailer_run_ids(lf[e.end() : close.start()])),
+        run_ids=tuple(trailer_run_ids(lf[e.end() : close.start])),
     )
 
 
@@ -450,9 +457,9 @@ def splice(body: str, rendered: Rendered, found: Found | Broken | None) -> Splic
 
 def strip_block(body: str) -> str:
     """`body` without the block: from the first start line through the first closing
-    `-->` after an end line, or through the end of the text when it has none (an excerpt
-    cut inside the block). Text outside comes back unchanged, CR included, and so does a
-    block quoted in a closed code fence."""
+    `-->` or `--!>` after an end line's `<!--`, or through the end of the text when it has none
+    (an excerpt cut inside the block). Text outside comes back unchanged, CR included, and
+    so does a block quoted in a closed code fence."""
     if _START_WORDS not in body:
         return body
     lf = body.replace("\r\n", "\n")
@@ -461,9 +468,9 @@ def strip_block(body: str) -> str:
         return body
     s = starts[0]
     e = next((m for m in ends if m.start() > s.start()), None)
-    close = _CLOSE.search(lf, e.end()) if e else None
+    close = comment_close(lf, e.start()) if e else None
     head = body[: _offset(body, s.start())]
-    return head if close is None else head + body[_offset(body, close.end()) :]
+    return head if close is None else head + body[_offset(body, close.end) :]
 
 
 def block_claims(found: Found) -> tuple[str, ...]:
@@ -476,6 +483,13 @@ def block_claims(found: Found) -> tuple[str, ...]:
         why = _WHY.search(entry.raw)
         claims.append(f"{entry.line} because {unescape(why[1])}" if why else entry.line)
     return tuple(claims)
+
+
+def unedited_claims(body: str) -> tuple[str, ...]:
+    """`block_claims` of the block in a PR description; empty when it holds no
+    well-formed block or the block was edited by hand."""
+    found = find_block(body)
+    return block_claims(found) if isinstance(found, Found) else ()
 
 
 def preview(entries: Sequence[BlockEntry], kept: Sequence[SentEntry], footer: str) -> str:

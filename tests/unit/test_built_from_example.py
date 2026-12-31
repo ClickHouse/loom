@@ -1,6 +1,8 @@
 """The built-from example against an offline HTTP double: it stores the page with the
 revision of each source the summary read and `expected_revision: 0`, reads the mark a
-revised source leaves, and rebuilds over the page's revision naming the new one."""
+revised source leaves, and rebuilds over the page's revision naming the new one. Without
+LOOM_NAMESPACE it registers a new namespace with no owner, and a refused registration
+ends the run."""
 
 from __future__ import annotations
 
@@ -12,6 +14,7 @@ from typing import Any
 
 import httpx
 import pytest
+from loom import ValidationError
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location(
@@ -44,6 +47,7 @@ class _Server:
         self.refunds = 1  # the source's live revision
         self.page = 0  # the page's live revision
         self.built_from = 0  # the refunds revision the page names
+        self.refuse_register = False  # answers namespace.register 422 owner_unknown
 
     def answer(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
         if op == "knowledge.synthesize":
@@ -95,6 +99,9 @@ def server(monkeypatch: pytest.MonkeyPatch) -> _Server:
         op = request.url.path.removeprefix("/v1/")
         body = json.loads(request.content or b"{}")
         s.calls.append((op, body))
+        if op == "namespace.register" and s.refuse_register:
+            detail = {"code": "VALIDATION_FAILED", "reason": "owner_unknown"}
+            return httpx.Response(422, json={"detail": detail})
         return httpx.Response(200, json=s.answer(op, body))
 
     monkeypatch.setattr(
@@ -121,6 +128,8 @@ async def test_the_page_names_its_sources_and_is_rebuilt_over_its_revision(
     ]
     (deleted,) = [b for op, b in server.calls if op == "knowledge.bulk_delete"]
     assert sorted(deleted["source_uris"]) == sorted([REFUNDS, SHIPPING, PAGE])
+    # LOOM_NAMESPACE names the namespace, so the example registers none.
+    assert "namespace.register" not in [op for op, _ in server.calls]
     out = capsys.readouterr().out
     assert f"{REFUNDS}: revised, was 1, now 2" in out and "all checks passed" in out
 
@@ -133,3 +142,23 @@ async def test_an_abstaining_model_stops_the_example(
     )
     assert await example.main() == 1
     assert not [op for op, b in server.calls if op == "knowledge.upsert"]
+
+
+async def test_a_new_namespace_is_registered_with_no_owner(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("LOOM_NAMESPACE")
+    assert await example.main() == 0
+    (register,) = [b for op, b in server.calls if op == "namespace.register"]
+    assert register["namespace"].startswith("py-example-")
+    assert register["owner_email"] == "" and register["kind"] == "bench"
+
+
+async def test_a_refused_registration_ends_the_run(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("LOOM_NAMESPACE")
+    server.refuse_register = True
+    with pytest.raises(ValidationError):
+        await example.main()
+    assert [op for op, _ in server.calls] == ["namespace.register"]

@@ -15,8 +15,8 @@ every correctness signal — `epistemic`, `causes`, `abstain`,
 `trace_run_id` stays: the plugin's capture hook labels outcomes with it.
 HTTP and SDK shapes are unchanged; `explain=true` skips all trimming.
 
-A `code.search` answer lists places unless the call asks for source with
-`bodies: "auto"` (`_search_places`). An agent pays for a search reply on
+A `code.search` answer lists places unless the call selects source, paths or a preview with
+`bodies: "auto"`, `"paths"` or `"preview"` (`_search_places`). An agent pays for a search reply on
 every later request of its session, and whole bodies of five results are
 mostly source it does not read: a place says where to read and why.
 """
@@ -32,18 +32,23 @@ from typing import Any, NamedTuple
 from pydantic import ValidationError
 
 from server.code.api.models_common import _safe_path
+from server.code.api.models_grep import CodeGrepOutput
 from server.code.api.models_read import (
     CODE_READ_MAX_RANGES,
     CODE_READ_RANGE_TEXT_MAX_CHARS,
     CodeReadRangeInput,
 )
 from server.code.api.models_symbol import EDIT_CONTEXT_MAX_NAMES, CodeEditContextInput
+from server.code.app.grep_source import match_revisions
 from server.code.app.symbol.resolve import _parse_file_symbol, _parse_location
 from server.code.domain.extract.py_notebooks import is_notebook_path
 from server.code.domain.scope import current_code_scope
 from server.code.domain.symbol_documentation import description_repeats_body
 from server.code.domain.units import estimate_json_tokens
+from server.core import request_work
+from server.core.invisible_chars import json_literal
 from server.settings import settings
+from server.transport.weak_search import weak_search_note
 
 # Accounting counters and ranking internals no agent acts on.
 _DROP_KEYS: frozenset[str] = frozenset(
@@ -95,11 +100,17 @@ _HIT_LISTS: tuple[str, ...] = ("results", "definitions", "entries", "edges", "ma
 
 
 def _compact_as_of(a: Any) -> Any:
-    """`{branch, commit[:9], status}` for a fresh index; every stale / lag /
-    fetch field kept when the index is not fresh."""
+    """A fresh head can still serve an older ranking or have a failing tier."""
     if not isinstance(a, dict):
         return a
-    fresh = a.get("status") == "fresh" and not a.get("stale") and not a.get("lag_commits")
+    fresh = (
+        a.get("status") == "fresh"
+        and not a.get("stale")
+        and not a.get("lag_commits")
+        and not any(
+            a.get(k) for k in ("memo_stale", "page_stale", "page_fallback", "failing_tiers")
+        )
+    )
     out = {k: a[k] for k in ("branch", "status") if a.get(k)}
     if a.get("commit"):
         out["commit"] = str(a["commit"])[:9]
@@ -281,6 +292,12 @@ def _share_grep_match_text(out: dict[str, Any]) -> None:
             if source.setdefault(key, source_line) != source_line:
                 source[key] = None
 
+    out.update(_shared_grep_matches(matches, source, "match_text_in_context"))
+
+
+def _shared_grep_matches(
+    matches: list[Any], source: dict[tuple[str, int], str | None], flag: str
+) -> dict[str, Any]:
     shared = []
     for match in matches:
         if isinstance(match, dict):
@@ -290,9 +307,10 @@ def _share_grep_match_text(out: dict[str, Any]) -> None:
                 if raw is not None and raw.strip() == text:
                     match = {key: value for key, value in match.items() if key != "text"}
         shared.append(match)
-    compact = {"matches": shared, "match_text_in_context": True}
+    compact = {"matches": shared, flag: True}
     if shared != matches and _structured_chars(compact) < _structured_chars({"matches": matches}):
-        out.update(compact)
+        return compact
+    return {}
 
 
 _PYTHON_DECLARATION = re.compile(r"^(?:async\s+)?def\s+([^\W\d]\w*)\s*[\[(]")
@@ -419,7 +437,7 @@ def _grep_continuation(
     selected = list(selections.values())
     names: list[str] = []
     has_edit_context = "loom_code_edit_context" in followups
-    exact_read = bool(contexts) or len(evidence) > 1 or (has_edit_context and len(selected) == 1)
+    exact_read = bool(contexts) or len(evidence) > 1 or len(selected) == 1
     if has_edit_context:
         names = _grep_edit_names(selected)
         if not names:
@@ -440,7 +458,7 @@ def _grep_continuation(
         if any(_grep_contract_cut(item.span, contexts) for item in selected)
         else _GREP_READ
     )
-    out["next"] = lead + json.dumps(params, separators=(",", ":"))
+    out["next"] = lead + json_literal(params, separators=(",", ":"))
 
 
 _GREP_READ = "For the full source, call loom_code_read with "
@@ -487,6 +505,47 @@ def _grep_body(definition: dict[str, Any]) -> _GrepBody | None:
     return _GrepBody(definition, start, end, lines) if len(lines) == end - start + 1 else None
 
 
+def grep_definition_lines(out: dict[str, Any], answer: CodeGrepOutput) -> dict[str, Any]:
+    """Use only lines the fitted reply still carries in a single complete definition."""
+    matches, definitions = out.get("matches"), out.get("definitions")
+    if not matches or not definitions or out.get("contexts") or not answer._match_commits:
+        return out
+    # The flag must explain every omission. A blank hit can already have lost its text.
+    if any(not hit.get("text") for hit in matches):
+        return out
+    if any(
+        not isinstance(hit.get("path"), str) or type(hit.get("line")) is not int
+        for hit in answer.matches
+    ):
+        return out
+    # definitions_for reads each body at the revision shared by the path's hits.
+    # The index head can differ from that revision, even when the index is fresh.
+    revisions = match_revisions(answer.matches, answer._match_commits)
+    source: dict[tuple[str, int], str | None] = {}
+    for row in definitions:
+        path, lines = row.get("path"), row.get("lines")
+        if (
+            not isinstance(path, str)
+            or not re.fullmatch(r"[0-9a-f]{40}", revisions.get(path, ""))
+            or not isinstance(lines, list)
+        ):
+            continue
+        body = _grep_body(row)
+        for line in lines:
+            if type(line) is not int:
+                continue
+            key = (path, line)
+            if key in source or not body or not body.start <= line <= body.end:
+                source[key] = None
+            else:
+                source[key] = body.lines[line - body.start]
+    compact = _shared_grep_matches(matches, source, "match_text_in_definitions")
+    # An astral character takes two UTF-16 units but only one in the text block.
+    if compact and _text_chars(compact) < _text_chars({"matches": matches}):
+        return {**out, **compact}
+    return out
+
+
 def _share_grep_bodies(definitions: list[dict[str, Any]]) -> None:
     """Reference an already returned body only when its covered lines are identical."""
     if len(definitions) < 2:
@@ -524,13 +583,11 @@ def _containing_grep_body(child: _GrepBody, candidates: list[_GrepBody]) -> str:
 
 
 def _grep_reference_is_smaller(body: str, symbol_id: str) -> bool:
-    reference = {"body_in_symbol_id": symbol_id}
-    source = {"body": body}
-    if len(json.dumps(reference)) >= len(json.dumps(source)):
-        return False
-    reference_json = json.dumps(reference, ensure_ascii=False)
-    source_json = json.dumps(source, ensure_ascii=False)
+    reference_json = json.dumps({"body_in_symbol_id": symbol_id}, ensure_ascii=False)
+    source_json = json.dumps({"body": body}, ensure_ascii=False)
     # Clients can measure structured results in UTF-8 bytes or JavaScript string length.
+    # The text block (`json_literal`) writes the hex reference the same way and the source
+    # no shorter, so it shrinks too.
     return all(
         len(reference_json.encode(encoding)) < len(source_json.encode(encoding))
         for encoding in ("utf-8", "utf-16-le")
@@ -646,7 +703,7 @@ _IDENTIFIER_PART = re.compile(r"[^\W_]+")
 _CHUNK_MARKER = re.compile(r"(?:\S+ )?… (?:continued |body elided )")
 # A leg that proposes a unit neither content leg ranked.
 _VIA_REASON = {"symbol": "exact name", "definition": "named in the query"}
-# What `_compact_as_of` keeps of a fresh index.
+# What `_compact_as_of` keeps of a fresh index with no warnings.
 _FRESH_AS_OF = {"branch", "status", "commit"}
 
 
@@ -716,7 +773,7 @@ def _top_source(rows: list[dict[str, Any]]) -> bool:
 
 def search_as_places(arguments: dict[str, Any] | None) -> bool:
     """A search reply lists places unless the call asks for source."""
-    return (arguments or {}).get("bodies") != "auto"
+    return (arguments or {}).get("bodies") not in ("auto", "preview", "paths")
 
 
 def _places_budget(arguments: dict[str, Any]) -> int:
@@ -726,26 +783,56 @@ def _places_budget(arguments: dict[str, Any]) -> int:
         return settings.code_search_places_token_budget
 
 
+def _lessons_within(out: dict[str, Any], room: int) -> dict[str, tuple[int, int, int]]:
+    """The longest run of `out`'s lessons, best-ranked first, that fits `room` tokens, the
+    others added to `lessons_left_out`; what the reply then carries of them, if any is left
+    out. The read receipts follow a span of the list (`request_work.note_reply_carried`), so
+    a lesson after one that does not fit is left out too."""
+    lessons = out.get("lessons")
+    if not isinstance(lessons, list) or not lessons:
+        return {}
+    kept, spent = 0, 0
+    for lesson in lessons:
+        spent += estimate_json_tokens(lesson)
+        if spent > room:
+            break
+        kept += 1
+    if kept == len(lessons):
+        return {}
+    if kept:
+        out["lessons"] = lessons[:kept]
+    else:
+        out.pop("lessons")
+    out["lessons_left_out"] = int(out.get("lessons_left_out") or 0) + len(lessons) - kept
+    return {"lessons": (0, kept, len(lessons))}
+
+
 def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) -> None:
-    """The reply as places within the budget. Matching lines leave the last places
-    first, then the last places do and `has_more` says so. A call that pages keeps
-    its cursor and every place, because the cursor continues after the op's page.
-    A fresh index is named by its commit alone."""
+    """The reply as places within the budget. Matching lines leave the last places first,
+    then the last places do and `has_more` says so. A call that pages keeps its cursor and
+    every place, because the cursor continues after the op's page. The lessons take what the
+    places leave of a budget the call names (`_lessons_within`). A fresh index with no
+    warnings is named by its commit alone."""
     rows = [row for row in served or [] if isinstance(row, dict)]
     paging = bool(arguments.get("cursor"))
     if rows:
         words = _query_words(arguments.get("query"))
         places = []
-        for rank, (row, lean_row) in enumerate(zip(rows, out["results"], strict=True)):
+        for row, lean_row in zip(rows, out["results"], strict=True):
             place = {key: lean_row[key] for key in _PLACE_KEYS if key in lean_row}
             if reason := _place_reason(row):
                 place["reason"] = reason
-            if rank == 0 and _top_source(rows):
-                place["body"] = row["body"]
-            elif lines := _matching_lines(row, words):
-                place["lines"] = lines
             places.append(place)
         budget = _places_budget(arguments)
+        # Keep every place ahead of the first definition, and the definition ahead
+        # of matching lines. Numbering a single match can cost more than its body.
+        if _top_source(rows):
+            places[0]["body"] = rows[0]["body"]
+            if budget and estimate_json_tokens(places) > budget:
+                del places[0]["body"]
+        for row, place in zip(rows, places, strict=True):
+            if "body" not in place and (lines := _matching_lines(row, words)):
+                place["lines"] = lines
         for place in reversed(places):
             if not budget or estimate_json_tokens(places) <= budget:
                 break
@@ -754,14 +841,50 @@ def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) 
             places.pop()
             out["has_more"] = True
         out["results"] = places
+        carried = {"results": (0, len(places), len(rows))} if len(places) < len(rows) else {}
+        if arguments.get("token_budget") is not None and budget:
+            carried |= _lessons_within(out, budget - estimate_json_tokens(places))
+        if carried:
+            # The ledger counts the places the reply carries, and the read receipts follow
+            # its places and lessons, as the fit narrows them (`note_reply_carried`).
+            request_work.note_reply_carried("code.search", carried)
     if not paging:
         out.pop("next_cursor", None)
+    _search_summary(out)
+
+
+def _search_summary(out: dict[str, Any]) -> None:
     as_of = out.get("as_of")
-    if isinstance(as_of, dict) and as_of.get("commit") and as_of.keys() <= _FRESH_AS_OF:
+    if (
+        isinstance(as_of, dict)
+        and as_of.get("status") == "fresh"
+        and as_of.get("commit")
+        and as_of.keys() <= _FRESH_AS_OF
+    ):
         out["as_of"] = {"commit": as_of["commit"]}
     for key in ("abstain", "matched_files"):
         if not out.get(key):
             out.pop(key, None)
+
+
+def _search_preview(out: dict[str, Any]) -> None:
+    # The op priced these numbered lines. Matching them again loses indentation.
+    keys = ("path", "start_line", "end_line", "body", "elided", "next")
+    rows = [{k: row[k] for k in keys if row.get(k)} for row in out.get("results", [])]
+    out["results"] = rows
+    _search_summary(out)
+    # Unchanged files can have different indexed commits even on a fresh index.
+    if len(rows) < 2:
+        return
+    hint = rows[0].get("next")
+    if (
+        isinstance(hint, str)
+        and re.fullmatch(r"code\.read expected_commit=[a-f0-9]{40}", hint)
+        and all(row.get("body") and row.get("next") == hint for row in rows)
+    ):
+        out["defaults"] = {"next": hint}
+        for row in rows:
+            del row["next"]
 
 
 def _lean_symbol(out: dict[str, Any]) -> None:
@@ -832,6 +955,11 @@ def _structured_chars(value: dict[str, Any]) -> int:
     return len(rendered.encode("utf-16-le", errors="surrogatepass")) // 2
 
 
+def _text_chars(value: Any) -> int:
+    # The MCP text block writes a result through `json_literal` (`tool_text`).
+    return len(json_literal(value))
+
+
 def _shared_excerpt(
     path: str, body: str, definitions: list[Any], locations: list[tuple[int, int]]
 ) -> dict[str, Any]:
@@ -865,10 +993,10 @@ def _share_edit_test_source(out: dict[str, Any]) -> dict[str, Any]:
         if len(locations) < 2:
             continue
         pointer = f"#/test_sources/0/excerpts/{len(sources)}/text"
-        text_size = len(json.dumps({"text": body}))
-        ref_size = len(json.dumps({"text_ref": pointer}))
+        text_size = _text_chars({"text": body})
+        ref_size = _text_chars({"text_ref": pointer})
         excerpt = _shared_excerpt(path, body, definitions, locations)
-        if len(locations) * text_size > len(json.dumps(excerpt)) + len(locations) * ref_size:
+        if len(locations) * text_size > _text_chars(excerpt) + len(locations) * ref_size:
             sources.append(excerpt)
             references.update(dict.fromkeys(locations, pointer))
     if not sources:
@@ -889,7 +1017,7 @@ def _share_edit_test_source(out: dict[str, Any]) -> dict[str, Any]:
         context = {key: value for key, value in example["context"].items() if key != "text"}
         updated[i]["examples"][j] = {**example, "context": {**context, "text_ref": pointer}}
     packed = {**shared, **out, "definitions": updated}
-    return packed if len(json.dumps(packed)) < len(json.dumps(out)) else out
+    return packed if _text_chars(packed) < _text_chars(out) else out
 
 
 _PER_OP = {
@@ -920,6 +1048,43 @@ LEAN_CODE_OPS: frozenset[str] = frozenset(
         "code.context_pack",
     }
 )
+
+
+def tour_evidence(out: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
+    """Give a general orientation a stopping point only when the evidence is present."""
+    if out.get("source") != "orientation" or any(
+        args.get(k) for k in ("pr_number", "task", "page")
+    ):
+        return out
+    text = out.get("context")
+    if not isinstance(text, str) or not text.startswith("Indexed commit "):
+        return out
+    if out.get("degraded") or out.get("partial") or out.get("cut") or "context truncated" in text:
+        return out
+    _, _, tour = text.partition("\n## Runtime tour\n")
+    paths, _, more = tour.partition("\n### Entry points and nearby code\n")
+    nearby, _, tests = more.partition("\n## Test examples\n")
+    if " calls `" not in paths or "→" not in paths or not nearby or not tests.startswith("- `"):
+        return out
+    return {
+        "evidence": {
+            "revision": text.splitlines()[0],
+            "source": "Numbered excerpts are indexed source. Cite their locations directly.",
+            "paths": "Call sites and target spans come from static analysis. "
+            "Dynamic dispatch and branch execution can differ.",
+            "selection": "Ranked examples. Test links use imports or matching names. "
+            "They do not establish test coverage.",
+        },
+        "next": {
+            "action": "answer",
+            "scope": "repository orientation",
+            "reason": "This result already contains the entry points, paths into implementation, "
+            "source citations, related code and tests for a repository overview. "
+            "Select one of the main paths and explain it. Consult another source only for "
+            "a missing requirement or a different revision.",
+        },
+        **out,
+    }
 
 
 def lean_code(
@@ -955,9 +1120,24 @@ def lean_code(
     fn = _PER_OP.get(op_name)
     if fn is not None:
         fn(out)
-    if op_name == "code.search" and search_as_places(arguments):
-        _search_places(out, payload.get("results"), arguments or {})
-        return out
+    if op_name == "code.search":
+        # From every place, before the budget cut of `_search_places` hides their spread.
+        path_prefix = str((arguments or {}).get("path_prefix") or "")
+        note = weak_search_note(
+            payload, path_prefix=path_prefix, names_symbol="loom_code_symbol" in followups
+        )
+        if note:
+            out["search_note"] = note
+        if (arguments or {}).get("bodies") == "paths":
+            out["results"] = [{"path": row["path"]} for row in out.get("results", [])]
+            _search_summary(out)
+            return out
+        if (arguments or {}).get("bodies") == "preview":
+            _search_preview(out)
+            return out
+        if search_as_places(arguments):
+            _search_places(out, payload.get("results"), arguments or {})
+            return out
     if op_name == "code.edit_context" and out.get("edit_targets") and out.get("definitions"):
         out = _share_edit_test_source(out)
     _hoist_defaults(out)

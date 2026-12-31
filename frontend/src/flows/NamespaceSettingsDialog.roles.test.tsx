@@ -5,7 +5,7 @@ import { act, fireEvent, render, screen } from "../test/rtl";
 import { NamespaceSettingsDialog } from "./NamespaceSettingsDialog";
 import { useStore } from "../lib/state";
 import * as api from "../api";
-import type { MyNamespaceEntry, NamespaceInfo } from "../api";
+import type { MyNamespaceEntry, NamespaceInfo, WhoAmI } from "../api";
 import { confirmAction } from "../components/ConfirmDialog";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 
@@ -91,6 +91,29 @@ describe("NamespaceSettingsDialog roles", () => {
     expect(screen.getByRole("button", { name: "Delete namespace" })).toHaveAccessibleDescription(line);
   });
 
+  // Fails if the line reads list_mine's raw `token_role`: a role the gate answered as none
+  // would read as one the server decides.
+  it("tells a token the gate answered with no role here that it holds none", async () => {
+    useStore.setState({
+      whoami: {
+        authenticated: true,
+        subject: "me@example.com",
+        org: "dev",
+        roles: [],
+        namespaces: ["team"],
+        ns_roles: { team: "viewer" },
+      },
+      myNamespaces: Object.assign([{ ...grant("admin"), token_role: null }], { token_roles_read: true }),
+    });
+    vi.mocked(api.getNamespace).mockResolvedValue(info);
+    render(<NamespaceSettingsDialog open onOpenChange={() => {}} org="dev" namespace="team" />);
+    await act(async () => undefined);
+    const line =
+      "Needs admin on team. This token holds no role there: its own role, and any grant it acts within there, limit it.";
+    expect(screen.getByTestId("settings-locked")).toHaveTextContent(line);
+    expect(screen.getByRole("button", { name: "Delete namespace" })).toHaveAccessibleDescription(line);
+  });
+
   it("lets an admin edit and asks before a delete", async () => {
     await open("admin");
     expect(screen.queryByTestId("settings-locked")).toBeNull();
@@ -100,6 +123,50 @@ describe("NamespaceSettingsDialog roles", () => {
     fireEvent.click(del);
     await act(async () => undefined);
     expect(confirmAction).toHaveBeenCalled();
+  });
+});
+
+describe("NamespaceSettingsDialog: who owns it", () => {
+  const openWith = async (row: Partial<NamespaceInfo>, subject = "me@example.com") => {
+    useStore.setState({
+      whoami: { authenticated: true, subject, org: "dev", roles: ["USER"] },
+      myNamespaces: [grant("writer")],
+    });
+    vi.mocked(api.getNamespace).mockResolvedValue({ ...info, ...row });
+    render(<NamespaceSettingsDialog open onOpenChange={() => {}} org="dev" namespace="team" />);
+    await act(async () => undefined);
+  };
+
+  it("names the owner", async () => {
+    await openWith({});
+    expect(screen.getByTestId("settings-owner")).toHaveTextContent("Owner: owner@example.com");
+  });
+
+  it("says a namespace a first write registered has no owner, and who sets it up", async () => {
+    await openWith({ owner_email: "", tags: ["auto-registered"] });
+    expect(screen.getByTestId("settings-owner")).toHaveTextContent(
+      "No owner: the first write that created it named no person. An admin of this namespace or of the org can change its settings and choose who manages it.",
+    );
+  });
+
+  it("names no first write on an ownerless namespace no first write registered", async () => {
+    await openWith({ owner_email: "", tags: [] });
+    expect(screen.getByTestId("settings-owner")).toHaveTextContent(
+      "No owner. An admin of this namespace or of the org can change its settings and choose who manages it.",
+    );
+  });
+
+  it("tells the owner the server says completes the row that it changes the settings", async () => {
+    await openWith({ owner_email: "me@example.com", tags: ["auto-registered"], completes_registration: true });
+    expect(screen.getByTestId("settings-owner")).toHaveTextContent(
+      "You created team by saving to it. You can change its settings until someone else joins.",
+    );
+    expect(screen.queryByTestId("settings-locked")).toBeNull();
+  });
+
+  it("names the owner once someone else joined, though the tag stays", async () => {
+    await openWith({ owner_email: "me@example.com", tags: ["auto-registered"], completes_registration: false });
+    expect(screen.getByTestId("settings-owner")).toHaveTextContent("Owner: me@example.com");
   });
 });
 
@@ -164,8 +231,9 @@ describe("NamespaceSettingsDialog on a restricted namespace, before and beside t
 
   it.each([
     [
+      // The platform role counts as no admin claim on a namespace.
       { org: "*", roles: ["PLATFORM_ADMIN"], namespaces: ["*"] },
-      "To change its settings, your token must be of dev and name team, and you need a direct admin grant on team.",
+      "To change its settings, your token must be of dev, name team and carry an admin claim, and you need a direct admin grant on team.",
     ],
     [
       { org: "dev", roles: ["ADMIN"], namespaces: ["*"] },
@@ -240,6 +308,64 @@ describe("NamespaceSettingsDialog for a repository", () => {
     const line = "Needs maintainer on acme/api @ main. A maintainer of it can grant that.";
     expect(screen.getByTestId("settings-locked")).toHaveTextContent(line);
     expect(screen.getByRole("button", { name: "Delete namespace" })).toHaveAccessibleDescription(line);
+  });
+
+  // An org or platform admin's token that names no `*`: its reach is its own, which covers
+  // no repository at the gate, and neither its settings nor its Delete administers access.
+  const reach = (role: string): WhoAmI => ({
+    authenticated: true,
+    subject: "me@example.com",
+    org: "dev",
+    roles: [role],
+    namespaces: [],
+    reads_org: true,
+  });
+  const read = (rows: MyNamespaceEntry[]) => Object.assign(rows, { token_roles_read: true });
+  const openRepo = async (whoami: WhoAmI, myNamespaces: MyNamespaceEntry[] | null) => {
+    useStore.setState({ whoami, myNamespaces });
+    vi.mocked(api.getNamespace).mockResolvedValue({ ...info, kind: "code" } as NamespaceInfo);
+    render(<NamespaceSettingsDialog open onOpenChange={() => {}} org="dev" namespace="team" label="acme/api @ main" />);
+    await act(async () => undefined);
+  };
+
+  // Fails if a repository's settings go by the admin claim: they would open, and Delete be
+  // offered, to a caller the server refuses.
+  it.each([
+    ["an org admin's own token", "ORG_ADMIN"],
+    ["a platform admin", "PLATFORM_ADMIN"],
+  ])("locks the settings and Delete for %s with no grant on the repository", async (_, role) => {
+    await openRepo(reach(role), read([]));
+    const line = "Needs maintainer on acme/api @ main. A maintainer of it can grant that.";
+    expect(screen.getByTestId("settings-locked")).toHaveTextContent(line);
+    expect(screen.getByLabelText("Description")).toBeDisabled();
+    const del = screen.getByRole("button", { name: "Delete namespace" });
+    expect(del).toHaveAttribute("aria-disabled", "true");
+    expect(del).toHaveAccessibleDescription(line);
+    fireEvent.click(del);
+    expect(confirmAction).not.toHaveBeenCalled();
+  });
+
+  it("keeps them locked under that reach for a reader of the repository", async () => {
+    await openRepo(reach("ORG_ADMIN"), read([grant("viewer")]));
+    expect(screen.getByTestId("settings-locked")).toHaveTextContent(
+      "Needs maintainer on acme/api @ main. A maintainer of it can grant that.",
+    );
+  });
+
+  // Fails if a role not read yet is taken for the claim's on a repository.
+  it("keeps them locked under that reach while the grants are unread, named by the label", async () => {
+    vi.mocked(api.listMine).mockReturnValue(new Promise(() => {}));
+    await openRepo(reach("ORG_ADMIN"), null);
+    expect(screen.getByTestId("settings-locked")).toHaveTextContent("Your role on acme/api @ main is still loading.");
+    expect(screen.getByLabelText("Description")).toBeDisabled();
+  });
+
+  // Pins the other side: the same caller as a maintainer by grant changes them.
+  it("opens the settings and Delete for an org admin who is a maintainer by grant", async () => {
+    await openRepo(reach("ORG_ADMIN"), read([grant("admin")]));
+    expect(screen.queryByTestId("settings-locked")).toBeNull();
+    expect(screen.getByLabelText("Description")).not.toBeDisabled();
+    expect(screen.getByRole("button", { name: "Delete namespace" })).not.toHaveAttribute("aria-disabled");
   });
 });
 

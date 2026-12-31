@@ -37,21 +37,49 @@ npm ci --prefix "$modern" --ignore-scripts --no-fund --no-audit
 ln -sf ../lib/loom-yarn-modern/node_modules/.bin/yarn "$toolchain_prefix/bin/yarn-modern"
 
 # The TypeScript tier installs with the bundled pnpm, so check the workspace
-# settings and peer dependency selectors it needs to read.
+# settings, peer dependency selectors and pm-on-fail behavior it relies on.
 probe=$(mktemp -d)
 trap 'rm -rf "$probe"' EXIT
-cat >"$probe/pnpm-workspace.yaml" <<'EOF'
+mkdir -p "$probe/home" "$probe/data" "$probe/cache" "$probe/ws"
+shipped_pnpm=$(cd "$probe/home" && HOME="$probe/home" XDG_DATA_HOME="$probe/data" \
+  XDG_CACHE_HOME="$probe/cache" "$toolchain_prefix/bin/pnpm" --version) || {
+  echo 'The installed pnpm did not report its version.' >&2
+  exit 1
+}
+cat >"$probe/ws/pnpm-workspace.yaml" <<'EOF'
 packages: []
 lockfile:
   includeResolutionSettings: true
 overrides:
   "example:peer": "1.0.0"
 EOF
-printf '{"name":"probe","private":true}\n' >"$probe/package.json"
-(cd "$probe" && "$toolchain_prefix/bin/pnpm" install --lockfile-only --offline \
+printf '{"name":"probe","private":true,"packageManager":"pnpm@11.10.0"}\n' >"$probe/ws/package.json"
+(cd "$probe/ws" && HOME="$probe/home" XDG_DATA_HOME="$probe/data" XDG_CACHE_HOME="$probe/cache" \
+  "$toolchain_prefix/bin/pnpm" install --lockfile-only --offline \
   --ignore-scripts --ignore-pnpmfile \
-  --config.manage-package-manager-versions=false >/dev/null) || {
-  echo 'The installed pnpm cannot load the probe workspace with lockfile options and a peer override.' >&2
+  --pm-on-fail=ignore >/dev/null) || {
+  echo 'The installed pnpm cannot load the probe workspace with lockfile options, a peer override, and a pinned packageManager.' >&2
+  exit 1
+}
+flag_pnpm=$(cd "$probe/ws" && HOME="$probe/home" XDG_DATA_HOME="$probe/data" \
+  XDG_CACHE_HOME="$probe/cache" "$toolchain_prefix/bin/pnpm" --pm-on-fail=ignore --version) || {
+  echo 'The installed pnpm failed with --pm-on-fail=ignore.' >&2
+  exit 1
+}
+env_pnpm=$(cd "$probe/ws" && HOME="$probe/home" XDG_DATA_HOME="$probe/data" \
+  XDG_CACHE_HOME="$probe/cache" pnpm_config_pm_on_fail=ignore \
+  "$toolchain_prefix/bin/pnpm" --version) || {
+  echo 'The installed pnpm failed with pnpm_config_pm_on_fail=ignore.' >&2
+  exit 1
+}
+if [ "$flag_pnpm" != "$shipped_pnpm" ] || [ "$env_pnpm" != "$shipped_pnpm" ]; then
+  echo "The installed pnpm ($shipped_pnpm) did not honour pm-on-fail=ignore (flag=$flag_pnpm env=$env_pnpm)." >&2
+  exit 1
+fi
+(cd "$probe/ws" && HOME="$probe/home" XDG_DATA_HOME="$probe/data" XDG_CACHE_HOME="$probe/cache" \
+  pnpm_config_pm_on_fail=ignore \
+  "$toolchain_prefix/bin/pnpm" ls -r --depth -1 --long --parseable >/dev/null) || {
+  echo 'The installed pnpm failed to list the probe workspace with pnpm_config_pm_on_fail=ignore.' >&2
   exit 1
 }
 

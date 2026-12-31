@@ -50,33 +50,52 @@ goes with `--json`.
 a flag left out keeps what is stored. A steward is a Loom account with a direct writer
 or admin grant on the namespace, or `group:<id>`. The interval is 30 to 730 days.
 `--every 0 --steward ''` ends stewardship of an item and removes its steward. Without
-`--apply` it prints the change and stores nothing.
+`--apply` it stores nothing: the server judges the assignment by the checks of the write,
+and the command prints the change beside what is stored, or the refusal `--apply` would
+get. A server that does not list `dry_run` among the fields of `stewardship.assign`
+(`ops.capabilities`) does not judge an assignment without storing it, so the command
+sends it nothing and says so. During a rolling upgrade a replica of an older build can
+answer the dry run: one refuses the field and stores nothing, another makes the
+assignment, and the command says which.
 
 A review is a loop: `list --mine`, then `show`, then the command `show` printed. A
 review binds the hash served with the content: `show` and `review` without `--apply`
 print it with the text, the command computes no hash, and content that changed since is
 refused. `review --apply` needs `--sha256` and sends one request.
 
-`--result` says what you found. `confirmed` records that the content is still right and
-attests a memory as `memory.verify` does. `correction-requested` records that it needs a
-correction and `needs-evidence` that it needs a source; each removes a live attestation
-of a memory. A document has no attestation. A review holds no text: what is wrong is
+`--result` says what you found. `confirmed` verifies the content and attests a memory
+as `memory.verify` does. If the start is at or after the end, only the stored text
+remains to review. Check memory history for earlier dates. If the end is before the
+start, request a correction.
+`correction-requested` records that the content needs a correction. `needs-evidence`
+records that it needs a source. Both remove a live attestation of a memory.
+A document has no attestation. A review holds no text: what is wrong is
 said in a report filed first with `loom reports file`, and `review --result
 correction-requested` without `--apply` prints that command.
 
 `show` and `review` without `--apply` read the content with `memory.get` or
-`knowledge.get`, a read like any other. `loom worklist --kind review` lists the items
-whose review waits and `loom curator status` counts them.
+`knowledge.get`, a read like any other. For a memory, check when it stops applying.
+Confirmation leaves that end date in place. After that date, current searches skip the
+memory. The review schedule continues until an admin stops it.
+If the guidance still applies, request a correction to the end date.
+If the dates change, read the period again before confirming. The content hash
+checks the text alone.
+`loom worklist --kind review` lists the items whose review waits and
+`loom curator status` counts them.
 
 `--json` prints the operation's answer: of `stewardship.list` for `list`, of
-`stewardship.get` for `show` and for `assign` without `--apply`, the content read for
-`review` without `--apply`, and the write's answer with `--apply`.
+`stewardship.get` for `show`, of the dry run of `stewardship.assign` for `assign` without
+`--apply`, the content read for `review` without `--apply`, and the write's answer with
+`--apply`.
 
 Exit 0 when a listing, an item or a dry run was printed, when an assignment was stored
 or was already stored, and when a review was recorded. Exit 1 for `show` of a target
-that was never assigned, for `review` without `--apply` when there is nothing to review,
-for content that changed after it was read, and when the server refused the call or the
-call failed. Exit 2 for a usage error, before any request.
+that was never assigned, for `assign` without `--apply` when the server would refuse the
+assignment, for `review` without `--apply` when there is nothing to review, for content
+that changed after it was read, and when the server refused the call or the call failed.
+Exit 2 for a usage error, before any request, and for `assign` without `--apply` when
+the server does not judge an assignment without storing it, or a server of an older
+build made it.
 """
 
 from __future__ import annotations
@@ -85,16 +104,18 @@ import argparse
 import asyncio
 import json
 import sys
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 from loom import cli_fields, cli_output
-from loom.cli_apply import APPLY_HINT, add_apply_flags
-from loom.cli_curator import _WAITING_STATES, _line, _plural, _session, _session_options
+from loom.cli_apply import add_apply_flags
+from loom.cli_curator import _WAITING_STATES, _line, _plural, _session, _session_options, _time
 from loom.cli_proposals import _age
-from loom.cli_reports import _given, _scope, _table
-from loom.cli_skill import _text
-from loom.errors import PreconditionFailed
+from loom.cli_reports import _agent_word, _given, _scope, _table
+from loom.cli_skill import _refusal_status, _text
+from loom.errors import LoomError, NotAppliedError, PreconditionFailed
 
 LIST_OP = "stewardship.list"
 GET_OP = "stewardship.get"
@@ -141,6 +162,20 @@ _CHANGED = (
     "the content changed after it was read, so no review was recorded. Read it again and "
     "review what it says now:"
 )
+# The last line of a dry run the server judged: the call was sent, and stored nothing.
+_STORE_HINT = "dry run: nothing was stored; re-run with --apply to store it"
+_SAME_HINT = "dry run: nothing was stored, and --apply would change nothing"
+_WOULD_REFUSE = "nothing was stored, and --apply would be refused:"
+_NOT_JUDGED = (
+    "this server does not judge an assignment before it is stored, so nothing was sent. "
+    "Run the command with --apply to store it; to read what is stored first, run:"
+)
+_MADE = (
+    "a server of an older build made the assignment instead of judging it. To read what "
+    "is stored, run:"
+)
+# The code of the 422 a server answers for a field its operation does not take.
+_UNKNOWN_ARGUMENT = "UNKNOWN_ARGUMENT"
 
 
 def _action(
@@ -169,7 +204,7 @@ def _target_options(p: argparse.ArgumentParser, kinds: Sequence[str]) -> None:
         metavar="KEY",
         help="a memory's key or a document's source_uri; none for the namespace",
     )
-    p.add_argument("--agent", metavar="AGENT", help="for a memory: the agent that wrote it")
+    p.add_argument("--agent", metavar="AGENT", help="the memory's writer, '' for an unnamed writer")
 
 
 def _list_parser(actions: Any, family: argparse.ArgumentParser) -> None:
@@ -196,7 +231,11 @@ def _assign_parser(actions: Any, family: argparse.ArgumentParser) -> None:
         metavar="DAYS",
         help="the days between reviews, 30 to 730; 0 ends stewardship of the item",
     )
-    add_apply_flags(p, sends="store the assignment")
+    add_apply_flags(
+        p,
+        sends="store the assignment",
+        dry_run="ask the server to judge the assignment and print the change, store nothing",
+    )
 
 
 def _review_parser(actions: Any, family: argparse.ArgumentParser) -> None:
@@ -234,7 +273,7 @@ def _target_error(args: argparse.Namespace) -> str:
     kind = args.kind
     if kind != "namespace" and not args.key:
         return f"--kind {kind} needs a key: a memory's key, or a document's source_uri"
-    if kind == "memory" and not args.agent:
+    if kind == "memory" and args.agent is None:
         return (
             "a memory is named by its key and the agent that wrote it: add --agent (the list "
             "prints it)"
@@ -281,7 +320,7 @@ def _target_fields(args: argparse.Namespace) -> dict[str, Any]:
 def _name(args: argparse.Namespace) -> str:
     """The target as every line names it."""
     if args.kind == "memory":
-        return f"memory {_line(args.key)} (agent {_line(args.agent)})"
+        return f"memory {_line(args.key)} (agent {_agent_word(args.agent)})"
     if args.kind == "document":
         return f"document {_line(args.key)}"
     return f"namespace {_line(args.namespace)}"
@@ -336,7 +375,7 @@ def _row(item: Mapping[str, Any]) -> tuple[str, ...]:
     return (
         _line(item.get("target_kind") or "-"),
         _line(item.get("target_key") or "-"),
-        _line(item.get("agent") or "-"),
+        _agent_word(item.get("agent", "-")) if item.get("target_kind") == "memory" else "-",
         _line(_steward(item) + (f", falls to {falls}" if falls else "")),
         _line(f"{item.get('review_every_days', 0)}d"),
         _line(item.get("state") or "-"),
@@ -379,6 +418,14 @@ def render_list(answer: Mapping[str, Any], namespace: str, *, filtered: bool) ->
     return "\n".join(lines)
 
 
+def _review_target(item: Mapping[str, Any], review: Mapping[str, Any]) -> str:
+    if (revision := review.get("target_revision")) is not None:
+        return f"document revision {revision}"
+    if version := review.get("target_version_text"):
+        return f"{item.get('target_kind')} version {version}"
+    return ""
+
+
 def _review_lines(item: Mapping[str, Any], reviews: Sequence[Any] | None) -> list[str]:
     """The reviews of an item: each one the read served, newest first, or without a list
     the item's last one."""
@@ -389,6 +436,8 @@ def _review_lines(item: Mapping[str, Any], reviews: Sequence[Any] | None) -> lis
         said = (
             f"{last.get('result')} by {last.get('reviewed_by')} at {_when(last.get('reviewed_at'))}"
         )
+        if target := _review_target(item, last):
+            said += f"  {target}"
         return [_fact("last review", said)]
     if not reviews:
         return [_fact("reviews", "none recorded")]
@@ -399,6 +448,8 @@ def _review_lines(item: Mapping[str, Any], reviews: Sequence[Any] | None) -> lis
             f"by {review.get('reviewed_by')}",
             _when(review.get("reviewed_at")),
         ]
+        if target := _review_target(item, review):
+            cells.append(target)
         if review.get("of_current_content") is False:
             cells.append("of earlier content")
         lines.append(f"    {_line('  '.join(cells))}")
@@ -442,7 +493,8 @@ async def _read_content(args: argparse.Namespace, agent: Any) -> tuple[dict[str,
         shared = (read.get("user_id") or "-", read.get("session_id") or "-") == ("-", "-")
         if not (read.get("found") and read.get("agent") == args.agent and shared):
             return read, (
-                f"no live shared memory {_line(args.key)} of agent {_line(args.agent)} was read"
+                f"no live shared memory {_line(args.key)} "
+                f"of agent {_agent_word(args.agent)} was read"
             )
     else:
         read = await agent.call(DOCUMENT_OP, {"source_uri": args.key})
@@ -474,6 +526,51 @@ def _verified(read: Mapping[str, Any]) -> str:
     return "no: edited since it was verified" if verification == "stale" else "no"
 
 
+def _review_time(at: datetime) -> str:
+    return at.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def _period_lines(read: Mapping[str, Any]) -> list[str]:
+    start = _time(read.get("valid_at"))
+    end = _time(read.get("valid_to"))
+    lines = [_fact("valid from", _review_time(start))] if start else []
+    if not end:
+        return [*lines, "  No end date is set."] if start else []
+
+    ended = end.timestamp() <= time.time()
+    schedule = "  Scheduled reviews continue until an admin stops them."
+    # A correction through the end can leave a stored copy that covers no dates.
+    if start and start >= end:
+        if start == end:
+            lines = [
+                _fact("both dates", _review_time(end)),
+                "  This version has no remaining period. Check memory history for earlier dates.",
+            ]
+        else:
+            lines = [
+                _fact("start", _review_time(start)),
+                _fact("end", _review_time(end)),
+                "  The end is before the start. Request a correction to the dates.",
+            ]
+        return [
+            *lines,
+            "  Current searches skip this memory."
+            if ended
+            else "  Current searches may still show this memory.",
+            "  Confirm only the stored text.",
+            schedule,
+        ]
+    lines.append(_fact("ended" if ended else "valid until", _review_time(end)))
+    if ended:
+        return [
+            *lines,
+            "  Current searches skip this memory. Confirm only for the period it covered.",
+            schedule,
+            "  If the guidance still applies, request a correction to the end date.",
+        ]
+    return [*lines, "  Confirming the memory keeps that end date."]
+
+
 def _content_lines(kind: str, read: Mapping[str, Any]) -> list[str]:
     """The content under review: its hash and what names the write, then the text."""
     lines = ["content", _fact("sha256", read.get("content_sha256"))]
@@ -481,6 +578,7 @@ def _content_lines(kind: str, read: Mapping[str, Any]) -> list[str]:
         if read.get("version_text"):
             lines.append(_fact("version", read["version_text"]))
         lines.append(_fact("verified", _verified(read)))
+        lines.extend(_period_lines(read))
         value = read.get("value")
         text = (
             value
@@ -490,7 +588,9 @@ def _content_lines(kind: str, read: Mapping[str, Any]) -> list[str]:
     else:
         lines.append(_fact("revision", f"{read.get('revision')}, document id {read.get('doc_id')}"))
         lines.append(_fact("covers", _COVERS))
-        if partial := _partial(read.get("coverage")):
+        # An older server sends the extraction report only as `coverage`.
+        report = read["extraction"] if "extraction" in read else read.get("coverage")
+        if partial := _partial(report):
             lines.append(_fact("partial", partial))
         content = str(read.get("content") or "")
         # The hash covers the title, so the title is part of what is reviewed.
@@ -512,7 +612,11 @@ def _report_command(args: argparse.Namespace, read: Mapping[str, Any]) -> str:
     words = [*args.command.split()[:-1], "reports", "file", "--namespace", args.namespace]
     after = ["--kind", "incorrect", "--target-kind", args.kind]
     after += [*cli_output.option("--target-key", args.key), "--problem", "@-"]
-    after += [f"{name}={value}" for name, value in named.items() if value not in (None, "")]
+    after += [
+        cli_fields.token(name, str(value))
+        for name, value in named.items()
+        if name == "agent" or value not in (None, "")
+    ]
     return f"  {cli_output.printed_command(words, cli_output.session_words(args), after)}"
 
 
@@ -540,12 +644,12 @@ def _print(
     return 0
 
 
-def _refuse(args: argparse.Namespace, *lines: str) -> int:
-    """Say on standard error why nothing was printed; exit 1."""
+def _refuse(args: argparse.Namespace, *lines: str, code: int = 1) -> int:
+    """Say on standard error why nothing was printed; exit `code`."""
     print(f"loom stewardship {args.action}: {lines[0]}", file=sys.stderr)
     for line in lines[1:]:
         print(line, file=sys.stderr)
-    return 1
+    return code
 
 
 async def _list(args: argparse.Namespace, agent: Any) -> int:
@@ -585,32 +689,44 @@ async def _show(args: argparse.Namespace, agent: Any) -> int:
 
 
 def _reviewable(args: argparse.Namespace, read: Mapping[str, Any]) -> list[str]:
-    """The content `show` read, and the command that records that it is still right."""
+    """The content `show` read, and the command that confirms it."""
+    prompt = "To record that this content is still right, run:"
+    if args.kind == "memory" and (end := _time(read.get("valid_to"))):
+        prompt = (
+            "To confirm the stored text only, run:"
+            if (start := _time(read.get("valid_at"))) and start >= end
+            else "To confirm the content for the period it covers, run:"
+        )
     confirm = ("--result", "confirmed", "--sha256", str(read["content_sha256"]), "--apply")
     return [
         "",
         *_content_lines(args.kind, read),
         "",
-        "To record that this content is still right, run:",
+        prompt,
         _command(args, "review", *confirm),
         "For another result, write correction-requested or needs-evidence in place of confirmed.",
     ]
 
 
-def _change(stored: str, new: str | None) -> str:
-    """A stored value beside the one a flag names, or kept when no flag names one."""
-    return f"{stored} (kept)" if new is None else f"{stored} -> {new}"
+def _change(stored: str, after: str, *, kept: bool) -> str:
+    """A stored value beside the one the call would leave, or kept when the two are one."""
+    return f"{stored} (kept)" if kept else f"{stored} -> {after}"
 
 
-async def _assign(args: argparse.Namespace, agent: Any) -> int:
-    if args.dry_run:
-        return await _assign_preview(args, agent)
+def _assignment(args: argparse.Namespace) -> dict[str, Any]:
+    """The assignment as the op reads it: the target, and a field for each flag given."""
     body = _target_fields(args)
     if args.steward is not None:
         body["steward"] = args.steward
     if args.every is not None:
         body["review_every_days"] = args.every
-    answer: dict[str, Any] = await agent.call(ASSIGN_OP, body, retry=_ONCE)
+    return body
+
+
+async def _assign(args: argparse.Namespace, agent: Any) -> int:
+    if args.dry_run:
+        return await _assign_preview(args, agent)
+    answer: dict[str, Any] = await agent.call(ASSIGN_OP, _assignment(args), retry=_ONCE)
     item = answer.get("item")
     said = "saved" if answer.get("changed") else "unchanged"
     if isinstance(item, Mapping):
@@ -624,24 +740,51 @@ async def _assign(args: argparse.Namespace, agent: Any) -> int:
 
 
 async def _assign_preview(args: argparse.Namespace, agent: Any) -> int:
-    """What `assign --apply` would change, beside the assignment stored now."""
+    """What `assign --apply` would change. The server judges the write's own call, sent
+    with `dry_run`, by the checks of the write and stores nothing: this command holds
+    none of those checks. A server that does not apply `dry_run` would store the
+    assignment, so the call goes only to one whose capabilities list the field. A
+    refusal the write would get is said to be one and raised; else the assignment stored
+    is printed beside the one the server answered."""
+    caps = await agent.capabilities()
+    if not caps.has(ASSIGN_OP):
+        return _refuse(args, f"this server does not serve {ASSIGN_OP}", code=2)
+    if "dry_run" not in (caps.ops[ASSIGN_OP].get("request_fields") or ()):
+        return _refuse(args, _NOT_JUDGED, _command(args, "show"), code=2)
+    try:
+        judged: dict[str, Any] = await agent.call(
+            ASSIGN_OP, {**_assignment(args), "dry_run": True}, retry=_ONCE
+        )
+    except NotAppliedError:
+        # A replica of an older build answered: it ignored `dry_run` and made the write.
+        return _refuse(args, _MADE, _command(args, "show"), code=2)
+    except LoomError as e:
+        # A refusal of `dry_run` itself is of the field, and a 404 of the route is of a
+        # replica without the operation: neither says anything of `--apply`.
+        of_the_call = e.code == _UNKNOWN_ARGUMENT or cli_output.op_not_served(e)
+        if _refusal_status(e.status) and not of_the_call:
+            # The error is reported as any refused call's; this line says what it is of.
+            print(f"loom stewardship assign: {_WOULD_REFUSE}", file=sys.stderr)
+        raise
+    hint = _STORE_HINT if judged.get("changed") else _SAME_HINT
+    if args.json:
+        return _print(args, judged, [], [], after=[hint])
     got: dict[str, Any] = await agent.call(GET_OP, _target_fields(args))
-    item = got.get("item") if got.get("found") else None
-    stored = item if isinstance(item, Mapping) else {}
+    held = got.get("item") if got.get("found") else None
+    left = judged.get("item")
+    stored = held if isinstance(held, Mapping) else {}
+    after = left if isinstance(left, Mapping) else {}
     lines = [f"would assign {_name(args)}"]
     if not stored:
         lines.append("  no steward was ever assigned")
-    steward = None if args.steward is None else args.steward.strip() or "nobody"
-    lines.append(_fact("steward", _change(_steward(stored), steward)))
+    was, new = _steward(stored), _steward(after)
+    lines.append(_fact("steward", _change(was, new, kept=new == was)))
     if args.kind != "namespace":
-        days = stored.get("review_every_days")
-        every = None
-        if args.every is not None:
-            every = (
-                f"every {args.every} days" if args.every else "none: stewardship of the item ends"
-            )
-        lines.append(_fact("interval", _change(f"every {days} days" if days else "none", every)))
-    return _print(args, got, lines, [got], after=[APPLY_HINT])
+        days, every = stored.get("review_every_days") or 0, after.get("review_every_days") or 0
+        was = f"every {days} days" if days else "none"
+        new = f"every {every} days" if every else "none: stewardship of the item ends"
+        lines.append(_fact("interval", _change(was, new, kept=every == days)))
+    return _print(args, judged, lines, [judged, got], after=[hint])
 
 
 async def _review(args: argparse.Namespace, agent: Any) -> int:

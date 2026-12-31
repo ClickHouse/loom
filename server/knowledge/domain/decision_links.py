@@ -1,4 +1,5 @@
-"""What a document's `decisions:` names, and the decision cause's constants.
+"""What a document's `decisions:` names, how a decision change is named on a link, and
+the decision cause's constants.
 
 A document rests on a decision through a `rests_on` edge whose target is the decision's
 key in its namespace, and is marked with cause `decision` when that decision changes.
@@ -10,17 +11,20 @@ Pure: no I/O.
 from __future__ import annotations
 
 import re
-from typing import Final, NamedTuple
+from typing import Final, Literal, NamedTuple
 
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.memory.domain.decision_schema import DECISION_KEY
 
+DECISIONS_MAX: Final = 20  # not a setting: the decisions one document links
 FM_KEY: Final = "decisions"  # the frontmatter key, and the `fm_links` pair kind
 # The migration that lets every table hold the decision cause and the rests_on kind: no
 # build writes either until every replica runs it. Tied to its file by
 # tests/unit/test_decision_links_migration_constant.py.
 DECISION_LINKS_MIGRATION: Final = 255
 MEMORY_PREFIX: Final = "memory:"
+# How a decision a document rests on changed, as its part records it.
+ChangeKind = Literal["superseded", "revised", "outcome_recorded", "retired", "expired"]
 
 
 class DecisionRef(NamedTuple):
@@ -28,6 +32,12 @@ class DecisionRef(NamedTuple):
 
     namespace: str
     key: str  # decision:<16 hex>
+
+    @property
+    def address(self) -> str:
+        """`<namespace>/decision:<hex>`: the part key, the `fm_links` address and the
+        edge's target as one string."""
+        return join_address(self.namespace, self.key)
 
 
 _REF = re.compile(
@@ -52,6 +62,16 @@ def parse_ref(item: str, home_ns: str) -> DecisionRef | None:
     return DecisionRef(m["ns"] or home_ns, m["key"])
 
 
+def split_comment(item: str) -> tuple[str, str]:
+    """(reference, comment) of an item as `parse_ref` reads it: the text before a trailing
+    `#` comment, and the comment from its `#` ('' with none), each stripped."""
+    text = item.strip()
+    m = _TRAILING_COMMENT.search(text)
+    if m is None:
+        return text, ""
+    return text[: m.start()], m.group().strip()
+
+
 def join_address(namespace: str, key: str) -> str:
     """The `<namespace>/decision:<hex>` address of the decision `key` of `namespace`."""
     return f"{namespace}/{key}"
@@ -61,3 +81,10 @@ def split_address(address: str) -> tuple[str, str]:
     """(namespace, key) of a `<namespace>/decision:<hex>` address."""
     ns, _, key = address.rpartition("/")
     return ns, key
+
+
+def display_key(address: str, doc_namespace: str) -> str:
+    """How a note prints a decision of a document in `doc_namespace`: bare in the
+    document's own namespace, else `<namespace>/decision:<hex>`."""
+    ns, key = split_address(address)
+    return key if ns == doc_namespace else address

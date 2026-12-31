@@ -11,13 +11,14 @@ from typing import Any
 
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
+from server.tracker.domain.store_loom import ItemBound
 from server.tracker.store.embed import EmbedHit, TrackerEmbedRepo
 from server.tracker.store.source.base import SourceBase
 from server.tracker.store.source.rows import split_source, upstream_dt
 
-# (org, namespace) -> (read's start, error name -> code); the reader checks the start
-# against the live TTL too.
-_ERROR_NAMES: TtlCache[tuple[str, str], tuple[float, dict[str, int]]] = TtlCache(
+# (org, namespace, scope digest) -> (read's start, error name -> code); the reader checks
+# the start against the live TTL too.
+_ERROR_NAMES: TtlCache[tuple[str, str, str], tuple[float, dict[str, int]]] = TtlCache(
     lambda: settings.tracker_error_names_ttl_s, name="tracker.error_names", maxsize=10_000
 )
 # a ClickHouse server error line: `Code: 9. DB::Exception: … (SIZES_OF_COLUMNS_DOESNT_MATCH)`
@@ -46,21 +47,19 @@ class EmbedReads(SourceBase):
         entry so two passes never share one. At most WINDOW_KEYS_LIMIT rows,
         in key order: a read that returns that many may have stopped short,
         and the caller must not tombstone against it."""
-        repos = self.repos()
-        if not repos or kind not in ("issue", "pr"):
+        if kind not in ("issue", "pr") or not await self.repos():
             return []
         table = "github_issues" if kind == "issue" else "github_prs"
-        priv = self._privacy()
+        priv = self._item_scope()
         rows = await self._rows(
             "embed_keys",
             f"""SELECT source_id, updated_at
                 FROM {self.db}.{table} FINAL
-                WHERE {priv}splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
-                  AND (closed_at <= toDateTime64(0, 3)
+                WHERE {priv}(closed_at <= toDateTime64(0, 3)
                        OR closed_at >= now64(3) - INTERVAL {{days:UInt32}} DAY)
                 ORDER BY source_id
                 LIMIT {{lim:UInt32}}""",
-            {"repos": repos, "days": max(1, int(closed_days)), "lim": WINDOW_KEYS_LIMIT},
+            {"days": max(1, int(closed_days)), "lim": WINDOW_KEYS_LIMIT},
             cache_key=["embed_keys", kind, closed_days, stamp],
             budget_ms=int(settings.tracker_live_bisect_budget_ms),
             ttl_s=1.0,
@@ -87,12 +86,11 @@ class EmbedReads(SourceBase):
         same columns as `embed_items`, keyed on `source_id IN`, no cursor
         and no window predicate — the caller already knows the numbers are
         in the window. At most 500 numbers per statement."""
-        repos = self.repos()
         nums = sorted({int(n) for n in numbers if int(n) > 0})[:500]
-        if not repos or kind not in ("issue", "pr") or not nums:
+        if kind not in ("issue", "pr") or not nums or not (repos := await self.repos()):
             return []
         table = "github_issues" if kind == "issue" else "github_prs"
-        priv = self._privacy()
+        priv = self._item_scope()
         refs = [f"{repo}#{n}" for repo in repos for n in nums]
         rows = await self._rows(
             "embed_items_by_number",
@@ -106,6 +104,7 @@ class EmbedReads(SourceBase):
             cache_key=["embed_items_by_number", kind, body_chars, refs, stamp],
             budget_ms=int(settings.tracker_live_bisect_budget_ms),
             ttl_s=1.0,
+            bound=ItemBound(refs=tuple(refs)),
         )
         return [self._embed_item(kind, r) for r in rows]
 
@@ -129,11 +128,10 @@ class EmbedReads(SourceBase):
         page order — so a page boundary inside one `updated_at` second
         resumes after the last row read instead of skipping the rest of
         that second; without it, `updated_at > since` (the catch-up's read)."""
-        repos = self.repos()
-        if not repos or kind not in ("issue", "pr"):
+        if kind not in ("issue", "pr") or not await self.repos():
             return []
         table = "github_issues" if kind == "issue" else "github_prs"
-        priv = self._privacy()
+        priv = self._item_scope()
         cursor = ""
         if since is not None:
             cursor = (
@@ -142,7 +140,6 @@ class EmbedReads(SourceBase):
                 else "AND (updated_at, source_id) > ({since:DateTime64(3)}, {since_id:String})"
             )
         params: dict[str, Any] = {
-            "repos": repos,
             "days": max(1, int(closed_days)),
             "chars": max(1, int(body_chars)),
             "limit": max(1, min(int(limit), 5000)),
@@ -156,8 +153,7 @@ class EmbedReads(SourceBase):
             f"""SELECT source_id, url, title, substring(body, 1, {{chars:UInt32}}) AS body,
                        primary_component, created_at, updated_at, closed_at
                 FROM {self.db}.{table} FINAL
-                WHERE {priv}splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
-                  AND (closed_at <= toDateTime64(0, 3)
+                WHERE {priv}(closed_at <= toDateTime64(0, 3)
                        OR closed_at >= now64(3) - INTERVAL {{days:UInt32}} DAY)
                   {cursor}
                 ORDER BY updated_at ASC, source_id ASC
@@ -195,18 +191,18 @@ class EmbedReads(SourceBase):
         public issues and 263 of 62,767 PRs — stragglers, not
         a filled column, and none of them among the newest 200. 200
         vectors, not the table: a full scan of the column measured 1.5 s."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos:
             return False
-        priv = self._privacy()
+        priv = self._item_scope()
         rows = await self._rows(
             "embed_upstream",
             f"""SELECT countIf(arraySum(arrayMap(x -> abs(x), embedding)) > 0) AS nonzero,
                        count() AS n
                 FROM (SELECT embedding FROM {self.db}.github_issues FINAL
-                      WHERE {priv}splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
+                      WHERE {priv}1
                       ORDER BY created_at DESC LIMIT 200)""",
-            {"repos": repos},
+            {},
             cache_key=["embed_upstream", repos],
             budget_ms=int(settings.tracker_live_bisect_budget_ms),
             ttl_s=3600.0,
@@ -227,6 +223,7 @@ class EmbedReads(SourceBase):
         exclude: tuple[str, int] | None,
         limit: int = 50,
         repo: Any = None,
+        model: str = "",
     ) -> list[EmbedHit]:
         """tracker.similar's vector leg over loom's own table:
         the same gate every tracker read passes (`_admit` — kill switch,
@@ -234,7 +231,9 @@ class EmbedReads(SourceBase):
         directory row), then `TrackerEmbedRepo.nearest` on THIS
         namespace's rows only — (kind, number, distance), no text; the hits
         that reach the answer are hydrated by key from this source after
-        fusion (`server/tracker/app/similar.py`, `_hydrate`)."""
+        fusion (`server/tracker/app/similar.py`, `_hydrate`). Its one caller,
+        `_similar_vector_leg`, never reaches it for a binding on Loom's
+        store."""
         await self._admit()
         return await (repo or TrackerEmbedRepo()).nearest(
             org,
@@ -245,6 +244,7 @@ class EmbedReads(SourceBase):
             kinds=kinds,
             before=before,
             exclude=exclude,
+            model=model,
         )
 
     async def error_name_codes(self, org: str, ns: str) -> dict[str, int]:
@@ -252,27 +252,28 @@ class EmbedReads(SourceBase):
         the record's own bodies (`Code: 9. DB::Exception: … (NAME)`, the most
         frequent code per name). A draft that quotes `SIZES_OF_COLUMNS_DOESNT_MATCH`
         without `Code: 9` then matches the issues carrying code 9. Cached per
-        source for `tracker_error_names_ttl_s`; {} without repositories, and a failed
-        read raises `TrackerUnavailable`."""
-        key = (self.org, self.namespace)
+        source for `tracker_error_names_ttl_s`; {} without repositories and over Loom's
+        store, where it would scan every issue's body, and a failed read raises
+        `TrackerUnavailable`."""
+        if await self._bound_on_loom() or not (repos := await self.repos()):
+            return {}
+        assert self.cfg is not None
+        key = (self.org, self.namespace, self.cfg.scope_key)
         hit = _ERROR_NAMES.get(key)
         now = time.monotonic()
         if hit is not None and now - hit[0] < settings.tracker_error_names_ttl_s:
             return hit[1]
-        repos = self.repos()
-        if not repos:
-            return {}
-        priv = self._privacy()
+        priv = self._item_scope()
         rows = await self._rows(
             "error_name_codes",
             f"""SELECT name, argMax(c, n) AS code FROM (
                     SELECT g[2] AS name, toUInt32(g[1]) AS c, count() AS n
                     FROM {self.db}.github_issues FINAL
                     ARRAY JOIN extractAllGroups(substring(body, 1, 20000), {{pat:String}}) AS g
-                    WHERE {priv}splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
+                    WHERE {priv}1
                     GROUP BY name, c
                 ) GROUP BY name""",
-            {"repos": repos, "pat": _ERROR_LINE_PAT},
+            {"pat": _ERROR_LINE_PAT},
             cache_key=["error_name_codes", repos],
             budget_ms=int(settings.tracker_live_bisect_budget_ms),
         )
@@ -294,20 +295,18 @@ class EmbedReads(SourceBase):
         its STID, or its server error code when fewer than `limit` issues
         carry that code (a code on hundreds of issues, `LOGICAL_ERROR`, says
         nothing) — newest first, filed before `before`."""
-        repos = self.repos()
-        if not repos or (error_code <= 0 and not stid):
+        if (error_code <= 0 and not stid) or not (repos := await self.repos()):
             return []
-        priv = self._privacy()
+        priv = self._item_scope()
         wall = "AND created_at < {before:DateTime64(3)}" if before is not None else ""
-        params: dict[str, Any] = {"repos": repos, "code": int(error_code), "stid": stid}
+        params: dict[str, Any] = {"code": int(error_code), "stid": stid}
         if before is not None:
             params["before"] = before
         rows = await self._rows(
             "fingerprint_issues",
             f"""SELECT source_id, stid = {{stid:String}} AND {{stid:String}} != '' AS by_stid
                 FROM {self.db}.github_issues FINAL
-                WHERE {priv}splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
-                  AND ((error_code = {{code:UInt32}} AND {{code:UInt32}} > 0)
+                WHERE {priv}((error_code = {{code:UInt32}} AND {{code:UInt32}} > 0)
                        OR (stid = {{stid:String}} AND {{stid:String}} != ''))
                   {wall}
                 ORDER BY by_stid DESC, created_at DESC

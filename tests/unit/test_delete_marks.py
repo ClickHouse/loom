@@ -4,11 +4,14 @@ every reader of the whole trace and every answer that serves it."""
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 
 import pytest
 
+from scripts.codegen.docs_reference import _class_comments
 from server.identity.app import namespace_validate
+from server.memory.api.models_crud import MemorySetInput
 from server.memory.app.curator_draft_review import TRACE as DRAFT_TRACE
 from server.memory.app.curator_draft_review import candidate_of
 from server.memory.app.get_output import row_output
@@ -16,6 +19,8 @@ from server.memory.domain import delete_marks as dm
 from server.memory.domain.provenance import classify_trace
 from server.memory.store.rows import MemoryRow
 from server.tasks.domain.session_runs import PASS_AGENT
+from tests.unit.clickhouse_local import CLICKHOUSE, run
+from tests.unit.tracked_files import ROOT
 
 _SRC = "11111111-1111-1111-1111-111111111111"
 _NEXT = "22222222-2222-2222-2222-222222222222"
@@ -64,12 +69,108 @@ def test_parsers_ignore_move_marker() -> None:
 
 
 def test_the_sql_trace_body_cuts_at_the_marker() -> None:
-    """The statements that compare a whole trace cut it at the same marker, the
-    namespace check for unsourced rows among them."""
+    """The statements that compare a whole trace cut it at the same marker, after the
+    set-aside prefix, the namespace check for unsourced rows among them."""
     escaped = dm.MOVE_MARK.replace("\n", "\\n")
-    assert dm.TRACE_BODY_SQL == f"splitByString('{escaped}', source_trace)[1]"
+    assert dm.TRACE_BODY_SQL.startswith(f"splitByString('{escaped}', ")
+    assert f"startsWith(source_trace, '{dm.SET_ASIDE_TRACE}')" in dm.TRACE_BODY_SQL
     unsourced = namespace_validate._CHECKS["unsourced_low_confidence"][2]
     assert f"{dm.TRACE_BODY_SQL} = ''" in unsourced
+
+
+# A trace as each writer stores it, and what every reader of the whole trace reads.
+_SET_ASIDE_TRACES = [
+    (dm.set_aside_trace("conversation:t1"), "conversation:t1"),
+    (dm.set_aside_trace(""), ""),
+    (dm.set_aside_trace(dm.move_trace("observed://runbook", _SRC, "old")), "observed://runbook"),
+    ("conversation:memory.set_aside:t1", "conversation:memory.set_aside:t1"),
+    (dm.move_trace("conversation:t1", _SRC, "old"), "conversation:t1"),
+    ("plain", "plain"),
+]
+
+
+def test_trace_body_drops_the_set_aside_prefix() -> None:
+    """memory.set_aside's prefix is the server's: no answer or trace filter shows it, and
+    only at the start of a trace is it one. A moved set-aside decision keeps its marker
+    behind the prefix."""
+    assert dm.set_aside_trace("conversation:t1") == "memory.set_aside:conversation:t1"
+    for stored, body in _SET_ASIDE_TRACES:
+        assert dm.trace_body(stored) == body, stored
+    moved = dm.set_aside_trace(dm.move_trace("observed://runbook", _SRC, "old"))
+    assert dm.moved_from(moved) == (_SRC, "old")
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_sql_trace_body_reads_what_trace_body_reads() -> None:
+    values = ", ".join(f"({i}, {_sql_string(t)})" for i, (t, _) in enumerate(_SET_ASIDE_TRACES))
+    rows = run(
+        [],
+        f"SELECT i, {dm.TRACE_BODY_SQL} AS body "
+        f"FROM values('i UInt8, source_trace String', {values}) ORDER BY i",
+    )
+    assert [r["body"] for r in rows] == [body for _, body in _SET_ASIDE_TRACES]
+
+
+def _sql_string(text: str) -> str:
+    return "'" + text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n") + "'"
+
+
+def test_carried_trace_drops_the_set_aside_prefix() -> None:
+    """A version that does not set aside or restore, a restore of a deleted row included,
+    carries the trace behind the prefix, so the next set-aside stamps it once."""
+    stored = dm.set_aside_trace("conversation:t1")
+    assert dm.carried_trace(stored) == "conversation:t1"
+    assert dm.copied_trace(stored) == "conversation:t1"
+    again = dm.set_aside_trace(dm.carried_trace(stored))
+    assert again == stored and again.count(dm.SET_ASIDE_TRACE) == 1
+    # A copy rule's run keeps its claim on the text through a set-aside.
+    rule = dm.copy_rule_trace("runbooks", 3)
+    assert dm.copy_rule_of(dm.set_aside_trace(rule)) == "runbooks@3"
+
+
+def test_a_caller_trace_with_the_prefix_is_refused() -> None:
+    with pytest.raises(ValueError, match="memory.set_aside:"):
+        dm.caller_trace(dm.set_aside_trace("conversation:t1"))
+    assert dm.caller_trace("conversation:memory.set_aside:t1") == "conversation:memory.set_aside:t1"
+
+
+def test_the_dashboard_leaves_out_every_reserved_trace_a_served_row_carries() -> None:
+    """A pin from the dashboard sends back the trace `memory.get` served (`rowFields` in
+    `frontend/src/api/memory.ts`), and the server refuses a reserved one, so the
+    dashboard's list holds every reserved prefix a served row can carry and no prefix a
+    caller may send."""
+    text = (ROOT / "frontend/src/api/memory.ts").read_text(encoding="utf-8")
+    listed = re.search(r"const RESERVED_TRACES = \[(.*?)\];", text, re.DOTALL)
+    assert listed, "RESERVED_TRACES not found in frontend/src/api/memory.ts"
+    dashboard = re.findall(r'"([^"]+)"', listed.group(1))
+    # `memory.get` serves `trace_body`, which a set-aside prefix does not outlive.
+    served = [p for p in dm.RESERVED_TRACES if dm.trace_body(f"{p}t1") == f"{p}t1"]
+    assert sorted(dashboard) == sorted(served)
+
+
+def test_a_caller_trace_under_each_reserved_prefix_is_refused_by_its_name() -> None:
+    """Fails when `caller_trace` takes a trace under a prefix of `RESERVED_TRACES`, or
+    its refusal names another prefix."""
+    assert len(set(dm.RESERVED_TRACES)) == len(dm.RESERVED_TRACES)
+    for prefix in dm.RESERVED_TRACES:
+        with pytest.raises(ValueError) as refused:
+            dm.caller_trace(f"{prefix}t1")
+        assert str(refused.value) == f"`source_trace` may not start with {prefix!r}"
+
+
+def test_the_field_comment_and_the_page_name_every_reserved_prefix() -> None:
+    """The comment of `memory.set`'s `source_trace`, which is also its row in the
+    reference, and the provenance page name in prose the prefixes a caller's trace may
+    not start with. Fails when either is short of a member of `RESERVED_TRACES`."""
+    comment = _class_comments(MemorySetInput)["source_trace"]
+    page = (ROOT / "docs/features/memory/history-and-provenance.md").read_text(encoding="utf-8")
+    refused = re.search(
+        r"The server alone writes a `source_trace` that starts with (.*?) is refused with 422",
+        " ".join(page.split()),
+    )
+    assert refused, "the sentence on the server's traces is not in the page"
+    for text in (comment, refused.group(1)):
+        assert [p for p in dm.RESERVED_TRACES if f"`{p}`" not in text] == [], text
 
 
 def test_a_served_row_answers_the_trace_without_the_marker() -> None:
@@ -109,3 +210,30 @@ def test_the_cascade_traces_are_reserved_and_not_carried() -> None:
     # A new version of a row the cascade tombstoned (a restore) carries no cascade trace.
     assert dm.carried_trace("decision_cascade:privacy:retention") == ""
     assert dm.carried_trace("decision_cascade:moved") == ""
+
+
+def test_a_withdrawals_trace_is_its_own_reserved_and_not_carried() -> None:
+    """A withdrawal's tombstone names the version it removed under a prefix of its own.
+    Fails when the prefix sits under the delete's (a build that knows only the delete's
+    would read the tombstone as a delete of a version it cannot parse), when a caller may
+    write it, or when a later version of the row, a restored one included, carries it."""
+    trace = dm.delete_version_trace(7, withdrawn=True)
+    assert trace == "memory.withdraw_version:7"
+    assert dm.delete_version_trace(7) == "memory.delete_version:7"
+    assert not trace.startswith(dm.DELETE_VERSION_TRACE)
+    assert dm.removes_a_version(trace) and dm.removes_a_version(dm.delete_version_trace(7))
+    assert not dm.removes_a_version("conversation:t1") and not dm.removes_a_version(None)
+    with pytest.raises(ValueError, match="memory.withdraw_version:"):
+        dm.caller_trace(trace)
+    assert dm.carried_trace(trace) == "" and dm.copied_trace(trace) == ""
+
+
+def test_a_proven_query_s_trace_is_the_server_s_and_no_copy_carries_it() -> None:
+    """Fails when a caller may write the live plane's trace, or a copy, another text or a
+    restored row keeps it and so reads as a record the live plane wrote."""
+    trace = dm.proven_trace("0a1b2c3d4e5f")
+    assert trace == "live.proven:0a1b2c3d4e5f"
+    with pytest.raises(ValueError, match="live.proven:"):
+        dm.caller_trace(trace)
+    assert dm.carried_trace(trace) == trace and dm.copied_trace(trace) == ""
+    assert dm.caller_trace("conversation:live.proven:x") == "conversation:live.proven:x"

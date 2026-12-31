@@ -1,7 +1,7 @@
 """`APPLIED_FIELDS` names the request fields a client checks the server applied, each
 with the answer field that proves it. The table must name real fields, a field of each
 bulk entry must name a proof (a server that does not know it drops it unnamed), every
-op that takes the document guard must be in it, and both SDKs carry it as generated."""
+op that takes the document guard must be in it, and every generated SDK carries it."""
 
 from __future__ import annotations
 
@@ -15,9 +15,9 @@ import pytest
 from loom.ops import APPLIED_FIELDS as SDK_APPLIED_FIELDS
 from pydantic import BaseModel
 
-from scripts.codegen.common import applied_fields
+from scripts.codegen.common import applied_fields, contract_fields
 from server.operations import applied_fields as table
-from server.operations.registry import ALL_OPERATIONS
+from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 
 ROOT = Path(__file__).resolve().parents[2]
 GUARD = "expected_revision"
@@ -57,8 +57,44 @@ def _guards(model: type[BaseModel]) -> Iterator[tuple[str, str]]:
 def test_every_entry_names_real_fields() -> None:
     """Fails when the table names an op the registry does not serve, a request field the
     op's input (or each of its entries) does not have, or a proof its output does not
-    answer: the SDKs would then check a field nobody sends, or raise on every answer."""
-    assert applied_fields() == table.APPLIED_FIELDS
+    answer: the SDKs would then check a field nobody sends, or raise on every answer.
+    The generators' table is the server's with the continuation field of every op that
+    takes `ReplyResume`, the audience echo of every content read, and the fields of every
+    op with a contract (`contract_fields`), after it."""
+    generated = applied_fields()
+    added = {
+        name: fields
+        for name, fields in generated.items()
+        if fields != table.APPLIED_FIELDS.get(name)
+    }
+
+    def appended(name: str) -> set[str]:
+        op = OPERATIONS_BY_NAME[name]
+        return {"reply_offset", "audience", *(contract_fields(op) if op.contract else ())}
+
+    assert {name: dict(table.APPLIED_FIELDS.get(name, {})) for name in added} == {
+        name: {
+            k: v
+            for k, v in fields.items()
+            if k in table.APPLIED_FIELDS.get(name, {}) or k not in appended(name)
+        }
+        for name, fields in added.items()
+    }
+    assert all(fields.get("reply_offset", "") == "" for fields in added.values())
+    assert list(generated)[: len(table.APPLIED_FIELDS)] == list(table.APPLIED_FIELDS)
+
+
+def test_every_content_read_checks_its_audience_echo() -> None:
+    """Fails when a content read's row lacks the audience, or another op's holds it: a
+    client that names an audience to a server a release behind would read an answer kept
+    to no audience as one kept to it, or raise on every answer of an op that takes none."""
+    from server.operations.content import returns_content
+
+    rows = applied_fields()
+    content = {op.name for op in ALL_OPERATIONS if returns_content(op)}
+    assert {name for name, fields in rows.items() if "audience" in fields} == content
+    assert all(rows[name]["audience"] == "audience" for name in content)
+    assert {name for name, fields in SDK_APPLIED_FIELDS.items() if "audience" in fields} == content
 
 
 @pytest.mark.parametrize(
@@ -117,15 +153,43 @@ def test_every_guarded_op_is_listed() -> None:
     assert not unguarded, f"no longer take {GUARD}: {unguarded}"
 
 
-def test_both_sdks_carry_the_table() -> None:
-    """Fails when a generated SDK table drifts from the server's (run the generators)."""
-    assert table.APPLIED_FIELDS == SDK_APPLIED_FIELDS
+def _rows(text: str, row: str, pair: str) -> dict[str, list[tuple[str, str]]]:
+    """Each op's row of a generated table, in order: `row` matches an op name and its
+    pairs' text, and `pair` matches one field and its proof in that text."""
+    return {name: re.findall(pair, pairs) for name, pairs in re.findall(row, text, re.DOTALL)}
+
+
+def _block(path: str, start: str, end: str) -> str:
+    text = (ROOT / path).read_text(encoding="utf-8")
+    return text.split(start, 1)[1].split(end, 1)[0]
+
+
+def test_every_generated_sdk_carries_the_table() -> None:
+    """Fails when a generated SDK table drifts from the generators', its rows' order
+    included, which is the order of an error's fields (run the generators)."""
+    want = {name: list(fields.items()) for name, fields in applied_fields().items()}
+    assert {name: list(fields.items()) for name, fields in SDK_APPLIED_FIELDS.items()} == want
     ops_ts = (ROOT / "sdk/typescript/src/generated/ops.ts").read_text(encoding="utf-8")
     in_ts = {
-        name: json.loads(fields)
+        name: list(json.loads(fields).items())
         for name, fields in re.findall(r'name: "([^"]+)".*?appliedFields: (\{[^}]*\})', ops_ts)
     }
-    assert in_ts == table.APPLIED_FIELDS
+    assert in_ts == want
+    pair = r'"([^"]*)"\s*(?:=>|,)\s*"([^"]*)"'
+    ruby = _block(
+        "sdk/ruby/lib/clickhouse/loom/generated/ops.rb", "APPLIED_FIELDS = {\n", "\n      }.freeze"
+    )
+    assert _rows(ruby, r'"([^"]+)" => \{(.*?)\}\.freeze', pair) == want
+    rust = _block(
+        "sdk/rust/src/wire_models.rs",
+        "pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[",
+        "\n];",
+    )
+    assert _rows(rust, r'\(\s*"([^"]+)",\s*&\[(.*?)\],?\s*\)', pair) == want
+    go = _block(
+        "sdk/go/client.gen.go", "var appliedFieldOperations = map[string][]appliedField{", "\n}"
+    )
+    assert _rows(go, r'"([^"]+)":\s*\{(\{.*?\})\},', pair) == want
 
 
 def test_a_slack_source_s_attestation_and_window_are_checked() -> None:
@@ -134,8 +198,33 @@ def test_a_slack_source_s_attestation_and_window_are_checked() -> None:
     assert {"members_notified", "backfill_days"} <= set(
         table.APPLIED_FIELDS["knowledge.source.add"]
     )
-    assert {"members_notified", "read_again"} <= set(
+    assert {"members_notified", "read_again", "optout_reaction"} <= set(
         table.APPLIED_FIELDS["knowledge.source.update"]
     )
     for op in ("knowledge.source.add", "knowledge.source.update"):
-        assert SDK_APPLIED_FIELDS[op] == table.APPLIED_FIELDS[op]
+        assert SDK_APPLIED_FIELDS[op] == applied_fields()[op]
+
+
+def test_a_recording_source_s_new_config_is_checked() -> None:
+    """An older server stores a source update without `config`: the people it reads would
+    stay as they were while the caller reads the change as applied."""
+    assert "config" in table.APPLIED_FIELDS["knowledge.source.update"]
+    assert "config" in SDK_APPLIED_FIELDS["knowledge.source.update"]
+
+
+def test_a_dry_run_of_an_assignment_is_checked() -> None:
+    """A server without `dry_run` on `stewardship.assign` stores the assignment a dry run
+    asks it to judge: every SDK must raise rather than report it as one that was not
+    stored. `dry_run` in the answer is the proof, which only a server that read the
+    field sends."""
+    assert table.APPLIED_FIELDS["stewardship.assign"] == {"dry_run": "dry_run"}
+    assert SDK_APPLIED_FIELDS["stewardship.assign"]["dry_run"] == "dry_run"
+
+
+def test_a_save_of_an_org_term_checks_its_org_digest() -> None:
+    """A server without `if_match_inherited_sha256` saves or moves an org term the org
+    changed since the read, unchecked, which can turn a follow into a copy unseen: every
+    SDK must raise rather than report the save as checked."""
+    for op in ("namespace.register_ontology", "namespace.set_inherited_ontology"):
+        assert table.APPLIED_FIELDS[op]["if_match_inherited_sha256"] == ""
+        assert SDK_APPLIED_FIELDS[op]["if_match_inherited_sha256"] == ""

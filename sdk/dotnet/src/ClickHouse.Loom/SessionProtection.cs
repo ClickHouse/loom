@@ -112,7 +112,7 @@ internal sealed class SessionProtectionLatch
     /// A task the client waits for no longer than the call's deadline. The task runs on by itself
     /// after the wait ends, and a fault in it is read here, so it is never an unobserved exception.
     /// </summary>
-    internal static T Watched<T>(T task)
+    private static T Watched<T>(T task)
         where T : Task
     {
         if (!task.IsCompleted)
@@ -143,14 +143,9 @@ internal sealed class SessionProtectionLatch
                 _tainted = true;
             }
         }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        catch (Exception error) when (error is not OperationCanceledException || !deadline.IsCancellationRequested)
         {
-            // The call ended before the store answered: nothing is sent, and the next call reads again.
-            throw;
-        }
-        catch (Exception)
-        {
-            // A state that cannot be read is never clean.
+            // Only cancellation of this call leaves the next call free to read again.
             _tainted = true;
         }
         return _tainted;
@@ -163,66 +158,53 @@ internal sealed class SessionProtectionLatch
     internal async Task MarkAsync(CancellationToken deadline)
     {
         _tainted = true;
-        SessionProtectionState state;
-        try
-        {
-            await Watched(_store.MarkAsync()).WaitAsync(deadline).ConfigureAwait(false);
-            state = await Watched(_store.ReadAsync()).WaitAsync(deadline).ConfigureAwait(false);
-        }
-        catch (Exception)
-        {
-            // A mark that cannot be confirmed withholds the answer, and the store's own exception stays here.
-            throw new SessionProtectionUnavailableException();
-        }
-        if (state != SessionProtectionState.Protected)
+        if (await ResultOrNullAsync(ConfirmAsync(deadline)).ConfigureAwait(false) != SessionProtectionState.Protected)
         {
             throw new SessionProtectionUnavailableException();
         }
     }
 
-    /// <summary>
-    /// Checks one answer before any of it reaches the caller and returns it decoded, or null for an
-    /// empty 204 or 304. A marked answer is returned only after the store confirms the protected
-    /// state. An answer that cannot be checked marks the store and is withheld.
-    /// </summary>
-    internal async Task<JsonElement?> ObserveAsync(byte[] body, int status, CancellationToken deadline)
+    private async Task<SessionProtectionState> ConfirmAsync(CancellationToken deadline)
     {
-        JsonElement envelope = default;
-        var marked = false;
-        var read = false;
-        try
-        {
-            if (body.Length == 0)
-            {
-                if (status is 204 or 304)
-                {
-                    return null;
-                }
-            }
-            else
-            {
-                envelope = SessionProtectionEnvelope.Decode(body);
-                if (envelope.ValueKind == JsonValueKind.Object)
-                {
-                    marked = SessionProtectionEnvelope.IsMarked(envelope);
-                    read = true;
-                }
-            }
-        }
-        catch (Exception)
-        {
-            // An answer that cannot be checked is withheld, and the decoder's exception, which can
-            // quote the body, stays here.
-        }
-        if (!read)
+        await Watched(_store.MarkAsync()).WaitAsync(deadline).ConfigureAwait(false);
+        return await Watched(_store.ReadAsync()).WaitAsync(deadline).ConfigureAwait(false);
+    }
+
+    // Store and body readers can throw any exception, even before returning a task.
+    // Inspect the outcome without passing private exception text to the caller.
+    private static async ValueTask<T?> ResultOrNullAsync<T>(Task<T> operation) where T : struct
+    {
+        await ((Task)operation).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        return operation.IsCompletedSuccessfully ? operation.Result : null;
+    }
+
+    /// <summary>A marked or unreadable answer requires a confirmed mark before the call ends.</summary>
+    internal async Task<JsonElement?> ObserveAsync(HttpContent content, int status, long limit, CancellationToken deadline)
+    {
+        var answer = await ResultOrNullAsync(CheckAsync(content, status, limit, deadline)).ConfigureAwait(false);
+        if (answer is null || answer.Value.Marked)
         {
             await MarkAsync(deadline).ConfigureAwait(false);
+        }
+        return (answer ?? throw new SessionProtectionUnavailableException()).Envelope;
+    }
+
+    // A successful check can have no envelope. Only an empty 204 or 304 is read that way.
+    private static async Task<(JsonElement? Envelope, bool Marked)> CheckAsync(
+        HttpContent content, int status, long limit, CancellationToken deadline)
+    {
+        var held = new AnswerBuffer(limit);
+        // End the wait at the deadline even when the content ignores its token.
+        await Watched(content.CopyToAsync(held, deadline)).WaitAsync(deadline).ConfigureAwait(false);
+        if (held.Length == 0 && status is 204 or 304)
+        {
+            return (null, false);
+        }
+        var envelope = SessionProtectionEnvelope.Decode(held.ToArray());
+        if (envelope.ValueKind != JsonValueKind.Object)
+        {
             throw new SessionProtectionUnavailableException();
         }
-        if (marked)
-        {
-            await MarkAsync(deadline).ConfigureAwait(false);
-        }
-        return envelope;
+        return (envelope, SessionProtectionEnvelope.IsMarked(envelope));
     }
 }

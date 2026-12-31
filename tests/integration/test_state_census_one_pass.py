@@ -28,7 +28,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from server.core.schema.vector_codec_ddl import CODED_TABLES  # noqa: E402
 from server.settings import settings  # noqa: E402
+from tests.integration._resources import vector_copy_settings  # noqa: E402
 
 TABLES = (
     "memory",
@@ -316,8 +318,12 @@ def _walk(copies: _Copies) -> dict[str, int]:
 def _create_copies(ch: Any, prefix: str) -> None:
     """Empty copies of the census tables, with granules of 16 rows so the query log's
     read_rows follows what a statement's range holds."""
+    codec = vector_copy_settings(ch)
     for t in TABLES:
-        ch.command(f"CREATE TABLE loom.{prefix}{t} AS loom.{t} SETTINGS index_granularity = 16")
+        ch.command(
+            f"CREATE TABLE loom.{prefix}{t} AS loom.{t} SETTINGS index_granularity = 16",
+            settings=codec if t in CODED_TABLES else {},
+        )
         if t == "worker_status":
             continue  # the walk's own rows: one part a step
         try:
@@ -547,9 +553,9 @@ def test_the_fast_probe_reads_no_vector_row(ch_client, monkeypatch) -> None:
         def query(self, sql: str, **kwargs: Any) -> Any:
             from server.observability.otel_probe_client import database_parameters
 
-            return ch_client.query(
-                sql, parameters=database_parameters(), settings={"log_comment": tag}
-            )
+            # The probe's own parameters too, as the probe client binds them.
+            parameters = {**database_parameters(), **dict(kwargs.get("parameters") or {})}
+            return ch_client.query(sql, parameters=parameters, settings={"log_comment": tag})
 
     monkeypatch.setattr(otel_probes, "_probe_client", lambda: _Tagged())
     monkeypatch.setattr(otel_probes, "_probe_invariants_cached", dict)

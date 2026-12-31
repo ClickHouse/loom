@@ -27,6 +27,8 @@ from server.core import org_names
 from server.core.cell import normalise_host
 
 log = logging.getLogger("loom.router")
+# A cell's directory state once it is emptied and taken out of service.
+RETIRED = "retired"
 _NO_ORGS: Mapping[str, str] = MappingProxyType({})
 # A label `inet_aton` reads as a number (decimal, octal or hex).
 _NUMBER = re.compile(r"0[xX][0-9a-fA-F]*|[0-9]+")
@@ -90,8 +92,9 @@ def build(
     passthrough: str,
     org_host_suffix: str = "",
 ) -> Table:
-    """The table from the directory's `cells` rows (cell, host, state, is_first,
-    issuers, upstream_url, org_host_suffix) and `hosts` rows (host, cell)."""
+    """The table from the directory's `cells` rows (cell, host, state, is_first, issuers,
+    upstream_url, org_host_suffix) and `hosts` rows (host, cell). A `retired` cell is left
+    out: its host answers 421 and no token is routed by its issuers."""
     suffix = normalise_host(org_host_suffix)
     routes: dict[str, CellRoute] = {}
     org_host_cells: dict[str, CellRoute] = {}
@@ -100,6 +103,8 @@ def build(
     shared_issuers: set[str] = set()
     first: CellRoute | None = None
     for row in cells:
+        if row["state"] == RETIRED:
+            continue
         upstream = str(row["upstream_url"] or "")
         if upstream and not usable_upstream(upstream):
             log.warning(
@@ -235,9 +240,13 @@ def claims(token: str) -> dict[str, str]:
     return {k: v for k, v in found.items() if isinstance(v, str)}
 
 
-def bearer(authorization: str) -> str:
+def bearer(authorization: str, *, proof_bound: bool = False) -> str:
+    """The token of a `Bearer` header; with `proof_bound`, of a `DPoP` one too: a token bound
+    to a proof key, which `decide` routes by its issuer alike. A cell or operator credential
+    is a bearer one only."""
     scheme, _, token = authorization.partition(" ")
-    return token.strip() if scheme.lower() == "bearer" else ""
+    schemes = ("bearer", "dpop") if proof_bound else ("bearer",)
+    return token.strip() if scheme.lower() in schemes else ""
 
 
 def reads_revoked(table: Table, host: str, path: str) -> bool:
@@ -277,7 +286,8 @@ def decide(
     # The shared host. Until the first cell serves, rule 4's cell verifies everything.
     if not table.first_serving:
         return _to(table.rule4(), _rule4_missing(table))
-    named = claims(revoked if path.rstrip("/") == "/oauth/revoke" else bearer(authorization))
+    revoking = path.rstrip("/") == "/oauth/revoke"
+    named = claims(revoked if revoking else bearer(authorization, proof_bound=True))
     iss = named.get("iss", "")
     scim = path == "/scim/v2" or path.startswith("/scim/v2/")
     if scim and not (path.startswith("/scim/v2/Groups") and iss):

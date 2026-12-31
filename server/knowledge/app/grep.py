@@ -1,8 +1,8 @@
 """knowledge.grep (FR-69): every line of the readable namespaces' documents that matches a
 pattern, in path and line order, a bounded page at a time. Reads the namespaces' own live
-documents, leaving out withheld copies and, under the Postgres authority, rows their heads
-do not serve. A private source's copies live in mirror namespaces, which no token reads, so
-grep never runs the checked mirror leg.
+documents, leaving out withheld copies and native sources' withheld documents and, under
+the Postgres authority, rows their heads do not serve. A private source's copies live in
+mirror namespaces, which no token reads, so grep never runs the checked mirror leg.
 
 A page reads documents in batches: the keys first (Q-G1), then the batch's sizes and
 whether each text satisfies the matcher's condition (Q-G2), then the text of the hits, a
@@ -23,19 +23,18 @@ import re
 import time
 import weakref
 from bisect import bisect_right
-from collections.abc import AsyncIterator, Iterator, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import Iterator, Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from functools import partial
 
 from server.core import ch_params, pg
-from server.core.ch import acquire_slot, own_write_reads
+from server.core.ch import own_write_reads
 from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE, TOO_MANY_BYTES_CODE, error_code
 from server.core.cursors import decode_bound_key, encode_bound_key, not_issued
-from server.core.errors import RateLimitedError
-from server.core.slots import LoopSemaphores, loop_semaphore
+from server.core.slots import LoopSemaphores, loop_semaphore, org_shared_slot
 from server.knowledge.api.models_grep import GrepLine, KnowledgeGrepInput, KnowledgeGrepOutput
-from server.knowledge.app import copy_freshness, document_rules, hidden_reads
+from server.knowledge.app import copy_freshness, document_rules, field_masking, hidden_reads
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.domain import grep_match
@@ -45,6 +44,8 @@ from server.knowledge.domain.list_order import PathBound
 from server.knowledge.domain.serving import serves_document
 from server.knowledge.store import document_grep, pg_documents
 from server.knowledge.store.document_grep import GrepKey, GrepRow
+from server.memory.app.read_receipts import note_document
+from server.memory.domain.provenance import fenced_class
 from server.observability.otel import traced
 
 GREP_SCAN_BYTES_MAX = 64 * 1024 * 1024  # not a setting: max_bytes_to_read of one statement
@@ -92,6 +93,7 @@ class _Page:
     read_bytes: int = 0  # the text of the documents its batches read
     hit_bytes: int = 0  # of that, the text of the hit rows
     statements: int = 0
+    heads_read: bool = False  # a text was checked against its source's head (`served`)
 
     def spent(self) -> str:
         """Why the page may start no more batches ('' while it may)."""
@@ -110,27 +112,19 @@ async def handle_knowledge_grep(input: KnowledgeGrepInput) -> KnowledgeGrepOutpu
         return await run_grep(req)
 
 
-@asynccontextmanager
-async def _grep_slot(org: str) -> AsyncIterator[None]:
+def _grep_slot(org: str) -> AbstractAsyncContextManager[None]:
     """One of the org's GREP_ORG_SLOTS (429 RATE_LIMITED past them), then one of the
-    running loop's GREP_SLOTS (503 OVERLOADED after `ch_pool_wait_ms`). The org's count is
-    checked and taken with no await between, and its key is deleted when it returns to 0."""
-    held = _ORG_SLOTS.get(org, 0)
-    if held >= GREP_ORG_SLOTS:
-        raise RateLimitedError(ORG_BUSY, retry_after_s=2, reason="grep_org_busy")
-    _ORG_SLOTS[org] = held + 1
-    try:
-        slots = loop_semaphore(_SLOTS, GREP_SLOTS)
-        await acquire_slot(slots, "knowledge.grep slot", reason="grep_busy")
-        try:
-            yield
-        finally:
-            slots.release()
-    finally:
-        if _ORG_SLOTS[org] > 1:
-            _ORG_SLOTS[org] -= 1
-        else:
-            del _ORG_SLOTS[org]
+    running loop's GREP_SLOTS (503 OVERLOADED after `ch_pool_wait_ms`)."""
+    return org_shared_slot(
+        _ORG_SLOTS,
+        org,
+        GREP_ORG_SLOTS,
+        loop_semaphore(_SLOTS, GREP_SLOTS),
+        "knowledge.grep slot",
+        org_message=ORG_BUSY,
+        org_reason="grep_org_busy",
+        busy_reason="grep_busy",
+    )
 
 
 async def resolve_grep(input: KnowledgeGrepInput) -> GrepRequest:
@@ -193,6 +187,11 @@ async def run_grep(req: GrepRequest) -> KnowledgeGrepOutput:
     page = _Page(req, await copy_freshness.withheld(req.org, req.namespaces), time.monotonic())
     with own_write_reads(), traced("knowledge.grep.page") as span:
         stop, stopped_by = await _scan_page(page)
+        if pg.enabled() and not page.heads_read:
+            # A page that checked no text against a head (no document, or none whose text
+            # holds a match) rests on the heads as a full one does: a grep that cannot
+            # reach them answers 503 POSTGRES_UNAVAILABLE, never a page with no line.
+            await pg_documents.heads_answer(req.org)
         lines = page.found[: req.limit]
         if span is not None:
             for name, value in (
@@ -204,8 +203,10 @@ async def run_grep(req: GrepRequest) -> KnowledgeGrepOutput:
                 ("stopped_by", stopped_by),
             ):
                 span.set_attribute(name, value)
+    served = [_grep_line(f) for f in lines]
+    await field_masking.mask_grep_lines(req.org, served)
     return KnowledgeGrepOutput(
-        lines=[_grep_line(f) for f in lines],
+        lines=served,
         truncated=stop is not None,
         scanned_documents=page.scanned,
         next_cursor=None if stop is None else _cursor(req.scope, stop),
@@ -221,6 +222,7 @@ def _grep_line(f: Found) -> GrepLine:
         context_before=list(f.before),
         context_after=list(f.after),
         hidden=f.hidden,
+        source_class=f.source_class,
     )
 
 
@@ -351,8 +353,9 @@ async def _scan_batch(
             # Q-G3's dict stays unnamed: `served` may answer a copy, and a name would hold
             # every text of the sub-batch through its scan and the next fetch.
             texts = await served(
-                req.org, await document_grep.grep_texts(req.org, hits, bytes_max=bytes_max)
+                page, await document_grep.grep_texts(req.org, hits, bytes_max=bytes_max)
             )
+            _note_read(sub, texts)
         scan = partial(
             grep_match.scan_rows,
             iter_doc_texts(sub, texts, include_hidden=req.include_hidden),
@@ -368,6 +371,16 @@ async def _scan_batch(
         if part.stopped_by:
             break
     return result
+
+
+def _note_read(rows: Sequence[GrepRow], texts: dict[GrepKey, tuple[int, str]]) -> None:
+    """Note the revision of each hit row whose text was read at the revision its row names,
+    the text its lines are cut from (`_doc_text`): the receipt of a document a listed line
+    comes from names it."""
+    for row in rows:
+        text = texts.get(GrepKey(row.namespace, row.source_uri)) if row.hit else None
+        if text is not None and text[0] == row.revision:
+            note_document(row.namespace, row.source_uri, revision=row.revision)
 
 
 def _sub_batches(rows: Sequence[GrepRow]) -> Iterator[Sequence[GrepRow]]:
@@ -390,12 +403,16 @@ def _sub_batches(rows: Sequence[GrepRow]) -> Iterator[Sequence[GrepRow]]:
         yield rows[start:]
 
 
-async def served(org: str, texts: dict[GrepKey, tuple[int, str]]) -> dict[GrepKey, tuple[int, str]]:
+async def served(
+    page: _Page, texts: dict[GrepKey, tuple[int, str]]
+) -> dict[GrepKey, tuple[int, str]]:
     """The texts their sources' heads serve (`serves_document`) by the revision Q-G3 read;
-    all of them without the Postgres authority. One Postgres read a sub-batch."""
+    all of them without the Postgres authority. One Postgres read a sub-batch, noted on
+    `page`."""
     if not pg.enabled() or not texts:
         return texts
-    heads = await pg_documents.serving(org, list(texts))
+    page.heads_read = True
+    heads = await pg_documents.serving(page.req.org, list(texts))
     return {k: v for k, v in texts.items() if serves_document(heads.get(k), v[0])}
 
 
@@ -423,18 +440,19 @@ def _doc_text(row: GrepRow, text: tuple[int, str] | None, include_hidden: bool) 
         return DocText(row.namespace, row.source_uri, b"", hit=False)
     if text is None or text[0] != row.revision:
         return DocText(row.namespace, row.source_uri, b"", hit=False, counted=False)
+    cls = fenced_class(row.source_class)
     if not row.hidden_json:
-        return DocText(row.namespace, row.source_uri, text[1].encode(), hit=True)
+        return DocText(row.namespace, row.source_uri, text[1].encode(), hit=True, source_class=cls)
     s = hidden_reads.served(
         text[1], row.hidden_json, row.hidden_visible, op="knowledge.grep", include=include_hidden
     )
-    hidden = _passage_lines(s.text, s.passages)
-    return DocText(row.namespace, row.source_uri, s.text.encode(), hit=True, hidden=hidden)
+    hidden = passage_lines(s.text, s.passages)
+    return DocText(
+        row.namespace, row.source_uri, s.text.encode(), hit=True, hidden=hidden, source_class=cls
+    )
 
 
-def _passage_lines(
-    text: str, passages: Sequence[ServedPassage]
-) -> tuple[tuple[int, int, str], ...]:
+def passage_lines(text: str, passages: Sequence[ServedPassage]) -> tuple[tuple[int, int, str], ...]:
     """(first line, last line, reason) of each passage of `text`, lines from 1. The line
     starts are found in one pass, however many passages (a hidden sheet lists one a row)."""
     if not passages:

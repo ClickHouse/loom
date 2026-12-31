@@ -15,7 +15,6 @@ const getRun = vi.fn(async () => ({
   run: null,
   recalled: -1,
   recalled_keys: [],
-  memories_written: [],
   over_budget: [],
   unpriced_turns: 0,
   elapsed_seconds: 0,
@@ -150,7 +149,7 @@ describe("Runs rows", () => {
     await userEvent.click(within(menu).getByRole("menuitemradio", { name: "Longest first" }));
     await waitFor(() => expect(listRunsPage.mock.calls.at(-1)?.[1]).toMatchObject({ orderBy: "duration_desc" }));
     await userEvent.click(screen.getByRole("button", { name: "View" }));
-    await userEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Show runs with no memory activity" }));
+    await userEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Show hidden runs" }));
     await waitFor(() => expect(listRunsPage.mock.calls.at(-1)?.[1]).toMatchObject({ memoryActivity: "" }));
     await userEvent.click(screen.getByRole("button", { name: "View" }));
     await userEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Group by session" }));
@@ -158,7 +157,7 @@ describe("Runs rows", () => {
   });
 
   // A coding plugin withholds the goal of a session while it is off the record and marks the
-  // run; it relied on and wrote nothing, and is drawn as neither hollow nor folded.
+  // run; it used and wrote nothing, and is drawn as neither hollow nor folded.
   it("off-the-record run shows the badge and withheld goal", async () => {
     const off = run("r-off", "(off the record)", "s-1", {
       memories_used: [],
@@ -171,7 +170,7 @@ describe("Runs rows", () => {
     const row = goal.closest("tr") as HTMLElement;
     expect(within(row).getByText("Off the record")).toBeInTheDocument();
     expect(within(row).getByText("r-off")).toBeInTheDocument();
-    expect(within(row).queryByText("no memory activity")).toBeNull();
+    expect(within(row).queryByText("no reported memory use or writes")).toBeNull();
     cleanup();
 
     phoneWidth();
@@ -202,12 +201,30 @@ describe("Runs rows", () => {
     const wrote = async (goal: string) => {
       const row = (await screen.findByRole("button", { name: goal })).closest("tr") as HTMLElement;
       // The figure, after the column name Click UI's cell also holds for a stacked table.
-      return [...within(row).getAllByRole("cell")[4].querySelectorAll(".tabular-nums")].at(-1);
+      return [...within(row).getAllByRole("cell")[5].querySelectorAll(".tabular-nums")].at(-1);
     };
     expect(await wrote("claude")).toHaveTextContent(/^3 · auto memory 1$/);
     expect(await wrote("codex")).toHaveTextContent(/^3 · Codex memories 1$/);
     expect(await wrote("none")).toHaveTextContent(/^3$/);
     expect(await wrote("unknown")).toHaveTextContent(/^3$/);
+  });
+
+  // Fails when an open run reads as having used nothing, or its lists count in its
+  // session's sums: its close names what it used and counts what it wrote.
+  it("draws no figure for an open run and leaves it out of its session's sums", async () => {
+    listRunsPage.mockResolvedValue({
+      runs: [
+        run("r-1", "open", "s-1", { status: "active", memories_used: ["x"], memories_written: ["y"] }),
+        run("r-2", "closed", "s-1", { memories_used: ["a", "b"], memories_written: ["w"] }),
+      ],
+      total: 2,
+      paged: true,
+    });
+    render(<Runs />);
+    const row = (await screen.findByRole("button", { name: "open" })).closest("tr") as HTMLElement;
+    expect(within(row).getAllByRole("cell")[4]).toHaveTextContent(/—$/);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Group by session" }));
+    expect(await screen.findByText(/^2 runs · 2 used · 1 written/)).toBeInTheDocument();
   });
 
   it("put each session under its own heading when grouped", async () => {
@@ -221,6 +238,6 @@ describe("Runs rows", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Group by session" }));
     const headings = await screen.findAllByRole("heading", { level: 2 });
     expect(headings.map((h) => h.textContent)).toEqual(["s-1", "s-2"]);
-    expect(screen.getByText(/^2 runs · 2 relied on/)).toBeInTheDocument();
+    expect(screen.getByText(/^2 runs · 2 used/)).toBeInTheDocument();
   });
 });

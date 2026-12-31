@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from server.code.domain.pr_lexemes import linked_issues
+from server.code.domain.pr_links import closing_refs
 from server.code.domain.run_links import trailer_run_ids
 from server.memory.domain import pr_block as pb
 from tests.unit._fake_credentials import AWS_KEY_ID, PRIVATE_KEY_LINES
@@ -107,12 +107,12 @@ def test_escapes_render_word_for_word() -> None:
 
 def test_references_are_inert() -> None:
     """AC 8: no closing keyword, reference, mention or URL survives for GitHub or for the
-    PR history's linked issues."""
+    closing links of the PR history."""
     text = "fixes #12 @alice GH-12 closes acme/shop#3 acme/shop/issues/4 https://x www.y.org"
     block = _block(_entry(1, outcome=text, reasoning=text, alternatives=(text,)))
     for live in (r"#\d", r"@\w", r"(?i)GH-\d", r"\w://", r"/\d", r"(?i)www\."):
         assert not re.search(live, block), live
-    assert linked_issues(block) == []
+    assert closing_refs(block, repository="acme/shop") == []
     assert pb.unescape(pb.folded_text(text, 300)[0]) == text
 
 
@@ -176,7 +176,7 @@ _END = "<!-- loom:decisions-end\nLoom-Run: cc-1\n-->"
             f"<!-- loom:decisions-start v0 keys= sha256={'0' * 12} -->\n{_END}\n",
             pb.Broken("bad_start"),
         ),
-        (f"{_start()}\n<!-- loom:decisions-end\nLoom-Run: cc-1\n", pb.Broken("bad_start")),
+        (f"{_start()}\n<!-- loom:decisions-end\nLoom-Run: cc-1\n", pb.Broken("bad_end")),
         (f"a\r\n{_start()}\r\nx\r\n{_END.replace(chr(10), chr(13) + chr(10))}\r\n", pb.Found),
         (f" {_start()}\nx\n {_END}\n", None),
     ],
@@ -335,6 +335,64 @@ def test_strip_block() -> None:
     assert pb.strip_block("No block.") == "No block."
 
 
+@pytest.mark.parametrize(
+    ("end", "runs"),
+    [
+        ("<!-- loom:decisions-end\nLoom-Run: cc-1\n--!>", ("cc-1",)),
+        ("<!-- loom:decisions-end\nLoom-Run: cc-1\n--->", ("cc-1",)),
+        ("<!-- loom:decisions-end\nLoom-Run: cc-1\n---!>", ("cc-1",)),
+        ("<!-- loom:decisions-end\nLoom-Run: cc-1\nnote -->", ("cc-1",)),
+        ("<!-- loom:decisions-end -->", ()),
+    ],
+    ids=["bang", "dashes", "dashes_bang", "after_text", "on_the_end_line"],
+)
+def test_the_block_ends_where_html_ends_its_end_comment(end: str, runs: tuple[str, ...]) -> None:
+    """HTML ends a comment at the first `-->` or `--!>`: the forge shows the text after it,
+    so that text is the author's and no part of the block."""
+    after = "\nLoom-Run: cc-2\nFixes #12\n-->\n"
+    body = f"a\n{_start()}\nx\n{end}{after}"
+    found = pb.find_block(body)
+    assert isinstance(found, pb.Found)
+    assert (body[found.end :], found.run_ids) == (after, runs)
+    assert pb.strip_block(body) == f"a\n{after}"
+    rendered = pb.render([RETRY], (), more=0, private=0, run_ids=["cc-1"])
+    assert pb.splice(body, rendered, found).body == f"a\n{rendered.text}{after}"
+
+
+@pytest.mark.parametrize(
+    "other",
+    ["<!-- TOOL_SUMMARY -->", "<!-- TOOL_SUMMARY\n-->"],
+    ids=["one_line", "close_on_its_own_line"],
+)
+def test_an_end_comment_that_runs_into_another_comment_is_broken(other: str) -> None:
+    """With its `-->` lost, the end comment runs, for HTML too, to another comment's close.
+    The forge hides the text up to it, so the strip drops it, but the block is not taken
+    whole: a splice would delete the other comment's opener."""
+    end = f"<!-- loom:decisions-end\nLoom-Run: cc-1\n\nMy notes\n{other}"
+    body = f"a\n{_start()}\nx\n{end}\nsummary\n<!-- /TOOL_SUMMARY -->\n"
+    found = pb.find_block(body)
+    assert found == pb.Broken("bad_end")
+    rendered = pb.render([RETRY], (), more=0, private=0, run_ids=["cc-1"])
+    assert pb.splice(body, rendered, found) == pb.Spliced(body, False, "block_markers_broken")
+    assert pb.strip_block(body) == "a\n\nsummary\n<!-- /TOOL_SUMMARY -->\n"
+
+
+def test_a_block_closed_by_hand_with_a_bang_reads_as_edited() -> None:
+    rendered = pb.render([RETRY], (), more=0, private=0, run_ids=["cc-1"]).text
+    assert rendered.endswith("\n-->")
+    sent, bang = pb.find_block(rendered), pb.find_block(rendered[:-3] + "--!>")
+    assert isinstance(sent, pb.Found) and isinstance(bang, pb.Found)
+    assert (sent.edited, bang.edited) == (False, True)
+
+
+def test_spaces_after_the_close_are_outside_the_block() -> None:
+    rendered = pb.render([RETRY], (), more=0, private=0, run_ids=["cc-1"]).text
+    body = f"{rendered}  \nAfter\n"
+    found = pb.find_block(body)
+    assert isinstance(found, pb.Found) and not found.edited
+    assert body[found.end :] == "  \nAfter\n"
+
+
 def test_block_claims() -> None:
     found = pb.find_block(_block(RETRY, PART_SIZE, _entry(3, reasoning="")))
     assert isinstance(found, pb.Found)
@@ -343,6 +401,14 @@ def test_block_claims() -> None:
         f"{PART_SIZE.outcome} because {PART_SIZE.reasoning}",
         "Outcome 3.",
     )
+
+
+def test_unedited_claims() -> None:
+    block = _block(RETRY)
+    assert pb.unedited_claims(f"Why.\n\n{block}") == (f"{RETRY.outcome} because {RETRY.reasoning}",)
+    assert pb.unedited_claims(block.replace("retry tick", "retry tock")) == ()  # edited
+    assert pb.unedited_claims(block.split("\n", 1)[1]) == ()  # an end marker alone: broken
+    assert pb.unedited_claims("Why.") == ()
 
 
 def test_a_fold_without_its_key_line_is_no_entry_and_leaves_the_next_whole() -> None:

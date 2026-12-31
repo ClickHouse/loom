@@ -4,7 +4,8 @@ cascade's trace and no content refusal, edges `retired`), keeps each one a perso
 behind (pinned, attested, edited, outcome recorded) with that reason and leaves another
 writer's decision citing it as it was, lists the document as recently deleted with the
 decisions a restore brings back, and its restore brings them back with their ids; a
-privacy removal purges the unpinned decision and keeps the pinned one with no quote;
+privacy removal purges the unpinned decision and keeps the pinned one with no quote, of
+a document at an address of a PR's shape too, before and after the document purge;
 `decisions_of` and the namespace report count them. A delete under a deferred privacy
 record retires them as `deleted`, and once the record is cancelled the restore brings
 them back. A document an older build deletes and restores (its own tombstone and row)
@@ -17,7 +18,9 @@ key an older build wrote again is retired with the second document. A privacy pu
 deferred behind running mutations takes the decision out of `memory.get` and
 `memory.search` at once and purges it once they drain; a document whose TTL dropped its
 rows retires its decisions as `ttl` (ClickHouse authority); a delete whose delivery is
-parked retires them only once the delivery lands (Postgres authority).
+parked retires them only once the delivery lands (Postgres authority). A key whose edges
+the orphaned purge marked is selected whatever its head until they read `deleted`, and a
+pass behind the mutation tables writes none of its marked edges again.
 
 A defect these fail on: a statement the schema refuses (the candidate read, the cause
 reads, the deleted list's reads), a retire that records a refusal or names another
@@ -56,8 +59,8 @@ from server.knowledge.app.document_reads import handle_knowledge_list
 from server.knowledge.app.inspect import handle_knowledge_inspect
 from server.knowledge.app.restore import handle_knowledge_restore
 from server.memory.app import decision_cascade
-from server.memory.domain.lineage import EXTRACTOR_AGENT
-from server.memory.store import memory_rows_by_identity_keys
+from server.memory.domain.lineage import EXTRACTOR_AGENT, ORPHANED_CAUSE
+from server.memory.store import decision_sources, memory_rows_by_identity_keys
 from tests.integration import _lineage as lineage
 from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
@@ -114,6 +117,10 @@ async def _pass(org: str, ns: str = NS, doc_namespaces: tuple[str, ...] = (NS,))
 
 
 async def _effects(org: str) -> tuple[int, int]:
+    """What removing the document would do to its decisions (unfrozen, frozen), once
+    ClickHouse holds every revision the authority committed: a decision counts only once
+    its first version names its author (`loom.memory_versions`)."""
+    await lineage.projected(org, NS)
     out = await handle_knowledge_inspect(
         KnowledgeInspectInput(org=org, namespace=NS, decisions_of=[URI])
     )
@@ -336,6 +343,38 @@ async def test_a_privacy_removal_purges_the_unpinned_decision_and_keeps_no_quote
     assert (out.restored, out.reason) == (False, "purged")
 
 
+@pytest.mark.parametrize("purged", [False, True], ids=["removed", "purged"])
+async def test_a_privacy_removal_of_a_document_at_a_pr_address_purges_its_decisions(
+    org: str, purged: bool
+) -> None:
+    """A document stored at an address of a PR's shape reads as any document: its privacy
+    removal purges the decisions mined from it, and so does the removal record once the
+    document purge has taken every row of it."""
+    from server.knowledge.app import document_removals
+    from server.knowledge.workers import document_purge
+
+    uri = "pr:github.com/acme/shop#7"
+    with lineage.as_person(org, [NS], ANA):
+        await lineage.add(org, NS, uri)
+    keys = await lineage.mine(org, NS, uri)
+    assert keys
+    await lineage.privacy_remove(org, NS, uri)
+    if purged:
+        records = await document_removals.removals_where(org, NS, state="removed", limit=10)
+        batch = await document_removals.purge_batch(org, NS, records, "p_pr")
+        assert await document_purge._record(batch, "p_pr") == Counter(purged=1)
+        assert await document_state.head_facts(org, NS, [uri]) == {}
+    for _ in range(30):
+        await _pass(org)
+        states = {e["memory_key"]: e for e in await lineage.edges(org, namespace=NS)}
+        if all(states[k]["state"] == "deleted" for k in keys):
+            break
+    assert {(states[k]["state"], states[k]["cause"], states[k]["quotes"]) for k in keys} == {
+        ("deleted", "retention", "[]")
+    }
+    assert not set(keys) & set(await lineage.rows(org, NS))
+
+
 async def test_a_delete_whose_privacy_removal_was_deferred_then_cancelled_restores_its_decisions(
     org: str,
 ) -> None:
@@ -437,12 +476,12 @@ async def test_a_move_retires_the_decisions_as_moved_and_keeps_a_pinned_one(
         subject=ANA,
         is_service_account=False,
     )
-    since = datetime.now(UTC) - timedelta(minutes=1)
+    moved_at = datetime.now(UTC)
     move = {"org": org, "namespace": NS, "to_namespace": "elsewhere", "source_uris": [URI]}
     assert _as_ana(control_plane_url, token, "knowledge.move", move)["results"][0]["moved"]
     # The move's audit row lands after its answer; the cause is read from it.
     for _ in range(60):
-        if URI in await document_state.removal_events(org, NS, [URI], since):
+        if URI in await document_state.removal_events(org, NS, {URI: moved_at}):
             break
         await asyncio.sleep(0.5)
     counts = await _pass(org)
@@ -788,3 +827,62 @@ async def _live_in_clickhouse(org: str) -> bool:
         {"org": org, "ns": NS, "uri": URI},
     )
     return bool(row and row["live"])
+
+
+async def _selected(org: str) -> set[str]:
+    """The keys the cascade's candidate read selects in the namespace, once ClickHouse
+    holds every revision the authority committed."""
+    await lineage.projected(org, NS)
+    found = await decision_sources.candidates(org, NS, [NS], 10, rotation=0)
+    return {c.memory_key for c in found}
+
+
+async def _aged(org: str, key: str) -> None:
+    """The key's edges written again a version up, as changed a month ago: past the
+    restore window that selects a retired edge of a head gone."""
+    await get_client().execute(
+        "INSERT INTO loom.decision_sources SELECT * REPLACE (version + 1 AS version,"
+        " changed_at - INTERVAL 30 DAY AS changed_at) FROM (SELECT * FROM"
+        " loom.decision_sources FINAL WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND memory_key = {key:String})",
+        {"org": org, "ns": NS, "key": key},
+    )
+
+
+async def test_a_key_the_orphaned_purge_marked_is_selected_whatever_its_head_until_deleted(
+    org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`decision.purge_orphaned` marks a key's edges `retired` with cause `orphaned`. The
+    candidate read selects the key on every pass, its head served or tombstoned and its
+    edges changed past the restore window, which no other arm selects, and leaves it once
+    its edges read `deleted`. A pass while the mutation tables are behind tombstones the
+    head and writes no edge that already carries the cause. Fails when the mark's arm is
+    dropped, keeps a deleted key, or `_mark` rewrites a marked edge on every pass."""
+    marked, _other = await _mined(org)
+    key = (NS, EXTRACTOR_AGENT, "-", "-", marked)
+    held = (await decision_sources.edges_of_decisions(org, [key]))[key]
+    written = await decision_sources.set_edge_state(
+        held, state="retired", cause=ORPHANED_CAUSE, scrub_text=True
+    )
+    assert written == len(held)
+    assert await _selected(org) == {marked}
+    await _aged(org, marked)
+    before = {(e["source_uri"], e["version"]) for e in await lineage.edges(org, memory_key=marked)}
+
+    async def behind() -> bool:
+        return True
+
+    monkeypatch.setattr(decision_cascade.decision_purge, "mutations_behind", behind)
+    counts = await _pass(org)
+    assert counts["purge_deferred"] == 1, counts
+    assert (await _heads(org, [marked]))[marked]["tombstoned_at"] is not None
+    after = await lineage.edges(org, memory_key=marked)
+    assert {(e["source_uri"], e["version"]) for e in after} == before
+    assert {(e["state"], e["cause"]) for e in after} == {("retired", ORPHANED_CAUSE)}
+    assert await _selected(org) == {marked}
+
+    aged = (await decision_sources.edges_of_decisions(org, [key]))[key]
+    assert await decision_sources.set_edge_state(
+        aged, state="deleted", cause=ORPHANED_CAUSE
+    ) == len(aged)
+    assert await _selected(org) == set()

@@ -20,7 +20,7 @@ from server.clients._checked_access import CheckedAccess
 from server.clients._vendor import CredentialRefused
 from server.core.ch import own_write_reads
 from server.core.secrets_at_rest import unseal
-from server.knowledge.app import crawl_delegation, crawl_expansion
+from server.knowledge.app import crawl_delegation, crawl_expansion, mirror_readiness
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.source_crawl import Expansion, Options, Person
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
@@ -29,6 +29,15 @@ from server.settings import settings
 
 _now = time.monotonic
 _CURRENT: ContextVar[Checkout | None] = ContextVar("crawl_checkout", default=None)
+
+
+class NotServing(mirror_readiness.NotServing, CredentialRefused):
+    """The mirrored sources switch is on and mirror readiness is not green: the source's
+    authority still holds, and this replica serves none of it until readiness is green
+    (`mirror_readiness.NotServing`). A reader is answered as for a refused authority."""
+
+    def __init__(self) -> None:
+        super().__init__("crawl source unavailable")
 
 
 def configured_bounds() -> crawl_expansion.Limits:
@@ -91,7 +100,7 @@ def scope(source: KnowledgeSource) -> source_registration.Scope:
     )
 
 
-def _shape(source: KnowledgeSource) -> None:
+async def _shape(source: KnowledgeSource) -> None:
     if (
         source.credential_mode != "crawl"
         or source.kind != "gdrive"
@@ -108,9 +117,12 @@ def _shape(source: KnowledgeSource) -> None:
         or not source.crawl_generation
         or len(source.crawl_credential_hash) != 64
         or any(c not in "0123456789abcdef" for c in source.crawl_credential_hash)
-        or not settings.knowledge_mirrored_sources_enabled
         or not settings.auth_actually_required()
     ):
+        raise CredentialRefused("crawl source unavailable")
+    if not await mirror_readiness.serving():
+        if mirror_readiness.asked():
+            raise NotServing()  # a wait: readiness is not green yet
         raise CredentialRefused("crawl source unavailable")
     Options.parse(source.crawl_options)
 
@@ -136,7 +148,7 @@ async def resolve(
     if type(deadline) not in (float, int) or not math.isfinite(deadline) or deadline <= _now():
         raise TimeoutError("crawl deadline elapsed")
     async with asyncio.timeout_at(deadline):
-        _shape(source)
+        await _shape(source)
         approval = source_registration.load(
             source.approval_enc, scope(source), registrant=source.registrant_subject
         )
@@ -154,7 +166,7 @@ async def validate_indexed(source: KnowledgeSource) -> None:
 
     No provider request or source credential is needed to check an indexed copy.
     """
-    _shape(source)
+    await _shape(source)
     approval = source_registration.load(
         source.approval_enc, scope(source), registrant=source.registrant_subject
     )
@@ -198,6 +210,10 @@ class Authority:
     def __repr__(self) -> str:
         return "Authority(<redacted>)"
 
+    def time_left(self) -> float:
+        """Seconds until the deadline, past which every check of this authority refuses."""
+        return self.deadline - _now()
+
     def _listed(self, people: tuple[Person, ...]) -> None:
         if self._expansion is None or any(p not in self._expansion.people for p in people):
             raise CredentialRefused("crawl person unavailable")
@@ -220,7 +236,7 @@ class Authority:
         if _now() >= self.deadline:
             raise TimeoutError("crawl deadline elapsed")
         async with asyncio.timeout_at(self.deadline):
-            _shape(self.source)
+            await _shape(self.source)
             await self.approval.validate(fresh=fresh)
             if self._presenter is not None:
                 await self._presenter.validate(self.source.org, fresh=fresh)
@@ -276,6 +292,7 @@ class Authority:
                         standing=self,
                         limits=self.bounds,
                         deadline=self.deadline,
+                        org=self.source.org,
                     )
                     if result.customer != self.source.crawl_customer_id:
                         raise CredentialRefused("crawl workspace changed")
@@ -295,7 +312,8 @@ class Authority:
         Batched: a turn-wide checkout costs one read per `scim._IDS_PER_READ` addresses,
         not one per person."""
         self._listed(people)
-        if await scim.any_deactivated([a for p in people for a in p.addresses]):
+        addresses = [a for p in people for a in p.addresses]
+        if await scim.any_deactivated(addresses, org=self.source.org):
             raise CredentialRefused("crawl person unavailable")
 
     async def _directory(self, person: Person) -> None:

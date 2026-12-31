@@ -28,11 +28,11 @@ describe("maintenanceWords", () => {
   // names a user of one that reads the agent's own.
   it("the preview note names no user, or the user", () => {
     expect(previewNote(200, 1, "")).toBe(
-      "Previewing reads the newest 200 memories of the agent that belong to no user. Memories written in the last hour are left out. Each cluster found costs one model call. Nothing is written.",
+      "The preview checks up to 200 of this agent’s newest memories that belong to no user. It skips memories from the last hour, open conflicts and memories kept with Allow both. Each group uses one model call. Nothing is saved.",
     );
     expect(previewNote(200, 1, "u-42")).toBe(
-      "Previewing reads the newest 200 memories of the agent that belong to u-42. Memories written in the last hour are left out. Each cluster found costs one model call. Nothing is written.",
+      "The preview checks up to 200 of this agent’s newest memories that belong to u-42. It skips memories from the last hour, open conflicts and memories kept with Allow both. Each group uses one model call. Nothing is saved.",
     );
-    expect(previewNote(50, 2, "")).toContain("Memories written in the last 2 hours are left out.");
+    expect(previewNote(50, 2, "")).toContain("It skips memories from the last 2 hours, open conflicts");
   });
 });

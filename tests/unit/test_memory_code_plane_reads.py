@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,15 +15,25 @@ from typing import Any
 
 import pytest
 
+from server.code.app.symbol.symbol import _member_lessons
 from server.code.domain.declaration import fingerprint_version
+from server.core.naming import RESERVED_NAME_PATTERN
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
     ReadFilters,
     bind_request_read_filters,
 )
-from server.memory.app import code_plane_reads
+from server.memory.app import after_write, code_plane_reads
+from server.memory.app.read_receipts import records_receipts
+from server.memory.domain.code_change import (
+    DependencyChange,
+    dependency_fields,
+    without_dependencies,
+)
+from server.memory.domain.read_receipts import MEMORY
 from server.memory.store.code_links import LINK_COLS
 from server.settings import settings
+from tests.unit import receipt_fakes
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 
@@ -46,7 +57,9 @@ async def test_user_file_dirs_are_each_parent_once_in_path_order(
     assert dirs == ["a/b", "a", "top.py"]
     ((sql, params),) = ch.calls
     assert "FROM loom.memory FINAL" in sql and "tombstoned_at IS NULL" in sql
-    assert params == {"org": "o", "uid": "u", "lim": 200}
+    # Every namespace of the org but the reserved names.
+    assert "NOT match(namespace, {ls_r:String})" in sql
+    assert params == {"org": "o", "uid": "u", "lim": 200, "ls_r": RESERVED_NAME_PATTERN}
 
 
 @pytest.mark.asyncio
@@ -67,7 +80,7 @@ async def test_user_file_dirs_read_only_the_callers_namespaces(
     with acting_as(principal("viewer", org="o", namespaces=("ns1",))):
         assert await handler._user_recent_dirs("o", "u") == ["a"]
     ((sql, params),) = ch.calls
-    assert "namespace IN {nss:Array(String)}" in sql and params["nss"] == ["ns1"]
+    assert "(namespace = {ls_t0:String})" in sql and params["ls_t0"] == "ns1"
     # A caller with no readable namespace reads nothing.
     assert await code_plane_reads.user_file_dirs("o", "u", (), scope=WHOLE_NAMESPACE) == []
     assert len(ch.calls) == 1
@@ -122,6 +135,32 @@ async def test_two_sessions_never_share_a_recent_dirs_cache_entry(
     finally:
         bind_request_read_filters(None, WHOLE_NAMESPACE)
     assert [params["scope_sid"] for _, params in ch.calls] == ["s1", "s2"]
+
+
+@pytest.mark.asyncio
+async def test_two_label_scopes_never_share_a_recent_dirs_cache_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the directories read under one label scope serve a caller of the same
+    namespaces and read scope under another: the rows each may read differ."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+    from tests.unit.principals import acting_as, principal
+
+    handler, ch = _recent_dirs_setup(monkeypatch)
+    plain = LabelScope(targets=("ns1",))
+    hiding = LabelScope(targets=("ns1",), unheld={"ns1": ("finance#0:default_label",)})
+    current = [plain]
+
+    async def load(_org: str, _targets: tuple[str, ...] | None) -> LabelScope:
+        return current[0]
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    with acting_as(principal("viewer", org="o", namespaces=("ns1",))):
+        for scope in (plain, hiding, plain, hiding):
+            current[0] = scope
+            await handler._user_recent_dirs("o", "u")
+    assert ["reach_removed" in sql for sql, _ in ch.calls] == [False, True]
 
 
 @pytest.mark.asyncio
@@ -181,6 +220,7 @@ def _link(mid: str, *, qn: str = "src.a::Reader::read", state: str = "fresh", **
         "fingerprint_version": kw.get("version", fingerprint_version()),
         "checked_commit": kw.get("checked", "a" * 40),
         "covered": kw.get("covered", 0),
+        "deps_changed": kw.get("deps", []),
     }
 
 
@@ -198,6 +238,8 @@ def _excerpt(mid: str, key: str, *, pinned: int = 0) -> dict:
         "pinned": pinned,
         "confidence": 1.0,
         "created_at": datetime(2026, 3, 2, 10, 0),
+        # as `served_excerpts` reads it for a row written in Loom
+        "source_class": "asserted",
     }
 
 
@@ -214,6 +256,8 @@ async def _lessons(
     has_mirror: bool = True,
     checked_ids: set[str] | None = None,
     changed_read: list | None = None,
+    verified: bool = False,
+    scopes: tuple[str, ...] = ("agent-a", "code-a"),
 ) -> list:
     from server.code.app import memory_links
     from server.code.domain.anchor import Definition
@@ -238,7 +282,7 @@ async def _lessons(
         return has_mirror
 
     async def served(org, nss, memories, *, limit, changed):
-        assert nss == ["agent-a", "code-a"]  # the lesson scope bounds the read
+        assert nss == list(scopes)  # the lesson scope bounds the read
         # each memory is read by the identity its link was made from
         assert set(memories) <= {code_links.linked_memory(a) for a in links}
         assert limit == 3
@@ -265,24 +309,151 @@ async def _lessons(
     monkeypatch.setattr(store, "served_excerpts", served)
     monkeypatch.setattr("server.memory.app.code_link_reads.current_links", current)
     return await code_plane_reads.lessons_for_symbol(
-        "o", ns, qualified_name=qn, paths=[path], namespaces=["agent-a", "code-a"]
+        "o",
+        ns,
+        qualified_name=qn,
+        paths=[path],
+        namespaces=list(scopes),
+        fresh_at_commit=f"head-of-{ns}" if verified else "",
     )
 
 
 @pytest.mark.asyncio
-async def test_symbol_lessons_keep_whole_values_and_honor_an_opt_in_budget(monkeypatch) -> None:
+async def test_symbol_lessons_are_whole_until_an_opt_in_budget_fits_them(monkeypatch) -> None:
     links = [_link("m1"), _link("m2")]
     value = "Keep the original context object. " * 80 + "Source: https://example.com/design#context"
     excerpts = [dict(_excerpt("m1", "long"), excerpt=value), _excerpt("m2", "short")]
     definitions = [("src/a.py", "src.a::Reader::read", "h1")]
-    monkeypatch.setattr(settings, "code_result_lessons_tokens", 0)
+    monkeypatch.setattr(settings, "code_result_lessons_tokens", 180)
     whole = await _lessons(monkeypatch, links, excerpts, definitions)
     assert whole[0]["excerpt"] == value
     assert len(whole) == 2
     assert whole[1]["use_guidance"]["next_step"] == "validate_lead"
-    monkeypatch.setattr(settings, "code_result_lessons_tokens", 180)
-    bounded = await _lessons(monkeypatch, links, excerpts, definitions)
-    assert [row["memory_key"] for row in bounded] == ["short"]
+    fitted = code_plane_reads.fit_symbol_lessons(whole)
+    assert [row["memory_key"] for row in fitted] == ["short"]
+
+
+@pytest.mark.asyncio
+async def test_a_symbol_lesson_names_the_class_of_a_copied_memory_alone(monkeypatch) -> None:
+    """A lesson of a memory copied from outside Loom carries the memory's class, which
+    fences its text over MCP; a written memory's lesson names none."""
+    excerpts = [
+        dict(_excerpt("m1", "copied"), source_class="imported"),
+        _excerpt("m2", "written"),
+    ]
+    definitions = [("src/a.py", "src.a::Reader::read", "h1")]
+    rows = await _lessons(monkeypatch, [_link("m1"), _link("m2")], excerpts, definitions)
+    assert {r["memory_key"]: r.get("source_class") for r in rows} == {
+        "copied": "imported",
+        "written": None,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [None, "", "unknown"], ids=["absent", "empty", "unknown"])
+async def test_a_lesson_of_a_row_with_no_known_class_names_imported(monkeypatch, stored) -> None:
+    """A row that stores no class, or one Loom does not know, is read as copied text
+    (`provenance.fenced_class`), as every memory read reads it: its lesson on a symbol
+    card and on a file names `imported`, so its text is fenced over MCP, and an
+    `asserted` row's lesson names none."""
+    from server.memory.app import path_lessons
+
+    unclassed = _excerpt("m1", "unclassed")
+    if stored is None:
+        del unclassed["source_class"]
+    else:
+        unclassed["source_class"] = stored
+    written = _excerpt("m2", "written")
+    definitions = [("src/a.py", "src.a::Reader::read", "h1")]
+    on_symbol = await _lessons(
+        monkeypatch, [_link("m1"), _link("m2")], [unclassed, written], definitions
+    )
+    on_file = [
+        path_lessons._lesson(r | {"value": json.dumps(r["excerpt"])}, "src/a.py")
+        for r in (unclassed, written)
+    ]
+    for rows in (on_symbol, on_file):
+        assert {r["memory_key"]: r.get("source_class") for r in rows} == {
+            "unclassed": "imported",
+            "written": None,
+        }
+
+
+def _names_changed_code(lesson: dict[str, Any]) -> dict[str, Any]:
+    change = DependencyChange(path="src/b.py", symbol="src.b::f", changed_since="c" * 40)
+    return lesson | dependency_fields([change], 0)
+
+
+def test_the_changed_code_a_symbol_lesson_names_leaves_no_lesson_out(monkeypatch) -> None:
+    first, second = {"memory_key": "one", "excerpt": "One."}, {"memory_key": "two"}
+    marked = [_names_changed_code(first), _names_changed_code(second)]
+    for rows in (marked, [marked[0], second], [first, second], [first]):
+        cap = sum(map(code_plane_reads.lesson_tokens, rows))
+        monkeypatch.setattr(settings, "code_result_lessons_tokens", cap)
+        assert code_plane_reads.fit_symbol_lessons(marked) == rows
+
+
+@pytest.mark.asyncio
+async def test_a_capped_lesson_of_two_members_names_all_that_changed_or_nothing(
+    monkeypatch,
+) -> None:
+    # the first member's marks cost more than the second's
+    members = {
+        "src.a::Reader::read": ["src.b::f", "src.b::g"],
+        "src.a::Reader::close": ["src.b::h"],
+    }
+    mark = {"path": "src/b.py", "commit": "c" * 40, "at": datetime(2026, 3, 3)}
+    links = [
+        _link("m1", qn=qn, deps=[mark | {"name": name} for name in names])
+        for qn, names in members.items()
+    ]
+    links.append(_link("m2", qn="src.a::Reader::read"))
+    excerpts = [_excerpt("m1", "k1"), _excerpt("m2", "k2")]
+    definitions = [("src/a.py", qn, "h1") for qn in members]
+
+    async def served(cap: int) -> list[dict[str, Any]]:
+        monkeypatch.setattr(settings, "code_result_lessons_tokens", cap)
+        read = [await _lessons(monkeypatch, links, excerpts, definitions, qn=qn) for qn in members]
+        return code_plane_reads.fit_symbol_lessons(_member_lessons([*members], read, []))
+
+    def named(lessons: list[dict[str, Any]]) -> list[str]:
+        return [c["symbol"] for row in lessons for c in row.get("dependencies_changed", ())]
+
+    whole = await served(0)
+    assert named(whole) == ["src.b::f", "src.b::g", "src.b::h"]
+    total = sum(map(code_plane_reads.lesson_tokens, whole))
+    assert await served(total) == whole
+    alone = sum(code_plane_reads.lesson_tokens(without_dependencies(row)) for row in whole)
+    for cap in range(alone, total, 5):
+        assert named(await served(cap)) == []
+
+
+@pytest.fixture
+def written(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[dict[str, Any]]]]:
+    yield from receipt_fakes.captured_inserts(monkeypatch)
+
+
+@pytest.mark.asyncio
+async def test_a_symbol_lessons_rows_are_receipted_at_their_version_with_no_hash(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
+) -> None:
+    """A code answer's lesson is receipted at the version this read noted. The statement
+    selects no redaction time, so no hash is noted: a redacted row's stored hash is the
+    removed text's."""
+    excerpts = [_excerpt("m1", "first") | {"version": 4}, _excerpt("m2", "second")]
+    definitions = [("src/a.py", "src.a::Reader::read", "h1")]
+
+    @records_receipts()
+    async def read(_input: Any) -> list[dict[str, Any]]:
+        return await _lessons(monkeypatch, [_link("m1"), _link("m2")], excerpts, definitions)
+
+    served = await read(receipt_fakes.INPUT)
+    await after_write.drain()
+    assert {row["memory_key"] for row in served} == {"first", "second"}
+    assert sorted(receipt_fakes.receipts_of(written)) == [
+        receipt_fakes.receipt(MEMORY, "agent-a", "first", 4),
+        receipt_fakes.receipt(MEMORY, "agent-a", "second", 0),
+    ]
 
 
 @pytest.mark.asyncio
@@ -844,15 +1015,138 @@ async def test_a_lesson_names_what_the_memory_was_written_as_when_the_code_was_r
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("ns", ["code-a", "code-a-26-8"])
+@pytest.mark.parametrize("more", [False, True])
+async def test_verified_lesson_checks_hidden_dependencies_before_spending_a_slot(
+    monkeypatch, ns, more
+) -> None:
+    from server.memory.app import code_link_reads
+
+    async def unreadable(org: str, nss: set[str]) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", unreadable)
+    mark = {"path": "private.py", "name": "f", "commit": "c2", "at": datetime(2026, 3, 3)}
+    bad = _link("m1", deps=[] if more else [mark]) | {"deps_more": int(more)}
+    rows = [_excerpt("m1", "k1"), _excerpt("m2", "k2")]
+    defs = [("src/a.py", "src.a::Reader::read", "h1")]
+    # Both links resolve to the same symbol. Their order must not decide the verdict.
+    for mixed in ([_link("m1"), bad], [bad, _link("m1")]):
+        kept = await _lessons(monkeypatch, [*mixed, _link("m2")], rows, defs, ns=ns, verified=True)
+        assert [row["memory_key"] for row in kept] == ["k2"]
+    restored = await _lessons(monkeypatch, [_link("m1")], rows, defs, ns=ns, verified=True)
+    assert [row["memory_key"] for row in restored] == ["k1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ns", ["code-a", "branch"])
+@pytest.mark.parametrize("reason", ["changed", "overflow", "older_revision", "head_advanced"])
+async def test_verified_lesson_checks_all_links_at_the_revision(
+    monkeypatch: pytest.MonkeyPatch, ns: str, reason: str
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from server.code.app.symbol.edit_lessons import _current
+    from server.memory.app import code_link_reads, for_file
+
+    head = "later" if reason == "head_advanced" else "head-of-code-a"
+    monkeypatch.setattr(settings, "memory_code_links_enabled", True)
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", AsyncMock(return_value={"code-a"}))
+    monkeypatch.setattr(
+        code_link_reads, "_guidance_coverage", AsyncMock(return_value=(head, set()))
+    )
+    monkeypatch.setattr(
+        code_link_reads, "_guidance_indexed_heads", AsyncMock(return_value={"code-a": head})
+    )
+    monkeypatch.setattr(for_file, "row_flags", AsyncMock(return_value=[("not_applicable", None)]))
+    row = _excerpt("m1", "test command") | dict(
+        status_text="active",
+        source_trace="",
+        source_resource_id="",
+        requires_review=False,
+        verified_by="human:reviewer",
+        verified_sha256="a" * 64,
+    )
+    mark = {"path": "dep.py", "name": "f", "commit": "c2", "at": datetime(2026, 3, 3)}
+    other = _link("m1", path="src/b.py", qn="src.b::helper", checked=head)
+    if reason == "overflow":
+        other["deps_more"] = 1
+    elif reason != "head_advanced":
+        other["deps_changed"] = [mark]
+        if reason == "older_revision":
+            other["inputs_hash"] = "old"
+    links = [_link("m1", checked=head), other]
+    defs = [("src/a.py", "src.a::Reader::read", "h1")]
+
+    async def lessons(*, verified: bool) -> list[dict[str, Any]]:
+        return await _lessons(monkeypatch, links, [row.copy()], defs, ns=ns, verified=verified)
+
+    # A diagnostic read can show the lesson. Only the edit has to prove it still applies.
+    assert (await lessons(verified=False))[0]["use_guidance"]["next_step"] == "follow_if_applicable"
+    kept = _current(await lessons(verified=True))
+    applies = reason == "older_revision" or (reason == "head_advanced" and ns == "branch")
+    assert [note["memory_key"] for note in kept] == (["test command"] if applies else [])
+    if reason == "changed":
+        row["confirmed_at"] = mark["at"]
+        assert len(_current(await lessons(verified=True))) == 1
+
+
+@pytest.mark.asyncio
+async def test_verified_definition_uses_only_a_single_readable_lesson_scope(monkeypatch) -> None:
+    from server.memory.app.code_link_reads import inputs_hash
+    from server.memory.app.search import dispute_mark
+
+    row = _excerpt("m1", "definition/term") | dict(
+        memory_type="definition", version=7, user_id="-", agent="-", session_id="-"
+    )
+    link = _link("m1") | {"inputs_hash": inputs_hash("a" * 64, [], "code-a", "-")}
+    defs = [("src/a.py", "src.a::Reader::read", "h1")]
+    compared = []
+
+    async def marks(org, namespace, wanted, **kwargs):
+        if not wanted:
+            return {}
+        compared.append((org, namespace, wanted[0].key, wanted[0].version))
+        return {0: dispute_mark.Mark("none")}
+
+    monkeypatch.setattr(dispute_mark, "_marks_of", marks)
+    mixed = await _lessons(monkeypatch, [link], [row], defs, verified=True)
+    assert mixed[0]["use_guidance"]["dispute"] == "unknown"
+    single = await _lessons(monkeypatch, [link], [row], defs, verified=True, scopes=("agent-a",))
+    assert single[0]["use_guidance"]["dispute"] == "none"
+    assert compared == [("o", "agent-a", "definition/term", 7)]
+
+
+@pytest.mark.asyncio
+async def test_a_lesson_names_on_trunk_the_changed_code_its_code_relies_on(monkeypatch) -> None:
+    mark = {"path": "src/b.py", "name": "src.b::f", "commit": "c2", "at": datetime(2026, 3, 3)}
+    links = [_link(mid, body=body, deps=[mark]) for mid, body in (("m1", "h1"), ("m2", "h0"))]
+    excerpts = [_excerpt("m1", "k1"), _excerpt("m2", "k2")]
+    defs = [("src/a.py", "src.a::Reader::read", "h1")]
+    fresh, changed = await _lessons(monkeypatch, links, excerpts, defs)
+    assert (fresh["code_state"], changed["code_state"]) == ("fresh", "changed")
+    assert fresh["dependencies_changed"] == [
+        {"path": "src/b.py", "symbol": "src.b::f", "changed_since": "c2"}
+    ]
+    assert fresh["dependencies_note"].startswith("Code it relies on changed: `f` in `src/b.py`")
+    assert "dependencies_changed_more" not in fresh
+    # the linked code itself changed, and a branch may not have the commit the mark names
+    elsewhere = await _lessons(monkeypatch, links, excerpts, defs, ns="code-a-26-8")
+    for lesson in (changed, *elsewhere):
+        assert not [k for k in lesson if k.startswith("dependencies_")]
+
+
+@pytest.mark.asyncio
 async def test_a_lesson_names_no_place_in_a_trunk_the_caller_may_not_read(monkeypatch) -> None:
     async def readable(org: str, nss: set[str]) -> set[str]:
         return set()
 
     monkeypatch.setattr("server.memory.app.code_link_reads.readable_namespaces", readable)
-    (lesson,) = await _lessons(
-        monkeypatch, [_renamed("m1")], [_excerpt("m1", "k1")], [], has_mirror=False
-    )
-    assert (lesson["code_state"], "code_moved" in lesson) == ("moved", False)
+    mark = {"path": "src/b.py", "name": "src.b::f", "commit": "c2", "at": datetime(2026, 3, 3)}
+    link = _renamed("m1") | {"deps_changed": [mark]}
+    (lesson,) = await _lessons(monkeypatch, [link], [_excerpt("m1", "k1")], [], has_mirror=False)
+    assert lesson["code_state"] == "moved"
+    assert lesson.keys().isdisjoint({"code_moved", "dependencies_changed", "dependencies_note"})
 
 
 @pytest.mark.asyncio
@@ -1037,6 +1331,20 @@ def test_symbol_request_budget_preserves_source_before_whole_lessons() -> None:
     assert unlimited[0].lessons == [lesson, short] and left_out == 0
 
 
+def test_a_symbol_request_budget_takes_whole_lessons_before_the_changed_code_they_name() -> None:
+    from server.code.app.symbol.symbol import _budget_definitions
+    from server.code.domain.units import CodeUnit, estimate_unit_tokens
+
+    first, second = {"memory_key": "one", "excerpt": "One."}, {"memory_key": "two"}
+    notes = [_names_changed_code(first), _names_changed_code(second)]
+    unit = CodeUnit(path="src/a.py", symbol="a", body="def a(): ...\n", lessons=notes)
+    marked = unit.lessons
+    for lessons in (marked, [marked[0], second], [first, second]):
+        budget = estimate_unit_tokens(unit.model_copy(update={"lessons": lessons}))
+        (kept,), tokens, left_out = _budget_definitions([unit], budget)
+        assert (kept.lessons, tokens, left_out) == (lessons, budget, 0)
+
+
 async def test_unloaded_code_registry_keeps_recall_guidance_unknown(monkeypatch):
     from server.code.domain.index.repos import RegistryUnread
     from server.memory.app import code_link_reads
@@ -1196,6 +1504,33 @@ async def test_undecided_rows_left_out(tmp_path: Path) -> None:
     assert [r["memory_key"] for r in rows] == ["pinned"]
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_refuted_and_set_aside_rows_left_out(tmp_path: Path) -> None:
+    """A refuted hypothesis or a set-aside experiment is no lesson either, pinned or not:
+    a code read shows only the standing row."""
+    from server.memory.store.code_plane_reads import served_excerpts
+
+    kinds = {  # key -> (memory_type, tags)
+        "standing": ("semantic", "[]"),
+        "hyp:cache": ("hypothesis", "['kind-status:refuted', 'kind-status-by:writer']"),
+        "exp:batch": ("experiment", "['set-aside:priority', 'set-aside-on:2026-12-14']"),
+    }
+    ids = {key: f"22222222-0000-0000-0000-{n:012d}" for n, key in enumerate(kinds, 1)}
+    ch = KeptCH(tmp_path, ddl("memory"))
+    await ch.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, memory_type, value, version, tags, pinned) VALUES "
+        + ", ".join(
+            f"('o', 'ns', 'a', '-', '-', '{key}', '{ids[key]}', '{kind}', 'v', 1, {tags}, "
+            f"{int(key != 'standing')})"
+            for key, (kind, tags) in kinds.items()
+        )
+    )
+    linked = [("ns", "a", "-", "-", key, mid) for key, mid in ids.items()]
+    rows = await served_excerpts("o", ["ns"], linked, limit=5, ch=ch)
+    assert [r["memory_key"] for r in rows] == ["standing"]
+
+
 @pytest.mark.asyncio
 async def test_symbol_lesson_keep_after_event_clears_recheck(monkeypatch) -> None:
     """A lesson whose memory a merged PR made out of date asks for a recheck until its
@@ -1215,3 +1550,360 @@ async def test_symbol_lesson_keep_after_event_clears_recheck(monkeypatch) -> Non
         pr_12_merged(monkeypatch, [row], cns="code-a")
         (lesson,) = await _lessons(monkeypatch, [_link("m1")], [row], definitions)
         assert ("event_recheck_needed" in lesson["use_guidance"]["reasons"]) is recheck
+
+
+# ---- the decisions a drafted document lists ----
+
+_AT = datetime(2026, 3, 2, 9)
+_H = "a" * 64
+
+
+def _decision_row(key: str, agent: str = "claude", **over: Any) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "memory_key": key,
+        "memory_id": f"id-{key}-{agent}",
+        "namespace": "code-shop",
+        "agent": agent,
+        "user_id": "-",
+        "session_id": "-",
+        "version": 1,
+        "content_sha256": _H,
+        "memory_type": "decision",
+        "tags": ["decision", "decision:decided"],
+        "pinned": 0,
+        "verified_by": "",
+        "verified_sha256": "",
+        "sensitivity": "low",
+        "files": ["svc/a.py"],
+        "source_class": "asserted",
+    }
+    return row | over
+
+
+def _record(key: str, agent: str = "claude", user: str = "-", **payload: Any) -> Any:
+    from server.memory.store.records import DecisionRecord
+
+    body = {"scenario": f"scenario of {key}", "outcome": f"outcome of {key}"} | payload
+    return DecisionRecord(key, json.dumps(body), _AT, False, f"r-{key}", (agent, user, "-"))
+
+
+def _scope_world(
+    monkeypatch: pytest.MonkeyPatch,
+    decided: list[dict[str, Any]],
+    records: list[Any],
+    *,
+    undecided: int = 0,
+    heads: Any = None,
+) -> list[list[str]]:
+    from server.memory.app import for_file
+    from server.memory.store import code_plane_reads as reads
+    from server.memory.store import records as records_store
+
+    asked: list[list[str]] = []
+
+    async def scope_decided(org: str, trunk: str, **kw: Any) -> list[dict[str, Any]]:
+        assert kw == {"path": "svc", "exact": "", "prefix": "svc/", "limit": kw["limit"]}
+        return decided[: kw["limit"]]
+
+    async def scope_undecided_count(org: str, trunk: str, **kw: Any) -> int:
+        return undecided
+
+    async def active(org: str, ns: str, keys: list[str], **_: Any) -> list[Any]:
+        asked.append(list(keys))
+        return [r for r in records if r.memory_key in keys]
+
+    async def current(
+        org: str, rows: list[dict[str, Any]], *, requested: bool
+    ) -> tuple[list[dict[str, Any]], int]:
+        # a scope's decisions are read beside a draft, with no requested version: their
+        # head filter reads none either
+        assert requested is False
+        return (heads(rows) if heads else rows), 0
+
+    monkeypatch.setattr(reads, "scope_decided", scope_decided)
+    monkeypatch.setattr(reads, "scope_undecided_count", scope_undecided_count)
+    monkeypatch.setattr(records_store, "active_decision_records", active)
+    monkeypatch.setattr(for_file, "current_file_rows", current)
+    return asked
+
+
+def _in_scope(limit: int = 200) -> Any:
+    from server.code.domain.draft_doc import Scope
+
+    return asyncio.run(
+        code_plane_reads.decisions_in_scope("o", "code-shop", scope=Scope("svc", True), limit=limit)
+    )
+
+
+def test_a_scope_decision_is_read_by_the_class_of_the_head_the_authority_keeps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority the current row is the head merged over the row the
+    statement read (`current_file_rows`). Fails when a listed decision names the class of
+    the statement's row where its head stores a copied one."""
+    key = "decision:00000000000000aa"
+    _scope_world(
+        monkeypatch,
+        [_decision_row(key, source_class="asserted")],
+        [_record(key)],
+        heads=lambda rows: [row | {"source_class": "external"} for row in rows],
+    )
+    (listed,) = _in_scope().listed
+    assert listed.source_class == "external"
+
+
+def test_scope_decisions_list_and_count_are_read_apart(monkeypatch: pytest.MonkeyPatch) -> None:
+    keys = [f"decision:{n:016x}" for n in range(5)]
+    _scope_world(
+        monkeypatch, [_decision_row(k) for k in keys], [_record(k) for k in keys], undecided=500
+    )
+    found = _in_scope(limit=5)
+    assert found.truncated is True and found.undecided == 500
+    assert [d.key for d in found.listed] == keys
+    assert _in_scope(limit=6).truncated is False
+
+
+def test_a_merged_head_the_statement_would_leave_out_is_not_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    keys = [f"decision:{n:016x}" for n in range(1, 5)]
+
+    def heads(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [
+            rows[0] | {"user_id": "u1"},
+            rows[1] | {"tags": ["decision", "decision:proposed"]},
+            rows[2] | {"tags": [*rows[2]["tags"], "set-aside:priority"]},
+            rows[3],
+        ]
+
+    _scope_world(
+        monkeypatch,
+        [_decision_row(k) for k in keys],
+        [_record(k) for k in keys],
+        undecided=4,
+        heads=heads,
+    )
+    found = _in_scope()
+    assert [d.key for d in found.listed] == [keys[3]]
+    assert found.undecided == 4
+
+
+def test_a_drafted_documents_decisions_read_no_row_whose_label_carries_items(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A drafted document reaches readers no item's list was checked for, so every read of
+    its decisions runs under a `none` per-item ceiling. Fails when one may let in a row
+    whose label carries items, such as a decided decision stored in the trunk's derived
+    shadow under a set every item's list admits the caller to."""
+    from server.core import label_scope
+    from server.memory.app import for_file
+    from server.memory.store import code_plane_reads as reads
+    from server.memory.store import records as records_store
+
+    key = "decision:00000000000000d0"
+    _scope_world(monkeypatch, [_decision_row(key)], [_record(key)], undecided=1)
+    lets_in: list[bool] = []
+
+    def noting(read: Any) -> Any:
+        async def noted(*args: Any, **kw: Any) -> Any:
+            lets_in.append(label_scope.lets_in_per_item())
+            return await read(*args, **kw)
+
+        return noted
+
+    for module, name in (
+        (reads, "scope_decided"),
+        (reads, "scope_undecided_count"),
+        (for_file, "current_file_rows"),
+        (records_store, "active_decision_records"),
+    ):
+        monkeypatch.setattr(module, name, noting(getattr(module, name)))
+    assert [d.key for d in _in_scope().listed] == [key]
+    assert lets_in == [False] * 4
+
+
+def test_the_line_text_is_the_active_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.memory.domain.decision_statement import memory_value
+
+    payload = {"scenario": "retry delay", "outcome": "use backoff"}
+    row = _decision_row("decision:00000000000000aa", value=memory_value(payload))
+    _scope_world(monkeypatch, [row], [_record("decision:00000000000000aa", **payload)])
+    (listed,) = _in_scope().listed
+    assert listed.record["scenario"] == "retry delay"
+    assert listed.record["outcome"] == "use backoff"
+
+
+def test_two_team_writers_give_one_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    key = "decision:00000000000000d0"
+    rows = [_decision_row(key, "agent-b"), _decision_row(key, "agent-a")]
+    asked = _scope_world(monkeypatch, rows, [_record(key, "agent-b")])
+    found = _in_scope()
+    assert [d.key for d in found.listed] == [key]
+    assert asked == [[key]]
+
+
+def test_a_user_scoped_record_over_a_team_row_is_withheld(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    key = "decision:00000000000000d0"
+    # The user's own row is not read: the statement shows no user-scoped row.
+    asked = _scope_world(monkeypatch, [_decision_row(key)], [_record(key, "claude", "U")])
+    assert _in_scope().listed == ()
+    assert asked == [[key]]
+
+
+def test_a_key_without_an_active_record_is_left_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    _scope_world(monkeypatch, [_decision_row("decision:00000000000000d0")], [])
+    assert _in_scope().listed == ()
+
+
+def test_the_newest_of_two_active_records_is_shown(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.memory.store.records import DecisionRecord
+
+    key = "decision:00000000000000d0"
+    old = DecisionRecord(key, '{"scenario": "old"}', _AT, False, "r1", ("claude", "-", "-"))
+    new = old._replace(record_json='{"scenario": "new"}', created_at=_AT.replace(hour=10))
+    _scope_world(monkeypatch, [_decision_row(key)], [new, old])
+    (listed,) = _in_scope().listed
+    assert listed.record["scenario"] == "new"
+
+
+@pytest.mark.parametrize(
+    ("row_class", "record_class", "read_by"),
+    [
+        ("external", "external", "external"),
+        ("imported", "imported", "imported"),
+        # A write in Loom replaced the row: the record a copy wrote stays copied.
+        ("asserted", "external", "external"),
+        ("asserted", "imported", "imported"),
+        # A record that stores no class is read by its writer's row, and a row that stores
+        # none either as copied.
+        ("imported", "", "imported"),
+        ("", "", "imported"),
+        ("asserted", "", ""),
+        ("asserted", "asserted", ""),
+        ("extracted", "derived", ""),
+    ],
+)
+def test_a_listed_decision_names_the_copied_class_it_is_read_by(
+    monkeypatch: pytest.MonkeyPatch, row_class: str, record_class: str, read_by: str
+) -> None:
+    """Fails when a decision a draft lists does not name the copied class its text is read
+    by, its record's and its writer's row's (`decision.read_class`), or names one for a
+    decision written in Loom."""
+    key = "decision:00000000000000d0"
+    record = _record(key)._replace(source_class=record_class)
+    _scope_world(monkeypatch, [_decision_row(key, source_class=row_class)], [record])
+    (listed,) = _in_scope().listed
+    assert listed.source_class == read_by
+
+
+def test_a_listed_decision_is_read_by_its_writers_row_not_another_writers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the class of another identity's row at the key, which says nothing of
+    the record's text, decides how the listed decision is read."""
+    key = "decision:00000000000000d0"
+    rows = [
+        _decision_row(key, "agent-b", source_class="asserted"),
+        _decision_row(key, "agent-a", source_class="imported"),
+    ]
+    _scope_world(monkeypatch, rows, [_record(key, "agent-b")])
+    assert [d.source_class for d in _in_scope().listed] == [""]
+    _scope_world(monkeypatch, rows, [_record(key, "agent-a")])
+    assert [d.source_class for d in _in_scope().listed] == ["imported"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_scope_statements_read_files_and_links(tmp_path: Path) -> None:
+    """The decided list and the undecided count of a scope: a file under it, an absolute
+    path ending in one, the directory itself or a code link to a file of it; never a
+    sibling directory sharing its prefix, a bare file name, a private, sensitive,
+    superseded or set-aside row, or another namespace's."""
+    from server.memory.store import code_plane_reads as reads
+
+    ch = KeptCH(tmp_path, ddl("memory"), ddl("memory_code_links"))
+    decided = "['decision', 'decision:decided']"
+    proposed = "['decision', 'decision:proposed']"
+    aside = "'set-aside:priority', 'set-aside-on:2026-12-14'"
+    decided_aside = f"['decision', 'decision:decided', {aside}]"
+    proposed_aside = f"['decision', 'decision:proposed', {aside}]"
+    rows = {  # key -> (files, tags, user_id, sensitivity, status, namespace)
+        "under": ("['svc/a.py']", decided, "-", "low", "active", "code-shop"),
+        "absolute": ("['/home/u/shop/svc/b.py']", decided, "-", "low", "active", "code-shop"),
+        "dir": ("['svc']", decided, "-", "low", "active", "code-shop"),
+        "linked": ("[]", decided, "-", "low", "active", "code-shop"),
+        "sibling": ("['svcx/a.py']", decided, "-", "low", "active", "code-shop"),
+        "bare": ("['a.py']", decided, "-", "low", "active", "code-shop"),
+        "user": ("['svc/a.py']", decided, "u1", "low", "active", "code-shop"),
+        "medium": ("['svc/a.py']", decided, "-", "medium", "active", "code-shop"),
+        "superseded": ("['svc/a.py']", decided, "-", "low", "superseded", "code-shop"),
+        "elsewhere": ("['svc/a.py']", decided, "-", "low", "active", "team"),
+        "open1": ("['svc/a.py']", proposed, "-", "low", "active", "code-shop"),
+        "open2": ("['svc/c.py']", proposed, "-", "low", "active", "code-shop"),
+        "open_user": ("['svc/a.py']", proposed, "u1", "low", "active", "code-shop"),
+        "aside": ("['svc/a.py']", decided_aside, "-", "low", "active", "code-shop"),
+        "open_aside": ("['svc/c.py']", proposed_aside, "-", "low", "active", "code-shop"),
+    }
+    ids = {key: f"00000000-0000-4000-8000-{n:012d}" for n, key in enumerate(rows, 1)}
+    await ch.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, memory_type, value, version, tags, files, sensitivity, status) VALUES "
+        + ", ".join(
+            f"('o', '{ns}', 'a', '{user}', '-', '{key}', '{ids[key]}', 'decision', 'v', 1, "
+            f"{tags}, {files}, '{level}', '{status}')"
+            for key, (files, tags, user, level, status, ns) in rows.items()
+        )
+    )
+    await ch.execute(
+        "INSERT INTO loom.memory_code_links (org, code_namespace, path, qualified_name, "
+        f"namespace, memory_id, memory_key, state) VALUES ('o', 'code-shop', 'svc/d.py', "
+        f"'svc.d.f', 'code-shop', '{ids['linked']}', 'linked', 'fresh')"
+    )
+    where = {"path": "svc", "exact": "", "prefix": "svc/"}
+    found = await reads.scope_decided("o", "code-shop", **where, limit=50, ch=ch)
+    assert sorted(r["memory_key"] for r in found) == ["absolute", "dir", "linked", "under"]
+    assert await reads.scope_undecided_count("o", "code-shop", **where, ch=ch) == 2
+    one = await reads.scope_decided(
+        "o", "code-shop", path="svc/b.py", exact="svc/b.py", prefix="svc/b.py/", limit=50, ch=ch
+    )
+    assert [r["memory_key"] for r in one] == ["absolute"]
+    root = await reads.scope_decided(
+        "o", "code-shop", path="", exact="", prefix="", limit=50, ch=ch
+    )
+    assert sorted(r["memory_key"] for r in root) == [
+        "absolute",
+        "bare",
+        "dir",
+        "linked",
+        "sibling",
+        "under",
+    ]
+    assert len(await reads.scope_decided("o", "code-shop", **where, limit=2, ch=ch)) == 2
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_scopes_decided_rows_carry_the_class_each_stores(tmp_path: Path) -> None:
+    """Fails when the decided rows of a scope are read without their stored class, which
+    each one's decision is read by."""
+    from server.memory.store import code_plane_reads as reads
+
+    ch = KeptCH(tmp_path, ddl("memory"), ddl("memory_code_links"))
+    stored = {"copied": "external", "brought": "imported", "written": "asserted"}
+    await ch.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, memory_type, value, version, tags, files, sensitivity, status, "
+        "source_class) VALUES "
+        + ", ".join(
+            f"('o', 'code-shop', 'a', '-', '-', '{key}', '00000000-0000-4000-8000-{n:012d}', "
+            f"'decision', 'v', 1, ['decision', 'decision:decided'], ['svc/a.py'], 'low', "
+            f"'active', '{source_class}')"
+            for n, (key, source_class) in enumerate(stored.items(), 1)
+        )
+    )
+    found = await reads.scope_decided(
+        "o", "code-shop", path="svc", exact="", prefix="svc/", limit=50, ch=ch
+    )
+    assert {r["memory_key"]: r["source_class"] for r in found} == stored

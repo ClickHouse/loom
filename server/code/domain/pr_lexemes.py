@@ -1,4 +1,4 @@
-"""PR-text lexemes and linked issues for `loom.code_pr_history`.
+"""PR-text lexemes for `loom.code_pr_history`.
 
 A merged PR's title and description are the one place the repository says,
 in the vocabulary of a bug report, which files a problem lived in. The
@@ -17,14 +17,13 @@ What is stored per PR:
   hundred tokens and flatten the idf of the words that matter. The Loom
   decisions block (`server.memory.domain.pr_block`) goes too: it restates
   decisions recorded elsewhere.
-* `linked_issues` — issue numbers the description closes/fixes/resolves,
-  as `#123` or as a full `/issues/123` URL, taken from the FULL body
-  without its Loom decisions block at fetch time (the stored excerpt is
-  capped at BODY_EXCERPT_CHARS).
+
+The issues a description closes come from Loom's closing rule
+(`server.code.domain.pr_links`); their titles join the lexemes.
 
 The row builder over these, `pr_history_row` in the store's row builders, is
-the single place the worker, the backfill CLI and the lexeme backfill assemble a
-`code_pr_history` row, so the three write the same shape.
+the single place the worker and the backfill CLI assemble a `code_pr_history`
+row, so the two write the same shape.
 """
 
 from __future__ import annotations
@@ -34,19 +33,14 @@ from collections.abc import Iterable
 from typing import Final
 
 from server.code.domain.extract.tokenize import code_tokens
+from server.core.hashing import as_valid_unicode
+from server.core.html_comments import drop_comments
 from server.memory.domain.decision_statement import collapse_ws
 from server.memory.domain.pr_block import strip_block
 
 # The stored `body_excerpt`: the start of the description, where the changelog
 # category sits.
 BODY_EXCERPT_CHARS: Final = 2000
-
-# (?i)(fix|close|resolve)\w*\s*:?\s*#(\d+) — plus the URL spelling GitHub
-# also auto-links ("Closes: https://github.com/Org/Repo/issues/123"). The space runs are
-# possessive: two greedy runs around an optional colon split a long run every way.
-LINKED_ISSUE_RE = re.compile(
-    r"(?i)\b(?:fix|close|resolve)\w*\s*+(?::\s*+)?(?:#|https?://github\.com/[\w.-]+/[\w.-]+/issues/)(\d+)"
-)
 
 _CI_BLOCK_RE = re.compile(
     r"<!-- CI automatic block start.*?(?:<!-- CI automatic block end[^>]*-->|$)", re.S
@@ -85,32 +79,6 @@ _PROSE_BOILERPLATE = (
     "generated with [claude code]",
 )
 
-_MAX_ISSUES = 20
-
-
-def linked_issues(body: str) -> list[int]:
-    """Issue numbers the body closes / fixes / resolves, first-seen order,
-    de-duplicated, at most 20."""
-    out: list[int] = []
-    for m in LINKED_ISSUE_RE.finditer(body or ""):
-        n = int(m.group(1))
-        if n and n not in out:
-            out.append(n)
-        if len(out) >= _MAX_ISSUES:
-            break
-    return out
-
-
-def _drop_html_comments(text: str) -> str:
-    """Each `<!-- … -->` replaced by a space. A `<!--` with no `-->` after it ends the
-    search, since none after it has one either: a pattern scans to the end from each."""
-    out: list[str] = []
-    i = 0
-    while (start := text.find("<!--", i)) >= 0 and (end := text.find("-->", start + 4)) >= 0:
-        out += [text[i:start], " "]
-        i = end + 3
-    return "".join(out) + text[i:]
-
 
 def strip_pr_template(body: str) -> str:
     """The description minus the PR-template boilerplate: the Loom decisions
@@ -118,7 +86,7 @@ def strip_pr_template(body: str) -> str:
     items, the changelog category menu, CI report lines and bare URLs. Prose,
     code spans and identifiers survive — those are the signal."""
     text = _CI_BLOCK_RE.sub(" ", strip_block(body or ""))
-    text = _drop_html_comments(text)
+    text = drop_comments(text)
     kept: list[str] = []
     for line in text.splitlines():
         s = line.strip()
@@ -140,12 +108,12 @@ def strip_pr_template(body: str) -> str:
 def strip_for_read_back(title: str, body: str) -> str:
     """What read-back reads of a merged PR: its title, then its description
     without the Loom block, HTML comments, the CI links block and checkbox
-    lines. LF."""
+    lines. LF, each lone surrogate as `?`, so the text is what a stored row holds."""
     text = _CI_BLOCK_RE.sub(" ", strip_block(body or "").replace("\r\n", "\n"))
-    lines = [ln for ln in _drop_html_comments(text).split("\n") if not _CHECKBOX_RE.match(ln)]
+    lines = [ln for ln in drop_comments(text).split("\n") if not _CHECKBOX_RE.match(ln)]
     kept = "\n".join(lines).strip()
     head = collapse_ws(title)
-    return f"{head}\n\n{kept}" if head and kept else head or kept
+    return as_valid_unicode(f"{head}\n\n{kept}" if head and kept else head or kept)
 
 
 def pr_lexemes(title: str, body: str, issue_titles: Iterable[str] = ()) -> str:

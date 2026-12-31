@@ -22,6 +22,9 @@ import logging
 import re
 from typing import Any
 
+from server.core.diagnostics import public_diagnostics
+from server.core.listed_names import quoted_scope
+from server.llm import endpoint_posture
 from server.memory.domain import code_change
 from server.memory.store.code_links import LinkRow
 from server.observability import degradations
@@ -84,7 +87,7 @@ async def _authorized_code_target(search_input: Any, settings: Any) -> tuple[str
         if not verdict:
             _warn_once(
                 "code grounding skipped (the caller may not read the code target): %s",
-                PermissionError(f"{code_org}/{code_ns}"),
+                PermissionError(quoted_scope(code_org, code_ns)),
             )
             return ("", "")
     except Exception as e:  # noqa: BLE001 — fail closed: no target
@@ -249,17 +252,21 @@ async def _inject_code_context(
 
     async def _search() -> Any | None:
         try:
-            return await handle_code_search(
-                CodeSearchInput(
-                    org=code_org,
-                    namespace=code_ns,
-                    query=query[:2000],
-                    top_k=3,
-                    token_budget=settings.memory_ask_code_search_token_budget,
-                    bodies="none",
-                    consumer=GROUNDING_CONSUMER,
+            # Only its units reach the ask, rendered as the code index's rows, which the
+            # ask's model calls carry (`_AskRun.read_from`): what the search's answer holds
+            # beside them (its history, the tracker's records) is not the ask's to note.
+            with endpoint_posture.watch_quotes():
+                return await handle_code_search(
+                    CodeSearchInput(
+                        org=code_org,
+                        namespace=code_ns,
+                        query=query[:2000],
+                        top_k=3,
+                        token_budget=settings.memory_ask_code_search_token_budget,
+                        bodies="none",
+                        consumer=GROUNDING_CONSUMER,
+                    )
                 )
-            )
         except Exception as e:  # noqa: BLE001 — additive, never fatal
             degradations.partial("memory.ask", "code_search_dropped", e)
             _warn_once("code-context search fallback failed: %s", e)
@@ -420,11 +427,13 @@ async def _inject_pr_facts(
     if not code_ns:
         return []  # no explicit repo/branch bound — never guess
     try:
+        from server.code.app import closing
         from server.code.app.reads import code_index
         from server.memory.api.models_search import _MemorySearchHit
 
         repo = code_index()
         facts = await repo.prs_by_number(code_org, code_ns, numbers)
+        await closing.attach(code_org, code_ns, facts.values())
     except Exception as e:  # noqa: BLE001 — additive, never fatal
         degradations.partial("memory.ask", "pr_facts_dropped", e)
         _warn_once("pr-fact grounding failed: %s", e)
@@ -592,8 +601,10 @@ async def _annotate_stale_code_memories(memories: list[Any], search_input: Any) 
     changed or gone since they were written, read from their code links
     (`server.memory.app.code_links`); synthesis then prefers the current code. A link
     now at another path or symbol than its memory was written against is named with the
-    clause the other readers carry (`code_change.moved_note`). None when no such memory
-    is in the pool. Fail-open."""
+    clause the other readers carry (`code_change.moved_note`). The hit names the memories
+    of the lines it prints (`derived_from`), so a cached model response of the ask lists
+    it under them (`ask.synthesis._quoted_keys`). None when no such memory is in the
+    pool. Fail-open."""
     from server.memory.api.models_search import _MemorySearchHit
     from server.memory.app.code_link_reads import hit_memories, readable_namespaces, relocated
 
@@ -614,26 +625,28 @@ async def _annotate_stale_code_memories(memories: list[Any], search_input: Any) 
         for i, v in zip(unread, read, strict=True):
             by_hit[i] = [a for a in v if a["code_namespace"] in seen]
     links = [a for v in by_hit for a in v or []]
-    notes: list[str] = []
+    notes: list[tuple[str, str]] = []  # the memory a line names, and the line
     for a in links:
         what, key = a["qualified_name"] or a["path"], f"memory [{a['memory_key']}]"
         now = code_change.moved_note(relocated([a]))
+        line = ""
         if a["state"] == "missing":
-            notes.append(f"{key} is about {what}, which the code index no longer has")
+            line = f"{key} is about {what}, which the code index no longer has"
         elif a["state"] == "changed":
-            notes.append(
-                f"{key} is about {what}, which changed after it was written"
-                + (f"; {now}" if now else "")
-            )
+            line = f"{key} is about {what}, which changed after it was written"
+            line += f"; {now}" if now else ""
         elif a["state"] == "unresolved":
-            notes.append(f"{key} is about {what}, which was renamed or removed: find it again")
+            line = f"{key} is about {what}, which was renamed or removed: find it again"
         elif now:
-            notes.append(f"{key}: {now}")
+            line = f"{key}: {now}"
+        if line:
+            notes.append((str(a["memory_key"]), line))
     if not notes:
         return None
+    printed = notes[:8]
     body = (
         "[code index — STALENESS] These memories describe code that has since moved or "
-        "changed; prefer the current code:\n- " + "\n- ".join(notes[:8])
+        "changed; prefer the current code:\n- " + "\n- ".join(line for _, line in printed)
     )
     return _MemorySearchHit(
         memory_key="code:staleness",
@@ -644,6 +657,7 @@ async def _annotate_stale_code_memories(memories: list[Any], search_input: Any) 
         rank_score=1.0,
         valid_at="",
         source="code_index",
+        derived_from=list(dict.fromkeys(named for named, _ in printed)),
     )
 
 
@@ -654,9 +668,11 @@ def _warn_once(msg: str, exc: BaseException) -> None:
     """A fail-open code-plane read that raises is a deployment fault (a
     missing column, a disabled gate), not noise: say so once per process at
     WARNING and keep the debug detail for the rest, so a read that fails on
-    every ask cannot hide behind a debug line."""
+    every ask cannot hide behind a debug line. Where diagnostics are not public the
+    warning is dropped, so it keeps no key: a marked ask's held model call does not hide
+    a later fault."""
     key = msg.split(":")[0]
-    if key in _WARNED:
+    if key in _WARNED or not public_diagnostics():
         logger.debug(msg, exc)
         return
     _WARNED.add(key)

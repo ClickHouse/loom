@@ -68,7 +68,8 @@ hash, and the reason when you may not accept. With `--apply` it prints one line 
 `applied` with the key and the version (`v<version> (promoted)` for a definition,
 `revision <n> (under test)` for a procedure) or `refused` with the write's code, one
 line a report the plan resolves as `show` prints it, and the plan's state. A report is
-resolved on the revision its change published; one that stays open holds the plan
+resolved on the revision readers are served of what its change published, which can be
+later than the change's `v<version>`; one that stays open holds the plan
 `partly_applied` and is tried again by the same command, or is closed by resolving or
 dismissing the report itself. A plan whose target or cited document changed since it was
 written is refused as stale; a refused change is tried again by the same command.
@@ -215,26 +216,30 @@ def render_list(answer: Mapping[str, Any]) -> str:
     """The listing as lines: id, state, result, plan, opener and the age of the last
     write, then the cursor of the next page when there is one."""
     rows = [r for r in answer.get("items") or [] if isinstance(r, Mapping)]
+    more = answer.get("next_cursor")
     if not rows:
-        return "No correction in this namespace matches the filters."
-    cells = [
-        (
-            _line(r.get("correction_id")),
-            _state(r),
-            _line(r.get("result") or "-"),
-            _plan(r),
-            _line(r.get("opened_by") or "-"),
-            _age(r.get("updated_at")),
-        )
-        for r in rows
-    ]
-    widths = [max(len(row[column]) for row in cells) for column in range(6)]
-    lines = [
-        "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
-        for row in cells
-    ]
-    if answer.get("next_cursor"):
-        lines.append(f"more: --cursor {_line(answer['next_cursor'])}")
+        # A page the server's scan cap cut short can hold no row and still go on.
+        where = "on this page" if more else "in this namespace"
+        lines = [f"No correction {where} matches the filters."]
+    else:
+        cells = [
+            (
+                _line(r.get("correction_id")),
+                _state(r),
+                _line(r.get("result") or "-"),
+                _plan(r),
+                _line(r.get("opened_by") or "-"),
+                _age(r.get("updated_at")),
+            )
+            for r in rows
+        ]
+        widths = [max(len(row[column]) for row in cells) for column in range(6)]
+        lines = [
+            "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
+            for row in cells
+        ]
+    if more:
+        lines.append(f"more: --cursor {_line(more)}")
     return "\n".join(lines)
 
 

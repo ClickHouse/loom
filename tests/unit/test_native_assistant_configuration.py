@@ -1,7 +1,10 @@
-"""Configuration refuses before spend reads; routed aliases retain explicit prices."""
+"""Configuration refuses before spend reads; routed aliases retain explicit prices; the
+architecture page names every assistant provider and streaming model module."""
 
 import asyncio
 import importlib.util
+import re
+from typing import get_args
 from unittest.mock import AsyncMock
 
 import pytest
@@ -9,8 +12,20 @@ import pytest
 from server.assistant.app import agent, runtime, service
 from server.core.errors import AssistantUnavailableError, AssistantUpstreamError, classified
 from server.llm import agent as models
+from server.llm import customer
+from server.llm.billing import Usage
 from server.observability import cost_accumulator
 from server.settings import Settings, settings
+from tests.unit._docs_tables import ROOT, code_spans, section
+
+ARCHITECTURE = ROOT / "docs/architecture/assistant.md"
+
+
+def _reserve(definition: service.Definition) -> float:
+    """A turn of 100 request bytes reserved as the answer reserves it, with the marker a
+    turn carries under the settings in force: the route's write rate where it marks the
+    prefix, the input rate elsewhere."""
+    return agent._reserve(agent.State(), 100, definition, models.cache_marker(definition.model))
 
 
 @pytest.fixture
@@ -48,7 +63,7 @@ def test_assistant_accepts_a_vendor_prefixed_price(configured, monkeypatch, expl
     definition = service.current_definition()
     assert definition.model == model
     assert definition.price_model == "openai/gpt-6-luna"
-    assert agent._reserve(agent.State(), 100, definition) == pytest.approx(0.000084)
+    assert _reserve(definition) == pytest.approx(0.000074)
 
 
 @pytest.mark.parametrize("check", ("readiness", "reservation"))
@@ -73,13 +88,14 @@ def test_unverified_assistant_route_needs_an_explicit_price(
         assert service.configuration_error() == "model_price_unknown"
     else:
         with pytest.raises(AssistantUpstreamError, match="no configured price"):
-            agent._reserve(agent.State(), 100, service.current_definition())
+            _reserve(service.current_definition())
 
     monkeypatch.setattr(settings, "assistant_price_model", "claude-haiku-4-5")
     definition = service.current_definition()
     assert definition.model == model
     assert service.configuration_error() == ""
-    assert agent._reserve(agent.State(), 100, definition) == pytest.approx(0.00084)
+    # Bedrock writes the request at the five-minute rate; openai sends no marker.
+    assert _reserve(definition) == pytest.approx({"bedrock": 0.000765, "openai": 0.00074}[provider])
 
 
 def test_unlisted_vertex_route_needs_an_explicit_price(configured, monkeypatch):
@@ -98,13 +114,11 @@ def test_unlisted_vertex_route_needs_an_explicit_price(configured, monkeypatch):
     assert service.current_definition().model == "vertex:gemini-9-flash"
     assert service.configuration_error() == "model_price_unknown"
     with pytest.raises(AssistantUpstreamError, match="no configured price"):
-        agent._reserve(agent.State(), 100, service.current_definition())
+        _reserve(service.current_definition())
 
     monkeypatch.setattr(loaded, "assistant_price_model", "vertex:gemini-3.1-flash-lite")
     assert service.configuration_error() == ""
-    assert agent._reserve(agent.State(), 100, service.current_definition()) == pytest.approx(
-        0.0002662
-    )
+    assert _reserve(service.current_definition()) == pytest.approx(0.0002387)
 
 
 @pytest.mark.parametrize("model", ("gemini-3.1-flash-lite", "vertex:gemini-3.1-flash-lite"))
@@ -160,6 +174,18 @@ def test_vertex_assistant_requires_a_direct_route(configured, monkeypatch, polic
     assert service.assistant_state() == (False, "vertex_requires_direct_route")
 
 
+def test_the_architecture_page_describes_every_assistant_provider():
+    routes = section(ARCHITECTURE, "## Model and cost").lower()
+    providers = get_args(Settings.model_fields["assistant_provider"].annotation)
+    assert [p for p in providers if p and not re.search(rf"\b{p}\b", routes)] == []
+
+
+def test_the_architecture_page_lists_every_streaming_model_module():
+    spans = set(code_spans(section(ARCHITECTURE, "## Source entry points")))
+    modules = sorted(m.name for m in (ROOT / "server/llm").glob("agent*.py"))
+    assert [m for m in modules if not {m, f"server/llm/{m}"} & spans] == []
+
+
 @pytest.mark.parametrize(
     ("condition", "reason"),
     [
@@ -177,6 +203,10 @@ def test_vertex_assistant_requires_a_direct_route(configured, monkeypatch, polic
         ("bedrock_signer_missing", "bedrock_configuration_missing"),
         ("bedrock_gateway_required", "bedrock_requires_direct_route"),
         ("bedrock_keyless_gateway", "bedrock_requires_direct_route"),
+        # A reasoning effort only the anthropic and openai routes send.
+        ("bedrock_effort", "effort_unsupported"),
+        ("vertex_effort", "effort_unsupported"),
+        ("local_effort", "effort_unsupported"),
     ],
 )
 def test_configuration_refuses_before_admission_reads(configured, monkeypatch, condition, reason):
@@ -184,6 +214,15 @@ def test_configuration_refuses_before_admission_reads(configured, monkeypatch, c
         monkeypatch.setattr(settings, "assistant_provider", "bedrock")
         monkeypatch.setattr(settings, "assistant_model", "bedrock:fixture-profile")
         monkeypatch.setattr(settings, "assistant_price_model", "claude-haiku-4-5")
+    if condition.endswith("_effort"):
+        monkeypatch.setattr(settings, "assistant_reasoning_effort", "medium")
+    if condition == "vertex_effort":
+        monkeypatch.setattr(settings, "assistant_provider", "vertex")
+        monkeypatch.setattr(settings, "assistant_model", "vertex:gemini-3.1-flash-lite")
+    elif condition == "local_effort":
+        monkeypatch.setattr(settings, "assistant_provider", "local")
+        monkeypatch.setattr(settings, "assistant_model", "qwen3:8b")
+        monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:11434/v1")
     if condition == "disabled":
         monkeypatch.setattr(settings, "assistant_enabled", False)
     elif condition == "legacy_enablement":
@@ -224,7 +263,7 @@ def test_configuration_refuses_before_admission_reads(configured, monkeypatch, c
     org_budget = AsyncMock(
         side_effect=AssertionError("configuration must refuse before spend reads")
     )
-    monkeypatch.setattr(runtime, "switched_off", org_budget)
+    monkeypatch.setattr(customer, "switched_off", org_budget)
     with pytest.raises(AssistantUnavailableError):
         asyncio.run(runtime._afford("example", "personal"))
     org_budget.assert_not_awaited()
@@ -285,24 +324,15 @@ def test_a_free_local_server_keeps_the_nonzero_check_for_an_explicit_price(confi
     assert service.configuration_error() == "model_price_unknown"
 
 
-def _span_attributes(monkeypatch) -> dict:
-    """Record what the answer's generation span is given."""
-    import contextlib
+def _request_span(monkeypatch, scenario, model) -> dict:
+    """Run the answer `scenario` with spans exported: the attributes of its one request
+    span, `chat <model>`."""
+    from tests.fixtures.span_capture import capture
 
-    from server.observability import genai
-
-    attrs: dict = {}
-
-    class Span:
-        def set_attribute(self, key, value):
-            attrs[key] = value
-
-    @contextlib.contextmanager
-    def span(**kw):
-        yield genai._Generation(Span(), kw["model"])
-
-    monkeypatch.setattr(genai, "generation_span", span)
-    return attrs
+    with capture(monkeypatch) as cap:
+        asyncio.run(scenario())
+    (request,) = cap.named(f"chat {model}")
+    return dict(request.attributes or {})
 
 
 @pytest.mark.parametrize("served", ("qwen3:8b", "gpt-4o-mini"))
@@ -312,12 +342,12 @@ def test_a_free_local_answer_span_costs_what_its_ledger_row_books(configured, mo
     monkeypatch.setattr(settings, "assistant_provider", "local")
     monkeypatch.setattr(settings, "assistant_model", served)
     monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:11434/v1")
-    attrs = _span_attributes(monkeypatch)
 
     class Replay:
         async def stream(self, messages, descriptors, maximum, turn):
-            turn.sent = turn.usage_complete = True
-            turn.usage = models.Usage(1000, 10)
+            turn.mark_sent()
+            turn.usage_complete = True
+            turn.usage = Usage(1000, 10)
             turn.stop, turn.text = "stop", "Hello!"
             yield turn.text
 
@@ -326,12 +356,15 @@ def test_a_free_local_answer_span_costs_what_its_ledger_row_books(configured, mo
     async def scenario():
         acc = cost_accumulator.begin_op()
         state, turn = agent.State(), models.Turn()
-        async for _ in agent._model(state, [{"role": "user", "content": "Hello!"}], [], turn):
+        definition = service.current_definition()
+        messages = [{"role": "user", "content": "Hello!"}]
+        size = agent._size(messages, [])
+        async for _ in agent._model(state, messages, [], turn, definition, size=size):
             pass
         assert list(acc.by_model) == [cost_accumulator.LOCAL_MODEL_PRICE]
         assert acc.cost_usd == 0 and state.spent == 0
 
-    asyncio.run(scenario())
+    attrs = _request_span(monkeypatch, scenario, served)
     assert attrs["gen_ai.usage.cost"] == 0.0
     assert "loom.llm.cost_unknown" not in attrs
 
@@ -340,14 +373,14 @@ def test_routed_alias_reserves_and_accounts_at_its_explicit_price(configured, mo
     monkeypatch.setattr(settings, "assistant_model", "routed-model-alias")
     monkeypatch.setattr(settings, "assistant_price_model", "claude-haiku-4-5")
     assert service.configuration_error() == ""
-    attrs = _span_attributes(monkeypatch)
     requested = []
 
     class Replay:
         async def stream(self, messages, descriptors, maximum, turn):
             assert maximum == 128 and descriptors == []
-            turn.sent = turn.usage_complete = True
-            turn.usage = models.Usage(100, 10)
+            turn.mark_sent()
+            turn.usage_complete = True
+            turn.usage = Usage(100, 10)
             turn.stop, turn.text = "stop", "Hello!"
             yield turn.text
 
@@ -360,11 +393,11 @@ def test_routed_alias_reserves_and_accounts_at_its_explicit_price(configured, mo
     async def scenario():
         acc = cost_accumulator.begin_op()
         state, turn = agent.State(), models.Turn()
+        definition = service.current_definition()
+        messages = [{"role": "user", "content": "Hello!"}]
+        size = agent._size(messages, [])
         frames = [
-            frame
-            async for frame in agent._model(
-                state, [{"role": "user", "content": "Hello!"}], [], turn
-            )
+            frame async for frame in agent._model(state, messages, [], turn, definition, size=size)
         ]
         expected = cost_accumulator.turn_cost_usd(
             "claude-haiku-4-5", input_tokens=100, output_tokens=10
@@ -375,7 +408,7 @@ def test_routed_alias_reserves_and_accounts_at_its_explicit_price(configured, mo
         assert acc.llm_calls == 1 and acc.cost_usd == pytest.approx(expected)
         assert not acc.cost_estimated
 
-    asyncio.run(scenario())
+    attrs = _request_span(monkeypatch, scenario, "routed-model-alias")
     expected = cost_accumulator.turn_cost_usd(
         "claude-haiku-4-5", input_tokens=100, output_tokens=10
     )
@@ -415,7 +448,7 @@ def test_with_auth_off_the_assistant_reports_the_state_its_answer_tokens_are_che
     assert revocation.readiness_check().ok and keyring.readiness_check().ok
     if reason:
         spend = AsyncMock(side_effect=AssertionError("the token state must refuse before spend"))
-        monkeypatch.setattr(runtime, "switched_off", spend)
+        monkeypatch.setattr(customer, "switched_off", spend)
         with pytest.raises(AssistantUnavailableError) as refused:
             asyncio.run(runtime._afford("example", "personal"))
         spend.assert_not_awaited()
@@ -433,3 +466,25 @@ def test_with_auth_on_the_assistant_leaves_the_token_state_to_the_required_check
     _token_state(monkeypatch, revocation_age_s=900.0, keyring_loaded=False)
     assert service.configuration_error() == ""
     assert not revocation.readiness_check().ok
+
+
+def test_readiness_reports_a_provider_whose_last_assistant_call_failed(configured, monkeypatch):
+    from server.core import readiness
+    from server.observability import provider_health
+
+    monkeypatch.setattr(provider_health, "_state", {})
+    assert service.provider_readiness_check() == readiness.CheckResult(True)
+    # Another job's calls to the same provider say nothing about the assistant's.
+    provider_health.record_failure("anthropic", "HTTPStatusError (HTTP 429)")
+    assert service.provider_readiness_check().ok
+    # What the provider answered the assistant's own last call, read from the record of
+    # calls already made: readiness makes none.
+    provider_health.record_failure("anthropic:assistant", "HTTPStatusError (HTTP 400)")
+    assert service.provider_readiness_check() == readiness.CheckResult(False, "provider_failing")
+    # Its own check: the `assistant` check, which a dashboard reads as one that stops
+    # questions, stays ready, and answers are not refused.
+    assert service.readiness_check() == readiness.CheckResult(True)
+    assert service.assistant_state() == (True, "")
+    # The next call that succeeds is what clears it.
+    provider_health.record_success("anthropic:assistant")
+    assert service.provider_readiness_check().ok

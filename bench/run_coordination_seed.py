@@ -171,9 +171,10 @@ from typing import Any
 
 import httpx
 
-from server.code.domain.index.remote import repo_tag
+from server.code.domain.index.remote import reference_tag
 from server.code.store import run_links
 from server.code.store.index import CodeRepo
+from server.core import label_scope
 from server.core.ch import get_client, own_write_reads, query_tag
 from server.core.ch_names import database
 from server.core.datetimes import naive_utc_now_ms
@@ -181,6 +182,7 @@ from server.tasks.domain.questions import QUESTION_INBOX_CREATOR, QUESTION_KIND,
 from server.tasks.store import questions as question_store
 from server.tasks.store import repo as task_repo
 from server.tasks.store import run_checks
+from server.tasks.store.rows import TASK_FIELDS
 from server.tasks.store.run_intents import overlap_hits
 from server.tasks.store.run_state import fetch_state, namespace_states
 
@@ -237,8 +239,10 @@ _FINISHED_RADIUS = 40
 # The overlap read's statement without the live filter, for comparison: the store's
 # file arm, grouped and ordered as the store reads it.
 _UNFILTERED_SQL = """
+WITH argMax((summary, item_set_id, kept_person), last_seen) AS o_line
 SELECT repo_id, path, symbol, namespace, run_id, kind, source,
-       argMax(summary, last_seen) AS o_summary, max(last_seen) AS seen_last
+       o_line.1 AS o_summary, o_line.2 AS o_item_set_id, o_line.3 AS o_kept_person,
+       max(last_seen) AS seen_last
 FROM loom.run_intents
 PREWHERE org = {org:String} AND (repo_id, path) IN {files:Array(Tuple(String, String))}
 WHERE NOT (namespace = {ns:String} AND run_id = {rid:String})
@@ -300,7 +304,7 @@ def state_rows(
                 "actor": f"human:dev-{i % 50}@acme.test",
                 "source_class": "observed",
                 "client": _CLIENTS[i % len(_CLIENTS)],
-                "repo_id": repo_tag(repo).removeprefix("repo:"),
+                "repo_id": reference_tag(repo).removeprefix("repo:"),
                 "repo_name": repo.split("/", 1)[1],
                 "branch": f"feature/branch-{i % 200}",
                 "head_sha": f"{i:040x}",
@@ -319,6 +323,8 @@ def state_rows(
                 "last_activity_at": last,
                 "doing": f"editing module {i % 97}" if reported else "",
                 "last_action": "ran pytest" if reported else "",
+                "item_set_id": 0,
+                "kept_person": "",
                 "started_at": last - timedelta(minutes=30),
                 "updated_at": last,
                 "version": base + i,
@@ -357,6 +363,8 @@ def check_rows(
                     "command": f"{name} tests/module_{k % 13}",
                     "result": _CHECK_RESULTS[(i + k // 3) % len(_CHECK_RESULTS)],
                     "summary": f"{k} failed, {100 + k} passed",
+                    "item_set_id": 0,
+                    "kept_person": "",
                     "requirement": f"R{k % 5}" if k % 3 == 0 else "",
                     "source": "hook",
                     "subagent": "",
@@ -386,7 +394,7 @@ def link_rows(
     pending. Each row carries every column."""
     span_s = max(days * 86_400 - 3600, 3600)
     version = time.time_ns()
-    repo_id = repo_tag(f"github.com/{org}/repo").removeprefix("repo:")
+    repo_id = reference_tag(f"github.com/{org}/repo").removeprefix("repo:")
 
     def row(i: int, n: int, sha: str, state: str, source: str, at: datetime) -> dict[str, Any]:
         return {
@@ -617,8 +625,8 @@ def decision_record_rows(
     org: str, namespace: str, n: int, template: dict[str, Any], *, now: datetime
 ) -> list[dict[str, Any]]:
     """`n` active decision records of `namespace`, each a copy of `template` (a record the
-    decision handler wrote: `schema_id` and `record_json`) under a key of its own, recorded
-    by one of `n // 5` other runs over the last 90 days."""
+    decision handler wrote: `schema_id`, `record_json` and `source_class`) under a key of
+    its own, recorded by one of `n // 5` other runs over the last 90 days."""
     record = json.loads(template["record_json"])
     rows = []
     for i in range(n):
@@ -649,6 +657,10 @@ def decision_record_rows(
                 "created_at": at,
                 "updated_at": at,
                 "tombstoned_at": None,
+                # The handler's class: a row left at '' is read as `imported` and fenced.
+                "source_class": str(template["source_class"]),
+                # No label: a seeded record derives from no read of another namespace.
+                **label_scope.head_defaults(),
             }
         )
     return rows
@@ -773,7 +785,7 @@ async def _seed_code_catch_up(args: argparse.Namespace) -> dict[str, Any]:
     others = link_rows(args.org, *_OTHER_LINKS, now=now)
     for row in others:
         row["namespace"] = f"other-{row['namespace']}"
-    if repo_tag(remote).removeprefix("repo:") != others[0]["repo_id"]:
+    if reference_tag(remote).removeprefix("repo:") != others[0]["repo_id"]:
         raise SystemExit(f"{remote} is not the repository the seeded links name")
     started = time.perf_counter()
     for table, rows in (
@@ -806,7 +818,7 @@ async def _seed_code_catch_up(args: argparse.Namespace) -> dict[str, Any]:
     page = [pr for _, pr in window[args.catch_up_limit : 2 * args.catch_up_limit]]
     linked = await _linked_runs(args.org, remote, page[: args.runs])
     template = await ch.query_one(
-        "SELECT toString(schema_id) AS schema_id, schema_name, record_json"
+        "SELECT toString(schema_id) AS schema_id, schema_name, record_json, source_class"
         " FROM loom.memory_records WHERE org = {org:String} AND namespace = {ns:String}"
         " AND JSONExtractString(record_json, 'run_id') != '' LIMIT 1",
         {"org": args.org, "ns": _CATCH_UP_TEAMS[0]},
@@ -1099,6 +1111,8 @@ def _intent_row(
         "source_class": "observed",
         "branch": f"feature/{run_id}",
         "summary": "",
+        "item_set_id": 0,
+        "kept_person": "",
         "subagent": "",
         "first_seen": seen,
         "last_seen": seen,
@@ -1135,7 +1149,7 @@ def intent_rows(
 
 async def _seed_run_intents(args: argparse.Namespace) -> dict[str, Any]:
     ch = get_client()
-    repo_id = repo_tag(_INTENT_REPO).removeprefix("repo:")
+    repo_id = reference_tag(_INTENT_REPO).removeprefix("repo:")
     states, intents = intent_rows(
         args.org, repo_id, args.live, args.paths, args.finished_days, now=naive_utc_now_ms()
     )
@@ -1323,7 +1337,7 @@ async def _register(org: str, names: list[str]) -> list[str]:
             created_by="bench",
         )
         await CodeRepo().set_state(org, f"code-repo-{i}", "git_head", f"{i + 1:040x}")
-    return [repo_tag(repo_registry.remote_for(n)).removeprefix("repo:") for n in names]
+    return [reference_tag(repo_registry.remote_for(n)).removeprefix("repo:") for n in names]
 
 
 async def _seed_board(args: argparse.Namespace, repo_ids: list[str]) -> dict[str, Any]:
@@ -1780,7 +1794,7 @@ def _question_brief(run_ns: str, run_id: str, addressed_to: str, n: int) -> str:
 def _task_row(
     org: str, inbox: str, ns: str, kind: str, status: str, at: datetime, version: int, **over: Any
 ) -> dict[str, Any]:
-    row = dict.fromkeys(task_repo.TASK_FIELDS)
+    row = dict.fromkeys(TASK_FIELDS)
     row |= {
         "org": org,
         "inbox": inbox,
@@ -1808,6 +1822,8 @@ def _task_row(
         "updated_at": at,
         "version": version,
         "is_deleted": 0,
+        "item_set_id": 0,
+        "kept_person": "",
     }
     return row | over
 

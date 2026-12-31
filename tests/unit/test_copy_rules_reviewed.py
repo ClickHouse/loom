@@ -68,7 +68,10 @@ def _withdraw(of: ReviewRecord, at: datetime) -> ReviewRecord:
 
 
 def _projected(records: list[ReviewRecord]) -> SimpleNamespace:
-    actor, _at = projection(records, current_sha256=SHA, head_actor=WRITER)
+    projected = projection(records, current_sha256=SHA, head_actor=WRITER)
+    # Each confirmation is the person's own call, not one an agent gave for them.
+    assert projected.via == ""
+    actor = projected.actor
     return _row(verified_by=actor, verified_sha256=SHA if actor else "")
 
 

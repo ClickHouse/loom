@@ -21,12 +21,23 @@ import type {
   RequestOpts,
   VerifyResult,
 } from "../api";
+import type { Withheld } from "./labels";
+
+/** Where a page of the list starts and what follows it, profile rows included: its first row
+ *  and the next page's. */
+export interface PageBounds {
+  first: MemoryListEntry | null;
+  next: MemoryListEntry | null;
+}
 
 export async function listMemories(
   id: Identity,
   limit: number = 200,
   opts: {
     include_tombstoned?: boolean;
+    // Only the rows a restore can bring back: the deleted ones and the expired ones. A
+    // server a release behind ignores it.
+    deletedOnly?: boolean;
     include_profile?: boolean;
     source_trace?: string;
     offset?: number;
@@ -46,6 +57,8 @@ export async function listMemories(
     conflictedOnly?: boolean;
     // Only rows whose stage is `undecided`.
     undecidedOnly?: boolean;
+    // Only the rows kept in the reader's own scope. A server a release behind ignores it.
+    keptOnly?: boolean;
     // Only memories a repository's instruction file carries (`present`) or whose line a
     // review declined (`declined`).
     instructionState?: "present" | "declined";
@@ -59,8 +72,12 @@ export async function listMemories(
     knownAsOf?: string;
     asOf?: string;
     cursor?: string;
+    // Of the reader's own namespace: only their private notes about this one.
+    privateTo?: string;
+    // Read one row past the page, answered in `bounds` and never in `entries`.
+    peek?: boolean;
   } & RequestOpts = {},
-): Promise<MemoryListResponse & { hiddenProfiles?: number }> {
+): Promise<MemoryListResponse & { hiddenProfiles?: number; bounds?: PageBounds }> {
   // Without an agent the Memories view shows every agent's rows, so it sends `agent=*` to
   // drop the server's per-agent filter.
   const out = await post<MemoryListResponse>(
@@ -68,9 +85,10 @@ export async function listMemories(
     {
       ...id,
       agent: opts.agent || "*",
-      limit,
+      limit: opts.peek ? limit + 1 : limit,
       ...(opts.offset ? { offset: opts.offset } : {}),
       include_tombstoned: opts.include_tombstoned ?? false,
+      ...(opts.deletedOnly ? { deleted_only: true } : {}),
       ...(opts.source_trace ? { source_trace: opts.source_trace } : {}),
       // a poll sends the version it has; unchanged → no rows
       ...(opts.known_version ? { known_version: opts.known_version } : {}),
@@ -83,9 +101,11 @@ export async function listMemories(
       ...(opts.pinnedOnly ? { pinned_only: true } : {}),
       ...(opts.conflictedOnly ? { conflicted_only: true } : {}),
       ...(opts.undecidedOnly ? { undecided_only: true } : {}),
+      ...(opts.keptOnly ? { kept_only: true } : {}),
       ...(opts.instructionState ? { instruction_state: opts.instructionState } : {}),
       ...(opts.marker ? { marker: opts.marker } : {}),
       ...(opts.applies ? { applies: opts.applies } : {}),
+      ...(opts.privateTo ? { private_to: opts.privateTo } : {}),
       ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
       ...(opts.asOf ? { as_of: opts.asOf } : {}),
       ...(opts.cursor ? { cursor: opts.cursor } : {}),
@@ -96,15 +116,17 @@ export async function listMemories(
     },
     opts.signal,
   );
+  const read = out.entries ?? [];
+  const rows = opts.peek ? read.slice(0, limit) : read;
+  const bounds = opts.peek ? { first: read[0] ?? null, next: read[limit] ?? null } : undefined;
   // Profile sections have their own /profile view — exclude from the
   // generic Memories list by default. Pass include_profile=true to opt in.
   if (!opts.include_profile) {
-    const rows = out.entries ?? [];
     const entries = rows.filter((e) => e.memory_type !== "profile");
     // The pager still advances over these rows and the server counts them.
-    return { ...out, entries, hiddenProfiles: rows.length - entries.length };
+    return { ...out, entries, hiddenProfiles: rows.length - entries.length, bounds };
   }
-  return out;
+  return { ...out, entries: rows, bounds };
 }
 
 /** The keys of the namespace that changed after `since` (a record time) and, with `until`,
@@ -142,12 +164,14 @@ export async function memoryChanges(
   );
 }
 
-/** Bring a row back live: undo a tombstone within the 14-day grace window, or undo a
- *  supersession (a row Loom retired on its own, or a later write replaced). Returns
- *  restored=true on success, expired=true if the delete window has closed, restored=false
- *  (no-op) if the row was already live or doesn't exist. `from_status` says what it was
- *  restored from ("tombstoned" or "superseded"; empty on a no-op). user_id / session_id
- *  complete the row's identity tuple. */
+/** Bring a row back live: undo a tombstone that refused no text (an expiry, a retirement,
+ *  a conflict drop, a duplicate resolve, a withdrawal) within the 14-day grace window, or
+ *  undo a supersession (a row Loom retired on its own, or a later write replaced). A row
+ *  whose text is refused, by a delete or by an erasure, throws a 422 `VALIDATION_FAILED`
+ *  with reason `forgotten`. Returns restored=true on success, expired=true if the delete
+ *  window has closed, restored=false (no-op) if the row was already live or doesn't exist.
+ *  `from_status` says what it was restored from ("tombstoned" or "superseded"; empty on a
+ *  no-op). user_id / session_id complete the row's identity tuple. */
 export async function restoreMemory(
   id: Identity,
   key: string,
@@ -176,6 +200,15 @@ export async function restoreMemory(
   });
 }
 
+/** Clears the expiry of a memory that is not deleted yet; `touched` is false once it is. */
+export async function clearMemoryExpiry(
+  id: Identity,
+  key: string,
+  opts: { user_id: string; session_id: string },
+): Promise<{ touched: boolean }> {
+  return post("/v1/memory.touch", { ...id, ...opts, memory_key: key, clear_expiry: true });
+}
+
 export async function getMemory(
   id: Identity,
   key: string,
@@ -183,6 +216,10 @@ export async function getMemory(
     include_recall_breakdown?: boolean;
     /** A decision's review records, oldest first, in `reviews`. */
     include_reviews?: boolean;
+    /** Whether the namespace shares the key, in `shared`. */
+    include_shared?: boolean;
+    /** The served type of each entity the memory names, in `entity_types`. */
+    with_entity_types?: boolean;
     known_as_of?: string;
     as_of?: string;
     version?: string;
@@ -191,8 +228,11 @@ export async function getMemory(
   const body: Record<string, unknown> = { ...id, memory_key: key };
   if (opts.include_recall_breakdown) body["include_recall_breakdown"] = true;
   if (opts.include_reviews) body["include_reviews"] = true;
-  // A read at another time: the answer carries `verdict` and `coverage`, and is today's
-  // row from a server that does not read the fields, which answers without `coverage`.
+  if (opts.include_shared) body["include_shared"] = true;
+  if (opts.with_entity_types) body["with_entity_types"] = true;
+  // A read at another time: the answer carries `verdict` and a `coverage` block with
+  // `clock`. One with no block, or a block without `clock`, is today's row from a server
+  // that does not read the fields (`pastCoverage`).
   if (opts.known_as_of) body["known_as_of"] = opts.known_as_of;
   if (opts.as_of) body["as_of"] = opts.as_of;
   // That exact revision, by its version as a decimal string: the number is past 2^53.
@@ -206,11 +246,21 @@ export async function getMemory(
 export async function getMemoryById(
   org: string,
   memoryId: string,
-  opts: { omit_high_value?: boolean; include_reviews?: boolean } & RequestOpts = {},
+  opts: {
+    omit_high_value?: boolean;
+    include_reviews?: boolean;
+    /** Only the text this caller can correct on the current decision. */
+    include_review_text?: boolean;
+    known_as_of?: string;
+    as_of?: string;
+  } & RequestOpts = {},
 ): Promise<MemoryById> {
   const body: Record<string, unknown> = { org, memory_id: memoryId };
   if (opts.omit_high_value) body["omit_high_value"] = true;
   if (opts.include_reviews) body["include_reviews"] = true;
+  if (opts.include_review_text) body["include_review_text"] = true;
+  if (opts.known_as_of) body["known_as_of"] = opts.known_as_of;
+  if (opts.as_of) body["as_of"] = opts.as_of;
   return post<MemoryById>("/v1/memory.get_by_id", body, opts.signal);
 }
 
@@ -227,32 +277,79 @@ export async function bulkGetMemories(
   return post("/v1/memory.bulk_get", { ...id, memory_keys: keys }, opts.signal);
 }
 
+export interface MemoryWriteReceipt {
+  memory_id?: string;
+  conflict_verdict?: string;
+  duplicate_of?: string;
+  /** A proposal stays out of recall until it is accepted. */
+  status?: string;
+}
+
+interface SetResult extends MemoryWriteReceipt {
+  version: number;
+  pinned: boolean;
+  /** The namespace the row is in. */
+  namespace?: string;
+  /** True when a save that asked for it was kept private. */
+  private?: boolean;
+  /** Who reads a private note and what to do with it, for the person. */
+  next?: string;
+  /** Said when the namespace keeps conversation records, which hold what the person typed. */
+  recorded_conversation_note?: string;
+  /** Set on a write drawn from restricted items that not every reader of its target reads:
+   *  `kept_in` names where it was kept. Absent from a server a release behind. */
+  withheld?: Withheld | null;
+  /** How many readers of the target the items' lists leave out of a labelled write. */
+  withheld_from_readers?: number | null;
+}
+
+/** What `setMemory` takes beside the row's identity, key and value. */
+export interface SetMemoryOpts {
+  tags?: string[];
+  memoryType?: MemoryListEntry["memory_type"];
+  /** Seconds until the memory expires (auto-tombstone). Omit / pass
+   *  null for "never expire". */
+  ttlSeconds?: number | null;
+  /** Force expires_at=NULL on the new row, overriding any per-tag
+   *  retention default. Used by the "Never expire" affordance on a row
+   *  that already has an inherited expiry. */
+  clearExpiry?: boolean;
+  /** Server-enforced cap on the stringified value. The write path is
+   *  write-through, so callers editing a capped row must read the
+   *  current char_limit and pass it back. 422 CHAR_LIMIT_EXCEEDED on
+   *  overflow. */
+  charLimit?: number | null;
+  /** Keep the note in the caller's own namespace, where nobody on the team reads it. */
+  private?: boolean;
+  /** Ask for review even when allowed to publish directly. Never replace a pending proposal. */
+  proposed?: boolean;
+  /** Store a write drawn from restricted items for the readers its items admit, never kept
+   *  in the writer's own scope. */
+  labelled?: boolean;
+}
+
 export async function setMemory(
   id: Identity,
   key: string,
   value: unknown,
-  opts: {
-    tags?: string[];
-    memoryType?: MemoryListEntry["memory_type"];
-    /** Seconds until the memory expires (auto-tombstone). Omit / pass
-     *  null for "never expire". */
-    ttlSeconds?: number | null;
-    /** Force expires_at=NULL on the new row, overriding any per-tag
-     *  retention default. Used by the "Never expire" affordance on a row
-     *  that already has an inherited expiry. */
-    clearExpiry?: boolean;
-    /** Server-enforced cap on the stringified value. The write path is
-     *  write-through, so callers editing a capped row must read the
-     *  current char_limit and pass it back. 422 CHAR_LIMIT_EXCEEDED on
-     *  overflow. */
-    charLimit?: number | null;
-  } = {},
-): Promise<{ version: number; pinned: boolean }> {
+  opts: SetMemoryOpts = {},
+): Promise<SetResult> {
+  return post<SetResult>("/v1/memory.set", memorySetBody(id, key, value, opts));
+}
+
+/** The body `setMemory` sends: a dry run, or a disclosure, of the same write sends it too. */
+export function memorySetBody(
+  id: Identity,
+  key: string,
+  value: unknown,
+  opts: SetMemoryOpts = {},
+): Record<string, unknown> {
   const body: Record<string, unknown> = {
     ...id,
     memory_key: key,
     value,
     tags: opts.tags || [],
+    wait_for_verdict: true, // the receipt says whether Loom kept, merged or flagged the memory
     // Server defaults to "semantic" when omitted.
     ...(opts.memoryType ? { memory_type: opts.memoryType } : {}),
   };
@@ -267,7 +364,38 @@ export async function setMemory(
   if (opts.charLimit != null) {
     body.char_limit = opts.charLimit;
   }
-  return post<{ version: number; pinned: boolean }>("/v1/memory.set", body);
+  if (opts.private) body.private = true;
+  else if (opts.proposed) {
+    body.proposed = true;
+    body.if_match_sha256 = "absent";
+  }
+  if (opts.labelled) body.per_item_outcome = "labelled";
+  return body;
+}
+
+/** Move the caller's own private note to the team's namespace `team`, whose every reader then
+ *  sees it with the caller's name. A key the team holds with another text, with the same one
+ *  in another scope or repository, or in a row no read serves, answers 409 `KEY_TAKEN` with
+ *  both texts (`KeyTakenDetail`); `newKey` moves the note under another. */
+export async function moveToTeam(
+  org: string,
+  team: string,
+  key: string,
+  newKey?: string,
+): Promise<{ moved: boolean; memory_key: string; already_there?: boolean }> {
+  return post("/v1/memory.move_to_team", {
+    org,
+    namespace: team,
+    memory_key: key,
+    ...(newKey ? { new_key: newKey } : {}),
+  });
+}
+
+/** The `detail` of a refused move: the note, and what the team holds under its key. The
+ *  team's text is null when it is not shown, and its `memory_id` is "" when it has none. */
+export interface KeyTakenDetail {
+  private: { key: string; value: unknown };
+  team: { key: string; value: unknown; memory_id: string };
 }
 
 /** The source classes a write may declare (`server.memory.domain.provenance`); the
@@ -284,15 +412,25 @@ export function rowIdentity(
 ): Identity & { user_id: string; session_id: string } {
   return {
     ...id,
-    agent: row.agent || id.agent,
+    // The empty agent is a writer of its own.
+    agent: row.agent ?? id.agent,
     user_id: row.user_id || "-",
     session_id: row.session_id || "-",
   };
 }
 
 /** The `source_trace` prefixes the server writes itself and refuses from a caller
- *  (`server.memory.domain.delete_marks.caller_trace`). */
-const RESERVED_TRACES = ["memory.delete_version:", "copy_rule:", "correction:", "decision_cascade:"];
+ *  (`server.memory.domain.delete_marks.caller_trace`), but for the set-aside prefix and
+ *  the move marker, which no served row carries. */
+const RESERVED_TRACES = [
+  "memory.delete_version:",
+  "memory.withdraw_version:",
+  "copy_rule:",
+  "correction:",
+  "amend:",
+  "decision_cascade:",
+  "live.proven:",
+];
 
 /** The fields of a row read with `getMemory` that a write of a new version of it sends
  *  back. memory.set and memory.pin build the whole version from their input, so a field
@@ -341,7 +479,7 @@ export async function pinMemory(
 /** Make a memory kept for one session, branch or person apply everywhere, as a new version,
  *  or with `undo` give it back the scope that removed. `ifMatchSha256` is the hash of the
  *  content the page shows: a memory changed since answers 409. A server a release behind
- *  answers 404. */
+ *  answers as `isOpAbsent` reads. */
 export async function applyEverywhere(
   org: string,
   memoryId: string,
@@ -418,8 +556,10 @@ export async function getProvenance(id: Identity, memoryKey: string): Promise<Me
 }
 
 // Self-service copy of a memory into another namespace (memory.copy_to).
-// Non-destructive: the source stays put; the target row is re-embedded under
-// the target namespace's own embedder. Needs WRITER on the target namespace.
+// Non-destructive: the source stays put; the copy is embedded in the call, so a
+// search finds it once the call answers. A 'high' or episodic copy is never searched;
+// a profile copy is not embedded, and loom_search's profile leg finds it as it finds
+// any profile section. Needs WRITER on the target namespace.
 export async function copyMemoryTo(
   source: Identity,
   memoryKey: string,
@@ -438,6 +578,39 @@ export async function copyMemoryTo(
     to_namespace: toNamespace,
     target_key: opts.targetKey ?? null,
     rationale: opts.rationale ?? "",
+  });
+}
+
+/** Propose a row of `fromNamespace` read with `getMemory` to another namespace (memory.set with
+ *  `proposed`), under the same key: served there only once an administrator of it accepts it.
+ *  The proposal is namespace-wide, as memory.copy_to files a copy, and carries the row's value
+ *  and `rowFields`, declared `imported` as a copy is stored. Its source is the row itself,
+ *  `memory:<namespace>/<key>`, which the review of the other namespace reads; none for a
+ *  `fromNamespace` of null, whose name the proposal must not state. Never the row's own
+ *  source, a conversation or a document of the row's namespace, which that review reads
+ *  there and would call unreadable. `absent` refuses a key whose namespace-wide row there is
+ *  not deleted (a proposal, a rejected or a retired row), rather than writing a new version
+ *  over it; an accepted fact under the key is refused with `KEY_HOLDS_FACT`. `status` is
+ *  `proposed`, or another status when the namespace already holds the fact. */
+export async function proposeMemoryTo(
+  org: string,
+  fromNamespace: string | null,
+  toNamespace: string,
+  key: string,
+  row: MemoryDetail,
+): Promise<MemoryWriteReceipt & { version: number; status: string }> {
+  const { source_trace: _trace, source_resource_id: _resource, ...fields } = rowFields(row);
+  return post("/v1/memory.set", {
+    org,
+    namespace: toNamespace,
+    agent: "-",
+    memory_key: key,
+    value: row.value,
+    ...fields,
+    ...(fromNamespace ? { source_trace: `memory:${fromNamespace}/${key}` } : {}),
+    source_class: "imported",
+    proposed: true,
+    if_match_sha256: "absent",
   });
 }
 

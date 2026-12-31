@@ -19,7 +19,7 @@ On the measured fixture, a reader whose grant was a different namespace in the s
 
 ## When not to pick ClickHouse Loom
 
-One person on one machine runs [Loom Lite](loom-lite.md). The package is not on PyPI yet. Do not pick ClickHouse Loom when the boundary you need is a rule in every checkout. Those rules stay in the repository.
+One person on one machine runs [Loom Lite](loom-lite.md). Do not pick ClickHouse Loom when the boundary you need is a rule in every checkout. Those rules stay in the repository.
 
 <script type="application/ld+json">
 {
@@ -39,7 +39,7 @@ One person on one machine runs [Loom Lite](loom-lite.md). The package is not on 
       "name": "When not to pick ClickHouse Loom?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "One person on one machine runs Loom Lite. The package is not on PyPI yet. Do not pick ClickHouse Loom when the boundary you need is a rule in every checkout. Those rules stay in the repository."
+        "text": "One person on one machine runs Loom Lite. Do not pick ClickHouse Loom when the boundary you need is a rule in every checkout. Those rules stay in the repository."
       }
     }
   ]

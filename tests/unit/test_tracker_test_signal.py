@@ -27,6 +27,7 @@ from server.tracker.app import source as tsrc
 from server.tracker.app import test_signal as tsig
 from server.tracker.domain import test_signal as ts
 from server.tracker.domain.errors import TrackerUnavailable
+from server.tracker.domain.namespaces import tracker_namespace
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
 
 ORG, NS = "clickhouse", "tracker-clickhouse"
@@ -196,11 +197,12 @@ def _cfg(monkeypatch):
     monkeypatch.setattr(settings, "tracker_checks_repo", "ClickHouse/ClickHouse")
     qi.reset_for_tests()
     src.reset_cache_for_tests()
-    monkeypatch.setattr(settings, "tracker_org", ORG)
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
-        tracker_sources_json(f'{{"{REPO}": "{NS}", "{PREPO}": "{PRIV}"}}', restricted=PRIV),
+        tracker_sources_json(
+            f'{{"{REPO}": "{NS}", "{PREPO}": "{PRIV}"}}', restricted=PRIV, org=ORG
+        ),
     )
     monkeypatch.setattr(settings, "tracker_credentials_json", tracker_credentials_json())
     monkeypatch.setattr(settings, "tracker_live_serve", True)
@@ -388,6 +390,9 @@ class _Source:
         if self.fail_history:
             raise TrackerUnavailable("test_history exceeded 8000 ms")
         return self.row
+
+    async def checks_source(self) -> str:
+        return src.checks_source_label(tracker_namespace(ORG, NS))
 
     async def co_failures_in_hours(self, org, ns, name, hours):
         self.calls.append(("co", name, hours))

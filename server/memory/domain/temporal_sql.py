@@ -8,7 +8,10 @@ values and as SQL. A read at another time judges versions by the rule in
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
+
+from server.core.datetimes import naive_utc_now, to_naive_utc
 
 # Status values a live (non-replay) read admits. Under knowledge_time a
 # 'superseded' row is admitted when its retirement postdates the anchor.
@@ -27,6 +30,10 @@ SUPERSEDED_STATUS = "superseded"
 # A human administrator accepts it on the graded outcomes of such runs; an
 # owner-set `auto` policy rejects it at `reject_after_fails` failed ones.
 PROPOSED_STATUS = "proposed"
+# A row stored as the duplicate of another live row, which it names: what
+# `memory.dedup_list` lists for an admin to settle and the worklist's `duplicate` kind
+# counts.
+DUPLICATE_SQL = "status = 'duplicate' AND duplicate_of != ''"
 
 
 def served_statuses(
@@ -62,6 +69,22 @@ def served_status_sql(
         include_proposed=include_proposed,
     )
     return f"{_c(alias, 'status')} IN ({', '.join(repr(x) for x in statuses)})"
+
+
+def past_end(expires_at: datetime | None, valid_to: datetime | None) -> bool:
+    """Whether a row with these ends is past its expiry or its validity now, so a search
+    serves it no more: the Python twin of `reads.CURRENT_ROWS`, negated."""
+    now = naive_utc_now()
+    # A stored time is naive UTC; a version not yet written may carry its zone.
+    return any(end is not None and to_naive_utc(end) <= now for end in (expires_at, valid_to))
+
+
+def record_holds_sql(at: str, alias: str = "") -> str:
+    """A typed record that still holds at the time `at`, in ClickHouse and Postgres alike:
+    its `valid_to` is empty or after it, so a time equal to `valid_to` is outside the
+    record. `alias` qualifies the column ("" for none)."""
+    valid_to = _c(alias, "valid_to")
+    return f"({valid_to} IS NULL OR {valid_to} > {at})"
 
 
 # A `loom.memory` row live, not deleted and not expired: the base of the holder tests.

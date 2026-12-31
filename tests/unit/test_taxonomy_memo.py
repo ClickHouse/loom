@@ -33,12 +33,15 @@ _AT = datetime(2026, 1, 1, tzinfo=UTC)
 
 class _Namespace:
     """One namespace as the taxonomy reads it: its versions, its entities ranked by rows
-    (`ranked`), the alias map's joins, the names a `not_entity` hides, a stored
-    communities pass, and the state rows published for the other processes."""
+    (`ranked`), its tags and memory types by rows (`tags`, `types`), the alias map's
+    joins, the names a `not_entity` hides, a stored communities pass, and the state rows
+    published for the other processes."""
 
     def __init__(self, ranked: list[tuple[str, int]] | None = None) -> None:
         self.versions = {"v": 41, "mv": 7, "dv": 0}
         self.ranked = ranked if ranked is not None else [("lane-1", 2)]
+        self.tags: list[tuple[str, int]] = [("ops", 3)]
+        self.types: list[tuple[str, int]] = [("semantic", 5)]
         self.joins: dict[str, str] = {}
         self.hidden: set[str] = set()
         self.communities: list[dict[str, Any]] = []
@@ -67,12 +70,12 @@ class _Namespace:
 
         def scans(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
             return [
-                {"kind": "tag", "value": "ops", "count": 3},
+                *({"kind": "tag", "value": v, "count": n} for v, n in self.tags),
                 *(
                     {"kind": "entity", "value": v, "count": n}
                     for v, n in self.ranked[: params["nent"]]
                 ),
-                {"kind": "type", "value": "semantic", "count": 5},
+                *({"kind": "type", "value": v, "count": n} for v, n in self.types),
                 {"kind": "count", "value": "", "count": 5},
             ]
 
@@ -206,6 +209,28 @@ async def test_the_memo_is_a_copy_and_expires(monkeypatch: pytest.MonkeyPatch) -
     assert ns.scans == 2  # expired → recomputed
 
 
+async def test_a_reader_the_label_condition_narrows_neither_reads_nor_keeps_the_memo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a reader for whom a removal of the namespace lapsed is served the answer
+    another reader computed (its counts and communities read rows and a graph withheld from
+    it), or when its own answer is kept or published for another reader."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    ns = _Namespace().install(monkeypatch)
+    await _taxonomy()
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"n": ("m#0:r",)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    await _taxonomy()
+    await _taxonomy()
+    assert ns.scans == 3 and len(ns.published) == 1
+    assert len(ns.ch.statements("max(version) FROM loom.memory")) == 1
+
+
 async def test_a_client_without_a_version_is_never_remembered(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -236,6 +261,47 @@ async def test_a_cluster_is_one_entry_and_a_hidden_name_none(
     assert [(e.value, e.count) for e in out.entities] == [("thomas", 5), ("acme", 1)]
     [scan] = ns.ch.statements("SELECT 'tag' AS kind")
     assert scan.params["nent"] == 6
+
+
+@pytest.mark.parametrize("explain", [False, True], ids=["lean", "whole"])
+async def test_the_tags_and_memory_types_are_fenced_over_mcp(
+    monkeypatch: pytest.MonkeyPatch, explain: bool
+) -> None:
+    """The taxonomy counts the namespace's live rows by tag and by memory type, over rows
+    of every class and with no class of them. Over MCP each tag and each type a writer
+    chose is fenced as data, in the text block and in `structuredContent`, a name shaped
+    like a fence marker inside its block; one of Loom's own type names is served as
+    written, a tag of such a name is fenced, and every count is the handler's. The
+    handler's answer, which HTTP sends, holds every name as written. Fails when a tag or
+    a type a writer chose is served as written over MCP, or when one of Loom's own type
+    names is fenced."""
+    from tests.unit.test_untrusted_fence import (
+        _MARKED_NAME,
+        _OWN_TYPE,
+        _WRITER_S_TAG,
+        _WRITER_S_TYPE,
+        _count_name,
+        _mcp_reply,
+    )
+
+    ns = _Namespace()
+    ns.tags = [(_WRITER_S_TAG, 3), (_OWN_TYPE, 2), (_MARKED_NAME, 1)]
+    ns.types = [(_WRITER_S_TYPE, 3), (_OWN_TYPE, 2), (_MARKED_NAME, 1)]
+    ns.install(monkeypatch)
+    out = await _taxonomy()
+    assert [(t.value, t.count) for t in out.tags] == ns.tags
+    assert [(t.value, t.count) for t in out.memory_types] == ns.types
+
+    shown, noted = _mcp_reply(monkeypatch, "namespace.taxonomy", out, explain=explain)
+    for sent in shown:
+        assert sent["tags"] == [
+            {"value": _count_name("value", tag, tag=True), "count": n} for tag, n in ns.tags
+        ]
+        assert sent["memory_types"] == [
+            {"value": _count_name("value", kind), "count": n} for kind, n in ns.types
+        ]
+        assert sent["memory_count"] == 5
+    assert noted
 
 
 async def test_degraded_identity_not_kept(monkeypatch: pytest.MonkeyPatch) -> None:

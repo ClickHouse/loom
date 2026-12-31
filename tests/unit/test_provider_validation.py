@@ -48,7 +48,7 @@ async def test_native_bedrock_uses_deployment_credentials_without_saved_keys(mon
     result = await validation.validate_providers(setup, {})
     assert result.ready
     assert setup.embedding.dimensions == 1536
-    llm.assert_awaited_once_with("bedrock", "bedrock:profile", "")
+    llm.assert_awaited_once_with("bedrock", "bedrock:profile", "", "")
     embed.assert_awaited_once_with("bedrock", "cohere.embed-v4:0", "", 1536, "", False)
     with pytest.raises(ValueError):
         setup_input(keys={"bedrock": "not-a-supported-secret"})
@@ -64,7 +64,7 @@ async def test_keys_are_used_without_mutating_environment(monkeypatch: pytest.Mo
         setup_input(keys={"anthropic": "new-key"}), {"anthropic": "old-key", "openai": "embed-key"}
     )
     assert result.ready
-    llm.assert_awaited_once_with("anthropic", "claude-test", "new-key")
+    llm.assert_awaited_once_with("anthropic", "claude-test", "new-key", "")
     embed.assert_awaited_once_with("openai", "text-embedding-test", "embed-key", 3072, "", False)
     assert dict(os.environ) == before
     assert "new-key" not in result.model_dump_json()
@@ -95,6 +95,33 @@ async def test_compatible_probe_uses_its_endpoint_and_separate_key(
         "compatible", "custom-model", "embed-key", 4096, "https://embedding.example/v1", True
     )
     assert "embed-key" not in result.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_a_compatible_endpoint_without_a_key_is_probed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The endpoint is the operator's: it takes a key only if it asks for one, so a probe
+    with none is sent and the endpoint answers for itself."""
+    monkeypatch.setattr(validation.gateway, "keyless", lambda: False)
+    embed = AsyncMock()
+    monkeypatch.setattr(validation, "_probe_embedding", embed)
+    check = await validation._check(
+        "embedding", "compatible", "nomic-embed-text", "", 768, "http://127.0.0.1:11435/v1"
+    )
+    assert check.ready and check.code != "missing_key"
+    embed.assert_awaited_once_with(
+        "compatible", "nomic-embed-text", "", 768, "http://127.0.0.1:11435/v1", False
+    )
+    request = httpx.Request("POST", "http://127.0.0.1:11435/v1/embeddings")
+    refused = httpx.HTTPStatusError(
+        "401", request=request, response=httpx.Response(401, request=request)
+    )
+    monkeypatch.setattr(validation, "_probe_embedding", AsyncMock(side_effect=refused))
+    check = await validation._check(
+        "embedding", "compatible", "nomic-embed-text", "", 768, "http://127.0.0.1:11435/v1"
+    )
+    assert check.code == "invalid_credentials"
 
 
 @pytest.mark.asyncio
@@ -145,7 +172,7 @@ async def test_one_openai_key_validates_both_roles_without_anthropic(monkeypatch
     result = await validation.validate_providers(config, {})
     assert result.ready
     assert {check.provider for check in result.checks} == {"openai"}
-    llm.assert_awaited_once_with("openai", "gpt-test", "one-test-key")
+    llm.assert_awaited_once_with("openai", "gpt-test", "one-test-key", "")
     embed.assert_awaited_once_with("openai", "text-embedding-test", "one-test-key", 3072, "", False)
 
 
@@ -324,12 +351,14 @@ async def test_a_local_model_is_checked_in_process_without_a_key(
 ) -> None:
     raw = AsyncMock(return_value=[0.5] * 768)
     cached = AsyncMock(side_effect=AssertionError("must not use cached path"))
+    document = AsyncMock(side_effect=AssertionError("a check is a query, not a document"))
 
     class Local:  # the real one needs the local-embedder extra
         def __init__(self, spec: str) -> None:
             assert spec == "local:bge-base"
 
-        _embed_one = raw
+        _embed_query_raw = raw
+        _embed_document_raw = document
         embed = cached
 
     monkeypatch.setattr(validation, "LocalEmbedder", Local)
@@ -341,6 +370,37 @@ async def test_a_local_model_is_checked_in_process_without_a_key(
     assert result.ready, result.checks
     raw.assert_awaited_once()
     cached.assert_not_called()
+    document.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("checked", "built"),
+    [("local:qwen3-0.6b", 0), ("local:bge-base", 1)],
+    ids=["the-served-model", "another-model"],
+)
+@pytest.mark.asyncio
+async def test_a_check_of_the_served_local_model_embeds_with_it(
+    monkeypatch: pytest.MonkeyPatch, checked: str, built: int
+) -> None:
+    """A check of the model this process serves loads no second session of it."""
+    made: list[str] = []
+
+    class Local:  # the real one needs the local-embedder extra
+        def __init__(self, spec: str) -> None:
+            made.append(spec)
+            self._embed_query_raw = AsyncMock(return_value=[0.5] * 1024)
+
+        def serves(self, spec: str) -> bool:
+            return spec == "local:qwen3-0.6b"
+
+    served = Local.__new__(Local)
+    served._embed_query_raw = AsyncMock(return_value=[0.5] * 1024)
+    monkeypatch.setattr(validation, "LocalEmbedder", Local)
+    monkeypatch.setattr(validation, "built_embedder", lambda: served)
+    result = await validation._check("embedding", "local", checked, "", 1024)
+    assert (result.ready, result.code) == (True, "ready"), result
+    assert made == [checked] * built
+    assert served._embed_query_raw.await_count == 1 - built
 
 
 @pytest.mark.asyncio
@@ -348,7 +408,12 @@ async def test_a_local_model_without_its_package_says_which(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     missing = ImportError("LOOM_EMBEDDING_MODEL=local* requires the `fastembed` package.")
-    monkeypatch.setattr(validation, "LocalEmbedder", Mock(side_effect=missing))
+
+    class Local:  # a class, as the served embedder's type check needs
+        def __init__(self, spec: str) -> None:
+            raise missing
+
+    monkeypatch.setattr(validation, "LocalEmbedder", Local)
     result = await validation._check("embedding", "local", "local", "", 384)
     assert (result.code, result.detail) == ("unsupported_provider", validation.LOCAL_EXTRA_MISSING)
 
@@ -373,7 +438,7 @@ async def test_a_slow_local_check_has_no_deadline(monkeypatch: pytest.MonkeyPatc
         def __init__(self, spec: str) -> None:
             pass
 
-        _embed_one = staticmethod(slow)
+        _embed_query_raw = staticmethod(slow)
 
     class Hosted:
         def __init__(self, **_: object) -> None:
@@ -391,9 +456,97 @@ async def test_a_slow_local_check_has_no_deadline(monkeypatch: pytest.MonkeyPatc
 
 
 @pytest.mark.asyncio
-async def test_a_local_llm_is_not_a_setup_choice() -> None:
-    result = await validation._check("llm", "local", "a-model", "", 0)
-    assert result.code == "unsupported_provider"
+async def test_local_llm_checks_the_proposed_server_without_a_key(monkeypatch):
+    from server.llm import openai
+
+    root = "http://127.0.0.1:8080/v1"
+    original = validation.settings.local_llm_base_url
+    client = Mock()
+    client.post = AsyncMock(
+        return_value=httpx.Response(
+            200,
+            request=httpx.Request("POST", root),
+            json={"choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}]},
+        )
+    )
+    monkeypatch.setattr(openai, "_http_client", lambda: client)
+    monkeypatch.setattr(validation, "_probe_embedding", AsyncMock())
+    setup = setup_input(
+        llm={
+            "provider": "local",
+            "model": "gpt-oss",
+            "base_url": root + "/",
+            "verification_models": ["gpt-oss", "other"],
+        },
+        embedding={"provider": "local", "model": "local"},
+    )
+    result = await validation.validate_providers(setup, {"openai": "existing-key"})
+    assert result.ready, result.checks
+    assert [call.kwargs["json"]["model"] for call in client.post.await_args_list] == [
+        "gpt-oss",
+        "other",
+    ]
+    for call in client.post.await_args_list:
+        assert call.args[0] == root + "/chat/completions"
+        assert "Authorization" not in call.kwargs["headers"]
+    assert validation.settings.local_llm_base_url == original
+
+
+@pytest.mark.asyncio
+async def test_local_probe_does_not_change_the_live_models_output_limit(monkeypatch):
+    from server.llm import openai
+
+    root = "http://localhost:8080/v1"
+    request = httpx.Request("POST", root)
+    refusal = {"error": {"message": "supports at most 64 completion tokens"}}
+    ok = {"choices": [{"message": {"content": "OK"}}]}
+    client = Mock()
+    client.post = AsyncMock(
+        side_effect=[
+            httpx.Response(400, request=request, json=refusal),
+            httpx.Response(200, request=request, json=ok),
+            httpx.Response(200, request=request, json=ok),
+        ]
+    )
+    monkeypatch.setattr(openai, "_http_client", lambda: client)
+    await validation._probe_llm("local", "shared-name", "", root)
+    await validation.LocalLLMClient("shared-name").complete("s", "u", max_tokens=1024)
+    caps = [call.kwargs["json"]["max_tokens"] for call in client.post.await_args_list]
+    assert caps[1:] == [64, 1024]
+
+
+@pytest.mark.asyncio
+async def test_a_local_llm_requires_an_allowed_host_and_a_deadline(monkeypatch):
+    async def slow(*args):
+        await asyncio.sleep(0.05)
+
+    probe = AsyncMock(side_effect=slow)
+    monkeypatch.setattr(validation, "_probe_llm", probe)
+    monkeypatch.setattr(validation.settings, "provider_check_timeout_s", 0.01)
+    monkeypatch.setattr(validation.settings, "model_endpoint_insecure_allowed", "{}")
+    root = "https://models.example/v1"
+    refused = await validation._check("llm", "local", "test", "", 0, root)
+    assert refused.code == "endpoint_not_allowed"
+    probe.assert_not_called()
+    monkeypatch.setattr(
+        validation.settings, "model_endpoint_insecure_allowed", '{"models.example":"local server"}'
+    )
+    checked = await validation._check("llm", "local", "test", "", 0, root)
+    assert checked.code == "timeout"
+
+
+@pytest.mark.asyncio
+async def test_embedding_only_setup_checks_only_the_embedder(monkeypatch):
+    llm = AsyncMock()
+    monkeypatch.setattr(validation, "_probe_llm", llm)
+    monkeypatch.setattr(validation, "_probe_embedding", AsyncMock())
+    setup = ProviderSetupInput.model_validate(
+        {"embedding": {"provider": "local", "model": "local"}}
+    )
+    result = await validation.validate_providers(setup, {})
+    assert result.ready
+    assert [check.role for check in result.checks] == ["embedding"]
+    llm.assert_not_called()
 
 
 @pytest.mark.asyncio

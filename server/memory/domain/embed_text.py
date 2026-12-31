@@ -47,6 +47,7 @@ def _build_embed_text(
     *,
     memory_key: str = "",
     question_topic: str = "",
+    read_escapes: bool = True,
 ) -> str:
     """The text we EMBED — distinct from the display/lexical excerpt.
 
@@ -62,6 +63,7 @@ def _build_embed_text(
         serialized_value,
         memory_key=memory_key,
         is_answer=bool(topic),
+        read_escapes=read_escapes,
     )
     prefix = ""
     if topic and settings.memory_embed_answer_topic:
@@ -85,9 +87,11 @@ def embedding_texts(
     untouched. The embed text is the topic-keyed text (conflict-check canonicalizes the RAW
     serialized value, not this). The key axis is the humanized memory_key, so a query shaped
     like the key matches even when the value cosine is weak; "" when the key has none."""
-    text_source = procedural_text_source(memory_type, value) or serialized_value
+    procedure = procedural_text_source(memory_type, value)
+    text_source = procedure or serialized_value
+    read_escapes = not procedure  # a procedure's text is no JSON: a backslash in it is written
     return (
-        build_excerpt(text_source, memory_key=memory_key),
-        _build_embed_text(text_source, memory_key=memory_key),
+        build_excerpt(text_source, memory_key=memory_key, read_escapes=read_escapes),
+        _build_embed_text(text_source, memory_key=memory_key, read_escapes=read_escapes),
         key_axis_text(memory_key),
     )

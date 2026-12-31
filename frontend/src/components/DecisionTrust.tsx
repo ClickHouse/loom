@@ -1,14 +1,26 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type MouseEvent, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { getMemoryById } from "../api";
-import type { DecisionConfirmation, DecisionConfirmer, DecisionOrigin, DecisionQuote, DecisionReview } from "../api";
-import { goToText } from "../lib/discussion";
-import { ORIGIN_WORDS, REOPENED_WORDS, REVIEW_ACTION_WORDS, TEXT_NOT_KEPT } from "../lib/decisionWords";
+import type {
+  DecisionCheckFlag,
+  DecisionConfirmation,
+  DecisionConfirmer,
+  DecisionOrigin,
+  DecisionQuote,
+  DecisionReview,
+} from "../api";
+import type { ReviewKind } from "../api/reviewQueue";
+import { chipLabel, type FlagSpan, flagGroups, flagNote, flagSpans, spanOf } from "../lib/checkFlags";
+import { codePointSlice, goToText, type LowConfidenceSpan, spanPieces } from "../lib/discussion";
+import { isModifiedClick } from "../lib/graphLink";
+import { navigationHref, useStore } from "../lib/state";
+import { ORIGIN_WORDS, REOPENED_WORDS, REVIEW_ACTION_WORDS, TEXT_NOT_KEPT, isMined } from "../lib/decisionWords";
 import { parseChTime } from "../lib/chTime";
 import { listTimeTitle, utcDate } from "../lib/format";
 import { actorName } from "../lib/grantSubject";
+import { MarkedPieces, SpanMark } from "./SpanMark";
 import { Alert, TipTarget } from "./ui";
 
 // Where a decision came from, who said its outcome and when, and the link to the words.
@@ -18,6 +30,20 @@ import { Alert, TipTarget } from "./ui";
 /** Where the decision came from, as a badge beside its type. */
 export function OriginBadge({ origin }: { origin: DecisionOrigin }) {
   return <Badge size="sm" state="neutral" text={ORIGIN_WORDS[origin].badge} />;
+}
+
+export const PER_ITEM_BADGE = "Visible to the item's list only";
+export const PER_ITEM_TIP = "Only people the item's list admits read this decision.";
+
+/** The badge of a decision only the people its item's list admits read (`access:
+ *  per_item`), said in words with its tooltip; nothing for any other decision. */
+export function PerItemBadge({ access }: { access?: string }) {
+  if (access !== "per_item") return null;
+  return (
+    <TipTarget tip={PER_ITEM_TIP}>
+      <Badge size="sm" state="neutral" text={PER_ITEM_BADGE} />
+    </TipTarget>
+  );
 }
 
 /** "Said by Ben · 12:34 into the recording · Nov 3, 2026, 14:12 UTC" for a quote located in
@@ -49,11 +75,11 @@ function saidLine(quote: DecisionQuote, origin: DecisionOrigin): string {
 const LINK_LABELS: Record<DecisionQuote["link_kind"], string> = {
   recording: "Open recording",
   transcript: "Open transcript in Drive",
-  chat: "Open in Slack",
+  chat: "Open the conversation",
   "": "",
 };
 
-/** The button that opens the quote's words: the recording, the transcript or the Slack
+/** The button that opens the quote's words: the recording, the transcript or the chat
  *  message. A recording opens at its start, so no label promises a position; beside
  *  "Open recording" the muted text says where to go in it. */
 export function QuoteLink({ quote }: { quote: DecisionQuote }) {
@@ -84,7 +110,124 @@ export function QuoteLink({ quote }: { quote: DecisionQuote }) {
   );
 }
 
-/** "Said Nov 3, 2026" for a meeting or chat decision, dated by when its outcome was said;
+/** A quote's words, each check-flag span marked in the wrapper its chips name (`spans`,
+ *  from `flagSpans`), whose hidden note names the flag, and each low-confidence span marked
+ *  where no flag is. */
+export function QuoteWords({
+  text,
+  spans,
+  lowConfidence = [],
+}: {
+  text: string;
+  spans: FlagSpan[];
+  lowConfidence?: LowConfidenceSpan[];
+}) {
+  const length = Array.from(text).length;
+  const parts: ReactNode[] = [];
+  let at = 0;
+  for (const s of spans) {
+    if (s.start > at) parts.push(<MarkedPieces key={`t${at}`} pieces={spanPieces(text, at, s.start, lowConfidence)} />);
+    parts.push(
+      <span key={s.id} id={s.id}>
+        <SpanMark note={flagNote(s.flags)}>{codePointSlice(text, s.start, s.end)}</SpanMark>
+      </span>,
+    );
+    at = s.end;
+  }
+  if (at < length) parts.push(<MarkedPieces key={`t${at}`} pieces={spanPieces(text, at, length, lowConfidence)} />);
+  return <>{parts}</>;
+}
+
+/** Brings the flagged span, or the quote when the flag has no span on screen, into view. */
+function seek(id: string) {
+  document.getElementById(id)?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+}
+
+/** The Check flags row of a meeting decision: one button per flagged text ("18 · number",
+ *  "Russia · name · may be 'Rusk'") with where to listen as the server serves it ("0:05
+ *  into recording 2 of 2"), a reviewed one muted and "checked". A chip whose span is on
+ *  screen names that span's wrapper (`aria-describedby`), whose hidden note names the flag,
+ *  and brings it into view; a chip with no span on screen names none and brings the quote
+ *  (`quoteId`) into view. Nothing without flags. */
+export function CheckFlagChips({
+  flags,
+  spans,
+  quoteId,
+  onSeek = seek,
+}: {
+  flags: DecisionCheckFlag[];
+  spans: FlagSpan[];
+  quoteId: string;
+  onSeek?: (id: string) => void;
+}) {
+  const groups = flagGroups(flags);
+  if (groups.length === 0) return null;
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+      <span className="text-text-muted">Check flags</span>
+      {groups.map((g) => {
+        const span = spanOf(g, spans);
+        return (
+          <Button
+            key={g.key}
+            type="secondary"
+            htmlType="button"
+            aria-describedby={span?.id}
+            onClick={() => onSeek(span?.id ?? quoteId)}
+          >
+            <span className={g.reviewed ? "text-text-muted" : undefined}>
+              {chipLabel(g)}
+              {g.offsetText && ` · ${g.offsetText}`}
+              {g.reviewed && " · checked"}
+            </span>
+          </Button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** The ids of one rendering of a decision's quote and its flagged spans (`flagSpans`),
+ *  unique to it (`useId`): a chip's `aria-describedby` and its scroll find this rendering's
+ *  words, never those of the queue row under an open drawer. */
+export function useQuoteIds(memoryId: string): { quote: string; flags: string } {
+  const own = useId();
+  return { quote: `quote-${memoryId}${own}`, flags: `flag-${memoryId}${own}` };
+}
+
+/** Who said a mined decision's outcome and when, with the link to the words. A meeting
+ *  decision with check flags also shows the quote's words with the flagged spans marked,
+ *  then the Check flags row; one without flags shows who said it and the link alone. */
+export function DecisionQuoteView({
+  memoryId,
+  quote,
+  origin,
+  flags,
+}: {
+  memoryId: string;
+  quote: DecisionQuote;
+  origin: DecisionOrigin;
+  flags: DecisionCheckFlag[];
+}) {
+  const ids = useQuoteIds(memoryId);
+  if (flags.length === 0) return <SaidBy quote={quote} origin={origin} />;
+  const spans = flagSpans(ids.flags, flags, quote);
+  return (
+    <>
+      <figure className="m-0 mt-2 text-sm">
+        {quote.text && (
+          <blockquote id={ids.quote} className="m-0 my-1 border-l-2 border-border pl-3 [overflow-wrap:anywhere]">
+            <QuoteWords text={quote.text} spans={spans} />
+          </blockquote>
+        )}
+        <SaidBy quote={quote} origin={origin} />
+      </figure>
+      <CheckFlagChips flags={flags} spans={spans} quoteId={ids.quote} />
+    </>
+  );
+}
+
+/** "Said Nov 3, 2026" for a decision a discussion made, dated by when its outcome was said;
  *  "Decided Nov 3, 2026" for any other, and for an answer that names no origin. The day is
  *  UTC's, and the UTC time is in the tooltip. Nothing for a time that does not parse. */
 export function DecisionDate({ madeAt, origin = "recorded" }: { madeAt: string; origin?: DecisionOrigin }) {
@@ -111,8 +254,26 @@ export function SourceGoneBanner() {
   );
 }
 
-// Whether a person stands behind a meeting or chat decision, and what people's reviews of
-// it did. A document's or a recorded decision carries no label: its writer stands for it.
+/** The line a decision shows while its remaining sources state it again after a privacy
+ *  removal, the server's refusal of every review action meanwhile. */
+export const BEING_UPDATED = "Being updated from its remaining sources; review it after the update finishes.";
+
+/** A decision one of whose versions its remaining sources are stating again after a privacy
+ *  removal took the document its words came from: its review actions wait, and when that
+ *  version is the current one it holds no text and its quote is a remaining source's. */
+export function RederivingBanner() {
+  return (
+    <Alert
+      role="status"
+      state="info"
+      size="small"
+      text={`A privacy removal took the document one of this decision's versions came from. ${BEING_UPDATED}`}
+    />
+  );
+}
+
+// Whether a person stands behind a mined decision, and what people's reviews of it did. A
+// recorded decision carries no confirmation label: its writer stands for it.
 
 function confirmerName(c: DecisionConfirmer): string {
   return `${actorName(c.actor)}${c.participant ? " (participant)" : ""}`;
@@ -174,25 +335,128 @@ export function reviewNotice(degraded: readonly string[] | undefined): { line: s
   return null;
 }
 
-/** A meeting or chat decision's confirmation, beside its origin; none on a rejected row,
- *  whose lifecycle badge says it, and none from a server a release behind. A read whose
- *  review records went unread says so instead of "Unconfirmed". */
+/** Where a decision waits in the Review queue: its namespace and memory_key, and what it
+ *  waits for (`review_kinds`), absent from a server a release behind. */
+export interface QueuePlace {
+  namespace: string;
+  memoryKey: string;
+  kinds?: readonly string[];
+}
+
+/** What decides whether the Review queue lists a decision. */
+export interface QueueFacts {
+  origin?: DecisionOrigin;
+  confirmation?: DecisionConfirmation;
+  status?: string | null;
+  source_gone?: boolean;
+  /** What the read says the decision waits for; absent from a server a release behind. */
+  review_kinds?: readonly string[];
+}
+
+/** The kinds the Decisions tab lists only under their own filter: a decision that waits for
+ *  nothing else is not in its default view. */
+export const FILTERED_KINDS = ["owner_inactive", "owner_unadmitted"] as const satisfies readonly ReviewKind[];
+export type FilteredKind = (typeof FILTERED_KINDS)[number];
+
+/** Whether `kind` is one the Decisions tab lists only under its own filter. */
+export function isFilteredKind(kind: string): kind is FilteredKind {
+  return (FILTERED_KINDS as readonly string[]).includes(kind);
+}
+
+/** The decision waits in the Review queue's Decisions tab: while the read names any kind it
+ *  waits for, a confirmed decision with a proposed revision and a recorded one whose owner no
+ *  person confirmed among them. A server a release behind names none, and there it waits as
+ *  decision.review_queue listed it: an active mined decision that no person confirmed or
+ *  marked wrong, whose item is still there. A link to any other decision opens an empty
+ *  list. */
+export function waitsInQueue({ origin, confirmation, status, source_gone, review_kinds }: QueueFacts): boolean {
+  if (review_kinds) return review_kinds.length > 0;
+  return (
+    isMined(origin) &&
+    confirmation?.state === "unconfirmed" &&
+    !confirmation.marked_wrong &&
+    !source_gone &&
+    (!status || status === "active")
+  );
+}
+
+/** The Review queue's query for one decision: the Decisions tab pinned to its key, which
+ *  lists it at every date, filtered to its owner's departure when that is the first thing it
+ *  waits for (the default view leaves such a decision out). */
+export function queueQuery(memoryKey: string, kinds: readonly string[] = []): Record<string, string> {
+  const first = kinds[0] ?? "";
+  return isFilteredKind(first)
+    ? { tab: "meetings_chat", key: memoryKey, kind: first }
+    : { tab: "meetings_chat", key: memoryKey };
+}
+
+/** What a waiting decision with no confirmation label (a recorded one) shows in its place. */
+export const WAITS_LABEL = "Waits for review";
+
+/** A mined decision's confirmation, beside its origin; none on a rejected row, whose
+ *  lifecycle badge says it, and none from a server a release behind. A read whose review
+ *  records went unread says so instead of "Unconfirmed". With `queue`, the label of a
+ *  decision that waits links to it in the Review queue's Decisions tab of its namespace,
+ *  and a recorded decision that waits shows `WAITS_LABEL` there. */
 export function ConfirmationLabel({
   origin,
   confirmation,
   status,
+  sourceGone,
   degraded,
+  queue,
 }: {
   origin: DecisionOrigin;
   confirmation: DecisionConfirmation | undefined;
   status?: string | null;
+  sourceGone?: boolean;
   degraded?: readonly string[];
+  queue?: QueuePlace;
 }) {
-  if (!confirmation || status === "rejected" || (origin !== "meeting" && origin !== "chat")) return null;
+  if (!confirmation || status === "rejected") return null;
+  const waits =
+    !!queue && waitsInQueue({ origin, confirmation, status, source_gone: sourceGone, review_kinds: queue.kinds });
+  if (!isMined(origin))
+    return waits && queue ? (
+      <QueueLink place={queue} text={WAITS_LABEL}>
+        <Badge size="sm" state="neutral" text={WAITS_LABEL} />
+      </QueueLink>
+    ) : null;
   if (reviewsUnread(degraded)) return <Badge size="sm" state="warning" text="Reviews could not be read" />;
   const stands = confirmation.state !== "unconfirmed" && !confirmation.marked_wrong;
   const state = confirmation.marked_wrong ? "warning" : stands ? "success" : "neutral";
-  return <Badge size="sm" state={state} text={confirmationText(origin, confirmation)} />;
+  const text = confirmationText(origin, confirmation);
+  const badge = <Badge size="sm" state={state} text={text} />;
+  if (!waits || !queue) return badge;
+  return (
+    <QueueLink place={queue} text={text}>
+      {badge}
+    </QueueLink>
+  );
+}
+
+/** The decision in the Review queue's Decisions tab of its namespace, at every date: a
+ *  plain click opens it here, switching to that namespace first (the queue lists the page's
+ *  namespace), and a modified one is the browser's. Its name is the badge's `text`. */
+function QueueLink({ place, text, children }: { place: QueuePlace; text: string; children: ReactNode }) {
+  const query = queueQuery(place.memoryKey, place.kinds);
+  return (
+    <a
+      href={navigationHref("admin:review_queue", query, place.namespace)}
+      aria-label={`${text}: review it in the Review queue`}
+      className="rounded no-underline"
+      onClick={(e: MouseEvent) => {
+        if (isModifiedClick(e)) return;
+        e.preventDefault();
+        const s = useStore.getState();
+        if (s.identity && s.identity.namespace !== place.namespace)
+          s.setIdentity({ ...s.identity, namespace: place.namespace });
+        s.navigate("admin:review_queue", { query });
+      }}
+    >
+      {children}
+    </a>
+  );
 }
 
 function reviewWords(r: DecisionReview, actions: Map<string, string>): string {

@@ -24,7 +24,7 @@ from server.core import idempotency, request_work
 from server.identity.app.policy_gate import PolicyForbiddenError
 from server.identity.domain.policy_rules import PolicyDecision
 from server.insights.app import mentor
-from server.observability import event_args, ledger
+from server.observability import event_args, invocation, ledger
 from server.operations.arguments import known_fields
 from server.operations.base import Operation, Role
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
@@ -44,8 +44,13 @@ _UNTAKEN: dict[str, Any] = {
 _ONE_NAMESPACE = dataclasses.replace(
     contract._principal(Role.VIEWER), subject="reads-n", namespaces=("n",)
 )
+# A platform admin's token of every org, with the member role a sign-in carries beside the
+# operations role (`login.platform_roles`).
 _ORG_WIDE = dataclasses.replace(
-    contract._principal(Role.PLATFORM_ADMIN), subject="org-wide", org="*"
+    contract._principal(Role.WRITER),
+    subject="org-wide",
+    org="*",
+    roles=(Role.WRITER, Role.PLATFORM_ADMIN),
 )
 
 
@@ -123,10 +128,20 @@ def test_a_served_call_is_filed_in_the_org_it_was_admitted_in(
 _SENT = {"agent": "a", "user_id": "u", "session_id": "s"}
 
 
+async def _agent_default(*_a: Any, **_k: Any) -> dict[str, Any]:
+    """The defaults of an MCP connection whose client name gives the agent `client`."""
+    return {"org": contract.ORG, "namespace": contract.NAMESPACE, "agent": "client"}
+
+
 @pytest.mark.parametrize("names_an_org", [True, False])
 @pytest.mark.parametrize(
     ("caller", "transport"),
-    [("a-token-of-every-org", "http"), ("a-token-of-every-org", "mcp"), ("no-token", "http")],
+    [
+        ("a-token-of-every-org", "http"),
+        ("a-token-of-every-org", "mcp"),
+        ("a-token-of-every-org", "mcp with an agent default"),
+        ("no-token", "http"),
+    ],
 )
 def test_a_row_under_no_org_holds_no_label_and_no_argument_of_the_call(
     env: tuple[contract._Env, list[Any]],
@@ -140,11 +155,15 @@ def test_a_row_under_no_org_holds_no_label_and_no_argument_of_the_call(
     selects a row by its org, so a row no org holds names nothing of the call. The gate
     admits in no org a call to an op whose input has no `org` field by a token of every
     org (`*`), over HTTP and over MCP, and one with no token on a server that is not a
-    single-user one."""
+    single-user one. Fails also when such a row over MCP, for a call that names no agent
+    on a connection that has an agent default, holds the connection's agent."""
     app_env, rows = env
     op = OPERATIONS_BY_NAME["memory.copy_to"]
     assert "org" not in op.input_model.model_fields
     body = {**contract._body(op), **_SENT}
+    if transport == "mcp with an agent default":
+        monkeypatch.setattr(mcp_call, "_caller_defaults", _agent_default)
+        del body["agent"]
     if names_an_org:
         body.update(org=contract.ORG, namespace=contract.NAMESPACE)
     if caller == "no-token":
@@ -167,8 +186,10 @@ def test_a_call_with_no_token_on_a_single_user_server_is_filed_in_the_installs_o
 ) -> None:
     """Fails when the row of a call with no token on a single-user server, to an op whose
     input has no `org` field, names another org than the install's own, or drops the
-    call's agent, user, session, `memory_key` or arguments: that org's erasure of the
-    user selects the row."""
+    call's agent, user or session: that org's erasure of the user selects the row. Or
+    when the row of such a copy drops its `memory_key` or arguments once a check has
+    placed it in the namespace the copy writes to, or holds the key before one has. The
+    handlers are stubs, so the note of the copy's own check is made in their place."""
     app_env, rows = env
     op = OPERATIONS_BY_NAME["memory.copy_to"]
     _no_token(monkeypatch, "")
@@ -178,6 +199,17 @@ def test_a_call_with_no_token_on_a_single_user_server_is_filed_in_the_installs_o
     (row,) = rows
     assert (row.success, _tenant(row)) == (True, ("install", "-"))
     assert _labels(row) == _SENT
+    assert row.memory_key == "" and "memory_key" not in row.args
+
+    async def _checked(*_a: Any, **_k: Any) -> None:
+        request_work.note_row_namespace("install", body["to_namespace"])
+
+    monkeypatch.setattr(gates, "admitted", _checked)
+    rows.clear()
+    assert _post(app_env, op, body, None).status_code == 200
+    (row,) = rows
+    assert (row.success, _tenant(row)) == (True, ("install", body["to_namespace"]))
+    assert _labels(row) == _SENT
     assert row.memory_key == body["memory_key"] != ""
     assert "memory_key" in _of_the_call(row, body)
 
@@ -186,10 +218,9 @@ def test_a_call_with_no_token_on_a_single_user_server_is_filed_in_the_installs_o
 def test_the_budget_row_of_a_call_admitted_in_the_plane_org_names_the_ledger_rows_agent(
     env: tuple[contract._Env, list[Any]], monkeypatch: pytest.MonkeyPatch, transport: str
 ) -> None:
-    """Fails when the budget row of a call by a token of every org (`*`) that names no
-    org, which the gate admitted in the code plane's org, names another agent than the
-    call's ledger row: the row is in the org the gate admitted the call in and holds
-    the agent the call sent."""
+    """Fails when the budget row of a call that names no org, which the gate admitted in the
+    code plane's org, names another agent than the call's ledger row: the row is in the org
+    the gate admitted the call in and holds the agent the call sent."""
     app_env, rows = env
     op = OPERATIONS_BY_NAME["code.search"]
     agents: list[str] = []
@@ -201,9 +232,9 @@ def test_the_budget_row_of_a_call_admitted_in_the_plane_org_names_the_ledger_row
     monkeypatch.setattr(post_rows, "post_handler_rows", _rows)
     body = {k: v for k, v in contract._body(op).items() if k != "org"} | {"agent": "a"}
     if transport == "http":
-        assert _post(app_env, op, body, "tok-org-wide").status_code == 200
+        assert _post(app_env, op, body, "tok-viewer").status_code == 200
     else:
-        assert contract._mcp(op, body, _ORG_WIDE)["result"]["isError"] is False
+        assert contract._mcp(op, body, Role.VIEWER)["result"]["isError"] is False
     (row,) = rows
     assert (_tenant(row), row.agent) == ((contract.ORG, contract.NAMESPACE), "a")
     assert agents == [row.agent]
@@ -426,11 +457,24 @@ def test_the_trace_row_of_a_refused_code_call_names_what_its_ledger_row_names(
     assert _names(trace) == (contract.ORG, contract.NAMESPACE, "-", "-")
     assert (trace["consumer"], trace["query"], trace["args"]) == ("", "", {})
 
-    # A namespace past its bound.
-    row, trace = refuse({**plain, "namespace": "n" * 150})
-    assert _names(trace) == (row.org, row.namespace, row.agent, row.user_id)
-    assert _names(trace) == (contract.ORG, "-", "a", "u")
-    assert trace["query"] == ""
+    # A namespace past its bound. Both transports refuse it before validation
+    # (`arg_check.unservable_name`): over HTTP the ledger row takes no argument and no
+    # trace row is written. `contract._mcp` calls the tool below the MCP check, so only
+    # the MCP case reaches the validation trace.
+    past_bound = {**plain, "namespace": "n" * 150}
+    if transport == "http":
+        rows.clear()
+        traced.clear()
+        assert _post(app_env, op, past_bound, "tok-viewer").status_code == 422
+        (row,) = rows
+        assert (row.success, row.error_code) == (False, "VALIDATION_FAILED")
+        assert (row.org, row.namespace, row.agent, row.user_id) == (contract.ORG, "-", "-", "-")
+        assert traced == []
+    else:
+        row, trace = refuse(past_bound)
+        assert _names(trace) == (row.org, row.namespace, row.agent, row.user_id)
+        assert _names(trace) == (contract.ORG, "-", "a", "u")
+        assert trace["query"] == ""
 
     # Every field within its bound.
     row, trace = refuse({**plain, "consumer": "c"})
@@ -524,3 +568,80 @@ def test_the_mentor_hint_is_keyed_on_the_rows_tenant_and_agent(
     assert _tenant(row) == (contract.ORG, "-")
     assert keyed == [(row.org, "", row.agent)]
     assert row.agent == "a"
+
+
+_RECALL_LABELS = {
+    "hook_event": "PostToolUse",
+    "recall_trigger": "error",
+    "recall_cause": "npm test",
+}
+_RECALL_HEADERS = {f"X-Loom-{key.replace('_', '-')}": v for key, v in _RECALL_LABELS.items()}
+
+
+class _Directory:
+    """A directory that says `restricted` for every namespace."""
+
+    def __init__(self, restricted: bool) -> None:
+        self.restricted = restricted
+
+    def is_restricted_cached(self, org: str, namespace: str) -> bool:
+        return self.restricted
+
+
+def _recall_labels(row: Any) -> dict[str, str]:
+    return {key: row.args[key] for key in _RECALL_LABELS if key in row.args}
+
+
+def _recalled(app_env: contract._Env, name: str, transport: str, *, org_wide: bool = False) -> None:
+    """A hook's call of `name`, with the labels it declares in headers or in `_meta.loom`.
+    An `org_wide` one is made with a token of every org and names none."""
+    op = OPERATIONS_BY_NAME[name]
+    body = contract._body(op)
+    if org_wide:
+        del body["org"]
+    if transport == "http":
+        token = "tok-org-wide" if org_wide else contract._token(op.required_role)
+        headers = {"Authorization": f"Bearer {token}", **_RECALL_HEADERS}
+        app_env.http.post(op.http_path, json=body, headers=headers)
+        return
+    meta = {"_meta": {"loom": _RECALL_LABELS}}
+    with invocation.mcp_call(meta, {}, name, toolset="coding"):
+        contract._mcp(op, body, _ORG_WIDE if org_wide else op.required_role)
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+def test_hook_labels_reach_the_row(
+    env: tuple[contract._Env, list[Any]], monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when the row of a hook's call lacks the event, the trigger or the cause the
+    hook declared; or when a payload-free op's row, or one under no org, keeps the cause,
+    which can name a file."""
+    app_env, rows = env
+    monkeypatch.setattr(event_args, "directory", lambda: _Directory(restricted=False))
+    _recalled(app_env, "context.pack", transport)
+    _recalled(app_env, "live.query", transport)
+    _recalled(app_env, "context.pack", transport, org_wide=True)
+    placed, payload_free, orgless = rows
+    assert (placed.org, orgless.org) == (contract.ORG, "-")
+    without_cause = {k: v for k, v in _RECALL_LABELS.items() if k != "recall_cause"}
+    assert _recall_labels(placed) == _RECALL_LABELS
+    assert _recall_labels(payload_free) == _recall_labels(orgless) == without_cause
+
+
+@pytest.mark.parametrize("wired", [True, False], ids=["restricted", "no-directory"])
+def test_a_restricted_namespace_keeps_no_cause(
+    env: tuple[contract._Env, list[Any]], monkeypatch: pytest.MonkeyPatch, wired: bool
+) -> None:
+    """Fails when the row of a call in a restricted namespace, or in one no directory can
+    judge, holds the declared cause."""
+    app_env, rows = env
+
+    def directory() -> _Directory:
+        if not wired:
+            raise event_args.DirectoryNotWired
+        return _Directory(restricted=True)
+
+    monkeypatch.setattr(event_args, "directory", directory)
+    _recalled(app_env, "context.pack", "http")
+    (row,) = rows
+    assert _recall_labels(row) == {"hook_event": "PostToolUse", "recall_trigger": "error"}

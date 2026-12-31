@@ -19,6 +19,7 @@ from loom.cli_docs import (
     positive,
     refuse_not_applied,
 )
+from loom.cli_fields import token
 from loom.cli_holds import cause_words
 from loom.cli_output import (
     notes,
@@ -38,7 +39,8 @@ addresses that start with it. Documents deleted for good are not listed.
 
 Each document is one line, then the command that restores it, as `loom call` takes it.
 A document its source's exclusion list names is let back in through the source instead:
-a restored copy would be deleted again at the source's next sync.
+a restored copy would be deleted again at the source's next sync. A moved document is
+restored, or moved back, from where it went: a restore here would leave it in both places.
 
 Exit 0 when a document was listed, 1 when none was, 2 when it could not run or the server
 does not support it."""
@@ -104,8 +106,10 @@ def row_lines(row: Mapping[str, Any], *, namespace: str, session: Sequence[str])
     reason = str(row.get("deleted_reason") or "")
     source = str(row.get("deleted_source") or "")
     who = f" by {row['deleted_by']}" if row.get("deleted_by") else ""
+    # Where a move took it, its one restore point, when the caller reads it.
+    went = str(row.get("moved_to") or "")
     words = CLI_TEXT[f"cli.deleted.{reason or 'person'}"].format(
-        who=who, source=source, cause=cause_words(reason)
+        who=who, source=source, cause=cause_words(reason), where=went or "another namespace"
     )
     head = "  ".join(
         part
@@ -115,8 +119,8 @@ def row_lines(row: Mapping[str, Any], *, namespace: str, session: Sequence[str])
     uri = str(row["source_uri"])
     listed = option("--namespace", namespace)
     if reason == "excluded":
-        remove = "remove:=" + json.dumps([uri])
-        command = ["loom", "call", "knowledge.source.exclude", f"name={source}", remove, *listed]
+        exclude = [token("name", source), token("remove", [uri])]
+        command = ["loom", "call", "knowledge.source.exclude", *exclude, *listed]
         return [
             f"{head}  {words}",
             CLI_TEXT["cli.deleted.let_in"].format(command=printed_command(command, session)),
@@ -131,12 +135,15 @@ def row_lines(row: Mapping[str, Any], *, namespace: str, session: Sequence[str])
             f"{head}  {words}{past}",
             CLI_TEXT["cli.deleted.not_restorable"].format(source=name),
         ]
+    if reason == "moved":  # a restore would leave it in both places
+        return [
+            f"{head}  {words}",
+            CLI_TEXT["cli.deleted.move_back"].format(where=went or "where it went"),
+        ]
     out = [f"{head}  {words}{_decisions(row)}"]
     if reason in _NOTES:
         out.append(CLI_TEXT[_NOTES[reason]].format(source=source))
-    # JSON, as `remove` above, where the printer would escape a character of the address.
-    field = f"source_uri={uri}" if uri.isprintable() else "source_uri:=" + json.dumps(uri)
-    command = ["loom", "call", "knowledge.restore", field, *listed]
+    command = ["loom", "call", "knowledge.restore", token("source_uri", uri), *listed]
     out.append(CLI_TEXT["cli.deleted.restore"].format(command=printed_command(command, session)))
     return out
 

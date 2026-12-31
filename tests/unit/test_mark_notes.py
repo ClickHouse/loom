@@ -496,6 +496,8 @@ _CATALOGUE = frozenset(
         "checkout.still_names",
         "checkout.predates",
         "documents_enable_effects",
+        "documents_enable_effects.collection",
+        "documents_enable_effects.unnamed",
         "documents_off_notice",
         "documents_off.can_enable",
         "documents_off.ask_admin",
@@ -507,6 +509,7 @@ _CATALOGUE = frozenset(
         "overflow.marks_one",
         "overflow.marks_many",
         *(f"fix.{m}" for m in _FIXES),
+        "fix.redraft",
         *(f"get.{m}" for m in _GETS),
         "get.unnumbered",
         "hit.changed",
@@ -580,6 +583,88 @@ _CATALOGUE = frozenset(
         "warning.symbol_not_found",
         "warnings_note",
         "written_when",
+        "hit.decision_unread",
+        "synth_stale_decision_lead",
+        "cannot_check.decision_unread",
+        *(
+            f"decision.lead.{form}"
+            for form in (
+                "superseded",
+                "superseded_unread",
+                "superseded_none",
+                "revised",
+                "outcome_worked",
+                "outcome_failed",
+                "outcome_unknown",
+                "changed",
+                "retired",
+                "expired",
+            )
+        ),
+        *(
+            f"decision.tail.{form}"
+            for form in ("superseded", "revised", "outcome_worked", "outcome_failed", "removed")
+        ),
+        "decision.tail.several",
+        "decision.more",
+        *(
+            f"decision.fix.{form}"
+            for form in (
+                "loom",
+                "loom_delete",
+                "repository",
+                "source",
+                "confirm",
+                "redraft_confirm",
+                "ask",
+            )
+        ),
+        "decision.edit.swap",
+        "decision.edit.delete",
+        "decision.hint",
+        "decision.hint_any",
+        "history.decision_gone",
+        "history.decision_returned",
+        "history.decision_returned_unread",
+        "rests_on.current",
+        "rests_on.changed",
+        *(
+            f"rests_on.changed.{form}"
+            for form in (
+                "superseded",
+                "revised",
+                "outcome_worked",
+                "outcome_failed",
+                "outcome_unknown",
+                "retired",
+                "expired",
+            )
+        ),
+        *(f"rests_on.kept.{d}" for d in ("superseded", "retired", "expired")),
+        *(f"rests_on.not_live.{d}" for d in ("superseded", "retired", "expired")),
+        "rests_on.not_linked_yet",
+        "rests_on.unread",
+        "rests_on.unreadable",
+        "rests_on.unknown",
+        "rests_on.unverified",
+        "rests_on.own_namespace_only",
+        "rests_on.not_a_key",
+        "rests_on.limit_exceeded",
+        "decision_warning.unknown",
+        *(f"decision_warning.not_live.{d}" for d in ("superseded", "retired", "expired")),
+        *(
+            f"decision_warning.still_names.{d}"
+            for d in ("superseded", "retired", "expired", "unreadable")
+        ),
+        "decision_warning.name_instead",
+        "decision_warning.not_a_key",
+        "decision_warning.not_linked_yet",
+        "decision_warning.own_namespace_only",
+        "decision_warning.argument_adds",
+        "decision_warning.decision_key_in_supersedes",
+        "decision_warning.limit_exceeded",
+        *(f"decision_merge.{c}" for c in ("not_a_key", "property", "multiline", "unreadable")),
+        "decisions_need_text",
         # REFUSALS
         "approved_sha256",
         "author_drafts_max",
@@ -603,7 +688,9 @@ _CATALOGUE = frozenset(
         "conflict_nothing_live",
         "conflict_own_draft",
         "conflict_unnumbered",
+        "conflict_unpublished",
         "derived_from_unknown",
+        "derived_from_limit",
         "document_protected",
         "document_protected_no_actor",
         "draft_decided",
@@ -618,7 +705,7 @@ _CATALOGUE = frozenset(
         "download_hidden",
         "include_hidden_person_only",
         "hidden_visible_person_only",
-        "rollout_incomplete",
+        "link_audit_person_only",
         "hidden_passage_unknown",
         "hidden_visible_too_many",
         "upload_or_recheck",
@@ -629,9 +716,14 @@ _CATALOGUE = frozenset(
         "replaces_protected",
         "replaces_protected_no_actor",
         "replaces_unknown",
+        "replaces_limit",
         "namespace_protected",
         "namespace_protected_no_actor",
         "person_token_rules",
+        "acknowledgement_person_only",
+        "consolidation_person_only",
+        "declaration_person_only",
+        "attestation_person_only",
         "policy_person_only",
         "prefix_protected",
         "prefix_protected_no_actor",
@@ -642,6 +734,21 @@ _CATALOGUE = frozenset(
         "review_required",
         "rules_changed",
         "rules_person_only",
+        "composite_person_only",
+        "composite_invalid_part",
+        "composite_description_lint",
+        "composite_busy",
+        "too_many_composites",
+        "composite_too_many_parts",
+        "composite_undeclared_parameter",
+        "composite_unknown_part",
+        "composite_forward_reference",
+        "composite_nested",
+        "composite_not_pending",
+        "link_confirm_person_only",
+        "finding_busy_stored",
+        "finding_busy_confirm",
+        "finding_unlinked",
         "rules_unread",
         "rules_unread_many",
         "scope_person_only",
@@ -712,6 +819,23 @@ def test_enable_effects_are_the_notices_effects_without_also() -> None:
     assert effects.replace("Turning it on ", "Turning it on also ") in notice
 
 
+def test_effects_of_a_collection_name_its_readers_and_no_file_hook() -> None:
+    """Fails when documents written into a collection are said to reach the repository's
+    readers or the file hook, or when a person not told the collection's name reads it."""
+    named = mark_notes.documents_enable_effects("widgets", collection="col-handbook")
+    assert named == (
+        "Turning it on puts widgets' Markdown in loom_search for everyone who reads "
+        "col-handbook, and makes Loom's copies read-only (you edit the file and commit)."
+    )
+    unnamed = mark_notes.documents_enable_effects("widgets", collection="col-handbook", named=False)
+    assert "col-handbook" not in unnamed
+    assert "everyone who reads the collection the documents go to," in unnamed
+    notice = mark_notes.documents_off_notice(
+        "widgets", can_enable=True, collection="col-handbook", named=False
+    )
+    assert unnamed.replace("Turning it on ", "Turning it on also ") in notice
+
+
 def test_mirrored_refusal_is_prd_text() -> None:
     text = mark_notes.refusal_text(
         "mirrored_from_repository",
@@ -755,7 +879,9 @@ def test_an_erased_writer_is_named_as_no_one() -> None:
 def test_every_refusal_formats_and_names_no_person_tool() -> None:
     for key, template in mark_notes.REFUSALS.items():
         assert "loom docs" not in template, key
-        assert template.replace("in the Library", "").count("Library") == 0, key
+        # A person's tool is named once, as "on the Documents page", and by no other wording.
+        rest = template.replace("on the Documents page", "", 1)
+        assert "Documents page" not in rest and "in Documents" not in rest, key
         assert _filled(template).endswith("."), key
     with pytest.raises(KeyError):
         mark_notes.refusal_text("mirrored_from_repository", uri="u")
@@ -812,3 +938,27 @@ def test_a_decision_mark_is_never_worded_as_code() -> None:
     assert mark_notes.synth_stale_line(m) == (
         "[Loom: this document may be stale: a decision it rests on changed]"
     )
+
+
+REDRAFT = "loom docs from-code src/pkg/storage --repo code-shop"
+DRAFTED = TextOwner(kind="loom", redraft=REDRAFT)
+
+
+@pytest.mark.parametrize("mode", ["publish", "draft"])
+def test_fix_clause_names_the_redraft(mode: Any) -> None:
+    assert (
+        mark_notes.fix_clause(DRAFTED, mode, draft_clears=False) == f"redraft it with `{REDRAFT}`"
+    )
+
+
+def test_protected_and_draft_clears_keep_their_clause() -> None:
+    """The code drafter's write is refused on a protected document, and a waiting draft
+    that changes the section is already the fix."""
+    assert mark_notes.fix_clause(DRAFTED, "protected", draft_clears=False) == (
+        "protected: tell the user what should change"
+    )
+    assert mark_notes.fix_clause(DRAFTED, "publish", draft_clears=True) == mark_notes.LEAVE_DRAFT
+
+
+def test_a_code_note_on_a_drafted_document_ends_with_the_redraft() -> None:
+    assert _note(mark(), owner=DRAFTED).endswith(f"; redraft it with `{REDRAFT}`)")

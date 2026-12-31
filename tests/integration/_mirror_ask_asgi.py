@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import secrets
 import subprocess
 import sys
 from pathlib import Path
 from uuid import uuid4
 
 from tests.integration._redact import redact
+from tests.integration._session_protection import DECLARED
 
 _ROOT = Path(__file__).resolve().parents[2]
 _SUCCESS = "CHECKED_ASK_ASGI_COMPLETE"
@@ -39,6 +41,9 @@ def _environment() -> dict[str, str]:
         LOOM_AUTH_REQUIRED="true",
         LOOM_IDENTITY_PROVIDER="",
         LOOM_JWT_SECRET=settings.jwt_secret,
+        # The suite's root, so this app opens what the suite's server sealed in the shared
+        # stores.
+        LOOM_SEALING_SECRET=settings.sealing_secret or secrets.token_hex(32),
         LOOM_JWT_ISSUER=settings.jwt_issuer,
         LOOM_JWT_AUDIENCE=settings.jwt_audience,
         LOOM_STORAGE_AUTHORITY=settings.storage_authority,
@@ -109,8 +114,13 @@ async def _main(payload: dict[str, str]) -> None:
         try:
             await ch.connect()
             set_query_tag("test.checked_ask_asgi")
+            # Declared here: the suite's wrapper is installed in the test process alone, and
+            # the scenario seeds through `memory.set`, a session-content op.
             async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app), base_url="http://test", timeout=45
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://test",
+                timeout=45,
+                headers=DECLARED,
             ) as client:
                 health = await client.get("/v1/health")
                 assert health.status_code == 200

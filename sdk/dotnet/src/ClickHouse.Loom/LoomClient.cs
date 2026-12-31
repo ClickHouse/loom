@@ -23,7 +23,32 @@ public sealed class LoomClient : IDisposable
     /// <summary>The <see cref="LoomException.Code"/> of an answer for another time that carries no coverage.</summary>
     public const string PastTimeNotAnswered = "PAST_TIME_NOT_ANSWERED";
 
+    /// <summary>
+    /// The <see cref="LoomException.Code"/> of a private save that the server stored for everyone who reads
+    /// the namespace. The exception's <see cref="LoomException.Detail"/> is the server's answer.
+    /// </summary>
+    public const string PrivateNotKept = "PRIVATE_NOT_KEPT";
+
     internal const string UserAgent = "loom-dotnet/0.1.0";
+
+    // The longest op name a refusal repeats: a line of a log holds it whole.
+    private const int MaxOpNameShown = 64;
+
+    // The reads whose `agent` defaults to every agent's rows (`OpFacts.every_agent` on the server): sent with
+    // "*" there unless the call names an agent.
+    private static readonly HashSet<string> EveryAgentOps = new(StringComparer.Ordinal)
+    {
+        "consolidations.list",
+        "conversation.threads",
+        "decision.precedents",
+        "memory.ask",
+        "memory.demonstrate",
+        "memory.extraction_status",
+        "memory.search",
+        "memory.search_trace",
+        "procedure.list",
+        "procedure.match",
+    };
 
     // Each op whose answer carries the coverage block, with the request fields that ask it for another time.
     // The block is `coverage`, and `history_coverage` on knowledge.get, whose `coverage` says how much of
@@ -48,6 +73,13 @@ public sealed class LoomClient : IDisposable
         ["facts.related"] = new[] { "as_of" },
         ["facts.traverse"] = new[] { "as_of" },
         ["facts.path"] = new[] { "as_of" },
+    };
+
+    // What the server reads as true in a boolean field, in any case: a caller's value can be the text of a
+    // setting or of a model's tool call, and 1 is sent as a number too.
+    private static readonly HashSet<string> TrueTexts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "true", "1", "on", "t", "y", "yes",
     };
 
     private readonly string _baseUrl;
@@ -108,7 +140,9 @@ public sealed class LoomClient : IDisposable
         {
             throw new ArgumentOutOfRangeException(nameof(options), "Timeout must be positive");
         }
-        _baseUrl = baseUrl.TrimEnd('/');
+        // Checked before its last slashes are cut: Uri reads past white space at the end of a text,
+        // and a request's address is this one with a path after it.
+        _baseUrl = ServerAddress(baseUrl.Trim()).TrimEnd('/');
         var token = (options.Token ?? Environment.GetEnvironmentVariable("LOOM_API_KEY") ?? "").Trim();
         if (!PrintableAscii(token))
         {
@@ -132,6 +166,29 @@ public sealed class LoomClient : IDisposable
         };
         _protection = options.SessionProtection is null ? null : new SessionProtectionLatch(options.SessionProtection);
         _declareProtection = options.DeclareSessionProtection;
+    }
+
+    // The server's address as given, once it reads as an http(s) URL with a host and holds no "@":
+    // no user information, and an "@" in a path is written %40. Each refusal's text is a constant:
+    // it holds no part of the address. No request is built on any other address.
+    private static string ServerAddress(string given)
+    {
+        if (!Uri.TryCreate(given, UriKind.Absolute, out var address)
+            || (address.Scheme != Uri.UriSchemeHttp && address.Scheme != Uri.UriSchemeHttps)
+            || address.Host.Length == 0)
+        {
+            throw new ArgumentException("BaseUrl (or LOOM_BASE_URL) must be an http(s) URL with a host", "options");
+        }
+        if (given.Contains('@'))
+        {
+            // An "@" after the host ends no user information.
+            var afterHost = address.UserInfo.Length == 0 && (address.PathAndQuery + address.Fragment).Contains('@');
+            throw new ArgumentException(
+                "BaseUrl (or LOOM_BASE_URL) must be an http(s) URL without user:password@"
+                    + (afterHost ? "; an @ in its path is written %40" : ""),
+                "options");
+        }
+        return given;
     }
 
     /// <summary>A client from <c>LOOM_BASE_URL</c> and <c>LOOM_API_KEY</c>, with the identity given.</summary>
@@ -196,6 +253,8 @@ public sealed class LoomClient : IDisposable
     /// <param name="extra">
     /// The op's other input fields (<c>tags</c>, <c>memory_type</c>, <c>user_id</c>, ...), named as
     /// docs/reference/operations/memory.md names them. Each field is bounded as <paramref name="value"/> is.
+    /// A save with <c>private</c> true whose answer does not say it is private throws
+    /// <see cref="LoomException"/> with code <see cref="PrivateNotKept"/>: that server stored the text for everyone.
     /// </param>
     /// <param name="cancellationToken">Cancels the call.</param>
     public async Task<SetResult> SetAsync(
@@ -206,7 +265,7 @@ public sealed class LoomClient : IDisposable
     {
         ArgumentNullException.ThrowIfNull(memoryKey);
         ArgumentNullException.ThrowIfNull(value);
-        var body = Body(extra);
+        var body = Body("memory.set", extra);
         body["memory_key"] = memoryKey;
         body["value"] = Argument(value, nameof(value));
         return SetResult.From(await PostAsync("memory.set", body, cancellationToken).ConfigureAwait(false));
@@ -219,7 +278,7 @@ public sealed class LoomClient : IDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(memoryKey);
-        var body = Body(extra);
+        var body = Body("memory.get", extra);
         body["memory_key"] = memoryKey;
         return GetResult.From(await PostAsync("memory.get", body, cancellationToken).ConfigureAwait(false));
     }
@@ -259,7 +318,12 @@ public sealed class LoomClient : IDisposable
     /// Call any op by name over the bound identity; the answer is the op's JSON object. This is how to
     /// reach an op this client has no typed method for.
     /// </summary>
-    /// <param name="op">The op's name, for example <c>memory.list</c>.</param>
+    /// <param name="op">
+    /// The op's name, for example <c>memory.list</c>: two or more parts joined by a dot, each an ASCII letter
+    /// followed by ASCII letters, digits and underscores. Any other name throws <see cref="ArgumentException"/>
+    /// from this call and nothing is sent; its message repeats the name only when it is 1 to 64 characters of
+    /// printable ASCII.
+    /// </param>
     /// <param name="input">
     /// The op's input fields, named as its page under docs/reference/operations/ names them. The arrays
     /// and objects of each nest at most 256 inside one another: a deeper field, or one that holds itself,
@@ -272,10 +336,27 @@ public sealed class LoomClient : IDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(op);
-        return PostAsync(op, Body(input), cancellationToken);
+        if (!IsOpName(op))
+        {
+            var shown = op.Length is >= 1 and <= MaxOpNameShown && PrintableAscii(op);
+            throw new ArgumentException($"{(shown ? op : "the op name given")}: not an op name a request can carry", nameof(op));
+        }
+        return PostAsync(op, Body(op, input), cancellationToken);
     }
 
-    /// <summary>Semantic search over the namespace's memories; at most <paramref name="topK"/> hits.</summary>
+    // An op name: two or more parts joined by a dot, each an ASCII letter followed by ASCII letters, digits and
+    // underscores. The ASCII tests, since char.IsLetter and char.IsDigit read the letters and digits of every script.
+    private static bool IsOpName(string op)
+    {
+        var parts = op.Split('.');
+        return parts.Length >= 2 && parts.All(part =>
+            part.Length > 0 && char.IsAsciiLetter(part[0]) && part.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'));
+    }
+
+    /// <summary>
+    /// Semantic search over every agent's memories in the namespace, or one agent's when <paramref name="extra"/>
+    /// names an <c>agent</c>; at most <paramref name="topK"/> hits.
+    /// </summary>
     public async Task<SearchResult> SearchAsync(
         string query,
         int topK,
@@ -283,20 +364,20 @@ public sealed class LoomClient : IDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(query);
-        var body = Body(extra);
+        var body = Body("memory.search", extra);
         body["query"] = query;
         body["top_k"] = topK;
         return SearchResult.From(await PostAsync("memory.search", body, cancellationToken).ConfigureAwait(false));
     }
 
-    /// <summary>Tombstone a memory by key (recoverable from the dashboard for 14 days).</summary>
+    /// <summary>Tombstone a memory by key; its value stays refused, so it is not restored or saved again.</summary>
     public async Task<DeleteResult> DeleteAsync(
         string memoryKey,
         IReadOnlyDictionary<string, object?>? extra = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(memoryKey);
-        var body = Body(extra);
+        var body = Body("memory.delete", extra);
         body["memory_key"] = memoryKey;
         return DeleteResult.From(await PostAsync("memory.delete", body, cancellationToken).ConfigureAwait(false));
     }
@@ -310,9 +391,12 @@ public sealed class LoomClient : IDisposable
         }
     }
 
-    private JsonObject Body(IReadOnlyDictionary<string, object?>? extra)
+    // The bound identity and `extra`. A read of EveryAgentOps sends "*" as its agent, the op's own default: the
+    // bound agent would narrow it to that agent's rows.
+    private JsonObject Body(string op, IReadOnlyDictionary<string, object?>? extra)
     {
-        var body = new JsonObject { ["org"] = _org, ["namespace"] = _namespace, ["agent"] = _agent };
+        var agent = EveryAgentOps.Contains(op) ? "*" : _agent;
+        var body = new JsonObject { ["org"] = _org, ["namespace"] = _namespace, ["agent"] = agent };
         foreach (var (name, value) in extra ?? new Dictionary<string, object?>())
         {
             body[name] = Argument(value, name);
@@ -346,6 +430,9 @@ public sealed class LoomClient : IDisposable
         };
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         request.Headers.UserAgent.ParseAdd(UserAgent);
+        // Names this build, so the server serves the per-item defaults of the release it
+        // was built for.
+        request.Headers.Add("X-Loom-SDK", UserAgent);
         request.Headers.Add("X-Request-Id", requestId);
         if (_token is not null)
         {
@@ -364,7 +451,7 @@ public sealed class LoomClient : IDisposable
         deadline.CancelAfter(_timeout);
         int status;
         var text = "";
-        byte[] bytes = [];
+        JsonElement? parsed;
         string requestIdEchoed;
         double? retryAfter;
         try
@@ -380,27 +467,12 @@ public sealed class LoomClient : IDisposable
             if (_protection is null)
             {
                 text = await response.Content.ReadAsStringAsync(deadline.Token).ConfigureAwait(false);
+                parsed = Parse(text);
             }
             else
             {
-                try
-                {
-                    // The body is read after the head, under the call's token and the HttpClient's
-                    // limit: the token ends the read on its connection, and a body over the limit
-                    // fails it. The wait ends at the deadline for a content that does not read its token.
-                    var held = new AnswerBuffer(_http.MaxResponseContentBufferSize);
-                    await SessionProtectionLatch.Watched(response.Content.CopyToAsync(held, deadline.Token))
-                        .WaitAsync(deadline.Token).ConfigureAwait(false);
-                    // The bytes as they came: the check decodes them itself.
-                    bytes = held.ToArray();
-                }
-                catch (Exception)
-                {
-                    // An answer that did not arrive whole cannot be checked: it is withheld, and the
-                    // exception of the read, which can quote the body, stays here.
-                    await _protection.MarkAsync(deadline.Token).ConfigureAwait(false);
-                    throw new SessionProtectionUnavailableException();
-                }
+                parsed = await _protection.ObserveAsync(
+                    response.Content, status, _http.MaxResponseContentBufferSize, deadline.Token).ConfigureAwait(false);
             }
             requestIdEchoed = response.Headers.TryGetValues("X-Request-Id", out var ids) ? ids.First() : requestId;
             retryAfter = response.Headers.RetryAfter?.Delta?.TotalSeconds;
@@ -422,10 +494,6 @@ public sealed class LoomClient : IDisposable
             throw NoAnswer(op, "UNREACHABLE", "no answer: " + e.Message, requestId, e);
         }
 
-        // With a store the answer is checked before any of it reaches the caller, an error's detail included.
-        var parsed = _protection is null
-            ? Parse(text)
-            : await _protection.ObserveAsync(bytes, status, deadline.Token).ConfigureAwait(false);
         if (status is < 200 or > 299)
         {
             if (parsed is null && text.Length > 0)
@@ -442,11 +510,13 @@ public sealed class LoomClient : IDisposable
                 requestIdEchoed, null, null);
         }
         RequireCoverage(op, body, answer, requestIdEchoed);
+        RequirePrivate(op, body, answer, requestIdEchoed);
         return answer;
     }
 
-    // Throws when the request asked the op for another time and the answer has no coverage block: a
-    // server that did not read the time field served today's state.
+    // Throws when the request asked the op for another time and the answer has no past-time coverage
+    // block, one whose clock is set: a server that did not read the time field served today's state.
+    // Some ops answer a present-time block on every request, so the block alone proves nothing.
     private static void RequireCoverage(string op, JsonObject body, JsonElement answer, string requestId)
     {
         if (!PastTimeOps.TryGetValue(op, out var fields))
@@ -455,17 +525,41 @@ public sealed class LoomClient : IDisposable
         }
         var sent = fields.Where(field => body[field] is not null).ToList();
         var covered = op == "knowledge.get"
-            ? answer.TryGetProperty("history_coverage", out var history) && history.ValueKind != JsonValueKind.Null
-            : answer.TryGetProperty("coverage", out var block) && block.ValueKind != JsonValueKind.Null;
+            ? answer.TryGetProperty("history_coverage", out var history) && HasClock(history)
+            : answer.TryGetProperty("coverage", out var block) && HasClock(block);
         if (sent.Count == 0 || covered)
         {
             return;
         }
-        var message = $"{op} was sent {string.Join(", ", sent)} and its answer carries no coverage: the server "
-            + "that answered did not read the time field and served today's state. Send the request again; "
-            + "during a rolling upgrade an older build answers this way.";
+        var message = $"{op} was sent {string.Join(", ", sent)} and its answer carries no coverage for that time: "
+            + "the server that answered did not read the time field and served today's state. Send the request "
+            + "again; during a rolling upgrade an older build answers this way.";
         throw new LoomException(op, 200, PastTimeNotAnswered, message, "dependency", true, null, requestId, null, null);
     }
+
+    // Throws when the request asked for a private note and the answer does not say it is one: a server that
+    // did not read `private` stored the text for everyone who reads the namespace. Not retryable, since the
+    // write stands; the answer is the exception's detail, so the caller can find the memory and delete it.
+    private static void RequirePrivate(string op, JsonObject body, JsonElement answer, string requestId)
+    {
+        var asked = op is "memory.set" or "memory.pin" && IsTrue(body["private"]) && !IsTrue(body["dry_run"]);
+        if (!asked || Json.Bool(answer, "private"))
+        {
+            return;
+        }
+        var ns = Json.String(answer, "namespace") is { Length: > 0 } named ? named : body["namespace"]?.ToString();
+        var key = Json.String(answer, "merged_into_key") is { Length: > 0 } merged ? merged : body["memory_key"]?.ToString();
+        var message = $"{op}: not kept private: the text is in the namespace '{ns}' under '{key}', "
+            + "for everyone who reads it. Delete it there or tell the person";
+        throw new LoomException(op, 200, PrivateNotKept, message, "dependency", false, null, requestId, answer, null);
+    }
+
+    private static bool IsTrue(JsonNode? field) => field is JsonValue && TrueTexts.Contains(field.ToString());
+
+    private static bool HasClock(JsonElement block) =>
+        block.ValueKind == JsonValueKind.Object
+        && block.TryGetProperty("clock", out var clock)
+        && clock.ValueKind != JsonValueKind.Null;
 
     private static string Instant(DateTimeOffset at) =>
         at.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.ffffff'Z'", CultureInfo.InvariantCulture);

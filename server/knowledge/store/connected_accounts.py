@@ -5,8 +5,10 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import Any
 
-from server.core.ch import own_write_reads
+from server.core import pg, pg_mirrors
+from server.core.ch import mutate_org, own_write_reads
 from server.core.grant_sql import LIVE_GRANT
+from server.core.pg_registry import each_spelling, equals, folded
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
 from server.knowledge.domain.connected_accounts import ConnectedAccount
@@ -116,17 +118,69 @@ async def erase(
 ) -> None:
     """Delete every historical secret/identity version after writers have been fenced."""
     if subjects:
-        await (ch or _default_client()).execute(
+        await mutate_org(
+            [org],
             f"DELETE FROM {TABLE} WHERE org = {{org:String}} "
             "AND subject IN {subjects:Array(String)} AND kind = {kind:String}",
             params={"org": org, "subjects": subjects, "kind": kind},
             settings={"lightweight_deletes_sync": 2},
+            client=ch or _default_client(),
         )
 
 
-async def account_active(org: str, subjects: list[str], *, ch: _CHClient | None = None) -> bool:
-    """The existing delegation standing rule, read uncached for credential checkout."""
-    with own_write_reads():
+async def account_active(
+    org: str, owners: list[str], holders: list[str], *, ch: _CHClient | None = None
+) -> bool:
+    """The existing delegation standing rule, read uncached for credential checkout: the
+    accounts any of `owners` owns, and the grants held under any of `holders`."""
+    if pg.enabled():
+        # A spelling Postgres cannot store matches no row there; the others still may.
+        owned = [s.lower() for s in pg.storable(owners)]
+        held = [s.lower() for s in pg.storable(holders)]
+        found = await pg.fetch_rows(_PG_STANDING, org, owned, held)
+        row = found[0] if found else None
+    else:
+        row = await _clickhouse_standing(org, owners, holders, ch)
+    if row is None:
+        return False
+    # An operator with neither registration nor grant is not a disabled account.
+    return bool(row["owned_live"] or row["granted_live"]) or not bool(
+        row["owned"] or row["granted"]
+    )
+
+
+# `$2` the owners, `$3` the holders, each list summed over one probe of its person index
+# per spelling (`each_spelling`).
+_PG_STANDING = f"""
+    SELECT o.owned, o.owned_live, g.granted, g.granted_live
+    FROM (
+        SELECT coalesce(sum(p.owned), 0)::bigint AS owned,
+               coalesce(sum(p.owned_live), 0)::bigint AS owned_live
+        FROM {each_spelling("$2::text[]")} AS s
+        CROSS JOIN LATERAL (
+            SELECT count(*) AS owned, count(*) FILTER (WHERE active) AS owned_live
+            FROM loom.namespaces
+            WHERE org = $1 AND {equals(folded("owner_email"), "s.spelling")}
+        ) AS p
+    ) AS o
+    CROSS JOIN (
+        SELECT coalesce(sum(p.granted), 0)::bigint AS granted,
+               coalesce(sum(p.granted_live), 0)::bigint AS granted_live
+        FROM {each_spelling("$3::text[]")} AS s
+        CROSS JOIN LATERAL (
+            SELECT count(*) FILTER (WHERE status = 'active') AS granted,
+                   count(*) FILTER (WHERE {LIVE_GRANT}) AS granted_live
+            FROM loom.namespace_grants
+            WHERE org = $1 AND lower(subject) = s.spelling
+        ) AS p
+    ) AS g
+"""
+
+
+async def _clickhouse_standing(
+    org: str, owners: list[str], holders: list[str], ch: _CHClient | None
+) -> dict[str, Any] | None:
+    with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
         row = await (ch or _default_client()).query_one(
             f"""
             SELECT o.owned AS owned, o.live AS owned_live, g.granted AS granted,
@@ -134,21 +188,20 @@ async def account_active(org: str, subjects: list[str], *, ch: _CHClient | None 
             FROM (
                 SELECT count() AS owned, countIf(active = 1) AS live
                 FROM loom.namespaces FINAL
-                WHERE org = {{org:String}} AND lower(owner_email) IN {{subjects:Array(String)}}
+                WHERE org = {{org:String}} AND lower(owner_email) IN {{owners:Array(String)}}
             ) AS o CROSS JOIN (
                 SELECT countIf(status = 'active') AS granted, countIf({LIVE_GRANT}) AS live
                 FROM loom.namespace_grants FINAL
-                WHERE org = {{org:String}} AND lower(subject) IN {{subjects:Array(String)}}
+                WHERE org = {{org:String}} AND lower(subject) IN {{holders:Array(String)}}
             ) AS g
             """,
-            params={"org": org, "subjects": [s.lower() for s in subjects]},
+            params={
+                "org": org,
+                "owners": [s.lower() for s in owners],
+                "holders": [s.lower() for s in holders],
+            },
         )
-    if row is None:
-        return False
-    # An operator with neither registration nor grant is not a disabled account.
-    return bool(row["owned_live"] or row["granted_live"]) or not bool(
-        row["owned"] or row["granted"]
-    )
+    return row
 
 
 async def page(

@@ -1,0 +1,9 @@
+-- No statement: this file raises the build's schema version past the first build whose
+-- user and namespace erasure of the coded copy waits out the copy back-fill's batches and
+-- trainings and forgets the clusters it trained, and whose embedding rebuild publishes
+-- the emptied copies only once no search reads them as complete
+-- (COPY_BACKFILL_MIGRATION in server/knowledge/domain/vector_copy.py). The back-fill
+-- begins, and a search reads a namespace through its copy, only once every live process
+-- of every deployment runs this version (machines.fleet_at): an older build's erasure
+-- would delete a user's copy rows and centroids beside a batch or a training that writes
+-- them back, and its publication would empty the copies under searches that read them.

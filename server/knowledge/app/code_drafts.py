@@ -1,6 +1,7 @@
 """The code drafter's writes and reads of the knowledge plane: a document drafted from
 code is stored only through `write_code_draft`, which holds it as a draft for any caller
-(route `internal:code_draft`), and what to write is decided from `code_draft_states`."""
+(route `internal:code_draft`), and what to write is decided from `code_draft_states`
+and `refuse_protected`."""
 
 from __future__ import annotations
 
@@ -14,17 +15,23 @@ from typing import Any, Final, Literal
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
+from server.knowledge.app import document_rules, writes
 from server.knowledge.app import drafts as drafts_app
-from server.knowledge.app import writes
-from server.knowledge.domain import code_doc_meta, drafts
+from server.knowledge.domain import code_doc_meta, document_review, drafts
 from server.knowledge.domain.code_doc_meta import CodeDocMeta
 from server.knowledge.domain.drafts import DraftRow, Live
 from server.knowledge.store import document_drafts as draft_store
+from server.knowledge.store import documents as documents_repo
 
 # The first migration merged after this reader: a replica whose build holds it reads a
 # code draft of a new address as open (rolling upgrades, "Drafts from code"). The highest
 # migration on origin/main at merge, plus one; tests/unit/test_code_draft_reader_migration.py.
 CODE_DRAFT_READER_MIGRATION: Final = 252
+
+ROUTE: Final = "internal:code_draft"
+
+# The most addresses `purpose_lines` reads a call: an index page's modules.
+PURPOSE_LINES_MAX: Final = 500  # not a setting: equals draft_doc.INDEX_MODULES_MAX
 
 CodeDraftOutcome = Literal["draft", "unchanged", "conflict"]
 
@@ -50,6 +57,29 @@ class CodeDraftState:
 
 
 @dataclass(frozen=True, slots=True)
+class PurposeLine:
+    """A module's line on an index page (`purpose_lines`)."""
+
+    text: str  # its first purpose sentence; "" when its draft or document states none
+    # The class `text` is read by, which joins the class of the page that prints it: the
+    # one stored on the caller's own open draft that records a model wrote its purpose
+    # ("" for a row that stores none, read as copied text), `UNPROVEN_CLASS` for any
+    # other row; "" with no text.
+    source_class: str
+
+
+# A module that is drafted and whose line prints no purpose.
+NO_PURPOSE: Final = PurposeLine("", "")
+# The class a purpose is read by when the row that states it does not prove a model
+# wrote it for the caller: an open draft of another actor, whose agent name a request can
+# send; a live document, whose metadata a later write that keeps its text and its author
+# can change; and the caller's own open draft that records its purpose as quoted from
+# a docstring or a README paragraph or records no origin (`CodeDocMeta.purpose_from`).
+# The page that prints it is stored as copied text, so a read fences it.
+UNPROVEN_CLASS: Final = "imported"
+
+
+@dataclass(frozen=True, slots=True)
 class CodeDraftResult:
     outcome: CodeDraftOutcome
     draft_id: str  # "" with no draft
@@ -68,12 +98,18 @@ async def write_code_draft(
     tags: list[str],
     metadata: dict[str, Any],
     change_note: str,
+    source_class: str,
     expected_draft_sha256: str | None,
 ) -> CodeDraftResult:
     """Hold the text as a draft the caller requested and the code drafter wrote
-    (`drafts.CODE_DRAFT_AGENT`, class `derived`), the first version too: only a person
-    publishes it. The shared limits count it on the caller (DraftLimitError 409), and an
-    agent's write on a protected address is refused (423), as for any write."""
+    (`drafts.CODE_DRAFT_AGENT`, author kind `agent`), the first version too: only a person
+    publishes it. `source_class` is the class it is stored with: `derived`, or the copied
+    class (`imported`, `external`) of text it quotes. The document published from it
+    stores that class too. A publish that leaves a live document's text as it is keeps
+    that document's author, and its class unless the draft's or the document's is a
+    copied one: the document then stores the stricter of the two
+    (`writes._stored_class`). The shared limits count it on the caller (DraftLimitError
+    409), and an agent's write on a protected address is refused (423), as for any write."""
     out = await writes.handle_knowledge_upsert(
         KnowledgeUpsertInput(
             org=org,
@@ -84,17 +120,19 @@ async def write_code_draft(
             tags=tags,
             metadata=metadata,
             change_note=change_note,
-            source_class="derived",
+            source_class=source_class,
+            # A model wrote the text, whoever asked for it.
+            author_kind="agent",
             expected_draft_sha256=expected_draft_sha256,
         ),
-        review_route="internal:code_draft",
+        review_route=ROUTE,
         drafted_by=drafts.CODE_DRAFT_AGENT,
         duplicate_hints=False,
     )
     # The route never publishes (tests/unit/test_document_review_routes.py). A broken
     # `decide` is reported here, after the revision it published is live.
     if out.outcome not in ("draft", "unchanged", "conflict"):
-        raise AssertionError(f"internal:code_draft answered {out.outcome} for {source_uri}")
+        raise AssertionError(f"{ROUTE} answered {out.outcome} for {source_uri}")
     return CodeDraftResult(
         outcome=out.outcome,
         draft_id=out.draft_id,
@@ -103,6 +141,20 @@ async def write_code_draft(
         review_url=(
             drafts_app.review_link(namespace, source_uri, out.draft_id) if out.draft_id else ""
         ),
+    )
+
+
+async def refuse_protected(org: str, namespace: str, source_uri: str) -> None:
+    """Raise the 423 `write_code_draft` would answer the caller at `source_uri`, an agent on
+    a protected document or under a protected prefix, before any text is made for it: the
+    protection does not depend on the text. A person passes with no read."""
+    # not served: the prior row a protection refusal judges; no text leaves it
+    actor = document_rules.review_actor()
+    if document_review.is_person(actor):
+        return
+    prior = await documents_repo.get_one(org, namespace, source_uri, include_superseded=True)
+    await document_rules.judge(
+        ROUTE, org=org, namespace=namespace, uri=source_uri, actor=actor, prior=prior
     )
 
 
@@ -125,6 +177,56 @@ async def code_draft_states(
         if drafts.drafted_from(r) == "code":
             by_uri.setdefault(r.source_uri, []).append(r)
     return {uri: _state(uri, by_uri.get(uri, []), heads.get(uri), requester) for uri in source_uris}
+
+
+async def purpose_lines(
+    org: str, namespace: str, source_uris: Sequence[str], *, requester: str
+) -> dict[str, PurposeLine | None]:
+    """Each address's purpose line for an index page: the newest effective-open code
+    draft's, else the live document's ('' when it states none); None when the address has
+    neither (not drafted yet). The text is the same for every caller, so every caller
+    computes the same page. Its class is the row's own only for an open draft whose
+    `actor` is `requester` (`write_code_draft` writes as the caller, read from its
+    credential) and whose metadata records that a model wrote the purpose
+    (`CodeDocMeta.purpose_from` is `model`), and `UNPROVEN_CLASS` for every other row: a
+    purpose quoted from the repository, and one whose row records no origin. An address
+    whose newest row the label condition leaves out (`documents.label_hidden`) reads as
+    not drafted yet, none of its drafts read, as `knowledge.get` answers it. Reads without
+    text, at most PURPOSE_LINES_MAX addresses, each seeing the caller's own writes: a tree
+    writes its index page in the call that drafted its last modules."""
+    uris = list(dict.fromkeys(source_uris))[:PURPOSE_LINES_MAX]
+    if not uris:
+        return {}
+    since = naive_utc_now_ms() - timedelta(days=drafts.DRAFT_KEEP_DAYS)
+    with own_write_reads():
+        rows, heads, hidden = await asyncio.gather(
+            draft_store.of_documents(org, namespace, uris, since=since),
+            documents_repo.head_labels(org, namespace, uris),
+            documents_repo.label_hidden(org, namespace, uris),
+        )
+    # A hidden address stays None: both loops skip an address already answered.
+    lines: dict[str, PurposeLine | None] = dict.fromkeys(hidden)
+    for r in rows:  # newest first, as read
+        if r.source_uri in lines or drafts.drafted_from(r) != "code":
+            continue
+        head = heads.get(r.source_uri)
+        live = Live(True, int(head.get("revision") or 0)) if head is not None else Live(False, 0)
+        if drafts.effective_state(r, live) == "open" and (meta := _draft_meta(r)) is not None:
+            own = r.actor == requester and meta.purpose_from == "model"
+            lines[r.source_uri] = _purpose_line(meta, r.source_class if own else UNPROVEN_CLASS)
+    for uri, head in heads.items():
+        if uri not in lines:
+            meta = code_doc_meta.meta_of(documents_repo.head_metadata(head))
+            lines[uri] = _purpose_line(meta, UNPROVEN_CLASS)
+    return {uri: lines.get(uri) for uri in uris}
+
+
+def _purpose_line(meta: CodeDocMeta | None, source_class: str) -> PurposeLine:
+    """The line of a row whose code metadata is `meta` (None when it holds none), its
+    purpose read by `source_class`."""
+    if meta is None or not meta.purpose:
+        return NO_PURPOSE
+    return PurposeLine(meta.purpose, source_class)
 
 
 def _state(

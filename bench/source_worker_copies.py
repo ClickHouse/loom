@@ -70,8 +70,9 @@ pass it records:
   served and is not; the served, unserved and never listed counts are also kept by org;
 - the worker's own request counts by route and HTTP status, and its request durations;
 - the pass's source scan (`sources.all_active_sources`, its time and rows) and its
-  choice of the sources it syncs (`source_sync._usable`, its time and the sources it
-  kept), which show what the registrations no pass serves cost each pass.
+  choice of the sources of active namespaces it reads (`source_sync._active`, its time
+  and the sources it kept), which show what the registrations no pass serves cost each
+  pass.
 
 It writes one JSON document of fixed shape (`SCHEMA`, checked by `validate_metrics`) to
 `--out` before setup, after setup and after every pass, replacing the last one whole, and
@@ -399,9 +400,10 @@ class PassRecord:
     # The pass's source scan: its time and the active rows it read.
     scan_seconds: float = 0.0
     scan_rows: int = 0
-    # Choosing the sources the pass syncs from those rows: its time and how many it kept.
+    # Choosing the sources of active namespaces from those rows, whose states the pass reads
+    # (those it syncs and those assigned to a worker): its time and how many it kept.
     select_seconds: float = 0.0
-    usable: int = 0
+    active: int = 0
 
 
 @dataclass
@@ -470,7 +472,7 @@ def pass_metrics(record: PassRecord) -> dict[str, Any]:
             "seconds": round(record.scan_seconds, 3),
             "rows": record.scan_rows,
             "select_seconds": round(record.select_seconds, 3),
-            "usable": record.usable,
+            "active": record.active,
         },
         "errors": record.errors,
         "turns": len(record.turns),
@@ -1158,11 +1160,11 @@ class _Recorder:
         return restore
 
     def install_scan(self) -> Callable[[], None]:
-        """Time the pass's source scan and its choice of the sources it syncs."""
+        """Time the pass's source scan and its choice of the sources of active namespaces."""
         from server.knowledge.app import source_sync as sync
         from server.knowledge.store import sources as store
 
-        scan, choose, recorder = store.all_active_sources, sync._usable, self
+        scan, choose, recorder = store.all_active_sources, sync._active, self
 
         async def timed_scan(*args: Any, **kwargs: Any) -> Any:
             started = time.perf_counter()
@@ -1174,18 +1176,18 @@ class _Recorder:
 
         async def timed_choose(found: Any) -> Any:
             started = time.perf_counter()
-            usable = await choose(found)
+            active = await choose(found)
             if recorder.current is not None:
                 recorder.current.select_seconds += time.perf_counter() - started
-                recorder.current.usable += len(usable)
-            return usable
+                recorder.current.active += len(active)
+            return active
 
         store.all_active_sources = timed_scan
-        sync._usable = timed_choose
+        sync._active = timed_choose
 
         def restore() -> None:
             store.all_active_sources = scan
-            sync._usable = choose
+            sync._active = choose
 
         return restore
 

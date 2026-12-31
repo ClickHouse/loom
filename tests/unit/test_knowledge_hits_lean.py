@@ -1,15 +1,18 @@
 """Loom_search's knowledge hits drop what no reader uses —
-the fusion `score`, the constant `source`, the ingestion `tags` — and keep
-the chunk text whole (a 300-char window loses the answer in about 30% of
+the fusion `score`, the constant `source`, the ingestion `tags`, each evidence value
+equal to its documented default, a chat `discussion`'s defaults and repeated title —
+and keep the chunk text whole (a 300-char window loses the answer in about 30% of
 relevant hits). `bodies` decides tags and text."""
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
+from server.knowledge.api.models_discussion import DiscussionHit, Turn
 from server.transport import lean_results as lr
 
 
@@ -42,13 +45,16 @@ def _payload() -> dict[str, Any]:
     }
 
 
-def test_default_drops_score_source_tags_and_home_namespace_keeps_text() -> None:
+def test_default_drops_score_source_and_tags_and_keeps_text_and_address() -> None:
+    """A hit without `next` keeps its namespace, the home one too: its `source_uri` and
+    `namespace` are how a reader reads it whole."""
     out = lr.lean_search_result(_payload(), {"query": "q"}, home_ns="home")
     a, b = out["knowledge"]["results"]
     assert a == {
         "source_uri": "loom://a",
         "content": "The freeze starts two days before the cut.",
         "similarity": 0.52,
+        "namespace": "home",
         "section": "Release > Freeze",
     }
     assert b["namespace"] == "team-alerts" and "tags" not in b and "score" not in b
@@ -119,3 +125,337 @@ def test_four_stale_anchors_lean_to_two_and_more() -> None:
     hit = out["knowledge"]["results"][0]
     assert hit["stale_anchors"] == anchors[:2] and hit["stale_anchors_more"] == 2
     assert payload["knowledge"]["results"][0]["stale_anchors"] == anchors  # the op keeps all four
+
+
+def _evidence_hit(namespace: str = "home", **fields: Any) -> dict[str, Any]:
+    """A document hit as `search.query` answers it, its evidence at the documented
+    defaults and its `next` the read of its own whole document."""
+    return {
+        "ref": "doc:c62982a356cee578c1e577fc",
+        "created_at": None,
+        "authority": "unrated",
+        "evidence": "discovery",
+        "matched_by": ["words", "meaning"],
+        "text_range": {"char_start": 19, "char_end": 120, "line_start": 3, "line_end": 4},
+        "rerank_score": None,
+        "ranked_by": "fusion",
+        "next": {
+            "op": "knowledge.get",
+            "arguments": {"source_uri": "loom://a", "namespace": namespace},
+        },
+        "use_guidance": {
+            "next_step": "validate_lead",
+            "lifecycle": {
+                "status": "current",
+                "procedure_status": "not_applicable",
+                "review_requirement": "unknown",
+            },
+        },
+        "source_uri": "loom://a",
+        "namespace": namespace,
+        "content": "The freeze starts two days before the cut.",
+        "source_modified_at": None,
+        **fields,
+    }
+
+
+def _lean_hit(hit: dict[str, Any], **arguments: Any) -> dict[str, Any]:
+    payload = {"memory": {"results": []}, "knowledge": {"results": [hit]}}
+    asked = {"query": "q", **arguments}
+    lean = lr.lean_search_result(payload, asked, home_ns="home", why=lambda h: "")
+    return dict(lean["knowledge"]["results"][0])
+
+
+@pytest.mark.parametrize("namespace", ["home", "team-alerts"])
+def test_no_hit_renders_a_default_evidence_value(namespace: str) -> None:
+    """Fails when a hit at default options renders `evidence`, `authority: unrated`,
+    `ranked_by: fusion`, a null date, a `current` lifecycle status or the read of its own
+    whole document, or leaves out the namespace a reader reads it whole by. The search's
+    home namespace is not where a read that names none lands for every caller, so a hit
+    there keeps its name too. The match kinds, the ref and the text range a reader passes
+    back stay."""
+    hit = _lean_hit(_evidence_hit(namespace))
+    for key in ("evidence", "authority", "ranked_by", "created_at", "rerank_score", "next"):
+        assert key not in hit, key
+    assert "status" not in hit["use_guidance"]["lifecycle"]
+    assert hit["use_guidance"]["lifecycle"]["procedure_status"] == "not_applicable"
+    assert hit["ref"] and hit["matched_by"] == ["words", "meaning"] and hit["text_range"]
+    assert (hit["source_uri"], hit["namespace"]) == ("loom://a", namespace)
+
+
+def test_a_reader_not_told_to_read_by_address_keeps_the_default_next() -> None:
+    """A connection whose `loom_search` description stops at its first paragraph (a
+    compact-shaped profile) never reads that a hit without `next` is read whole by its
+    address, so the hit keeps its default read; the other defaults still go."""
+    payload = {"memory": {"results": []}, "knowledge": {"results": [_evidence_hit()]}}
+    lean = lr.lean_search_result(payload, {"query": "q"}, home_ns="home", reads_by_address=False)
+    hit = lean["knowledge"]["results"][0]
+    assert hit["next"] == _evidence_hit()["next"]
+    assert "authority" not in hit and "status" not in hit["use_guidance"]["lifecycle"]
+
+
+def test_a_home_hit_that_keeps_its_next_leaves_out_its_namespace() -> None:
+    """The kept `next` names the namespace: the hit does not repeat it."""
+    past = {"source_uri": "loom://a", "namespace": "home", "known_as_of": "2026-01-01T00:00:00Z"}
+    hit = _lean_hit(_evidence_hit(next={"op": "knowledge.get", "arguments": past}))
+    assert hit["next"]["arguments"] == past and "namespace" not in hit
+
+
+def test_an_explained_search_keeps_every_evidence_value() -> None:
+    """`explain=true` keeps what ordered and graded each hit and its default read, for a
+    caller asking why."""
+    hit = _lean_hit(_evidence_hit("team-alerts"), explain=True)
+    assert (hit["evidence"], hit["authority"], hit["ranked_by"]) == (
+        "discovery",
+        "unrated",
+        "fusion",
+    )
+    assert hit["use_guidance"]["lifecycle"]["status"] == "current"
+    assert hit["next"]["arguments"] == {"source_uri": "loom://a", "namespace": "team-alerts"}
+
+
+def test_a_value_other_than_its_default_stays() -> None:
+    hit = _evidence_hit(
+        authority="primary",
+        ranked_by="rerank:builtin:local",
+        created_at="2026-12-03T14:04:00+00:00",
+    )
+    hit["use_guidance"]["lifecycle"]["status"] = "archived"
+    lean = _lean_hit(hit)
+    assert lean["authority"] == "primary" and lean["ranked_by"] == "rerank:builtin:local"
+    assert lean["created_at"] == "2026-12-03T14:04:00+00:00"
+    assert lean["use_guidance"]["lifecycle"]["status"] == "archived"
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        # the document as it stood at another time
+        {
+            "op": "knowledge.get",
+            "arguments": {
+                "source_uri": "loom://a",
+                "namespace": "home",
+                "known_as_of": "2026-01-01T00:00:00+00:00",
+            },
+        },
+        # another document, another namespace, another op
+        {"op": "knowledge.get", "arguments": {"source_uri": "loom://b", "namespace": "home"}},
+        {"op": "knowledge.get", "arguments": {"source_uri": "loom://a", "namespace": "other"}},
+        {"op": "search.query", "arguments": {"page": "page/abc@20"}},
+    ],
+)
+def test_a_next_naming_another_read_stays(call: dict[str, Any]) -> None:
+    assert _lean_hit(_evidence_hit(next=call))["next"] == call
+
+
+def test_a_chat_hit_names_each_author_once_with_the_passage_count() -> None:
+    """A chat hit's per-passage authors render as the distinct names in passage order;
+    `authors_total` still counts the passages."""
+    authors = [
+        {
+            "name": "Ana Lima",
+            "at": "2026-12-03T14:04:00+00:00",
+            "permalink": "https://c.example.com/1",
+        },
+        {
+            "name": "Bo Chen",
+            "at": "2026-12-03T14:05:00+00:00",
+            "permalink": "https://c.example.com/2",
+        },
+        {"name": "Ana Lima", "at": "2026-12-03T14:09:00+00:00", "permalink": None},
+    ]
+    hit = _lean_hit(_evidence_hit(locator={"authors": authors, "authors_total": 7}))
+    assert hit["locator"] == {"authors": ["Ana Lima", "Bo Chen"], "authors_total": 7}
+
+
+def _chat(**fields: Any) -> dict[str, Any]:
+    """A chat's `discussion` on a hit as the op answers it: two of its three cited turns,
+    the turn count and speakers, and every other field at its default."""
+    turns = [
+        Turn(turn_id=k, speaker=name, said_at=at, char_start=start, char_end=start + 40)
+        for k, name, at, start in (
+            (1, "Ana Lima", datetime(2026, 12, 3, 14, 4, tzinfo=UTC), 0),
+            (3, "Bo Chen", datetime(2026, 12, 3, 14, 9, tzinfo=UTC), 80),
+        )
+    ]
+    block = DiscussionHit(
+        kind="chat",
+        title="#ops thread",
+        time_precision="turn",
+        turns=turns,
+        turn_count=3,
+        speakers=["Ana Lima", "Bo Chen"],
+        **fields,
+    )
+    return block.model_dump(mode="json")
+
+
+def _chat_hit(**discussion: Any) -> dict[str, Any]:
+    authors = [{"name": name, "at": None, "permalink": None} for name in ("Ana Lima", "Bo Chen")]
+    return _evidence_hit(
+        title="#ops thread",
+        locator={"authors": [*authors, authors[0]], "authors_total": 3},
+        discussion=_chat(**discussion),
+    )
+
+
+def test_a_chat_hit_leaves_out_its_discussion_defaults_and_title() -> None:
+    """Fails when a chat hit's `discussion` renders a field at its default, in the block or
+    in a cited turn, or the title the hit carries, or leaves out its speakers or turn
+    count: a client fills a missing field from the declared default, and the hit's
+    `locator.authors` and `locator.authors_total` are no default."""
+    hit = _lean_hit(_chat_hit())
+    turns = [
+        {"turn_id": 1, "speaker": "Ana Lima", "said_at": "2026-12-03T14:04:00Z"},
+        {"turn_id": 3, "speaker": "Bo Chen", "said_at": "2026-12-03T14:09:00Z"},
+    ]
+    for turn, start in zip(turns, (0, 80), strict=True):
+        turn |= {"char_start": start, "char_end": start + 40}
+    assert hit["discussion"] == {
+        "kind": "chat",
+        "time_precision": "turn",
+        "turns": turns,
+        "turn_count": 3,
+        "speakers": ["Ana Lima", "Bo Chen"],
+    }
+
+
+def test_a_discussion_keeps_a_title_other_than_the_hits() -> None:
+    """A title other than the hit's stays, as does a value other than its default, and
+    `explain=true` keeps every value but the empty ones."""
+    hit = _chat_hit(recording_files=2)
+    hit["title"] = "Ops"
+    hit["discussion"]["turns"][1]["recording_file"] = 2
+    lean = _lean_hit(hit)["discussion"]
+    assert lean["title"] == "#ops thread"
+    assert lean["recording_files"] == 2 and lean["turns"][1]["recording_file"] == 2
+    assert _lean_hit(_chat_hit(), explain=True)["discussion"] == lr.lean(_chat())
+
+
+def test_the_op_keeps_every_evidence_value() -> None:
+    """The lean result works on its own copy: the payload the op answered (and HTTP
+    serves) keeps each default value, its `next` and each passage's author."""
+    authors = [{"name": "Ana Lima", "at": None, "permalink": "https://c.example.com/1"}]
+    hit = _evidence_hit(locator={"authors": authors, "authors_total": 1})
+    payload = {"memory": {"results": []}, "knowledge": {"results": [hit]}}
+    before = json.dumps(payload, sort_keys=True)
+    lr.lean_search_result(payload, {"query": "q"}, home_ns="home")
+    assert json.dumps(payload, sort_keys=True) == before
+
+
+def _labelled(label: str, *, machine: bool = False, **fields: Any) -> dict[str, Any]:
+    """A document hit with its information-flow label, as the answer serves it."""
+    ifc = {"source_class": "asserted", "audience_label": label, "machine_authored": machine}
+    return _evidence_hit(
+        source_class="asserted",
+        audience_label=label,
+        machine_authored=machine,
+        _meta={"ifc": ifc},
+        **fields,
+    )
+
+
+def _lean_section(*hits: dict[str, Any], **arguments: Any) -> dict[str, Any]:
+    payload = {"memory": {"results": []}, "knowledge": {"results": list(hits)}}
+    asked = {"query": "q", **arguments}
+    return dict(
+        lr.lean_search_result(payload, asked, home_ns="home", why=lambda h: "")["knowledge"]
+    )
+
+
+def test_a_hit_leaves_out_its_label_defaults_and_its_meta() -> None:
+    """Fails when a lean hit renders `audience_label: members`, `machine_authored: false`
+    or its `_meta`, which the tool result's own `_meta` carries."""
+    hit = _lean_hit(_labelled("members"))
+    assert not {"audience_label", "machine_authored", "_meta"} & hit.keys()
+    assert hit["source_class"] == "asserted"
+
+
+def test_a_machine_authored_hit_and_a_wider_label_stay() -> None:
+    hit = _lean_hit(_labelled("internal", machine=True))
+    assert hit["machine_authored"] is True and hit["audience_label"] == "internal"
+    assert "_meta" not in hit
+
+
+@pytest.mark.parametrize("label", ["internal", "restricted:vault", "unknown"])
+def test_a_label_every_hit_shares_is_stated_once_on_the_section(label: str) -> None:
+    section = _lean_section(_labelled(label), _labelled(label, source_uri="loom://b"))
+    assert section["audience_label"] == label
+    assert all("audience_label" not in h for h in section["results"])
+
+
+@pytest.mark.parametrize(
+    "labels", [("members", "internal"), ("internal", "members"), ("public", "internal")]
+)
+def test_mixed_labels_render_per_hit(labels: tuple[str, str]) -> None:
+    """A `members` hit beside an `internal` one names no label, so the section names none:
+    stating `internal` there would widen the `members` hit."""
+    hits = (_labelled(label, source_uri=f"loom://{i}") for i, label in enumerate(labels))
+    section = _lean_section(*hits)
+    assert "audience_label" not in section
+    assert [h.get("audience_label", "members") for h in section["results"]] == list(labels)
+
+
+def test_a_section_of_members_hits_names_no_label() -> None:
+    section = _lean_section(_labelled("members"), _labelled("members", source_uri="loom://b"))
+    assert "audience_label" not in section
+    assert all("audience_label" not in h for h in section["results"])
+
+
+def test_an_explained_search_keeps_each_hits_label_but_its_meta() -> None:
+    section = _lean_section(_labelled("members"), _labelled("members"), explain=True)
+    assert [h["audience_label"] for h in section["results"]] == ["members", "members"]
+    assert all("_meta" not in h for h in section["results"]) and "audience_label" not in section
+
+
+def test_the_op_by_name_states_a_shared_label_once_and_trims_a_fetch() -> None:
+    """`knowledge.search` called by name factors its hits' label as `loom_search` does;
+    a `knowledge.get` answer leaves out its `_meta` and its default label."""
+    answer = {"results": [_labelled("public"), _labelled("public", source_uri="loom://b")]}
+    out = lr.mcp_op_result("knowledge.search", answer, {"query": "q"}, None)
+    assert out["audience_label"] == "public"
+    assert all({"audience_label", "_meta"}.isdisjoint(h) for h in out["results"])
+    fetch = _labelled("members", found=True, content="text")
+    got = lr.mcp_op_result("knowledge.get", fetch, {"source_uri": "loom://a"}, None)
+    assert not {"audience_label", "machine_authored", "_meta"} & got.keys()
+    held = lr.mcp_op_result(
+        "knowledge.get",
+        _labelled("restricted:vault", machine=True),
+        {"source_uri": "loom://a"},
+        None,
+    )
+    assert held["audience_label"] == "restricted:vault" and held["machine_authored"] is True
+    assert fetch["_meta"]["ifc"]["audience_label"] == "members"  # the answer keeps its own
+
+
+@pytest.mark.parametrize("live", [{"results": [{"id": "page-1"}]}, {"op_results": [{"id": "r"}]}])
+def test_an_answer_that_serves_live_items_keeps_each_hits_label(live: dict[str, Any]) -> None:
+    """Fails when a `knowledge.search` answer whose `live` section serves a hit or a row
+    states its hits' shared label on the answer, where it would read as the label of the
+    live items too, which carry none."""
+    hits = [_labelled("internal"), _labelled("internal", source_uri="loom://b")]
+    out = lr.mcp_op_result(
+        "knowledge.search", {"results": hits, "live": live}, {"query": "q"}, None
+    )
+    assert "audience_label" not in out
+    assert [h["audience_label"] for h in out["results"]] == ["internal", "internal"]
+
+
+def test_each_item_of_a_read_of_several_leaves_out_its_label_defaults_and_its_meta() -> None:
+    """Fails when an item of a lean `knowledge.get` of several documents renders its
+    `_meta` or a default label, or loses one that says more; an explained read keeps each
+    item's label fields but its `_meta`, and the answer keeps every item's `_meta`."""
+    items = [
+        _labelled("members", found=True, deferred=False),
+        _labelled("internal", machine=True, found=True, deferred=False, source_uri="loom://b"),
+    ]
+    several = {"found": True, "source_uri": "", "items": items, "truncated": False}
+    lean = lr.mcp_op_result("knowledge.get", several, {"items": []}, None)["items"]
+    assert not {"audience_label", "machine_authored", "_meta"} & lean[0].keys()
+    assert (lean[1]["audience_label"], lean[1]["machine_authored"]) == ("internal", True)
+    assert "_meta" not in lean[1]
+    explained = lr.mcp_op_result("knowledge.get", several, {"explain": True}, None)["items"]
+    assert [i["audience_label"] for i in explained] == ["members", "internal"]
+    assert all("_meta" not in i for i in explained)
+    assert all("_meta" in i for i in several["items"])

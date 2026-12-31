@@ -24,6 +24,7 @@ from server.code.app.index import review_brief_build, review_brief_sources
 from server.core.errors import caller_text
 from server.observability import degradations
 from tests.unit import clickhouse_local
+from tests.unit.code_fixtures import UnindexedFiles
 
 pytestmark = pytest.mark.usefixtures("mirror_here")
 
@@ -457,10 +458,13 @@ def test_tiers_select_sections_and_budget_trims_whole_rows_largest_first() -> No
 
 async def _file_rows(paths: list[str]) -> dict[str, dict[str, Any]]:
     """`file_rows_for_paths` of an index that holds every path, by the language the
-    ingest detects from it."""
+    ingest detects from it; no row names the commit or the blob it was written from."""
     from server.code.app.index.ingest_parse import detect_lang
 
-    return {p: {"lang": detect_lang(p, b""), "index_error": ""} for p in paths}
+    return {
+        p: {"lang": detect_lang(p, b""), "index_error": "", "indexed_commit": "", "blob_sha": ""}
+        for p in paths
+    }
 
 
 class _Repo:
@@ -899,6 +903,50 @@ async def test_an_overlay_of_another_head_than_the_open_briefs_diff_is_partial(
     secs = {n: payload["sections"][n] for n in ("paths", "symbols")}  # its gaps aside
     _, why = rb.brief_verdict(secs, overlay_note=note)
     assert ("overlay:partial" in why) is bool(note)
+
+
+class _OverlayRepo(UnindexedFiles):
+    async def name_candidates(self, *_a: Any) -> dict[str, Any]:
+        return {}
+
+    async def get_state(self, *_a: Any) -> str:
+        return ""
+
+    async def state_generation(self, *_a: Any) -> int:
+        return 1
+
+
+@pytest.mark.parametrize("sent", [True, False])
+@pytest.mark.asyncio
+async def test_tests_whose_calls_the_overlay_did_not_read_leave_the_verdict(sent: bool) -> None:
+    """A test past the first 50 changed files, or one the diff names whose text was not
+    sent: `code.callers` says that its calls are missing, and no check of a brief reads
+    them."""
+    from server.code.app.index import pr_overlay as po
+
+    po.reset_cache_for_tests()
+    paths = [f"tests/unit/test_{n:02}.py" for n in range(po.MAX_FILES + 2)]
+    text = "def test_a():\n    load()\n"
+    diff = "".join(
+        f"diff --git a/{p} b/{p}\n--- a/{p}\n+++ b/{p}\n@@ -1,0 +2 @@\n+    load()\n" for p in paths
+    )
+    files = dict.fromkeys(paths if sent else paths[2:], text)
+    img = po.PostImage(pr_number=7, files=files, diff=diff, head_sha="a" * 40)
+    overlay = await po.load_posted_overlay(_OverlayRepo(), ORG, NS, img)
+    assert overlay.disclosure()["overlay_note"].startswith("calls of 2 changed file(s) not read")
+
+    seen = [{"path": p, "class": "test"} for p in paths[: po.MAX_FILES]]
+    calls = _ImpactCalls(
+        **overlay.disclosure(), touched_symbols=[], paths_seen=seen, verdict="no_indexed_paths"
+    )
+    inp = dataclasses.replace(
+        _inputs(), open=True, head_sha="a" * 40, changed_paths=paths, diff=diff
+    )
+    payload = await review_brief_build.build_brief(
+        inp, call=calls, repo=_Repo(), tracker_rows=_tracker_not_bound, now=_fixed_now
+    )
+    assert "overlay_note" not in payload
+    assert rb.brief_verdict(payload["sections"]) == ("no_source_change", [])
 
 
 @pytest.mark.asyncio
@@ -3571,7 +3619,8 @@ class _FileRowsRepo(_LaneRepo):
     async def file_rows_for_paths(
         self, org: str, ns: str, paths: list[str]
     ) -> dict[str, dict[str, Any]]:
-        return {p: {"index_error": "", **r} for p, r in self.rows.items() if p in paths}
+        row = {"index_error": "", "indexed_commit": "", "blob_sha": ""}
+        return {p: {**row, **r} for p, r in self.rows.items() if p in paths}
 
 
 _K8S, _HELM, _SCRIPT = (
@@ -4478,15 +4527,16 @@ async def test_keyless_request_is_a_validation_error_after_the_gate(wired: dict[
 # ---- ingest: the brief rides the pack's trigger ---------------------------
 
 
-@pytest.mark.asyncio
-async def test_ingest_builds_the_brief_after_the_pack_and_a_failure_is_not_fatal(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def _ingest_one_commit(
+    monkeypatch: pytest.MonkeyPatch, build_brief: Any, result: Any, **kw: Any
+) -> tuple[int | None, list[str]]:
+    """One commit of one changed file whose subject names a PR, through `_ingest_commit`:
+    what it returned and the tables its repository was asked to insert into."""
     from types import SimpleNamespace as NS_
 
     import server.code.app.index.ingest_pass as ci
-    from server.code.app.index import pass_budget as ingest_budget
     from server.code.app.index import pass_commit as ingest_commit
+    from server.code.store.index import build_row
 
     monkeypatch.setattr(ci.settings, "code_ingest_dependents_enabled", False)
     monkeypatch.setattr(ci.settings, "code_closure_repair_enabled", False)
@@ -4503,6 +4553,9 @@ async def test_ingest_builds_the_brief_after_the_pack_and_a_failure_is_not_fatal
         async def commit_subject(self, git_dir: str, sha: str) -> str:
             return "Fix a thing (#117354)"
 
+        async def is_ancestor(self, git_dir: str, ancestor: str, descendant: str) -> bool:
+            return False
+
     stats = NS_(
         excluded=False,
         skipped=False,
@@ -4515,6 +4568,8 @@ async def test_ingest_builds_the_brief_after_the_pack_and_a_failure_is_not_fatal
         edges_new=0,
         described=0,
         symbol_summaries=[],
+        caller_moves=[],
+        call_sources=[],
     )
 
     async def ingest_file(*a: Any, **k: Any) -> Any:
@@ -4530,6 +4585,40 @@ async def test_ingest_builds_the_brief_after_the_pack_and_a_failure_is_not_fatal
         async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
             self.tables.append(table)
 
+        async def file_rows_for_paths(self, org: str, ns: str, paths: list[str]) -> Any:
+            return {}
+
+    repo = _Repo2()
+    landed = await ingest_commit._ingest_commit(
+        repo,
+        ORG,
+        NS,
+        "/mirror.git",
+        PARENT,
+        SHA,
+        embedder=NS_(model_name="m"),
+        llm=None,
+        describe=False,
+        prefixes=("src/",),
+        result=result,
+        build_pack=build_pack,
+        estimate_tokens=lambda t: 1,
+        build_row=build_row,
+        gitrepo=_Git(),
+        ingest_file=ingest_file,
+        tombstone_file=None,
+        build_brief=build_brief,
+        **kw,
+    )
+    return landed, repo.tables
+
+
+@pytest.mark.asyncio
+async def test_ingest_builds_the_brief_after_the_pack_and_a_failure_is_not_fatal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import pass_budget as ingest_budget
+
     built: list[dict[str, Any]] = []
 
     async def build_brief(repo: Any, org: str, ns: str, **kw: Any) -> None:
@@ -4537,38 +4626,80 @@ async def test_ingest_builds_the_brief_after_the_pack_and_a_failure_is_not_fatal
         if kw["pr_number"] == 117354 and len(built) == 2:
             raise RuntimeError("brief down")
 
-    from server.code.store.index import build_row
-
     result = ingest_budget.CodeIngestResult()
     for _ in range(2):
-        repo = _Repo2()
-        await ingest_commit._ingest_commit(
-            repo,
-            ORG,
-            NS,
-            "/mirror.git",
-            PARENT,
-            SHA,
-            embedder=NS_(model_name="m"),
-            llm=None,
-            describe=False,
-            prefixes=("src/",),
-            result=result,
-            build_pack=build_pack,
-            estimate_tokens=lambda t: 1,
-            build_row=build_row,
-            gitrepo=_Git(),
-            ingest_file=ingest_file,
-            tombstone_file=None,
-            build_brief=build_brief,
-        )
-        assert repo.tables == ["code_context_packs"]  # the brief's insert is the builder's
+        _, tables = await _ingest_one_commit(monkeypatch, build_brief, result)
+        assert tables == ["code_context_packs"]  # the brief's insert is the builder's
     assert result.packs_built == 2 and result.briefs_built == 1 and result.briefs_failed == 1
     assert built[0]["pr_number"] == 117354 and built[0]["merge_sha"] == SHA
     assert built[0]["parent_sha"] == PARENT and built[0]["changed_paths"] == ["src/a.cpp"]
     assert built[0]["title"] == "Fix a thing (#117354)" and built[0]["git_dir"] == "/mirror.git"
     # the rows of the PR's files are at the merge this step wrote, not yet at `git_head`
     assert built[0]["rows_at"] == SHA
+
+
+class _DeadlineClock:
+    """A pass clock with `left` seconds to its deadline; every round may start."""
+
+    def __init__(self, left: float) -> None:
+        self.left = left
+
+    def can_start(self, files: int) -> bool:
+        return True
+
+    def observe(self, files: int, seconds: float) -> None:
+        pass
+
+    def seconds_left(self) -> float:
+        return self.left
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cap", "clock"),
+    [(60.0, _DeadlineClock(0.05)), (0.05, None), (0.05, _DeadlineClock(3600.0))],
+)
+async def test_a_brief_that_never_returns_is_cut_and_the_commit_lands(
+    monkeypatch: pytest.MonkeyPatch, cap: float, clock: Any
+) -> None:
+    """A brief past the pass deadline, or past the bound of one brief, is cut: the commit
+    lands with its pack, the brief counts as failed and is built on its first read."""
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index import pass_commit as ingest_commit
+
+    monkeypatch.setattr(ingest_commit, "_BRIEF_SECONDS", cap)
+
+    async def build_brief(repo: Any, org: str, ns: str, **kw: Any) -> None:
+        await asyncio.Event().wait()
+
+    result = ingest_budget.CodeIngestResult()
+    landed, tables = await asyncio.wait_for(
+        _ingest_one_commit(monkeypatch, build_brief, result, clock=clock), 5
+    )
+    assert landed is None and tables == ["code_context_packs"]
+    assert (result.packs_built, result.briefs_built, result.briefs_failed) == (1, 0, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_brief_at_the_pass_deadline_is_not_started_and_its_reads_stop_when_cut(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no time left the brief is a miss, built on its first read; one that runs sends
+    its reads with `readonly = 2`, so ClickHouse stops what a cut leaves running."""
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.core import ch
+
+    readonly: list[Any] = []
+
+    async def build_brief(repo: Any, org: str, ns: str, **kw: Any) -> None:
+        readonly.append(ch.statement_settings("SELECT 1").get("readonly"))
+
+    late = ingest_budget.CodeIngestResult()
+    _, tables = await _ingest_one_commit(monkeypatch, build_brief, late, clock=_DeadlineClock(0.0))
+    assert readonly == [] and tables == ["code_context_packs"]
+    assert (late.packs_built, late.briefs_built, late.briefs_failed) == (1, 0, 1)
+    await _ingest_one_commit(monkeypatch, build_brief, ingest_budget.CodeIngestResult())
+    assert readonly == [2]
 
 
 @pytest.mark.asyncio
@@ -4606,6 +4737,23 @@ def test_review_brief_builder_imports_no_handler_or_operation() -> None:
         for m in names
         if m.startswith(("server.code.app.review_brief", "server.code.api", "server.operations"))
     ]
+
+
+@pytest.mark.asyncio
+async def test_an_open_brief_holds_every_field_of_a_working_trees_answer() -> None:
+    """The builder imports no wire model, so the keys it copies from its impact read are
+    tied here to the answer's fields and to what `working_disclosure` writes."""
+    from server.code.api.models_common import _WorkingTreeOut
+    from server.code.app.index import pr_overlay as po
+
+    fields = po.working_disclosure({PATHS[0]: po.BUSY}, (), known=True)
+    assert tuple(fields) == po.WORKING_FIELDS == tuple(_WorkingTreeOut.model_fields)
+    inp = dataclasses.replace(_inputs(), open=True, head_sha="a" * 40)
+    calls = _ImpactCalls(overlay=True, overlay_head_sha="a" * 40, **fields)
+    payload = await review_brief_build.build_brief(
+        inp, call=calls, repo=_Repo(), tracker_rows=_tracker_not_bound, now=_fixed_now
+    )
+    assert {k: payload[k] for k in fields} == fields
 
 
 class _FailingRepo(_Repo):

@@ -30,31 +30,34 @@ import pytest
 
 from server.core.ch import CHClient
 from server.core.ch_errors import error_code
+from server.core.datetimes import naive_utc_now_seconds
 from server.erasure.app.saga_steps import NAMESPACE_STEPS, USER_STEPS
 from server.erasure.store import census, mutations, steps_memory
 from server.knowledge.domain.chunk_terms import version_id_sql
 from server.knowledge.store import chunks as chunks_repo
-from tests.integration._resources import past_rate_limit_sync, unique_org
+from tests.integration._resources import (
+    LEVEL_WITH_THE_VIEW_SETTING_OFF,
+    add_insert_settings,
+    past_rate_limit_sync,
+    unique_org,
+)
 
 pytestmark = [pytest.mark.oldest_clickhouse, pytest.mark.usefixtures("ch_target_required")]
 
 DIM = 3072
 MODEL = "fake-ngram-fixture"
-# The newest level at which the server's default for the view setting is 0.
-LEVEL_WITH_THE_SETTING_OFF = "26.1"
 # ClickHouse's VIOLATED_CONSTRAINT.
 VIOLATED_CONSTRAINT = 469
 
 
 @pytest.fixture
 async def ch() -> AsyncIterator[CHClient]:
-    """The process's client, which the erasure steps reach on their own."""
-    from server.core.ch import get_client
+    """The process's client, which the erasure steps reach on their own; under the
+    Postgres authority the pool a step opened is closed with it."""
+    from tests.integration import _in_process
 
-    client = get_client()
-    await client.connect()
-    yield client
-    await client.disconnect()
+    async with _in_process.stores() as client:
+        yield client
 
 
 def _rows(
@@ -152,21 +155,11 @@ def _one_batch(ch: CHClient, monkeypatch: pytest.MonkeyPatch) -> None:
     the view setting is 0: each names the same deduplication token, as the retries of
     one insert do, and the `compatibility` level before the default became 1. A setting
     the statement names itself wins over the level."""
-    token = uuid.uuid4().hex
-    send = ch.insert
-
-    async def insert(
-        table: str, rows: list[dict[str, Any]], settings: Any = None, **kw: Any
-    ) -> None:
-        if table == "loom.chunks":
-            settings = {
-                **(settings or {}),
-                "insert_deduplication_token": token,
-                "compatibility": LEVEL_WITH_THE_SETTING_OFF,
-            }
-        await send(table, rows, settings, **kw)
-
-    monkeypatch.setattr(ch, "insert", insert)
+    added = {
+        "insert_deduplication_token": uuid.uuid4().hex,
+        "compatibility": LEVEL_WITH_THE_VIEW_SETTING_OFF,
+    }
+    add_insert_settings(ch, monkeypatch, added, into="loom.chunks")
 
 
 class _Refusal:
@@ -237,6 +230,7 @@ async def test_a_refused_view_write_fails_the_chunk_insert(ch: CHClient) -> None
             to_version=to_version,
             to_revision=1,
             stamp=(0, 0, 0),
+            created_at=naive_utc_now_seconds(),
             ch=ch,
         )
 
@@ -332,14 +326,18 @@ async def test_a_user_erasure_leaves_no_posting(ch: CHClient) -> None:
     other = _expected("team", "notes/alice", 1, ["alpha private note"])
     assert kept < await _postings(ch, org)
 
-    before = await census.table_residue(org, "user_id", "alice", ch=ch, spellings=["alice"])
+    before = await census.table_residue(
+        org, "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
+    )
     assert before["loom.chunk_terms"] == 3
 
     assert await _erase(USER_STEPS, org, "alice") == 3
 
     assert await _postings(ch, org) == kept
     assert await _postings(ch, other_org) == other
-    after = await census.table_residue(org, "user_id", "alice", ch=ch, spellings=["alice"])
+    after = await census.table_residue(
+        org, "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
+    )
     assert (after["loom.chunk_terms"], after["loom.chunks"]) == (0, 0)
     # run again, as a resumed saga does: nothing in scope, nothing deleted
     assert await _erase(USER_STEPS, org, "alice") == 0
@@ -387,7 +385,9 @@ async def test_a_user_erasure_keeps_the_chunk_rows_of_term_rows_its_delete_left(
     assert kept < stored
 
     async def residue() -> int:
-        found = await census.table_residue(org, "user_id", "alice", ch=ch, spellings=["alice"])
+        found = await census.table_residue(
+            org, "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
+        )
         return int(found["loom.chunk_terms"])
 
     lost = _TermDeleteLost(ch)
@@ -455,7 +455,9 @@ async def test_a_chunk_written_during_a_user_erasure_keeps_no_term_row_alone(
     late = _WrittenAgain(ch, again)
     await dict(USER_STEPS)["chunks.supersede"](org, "alice")
     assert await steps_memory.delete_chunk_terms_by_user(org, "alice", ch=late) == 1  # type: ignore[arg-type]
-    found = await census.table_residue(org, "user_id", "alice", ch=ch, spellings=["alice"])
+    found = await census.table_residue(
+        org, "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
+    )
     assert late.written
     assert await _postings(ch, org) == kept
     assert found["loom.chunk_terms"] == 0

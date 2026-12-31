@@ -10,6 +10,7 @@
  */
 
 import type { OpInput, OpOutput } from "./client.js";
+import { sha256Hex } from "./digest.js";
 import { classed, TimeoutError } from "./errors.js";
 import { type CallOptions, defaultSleep, type Transport } from "./transport.js";
 
@@ -56,7 +57,8 @@ export type IngestFileInput = Omit<IngestInput, "upload_id" | "title"> & {
   filename: string;
   contentType?: string;
   /** Default: the file name less its extension, as the ingest CLI titles it; for a
-   *  `.transcript.json` file, the file's own `title`, else its name. */
+   *  `.transcript.json` file, the file's own `title`, else its name; none for a `.eml` or
+   *  `.mbox` file, each of whose threads takes its subject. */
   title?: string;
   /** Wait for the job to end (default) or return `knowledge.ingest`'s answer. */
   wait?: boolean;
@@ -96,26 +98,17 @@ async function bytesOf(data: FileData): Promise<Uint8Array> {
   return new Uint8Array(await data.arrayBuffer());
 }
 
-/**
- * The bytes' sha256, for the server to check them against; "" where Web Crypto is
- * missing (a browser page on plain http), as the server checks only a hash it is sent.
- */
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle) return "";
-  const digest = await subtle.digest("SHA-256", bytes as BufferSource);
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-/** The name of a transcript upload in Loom's JSON form, whose file carries its own title. */
-const TRANSCRIPT_JSON = ".transcript.json";
+/** The ends of the names of the files the server titles itself: a transcript in Loom's
+ *  JSON form by its own `title`, else by its name, and each thread of a mail file by its
+ *  subject. */
+const SERVER_TITLED = [".transcript.json", ".eml", ".mbox"];
 
 /** The title `ingestFile` gives a file when its caller gives none: its name less the
- *  extension; "" for a `.transcript.json` file, which the server titles by the file's own
- *  `title`, else by its name. */
+ *  extension; "" for a file the server titles itself (`SERVER_TITLED`). */
 function defaultTitle(filename: string): string {
   const name = filename.replace(/\\/g, "/").split("/").pop() ?? filename;
-  if (name.toLowerCase().endsWith(TRANSCRIPT_JSON)) return "";
+  const lower = name.toLowerCase();
+  if (SERVER_TITLED.some((end) => lower.endsWith(end))) return "";
   const dot = name.lastIndexOf(".");
   return dot > 0 ? name.slice(0, dot) : name;
 }
@@ -130,6 +123,8 @@ export function knowledgeFiles(transport: Transport): KnowledgeFiles {
   ): Promise<Upload> => {
     const bytes = await bytesOf(data);
     const { contentType = "", ...call } = opts;
+    // The bytes' sha256, for the server to check them against; none where Web Crypto is
+    // missing (a browser page on plain http), as the server checks only a hash it is sent.
     const sha256 = await sha256Hex(bytes);
     const query = {
       org: scope.org,
@@ -155,16 +150,19 @@ export function knowledgeFiles(transport: Transport): KnowledgeFiles {
         { signal },
       );
       if (!status.found || INGEST_DONE.has(status.state ?? "")) return status;
-      if (Date.now() >= deadline)
+      if (Date.now() >= deadline) {
+        // Only a job no run has taken yet reports no stage.
+        const stage = status.stage ? ` (${status.stage})` : "";
         // A wait that ran out, not a call that may have run: waiting again is safe.
         throw classed(
           new TimeoutError(
-            `ingestion ${ingestionId} is still ${status.state} after ${timeoutMs} ms; knowledge.ingest_status follows it`,
+            `ingestion ${ingestionId} is still ${status.state}${stage} after ${timeoutMs} ms; it continues on the server, and knowledge.ingest_status follows it`,
             { op: "knowledge.ingest_status" },
           ),
           "capacity",
           true,
         );
+      }
       // Real timers, not a Transport's injected `sleep`; an abort cuts the sleep short and
       // the next poll then throws the transport's "aborted by caller".
       await defaultSleep(pollMs, signal);

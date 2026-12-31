@@ -11,8 +11,7 @@ from typing import Any
 from server.cli._ch import OrgFree, reads, revokes, writes
 
 REFUSED = 2
-# not a setting: a few seconds for a replica to see a user just created, not a knob
-LOGIN_ATTEMPTS = 5
+FAILED = 1
 
 
 def _scope(args: argparse.Namespace) -> Any:
@@ -37,27 +36,16 @@ def _login_check(user: str, password: str) -> str:
     tables that show every user's statements, which ClickHouse refuses only with
     `access_control_improvements.select_from_system_db_requires_grant` on.
     `system.processes` always exists, unlike `system.query_log`. A replica that
-    has not seen the new user yet refuses the login, so it is tried a few times."""
-    import time
-
-    import clickhouse_connect
-
+    has not seen the new user yet refuses the login a few times (`log_in`)."""
     from server.core.ch_errors import error_code, error_line
-    from server.core.ch_target import connection_kwargs
-    from server.core.schema.preflight import ACCESS_DENIED, AUTH_FAILED
+    from server.core.schema.preflight import ACCESS_DENIED
     from server.insights.app.sql_access import LoginUnchecked
+    from server.insights.store.sql_access import log_in
 
-    for attempt in range(LOGIN_ATTEMPTS):
-        try:
-            ch = clickhouse_connect.get_client(
-                **{**connection_kwargs(), "username": user, "password": password},
-                connect_timeout=10,
-            )
-            break
-        except Exception as e:  # re-raised: a login that cannot be checked is refused
-            if error_code(e) not in AUTH_FAILED or attempt == LOGIN_ATTEMPTS - 1:
-                raise LoginUnchecked(f"could not log in as it: {error_line(e, 160)}") from e
-            time.sleep(1)
+    try:
+        ch = log_in(user, password)
+    except Exception as e:  # re-raised: a login that cannot be checked is refused
+        raise LoginUnchecked(f"could not log in as it: {error_line(e, 160)}") from e
     try:
         ch.query("SELECT count() FROM system.processes")
     except Exception as e:  # re-raised unless it is the refusal wanted
@@ -99,8 +87,44 @@ def _connected(
     return asyncio.run(_go())
 
 
+def _failed(e: Exception) -> int | None:
+    """What a subcommand prints on stderr and exits with for `e`: a refusal's reason, with
+    its cause on the next line, and REFUSED; a store's failure on one line and FAILED; None
+    for any other error, which is raised, and for a shutdown that failed after the command's
+    work returned (`retirement.unfinished`), which `_dispatch` reports with its remedy. The
+    text goes through `error_line` to redact passwords in a quoted CREATE USER
+    or ALTER USER statement."""
+    import asyncpg
+    from clickhouse_connect.driver.exceptions import DatabaseError
+
+    from server.core.ch_errors import error_line
+    from server.core.pg import STORE_NOT_NOW, PostgresRefusedError
+    from server.core.retirement import unfinished
+    from server.insights.app.sql_access import AccessRefused
+
+    if unfinished(e):
+        return None
+    if isinstance(e, AccessRefused):
+        print(f"  ✗ {e}", file=sys.stderr)
+        if e.__cause__ is not None:
+            # The operator ran the command: the cause is theirs to read.
+            print(f"    {error_line(e.__cause__)}", file=sys.stderr)
+        return REFUSED
+    if isinstance(e, DatabaseError):
+        line = f"ClickHouse failed the command: {error_line(e)}"
+    elif isinstance(e, asyncpg.PostgresError):
+        line = f"Postgres failed the command: {error_line(e)}"
+    elif isinstance(e, (*STORE_NOT_NOW, PostgresRefusedError)):
+        # Loom's own words, which name the store that could not answer or refused.
+        line = error_line(e)
+    else:
+        return None
+    print(f"  ✗ {line}", file=sys.stderr)
+    return FAILED
+
+
 def _cmd_grant(args: argparse.Namespace) -> int:
-    from server.insights.app.sql_access import AccessRefused, grant
+    from server.insights.app.sql_access import grant
     from server.insights.domain.sql_surface import short_names
 
     try:
@@ -116,12 +140,10 @@ def _cmd_grant(args: argparse.Namespace) -> int:
             orgs=None if args.all else (args.org,),
             org_free=writes("a grant of every org's views") if args.all else None,
         )
-    except AccessRefused as e:
-        print(f"  ✗ {e}", file=sys.stderr)
-        if e.__cause__ is not None:
-            # The operator ran the command: the cause is theirs to read.
-            print(f"    {e.__cause__}", file=sys.stderr)
-        return REFUSED
+    except Exception as e:  # re-raised unless a refusal or a store's failure (`_failed`)
+        if (code := _failed(e)) is None:
+            raise
+        return code
     verb = "created" if done.created else "updated"
     reads = ", ".join(f"{org}/{ns}" for org, ns in sorted(done.rows))
     print(f"  ✓ {done.user} {verb}; it reads {reads} through {short_names(done.views)}")
@@ -132,15 +154,16 @@ def _cmd_grant(args: argparse.Namespace) -> int:
 
 
 def _cmd_revoke(args: argparse.Namespace) -> int:
-    from server.insights.app.sql_access import AccessRefused, revoke
+    from server.insights.app.sql_access import revoke
 
     try:
         done = _connected(
             lambda ch: revoke(args.user, ch=ch), org_free=revokes("drops a SQL user by name")
         )
-    except AccessRefused as e:
-        print(f"  ✗ {e}", file=sys.stderr)
-        return REFUSED
+    except Exception as e:  # re-raised unless a refusal or a store's failure (`_failed`)
+        if (code := _failed(e)) is None:
+            raise
+        return code
     if not done.dropped and not done.held:
         print(f"  · no SQL user of the surface named {args.user}, and no scope rows")
         return 0
@@ -155,7 +178,12 @@ def _cmd_list(args: argparse.Namespace) -> int:
 
     by_config = config_restricted()
     status = 0
-    rows, views = _connected(lambda ch: listed(ch=ch), org_free=reads("lists the SQL users"))
+    try:
+        rows, views = _connected(lambda ch: listed(ch=ch), org_free=reads("lists the SQL users"))
+    except Exception as e:  # re-raised unless a store's failure (`_failed`)
+        if (code := _failed(e)) is None:
+            raise
+        return code
     for row in rows:
         org, ns = str(row["org"]), str(row["namespace"])
         # An empty column is a user whose views were read and that holds none.

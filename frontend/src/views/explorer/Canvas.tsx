@@ -15,14 +15,16 @@ import { Chip, LoadingSkeleton } from "../../components/ui";
 import { Skeleton } from "../../components/Skeleton";
 import {
   edgeSource,
+  nodeLabel,
   relationLabel,
   shorten,
+  viaText,
   type Selection,
   type VisibleTree,
   type WalkModel,
   type XNode,
 } from "./model";
-import { DirectionIcon, directionWord } from "./Direction";
+import { DirectionIcon, edgeText } from "./Direction";
 
 /**
  * Canvas — the walk's picture: a fixed `aspect-[820/560]` box, hover as DOM attributes
@@ -232,12 +234,6 @@ function badgeWidth(n: number): number {
   return String(n).length * 9 + 16;
 }
 
-function edgeText(n: XNode, typed: boolean): string {
-  return typed && n.via_relation
-    ? `${relationLabel(n.via_relation)} (${directionWord(n.via_direction)})`
-    : `co-mentioned ${n.via_co_occur}×`;
-}
-
 function window_(n: XNode): string {
   if (!n.valid_from && !n.valid_to) return "";
   return `${n.valid_from ? n.valid_from.slice(0, 10) : "…"} – ${n.valid_to ? n.valid_to.slice(0, 10) : "now"}`;
@@ -340,7 +336,7 @@ const GraphNode = memo(function GraphNode({
           fontWeight={selected ? 600 : 400}
           style={{ pointerEvents: "none", paintOrder: "stroke", stroke: "var(--color-surface)", strokeWidth: 3 }}
         >
-          {shorten(n.entity, labelFit(n.labelRoom, scale))}
+          {shorten(nodeLabel(n), labelFit(n.labelRoom, scale))}
         </text>
       )}
       {/* HTML in the picture, so the direction is Click UI's arrow icon, not a text glyph. */}
@@ -422,6 +418,8 @@ export interface CanvasProps {
   onSelect: (sel: Selection) => void;
   onExpand: (entity: string) => void;
   onUncollapse: (entity: string) => void;
+  /** What a drawn closure that reached nothing says in place of the walk's empty state. */
+  emptyNote?: { title: string; description: string } | null;
 }
 
 export function Canvas({
@@ -446,6 +444,7 @@ export function Canvas({
   onSelect,
   onExpand,
   onUncollapse,
+  emptyNote,
 }: CanvasProps) {
   const svgRef = useRef<SVGSVGElement>(null);
   const readoutRef = useRef<HTMLDivElement>(null);
@@ -507,7 +506,11 @@ export function Canvas({
     return n && n.id !== "s" ? new Set<string>([placed.seed.entity, ...n.path.slice(1)]) : null;
   }, [selectedEntity, selectedEdge, placed, byEntity]);
 
-  // ---- Hover: attributes on the DOM, never state.
+  // ---- Hover: attributes on the DOM, never state. A closure node's readout names the
+  // chain of facts behind it, as its outline row does; a node expanded in place has none.
+  // Every edge a closure drew is a typed fact, whatever "typed edges only" says.
+  const closure = model?.closure;
+  const typedEdges = typed || Boolean(closure);
   const light = useCallback(
     (id: string | null) => {
       const svg = svgRef.current;
@@ -530,8 +533,8 @@ export function Canvas({
         const py = (box.height - H * scale) / 2 + (isEdge ? (n.y + parent.y) / 2 : n.y) * scale;
         const above = py > 48;
         readout.textContent = isEdge
-          ? `${shorten(edgeSource(n) ?? parent.entity, 24)} — ${shorten(n.entity, 24)} · ${edgeText(n, typed)}${window_(n) ? ` · ${window_(n)}` : ""}`
-          : `${n.entity} · hop ${n.hop} · ${edgeText(n, typed)}${hasCommunities ? ` · ${communityLabel(n.community_id)}` : ""}`;
+          ? `${shorten(edgeSource(n) ?? parent.entity, 24)} — ${shorten(n.entity, 24)} · ${edgeText(n, typedEdges)}${window_(n) ? ` · ${window_(n)}` : ""}`
+          : `${n.entity} · hop ${n.hop} · ${closure && n.chain ? `via: ${viaText(n, closure)}` : edgeText(n, typedEdges)}${hasCommunities ? ` · ${communityLabel(n.community_id)}` : ""}`;
         readout.style.left = `${Math.round(px)}px`;
         readout.style.top = `${Math.round(above ? py - (isEdge ? 0 : n.r * scale) - 8 : py + (isEdge ? 0 : n.r * scale) + 8)}px`;
         readout.dataset.side = above ? "above" : "below";
@@ -545,7 +548,7 @@ export function Canvas({
       svg.querySelectorAll(ids.join(",")).forEach((el) => el.setAttribute("data-hot", ""));
       svg.setAttribute("data-hover", "");
     },
-    [byId, byEntity, placed, typed, hasCommunities, communityLabel],
+    [byId, byEntity, placed, typedEdges, closure, hasCommunities, communityLabel],
   );
   // A new picture forgets the old hover.
   useEffect(() => {
@@ -685,16 +688,18 @@ export function Canvas({
             title={
               model.nodes.size > 0
                 ? `Every edge from ${model.seed} is filtered out`
-                : `No connections from ${model.seed}`
+                : (emptyNote?.title ?? `No connections from ${model.seed}`)
             }
             description={
               model.nodes.size > 0
                 ? "The relation or provenance chips on the left hide every edge of this walk. Clear a chip, or pin a node to keep it through the filter."
-                : typed
-                  ? "No typed fact has this entity as subject or object. Untick “typed edges only” to walk co-mentions, or pick one of the matches above."
-                  : asOf
-                    ? `No edge touching this entity was valid on ${asOf}. Clear the date, or pick one of the matches above.`
-                    : "No memory mentions this entity together with another. Pick one of the matches above, or a most-mentioned entity on the left."
+                : emptyNote
+                  ? emptyNote.description
+                  : typed
+                    ? "No typed fact has this entity as subject or object. Untick “typed edges only” to walk co-mentions, or pick one of the matches above."
+                    : asOf
+                      ? `No edge touching this entity was valid on ${asOf}. Clear the date, or pick one of the matches above.`
+                      : "No memory mentions this entity together with another. Pick one of the matches above, or a most-mentioned entity on the left."
             }
           />
         </div>
@@ -774,7 +779,7 @@ export function Canvas({
               showLabel={
                 placed.linear || labels === "all" || (labels === "key" && (n.keyLabel || selectedEntity === n.entity))
               }
-              showRelation={!placed.linear && typed && labels === "all"}
+              showRelation={!placed.linear && typedEdges && labels === "all"}
               selected={selectedEntity === n.entity}
               sel={selChain ? selChain.has(n.entity) : false}
               pinned={pinned.has(n.entity)}

@@ -11,6 +11,7 @@ import { useAbortableEffect } from "../../lib/hooks";
 import { questionBrief, questionState, type QuestionBrief } from "../../lib/questions";
 import { openRun } from "../../lib/runLinks";
 import { answeredViaWords, decisionMaker, prLabel, questionFor, viaNamesMaker } from "../../lib/runWords";
+import { ANSWERED_PRIVATELY, QUESTION_KEPT, answerKeptLine } from "../../lib/labelWords";
 import { useStore } from "../../lib/state";
 import { toastError } from "../../components/Toast";
 import { PanelSection as Section } from "./TaskBits";
@@ -182,7 +183,10 @@ function AskingRun({
  *  recorded says (an `other` answer's text, the reason, who answered). The task's outcome
  *  holds neither text nor answerer. A decision that is gone, unreadable or since revised by
  *  a later answer leaves the label alone. `link`: the decision, when its namespace is one
- *  the viewer reads. */
+ *  the viewer reads. An answer drawn from per-item reads records no decision: its text and
+ *  note are the outcome's, with a line on where it is kept; one kept for someone the
+ *  viewer does not act for, or whose items the viewer's check refuses, reads as answered
+ *  privately, and nothing more. */
 function Answer({
   brief,
   task,
@@ -196,7 +200,18 @@ function Answer({
 }) {
   const inspect = useStore((s) => s.inspect);
   const outcome = task.outcome;
+  if (outcome.answered_privately === true) {
+    return (
+      <Section title="Answer">
+        <p className="m-0 text-text-muted">{ANSWERED_PRIVATELY}</p>
+      </Section>
+    );
+  }
   const choice = typeof outcome.choice === "string" ? outcome.choice : "";
+  // Kept with the question: its words are the outcome's, and there is no decision.
+  const held = typeof outcome.text === "string" && !outcome.decision_key;
+  const ownText = held ? String(outcome.text) : (decision?.outcome ?? "");
+  const reasoning = held ? (typeof outcome.note === "string" ? outcome.note : "") : (decision?.reasoning ?? "");
   const label = choice ? chosenLabel(brief, choice) : (decision?.outcome ?? "");
   const via = typeof outcome.answered_via === "string" ? outcome.answered_via : (decision?.answered_via ?? "");
   const how = answeredViaWords(via, decision ? decisionMaker(decision.decision_maker, decision.run_id) : "");
@@ -205,12 +220,9 @@ function Answer({
   return (
     <Section title="Answer">
       <p className="m-0 font-medium break-words">{label || "Answered"}</p>
-      {choice === "other" && decision?.outcome && (
-        <p className="m-0 whitespace-pre-wrap break-words">{decision.outcome}</p>
-      )}
-      {decision?.reasoning && (
-        <p className="m-0 text-text-muted whitespace-pre-wrap break-words">{decision.reasoning}</p>
-      )}
+      {choice === "other" && ownText && <p className="m-0 whitespace-pre-wrap break-words">{ownText}</p>}
+      {reasoning && <p className="m-0 text-text-muted whitespace-pre-wrap break-words">{reasoning}</p>}
+      {held && <p className="m-0 text-xs text-text-muted">{answerKeptLine(typeof outcome.kept_for === "string")}</p>}
       <p className="m-0 text-xs text-text-muted">
         {[how, by].filter(Boolean).join(" · ")}
         {link && (
@@ -232,8 +244,9 @@ function Answer({
 }
 
 /** The body of a question in the task panel, in place of a brief's Objective: the question,
- *  whom it is for, its options with the recommendation, its links, the precedents like it,
- *  the run that asked and, once closed, its answer. The reads fail quietly to a line; none
+ *  whom it is for and, when it is kept for the viewer, where, its options with the
+ *  recommendation, its links, the precedents like it, the run that asked and, once closed,
+ *  its answer. The reads fail quietly to a line; none
  *  of them stands in the way of answering. */
 export function QuestionPanel({
   identity,
@@ -354,6 +367,7 @@ export function QuestionPanel({
       </Section>
       <Section title="For">
         <p className="m-0">{questionFor(brief.addressedTo, subject)}</p>
+        {task.kept_for_you && <p className="mt-1 mb-0 text-xs text-text-muted">{QUESTION_KEPT}</p>}
       </Section>
       <Options brief={brief} />
       <Links links={brief.links} onOpenPr={prRepo ? () => setPrBrief(true) : null} />

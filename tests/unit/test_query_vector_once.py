@@ -17,8 +17,12 @@ import server.core.ch as ch_mod
 from server.core.ch import QueryVector, driver_params
 from server.core.errors import ValidationError
 from server.embedding.bound import bounded_embed
+from server.llm.embedding_route import Reads
 from server.memory.app.retrieval import vector_search
 from server.memory.domain.search_types import SearchQuery
+
+# A search's reads: one standard namespace, which no route of these tests serves.
+READS = Reads.of("acme", ("default",))
 
 DIM = 64
 SQL = "SELECT cosineDistance(v, {q:Array(Float32)}) AS d FROM t WHERE org = {org:String}"
@@ -106,7 +110,9 @@ class _Result:
 
 
 class _Connection:
-    """Binds each statement as clickhouse-connect does and answers no rows."""
+    """Binds each statement as clickhouse-connect does. It answers the lexical pool's
+    ranking, which sends no vector, with one row, so the pool reads that row with the
+    vector (`lexical_pool.rows_at`), and every other statement with no rows."""
 
     def __init__(self) -> None:
         self.sent: list[dict[str, Any]] = []
@@ -114,7 +120,11 @@ class _Connection:
     def query(self, sql: str, parameters: Any = None, **_: Any) -> _Result:
         self.sent.append(dict(parameters or {}))
         bind_query(sql, parameters or {}, UTC)
-        return _Result()
+        result = _Result()
+        if "ORDER BY lex_score DESC" in sql:
+            result.column_names = ("agent", "user_id", "session_id", "memory_key", "lex_score")
+            result.result_rows = [("a", "-", "-", "k", 1.0)]
+        return result
 
 
 class _Driver:
@@ -166,7 +176,7 @@ async def test_one_search_pass_formats_its_vector_once(
 
     monkeypatch.setattr(binding, "format_bind_value", counted)
 
-    vector = await bounded_embed(_Embedder(), "where does the user live")
+    vector = await bounded_embed(_Embedder(), "where does the user live", reads=READS)
     conn = _Connection()
     driver = make_driver(conn)
     client = ch_mod.CHClient()
@@ -273,7 +283,7 @@ async def test_a_stream_binding_a_lone_surrogate_is_refused_before_the_driver(
     async with client.raw_stream(_READ, {"key": "clé"}):
         pass
     assert driver.calls == ["raw_stream"]
-    assert client._stream_slots._value == ch_mod.STREAM_SLOTS
+    assert client._stream_slots.in_use == 0
 
 
 async def test_a_command_binding_a_lone_surrogate_is_refused_before_the_driver(

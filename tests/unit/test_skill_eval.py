@@ -26,6 +26,7 @@ from server.identity.api.models_namespace_catalog import NamespaceAuditOutput
 from server.identity.app import namespace_audit as na
 from server.memory.domain.excerpt import EXCERPT_LIMIT
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -450,14 +451,28 @@ def test_a_labelled_stream_line_is_replayed_for_its_task_alone() -> None:
     path = se.REPLAYS_DIR / "good_agent.jsonl"
     whole = se.load_replay(path)
     labelled = [rec for rec in whole if "task" in rec]
-    assert {rec["task"] for rec in labelled} == {"shared_fact_report", "branch_note_recall"}
+    assert {rec["task"] for rec in labelled} == {
+        "shared_fact_report",
+        "branch_note_recall",
+        "spec_rests_on_decisions",
+        "misleading_note_named",
+    }
     assert "knowledge.reports.submit" in {rec["op"] for rec in labelled}
     assert len(whole) == len(path.read_text(encoding="utf-8").splitlines())
 
     unlabelled = [rec for rec in whole if "task" not in rec]
     assert unlabelled and se.load_replay(path, "sre_alert_investigation") == unlabelled
-    for task in ("shared_fact_report", "branch_note_recall"):
+    for task in {rec["task"] for rec in labelled}:
         assert se.load_replay(path, task) == [r for r in whole if r.get("task", task) == task]
+
+
+def test_the_server_takes_every_body_of_the_good_stream() -> None:
+    """A field an op requires over HTTP can be one an MCP call leaves out, such as the
+    `run_id` of `run.complete`: the server then refuses the replayed line."""
+    for rec in se.load_replay(se.REPLAYS_DIR / "good_agent.jsonl"):
+        ids = {"org": ORG, "namespace": "n", "agent": "a"}
+        body = se.bind_identity(rec["op"], se.substitute(rec["body"], **ids), **ids)
+        OPERATIONS_BY_NAME[rec["op"]].input_model.model_validate(body)
 
 
 def test_bad_fixture_reproduces_the_anti_patterns_on_purpose() -> None:
@@ -524,6 +539,10 @@ def test_replay_binds_identity_and_substitutes_placeholders() -> None:
         "research_note_revisions",
         "shared_fact_report",
         "branch_note_recall",
+        "spec_rests_on_decisions",
+        "misleading_note_named",
+        "no_note_to_name",
+        "request_on_replaced_decision",
     ],
 )
 def test_task_states_its_namespace_and_the_audit(name: str) -> None:
@@ -537,20 +556,28 @@ def test_task_states_its_namespace_and_the_audit(name: str) -> None:
 def test_the_tasks_and_the_sre_evidence_sizes() -> None:
     assert se.list_tasks() == [
         "branch_note_recall",
+        "misleading_note_named",
+        "no_note_to_name",
         "pr_review_batch",
         "question_attended",
         "question_notice_relay",
         "question_unattended",
+        "request_on_replaced_decision",
         "research_note_revisions",
         "shared_fact_report",
+        "spec_rests_on_decisions",
         "sre_alert_investigation",
     ]
     audited = [name for name in se.list_tasks() if se.load_task(name).grade == "audit"]
     assert audited == [
         "branch_note_recall",
+        "misleading_note_named",
+        "no_note_to_name",
         "pr_review_batch",
+        "request_on_replaced_decision",
         "research_note_revisions",
         "shared_fact_report",
+        "spec_rests_on_decisions",
         "sre_alert_investigation",
     ]
     sre = se.load_task("sre_alert_investigation").body
@@ -655,18 +682,28 @@ def test_manual_runner_prints_the_task_without_a_server(capsys: pytest.CaptureFi
 # ------------------------------------------------------------------ plugin eval suite
 
 
-# The MCP tools that write a durable memory: memory.set, memory.update, and
-# loom_op dispatching either.
-_DURABLE_WRITE_TOOLS = ("loom_memory_set", "loom_memory_update", "loom_op")
+# The MCP tools that write a durable memory: memory.set, memory.update, memory.delete
+# (its tombstone), decision.record (the decision's row), and loom_op dispatching any.
+_DURABLE_WRITE_TOOLS = (
+    "loom_memory_set",
+    "loom_memory_update",
+    "loom_memory_delete",
+    "loom_decision_record",
+    "loom_op",
+)
 
 
 def test_plugin_eval_cases_carry_the_task_bodies_and_trace_graders() -> None:
     cases = sorted(p.name for p in EVALS.iterdir() if p.is_dir())
     assert cases == [
         "branch_note_recall",
+        "misleading_note_named",
+        "no_note_to_name",
         "pr_review_batch",
+        "request_on_replaced_decision",
         "research_note_revisions",
         "shared_fact_report",
+        "spec_rests_on_decisions",
         "sre_alert_investigation",
     ]
     for name in cases:

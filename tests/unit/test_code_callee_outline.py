@@ -300,6 +300,9 @@ class _Repo:
     async def live_files_for_path(self, *a, **k):
         return []
 
+    async def live_registrations_for_path(self, *a, **k):
+        return []
+
     async def symbol_ids_for_names(self, org, ns, names):
         return {n: [f"scip-{n}"] for n in names}
 

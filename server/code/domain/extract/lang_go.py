@@ -18,14 +18,23 @@ cross-module imports of a platform repository are file edges.
 
 from __future__ import annotations
 
+import hashlib
+import io
 import re
+from collections import Counter
 from collections.abc import Callable
+from dataclasses import replace
 from functools import lru_cache
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.code.domain.extract import bounded_parse
 from server.code.domain.extract.lang_code_islands import CodeSqlUnits, IslandGrammar, code_sql_units
+from server.code.domain.extract.name_scope import TOP_LEVEL_SCOPE
+from server.code.domain.extract.tree_walk import named_descendants
 from server.code.domain.extract.treesitter import ParsedFile, Symbol, node_text
+
+if TYPE_CHECKING:
+    from server.code.domain.extract.edges_treesitter import Edge
 
 LANG_GO = "go"
 
@@ -153,7 +162,8 @@ _BUILTIN_TYPES = frozenset(
         "comparable",
     }
 )
-_GO_BUILD_RE = re.compile(r"(?m)^//go:build\s++(.*\S)\s*$")
+_GO_BUILD_RE = re.compile(r"//go:build\s++(.+)")
+_GO_LEGACY_RE = re.compile(r"//\s*+\+build\s++(.+)")
 KIND_METHOD = "method"  # an interface's method signature: body-less
 KIND_FIELD = "field"  # a struct field: body-less, signature = its type
 KIND_CONST = "const"
@@ -162,15 +172,19 @@ KIND_VAR = "var"
 
 def go_dir_scope(directory: str) -> str:
     """The dotted scope of a repository directory: `svc/internal/handler` →
-    `svc.internal.handler`; the root directory → `root`. Dotted, never a path separator,
-    because the name gate classes a Go definition by the shape of its scope — a `/`
-    would make it native."""
-    return directory.strip("/").replace("/", ".") if directory.strip("/") else "root"
+    `svc.internal.handler`; the top level → the top level's name (`TOP_LEVEL_SCOPE`), which
+    no directory's scope holds, so a top-level package (`/.main`) and the package of a
+    top-level `root/` directory (`root.main`) never share a scope. No path separator past
+    the top level's name, because the name gate classes a Go definition by the shape of its
+    scope: a `/` would make it native, and only a leading top-level name before a `.` is no
+    mark (`name_scope.qualified_name_class`)."""
+    d = directory.strip("/")
+    return d.replace("/", ".") if d else TOP_LEVEL_SCOPE
 
 
 def go_scope(path: str, package_name: str = "") -> str:
     """A Go symbol is qualified by its PACKAGE — the dotted repository directory plus
-    the package clause's name (`svc.internal.handler.handler`, `root.main`) — never by
+    the package clause's name (`svc.internal.handler.handler`, `/.main`) — never by
     its file. The methods of a type split across files, its `_test.go` and its build-tag
     variants fold under one scope, the way `go build` sees them; an external test
     package (`package store_test`) is its own scope, as in Go. The compiler tier's
@@ -179,12 +193,65 @@ def go_scope(path: str, package_name: str = "") -> str:
     return f"{go_dir_scope(directory)}.{package_name or 'main'}"
 
 
+def _constraint_label(expression: str) -> str:
+    """Keep a long directive distinct without copying its full text into every symbol."""
+    if len(expression) <= 2048:
+        return expression
+    return "sha256:" + hashlib.sha256(expression.encode()).hexdigest()
+
+
+def _after_comments(line: str, block: bool) -> tuple[bool, bool]:
+    """Whether a non-comment token ends the header and whether a block remains open."""
+    i = 0
+    while i < len(line):
+        if block:
+            end = line.find("*/", i)
+            if end < 0:
+                return False, True
+            block = False
+            i = end + 2
+        elif line[i].isspace():
+            i += 1
+        elif line.startswith("/*", i):
+            block = True
+            i += 2
+        else:
+            return not line.startswith("//", i), False
+    return False, block
+
+
 def go_build_constraint(source: bytes) -> str:
-    """The file's `//go:build` expression ('' without one): two files of one package defining the
-    same name under different tags are two definitions, so the constraint joins the signature."""
-    head = source[:2048].decode("utf-8", "replace")
-    m = _GO_BUILD_RE.search(head)
-    return m.group(1).strip() if m else ""
+    """Preserve Go build variants in the signature without evaluating the host platform.
+
+    A modern directive wins. Legacy lines apply only before a separating blank
+    line in the leading run of blank lines and line comments.
+    """
+    legacy: list[str] = []
+    separated = 0
+    block = ended = False
+    stream = io.BytesIO(source)
+    if source.startswith(b"\xef\xbb\xbf"):
+        stream.seek(3)
+    for raw in stream:
+        line = raw.decode("utf-8", "replace").strip()
+        if not line and not ended:
+            separated = len(legacy)
+            continue
+        if not block and line.startswith("//"):
+            if match := _GO_BUILD_RE.fullmatch(line):
+                return _constraint_label(match[1])
+            if not ended and (old := _GO_LEGACY_RE.fullmatch(line)):
+                legacy.append(" || ".join(word.replace(",", " && ") for word in old[1].split()))
+            continue
+        ended = True
+        done, block = _after_comments(line, block)
+        if done:
+            break
+    if not separated:
+        return ""
+    if separated == 1:
+        return _constraint_label(legacy[0])
+    return _constraint_label(" && ".join(f"({s})" for s in legacy[:separated]))
 
 
 def _doc_above(node: Any, source: bytes) -> str:
@@ -604,6 +671,90 @@ def parse_go(path: str, source: bytes) -> ParsedFile:
     return pf
 
 
+def _conversions(decl: Any, source: bytes, names: set[str]) -> set[tuple[str, int, int, int]]:
+    """A local binding anywhere in the function vetoes the spelling, including in closures."""
+    shadowed: set[str] = set()
+    sites = []
+    for token in named_descendants(decl):
+        if token.type not in ("identifier", "type_identifier"):
+            continue
+        name = node_text(token, source)
+        if name not in names:
+            continue
+        parent = token.parent
+        if token.type == "type_identifier":
+            # Local declarations and a generic receiver's implicit type parameters.
+            if parent.type in ("type_spec", "type_alias", "type_elem"):
+                shadowed.add(name)
+            continue
+        if parent.type != "call_expression" or parent.child_by_field_name("function") != token:
+            shadowed.add(name)
+            continue
+        if parent.parent.type in ("expression_statement", "go_statement", "defer_statement"):
+            continue
+        args = parent.child_by_field_name("arguments")
+        if (
+            args is not None
+            and args.named_child_count == 1
+            and args.named_children[0].type not in ("variadic_argument", "comment")
+            and parent.child_by_field_name("type_arguments") is None
+        ):
+            sites.append((name, parent.start_point[0] + 1, parent.start_byte, parent.end_byte))
+    return {site for site in sites if site[0] not in shadowed}
+
+
+def go_type_uses(pf: ParsedFile, edges: list[Edge]) -> list[Edge]:
+    """A bare T(x) naming a type declared here uses T. Check every site in a line key."""
+    if pf.tree is None or pf.tree.root_node.has_error:
+        return edges
+    targets = {e.to_qualified_name for e in edges if e.edge_kind == "calls" and e.site_ranges}
+    declarations = Counter(s.qualified_name for s in pf.symbols if s.qualified_name in targets)
+    types = {
+        (s.qualified_name, s.id): s.name
+        for s in pf.symbols
+        if s.kind in ("type", "struct", "interface")
+        and s.path == pf.path
+        and declarations[s.qualified_name] == 1
+    }
+    if not types:
+        return edges
+    candidates = {
+        i: name
+        for i, e in enumerate(edges)
+        if e.edge_kind == "calls"
+        and e.path == pf.path
+        and e.site_ranges
+        and (name := types.get((e.to_qualified_name, e.to_symbol_id)))
+    }
+    if not candidates:
+        return edges
+    callers = {edges[i].from_qualified_name for i in candidates}
+    owners = {
+        (s.start_line, s.name)
+        for s in pf.symbols
+        if s.kind == "function" and s.qualified_name in callers
+    }
+    names = set(candidates.values())
+    sites = set()
+    for top in pf.tree.root_node.named_children:
+        if top.type not in ("function_declaration", "method_declaration", "var_declaration"):
+            continue
+        # Each package-level function literal binds its own parameters in its var spec.
+        for decl in _specs(top) if top.type == "var_declaration" else [top]:
+            ident = decl.child_by_field_name("name")
+            if (
+                ident is not None
+                and (decl.start_point[0] + 1, node_text(ident, pf.source)) in owners
+            ):
+                sites.update(_conversions(decl, pf.source, names))
+    out = edges.copy()
+    for i, name in candidates.items():
+        edge = edges[i]
+        if all((name, edge.line, a, b) in sites for a, b in edge.site_ranges):
+            out[i] = replace(edge, edge_kind="uses_type", site_ranges=())
+    return out
+
+
 def go_import_aliases(pf: ParsedFile) -> dict[str, str]:
     """{name a file refers to a package by: import path} — the explicit alias or the
     path's last element (`v5` of `…/pgx/v5` → `pgx`); dot and blank imports name
@@ -612,27 +763,23 @@ def go_import_aliases(pf: ParsedFile) -> dict[str, str]:
     if pf.tree is None:
         return out
 
-    def visit(n: Any) -> None:
-        if n.type == "import_spec":
-            spec = _IMPORT_RE.search(node_text(n, pf.source))
-            if spec is None:
-                return
-            path = spec.group(1)
-            alias_node = n.child_by_field_name("name")
-            if alias_node is not None and alias_node.type in ("dot", "blank_identifier"):
-                return
-            alias = node_text(alias_node, pf.source) if alias_node is not None else ""
-            if not alias:
-                parts = path.rsplit("/", 2)
-                last = parts[-1]
-                alias = parts[-2] if re.fullmatch(r"v\d+", last) and len(parts) > 1 else last
-                alias = alias.replace("-", "_").replace(".", "_")
-            out[alias] = path
-            return
-        for c in n.children:
-            visit(c)
-
-    visit(pf.tree.root_node)
+    for n in named_descendants(pf.tree.root_node):
+        if n.type != "import_spec":
+            continue
+        spec = _IMPORT_RE.search(node_text(n, pf.source))
+        if spec is None:
+            continue
+        path = spec.group(1)
+        alias_node = n.child_by_field_name("name")
+        if alias_node is not None and alias_node.type in ("dot", "blank_identifier"):
+            continue
+        alias = node_text(alias_node, pf.source) if alias_node is not None else ""
+        if not alias:
+            parts = path.rsplit("/", 2)
+            last = parts[-1]
+            alias = parts[-2] if re.fullmatch(r"v\d+", last) and len(parts) > 1 else last
+            alias = alias.replace("-", "_").replace(".", "_")
+        out[alias] = path
     return out
 
 
@@ -642,13 +789,9 @@ def go_imports(pf: ParsedFile) -> list[str]:
     if pf.tree is None:
         return out
 
-    def visit(n: Any) -> None:
+    for n in named_descendants(pf.tree.root_node):
         if n.type == "import_spec":
             out.extend(_IMPORT_RE.findall(node_text(n, pf.source)))
-        for c in n.children:
-            visit(c)
-
-    visit(pf.tree.root_node)
     return out
 
 
@@ -888,6 +1031,7 @@ __all__ = [
     "go_sql_units",
     "go_string_value",
     "go_struct_fields",
+    "go_type_uses",
     "go_wanted_paths",
     "parse_go",
 ]

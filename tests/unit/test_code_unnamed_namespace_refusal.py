@@ -9,7 +9,9 @@ readable, sorted, at most `NAMESPACES_NAMED`. A caller that reads none is pointe
 within a rate limit of the caller's own, from the directory rows of that org's entries
 alone; where they were not read the refusal carries no `namespaces`. The ops, the tokens,
 the gate and the limiter are the real ones, the limiter on a clock the test moves;
-ClickHouse is a fake that holds no grant.
+ClickHouse is a fake that holds no grant. The MCP calls are a plugin's, which could not
+find its checkout: tests/unit/test_mcp_unbound_connection.py holds what a client that
+never says where it works is told.
 """
 
 from __future__ import annotations
@@ -34,15 +36,24 @@ from server.code.app.common import (
     resolve_code_identity,
 )
 from server.code.app.index import repo_registry
+from server.code.app.source import code_names_rate_limit
 from server.code.domain.index import repos
-from server.core import fail_open, ratelimit
+from server.core import limiter_errors, ratelimit
 from server.core.errors import (
     IdentityIncompleteError,
     ValidationError,
     error_help_link,
     register_exception_handler,
 )
-from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, CheckResult, Limit, Limiter
+from server.core.ratelimit import (
+    DEFAULT_LIMITS,
+    DEFAULT_ORG_LIMITS,
+    CheckResult,
+    Limit,
+    Limiter,
+    Slot,
+)
+from server.memory.domain.request_repo import set_request_client
 from server.operations.base import Operation
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
@@ -68,28 +79,22 @@ NO_DEFAULT = "no code namespace given and this deployment sets no default (LOOM_
 SEE_CODE_REPOS = "name the code namespace to read (code.repos lists them)"
 # The listing's directory read, which only a refused call makes.
 DIRECTORY_READ = "toString(join_policy) AS join_policy"
-# The limiter slot a caller's lookups draw: one per subject, and one for no subject.
-SLOT = "code-namespace-hint:"
+# The kind of the limiter slot a caller's lookups draw: one per caller, and one for the
+# callers with no token.
+SLOT = "code-namespace-hint"
 
 
 class Draws(Limiter):
-    """The limiter, with each draw recorded as (slot, op, org)."""
+    """The limiter, with each draw recorded as (namespace or slot, op, org). Every tier
+    argument passes through, so the transport's draw of a named call is made as well."""
 
     def __init__(self, clock: ManualClock) -> None:
         super().__init__(clock=clock)
-        self.draws: list[tuple[str, str, str | None]] = []
+        self.draws: list[tuple[Any, str, str | None]] = []
 
-    def check(
-        self,
-        namespace: str,
-        op_name: str,
-        *,
-        org: str | None = None,
-        actor: str | None = None,
-        traffic_class: str = "",
-    ) -> CheckResult:
-        self.draws.append((namespace, op_name, org))
-        return super().check(namespace, op_name, org=org, actor=actor, traffic_class=traffic_class)
+    def check(self, namespace: Any, op_name: str, **tiers: Any) -> CheckResult:
+        self.draws.append((namespace, op_name, tiers.get("org")))
+        return super().check(namespace, op_name, **tiers)
 
 
 def _entry(namespace: str, org: str = ORG, **fields: Any) -> repos.RepoConfig:
@@ -125,6 +130,9 @@ class Served:
         monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
         monkeypatch.setattr(settings, "web_workers", 1)
         monkeypatch.setattr(settings, "ratelimit_shared", "off")
+        # The mentor is off: a served call starts its profile read for the token, which
+        # makes the listing's reads of its own (tests/unit/test_mentor_code_reach.py).
+        monkeypatch.setattr(settings, "mentor_ttl_seconds", 0)
         self.ch = RecordingCH(strict=False)
         self.ch.install(monkeypatch)
         self.clock = ManualClock()
@@ -165,7 +173,12 @@ class Served:
     def tool(self, op: str, body: dict[str, Any], credential: str | None) -> dict[str, Any]:
         params = {"name": OPERATIONS_BY_NAME[op].mcp_tool_name, "arguments": dict(body)}
         auth = verify_token(credential) if credential else None
-        return asyncio.run(mcp_call._call_tool(1, params, auth=auth))
+
+        async def call() -> dict[str, Any]:
+            set_request_client("claude-code")
+            return await mcp_call._call_tool(1, params, auth=auth)
+
+        return asyncio.run(call())
 
     def refused(
         self, kind: str, op: str, body: dict[str, Any], credential: str | None
@@ -190,8 +203,15 @@ class Served:
     def lookups(self) -> tuple[int, int, int]:
         """How often the names were looked up so far: (draws of a lookup's slot,
         registry refreshes, directory reads)."""
-        drawn = sum(1 for slot, _, _ in self.limiter.draws if slot.startswith(SLOT))
+        drawn = sum(
+            1 for slot, _, _ in self.limiter.draws if isinstance(slot, Slot) and slot.kind == SLOT
+        )
         return drawn, self.refreshes, len(self.ch.statements(DIRECTORY_READ))
+
+    def size_code_buckets(self, limit: Limit) -> None:
+        """Each `code` slot made from here on holds `limit`: a slot is sized at its
+        class's namespace default, which no stored limit changes."""
+        self._patch.setitem(DEFAULT_LIMITS, "code", limit)
 
 
 @pytest.fixture
@@ -394,6 +414,18 @@ def test_with_auth_off_every_entry_of_the_org_is_named_as_code_repos_lists_them(
 
 @TRANSPORTS
 @TOKENS
+def test_a_default_the_caller_cannot_read_is_refused_by_its_name(
+    served: Served, kind: str, token: Token, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over HTTP and to a plugin: only another MCP client is told what to name instead."""
+    monkeypatch.setattr(settings, "code_namespace", "code-c")
+    _, body = served.refused(kind, CODE_OP, SEARCH, token("code-a", "code-b"))
+    assert (body["code"], body["reason"]) == ("AUTH_INSUFFICIENT", "NO_REPO_ACCESS")
+    assert body["namespace"] == "code-c" and "namespaces" not in body
+
+
+@TRANSPORTS
+@TOKENS
 def test_a_long_list_names_the_first_twenty_and_counts_the_rest(
     served: Served, kind: str, token: Token
 ) -> None:
@@ -527,12 +559,19 @@ def test_the_handlers_refusal_names_none_on_its_own(monkeypatch: pytest.MonkeyPa
 
 
 def test_the_listing_decides_the_names_and_keeps_to_one_org(served: Served) -> None:
-    """A token over every org reads each org's standard entries; the names a refusal
-    gives are those of the org the call acts in."""
-    auth = principal("viewer", org="*", namespaces=("*",))
-    assert asyncio.run(listing.readable_namespaces(auth, ORG)) == ["code-a", "code-b", "code-c"]
-    assert asyncio.run(listing.readable_namespaces(auth, "elsewhere")) == ["code-z"]
-    assert asyncio.run(listing.readable_namespaces(auth, "nowhere")) == []
+    """A token over every namespace of its org reads that org's standard entries; the
+    names a refusal gives are those of the org the call acts in. A token of `*` claims no
+    org's namespaces, so it reads none."""
+
+    def every(org: str) -> list[str]:
+        auth = principal("viewer", org=org, namespaces=("*",))
+        return asyncio.run(listing.readable_namespaces(auth, org))
+
+    assert every(ORG) == ["code-a", "code-b", "code-c"]
+    assert every("elsewhere") == ["code-z"]
+    assert every("nowhere") == []
+    star = principal("viewer", org="*", namespaces=("*",))
+    assert asyncio.run(listing.readable_namespaces(star, ORG)) == []
 
 
 # The directory keys of each org's entries, in the order they are configured.
@@ -545,11 +584,11 @@ KEYS = {
 
 @pytest.mark.parametrize("org", KEYS)
 def test_the_directory_is_read_for_the_entries_of_one_org_only(served: Served, org: str) -> None:
-    """Two orgs have entries and the token reaches both. Reading one org's names sends
+    """Two orgs have entries. Reading one org's names, with a token of that org, sends
     that org's entries as the `keys` of the directory read and of every other statement
     that takes keys, and no parameter of any statement holds another org or its entry.
     An org with no entry is read with no statement."""
-    auth = principal("viewer", org="*", namespaces=("*",))
+    auth = principal("viewer", org=org, namespaces=("*",))
     names = asyncio.run(listing.readable_namespaces(auth, org))
     assert names == sorted(ns for _, ns in KEYS[org] if ns != "code-sealed")
     if not KEYS[org]:
@@ -582,9 +621,13 @@ def test_a_refusal_reads_the_directory_for_the_calls_org_only(
 # ------------------------------------------------------------------ the lookup's budget
 
 
-def _slot(credential: str | None) -> str:
-    """The limiter slot the lookups for `credential`'s subject draw."""
-    return SLOT + (verify_token(credential).subject if credential else "")
+def _slot(credential: str | None) -> Slot:
+    """The limiter slot the lookups of `credential`'s caller draw: its token's org claim
+    and subject, or the one slot of the callers with no token."""
+    if not credential:
+        return Slot(SLOT)
+    auth = verify_token(credential)
+    return Slot(SLOT, auth.org, auth.subject)
 
 
 def _unread(token: Token) -> tuple[int, dict[str, Any]]:
@@ -607,7 +650,7 @@ def test_the_names_are_read_within_the_callers_budget(
     status, code, lead = ANSWERS[token]
     caller = token("code-a", "code-b")
     other = token("code-c", subject="sa:another" if token is scoped else "another")
-    served.limiter.set_namespace_limit(_slot(caller), "code", Limit(capacity=2, rate=1.0))
+    served.size_code_buckets(Limit(capacity=2, rate=1.0))
     told = {
         "code": code,
         "message": f"{lead}; name one of the code namespaces you can read: code-a, code-b",
@@ -637,7 +680,7 @@ def test_a_caller_that_reads_none_spends_its_budget_too(
     reads."""
     status, code, lead = ANSWERS[token]
     caller = token("notes")
-    served.limiter.set_namespace_limit(_slot(caller), "code", Limit(capacity=2, rate=1.0))
+    served.size_code_buckets(Limit(capacity=2, rate=1.0))
     none = {"code": code, "message": f"{lead}; {SEE_CODE_REPOS}", "namespaces": []}
     for n in (1, 2):
         assert served.refused(kind, CODE_OP, SEARCH, caller) == (status, none)
@@ -680,7 +723,7 @@ def test_a_limiter_that_fails_leaves_the_names_unread(
     served: Served, kind: str, token: Token, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The budget cannot be drawn, so nothing is read: the refusal points to `code.repos`
-    and carries no `namespaces`, and the failure is counted with the rate limiter's."""
+    and carries no `namespaces`, and the failure is listed with the rate limiter's."""
 
     class Broken:
         def check(self, *args: Any, **kwargs: Any) -> CheckResult:
@@ -690,53 +733,57 @@ def test_a_limiter_that_fails_leaves_the_names_unread(
             return None  # the early charge draws nothing, so only the names' draw fails
 
     monkeypatch.setattr(ratelimit, "get_limiter", lambda: Broken())
-    noted = fail_open.counts().get("rate_limit", 0)
+    monkeypatch.setattr(limiter_errors, "_gates", {})
     assert served.refused(kind, CODE_OP, SEARCH, token("code-a")) == _unread(token)
     assert served.lookups() == (0, 0, 0)
-    assert fail_open.counts()["rate_limit"] == noted + 1
+    # The hint admits nothing either way: listed, counted in neither outcome.
+    assert [(g.gate, g.admitted, g.refused, g.last_kind) for g in limiter_errors.status(60.0)] == [
+        ("hint", 0, 0, "RuntimeError")
+    ]
 
 
 @TRANSPORTS
 def test_with_auth_off_the_callers_of_an_org_share_one_slot(
     served: Served, kind: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No token, so no subject: the lookups draw the one slot kept for such callers."""
+    """No token, so no caller: the lookups draw the one slot kept for such callers."""
     monkeypatch.setattr(settings, "auth_required", False)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
-    served.limiter.set_namespace_limit(SLOT, "code", Limit(capacity=1, rate=1.0))
+    served.size_code_buckets(Limit(capacity=1, rate=1.0))
     _, body = served.refused(kind, CODE_OP, SEARCH, None)
     assert body["namespaces"] == ["code-a", "code-b", "code-c", "code-sealed"]
     assert served.refused(kind, CODE_OP, SEARCH, None) == _unread(flat)
     assert served.lookups() == (2, 1, 1)
-    assert served.limiter.draws[-2:] == [(SLOT, "code.repos", ORG)] * 2
+    assert served.limiter.draws[-2:] == [(Slot(SLOT), "code.repos", ORG)] * 2
 
 
 def test_the_budget_is_code_repos_buckets_on_a_slot_per_subject(served: Served) -> None:
     """What a lookup draws, with the limits as they ship: the `code` class's bucket on a
-    slot named after the subject, and the bucket of the org the call acts in, which the
-    org's other code calls share. One subject's slot does not spend another's; callers
-    with no subject share one."""
+    slot of the caller's own, and the bucket of the org the call acts in, which the
+    org's other code calls share. One caller's slot does not spend another's; callers
+    with no token share one. No namespace's bucket is drawn."""
     limiter = served.limiter
     reader = principal(subject="sa:reader", org=ORG)
     another = principal(subject="sa:another", org=ORG)
     assert DEFAULT_LIMITS["code"] == Limit(capacity=60, rate=10)
     assert DEFAULT_ORG_LIMITS["code"] == Limit(capacity=180, rate=30)
-    assert gates.code_names_rate_limit(reader, ORG) is True
-    assert limiter.draws == [(f"{SLOT}sa:reader", "code.repos", ORG)]
-    slot = limiter._ns_buckets[(ORG, f"{SLOT}sa:reader", "code")]
+    assert code_names_rate_limit(reader, ORG) is True
+    assert limiter.draws == [(Slot(SLOT, ORG, "sa:reader"), "code.repos", ORG)]
+    slot = limiter._slot_buckets[(ORG, SLOT, ORG, "sa:reader", "code")]
     shared = limiter._org_buckets[(ORG, "code")]
     assert (slot.capacity, slot.rate, slot.tokens) == (60, 10, 59)
     assert (shared.capacity, shared.rate, shared.tokens) == (180, 30, 179)
     # The slot's burst, then nothing until it refills: one lookup a tenth of a second.
-    assert all(gates.code_names_rate_limit(reader, ORG) for _ in range(59))
-    assert gates.code_names_rate_limit(reader, ORG) is False
-    assert gates.code_names_rate_limit(another, ORG) is True
+    assert all(code_names_rate_limit(reader, ORG) for _ in range(59))
+    assert code_names_rate_limit(reader, ORG) is False
+    assert code_names_rate_limit(another, ORG) is True
     served.clock.advance(0.1)
-    assert gates.code_names_rate_limit(reader, ORG) is True
-    assert gates.code_names_rate_limit(reader, ORG) is False
-    assert gates.code_names_rate_limit(None, ORG) is True
-    assert limiter.draws[-1] == (SLOT, "code.repos", ORG)
-    assert (ORG, SLOT, "code") in limiter._ns_buckets
+    assert code_names_rate_limit(reader, ORG) is True
+    assert code_names_rate_limit(reader, ORG) is False
+    assert code_names_rate_limit(None, ORG) is True
+    assert limiter.draws[-1] == (Slot(SLOT), "code.repos", ORG)
+    assert (ORG, SLOT, "", "", "code") in limiter._slot_buckets
+    assert limiter._ns_buckets == {}
 
 
 def test_every_lookup_counts_against_the_orgs_shared_code_bucket(served: Served) -> None:
@@ -745,6 +792,19 @@ def test_every_lookup_counts_against_the_orgs_shared_code_bucket(served: Served)
     served.limiter.set_org_limit(ORG, "code", Limit(capacity=1, rate=0.0))
     reader = principal(subject="sa:reader", org="*")
     another = principal(subject="sa:another", org="*")
-    assert gates.code_names_rate_limit(reader, ORG) is True
-    assert gates.code_names_rate_limit(another, ORG) is False
-    assert gates.code_names_rate_limit(another, "elsewhere") is True
+    assert code_names_rate_limit(reader, ORG) is True
+    assert code_names_rate_limit(another, ORG) is False
+    assert code_names_rate_limit(another, "elsewhere") is True
+
+
+def test_calls_that_name_a_namespace_spend_no_callers_lookup_slot(served: Served) -> None:
+    """A call that names a namespace draws that namespace's `code` bucket, whatever the
+    name, and a lookup draws its caller's slot: with a namespace's bucket empty, a
+    refusal still carries the names its caller reads."""
+    reader = flat("code-a")
+    every = flat("*", subject="another")
+    named = {**SEARCH, "org": ORG, "namespace": "code-namespace-hint:reader"}
+    statuses = [served.post(CODE_OP, named, every).status_code for _ in range(61)]
+    assert 429 not in statuses[:60] and statuses[60] == 429
+    status, body = served.refused("http", CODE_OP, SEARCH, reader)
+    assert status == 422 and body["namespaces"] == ["code-a"]

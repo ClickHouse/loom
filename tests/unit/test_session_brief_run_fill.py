@@ -21,10 +21,14 @@ from server.memory.domain import session_brief as sb
 from server.tasks.domain.run_summary import brief_summary
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_run_ledger import _run_row
-from tests.unit.test_session_brief import IDENT, _MemCH
+from tests.unit.test_session_brief import (  # noqa: F401 — fixture reuse
+    IDENT,
+    _MemCH,
+    held_brief_claim,
+)
 
 # The fill masks its items against the namespace blacklist: no pattern matches here.
-pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
+pytestmark = pytest.mark.usefixtures("no_blacklisted_values", "held_brief_claim")
 
 
 def _sections(done: Sequence[str], dead_ends: Sequence[str] = ()) -> sb.BriefSections:
@@ -120,6 +124,15 @@ def test_a_save_that_adds_nothing_or_names_no_run_writes_no_summary(stores) -> N
     _save(run_id="-", sections=_sections(["named no run"]))
     assert runs.inserted("agent_runs") == []
     assert runs.statements("agent_runs") == []
+
+
+def test_a_save_under_a_sessions_run_stores_the_brief_and_reads_no_run(stores) -> None:
+    """The id of an MCP session's run is the server's: the brief is stored, and the
+    ledger's row under that id is neither read nor written."""
+    briefs, runs = stores
+    out = _save(run_id="mcp-" + "0a" * 20, sections=_sections(["switched reads"], ["views"]))
+    assert out.changed and len(briefs.rows) == 1
+    assert runs.calls == []
 
 
 def test_with_recording_off_an_automatic_save_stores_and_fills_nothing(stores) -> None:

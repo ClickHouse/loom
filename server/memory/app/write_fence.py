@@ -9,13 +9,15 @@ delete's tombstone, the rows below the newest one move just above it, and every 
 keeps its order without any moving down; their embedding rows follow. A write whose
 version is above the tombstone's by more than the spread below stays above them, and a
 write the key had moved past before the delete (a later version came and went) is not
-brought back. A blacklist sweep's tombstone is not a delete: a write it caught stays
-under it.
+brought back. A blacklist sweep's tombstone is not a delete, and neither lift passes it: a
+write that did not read it starts over before its insert (`store.write_fence`), so its
+value is checked against the patterns again.
 
 memory.delete_version names a version, so a write after it stays whichever lands first.
 A plain write takes no key lock, so a delete_version can tombstone the key after the
 fence read and before the insert. Right after the insert, a row that sits under such a
-tombstone (one aimed at an older version) is written again above it.
+tombstone (one aimed at an older version, a delete's or a withdrawal's) is written again
+above it.
 
 A copy of the row the write replaces is passed over the same way, before the insert and
 after it. memory.apply's label and demotion and the other writes that carry a row's
@@ -116,7 +118,7 @@ def _kind(
 
 async def _committed_above(
     org: str, namespace: str, memory_rows: list[dict[str, Any]], ch: Any
-) -> dict[Key, list[tuple[int, bool, int, str]]] | None:
+) -> dict[Key, list[tuple[int, bool, int, str, bool]]] | None:
     """`versions_above` for the rows, or None (and a noted degradation) when it fails: the
     fence must not fail the write it guards."""
     import server.memory.store as memory_repo
@@ -134,7 +136,7 @@ async def _copy_hashes(
     namespace: str,
     by_key: dict[Key, list[dict[str, Any]]],
     replaced: dict[Key, MemoryRow | None],
-    committed: dict[Key, list[tuple[int, bool, int, str]]],
+    committed: dict[Key, list[tuple[int, bool, int, str, bool]]],
     ch: Any,
 ) -> Hashes | None:
     """`copy_hashes` of each version above a key's rows that holds the content hash of the
@@ -148,7 +150,7 @@ async def _copy_hashes(
             continue
         sha = hash_text(row.content_sha256)
         lowest = min(int(r["version"]) for r in by_key[key])
-        same = [v for v, _d, _t, s in committed.get(key, []) if v > lowest and s == sha]
+        same = [v for v, _d, _t, s, _w in committed.get(key, []) if v > lowest and s == sha]
         if same:
             wanted += [(*key, v) for v in (*same, int(row.version))]
     if not wanted:
@@ -224,7 +226,7 @@ async def lift_before_insert(
         lowest = min(int(r["version"]) for r in rows)
         above = [
             (v, _kind(key, v, d, sha, replaced[key], hashes))
-            for v, d, _t, sha in committed.get(key, [])
+            for v, d, _t, sha, _w in committed.get(key, [])
             if v > lowest
         ]
         kinds = {kind for _v, kind in above}
@@ -259,7 +261,9 @@ async def lift_after_insert(
     tombstones, each aimed at a version older than the rows, and copies of the live row
     they replace (`read`, by memory key; `_kind`), are written again just above the
     newest (their embedding rows too), and the rows given carry the new versions.
-    (memory_key, old version) → new, for each row written again."""
+    (memory_key, old version) → new, for each row written again. A key left
+    deleted has the embedding rows given, or those written again, retired: the deletion can
+    have read the key's vectors before they were in."""
     import server.memory.store as memory_repo
 
     committed = await _committed_above(org, namespace, memory_rows, ch)
@@ -268,6 +272,7 @@ async def lift_after_insert(
         return lifted
     by_key, replaced = _by_key(memory_rows, read)
     hashes = await _copy_hashes(org, namespace, by_key, replaced, committed, ch)
+    deleted: set[Key] = set()
     for key, rows in by_key.items():
         lowest = min(int(r["version"]) for r in rows)
         # The batch's own rows are in by now: the key's other versions decide.
@@ -275,9 +280,13 @@ async def lift_after_insert(
         above = [a for a in committed.get(key, []) if a[0] > lowest and a[0] not in own]
         if above and all(
             (d and 0 < t < lowest) or _kind(key, v, d, sha, replaced[key], hashes) == "copy"
-            for v, d, t, sha in above
+            for v, d, t, sha, _w in above
         ):
             _lift(rows, embedding_rows, above[0][0], lifted)
+        elif above and not above[0][3]:
+            deleted.add(key)
+    if left := [vec for vec in embedding_rows if _key(vec) in deleted]:
+        await memory_repo.retire_copies_under_unembedded_heads(left, ch=ch, sequential=True)
     if not lifted:
         return lifted
     moved = set(lifted.values())
@@ -290,4 +299,8 @@ async def lift_after_insert(
     ]
     if lifted_vectors:
         await memory_repo.insert_embedding_rows(lifted_vectors, ch=ch)
+        # A deletion of the lifted row can have read the key's vectors before these.
+        await memory_repo.retire_copies_under_unembedded_heads(
+            lifted_vectors, ch=ch, sequential=True
+        )
     return lifted

@@ -1,7 +1,7 @@
 """code.session_timeline through the Python SDK's `Agent` and `loom call`, which send '-'
 in whichever of session_id and run_id the caller leaves out: a session is read by its id
 and by its run's, a missing run's answer names no session, and only a body naming
-neither or both is refused."""
+neither or both is refused. `code.agent_sessions` lists a session that used only memory."""
 
 from __future__ import annotations
 
@@ -92,3 +92,36 @@ async def test_the_sdk_and_loom_call_read_a_session_by_its_id_and_by_its_runs(
         argv = [*filled(row, {"session": session_id, "run": run_id}), "--org", org]
         printed = await cli.run(argv)
         assert (printed["session_id"], printed["steps"]) == (session_id, by_id["steps"]), argv
+
+
+async def test_a_memory_only_session_is_listed_with_its_count(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A session that read one memory and no code is in the list of the repository its run
+    names, with that one memory counted."""
+    org = os.environ.get("LOOM_CODE_ORG") or pytest.skip("LOOM_CODE_ORG unset: no code repo")
+    ns = os.environ.get("LOOM_CODE_NAMESPACE") or pytest.skip("LOOM_CODE_NAMESPACE unset")
+    tag = uuid.uuid4().hex[:8]
+    memory_ns, session_id, key = f"mem-{tag}", f"sdk-mem-{tag}", f"fact/{tag}"
+    token = mint_test_token(
+        org=org, namespaces=[ns, memory_ns], roles=["admin", "writer"], subject=f"sdk-mem-{tag}"
+    )
+    async with Agent(
+        org=org, namespace=memory_ns, agent="sdk-mem", base_url=control_plane_url, api_key=token
+    ) as agent:
+        repos = (await agent.client.code.repos({"org": org}))["repos"]
+        repo = next((r for r in repos if r["namespace"] == ns), None)
+        if repo is None:
+            pytest.skip(f"the server lists no code namespace {ns!r}")
+        run = {"run_id": f"run-mem-{tag}", "session_id": session_id, "goal": "sdk"}
+        await agent.client.run.begin({**run, "repo": repo["repo"], "branch": repo["branch"]})
+        await agent.client.memory.set({"memory_key": key, "value": "The retry limit is five"})
+        await agent.client.memory.get({"memory_key": key}, session_id=session_id)
+
+        async def listed() -> dict[str, Any] | None:
+            out = await agent.client.code.agent_sessions({"namespace": ns})
+            return next((s for s in out["sessions"] if s["session_id"] == session_id), None)
+
+        row = await eventually(listed, max_wait=60.0, description="the session in the list")
+        assert (row["memories_served"], row["namespaces"], row["mcp_calls"]) == (1, [], 0)
+        assert row["own"] is True

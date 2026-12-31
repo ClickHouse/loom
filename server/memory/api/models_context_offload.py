@@ -14,18 +14,26 @@ it can fetch what this one parked (a working-memory block can name the key).
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Annotated
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
+from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import _Identity
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyChars
 
 MAX_CONTENT_CHARS = 8_000_000
 MAX_FETCH_CHARS = 64_000
 DEFAULT_FETCH_CHARS = 4_000
 DEFAULT_TTL_SECONDS = 7 * 86_400
+# The shortest and the longest time a blob stays fetchable, a minute and 90 days.
+MIN_TTL_SECONDS = 60  # not a setting: the generated wire schema holds it
+MAX_TTL_SECONDS = 90 * 86_400  # not a setting: the generated wire schema holds it
 
 
-class ContextOffloadInput(_Identity):
+class ContextOffloadInput(_Identity, PerItemInput, AudienceInput):
     # The text to park; larger than `LOOM_CONTEXT_OFFLOAD_MAX_BYTES` (UTF-8 bytes) is a 413.
     content: str = Field(min_length=1, max_length=MAX_CONTENT_CHARS)
     # Empty = content-addressed (`blob/<sha256 prefix>`): parking the same
@@ -37,10 +45,10 @@ class ContextOffloadInput(_Identity):
     # the first 200 characters, flattened. No LLM call is made.
     summary: str = Field(default="", max_length=2000)
     # How long the blob stays fetchable, in seconds (1 minute to 90 days).
-    ttl_seconds: int = Field(default=DEFAULT_TTL_SECONDS, ge=60, le=90 * 86_400)
+    ttl_seconds: int = Field(default=DEFAULT_TTL_SECONDS, ge=MIN_TTL_SECONDS, le=MAX_TTL_SECONDS)
 
 
-class ContextOffloadOutput(BaseModel):
+class ContextOffloadOutput(AudienceEcho):
     # The key to fetch the content by: the one given, or `blob/<sha256 prefix>`.
     blob_key: str
     # Size of the stored content in UTF-8 bytes.
@@ -55,10 +63,10 @@ class ContextOffloadOutput(BaseModel):
     # When the blob stops being fetchable.
     expires_at: datetime
     # Ready to stand in for the content in the transcript.
-    pointer: str
+    pointer: Annotated[str, CONTENT]
 
 
-class ContextFetchInput(_Identity):
+class ContextFetchInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # The key `context.offload` returned.
     blob_key: str = Field(min_length=1, max_length=200)
     # Character offset to start the slice at; with `pattern`, how many matches to skip.
@@ -74,7 +82,7 @@ class ContextFetchInput(_Identity):
     context_lines: int = Field(default=0, ge=0, le=10)
 
 
-class ContextFetchOutput(BaseModel):
+class ContextFetchOutput(AudienceEcho):
     # False when no live, unexpired blob has this key in the namespace.
     found: bool
     # Echo of the input `blob_key`.

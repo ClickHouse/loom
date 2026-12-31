@@ -17,7 +17,7 @@ import uuid
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import Any, Literal, Protocol, TypedDict, cast, get_args
+from typing import Any, Final, Literal, Protocol, TypedDict, cast, get_args
 
 from server.code.domain.index.repo_documents import BODY_MARKS_DEFAULT
 from server.code.domain.index.repo_documents import BodyMarks as BodyMarksOption
@@ -60,6 +60,17 @@ INTERRUPTED = "interrupted"
 CODE_ORDER: tuple[PartState, ...] = ("returned", "moved", "changed", "unresolved", "missing")
 SOURCE_ORDER: tuple[PartState, ...] = ("revised", "deleted", "gone")
 DECISION_ORDER: tuple[PartState, ...] = ("revised", "deleted", "gone")
+# how a decision change (`decision_links.ChangeKind`) reads as a part state
+DECISION_STATE: dict[str, PartState] = {
+    "superseded": "deleted",
+    "retired": "deleted",
+    "expired": "deleted",
+    "revised": "revised",
+    "outcome_recorded": "revised",
+}
+# The key prefix of a decision part whose decision holds no row: `erased:<i>`, `i` the
+# part's index in its mark, so keys stay unique and the open row and its episode agree.
+ERASED_KEY: Final = "erased:"
 _ORDER: dict[Cause, tuple[PartState, ...]] = {
     "code": CODE_ORDER,
     "source": SOURCE_ORDER,
@@ -149,6 +160,11 @@ class Close:
     format_only: bool = False
 
 
+# An episode's key, as `loom.document_marks` keys its versions: (org, namespace,
+# source_uri, cause, mark_id).
+EpisodeKey = tuple[str, str, str, str, str]
+
+
 @dataclass(frozen=True)
 class Mark:
     """One episode version, decoded from either mark table."""
@@ -200,6 +216,7 @@ class PartChange:
     repo_id: str = ""
     code_namespace: str = ""
     def_kind: str = ""
+    first_commit: str = ""  # code: the first commit that changed it, '' for `commit`
     # the version of the row the change was read from under the claim (the anchor row,
     # or for a write-path open the published document row)
     row_version: int = 0
@@ -294,7 +311,7 @@ def _new_part(c: PartChange, at: datetime) -> Part:
         anchored_commit=c.anchored_commit,
         state=c.state,
         change_kind=c.change_kind,
-        first_commit=c.commit,
+        first_commit=c.first_commit or c.commit,
         latest_commit=c.commit,
         latest_author=c.author,
         place=c.place,
@@ -361,14 +378,16 @@ def raise_parts(
     section_sha256: str,
     at: datetime,
     mark_id: str,
+    first_commit: str = "",
 ) -> Mark | None:
     """Open the section's mark (as `mark_id` when none is open) or advance it: a new part
     per new key, a known open part takes the new state, latest commit and place; a part
     whose code returned gets `returned_at` and stays open. Callers pass `changes` oldest
-    first. None when nothing changed."""
+    first. A mark opens at `first_commit`, '' for its first change's commit. None when
+    nothing changed."""
     current = mark if mark is not None and mark.open else None
     parts = list(current.parts) if current else []
-    first = current.first_commit if current else ""
+    first = current.first_commit if current else first_commit
     latest = current.latest_commit if current else ""
     author = current.latest_commit_author if current else ""
     changed = False
@@ -454,6 +473,27 @@ def close_parts(mark: Mark, keys: Collection[str], close: Close) -> Mark | None:
         changed_at=close.at,
         **closed,
     )
+
+
+def scrub_parts(parts: Sequence[Part], gone: Collection[str]) -> tuple[Part, ...]:
+    """`parts` with every part whose key is in `gone`, open or closed, keyed
+    `erased:<i>` (`i` its index) and every successor in `gone` blanked: what a mark keeps
+    of a decision that holds no row, so it stops naming its namespace and key."""
+    out: list[Part] = []
+    for i, p in enumerate(parts):
+        fields: dict[str, Any] = {}
+        if p["key"] in gone:
+            fields["key"] = f"{ERASED_KEY}{i}"
+        if p["successor"] and p["successor"] in gone:
+            fields["successor"] = ""
+        out.append(cast(Part, {**p, **fields}) if fields else p)
+    return tuple(out)
+
+
+def scrub_addresses(mark: Mark, gone: Collection[str]) -> Mark:
+    """`mark` with `scrub_parts` applied; the same mark when no part names `gone`."""
+    parts = scrub_parts(mark.parts, gone)
+    return mark if parts == mark.parts else replace(mark, parts=parts)
 
 
 def interrupted(mark: Mark) -> Mark:
@@ -652,9 +692,18 @@ def _labelled(p: Part, body_marks: BodyMarks) -> bool:
     )
 
 
+def worked(p: Part) -> bool:
+    """A decision part whose change is an outcome recorded as working."""
+    return p["change_kind"] == "outcome_recorded" and p["worked"] is True
+
+
 def demotes(mark: Mark, *, body_marks: BodyMarks) -> bool:
-    """An open part demotes the section, except a body change its repository labels."""
-    return any(p["state"] in DEMOTING and not _labelled(p, body_marks) for p in open_parts(mark))
+    """An open part demotes the section, except a body change its repository labels; a
+    decision mark whose open parts all record a working outcome does not demote."""
+    parts = open_parts(mark)
+    if mark.cause == "decision":
+        return bool(parts) and not all(worked(p) for p in parts)
+    return any(p["state"] in DEMOTING and not _labelled(p, body_marks) for p in parts)
 
 
 def sorts_last(mark: Mark, *, body_marks: BodyMarks) -> bool:

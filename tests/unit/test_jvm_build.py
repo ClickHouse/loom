@@ -1,8 +1,9 @@
 """jvm_build.py: a repository job shares one Maven local repository, mounts
 the whole checkout (a module build reads its parent pom), sees only an
 allowlist of the harness's environment, reaches the network inside the sandbox
-through the job's relay, and reports the merged compiler output when a build
-fails."""
+through the job's relay, and reports the merged output of a build, its last MiB, a
+failed one's with nothing after it, and for a build past its time limit one line that
+names the limit."""
 
 from __future__ import annotations
 
@@ -25,7 +26,9 @@ sys.modules[_SPEC.name] = _jvm_build
 _SPEC.loader.exec_module(_jvm_build)
 
 
-def _run(tmp_path: Path, *command: str, extra_env: dict[str, str] | None = None):
+def _run(
+    tmp_path: Path, *command: str, extra_env: dict[str, str] | None = None, timeout: str = "30"
+):
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     (checkout / ".git").mkdir()
@@ -50,8 +53,14 @@ def _run(tmp_path: Path, *command: str, extra_env: dict[str, str] | None = None)
             str(work),
             "--m2",
             str(work / "m2"),
+            "--gradle-home",
+            str(work / "gradle"),
+            "--sbt-dir",
+            str(work / "sbt"),
+            "--coursier",
+            str(work / "coursier"),
             "--timeout",
-            "30",
+            timeout,
             "--",
             *command,
         ],
@@ -96,10 +105,56 @@ def test_a_failed_build_reports_its_diagnostic(tmp_path: Path) -> None:
     assert "cannot resolve sibling artifact" in done.stderr
 
 
+def test_a_failed_build_reports_its_output_last(tmp_path: Path) -> None:
+    """A failed build's log is its output, whole when under a MiB, with no line of the
+    helper's after it, where the harness reads the cause."""
+    done = _run(
+        tmp_path,
+        sys.executable,
+        "-c",
+        "import sys\nfor n in range(3000): print(f'line {n}')\nprint('the cause'); sys.exit(1)",
+    )
+    assert done.returncode == 1
+    lines = done.stderr.splitlines()
+    assert lines[lines.index("line 0") :] == [*(f"line {n}" for n in range(3000)), "the cause"]
+
+
+def test_a_build_past_its_time_limit_ends_its_log_on_the_limit(tmp_path: Path) -> None:
+    """run_job kills a build past its timeout and keeps none of its output: the helper's
+    one line naming the limit is the log's last, which the harness reads as the cause."""
+    done = _run(tmp_path, sys.executable, "-c", "import time; time.sleep(30)", timeout="0.5")
+    assert done.returncode == 1
+    assert done.stderr.splitlines()[-1] == (
+        "jvm_build.py: the build ran past JVM_BUILD_TIMEOUT (0.5 s) and was stopped"
+    )
+
+
+def test_a_passed_build_prints_its_output(tmp_path: Path) -> None:
+    done = _run(tmp_path, sys.executable, "-c", "print('compiled')")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == ["compiled"]
+
+
+def test_build_env_passes_the_jvm_options() -> None:
+    """The heap and temporary directory the harness gives every JVM, and the root's own
+    org.gradle.jvmargs, reach the build; an inherited GRADLE_USER_HOME does not."""
+    environ = {
+        "SCIP_JAVA_OPTS": "-Xmx2048m -Djava.io.tmpdir=/w/rw/jtmp",
+        "JVM_TMP": "/w/rw/jtmp",
+        "JVM_HEAP_MB": "2048",
+        "JVM_GRADLE_JVMARGS": "-Xmx6g -XX:+UseParallelGC",
+        "LOOM_API_KEY": "secret",
+        "GRADLE_USER_HOME": "/srv/operator/gradle",
+    }
+    passed = ("SCIP_JAVA_OPTS", "JVM_TMP", "JVM_HEAP_MB", "JVM_GRADLE_JVMARGS")
+    assert _jvm_build.build_env(environ) == {name: environ[name] for name in passed}
+    assert _jvm_build.build_env({"JVM_TMP": ""}) == {}
+
+
 def _module_args(
-    tmp_path: Path, maven_opts: str, *extra: str, mounts: str = "writable", sandboxed: bool = True
+    tmp_path: Path, maven_opts: str, *extra: str, mounts: str = "writable"
 ) -> list[str]:
-    captured = _job(tmp_path, maven_opts, *extra, sandboxed=sandboxed)
+    captured = _job(tmp_path, maven_opts, *extra)
     return [str(p) for p in captured.get(mounts, [])]
 
 
@@ -143,6 +198,12 @@ def _job(tmp_path: Path, maven_opts: str, *extra: str, sandboxed: bool = True) -
                 str(work),
                 "--m2",
                 str(work / "m2"),
+                "--gradle-home",
+                str(work / "gradle"),
+                "--sbt-dir",
+                str(work / "sbt"),
+                "--coursier",
+                str(work / "coursier"),
                 *extra,
                 "--",
                 "true",
@@ -163,6 +224,26 @@ def test_the_operator_maven_cache_is_mounted_in_the_sandbox(tmp_path: Path) -> N
 def test_the_pass_cache_is_mounted_when_no_operator_override(tmp_path: Path) -> None:
     paths = _module_args(tmp_path, "")
     assert str(tmp_path / "work" / "m2") in paths
+
+
+@pytest.mark.parametrize("sandboxed", [True, False])
+def test_the_gradle_home_is_writable_and_the_builds_own(tmp_path: Path, sandboxed: bool) -> None:
+    """`--gradle-home` is mounted writable and is the build's GRADLE_USER_HOME, never the
+    one the harness inherited."""
+    with patch.dict("os.environ", {"GRADLE_USER_HOME": str(tmp_path / "operator")}):
+        job = _job(tmp_path, "", sandboxed=sandboxed)
+    gradle = tmp_path / "work" / "gradle"
+    assert gradle in job["writable"]
+    assert job["env"]["GRADLE_USER_HOME"] == str(gradle)
+
+
+def test_sbt_directories_are_writable_and_named_to_the_build(tmp_path: Path) -> None:
+    """sbt's boot, global and Ivy directories and the coursier cache are the pass's,
+    shared by every build: mounted writable, the cache named in COURSIER_CACHE."""
+    work = tmp_path / "work"
+    captured = _job(tmp_path, "")
+    assert {str(work / "sbt"), str(work / "coursier")} <= {str(p) for p in captured["writable"]}
+    assert captured["env"]["COURSIER_CACHE"] == str(work / "coursier")
 
 
 def test_the_repository_a_worktree_names_is_mounted_read_only(tmp_path: Path) -> None:
@@ -254,20 +335,11 @@ def test_in_sandbox_runs_jvm_env(tmp_path: Path) -> None:
 
 
 def test_unsandboxed_run_owns_no_home(tmp_path: Path) -> None:
-    """Without the sandbox HOME is the operator's: jvm_env.sh must never write there."""
+    """Without the sandbox HOME is the operator's: the build runs as given, not behind
+    jvm_env.sh, and owns no HOME, so nothing is written there."""
     job = _job(tmp_path, "", sandboxed=False)
     assert job["argv"] == ["true"]
     assert "JVM_OWN_HOME" not in job["env"]
-
-
-def test_only_a_sandboxed_build_is_given_the_relay_settings(tmp_path: Path) -> None:
-    """Outside the sandbox HOME is the operator's: the build runs as given and
-    nothing is written there."""
-    inside, outside = tmp_path / "inside", tmp_path / "outside"
-    inside.mkdir()
-    outside.mkdir()
-    assert _module_args(inside, "", mounts="argv") == _jvm_build.in_sandbox(["true"])
-    assert _module_args(outside, "", mounts="argv", sandboxed=False) == ["true"]
 
 
 @pytest.mark.skipif(
@@ -280,12 +352,10 @@ def test_a_sandboxed_maven_build_resolves_its_plugins_through_the_relay(tmp_path
     relay. A unit test reaches no network, so only CI's sandbox job runs it, where
     LOOM_TEST_REQUIRE_SANDBOX=1 makes a host without Maven or the sandbox a
     failure."""
-    from server.code.app.index import sandbox
-
     if shutil.which("mvn") is None:
         pytest.fail("needs Maven and a JDK")
-    if not sandbox.sandbox_available():
-        pytest.fail("the sandbox cannot run here")
+    # The build probes the sandbox itself: with LOOM_CODE_SANDBOX_REQUIRED set it exits 2
+    # on a host without one, and the assertion below prints why.
     project = tmp_path / "project"
     (project / "src" / "main" / "java" / "example").mkdir(parents=True)
     (project / "pom.xml").write_text(
@@ -299,7 +369,10 @@ def test_a_sandboxed_maven_build_resolves_its_plugins_through_the_relay(tmp_path
         "package example;\nclass App {}\n"
     )
     m2 = tmp_path / "m2"
-    m2.mkdir()  # the harness creates the pass's cache before any build
+    # The harness creates the pass's caches before any build: bwrap binds only a path
+    # that exists.
+    for cache in (m2, tmp_path / "gradle", tmp_path / "sbt", tmp_path / "coursier"):
+        cache.mkdir()
     passed = ("PATH", "HOME", "JAVA_HOME", "LANG")
     env = {name: os.environ[name] for name in passed if os.environ.get(name)}
     done = subprocess.run(
@@ -312,6 +385,12 @@ def test_a_sandboxed_maven_build_resolves_its_plugins_through_the_relay(tmp_path
             str(project),
             "--m2",
             str(m2),
+            "--gradle-home",
+            str(tmp_path / "gradle"),
+            "--sbt-dir",
+            str(tmp_path / "sbt"),
+            "--coursier",
+            str(tmp_path / "coursier"),
             "--timeout",
             "600",
             "--",
@@ -320,7 +399,7 @@ def test_a_sandboxed_maven_build_resolves_its_plugins_through_the_relay(tmp_path
             "-ntp",
             "compile",
         ],
-        env={**env, "LOOM_ENV_FILE": ""},
+        env={**env, "LOOM_ENV_FILE": "", "LOOM_CODE_SANDBOX_REQUIRED": "1"},
         capture_output=True,
         text=True,
         timeout=900,

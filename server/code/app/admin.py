@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-from functools import partial
 from typing import TYPE_CHECKING, Literal
 
 from server.code.api.models_ingest import (
@@ -24,6 +23,7 @@ from server.code.domain.index.state import CALIBRATION_SOURCE_KEY
 from server.code.store.index import CodeRepo
 from server.core.errors import NotFoundError, ValidationError, caller_text
 from server.core.paths import CODE_CALIBRATION_PROBES
+from server.llm.embedding_route import DEPLOYMENT_TEXT, Stored
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -38,12 +38,16 @@ MIN_NAMESPACE_PROBES = 20
 
 
 async def handle_code_reindex(input: CodeReindexInput) -> CodeReindexOutput:
-    """Operator repair: move the git watermark (e.g. back N commits after a
-    bad pass, or to a specific sha). The ingest worker re-walks from there;
-    all writes are idempotent upserts, so re-walking is always safe. A
-    namespace no repository entry indexes is refused: no ingest walks it. So is
-    an entry another Loom instance indexes (`INDEXED_ELSEWHERE`): no ingest of
-    this deployment walks it either."""
+    """Operator repair: move the git watermark (e.g. back N commits after a bad pass, or to
+    a specific sha). The ingest worker walks the commits after it, and a walked commit keeps
+    every live file a newer commit wrote (`newer_content`), so moving it back puts no older
+    content over those. A re-walked commit's PR pack is written again without the symbols of
+    those a later commit changed again (`loom code repack` rebuilds packs from the index),
+    and a file a re-walked commit changed and a later commit deleted is live again until the
+    walk reaches the delete. Moving it forward skips those commits' per-commit work (their
+    PR packs). A namespace no repository entry indexes is refused: no ingest walks it. So is
+    an entry another Loom instance indexes (`INDEXED_ELSEWHERE`): no ingest of this
+    deployment walks it either."""
     require_code_intel()
     org, ns = resolve_code_identity(input.org, input.namespace)
     if not input.git_head or len(input.git_head) != 40:
@@ -120,9 +124,13 @@ async def _namespace_probes(org: str, ns: str) -> Probes:
         [Unit(r["path"], r["context_text"]) for r in pool],
         size=size,
     )
-    clip = partial(clip_for_embedding, count_tokens=getattr(embedder, "_count_tokens", None))
-    probes.positives = [(q, clip(text)) for q, text in probes.positives]
-    probes.distractors = [(q, clip(text)) for q, text in probes.distractors]
+
+    async def clipped(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        texts = await clip_for_embedding([text for _, text in pairs], embedder)
+        return [(q, text) for (q, _), text in zip(pairs, texts, strict=True)]
+
+    probes.positives = await clipped(probes.positives)
+    probes.distractors = await clipped(probes.distractors)
     return probes
 
 
@@ -160,7 +168,9 @@ async def calibrate_namespace(org: str, ns: str) -> CodeCalibrateOutput:
     source: Literal["namespace", "fixture"] = "namespace"
     if len(probes.distractors) < MIN_NAMESPACE_PROBES:  # each comes with a positive
         probes, source = _fixture_probes(), "fixture"
-    calibration = await _probe(probes)
+    calibration = await _probe(
+        probes, Stored(org, ns) if source == "namespace" else DEPLOYMENT_TEXT
+    )
     # Distractors as close as most answers (near-identical docs, a weak embedder): no
     # abstain the namespace's own probes give keeps its hits, so it takes the fixed corpus's.
     if source == "namespace" and calibration.distractor_p90 >= calibration.question_fact_p75:
@@ -173,7 +183,7 @@ async def calibrate_namespace(org: str, ns: str) -> CodeCalibrateOutput:
             calibration.question_fact_p75,
         )
         probes, source = _fixture_probes(), "fixture"
-        calibration = await _probe(probes)
+        calibration = await _probe(probes, DEPLOYMENT_TEXT)
 
     await persist_namespace_calibration(org, ns, calibration)
     # A namespace whose first index has written no chunk stamp yet records `unstamped`, so
@@ -192,9 +202,10 @@ async def calibrate_namespace(org: str, ns: str) -> CodeCalibrateOutput:
     )
 
 
-async def _probe(probes: Probes) -> CalibrationResult:
-    """The embedder's calibration over `probes`; `ValidationError` when they are too few or
-    the embedder cannot be probed."""
+async def _probe(probes: Probes, corpus: Stored) -> CalibrationResult:
+    """The embedder's calibration over `probes`, stored where `corpus` names (the fixed
+    corpus is the deployment's); `ValidationError` when they are too few or the embedder
+    cannot be probed."""
     from server.memory.app.embedder_calibration import calibrate_embedder
 
     positives, distractors = probes.positives, probes.distractors
@@ -212,6 +223,7 @@ async def _probe(probes: Probes) -> CalibrationResult:
         question_fact_pairs=positives,
         paraphrase_pair_purpose="query_document",
         cap_at_answers=True,
+        corpus=corpus,
     )
     if calibration is None:
         raise ValidationError(

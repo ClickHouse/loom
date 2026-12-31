@@ -32,9 +32,9 @@ class _FakeCH:
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         subs = [params["sub"]] if params.get("sub") else list(params.get("subs") or [])
-        if "groupArray((namespace, rank))" in sql:
+        if "groupArray((namespace, rank, classes))" in sql:
             # The grant map the gate reads (`grant_cache`): alice writes hers.
-            grants = [(ns, 2) for ns in self._creator_grants] if "alice" in subs else []
+            grants = [(ns, 2, []) for ns in self._creator_grants] if "alice" in subs else []
             return [{"grants": grants, "spellings": subs}]
         if "service_accounts" in sql:
             if self._sa_row is None:

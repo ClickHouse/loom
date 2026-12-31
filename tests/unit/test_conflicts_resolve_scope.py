@@ -99,7 +99,9 @@ class _Table:
 @pytest.fixture
 def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
     from server.memory.store import conflicts as repo
+    from tests.unit.claims_fake import fake_key_locks
 
+    fake_key_locks(monkeypatch, wait_s=1.0)
     t = _Table(
         rows={
             T_OWN: {"namespace": "a", "key": "deploy_day", "conflict_with": [P_OWN, P_OWN2]},
@@ -131,17 +133,17 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
         *,
         namespace: str,
         retire: list[str],
-        activate: list[str],
+        survivors: dict[str, tuple[str, list[str]]],
         superseded_by: str = "",
         **_: Any,
     ) -> list[dict[str, Any]]:
         t.retired.extend(_in(namespace, retire))
-        t.activated.extend(_in(namespace, activate))
+        t.activated.extend(_in(namespace, list(survivors)))
         if retire:
             t.behind.append(superseded_by)
         return [{"memory_id": i} for i in _in(namespace, retire)]
 
-    async def _count(org: str, namespace: str, **_: Any) -> tuple[int, int]:
+    async def _count(org: str, namespace: str, **_: Any) -> tuple[int, int, int]:
         t.count_reads_consistent.append(sequential_reads_active())
         decided = {*t.retired, *t.activated}
         n = sum(
@@ -149,7 +151,7 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
             for i, r in t.rows.items()
             if r["namespace"] == namespace and "head" not in r and i not in decided
         )
-        return n, 0
+        return n, 0, n
 
     async def _allow(rows: list[dict[str, Any]], **_: Any) -> None:
         t.allowlisted.extend(rows)
@@ -172,6 +174,9 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
         return SimpleNamespace(
             memory_id=memory_id,
             memory_key=row["key"],
+            agent="a",
+            user_id="-",
+            session_id="-",
             namespace=row["namespace"],
             status="conflicted",
             conflict_with=row["conflict_with"],
@@ -182,6 +187,9 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
     async def _fleet_at(_ch: Any, migration: int) -> bool:
         return t.fleet >= migration
 
+    from tests.unit.memory_store import heads_from
+
+    monkeypatch.setattr("server.memory.store.heads_by_ids_for_write", heads_from(_get_by_id))
     monkeypatch.setattr("server.memory.store.get_by_id", _get_by_id)
     monkeypatch.setattr("server.auth.machines.fleet_at", _fleet_at)
     monkeypatch.setattr(definition_allow, "get_client", lambda: None)
@@ -356,7 +364,7 @@ async def test_a_resolve_answers_the_namespaces_conflicted_count_after_its_write
     out = await _resolve(T_OWN, "revise")
     assert out.resolved is True
     # T_OWN is active and its two peers superseded: T_MIXED is the one left in a.
-    assert out.total == 1
+    assert (out.total, out.open_conflicts) == (1, 1)
 
 
 async def test_the_count_after_a_resolve_reads_its_own_writes(
@@ -378,7 +386,7 @@ async def test_a_count_that_fails_after_the_writes_still_answers_the_applied_res
 
     monkeypatch.setattr(repo, "count_review", _count_fails)
     out = await _resolve(T_OWN, "revise")
-    assert out.resolved is True and out.total is None
+    assert out.resolved is True and out.total is None and out.open_conflicts is None
     assert table.retired == [P_OWN, P_OWN2] and table.activated == [T_OWN]
 
 
@@ -649,3 +657,45 @@ def test_the_allow_gate_names_its_migration_file() -> None:
     name = f"{definition_allow.ALLOW_MIGRATION}_conflict_allowlist_hashes.sql"
     assert (MIGRATIONS_DIR / name).is_file()
     assert "content_sha256_a" in (MIGRATIONS_DIR / name).read_text()
+
+
+async def test_a_resolve_names_a_row_carrying_a_removal_only_to_its_readers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The store's read by id notes every head a resolve reads: the audit row of the call,
+    which names the target and the peer by id, carries the label of one that carries a
+    removal, and one that names only a plain row carries none."""
+    import json
+
+    from server.core import request_work
+    from server.memory.store import reads
+    from server.observability.audit import audit_row
+
+    removal = "finance#0:default_label"
+
+    async def row_by_id(memory_id: str, **kw: Any) -> Any:
+        removed = [removal] if memory_id == P_OWN else []
+        return SimpleNamespace(
+            memory_id=memory_id, org="acme", namespace="a", reach_removed=removed
+        )
+
+    def stored(*ids: str) -> dict[str, Any]:
+        subject = {"memory_id": ids[0], "peer_id": ids[-1], "decision": "revise"}
+        return dict(
+            json.loads(audit_row("conflicts.resolve", "acme", "a", "x", subject)["subject"])
+        )
+
+    monkeypatch.setattr(reads, "_row_by_id", row_by_id)
+    body = ConflictsResolveInput(org="acme", namespace="a", memory_id=T_OWN, decision="revise")
+    with request_work.bind(request_work.RequestWork()):
+        assert await h._head(body, T_OWN) is not None
+        assert await h._head(body, P_OWN) is not None
+        named, plain = stored(T_OWN, P_OWN), stored(T_OWN)
+    label = {
+        "namespace": "a",
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": [removal],
+    }
+    assert named["row_labels"] == [label], named
+    assert "row_labels" not in plain, plain

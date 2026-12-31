@@ -1,0 +1,1 @@
+{"error": {"category": "dependency", "code": "ASSISTANT_UPSTREAM_FAILED", "message": "an assistant tool failed or was refused", "next_step": "A search or the model failed; try again in a minute.", "outcome": "error", "reason": "tool_failed", "retry_after_s": 5, "retryable": true, "status": 503}}

@@ -65,6 +65,14 @@ def test_meet_picks_fewest_total_hops_and_orients_edges_a_to_b() -> None:
     assert edges[0].co_occur == 3 and edges[1].co_occur == 2
 
 
+def test_an_edge_read_from_the_far_end_keeps_its_inverse_reading() -> None:
+    row = {**_row("acme", "alice", 2, "owned_by", "out"), "via_inverse": True}
+    edge = gp.row_edge({**row, "read_from": "owns", "relation_stored": "own"})
+    back = edge.reversed()
+    assert (back.entity_a, back.entity_b, back.direction) == ("alice", "acme", "in")
+    assert (back.via_inverse, back.read_from, back.relation_stored) == (True, "owns", "own")
+
+
 def test_meet_prefers_shorter_when_two_candidates() -> None:
     a = gp.Side(root="a")
     gp.absorb(a, [_row("a", "m1"), _row("a", "x")])
@@ -139,7 +147,7 @@ async def test_path_found_meeting_in_the_middle(monkeypatch: pytest.MonkeyPatch)
     (sql0, p0), (sql1, p1) = ch.calls
     assert p0["frontier"] == ["alice", "alices"]
     assert p1["frontier"] == ["retry storm", "retry storms"]
-    assert "(valid_to IS NULL OR valid_to >= now())" in sql0 and "as_of" not in p0
+    assert "(valid_to IS NULL OR valid_to > now())" in sql0 and "as_of" not in p0
     assert "toUInt32(sum(co_occur)) AS pair_co_occur" in sql0
     assert "HAVING pair_co_occur >= {min_co:UInt32}" in sql0
     assert "loom.entity_edges" in sql0 and "loom.entity_triples" not in sql0
@@ -210,11 +218,67 @@ async def test_as_of_and_typed_relations_mirror_traverse(monkeypatch: pytest.Mon
     sql, params = ch.calls[0]
     assert "loom.entity_triples" in sql and "loom.entity_edges" not in sql
     assert "valid_from IS NULL OR valid_from <= {as_of:DateTime}" in sql
-    assert "valid_to IS NULL OR valid_to >= {as_of:DateTime}" in sql
+    assert "valid_to IS NULL OR valid_to > {as_of:DateTime}" in sql
     assert params["as_of"] == as_of
     assert params["rels"] == ["work_at", "caus"]  # normalised like the write path
     assert out.found
     assert [(e.relation, e.direction) for e in out.edges] == [("work_at", "out"), ("caus", "in")]
+
+
+@pytest.mark.asyncio
+async def test_a_typed_path_reads_a_registered_inverse_and_serves_the_name_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a path over `owned_by` misses a fact stored as `owns`, or serves it under
+    # the stored verb or in the stored direction.
+    from types import SimpleNamespace
+
+    from server.identity.app import namespace_ontology
+    from server.identity.domain import relation_map
+    from server.identity.domain.relations import RelationDef
+    from server.memory.app import facts as facts_handlers
+
+    rmap = relation_map.build([RelationDef("owns", inverse="owned_by")])
+
+    async def snapshot(org: str, namespace: str) -> Any:
+        return SimpleNamespace(relation_map=rmap)
+
+    monkeypatch.setattr(namespace_ontology, "load_snapshot", snapshot)
+    ch = StubCH(
+        [
+            # `acme owns alice`, read from alice's end
+            [_row("alice", "acme", 1, "own", "in"), _row("alice", "bob", 1, "own_by", "out")],
+            [_row("retry storm", "acme", 1, "own_by", "out")],
+        ]
+    )
+    monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
+    out = await facts_handlers.handle_facts_path(_input(relations=["owned by"]))
+    assert ch.calls[0][1]["rels"] == ["own", "own_by"]
+    assert out.found
+    first, second = out.edges
+    assert (first.relation, first.direction, first.via_inverse) == ("owned_by", "out", True)
+    assert (first.read_from, first.relation_stored) == ("owns", "own")
+    assert (second.relation, second.direction, second.via_inverse) == ("owned_by", "in", False)
+    dumped = out.model_dump(mode="json")["edges"]
+    assert "via_inverse" not in dumped[1] and "read_from" not in dumped[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("labeled", [False, True])
+async def test_a_blank_relation_is_no_relation_to_the_path(
+    monkeypatch: pytest.MonkeyPatch, labeled: bool
+) -> None:
+    # Fails when a blank entry of `relations` makes the path typed with no relation to
+    # match (`relation IN []`), so the path is never found.
+    from server.memory.app import facts as facts_handlers
+
+    sent = []
+    for relations in ([], [" ", ""]):
+        ch = StubCH([])
+        monkeypatch.setattr(facts_handlers, "get_client", lambda ch=ch: ch)
+        await facts_handlers.handle_facts_path(_input(labeled=labeled, relations=relations))
+        sent.append(ch.calls[0])
+    assert sent[0] == sent[1]
 
 
 @pytest.mark.asyncio

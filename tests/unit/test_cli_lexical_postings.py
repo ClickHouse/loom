@@ -7,7 +7,8 @@ replaced by the kept database.
 A defect these fail on: a reset that deletes a posting or a chunk itself, one that
 writes another slot or more than one row, one accepted with no namespace or for a
 namespace that holds nothing, a statistics rebuild that asks for a reset, a second
-writer of the `terms_reset` slot, and a status that writes.
+writer of the `terms_reset` slot, a status that writes, and a command that builds the
+embedder, which refuses without its key, to read the served model's label.
 """
 
 from __future__ import annotations
@@ -16,13 +17,13 @@ import argparse
 import asyncio
 import re
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.cli import ops
 from server.core.vectors.index import domain as vi
+from server.core.vectors.index import pg_state
 from server.core.vectors.index import state as index_state
 from server.knowledge.domain import chunk_terms as terms
 from server.knowledge.store import chunk_terms as store
@@ -59,7 +60,7 @@ def _connected(monkeypatch: pytest.MonkeyPatch, ch: Any) -> list[dict[str, Any]]
         return asyncio.run(body(ch))
 
     monkeypatch.setattr(ops, "run_connected", run)
-    monkeypatch.setattr("server.embedding.get_embedder", lambda: SimpleNamespace(model_name="m"))
+    monkeypatch.setattr("server.embedding.embedder.served_model_label", lambda _name: "m")
     return declared
 
 
@@ -182,6 +183,45 @@ def test_status_prints_a_line_a_namespace_and_writes_nothing(
     assert ch.sent[-1][0] == store.POSTINGS and _written(ch) == []
 
 
+@pytest.mark.parametrize("command", ["lexical-postings-status", "lexical-postings-reset"])
+def test_both_commands_read_the_served_label_without_the_embedder_s_key(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """Neither command embeds: each reads the postings under the served model's label,
+    not its embedder, so each runs where building the embedder refuses for a missing
+    key."""
+    from server.embedding import embedder
+    from server.settings import settings
+
+    def refused() -> Any:
+        raise embedder.EmbedderKeyMissing("text-embedding-3-large", "openai", "no key")
+
+    read: list[str] = []
+
+    async def postings(_org: str, _namespace: str | None, *, model: str, ch: Any) -> list[Any]:
+        read.append(model)
+        return [{"namespace": "n"}]
+
+    async def request_terms_reset(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(embedder, "get_embedder", refused)
+    monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
+    monkeypatch.setattr(settings, "embedding_provider", "")
+    monkeypatch.setattr(ops, "run_connected", lambda body, **_declared: asyncio.run(body(None)))
+    monkeypatch.setattr(store, "postings", postings)
+    monkeypatch.setattr(store, "request_terms_reset", request_terms_reset)
+    monkeypatch.setattr(ops, "_postings_line", lambda org, row: f"{org}/{row['namespace']}")
+    run = {
+        "lexical-postings-status": ops._cmd_lexical_postings_status,
+        "lexical-postings-reset": ops._cmd_lexical_postings_reset,
+    }[command]
+    args = _args(command)
+    args.namespace = "n"
+    assert run(args) == 0
+    assert read == ["text-embedding-3-large"]
+
+
 def test_a_checked_namespace_prints_its_last_check() -> None:
     """Fails when the line of a checked namespace leaves out the check's time or
     counts, which say whether the last check had to repair anything."""
@@ -233,7 +273,9 @@ def test_only_the_reset_command_writes_the_reset_slot() -> None:
     one slot, its version is ClickHouse's clock, and `loom lexical-postings-reset` alone
     calls its writer. Fails on a second writer of the slot (a worker or a wire op that
     asks for a reset on its own), on a request that writes another slot of the table,
-    and on a copy of the statement outside the store module."""
+    and on a copy of the statement outside the store module. Under the Postgres authority
+    the slot has its own statement in core's Postgres module, with its slot a literal, and
+    only the store's reset request calls its writer."""
     sources = _sources()
     rendered = index_state.write_layered_sql("loom.chunk_vector_state", terms.TERMS_RESET)
     assert store.WRITE_TERMS_RESET == rendered
@@ -257,9 +299,25 @@ def test_only_the_reset_command_writes_the_reset_slot() -> None:
     assert body.index("def _cmd_lexical_postings_reset") < body.index("request_terms_reset(")
     assert body.index("request_terms_reset(") < body.index("def _add_lexical_postings_parsers")
     # No other module names the slot, and the store names it in one statement that writes.
+    # Core's Postgres module holds the same slot's statement for the Postgres authority.
     naming = {p for p, text in sources.items() if "TERMS_RESET" in text or "'terms_reset'" in text}
     assert naming == {
+        "server/core/vectors/index/pg_state.py",
         "server/knowledge/domain/chunk_terms.py",
         "server/knowledge/store/chunk_terms.py",
     }
     assert sources["server/knowledge/store/chunk_terms.py"].count("WRITE_TERMS_RESET") == 2
+    written = pg_state.WRITE_TERMS_RESET.split(" FROM ")[0]
+    assert f", '{terms.TERMS_RESET}', " in written
+    assert "clock_timestamp()" in pg_state.WRITE_TERMS_RESET
+    assert not any(f"'{slot}'" in written for slot in (*vi.SLOTS, terms.TERMS))
+    # Postgres's writer of the slot is called by the store's reset request alone.
+    reset = re.compile(r"(?<![\w.])(?:\w+\.)*write_terms_reset\(")
+    assert {
+        path
+        for path, text in sources.items()
+        if any(
+            reset.search(line) and not line.lstrip().startswith(("async def ", "def "))
+            for line in text.splitlines()
+        )
+    } == {"server/knowledge/store/chunk_terms.py"}

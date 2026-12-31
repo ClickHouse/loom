@@ -1,0 +1,25 @@
+{
+  "name": "list",
+  "arguments": {},
+  "result": {
+    "content": [],
+    "isError": false,
+    "structuredContent": {
+      "items": [
+        {
+          "id": "doc-0001",
+          "revision": "r1",
+          "modified": "2026-03-03T12:00:00+00:00",
+          "cursor": "e0:doc-0001"
+        },
+        {
+          "id": "doc-0002",
+          "revision": "r1",
+          "modified": "2026-03-04T12:00:00+00:00",
+          "cursor": "e0:doc-0002"
+        }
+      ],
+      "next": "e0:doc-0002"
+    }
+  }
+}

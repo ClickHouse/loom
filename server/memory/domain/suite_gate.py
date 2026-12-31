@@ -12,7 +12,13 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.memory.domain.proposal_review import row_field, row_identity, served_sha256
+from server.core.naming import is_shadow
+from server.memory.domain.proposal_review import (
+    other_name,
+    row_field,
+    row_identity,
+    served_sha256,
+)
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 
 # (org, namespace, memory_key, content hash): one content of one key.
@@ -25,7 +31,8 @@ SUITES_UNREAD = "the regression suites of the namespace could not be read; nothi
 @dataclass(frozen=True)
 class Check:
     """What a required suite says about one content of a key it covers: its current
-    revision, the state of the content under it and the deciding set's cases by outcome."""
+    revision, the state of the content under it and the deciding set's cases by outcome,
+    with those whose pinned evidence drifted."""
 
     suite: str
     revision: int
@@ -33,6 +40,7 @@ class Check:
     passed: int = 0
     failed: int = 0
     unavailable: int = 0
+    drifted: int = 0
 
 
 @dataclass(frozen=True)
@@ -71,6 +79,7 @@ class Held:
     content_sha256: str
     high: bool
     identity: tuple[str, ...]
+    drifted: int = 0
 
     def wire(self, *, narrowed: bool, value_carried: bool) -> dict[str, Any]:
         """The served entry. A narrowed request reads no state and no counts; the hash
@@ -82,7 +91,12 @@ class Held:
             "state": "" if narrowed else self.state,
         }
         if not narrowed:
-            out.update(passed=self.passed, failed=self.failed, unavailable=self.unavailable)
+            out.update(
+                passed=self.passed,
+                failed=self.failed,
+                unavailable=self.unavailable,
+                drifted=self.drifted,
+            )
         out["content_sha256"] = "" if self.high and not value_carried else self.content_sha256
         return out
 
@@ -158,7 +172,19 @@ def hold(pair: Pair, check: Check, *, high: bool, identity: tuple[str, ...]) -> 
         content_sha256=pair[3],
         high=high,
         identity=identity,
+        drifted=check.drifted,
     )
+
+
+def compared(row: Any, answer: SuiteAnswer) -> bool:
+    """Whether `held` compares `row` with its target's head too: a row of a derived shadow
+    the answer does not pass, whose text the target may serve already."""
+    if not (is_shadow(str(row_field(row, "namespace"))) and served(row)):
+        return False
+    try:
+        return verdict(_pair(row), answer) is not None
+    except Unanswered:
+        return True
 
 
 def held(
@@ -166,8 +192,10 @@ def held(
 ) -> tuple[list[Held], bool]:
     """The rows of `rows` a required suite holds, in batch order, and whether a
     candidate's pair is missing from the answer. `current` holds the heads read for the
-    rows' identity keys. A row that serves what its key serves now is never a candidate,
-    whatever the answer holds: a pin, a tag or a lock writes no new content."""
+    rows' identity keys and for the target's keys of `compared` ones. A row that serves what
+    its key serves now is never a candidate, whatever the answer holds: a pin, a tag or a
+    lock writes no new content, and neither does a row of a derived shadow that says what
+    the target serves."""
     heads = {row_identity(head): head for head in current.values() if head is not None}
     out: list[Held] = []
     unanswered = False
@@ -175,8 +203,9 @@ def held(
         if not served(row):
             continue
         pair = _pair(row)
-        head = heads.get(row_identity(row))
-        if served(head) and served_hash(head) == pair[3]:
+        key = row_identity(row)
+        beside = [heads.get(key), heads.get(other_name(key)) if is_shadow(key[1]) else None]
+        if any(served(head) and served_hash(head) == pair[3] for head in beside):
             continue
         try:
             check = verdict(pair, answer)
@@ -189,7 +218,7 @@ def held(
                     pair,
                     check,
                     high=str(row_field(row, "sensitivity") or "") == "high",
-                    identity=row_identity(row),
+                    identity=key,
                 )
             )
     return out, unanswered

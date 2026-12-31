@@ -24,6 +24,8 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { automaticPerItemSetting, automaticRead, NO_FIELD, opOfUrl } from "./automatic-reads.mjs";
+
 // --- bounds -------------------------------------------------------------------
 // The request bound comes from the round trip SessionStart measured against
 // this server (5× rtt, clamped to 3,000–8,000 ms; lib/hook-bounds.mjs), so a
@@ -33,15 +35,19 @@ import { fileURLToPath } from "node:url";
 // than that, and a shorter grace would kill a fire-and-forget post before it
 // left a slow link.
 import { DEFAULT_BOUND_MS, boundMs, rttCachePath } from "./hook-bounds.mjs";
-import { withoutUserInfo } from "./code-shunt.mjs";
+import { hostInLogin, identityParts, INVISIBLE_CLASS } from "./code-shunt.mjs";
+import { withoutTrailingSlashes } from "./end-strip.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { readStdinText } from "./hook-stdin.mjs";
-import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
+import { escaped, hostAnswer } from "./host-text.mjs";
+import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint, parseToolset } from "./mcp-endpoint.mjs";
 import { clientOf, entrypointHeaders, hookNameHeaders, promptHeaders } from "./prompt-context.mjs";
+import { pluginBuild } from "./server-version.mjs";
 import { normalizeToolName } from "./shell-command.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 // The send gate is imported, never looked up, so no request can leave before it exists.
-import { armSendGate, sendBlocked } from "./off-record-gate.mjs";
+import { armSendGate, holdProtected, sendBlocked } from "./off-record-gate.mjs";
+import { armProtection, envProtected, envRootName, keepFlag } from "./session-protection.mjs";
 import { lineHeaders, lineOf } from "./line-of-work.mjs";
 import { lineageOf } from "./session-lineage.mjs";
 import { typedText } from "./session-switches.mjs";
@@ -68,10 +74,11 @@ export function requestTimeoutMs() {
 }
 
 /** The hard exit grace for this process (ms): the request bound, unless
- *  LOOM_HOOK_EXIT_MS says otherwise. */
+ *  LOOM_HOOK_EXIT_MS is a positive number. An unusable value is no override,
+ *  so it never hides LOOM_HOOK_TIMEOUT_MS. */
 export function exitGraceMs() {
-  const env = process.env.LOOM_HOOK_EXIT_MS || process.env.LOOM_HOOK_TIMEOUT_MS;
-  return boundMs({ envValue: env, cache: readRttCache() }).ms;
+  const exit = boundMs({ envValue: process.env.LOOM_HOOK_EXIT_MS });
+  return exit.source === "env" ? exit.ms : requestTimeoutMs();
 }
 
 /** Record one measured round trip for `serverUrl` (SessionStart). */
@@ -122,7 +129,9 @@ export function envNumber(name, fallback, { min = -Infinity, max = Infinity, env
 // code index: the shunt, prompt pointers, the blast radius, the test gate and
 // their outcome reports. `ledger` is the session's own record, the run and
 // its usage counters. The install's mode picks the planes: `both` runs all
-// three, `memory` and `code` run that plane and the ledger.
+// three, `memory` and `code` run that plane and the ledger. The server's
+// listing follows `mode` in every part but `context`: on a toolset with a
+// `context` part the context tools stay in every mode.
 export const MODES = ["both", "memory", "code"];
 export const PLANES = ["memory", "code", "ledger"];
 
@@ -160,7 +169,7 @@ export function promptContextOn(env = process.env) {
 }
 
 /** A setting's word as written: trimmed and in lower case, "" when unset or blank. */
-const settingWord = (v) =>
+export const settingWord = (v) =>
   String(v ?? "")
     .trim()
     .toLowerCase();
@@ -195,14 +204,51 @@ function promptRecallValue(env) {
   return settingWord(env.LOOM_PROMPT_RECALL) || settingWord(env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL);
 }
 
-/** The prompt recall's mode, `first`, `on` or `off`: `first` when nothing is
- *  set, `on` for any word `envSwitch` reads as on, and `off` for every other
- *  value (`unknownRecallValue` names one that is no word of either kind). */
+/** The prompt recall's mode when nothing is set. */
+export const PROMPT_RECALL_DEFAULT = "first";
+// The modes named by their own word; the others are the words of every switch.
+const RECALL_WORDS = new Set(["first", "topic"]);
+
+/** The prompt recall's mode, `first`, `topic`, `on` or `off`:
+ *  PROMPT_RECALL_DEFAULT when nothing is set, `on` for any word `envSwitch`
+ *  reads as on, and `off` for every other value (`unknownRecallValue` names one
+ *  that is no word of either kind). */
 export function promptRecallMode(env = process.env) {
-  const v = promptRecallValue(env) || "first";
+  const v = promptRecallValue(env) || PROMPT_RECALL_DEFAULT;
   if (!promptContextOn(env)) return "off";
-  if (v === "first") return v;
+  if (RECALL_WORDS.has(v)) return v;
   return ON_WORDS.has(v) ? "on" : "off";
+}
+
+/** The error recall where nobody set it. */
+const ERROR_RECALL_DEFAULT = "off";
+
+/** What a failed shell command does (hooks/loom-error-recall.mjs) and which switch says so,
+ *  `{ mode, source }`. `on`: it is looked up once in memory. LOOM_ERROR_RECALL, else the
+ *  `error_recall` option: `on` for any word `envSwitch` reads as on, `off` for any other.
+ *  With neither set it follows ERROR_RECALL_DEFAULT, and is `off` with the prompt recall
+ *  off; with the prompt's context off it is `off` whatever is set. */
+export function errorRecallSetting(env = process.env) {
+  if (!promptContextOn(env)) return { mode: "off", source: "prompt_context is off" };
+  const variable = settingWord(env.LOOM_ERROR_RECALL);
+  const word = variable || settingWord(env.CLAUDE_PLUGIN_OPTION_ERROR_RECALL);
+  if (word)
+    return { mode: ON_WORDS.has(word) ? "on" : "off", source: variable ? "LOOM_ERROR_RECALL" : "plugin option" };
+  if (promptRecallMode(env) === "off") return { mode: "off", source: "prompt_recall is off" };
+  return { mode: ERROR_RECALL_DEFAULT, source: "default" };
+}
+
+/** The mode of errorRecallSetting. */
+export const errorRecallMode = (env = process.env) => errorRecallSetting(env).mode;
+
+/** Whether the agent is told the namespace's team vocabulary (lib/vocabulary.mjs), `on`
+ *  or `off`: LOOM_VOCABULARY, else the `vocabulary` option, else `vocabulary` in
+ *  ~/.loom/config.json, else the plugin's plugin-defaults.json (Codex has no plugin
+ *  options), else on; `off` with the prompt's context off. */
+export function vocabularyMode(env = process.env, config = loomConfig(), defaults = pluginDefaults()) {
+  if (!promptContextOn(env)) return "off";
+  const fromFile = envSwitch("vocabulary", envSwitch("vocabulary", true, defaults), config);
+  return envSwitch("LOOM_VOCABULARY", envSwitch("CLAUDE_PLUGIN_OPTION_VOCABULARY", fromFile, env), env) ? "on" : "off";
 }
 
 /** Whether the person asked for full session transcripts (`record_sessions`):
@@ -221,7 +267,7 @@ export function recordSessions(env = process.env, config = loomConfig()) {
  *  pasted into the wrong option is not shown whole. */
 export function unknownRecallValue(env = process.env) {
   const v = promptRecallValue(env);
-  return !v || v === "first" || ON_WORDS.has(v) || OFF_WORDS.has(v) ? "" : v.slice(0, 24);
+  return !v || RECALL_WORDS.has(v) || ON_WORDS.has(v) || OFF_WORDS.has(v) ? "" : v.slice(0, 24);
 }
 
 // --- the test gate -------------------------------------------------------------
@@ -328,12 +374,12 @@ function tokenFileToken() {
   }
 }
 
-/** The Loom bearer token and the lookup that supplied it (`kind`: "env",
- *  "agent", "option", "config", "file", or "" for none), in this order: env,
- *  an agent's exchanged token, the install option, the file
+/** The first token the sources hold and the lookup that supplied it (`kind`:
+ *  "env", "agent", "option", "config", "file", or "" for none), in this order:
+ *  env, an agent's exchanged token, the install option, the file
  *  LOOM_API_KEY_FILE names, ~/.loom/config.json, and with that variable
  *  unset ~/.loom/token. */
-export function tokenLookup() {
+function foundToken() {
   const fromEnv = (process.env.LOOM_API_KEY || "").trim();
   if (fromEnv) return { token: fromEnv, kind: "env" };
   // An agent signs in as itself or not at all: never as a credential a person left here.
@@ -354,6 +400,31 @@ export function tokenLookup() {
   return { token: fromFile, kind: fromFile ? "file" : "" };
 }
 
+// Whether this process has written a refusal line to standard error.
+let _refusalWritten = false;
+
+/** The Loom bearer token and the lookup that supplied it: `{ token, kind }`
+ *  for the first source that holds one (`foundToken`), `kind` "" for none.
+ *  That source decides: a token a header cannot carry (`tokenRefusal`) is
+ *  answered as `{ token: "", kind, refusal }`, and no later source stands in.
+ *  The refusal line goes to standard error once a process. A host's process
+ *  (markHostProcess) writes nothing: its standard error is the host's own
+ *  screen and its lookup runs at every tool call. */
+export function tokenLookup() {
+  const found = foundToken();
+  const refusal = tokenRefusal(found.token, found.kind);
+  if (!refusal) return found;
+  if (!_hostProcess && !_refusalWritten) {
+    _refusalWritten = true;
+    try {
+      process.stderr.write(`${refusal}\n`);
+    } catch {
+      // nowhere to say it: the caller still gets the refusal
+    }
+  }
+  return { token: "", kind: found.kind, refusal };
+}
+
 export function resolveToken() {
   return tokenLookup().token;
 }
@@ -363,6 +434,22 @@ export function tokenSourceName(kind) {
   if (kind === "config") return loomConfigPath();
   if (kind === "file") return loomTokenPath();
   return { env: "LOOM_API_KEY", agent: "the workload-token exchange", option: "the plugin's install option" }[kind];
+}
+
+// What a line shows escaped in the path of a source: the control characters,
+// the two line separators and the characters that render as nothing.
+const NOT_SHOWN = new RegExp(`[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029${INVISIBLE_CLASS}]`, "gu");
+
+/** The line that refuses `token`, which the lookup `kind` found, as a header
+ *  value: it names the source and holds no part of the token. "" for a token
+ *  whose every character is U+0020 to U+007E, and for no token. Nothing is
+ *  stripped here: a lookup answers a token without the white space at its
+ *  ends. A character in the path of a source that is a control or renders as
+ *  nothing is written escaped. */
+export function tokenRefusal(token, kind) {
+  if (/^[\x20-\x7e]*$/.test(String(token || ""))) return "";
+  const source = String(tokenSourceName(kind)).replace(NOT_SHOWN, escaped);
+  return `Loom: the token from ${source} must be printable ASCII: it holds a line break or another character outside printable ASCII`;
 }
 
 // --- an agent with no Loom token of its own ------------------------------------
@@ -540,9 +627,15 @@ export function resolveCodeRepo(env = process.env) {
 
 /** A base URL as the hooks compare and send it: trimmed, no trailing slash. */
 export function normalizeUrl(url) {
-  return String(url || "")
-    .trim()
-    .replace(/\/+$/, "");
+  return withoutTrailingSlashes(String(url || "").trim());
+}
+
+/** The listing this install's MCP entry mounts, as its requests name it
+ *  (`x-loom-toolset`): the owned Claude Code endpoint's toolset, else LOOM_TOOLSET
+ *  read as the server reads a toolset; none when unknown. A ledger label, never a grant. */
+export function toolsetHeaders(env = process.env) {
+  const toolset = claudeEntryInUse(env) ? claudeEndpointOrNull(env)?.toolset : parseToolset(env.LOOM_TOOLSET);
+  return toolset ? { "x-loom-toolset": toolset } : {};
 }
 
 /** Whether this process belongs to Claude Code's configured plugin entry. */
@@ -644,24 +737,22 @@ export function resolveProject(cwd, { top } = {}) {
 // and the readers can scope on it. The normalisation folds every URL shape of
 // one repository onto one string: scheme, user, `.git`, trailing slash and
 // case are dropped; ssh `host:owner/name` and https `host/owner/name` agree.
-// The remote is read without the user info of a URL (`withoutUserInfo`): the
-// string the id is a digest of, the slug and `host/owner/name` hold none.
+// The remote is reduced by the server's rule for a reference (`identityParts`
+// in lib/code-shunt.mjs): read without the user info of a URL, and with no
+// identity when it is a path on the machine or a part of its reduction holds
+// an `@`, a `?` or a `#`, written or percent-encoded, or a `\`. The string the
+// id is a digest of, the slug and `host/owner/name` hold none of them, so the
+// id is the one the server derives from the same remote.
 
-/** {id, slug, canonical} for a git remote URL read without its user info, or
- *  null when it has no host/owner/name. */
+/** {id, slug, canonical} for a git remote URL read as a repository reference:
+ *  `host/owner/name`, the first three of its `identityParts`, and the id, 10
+ *  hex of sha256 over that text. null when the remote has no repository
+ *  identity, names no host/owner/name, is longer than a reference may be, or
+ *  holds a `/` or a square bracket, written or percent-encoded, in the text
+ *  before its host (`hostInLogin`): git reads its host by them. */
 export function repoIdentity(remoteUrl) {
-  let u = withoutUserInfo(remoteUrl);
-  if (!u) return null;
-  u = u.replace(/^[a-z+]+:\/\//i, ""); // https://, ssh://, git+ssh://
-  u = u.replace(/^[^@/]+@/, ""); // git@ / user@
-  u = u.replace(/:(\d+)?\//, "/"); // host:port/ → host/ ; host:owner → host/owner
-  u = u.replace(/:/, "/");
-  u = u
-    .replace(/\/+$/, "")
-    .replace(/\.git$/i, "")
-    .replace(/\/+$/, "")
-    .toLowerCase();
-  const parts = u.split("/").filter(Boolean);
+  if (hostInLogin(remoteUrl)) return null;
+  const parts = identityParts(remoteUrl);
   if (parts.length < 3) return null;
   const canonical = parts.slice(0, 3).join("/");
   const id = createHash("sha256").update(canonical).digest("hex").slice(0, 10);
@@ -837,7 +928,9 @@ export function resolveRemote(cwd, opts = {}) {
  *  remote over `origin`, so a fork and an upstream checkout tag their
  *  memories with one `repo:<id>`; else the first remote, so a checkout that
  *  names its remotes otherwise has an identity whether or not an index match
- *  is cached. `timeoutMs` bounds each git read (`git`'s default when
+ *  is cached. A remote whose text before its host holds a `/` or a square
+ *  bracket names no repository (`repoIdentity`), and no other remote is read
+ *  in its place. `timeoutMs` bounds each git read (`git`'s default when
  *  unset). */
 export function checkoutRemote(cwd, { tmp = tmpdir(), top, timeoutMs } = {}) {
   const dir = dirOf(cwd);
@@ -864,7 +957,9 @@ export function resolveRelDir(cwd, { top } = {}) {
  *
  * LOOM_PROJECT_SCOPE:
  *   "tag"       (default) — one shared namespace, project carried as a tag.
- *   "namespace" — project basename becomes the namespace itself.
+ *   "namespace" — LOOM_PROJECT_NAME as given, else the project folder's
+ *                 name as a namespace name takes it (`projectNamespace`), is
+ *                 the namespace itself.
  *
  * `repo` ({id, slug} from the remote, or null) and `relDir` ride along in
  * both modes; the `repo:<id>` tag joins the project tag in tag mode. `top`:
@@ -898,21 +993,44 @@ function scopeFor(cwd, top = gitToplevel(cwd)) {
   const mode = (process.env.LOOM_PROJECT_SCOPE || "tag").trim();
   // Identity defaults derive from the token's own claims, so a user only
   // needs a token — no LOOM_ORG / LOOM_NAMESPACE to export. Explicit env
-  // still wins. A wildcard ('*') namespace claim is skipped (not a real
-  // workspace) so we fall back to the 'coding' default.
+  // still wins. The namespace is where the server saves the token's calls
+  // that name none: its `saves_to` claim, else its first namespace that is
+  // not the wildcard ('*'), else the 'coding' default.
   const claims = decodeTokenClaims(resolveToken());
-  const claimNs = Array.isArray(claims.namespaces) ? claims.namespaces.find((n) => n && n !== "*") : "";
+  const claimNs = typeof claims.saves_to === "string" ? claims.saves_to : "";
+  const firstNs = Array.isArray(claims.namespaces) ? claims.namespaces.find((n) => n && n !== "*") : "";
   // An agent's identity is its own token's: never the scope a person saved here.
   const cfg = agentMode() ? {} : loomConfig();
-  const org = (process.env.LOOM_ORG || String(cfg.org || "") || claims.org || "default").trim();
-  const agent = (process.env.LOOM_AGENT || String(cfg.agent || "") || hookClient()).trim();
-  const baseNs = (process.env.LOOM_NAMESPACE || String(cfg.namespace || "") || claimNs || "coding").trim();
+  // The first source with a value: a blank one is unset (the doctor's intended_namespace).
+  const first = (...values) => values.map((v) => String(v || "").trim()).find(Boolean) || "";
+  const env = process.env;
+  const org = first(env.LOOM_ORG, cfg.org, claims.org, "default");
+  const agent = first(env.LOOM_AGENT, cfg.agent, hookClient());
+  const baseNs = first(env.LOOM_NAMESPACE, cfg.namespace, claimNs, firstNs, "coding");
   if (mode === "namespace") {
-    return { org, namespace: project, agent, project, repo, relDir, tags: repo ? [`repo:${repo.id}`] : [] };
+    // A name the user gives is theirs: the server keeps writing to one already in use.
+    const namespace = first(env.LOOM_PROJECT_NAME) || projectNamespace(project);
+    return { org, namespace, agent, project, repo, relDir, tags: repo ? [`repo:${repo.id}`] : [] };
   }
   const tags = [`project:${project}`];
   if (repo) tags.push(`repo:${repo.id}`);
   return { org, namespace: baseNs, agent, project, repo, relDir, tags };
+}
+
+/** The namespace LOOM_PROJECT_SCOPE=namespace writes to from a project folder's name:
+ *  its lowercase ASCII letters and digits, every other run one hyphen, trimmed of hyphens
+ *  and cut to 128 (`slugify` in server/core/naming.py), so "My_App" writes to `my-app`;
+ *  with nothing left, `p-` and 10 hex digits of its sha256, so two such names do not
+ *  share one namespace (`project_namespace` in server/cli/_ingest_off_record.py). The
+ *  server starts a namespace only under such a name. */
+export function projectNamespace(folder) {
+  const name = String(folder || "");
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 128);
+  return slug || `p-${createHash("sha256").update(name).digest("hex").slice(0, 10)}`;
 }
 
 const _RUN_PREFIX = { "claude-code": "cc", codex: "cx" };
@@ -1106,6 +1224,33 @@ const _hookScript = new AsyncLocalStorage();
 // Set in asHookScript: the requests serve no hook call.
 const _noCall = new AsyncLocalStorage();
 const hookCall = () => (_noCall.getStore() ? NO_CALL : _hookCall);
+// Set by the MCP headers helper, which the host runs for the agent's connection.
+let _hostRun = false;
+// Set by a bin/ script a hook starts for its session (SessionStart's offer refresh).
+let _hookRun = false;
+// Whether this process serves a session's hooks, whose sends the session rule
+// holds: a process started from hooks/ (a hook, a flusher), one that read a
+// hook's payload, a hook script its host runs in its own process, or a bin/
+// script a hook starts.
+const servesHooks = () =>
+  Boolean(_hookCall.payload || _hookScript.getStore() || _hookRun || Object.keys(_hookEntryHeaders).length);
+// Whether this process's requests are made without the agent choosing them: one
+// that serves a session's hooks, or the MCP headers helper. A script the agent
+// runs from its shell is neither (lib/automatic-reads.mjs).
+const automaticCall = () => _hostRun || servesHooks();
+
+/** Marks the MCP headers helper's requests as the plugin's own. The session rule
+ *  does not hold them: its lookup serves the agent's connection, whose calls go
+ *  on in a flagged session. */
+export function hostRunsThisProcess() {
+  _hostRun = true;
+}
+
+/** Marks the requests of a bin/ script a hook starts for its session as the
+ *  plugin's own, held by the session rule as the hook's are. */
+export function hookRunsThisProcess() {
+  _hookRun = true;
+}
 // Each payload's checkout and line of work, by its session and directory: the
 // checkout (checkoutAt) is looked up when the hook or a request first needs
 // it, and the line on the first request, so a hook that sends nothing runs no
@@ -1168,6 +1313,14 @@ function hookLineHeaders() {
   }
 }
 
+/** The headers a request of the running hook call carries beside its own: the
+ *  call's attribution, the hook script's name and the line of work's. A write kept
+ *  to go again from another process (lib/held-writes.mjs) is sent with them, so it
+ *  reads as the call that made it. */
+export function hookCallHeaders() {
+  return { ...hookCall().headers, ...hookNameHeaders(_hookScript.getStore()), ...hookLineHeaders() };
+}
+
 // --- transport ----------------------------------------------------------------
 // Every request the plugin makes goes through requestJson: one bound, one
 // header set, one error shape. Endpoint validation can throw before requestJson.
@@ -1215,32 +1368,57 @@ export function httpFetch(url, { method = "GET", headers = {}, body, signal } = 
   });
 }
 
+/** The code of a failed request: a system error's, its cause's, the first of
+ *  an AggregateError's, "TIMEOUT" for an abort by the bound, else "". The
+ *  abort's DOMException has a numeric `code`, so only a string code counts. */
+function failureCode(e) {
+  for (const c of [e?.code, e?.cause?.code, e?.errors?.[0]?.code]) if (typeof c === "string" && c) return c;
+  return e?.name === "TimeoutError" || e?.name === "AbortError" ? "TIMEOUT" : "";
+}
+
 /**
- * One bounded JSON request: `{ status, body, error }`, status 0 when no
- * response arrived (refused, reset, timed out); body null when the response
- * was not JSON. The bound covers reading the body too.
+ * One bounded JSON request: `{ status, body, error, code }`, status 0 when no
+ * response arrived (refused, reset, timed out), with `error` and `code`
+ * (failureCode) saying why; body null when the response was not JSON. The
+ * bound covers reading the body too.
  */
 export async function requestJson(
   url,
   { method = "POST", body, token = "", timeoutMs = requestTimeoutMs(), headers = {}, fetchImpl = httpFetch } = {},
 ) {
+  const automatic = automaticCall();
+  const held = servesHooks();
+  // The hook call this request serves, as it starts: a host's process may attribute
+  // another before the answer arrives.
+  const call = hookCall();
+  // A session the session rule flagged since this process armed its gate, here
+  // or in another process of the session, sends only its ledger mark from now on.
+  if (held && envProtected()) holdProtected();
   // A session off the record sends only its ledger mark (lib/off-record-gate.mjs).
   const blocked = sendBlocked(url, body);
   if (blocked) return blocked;
+  // A read made on the client's own asks for per-item content as its setting says.
+  const asked = automatic
+    ? automaticRead(opOfUrl(url), body, automaticPerItemSetting(process.env, loomConfig()).value)
+    : { body, headers: {} };
   // Only past the gate: a blocked request spawns no git for its line.
   const line = hookLineHeaders();
+  const build = pluginBuild();
   try {
     const res = await fetchImpl(url, {
       method,
       headers: {
         ...(body === undefined ? {} : { "content-type": "application/json" }),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
-        ...hookCall().headers,
+        ...(build ? { "x-loom-sdk": build } : {}),
+        ...call.headers,
+        ...toolsetHeaders(),
+        ...asked.headers,
         ...hookNameHeaders(_hookScript.getStore()),
         ...line,
         ...headers,
       },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(asked.body === undefined ? {} : { body: JSON.stringify(asked.body) }),
       signal: AbortSignal.timeout(timeoutMs),
     });
     let parsed = null;
@@ -1249,12 +1427,34 @@ export async function requestJson(
     } catch {
       /* an error body may not be JSON */
     }
+    // An answer that served per-item content flags the session before its caller
+    // reads it: in an automatic process, which holds its sends from then on where it
+    // serves the session's hooks, and in a script the agent runs from a shell that
+    // names the session's root, whose output the transcript keeps. One whose flag
+    // could not be kept is withheld, as an answer whose outcome is unknown: the
+    // server did the work. A hook's request to an op that answers no content (NO_FIELD)
+    // flags nothing: the server marks its answer for the documents it checked to label
+    // the write or count the rows, and serves none of them.
+    const servesNone = automatic && NO_FIELD.has(opOfUrl(url));
+    if (parsed?.mirrored === true && !servesNone && (automatic || envRootName())) {
+      const kept = keepFlag(call.payload);
+      if (held) holdProtected();
+      if (!kept)
+        return { status: 0, body: null, error: "the session rule's flag could not be kept", code: "PROTECTION_UNKEPT" };
+    }
     return { status: res.status, body: parsed };
   } catch (e) {
     // A host whose every address refused fails with an error that has no message: its causes are in `errors`.
     const cause = e?.message || e?.errors?.map((one) => one.message).join(", ");
-    return { status: 0, body: null, error: String(cause || e) };
+    return { status: 0, body: null, error: String(cause || e), code: failureCode(e) };
   }
+}
+
+/** The session rule (armProtection in lib/session-protection.mjs) for a hook that
+ *  reads its payload without attributeHook (the launcher of hooks/loom-record.mjs),
+ *  holding this process's sends where a flag could not be kept. */
+export function applySessionRule(payload) {
+  if (armProtection(payload, { hostProcess: _hostProcess })) holdProtected();
 }
 
 /** The op's URL on `serverUrl`, else on the hooks' server. Under Claude Code's
@@ -1268,15 +1468,17 @@ function opUrl(opName, serverUrl) {
 
 /**
  * POST a wire op and RETURN IMMEDIATELY: the request is detached, bounded by
- * requestTimeoutMs() (or a tighter `timeoutMs`), and its outcome ignored. A
- * capture hook never awaits it; its unref'd exit timer (scheduleExit) keeps
- * a slow socket from holding the host.
+ * requestTimeoutMs() (or a tighter `timeoutMs`). A capture hook never awaits
+ * it; its unref'd exit timer (scheduleExit) keeps a slow socket from holding
+ * the host. Returns the request's answer as requestJson gives it, a promise
+ * that never rejects, for a hook that reads a refusal if it comes before the
+ * exit; undefined with no credential.
  */
 export function postFireAndForget(opName, body, { token, serverUrl, timeoutMs } = {}) {
   const bearer = token || resolveToken();
-  if (!bearer) return; // no credential: do nothing
+  if (!bearer) return undefined; // no credential: do nothing
   const bound = Math.min(Number(timeoutMs) > 0 ? Number(timeoutMs) : requestTimeoutMs(), requestTimeoutMs());
-  void requestJson(opUrl(opName, serverUrl), {
+  return requestJson(opUrl(opName, serverUrl), {
     body,
     token: bearer,
     timeoutMs: bound,
@@ -1290,15 +1492,25 @@ export function postFireAndForget(opName, body, { token, serverUrl, timeoutMs } 
  * exceed the default for a caller that runs rarely (the repository lookup).
  */
 export async function postBounded(opName, body, opts = {}) {
-  const res = await postBoundedResult(opName, body, opts);
-  return res.status >= 200 && res.status < 300 && res.body && typeof res.body === "object" ? res.body : null;
+  return okBody(await postBoundedResult(opName, body, opts));
 }
 
-/** postBounded's answer with its status: 0 for no token, a timeout or a network error.
- *  `headers` are added to this one request (repoHeader). */
+/** The body of postBoundedResult's answer `res` when it is a 2xx object, else null. */
+export function okBody(res) {
+  return res && res.status >= 200 && res.status < 300 && res.body && typeof res.body === "object" ? res.body : null;
+}
+
+/** Whether postBoundedResult's answer `res` refuses the request's token for good: unknown,
+ *  expired or revoked (401), or without the op's role (403). A 403 whose grant or
+ *  namespace check could not read its store says `retryable`: the same request can pass
+ *  once the store answers. */
+export const refusedToken = (res) => res.status === 401 || (res.status === 403 && res.body?.detail?.retryable !== true);
+
+/** postBounded's answer with its status: 0 for no token (code NO_TOKEN), a
+ *  timeout or a network error. `headers` are added to this one request (repoHeader). */
 export async function postBoundedResult(opName, body, { token, serverUrl, timeoutMs, headers } = {}) {
   const bearer = token || resolveToken();
-  if (!bearer) return { status: 0, body: null };
+  if (!bearer) return { status: 0, body: null, code: "NO_TOKEN" };
   const bound = Number(timeoutMs) > 0 ? Number(timeoutMs) : requestTimeoutMs();
   return requestJson(opUrl(opName, serverUrl), { body, token: bearer, timeoutMs: bound, headers });
 }
@@ -1308,14 +1520,40 @@ export async function postBoundedResult(opName, body, { token, serverUrl, timeou
 // Best effort, not a guarantee: common credential shapes only. A secret in
 // another shape still reaches the server, whose blacklist and sensitivity
 // sweep are the next line. Every open-ended run is bounded ({0,64} and the
-// like): an unbounded one retried from each start is quadratic on a long
-// tool output.
+// like), or ends its pattern: an unbounded run with more to match after it,
+// retried from each start, is quadratic on a long tool output, while a last
+// one, once entered, reads to its end and the next search starts past it.
 const PRIVATE_KEY_RE = /-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
 const TOKEN_SHAPES_RE =
-  /\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[abeprs]-[A-Za-z0-9-]{10,}|sk-(?:ant|proj)-[\w-]{20,}|glpat-[\w-]{20,})\b/g;
+  /\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}|github_pat_\w{20,}|(?:xox[abeoprs]-|xapp-|xoxe\.xox[bp]-)[A-Za-z0-9-]{10,}|sk-(?:ant|proj)-[\w-]{20,}|glpat-[\w-]{20,})\b/g;
+const SECRET_NAME = String.raw`(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key|access[_-]?key|private[_-]?key)\b`;
 // `password=…`, `"api_key": "…"`, `AWS_SECRET_ACCESS_KEY=…`: the name stays, the value goes.
-const SECRET_ASSIGNMENT_RE =
-  /\b([\w.-]{0,64}?(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key|access[_-]?key|private[_-]?key)\b["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s"'\\,;}]+)/gi;
+const SECRET_ASSIGNMENT_RE = new RegExp(
+  String.raw`\b([\w.-]{0,64}?${SECRET_NAME}["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s"'\\,;}]+)`,
+  "gi",
+);
+// A database client's password on its command line (`mysql -p…`, `mongosh -p …`,
+// `redis-cli -a …`) or in its environment (`PGPASSWORD=…`): the flag or name and a quote
+// stay, the value goes, to its end.
+const PASSWORD_ARGUMENT_RE =
+  /((?:\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n]{0,256}?[ \t](?:-p|--pass(?:word)?=)|\b(?:clickhouse-client|mongosh)\b[^\n]{0,256}?[ \t]--password(?:=|[ \t]{1,8})|\bmongosh\b[^\n]{0,256}?[ \t]-p[ \t]{0,8}|\bredis-cli\b[^\n]{0,256}?[ \t](?:-a|--pass)[ \t]{1,8}|\b[A-Z][A-Z0-9_]{0,63}(?:PASSWORD|PASSWD|_PWD)=)["']?)(?![$<{%\[-])[^\s"']{6,}/g;
+// A link's signature (`&sig=…`, `?X-…-Signature=…`) or the token that grants access by
+// itself (`?token=…`, `&key=…`), a value with a digit and a letter, to its end: the
+// parameter stays, the value goes.
+const SIGNED_LINK_RE =
+  /([?&](?:(?:[a-z0-9]{1,16}-){0,3}signature|sig)=)(?=[A-Za-z0-9%/+=_.-]{0,511}?\d)(?=[A-Za-z0-9%/+=_.-]{0,511}?[A-Za-z])[A-Za-z0-9%/+=_.-]{16,}/gi;
+const CAPABILITY_URL_RE =
+  /([?&](?:access_token|private_token|token|api_key|apikey|key|auth)=)(?=[A-Za-z0-9%_.~-]{0,255}?\d)(?=[A-Za-z0-9%_.~-]{0,255}?[A-Za-z])[A-Za-z0-9%_.~-]{20,}/gi;
+// A webhook URL (a `hooks.` or `webhook(s).` host, or a `/hooks/` or `/webhook(s)/` path) up
+// to a segment that is a token of 16 or more characters with a digit and a letter, to its
+// end: the scheme and host stay, the path goes. A name that a `.`, `~` or `@` goes on from
+// (`check-v2.sh`, a file in a `hooks/` directory) is not a token.
+const WEBHOOK_TOKEN = String.raw`(?![\w-]{0,128}[.~@])(?=[\w-]{0,127}\d)(?=[\w-]{0,127}[A-Za-z])[\w-]{16,}`;
+const WEBHOOK_URL_RE = new RegExp(
+  String.raw`(https://(?:[A-Za-z0-9-]{1,63}\.){0,3}(?:hooks|webhooks?)\.[A-Za-z0-9.-]{1,200}/)(?:[\w.~@-]{1,64}/){0,4}${WEBHOOK_TOKEN}` +
+    String.raw`|(https://[A-Za-z0-9.-]{1,253}/)(?:[\w.~-]{1,64}/){0,4}(?:webhooks?|hooks)/(?:[\w.~@-]{1,64}/){0,4}${WEBHOOK_TOKEN}`,
+  "gi",
+);
 // A JWT's header and payload limits, shared by the pattern and redactJwts.
 const JWT_HEADER_MAX = 512;
 const JWT_PAYLOAD_MAX = 8192;
@@ -1363,8 +1601,9 @@ export function redactJwts(s) {
 }
 const BEARER_RE = /\b(Bearer)\s+[^\s"'\\]+/gi;
 const BASIC_AUTH_RE = /(\bAuthorization["']?\s*[:=]\s*["']?Basic)\s+[^\s"'\\]+/gi;
-// `https://user:pass@host`: the scheme and host stay, the credentials go.
-const URL_CREDENTIALS_RE = /\b([a-z][a-z0-9+.-]{0,31}:\/\/)[^\s/@"']{1,256}:[^\s/@"']{0,256}@/gi;
+// `https://user:pass@host` or `redis://:pass@host`, its slashes escaped or not
+// (`https:\/\/` in JSON text): the scheme and host stay, the credentials go.
+const URL_CREDENTIALS_RE = /\b([a-z][a-z0-9+.-]{0,31}:(?:\\?\/){2})[^\s/@"':]{0,256}:([^\s/@"']{0,256})@/gi;
 
 /** `replacement` in the quotes `value` had, so redacted JSON still parses. */
 function quoted(value, replacement) {
@@ -1372,20 +1611,103 @@ function quoted(value, replacement) {
   return q + replacement + q;
 }
 
-/** `text` with private keys, cloud/GitHub/GitLab/Slack/OpenAI/Anthropic
- *  tokens, secret assignments, bearer and basic credentials, URL passwords,
- *  JWTs and the resolved token itself replaced. */
-export function redactSecrets(text, token = resolveToken()) {
+/** `text` with private keys, cloud, code-host, chat and model-provider tokens,
+ *  secret assignments, database client passwords, signed, capability and webhook
+ *  links, bearer and basic credentials, URL passwords, JWTs and the token itself
+ *  replaced: by default the one the sources hold (`foundToken`), whether or not a
+ *  header can carry it. sdk/testdata/secret_vectors.json holds the cases. */
+export function redactSecrets(text, token = foundToken().token) {
   let s = String(text ?? "");
   if (token && token.length >= 8) s = s.split(token).join("[redacted]");
   s = s
     .replace(PRIVATE_KEY_RE, "[redacted private key]")
     .replace(TOKEN_SHAPES_RE, "[redacted]")
     .replace(SECRET_ASSIGNMENT_RE, (_, name, value) => name + quoted(value, "[redacted]"));
+  // JWTs go before the link rules, so a JWT in a link's query goes whole.
   return redactJwts(s)
+    .replace(PASSWORD_ARGUMENT_RE, "$1[redacted]")
+    .replace(SIGNED_LINK_RE, "$1[redacted]")
+    .replace(CAPABILITY_URL_RE, "$1[redacted]")
+    .replace(WEBHOOK_URL_RE, (_, host, other) => (host ?? other) + "[redacted]")
     .replace(BEARER_RE, "$1 [redacted]")
     .replace(BASIC_AUTH_RE, "$1 [redacted]")
     .replace(URL_CREDENTIALS_RE, "$1[redacted]@");
+}
+
+// The patterns whose match is a secret whatever it holds, and those that match a value
+// which can be a placeholder: their second group, or what follows the first.
+const WHOLE_SECRET_RES = [PRIVATE_KEY_RE, TOKEN_SHAPES_RE, WEBHOOK_URL_RE];
+const SECRET_VALUE_RES = [
+  PASSWORD_ARGUMENT_RE,
+  SIGNED_LINK_RE,
+  CAPABILITY_URL_RE,
+  BEARER_RE,
+  BASIC_AUTH_RE,
+  URL_CREDENTIALS_RE,
+];
+// A literal a source file gives a secret's name, past what the language writes between
+// them: a type (`token: str = "…"`), `:=`, `=>`, `==`, the end of a key (`["token"] =`), and
+// the prefix of the literal (`b"…"`, `u8"…"`, `r#"…"#`, `@"…"`). An `f` is not one: such a
+// literal mostly holds an expression. Of a literal in three quotes the first line with text
+// counts, and none does below a line that ends in a colon: that is a docstring (`class Token:`).
+// The literal is only looked at, so an assignment in the text it holds is found as well.
+const SECRET_LITERAL_RE = new RegExp(
+  String.raw`(${SECRET_NAME}["'\]]{0,2}[^\n"'\`;,(){}]{0,64}?[=:>]\s*(?:u8|[bru]{1,2}|[L@])?#?)` +
+    String.raw`(?=((?<!:[^\S\n]*\n\s*r?)(?:"""\s*[^"\n]*|'''\s*[^'\n]*)|"[^"\n]*"|'[^'\n]*'|\`[^\`\n]*\`))`,
+  "gi",
+);
+// A bare value that is no call, member or index: `token=ab12cd34`, not `token = read(2)`.
+const BARE_LITERAL_RE = /^[\w+/=-]+(?![\w+/=(.[-])/;
+const PLACEHOLDER_RE = /\$\{|\{\{|<|%s|%\(|example|changeme|placeholder|your-/i;
+const isRealSecret = (value) =>
+  value.length >= 8 && /[a-z]/i.test(value) && /\d/.test(value) && !PLACEHOLDER_RE.test(value);
+
+// The files that take a bare word as it is: a shell script, and a Go template, whose text is
+// mostly the YAML or the settings it renders.
+const BARE_WORDS_RE = /\.(?:sh|sh\.in|bash|bats|command|dash|ksh|mksh|tmux|tool|zsh|tpl|tmpl|gotmpl)$/i;
+/** A notebook with its code as the kernel reads it: in the file each line is a JSON string,
+ *  so a quote in it is escaped. */
+const notebookText = (json) => json.replace(/\\(?:n(?:",\s*")?|(["\\]))/g, (_, char) => char ?? "\n");
+
+// A Lua long string where SECRET_LITERAL_RE looks for a literal: whole when it holds no
+// bracket, else its opener alone, so a long string inside it is found as well. A `[[`
+// elsewhere, in a quoted string or a comment, opens none, and a `]]` can close two indexes:
+// a quote in `token[ids[1]] = "…"` would part the name from its literal.
+const LUA_LITERAL_RE = /([=:>]\s*)\[(=*)\[(?:([^[\]]*)\]\2\])?/g;
+const luaText = (text) =>
+  text.replace(LUA_LITERAL_RE, (_, before, level, body) => `${before}"""${body === undefined ? "" : `${body}"`}`);
+
+/** `text` of the file at `path` with its literals in the quotes SECRET_LITERAL_RE reads, where
+ *  the format writes others: a notebook, Lua's `[[…]]`, a jsonnet text block. */
+function plainQuotes(text, path) {
+  if (/\.ipynb$/i.test(path)) return notebookText(text);
+  if (/\.lua$/i.test(path)) return luaText(text);
+  return /\.(?:jsonnet|libsonnet)$/i.test(path) ? text.replace(/([=:>]\s*)\|\|\|-?/g, '$1"""') : text;
+}
+
+/** Whether source `text`, the file at `path`, holds a secret: the shapes redactSecrets
+ *  takes out, less what only looks like one in source. That removes a value it is unsure
+ *  of (`token = read()`, `password: str`) and costs a word; here the whole file would be
+ *  kept back for it. So a secret's name needs a literal of 8 or more characters, a letter
+ *  and a digit among them, that is no placeholder. Best effort, as redactSecrets is.
+ *  sdk/testdata/secret_vectors.json holds the cases. */
+export function holdsSecret(text, { path = "", token = foundToken().token } = {}) {
+  const s = plainQuotes(String(text ?? ""), path);
+  if (token && token.length >= 8 && s.includes(token)) return true;
+  if (WHOLE_SECRET_RES.some((re) => s.search(re) >= 0) || redactJwts(s) !== s) return true;
+  const values = (re) => [...s.matchAll(re)].map((m) => (m[2] ?? m[0].slice(m[1].length)).trim());
+  if (SECRET_VALUE_RES.flatMap(values).some(isRealSecret)) return true;
+  // A shell expands what starts with these.
+  const expanded = BARE_WORDS_RE.test(path) ? /^"?[$(`]/ : null;
+  const literals = values(SECRET_LITERAL_RE)
+    .filter((v) => !expanded?.test(v))
+    .map((v) => v.replace(/^["'`]+|["'`]$/g, "").trim());
+  // In other source a bare word after a colon is a type or a name: `privateKey: Uint8Array`.
+  const typed = path && !expanded ? /:\s*$/ : null;
+  const bare = [...s.matchAll(SECRET_ASSIGNMENT_RE)]
+    .filter(([, name, value]) => !/^["']/.test(value) && !typed?.test(name))
+    .map(([, , v]) => (expanded ? (expanded.test(v) ? "" : v) : (BARE_LITERAL_RE.exec(v)?.[0] ?? "")));
+  return [...literals, ...bare].some(isRealSecret);
 }
 
 // Room past a cut for the longest bounded pattern (a JWT is under 10 KB), so
@@ -1394,7 +1716,7 @@ export const REDACT_MARGIN = 16 * 1024;
 
 /** `redactSecrets` over the head of `text` its caller keeps (`max` chars, plus
  *  a margin): a multi-megabyte tool output is not scanned only to be cut. */
-export function redactHead(text, max, token = resolveToken()) {
+export function redactHead(text, max, token = foundToken().token) {
   const s = String(text ?? "");
   let cut = max + REDACT_MARGIN;
   // A secret split by the cut is not matched and stays, unredacted, at the
@@ -1413,7 +1735,7 @@ export function redactHead(text, max, token = resolveToken()) {
 /** `redactSecrets` over the end of `text` its caller keeps (`max` chars, plus
  *  a margin), as `redactHead` does for the start. A secret split by the cut
  *  is not matched and stays at the very start, so the margin is dropped. */
-export function redactTail(text, max, token = resolveToken()) {
+export function redactTail(text, max, token = foundToken().token) {
   const s = String(text ?? "");
   const cut = max + REDACT_MARGIN;
   return s.length <= cut ? redactSecrets(s, token) : redactSecrets(s.slice(-cut), token).slice(REDACT_MARGIN);
@@ -1547,9 +1869,12 @@ let shared = null;
  * running by then has no answer, and the others keep theirs. Each main is
  * called with a signal that is aborted then: a main that records what its
  * answer showed reads it, since it runs on while another holds the process.
- * Without `waits` every main runs to its end, or to the exit.
+ * Without `waits` every main runs to its end, or to the exit. `waitCapMs`
+ * caps every wait, for a host that kills a hook past its own timeout;
+ * `alongside`, a promise that never rejects, is work the caller runs beside
+ * the scripts, awaited before the exit grace starts, which would cut it.
  */
-export async function runHooksTogether(raw, urls, payload, waits) {
+export async function runHooksTogether(raw, urls, payload, waits, { alongside = null, waitCapMs = Infinity } = {}) {
   // Past any one hook's own bound: a settle of at most five seconds, then two requests.
   const exitMs = 2 * requestTimeoutMs() + 10000;
   scheduleExit(0, exitMs);
@@ -1559,7 +1884,7 @@ export async function runHooksTogether(raw, urls, payload, waits) {
   for (const [i, url] of urls.entries()) {
     shared.script = basename(url);
     // The exit prints nothing: the answers that have come are printed before it.
-    shared.waitMs = waits && (waits[i] || exitMs - 1000);
+    shared.waitMs = waits && Math.max(1, Math.min(waits[i] || exitMs - 1000, waitCapMs));
     try {
       await import(url);
     } catch (e) {
@@ -1589,13 +1914,16 @@ export async function runHooksTogether(raw, urls, payload, waits) {
   };
   const answers = await Promise.all(shared.mains.map(run));
   shared = null;
+  await alongside;
   scheduleExit(0); // the grace each hook gives its last fire-and-forget post
   return answers;
 }
 
-/** Print a hook's answer for the host: one line of JSON. */
+/** Print a hook's answer for the host: one line of JSON, every text in it
+ *  with what is not drawn as its escape and a replaced tool input as given
+ *  (lib/host-text.mjs). */
 export function printHookAnswer(answer, done) {
-  process.stdout.write(JSON.stringify(answer) + "\n", done);
+  process.stdout.write(JSON.stringify(hostAnswer(answer)) + "\n", done);
 }
 
 /** With LOOM_HOOK_DEBUG=on, the first line of an error `script` swallowed,
@@ -1701,14 +2029,17 @@ export function parsePayload(raw) {
  *  that this process's requests carry from here on, outside asHookScript,
  *  from a hook payload's `session_id`, `prompt_id` or `turn_id`,
  *  `tool_use_id` and `hook_event_name`, and the line of work of its `cwd`. A
- *  value that would be redacted is not sent. */
+ *  value that would be redacted is not sent. Then applies the session rule
+ *  (armProtection) and arms the send gate. */
 export function attributeHook(payload) {
   const candidate = { ..._hookEntryHeaders, ...promptHeaders(payload) };
   _hookCall = {
     payload,
     headers: Object.fromEntries(Object.entries(candidate).filter(([, value]) => redactSecrets(value) === value)),
   };
+  const unkept = armProtection(payload, { hostProcess: _hostProcess });
   armSendGate(payload);
+  if (unkept) holdProtected();
   // The status check compares Codex's tool hold with the Loom tool calls that
   // ran, and its start hook with the first prompt of a session with no record.
   noteToolRan(process.argv[2] || "", payload.tool_name, hookClient());

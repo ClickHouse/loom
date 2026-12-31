@@ -4,17 +4,21 @@ kept apart from what it can read there, with the settings that create its memori
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, ClassVar, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_trust import DecisionTrustOptional
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyResume
 
 InspectSubject = Literal["user", "agent", "session"]
 
 
-class MemoryInspectInput(BaseModel):
+class MemoryInspectInput(ReplyResume, PerItemInput, AudienceInput):
     """Inspect one user, agent or session of a namespace, read-only.
 
     `subject` names which identity column `id` is matched against (`user_id`, `agent`,
@@ -54,6 +58,8 @@ class InspectCount(BaseModel):
 class InspectRow(DecisionTrustOptional):
     """One live row, with the identifiers a citation needs and a short excerpt."""
 
+    names_stored_class: ClassVar[bool] = True
+
     memory_key: str
     memory_id: str
     version: int
@@ -64,6 +70,11 @@ class InspectRow(DecisionTrustOptional):
     content_sha256: str = ""
     memory_type: str
     status: str
+    # The class the row is read by: the one it stores, '' for a row that stores none. A
+    # decision served with the people of a record that stores a class names the copied
+    # class the row and that record are read by, where there is one
+    # (`DecisionTrustOptional`). The view's `by_source_class` counts every row under the
+    # class it stores.
     source_class: str
     agent: str
     user_id: str
@@ -150,7 +161,7 @@ class InspectSettings(BaseModel):
 
     # The namespace guide's current revision (0: none written) and summary.
     guide_revision: int = 0
-    guide_summary: str = ""
+    guide_summary: Annotated[str, CONTENT] = ""
     # Categories registered in the namespace.
     categories_registered: int = 0
     # The operator extraction policy extractions in this namespace run under (the org's
@@ -170,7 +181,7 @@ class InspectSettings(BaseModel):
     )
 
 
-class MemoryInspectOutput(BaseModel):
+class MemoryInspectOutput(AudienceEcho):
     org: str
     namespace: str
     # The identity column inspected, as the request named it.

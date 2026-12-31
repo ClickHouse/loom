@@ -26,6 +26,8 @@ class Title:
     revision: int
     ingested_at: datetime
     proof: ListProofs
+    # (namespace, source_uri) where the copy is stored: the mirror and the full address.
+    stored_at: tuple[str, str]
 
 
 def _title(
@@ -68,6 +70,7 @@ def _title(
         revision=int(row["revision"]),
         ingested_at=row["ingested_at"],
         proof=ListProofs(plan, False, (item,), source_id=source_id),
+        stored_at=(item.candidate["namespace"], item.candidate["source_uri"]),
     )
 
 
@@ -80,11 +83,10 @@ async def collect(
     set_query_tag("knowledge.mirror.titles")
     input = KnowledgeListInput(org=plan.org, namespace=namespace, limit=limit)
     with private_work(), sequential_reads():
-        items = (
-            await source_listing.select(
-                plan, input, None, namespaces=[namespace], source_id=source_id
-            )
-        )[:limit]
+        items, _ = await source_listing.select(
+            plan, input, None, namespaces=[namespace], source_id=source_id
+        )
+        items = items[:limit]
         if not items or plan.failed or plan.unread:
             return []
         try:

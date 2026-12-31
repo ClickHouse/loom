@@ -50,6 +50,8 @@ class _CH:
         self.reads: list[dict[str, Any]] = []
         self.inserts: list[tuple[str, list[dict[str, Any]], dict[str, Any] | None]] = []
         self.tags: list[str] = []
+        # (tenant key, quota key) of each insert
+        self.keys: list[tuple[str, str]] = []
         self.fail_reads = fail_reads
 
     async def query_one(
@@ -64,10 +66,12 @@ class _CH:
     async def insert(
         self, table: str, rows: list[dict[str, Any]], settings: dict[str, Any] | None = None
     ) -> None:
-        from server.core.ch import current_query_tag
+        from server.core import tenant_pool
+        from server.core.ch import current_query_tag, quota_key_var
 
         self.inserts.append((table, rows, settings))
         self.tags.append(current_query_tag())
+        self.keys.append((tenant_pool.current_key(), quota_key_var.get()))
         for r in rows:
             self.rows[(r["model"], r["key"])] = {
                 "text": r["text"],
@@ -120,6 +124,72 @@ async def test_miss_calls_the_provider_and_writes_the_row_under_its_model() -> N
     assert (row["text"], row["tokens_in"], row["tokens_out"]) == ("A [k1].", 1200, 80)
     assert lc.stats()["misses"] == 1
     assert ch.tags == [lc.PUT_QUERY_TAG]  # the detached put names itself in the query log
+
+
+@pytest.mark.asyncio
+async def test_the_write_counts_under_the_requests_tenant_key_and_sends_no_quota_key() -> None:
+    """The write runs in a task with none of the request's context but its keys: it
+    counts in the pools' tenant reserve under the request's org. Fails when it counts
+    under `-`: the writes of every org would then share the slots the tenant reserve leaves
+    one key. It sends no quota key, so every caller's writes share one async-insert
+    buffer."""
+    from server.core import tenant_pool
+    from server.core.ch import set_quota_key
+
+    ch = _CH()
+    c = CachedLLMClient(_Inner(), org="o", namespace="n", ch=ch, table="loom.t")
+
+    async def request() -> None:
+        tenant_pool.set_key("o")
+        set_quota_key("o:alice")
+        await c.complete("sys", "user", max_tokens=600)
+        await _settle()
+
+    await asyncio.create_task(request())
+    assert ch.keys == [("o", "")]
+
+
+@pytest.mark.asyncio
+async def test_local_servers_with_the_same_model_id_do_not_share_answers(monkeypatch):
+    from server.settings import settings
+
+    ch = _CH()
+    inner = _Inner(model="custom", text="first")
+    inner.provider = "local"
+    client = CachedLLMClient(inner, org="o", ch=ch)
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:8080/v1")
+    await client.complete("sys", "user")
+    await _settle()
+    assert (await client.complete("sys", "user")).from_cache
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:9090/v1")
+    inner.text = "second"
+    assert (await client.complete("sys", "user")).text == "second"
+    await _settle()
+
+
+@pytest.mark.asyncio
+async def test_local_server_change_during_lookup_does_not_cache_the_other_answer(monkeypatch):
+    from server.settings import settings
+
+    first = "http://localhost:8080/v1"
+    monkeypatch.setattr(settings, "local_llm_base_url", first)
+    ch = _CH()
+    inner = _Inner(text="second")
+    inner.provider = "local"
+    client = CachedLLMClient(inner, org="o", ch=ch)
+
+    async def switch(key):
+        settings.local_llm_base_url = "http://localhost:9090/v1"
+        return None
+
+    with monkeypatch.context() as change:
+        change.setattr(client, "_get", switch)
+        await client.complete("sys", "user")
+        await _settle()
+    settings.local_llm_base_url = first
+    inner.text = "first"
+    assert (await client.complete("sys", "user")).text == "first"
+    await _settle()
 
 
 @pytest.mark.asyncio
@@ -248,46 +318,54 @@ async def test_same_window_hits_and_a_changed_memory_misses(monkeypatch) -> None
 
     ch = _CH()
     window = [_mem("k1", "The dose is 20 mg."), _mem("k2", "Taken at breakfast.")]
+    # As an ask does before it synthesizes: a synthesis of memory rows with no keys
+    # published stays outside the cache.
+    synthesis._publish_window_keys(window, [])
+    try:
+        inner1 = _Inner()
+        await synthesis._synthesize(
+            CachedLLMClient(inner1, org="o", ch=ch, table="loom.t"),
+            "what is the dose?",
+            list(window),
+        )
+        await _settle()
+        assert len(inner1.calls) == 1 and len(ch.inserts) == 1
 
-    inner1 = _Inner()
-    await synthesis._synthesize(
-        CachedLLMClient(inner1, org="o", ch=ch, table="loom.t"), "what is the dose?", list(window)
-    )
-    await _settle()
-    assert len(inner1.calls) == 1 and len(ch.inserts) == 1
+        inner2 = _Inner(text="never used")
+        await synthesis._synthesize(
+            CachedLLMClient(inner2, org="o", ch=ch, table="loom.t"),
+            "what is the dose?",
+            list(window),
+        )
+        assert inner2.calls == [], "an unchanged window is served from the cache"
 
-    inner2 = _Inner(text="never used")
-    await synthesis._synthesize(
-        CachedLLMClient(inner2, org="o", ch=ch, table="loom.t"), "what is the dose?", list(window)
-    )
-    assert inner2.calls == [], "an unchanged window is served from the cache"
+        changed = [_mem("k1", "The dose is 40 mg."), _mem("k2", "Taken at breakfast.")]
+        inner3 = _Inner(text="fresh")
+        await synthesis._synthesize(
+            CachedLLMClient(inner3, org="o", ch=ch, table="loom.t"), "what is the dose?", changed
+        )
+        assert len(inner3.calls) == 1, "a changed memory misses"
+        assert "<<memory k1 " in inner3.calls[0][1]
+        assert inner3.calls[0][1] != inner1.calls[0][1]
 
-    changed = [_mem("k1", "The dose is 40 mg."), _mem("k2", "Taken at breakfast.")]
-    inner3 = _Inner(text="fresh")
-    await synthesis._synthesize(
-        CachedLLMClient(inner3, org="o", ch=ch, table="loom.t"), "what is the dose?", changed
-    )
-    assert len(inner3.calls) == 1, "a changed memory misses"
-    assert "<<memory k1 " in inner3.calls[0][1]
-    assert inner3.calls[0][1] != inner1.calls[0][1]
+        arrived = window + [_mem("k3", "Switched to 10 mg in May.")]
+        inner4 = _Inner(text="fresh")
+        await synthesis._synthesize(
+            CachedLLMClient(inner4, org="o", ch=ch, table="loom.t"), "what is the dose?", arrived
+        )
+        assert len(inner4.calls) == 1, "a memory that entered the window misses"
 
-    arrived = window + [_mem("k3", "Switched to 10 mg in May.")]
-    inner4 = _Inner(text="fresh")
-    await synthesis._synthesize(
-        CachedLLMClient(inner4, org="o", ch=ch, table="loom.t"), "what is the dose?", arrived
-    )
-    assert len(inner4.calls) == 1, "a memory that entered the window misses"
+        inner5 = _Inner(text="fresh")
+        await synthesis._synthesize(
+            CachedLLMClient(inner5, org="o", ch=ch, table="loom.t"),
+            "what is the dose now?",
+            list(window),
+        )
+        assert len(inner5.calls) == 1, "a different question misses"
 
-    inner5 = _Inner(text="fresh")
-    await synthesis._synthesize(
-        CachedLLMClient(inner5, org="o", ch=ch, table="loom.t"),
-        "what is the dose now?",
-        list(window),
-    )
-    assert len(inner5.calls) == 1, "a different question misses"
-
-
-# ---- the fence nonce ----------------------------------------------------------
+    # ---- the fence nonce ----------------------------------------------------------
+    finally:
+        lc.set_window_keys([])
 
 
 def test_fence_nonce_is_keyed_on_the_prompt_and_unpredictable_without_the_secret(

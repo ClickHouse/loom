@@ -18,6 +18,7 @@ process.env.LOOM_HOOK_NO_MAIN = "1";
 const lib = await import("../lib/instructions.mjs");
 const cli = await import("../bin/loom-instructions.mjs");
 const attention = await import("../lib/attention.mjs");
+const { writeOffhold } = await import("../lib/session-lineage.mjs");
 const { repoIdentity } = await import("../lib/loom-client.mjs");
 
 const BIN = fileURLToPath(new URL("../bin/loom-instructions.mjs", import.meta.url));
@@ -443,6 +444,29 @@ test("named refusals print one line each, with the skill pointer for a procedure
     "  x Not added a4: no such memory in ns, team.",
     "  x Not added a5: ns holds too many memories.",
     "  x Not added a6: another memory tagged for acme/app starts with the same 12 characters, so a marker could not tell them apart.",
+  ]);
+});
+
+test("an x line names each memory left out for its copied text, with the reason the server gives", () => {
+  const reason = "copied from outside Loom, so never written into an instruction file";
+  const copied = [
+    { memory_id: "m-1", key: "deploy/order", namespace: "ns", source_class: "imported", reason },
+    { memory_id: "m-2", key: "release/tags", namespace: "ns", source_class: "external" },
+  ];
+  const out = base({ reason: "all_stated", copied, scanned: { namespaces: ["ns"], marked: 1 } });
+  const lines = cli.renderPlan(out, WORDS).split("\n");
+  assert.deepEqual(lines.slice(1, 3), [
+    `  x Left out deploy/order (m-1): ${reason}.`,
+    "  x Left out release/tags (m-2): copied from outside Loom.",
+  ]);
+});
+
+test("an x line names each rule left out for the items it drew on, and never its text", () => {
+  const restricted = [{ memory_id: "m-3", key: "deploy/freeze", namespace: "ns" }];
+  const out = base({ reason: "all_stated", restricted, scanned: { namespaces: ["ns"], marked: 1 } });
+  const lines = cli.renderPlan(out, WORDS).split("\n");
+  assert.deepEqual(lines.slice(1, 2), [
+    "  x Left out deploy/freeze (m-3): it drew on items only some readers may open.",
   ]);
 });
 
@@ -885,6 +909,24 @@ test("plan exits 2 on no_namespace, not_readable, an unknown op and a target out
   const outside = await run(dir, home, ["plan", "--target", "README.md"], { LOOM_BASE_URL: server.url });
   assert.deepEqual([outside.code, server.calls.length], [2, 0]);
   assert.match(outside.stdout, /README.md is not a file Claude Code or Codex loads; pass --target/);
+});
+
+test("a checkout with no remote that names a repository exits 2 and asks nothing", async (t) => {
+  const home = tempDir(t, "loom-instr-home-");
+  const server = await stub(t);
+  // No remote, and a remote with no repository identity.
+  for (const remotes of [[], [["origin", "https://git.example/acme/api@v2"]]]) {
+    const dir = checkout(t, { "AGENTS.md": "a\n" }, { remotes, track: "origin" });
+    for (const args of [["plan"], ["sync"]]) {
+      const out = await run(dir, home, args, { LOOM_BASE_URL: server.url });
+      assert.equal(out.code, 2, args.join(" "));
+      assert.equal(
+        out.stdout,
+        "Loom: this checkout has no git remote that names a repository; Loom files rules per repository.\n",
+      );
+    }
+  }
+  assert.deepEqual(server.calls, []);
 });
 
 test("plan --ci exits 1 on out_of_date_unread and writes nothing", async (t) => {
@@ -1469,7 +1511,7 @@ function offerBox(t, mode = "both") {
     patch: (state) => inBox(() => lib.setOfferState(REPO_ID, state)),
     state: () => inBox(() => lib.offerState(REPO_ID)),
     provide: (now, scope = OFFER_SCOPE) =>
-      inBox(() => lib.instructionsOfferProvider({ scope, ...job, now, spawnImpl })),
+      inBox(() => lib.instructionsOfferProvider({ scope, ...job, payload: { session_id: "s1" }, now, spawnImpl })),
     yields: (items) => inBox(() => lib.offerYields(items, "s1")),
     note: (printed, now = Date.now()) =>
       inBox(() => lib.noteOfferPrinted(REPO_ID, printed, job, { sessionId: "s1", now, spawnImpl })),
@@ -1546,7 +1588,7 @@ test("the provider needs 2 rules counted within a week, and refreshes the count 
   box.seed({});
   assert.deepEqual(await box.provide(now), []);
   assert.equal(box.spawned.length, 1);
-  assert.deepEqual(box.spawned[0].job, { root: "/checkout", client: "codex" });
+  assert.deepEqual(box.spawned[0].job, { root: "/checkout", client: "codex", session_id: "s1" });
   assert.equal(path.basename(box.spawned[0].argv[0]), "loom-instructions.mjs");
   assert.equal(box.spawned[0].argv[1], "offer-refresh");
   assert.equal(box.state().refreshing_at, now);
@@ -1599,7 +1641,7 @@ test("a printed offer takes the session question and starts one count-only refre
   assert.equal(box.asked(), true);
   assert.deepEqual(box.state(), { last: now, shown_at: Math.floor(now / 1000), unanswered: 1, pending: null });
   assert.equal(box.spawned.length, 1);
-  assert.deepEqual(box.spawned[0].job, { root: "/checkout", client: "codex" });
+  assert.deepEqual(box.spawned[0].job, { root: "/checkout", client: "codex", session_id: "s1" });
   assert.equal(box.spawned[0].argv[1], "offer-refresh");
 });
 
@@ -1682,9 +1724,9 @@ function localOrigin(t, dir, branches = []) {
 
 /** Run `offer-refresh` from the plugin's folder, as SessionStart's detached
  *  child does, with a job file for `dir`. */
-async function offerRefresh(home, dir, env) {
+async function offerRefresh(home, dir, env, session = {}) {
   const job = path.join(home, `loom-instructions-offer-${Date.now()}-1.json`);
-  fs.writeFileSync(job, JSON.stringify({ root: dir, client: "claude-code" }));
+  fs.writeFileSync(job, JSON.stringify({ root: dir, client: "claude-code", ...session }));
   const result = await run(home, home, ["offer-refresh", job], env);
   assert.equal(fs.existsSync(job), false, "the child removes its job file");
   return result;
@@ -1728,6 +1770,21 @@ test("offer refresh sends redacted files and saves the count; a private key bloc
   server.calls.length = 0;
   assert.equal((await offerRefresh(home, keyed, { LOOM_BASE_URL: server.url })).code, 0);
   assert.deepEqual(server.calls, []);
+});
+
+test("the offer's plan is not sent once its session is off the record", async (t) => {
+  const home = tempDir(t, "loom-instr-home-");
+  const dir = checkout(t, { "AGENTS.md": "# Rules\n" });
+  localOrigin(t, dir);
+  seedOffer(home, { refreshing_at: 5 });
+  const server = await stub(t, () => [200, { ...base({}), scanned: { addable: 4 } }]);
+  const env = { LOOM_BASE_URL: server.url };
+  // The person switched after the start hook left the job.
+  withTmpdir(home, () => writeOffhold({ session_id: "off" }, Date.now()));
+  assert.equal((await offerRefresh(home, dir, env, { session_id: "off" })).code, 0);
+  assert.deepEqual([server.calls, offerStateIn(home)], [[], { refreshing_at: 5 }]);
+  assert.equal((await offerRefresh(home, dir, env, { session_id: "on" })).code, 0);
+  assert.equal(plans(server).length, 1);
 });
 
 test("offer skipped while branch exists: on the remote, or as last fetched when the remote does not answer", async (t) => {

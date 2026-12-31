@@ -29,8 +29,11 @@ async def agent_with_pair(control_plane_url: str, mint_test_token: Any) -> Async
     async with Agent(
         org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
     ) as a:
-        await a.memory.set(CLAIM, "Ledger reads stay fast when every query uses FINAL.")
-        second = await a.memory.set(RESULT, "The overnight load run measured an 80 ms p99.")
+        judged = {"wait_for_verdict": True}
+        await a.memory.set(CLAIM, "Ledger reads stay fast when every query uses FINAL.", **judged)
+        second = await a.memory.set(
+            RESULT, "The overnight load run measured an 80 ms p99.", **judged
+        )
         assert second["conflict_verdict"] == "clear"
         yield a
 

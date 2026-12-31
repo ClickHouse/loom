@@ -2,12 +2,14 @@ package loom
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 type authAttemptsKey struct{}
@@ -62,13 +64,21 @@ func requestError(err error, op, requestID string) error {
 }
 
 func (c *clientTransport) sendAuthenticated(
-	req *http.Request, op string, requestID *string, redirects *redirectState,
+	req *http.Request, op string, requestID *string, redirects *redirectState, requireCodedRefusal bool,
 ) (*http.Response, error) {
 	if c.protectionErr != nil {
 		return nil, fmt.Errorf("%s: %w", op, c.protectionErr)
 	}
 	if c.authErr != nil {
 		return nil, authenticationError(c.authErr, op, *requestID)
+	}
+	// No token is read or renewed for an address that holds an "@", and nothing is sent
+	// to it. Any other address the HTTP client is not handed keeps errBaseURL, below.
+	if httpURLWithHost(req.URL) && strings.Contains(c.baseURL, "@") {
+		if req.URL.User != nil {
+			return nil, fmt.Errorf("%s: %w", op, errBaseURLAt)
+		}
+		return nil, fmt.Errorf("%s: %w%s", op, errBaseURLAt, atInPathAdvice)
 	}
 	ctx, attempts := withAuthAttempts(req.Context(), 0)
 	req = req.WithContext(ctx)
@@ -91,12 +101,18 @@ func (c *clientTransport) sendAuthenticated(
 		if err := c.automaticAllowed(ctx, op); err != nil {
 			return nil, err
 		}
+		// The HTTP client is handed a request only for an http(s) URL with a host.
+		if !httpURLWithHost(req.URL) {
+			return nil, fmt.Errorf("%s: %w", op, errBaseURL)
+		}
 		resp, err := c.http.Do(req)
 		if err != nil {
 			var authentication *Error
 			if errors.As(err, &authentication) {
 				return nil, requestError(authentication, op, *requestID)
 			}
+			// The caller is shown the request address by scheme, host, port and path.
+			err = shownRequestError(err)
 			if redirects.followed || redirects.rejected {
 				err = &redirectError{cause: err, rejected: redirects.rejected}
 			}
@@ -108,17 +124,27 @@ func (c *clientTransport) sendAuthenticated(
 		if c.auth == nil || resp.StatusCode != http.StatusUnauthorized || redirects.followed {
 			return resp, nil
 		}
-		if attempts.resent {
-			raw, readErr := io.ReadAll(io.LimitReader(resp.Body, credentialResponseLimit))
-			_ = resp.Body.Close()
+		var raw []byte
+		var readErr error
+		if requireCodedRefusal {
+			raw, readErr = readResponseWithLimit(resp.Body, credentialResponseLimit)
+		} else {
+			raw, readErr = io.ReadAll(io.LimitReader(resp.Body, credentialResponseLimit))
+		}
+		_ = resp.Body.Close()
+		refusal := authRefusalOf(raw)
+		// A consent only the person gives: no fresh token passes it.
+		consent := readErr == nil && refusal.consent()
+		if attempts.resent || requireCodedRefusal || consent {
 			if refused := c.observe(op, raw, readErr, resp.StatusCode); refused != nil {
 				return nil, refused
 			}
 			failure := errorFromResponse(op, resp.StatusCode, raw, *requestID, resp.Header.Get("Retry-After"))
 			failure.authTerminal, failure.Retryable, failure.cause = true, false, readErr
-			return nil, failure
+			if attempts.resent || readErr != nil || !refusal.coded || consent {
+				return nil, failure
+			}
 		}
-		_ = resp.Body.Close()
 		attempts.refused = strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
 		// Keep the original body and key; only a direct 401 proves refusal.
 		token, err := c.auth.token(ctx, attempts.refused)
@@ -137,4 +163,31 @@ func (c *clientTransport) sendAuthenticated(
 		next.Header.Set("Authorization", "Bearer "+token)
 		req = next
 	}
+}
+
+// authRefusal is what a 401's body says of itself, decoded once.
+type authRefusal struct {
+	code, reason string
+	// coded is set for the server's coded refusal: only that proves it did not open the
+	// answer.
+	coded bool
+}
+
+// authRefusalOf decodes a 401's body; the zero authRefusal for one that is not JSON.
+func authRefusalOf(raw []byte) authRefusal {
+	var body struct {
+		Detail errorDetail `json:"detail"`
+	}
+	if json.Unmarshal(raw, &body) != nil {
+		return authRefusal{}
+	}
+	code := body.Detail.Code
+	return authRefusal{code: code, reason: body.Detail.Reason, coded: utf8.Valid(raw) && code == "AUTH_INVALID"}
+}
+
+// consent reports whether the refusal is for a consent only the person can give
+// (ClassDelegationRequired, as errorFromResponse classes it), which a renewed token cannot
+// pass.
+func (r authRefusal) consent() bool {
+	return reasonClass(r.reason, r.code) == ClassDelegationRequired
 }

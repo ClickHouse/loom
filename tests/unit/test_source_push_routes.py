@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock
 from urllib.parse import urlsplit, urlunsplit
 
@@ -9,6 +10,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from server.core.errors import register_exception_handler
 from server.knowledge.app import source_push as push
 from server.knowledge.app import source_push_routes as routes
 from server.knowledge.domain.source_push import MAX_BODY_BYTES, DeliveryRefused, PushRegistration
@@ -18,6 +20,7 @@ URL = "/hooks/knowledge/docs/12345678-1234-1234-1234-123456789abc/22345678-1234-
 
 def client() -> TestClient:
     app = FastAPI()
+    register_exception_handler(app)
     routes.attach(app)
     return TestClient(app)
 
@@ -50,6 +53,30 @@ def test_unverifiable_delivery_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
         routes, "receive", AsyncMock(side_effect=DeliveryRefused("unverifiable delivery"))
     )
     assert client().post(URL, content=b"signal").status_code == 403
+
+
+def test_callback_deadline_returns_retryable_overload(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def wait_for_placement(_org: str) -> bool:
+        await asyncio.Event().wait()
+        return True
+
+    monkeypatch.setattr(routes.tenancy, "is_held", wait_for_placement)
+    monkeypatch.setattr(routes, "CALLBACK_TIMEOUT_S", 0)
+    with client() as callback:
+        response = callback.post(URL, content=b"signal")
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "1"
+    detail = response.json()["detail"]
+    assert detail["code"] == "OVERLOADED"
+    assert detail["retryable"] is True
+
+
+def test_callback_does_not_convert_a_dependency_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        routes.tenancy, "is_held", AsyncMock(side_effect=TimeoutError("dependency"))
+    )
+    with client() as callback, pytest.raises(TimeoutError, match="dependency"):
+        callback.post(URL, content=b"signal")
 
 
 def test_callback_without_namespace_is_not_a_route(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -111,3 +138,38 @@ def test_callback_requires_organization_before_tenancy_or_delivery(
     assert client().post(missing_org, content=b"signal").status_code == 422
     callback_env.assert_not_awaited()
     receive.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("refusal", "status", "body"),
+    [
+        (DeliveryRefused("unverifiable delivery", status=401), 401, b'{"code":"PUSH_UNVERIFIED"}'),
+        (DeliveryRefused("unverifiable delivery"), 403, b""),
+        (DeliveryRefused("push is disabled"), 403, b""),
+    ],
+)
+def test_a_refused_delivery_answers_its_status(
+    monkeypatch: pytest.MonkeyPatch, refusal: DeliveryRefused, status: int, body: bytes
+) -> None:
+    """401 with a code for a Standard Webhooks setup, whose sender reads it as a failed
+    signature; 403 with no body for a provider scheme and before a setup is read."""
+    monkeypatch.setattr(routes, "receive", AsyncMock(side_effect=refusal))
+    response = client().post(URL, content=b"signal")
+    assert (response.status_code, response.content) == (status, body)
+
+
+def test_a_duplicate_check_that_cannot_run_answers_a_retryable_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unavailable = push.HintStoreUnavailable("the duplicate check could not run")
+    monkeypatch.setattr(routes, "receive", AsyncMock(side_effect=unavailable))
+    response = client().post(URL, content=b"signal")
+    assert response.status_code == 503 and response.headers["Retry-After"] == "1"
+    assert response.content == b""
+
+
+def test_a_duplicate_is_acknowledged_with_an_empty_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    # `receive` returns without a request for a replayed id: the sender stops resending.
+    monkeypatch.setattr(routes, "receive", AsyncMock(return_value=None))
+    response = client().post(URL, content=b"signal")
+    assert (response.status_code, response.content) == (200, b"")

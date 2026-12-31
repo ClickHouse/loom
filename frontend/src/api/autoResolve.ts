@@ -3,7 +3,8 @@
 // chunk.
 import type { Identity, RequestOpts } from "../api";
 import { parseChTime } from "../lib/chTime";
-import { listAuditLog, parseAuditSubject, type AutoResolveReason } from "./audit";
+import type { AutoResolveReason } from "./audit";
+import { listAuditLog, parseAuditSubject } from "./auditLog";
 
 // ===== automatic retirements: wording =====
 
@@ -15,6 +16,9 @@ export const AUTO_RESOLVE_REASON_TEXT: Record<AutoResolveReason, string> = {
   newest_wins_contradiction: "Replaced by a newer write (namespace policy)",
   value_update: "Replaced by an updated value",
   kept_in_review: "Replaced by a session memory kept in review",
+  decision_supersedes: "Replaced by a decision that supersedes it",
+  clean_up_misleading: "Reported as misleading more often than used",
+  clean_up_unused: "Served and never used",
 };
 
 /** The reason's wording; null for an unknown reason. */

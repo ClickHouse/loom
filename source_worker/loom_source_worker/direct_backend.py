@@ -12,9 +12,7 @@ from typing import Literal, Protocol
 from urllib.parse import urlsplit
 from uuid import UUID
 
-import httpx
-
-from ._syntax import MAX_METADATA_BYTES, https_origin, visible_ascii
+from ._syntax import https_origin, link_origin, visible_ascii
 from .credential_store import MAX_SCOPE_CHARS, CredentialRecord, TokenRecord, _realm
 from .mcp_client import (
     ErrorCode,
@@ -22,7 +20,7 @@ from .mcp_client import (
     MCPSourceClient,
     MCPSourceConfig,
     MCPSourceError,
-    _endpoint_url,
+    endpoint_url,
 )
 from .protocol import (
     AccountBinding,
@@ -67,7 +65,7 @@ _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "[::1]"})
 def _endpoint(value: str) -> bool:
     """Whether value is an `https` URL spelled as a profile's MCP endpoint must be."""
     try:
-        _endpoint_url(value)
+        endpoint_url(value)
     except MCPSourceError:
         return False
     return True
@@ -77,7 +75,7 @@ def _loopback(value: str) -> bool:
     """Whether value is an `http` URL under the endpoint spelling whose host is written
     exactly as one of the loopback names: the redirect address of a local install."""
     try:
-        _endpoint_url(value, scheme="http")
+        endpoint_url(value, scheme="http")
     except MCPSourceError:
         return False
     authority = urlsplit(value).netloc
@@ -156,22 +154,16 @@ class ApprovedProfile:
             del fields["authorization"]
         if self.config.search is None:
             del fields["config"]["search"]
+        read = self.config.read
+        if read is not None:
+            if read.fields is None:
+                del fields["config"]["read"]["fields"]
+            else:
+                fields["config"]["read"]["fields"] = read.fields.model_dump(mode="json")
         payload = json.dumps(
             fields, allow_nan=False, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         ).encode()
         return hashlib.sha256(payload).hexdigest()
-
-
-def _link_origin(value: str) -> str | None:
-    if not visible_ascii(value, MAX_METADATA_BYTES):
-        return None
-    try:
-        url = httpx.URL(value)
-    except httpx.InvalidURL:
-        return None
-    if url.scheme != "https" or not url.host or url.userinfo:
-        return None
-    return str(url.copy_with(path="/", query=None, fragment=None)).removesuffix("/")
 
 
 class CredentialStore(Protocol):
@@ -350,7 +342,7 @@ class _MCPReader:
         returned = (item.text, item.title, item.uri, item.mime_type, item.revision or "")
         if bearer is not None and any(bearer.token in value for value in returned):
             raise ReadFailure("unsupported")
-        link = item.uri if _link_origin(item.uri) in self.profile.link_origins else None
+        link = item.uri if link_origin(item.uri) in self.profile.link_origins else None
         return Document(
             resource_id=item.resource_id,
             title=item.title,
@@ -368,7 +360,8 @@ class DirectBackend:
         profiles: tuple[ApprovedProfile, ...],
         watches: WatchRegistry | None = None,
     ) -> None:
-        # Startup refuses an empty, oversized or duplicated profile list.
+        # Startup refuses an oversized or duplicated profile list, and an empty one
+        # unless the worker serves live operations.
         self._store = store
         self._watches = watches
         self._profiles = {profile.digest: profile for profile in copy.deepcopy(profiles)}
@@ -414,6 +407,22 @@ class DirectBackend:
             binding.org, binding.profile_digest, binding.connection_id
         )
         return _MCPReader(record, profile, await self._token(record, profile), self._watches)
+
+    async def bearer_for(self, account: AccountBinding) -> MCPBearer | None:
+        """The credential of a person's own account, for a live operation that reads as
+        them: the record must be the account's current one, owned by the person the
+        grant names, and its token is loaded, refreshed and checked as a read's is."""
+        record, profile = await self._resolve(
+            account.org, account.profile_digest, account.connection_id
+        )
+        binding = record.binding
+        if (binding.worker_id, binding.owner, binding.generation) != (
+            account.worker_id,
+            account.requester,
+            account.connection_generation,
+        ):
+            raise ReadFailure("denied")
+        return _bearer(record, profile, await self._token(record, profile))
 
     async def current(self, binding: ReadBinding | AccountBinding) -> ConnectionBinding:
         """The binding record alone: the recheck before each upstream request reads no

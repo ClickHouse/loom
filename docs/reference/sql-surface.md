@@ -63,7 +63,9 @@ One row per version of every memory, the version of a deletion included (`status
 `sql_v1_memories` without `expires_at`, `valid_at` and `invalid_at`, plus `tombstoned_at`.
 `value` and `content_sha256` are NULL for a redacted version and for every version of a key
 that was ever labelled `high`: the version before the sensitivity sweep labelled a row holds
-the same value unlabelled.
+the same value unlabelled. A key whose current version is stored in its namespace's derived
+shadow, with no live version left in the namespace, shows none of its versions
+([rows drawn from documents with their own access lists](#rows-drawn-from-documents-with-their-own-access-lists)).
 
 ### `sql_v1_conversations`
 
@@ -82,7 +84,7 @@ The request ledger: one row per op call or worker pass, `kind` `''` for a reques
 `memory_key`, `input_tokens`, `output_tokens`, `embedding_tokens`, `llm_calls`,
 `upstream_cost_usd` (model spend in USD), `bytes_written`, `model`, `consumer`, `subject`
 (the token subject that called) and `transport`. Request arguments are not in it. An erased
-end user's rows read `user_id` `<erased>`.
+user's rows read `<erased>` in the `user_id` or the `subject` that named them.
 
 It holds the 31 whole UTC days before today and today so far; each statement reads its own
 `now()`. The window length and its alignment to UTC days are part of the `v1` contract.
@@ -133,18 +135,21 @@ A view runs the caller's filter on the rows it returns, so a filter on `ts`, `da
 grant's whole scope: the history sorts every version in it, the conversations view groups
 every turn in it, content included, and the runs view reads the run rows of the granted
 namespaces, which the run ledger stores next to each other, with the rows that share a
-granule with them, never the whole ledger. These grow with what the scope stores, and a
-wide scope can exceed
-the read caps below. Each read of a ledger view reads the grant's whole scope over the
-window: at most from the start of the month the window opens in, usually close to the
-window itself. A wider grant (`*` namespaces, `--all`) reads more. The SQL user's read caps
-apply to that read (`LOOM_CH_ANALYSIS_MAX_ROWS_TO_READ`, `_MAX_EXECUTION_S`,
-`_MAX_MEMORY_BYTES`, `_MAX_THREADS`), so a busy scope can exceed them: narrow the grant, or
-raise those settings, which `insights.query` shares, and run `loom sql-access grant` again,
-which writes them into the SQL users' profiles. A read past the row cap answers ClickHouse's
-row-limit error, never a count of the rows read by then. Events older than the window are not on the
-surface; the [analytics export](../operations/analytics-export.md) writes daily usage totals,
-under hashed names, to the operator's bucket. `loom.agent_events` itself has no TTL unless
+granule with them, never the whole ledger. The history also reads the live heads in the
+derived shadows of the granted namespaces. Under a `*` grant it reads the namespace of every
+head of the org to find them, and under `--all` of every head. Those heads count toward
+`LOOM_CH_ANALYSIS_MAX_ROWS_TO_READ` with the versions. Each of these reads grows with what
+the scope stores, and a wide scope can exceed the read caps below. Each read of a ledger
+view reads the grant's whole scope over the window: at most from the start of the month the
+window opens in, usually close to the window itself. A wider grant (`*` namespaces, `--all`)
+reads more. The SQL user's read caps apply to that read
+(`LOOM_CH_ANALYSIS_MAX_ROWS_TO_READ`, `_MAX_EXECUTION_S`, `_MAX_MEMORY_BYTES`,
+`_MAX_THREADS`), so a busy scope can exceed them: narrow the grant, or raise those settings,
+which `insights.query` shares, and run `loom sql-access grant` again, which writes them into
+the SQL users' profiles. A read past the row cap answers ClickHouse's row-limit error, never
+a count of the rows read by then. Events older than the window are not on the surface; the
+[analytics export](../operations/analytics-export.md) writes daily usage totals, under
+hashed names, to the operator's bucket. `loom.agent_events` itself has no TTL unless
 `LOOM_RETENTION_AGENT_EVENTS_DAYS` sets one.
 
 ## What the views never show
@@ -164,8 +169,12 @@ turn as `conversation.get` does, above. None of them shows:
 - any row of a mirror (a namespace named `acl-` and 24 hex digits), whatever the grant:
   each of its documents is shown only to a reader its store's permission list admits
   ([document sources](../architecture/document-sources.md#the-mirror)), which a view
-  cannot check; and any row of a namespace named `crs-` and 24 hex digits, which is
-  reserved for code stores;
+  cannot check; any row of a namespace named `crs-` and 24 hex digits, which is
+  reserved for code stores; any row of a namespace whose name ends in `~derived`
+  after at least one character, a derived shadow whose
+  [labels](../architecture/labels.md#derived-namespaces) a view cannot check; and any row
+  of the namespace `_org`, which is reserved for the org's
+  [vocabulary](../architecture/team-vocabulary.md#the-org-layer);
 - tables outside the six views: tokens, grants, secrets, the audit log, documents,
   embeddings and request arguments; and a view the user's grant does not name;
 - the `system` tables that show other users' statements, such as `system.query_log`,
@@ -175,34 +184,181 @@ turn as `conversation.get` does, above. None of them shows:
   drops it when `system.processes` answers. In Loom's database, `system.tables` lists
   only the views the user was granted.
 
-Documents are counted through
-[`insights.query`](operations/insights.md#insightsquery), not through a view: its
+With `LOOM_CH_ANALYSIS_ENABLED=true`, viewers can count documents through
+[`insights.query`](operations/insights.md#insightsquery). Its
 `loom.documents` rows carry a document's `tags`, `source_link` and `dated_at`, so one
 statement counts a namespace's documents per tag, per source link or per month. It grants
 no column of a document's text: `metadata`, `content_preview` and the chunks stay with
 `knowledge.search` and `knowledge.get`. A document with no source date has `dated_at`
-equal to its write time, and one with no link has an empty `source_link`. The op is
-experimental, and its rows
-are ClickHouse's copy, as the views' are: under the Postgres memory authority a
-document's commit is in Postgres first, and a count can miss a commit ClickHouse does
-not hold yet ([knowledge documents](../architecture/storage-authority.md#knowledge-documents)).
+equal to its write time, and one with no link has an empty `source_link`.
+Like the views, the operation reads ClickHouse's copy. Under the Postgres memory
+authority a document commits in Postgres first, so a count can miss a commit
+ClickHouse does not hold yet ([knowledge documents](../architecture/storage-authority.md#knowledge-documents)).
+To count the documents a search would find, mirrored ones included, the statement reads
+a [document set](#document-sets).
 
 The memory and conversation views read the tables the
 [erasure saga](../features/memory/retention-and-erasure.md) deletes from and its residue
 census counts, so an erased user's or namespace's rows leave them with the tables. So does
 the runs view: a deleted run row stops showing, and an erased user's runs leave it with
 their rows. The ledger views keep their rows, which hold no content: a user erasure rewrites
-the user's `user_id` to `<erased>`, as it does in `loom.agent_events`.
+the `user_id` and the `subject` that name the user to `<erased>`, as it does in
+`loom.agent_events`.
+
+### Rows drawn from documents with their own access lists
+
+A write drawn from documents read through their own access lists (a mirror's copies)
+carries those documents in its label, and whichever way it is settled it is stored in its
+namespace's derived shadow: labelled for the readers every document's list admits, kept
+for the person who wrote it, or withheld for a writer with no person
+([outcomes](../architecture/labels.md#outcomes)). A view cannot run those lists for its
+user, so the surface shows nothing of such a row:
+
+- `sql_v1_memories` and `sql_v1_memory_history` show no version of it, as they show no row
+  of a shadow.
+- A revision stored in the shadow deletes the key's version in the namespace, and the
+  history then shows none of the key's versions there either: it leaves out every version
+  of a key whose newest version in the namespace is a deletion while the shadow holds the
+  key live. A row kept for one person beside the shared row leaves the shared row live,
+  and its versions read as before. The rule reads where the key's versions are, never a
+  label: under the Postgres memory authority it reads the same rows, which ClickHouse
+  holds as the projections of the committed revisions. It also leaves out the earlier
+  versions of a key whose current version went to the shadow for a label of namespaces
+  alone.
+- `sql_v1_agent_events` shows the request that wrote or was served such a row with an
+  empty `memory_key`, as it shows every request that touched a labelled row
+  ([the request ledger of labelled rows](../architecture/labels.md#the-request-ledger-of-labelled-rows)).
+- [Memory webhooks](../features/memory/writing.md#change-webhooks) send no event for it,
+  nor for the deletion its revision leaves on the namespace's version.
+
+A [disclosure](../architecture/labels.md#disclosure) publishes such a row to every reader of
+its namespace: once its label names no namespace, a labelled row moves there and a kept row
+is copied there. From then on the views show it and the key's versions in the namespace,
+and the namespace's webhooks send its event, as for any write there.
+
+## Document sets
+
+For a [document count](../features/knowledge.md#document-counts) by text or URI prefix,
+use `knowledge.query`. Loom builds the statement and applies the caller's read scope.
+
+The [report language](../architecture/assistant.md#the-analysis-op) is enabled on
+a full server unless the operator sets `LOOM_CH_ANALYSIS_ENABLED=false`.
+
+An `insights.query` statement can read named document sets. `doc_sets` names each set
+with the filters of a `knowledge.search` ordered by date (`query`, `match`, `contains`,
+`contains_whole`, `tags`, `tags_every`, `uri_prefix`, `sources`, `kinds`, `since`,
+`until`, `date` and [`facets`](../features/knowledge.md#facets)), and the statement reads
+the set as the table `docs_<name>`:
+
+```json
+{
+  "sql": "SELECT count() FROM docs_oom",
+  "doc_sets": { "oom": { "contains": "out of memory", "tags": ["incident"] } }
+}
+```
+
+Loom resolves each set as the caller before the statement runs. A set holds the
+documents of the namespace, and the mirrored copies the caller may read, that a
+`knowledge.search` with the same filters and `order: "recent"` would list, newest first,
+each document once; a call that sends `include_per_item` `false` or `"own"` holds no
+mirrored copy in any set. It holds no text, only what names each document:
+
+| Column        | Type                 | Holds                                                      |
+| ------------- | -------------------- | ---------------------------------------------------------- |
+| `source_uri`  | `String`             | the document's address                                     |
+| `title`       | `String`             | its title, up to 512 characters                            |
+| `tags`        | `Array(String)`      | its tags                                                   |
+| `source_link` | `String`             | its link at the source, empty when it has none             |
+| `dated_at`    | `Nullable(DateTime)` | when its source last changed it, else when Loom wrote it   |
+| `created_at`  | `Nullable(DateTime)` | when its source says it was created; null when it does not |
+
+Read the set directly to include mirrored documents. The `loom.documents` table
+holds only the namespace's own documents. To compare two filters name both sets
+and send `SELECT (SELECT count() FROM docs_a), (SELECT count() FROM docs_b)`.
+
+Those counts overlap where a document is in both sets. To count each document of
+one set once, under the first of several sets that holds it, select a `multiIf`
+categorisation from that set:
+
+```json
+{
+  "sql": "SELECT multiIf(source_uri IN docs_oom, 'oom', source_uri IN docs_disk, 'disk', 'other') AS cause, count() AS n FROM docs_incidents GROUP BY cause ORDER BY n DESC",
+  "doc_sets": {
+    "incidents": { "tags": ["incident"] },
+    "oom": { "contains": "out of memory", "tags": ["incident"] },
+    "disk": { "contains": "disk full", "tags": ["incident"] }
+  }
+}
+```
+
+Each test is `source_uri IN docs_<name>` followed by a single-quoted label, the last
+string labels a document no tested set holds, and the field takes an `AS` alias. So
+the counts sum to the documents of `docs_incidents`. When a tested set is cut
+(`truncated`), each document of `docs_incidents` that the tested set lost is counted
+under a later label, so each tested set here repeats the filters of `docs_incidents` and
+spends its cap (below) on those documents.
+
+A set's titles and tags, and those of `loom.documents`, are served as stored. So where
+the namespace has a facet field of a [field class](../architecture/sharing.md#field-classes)
+that the caller's grant does not list, and the caller is no admin of the namespace, a call
+with `doc_sets` or a report reading `documents` answers `AUTH_INSUFFICIENT` with
+`reason` `field_class_not_granted` before reading the documents.
+
+A name is a lower-case letter followed by up to 30 lower-case letters, digits or
+underscores. The report must read every set it names, after `FROM` or in a
+categorisation's tests, and name every `docs_<name>` it reads. Otherwise the call answers `VALIDATION_FAILED` with
+`reason` `doc_set_unreferenced` or `doc_set_unsupplied` and the set's `name`. A call names
+at most `insights_doc_sets_max` sets (8 by default, up to 32), and past it answers
+`limit_exceeded` naming the setting. A set's filters are refused as the search refuses
+them, with the set's `name`, and a `query` with no letter or digit answers `reason`
+`doc_set_no_word`: a search ordered by date reads it as no query and would list every
+document. A [key kind](../features/knowledge.md#searching-by-key-kind) in a set's
+`kinds` keeps the documents with a chunk that holds a term of its `query` as that kind's
+key, so a set that sends one needs a `query` (`key_kind_needs_query`). A set's `facets`
+are checked against the fields the namespace's sources declare, those its `sources` and
+`kinds` select when it sends them, and refused as the search refuses them
+(`unknown_facet` and the other facet reasons), before any document is read. A set matches a query's words as that search does, so `query: "UI"` matches
+the word `ui`.
+
+The answer's `doc_sets` reports each set: `documents`, its rows; `from_mirrors`, the
+members only a mirror holds; `form` (below); and `resolve_ms`. A set holds at most
+`insights_doc_set_max_documents` documents (10,000 by default) and an equal share of
+64 MiB across the call's sets; a set cut there answers `truncated: true` and
+`cut.reason: "cap"`. The sets resolve within `insights_doc_set_resolve_timeout_s`
+(5 seconds by default), and a set still resolving then is read with what it holds, with
+`cut.reason: "deadline"`. The statement runs in both cases, and `coverage` says what the
+reads left out. The answer's `statement` is the SQL headed by one comment line per set,
+`-- doc_set <name>: <filters as JSON>`, and `sql_digest` is that statement's digest, so a
+citation names the sets as well as the SQL. Without `doc_sets`, the answer has no
+`statement`, and `sql_digest` is the digest of the SQL alone. An assistant answer binds its
+citation of a statement to the call that returned it
+([citing a document-set statement](../architecture/assistant.md#citing-a-document-set-statement)),
+so `statement`, `sql_digest`, `columns`, `rows` and `truncated` keep their names and
+meaning.
+
+A set reaches the statement in one of two forms. Neither needs a grant:
+
+- `external`: a table sent with the statement, which needs the ClickHouse the analyst
+  user's statements run on (`LOOM_CH_ANALYST_HOST`, else the serving one) to accept
+  external data, as its HTTP interface does.
+- `parameter`: a query parameter the statement unrolls into the table, which needs that
+  ClickHouse to accept query parameters. A set in this form holds at most 1,500 documents
+  and 100,000 bytes.
+
+Each replica tries the external form first, then the parameter form, whenever its probe
+of the analyst user passes. Until the first try answers, a call with `doc_sets` answers
+`OVERLOADED`. Where neither form works, it answers `ANALYSIS_UNAVAILABLE`, statements
+without sets keep serving, and `/v1/health` reports `analysis_doc_sets_unavailable`.
 
 ## Freshness
 
 The views read ClickHouse at query time; nothing is copied. Postgres holds live memory
 ([storage authority](../architecture/storage-authority.md)), and `loom.memory` and
-`loom.memory_versions` are projections published after each commit, in a flush every
-`LOOM_PG_PUBLISH_INTERVAL_MS` (250 ms by default). A committed memory write is in
-`sql_v1_memories` and `sql_v1_memory_history` once its flush lands, normally within about
-one interval; a delivery that a stopped writer left is published by the delivery worker,
-which can take longer. The views wait for nothing: unlike `memory.search`, which answers
+`loom.memory_versions` are projections the publication lanes publish after each commit,
+in a pass every `LOOM_PG_PUBLISH_INTERVAL_MS` (100 ms by default). A committed memory
+write is in `sql_v1_memories` and `sql_v1_memory_history` once its send lands, normally
+within about one interval; one a send left owed lands at a later pass, which can take
+longer. The views wait for nothing: unlike `memory.search`, which answers
 `PROJECTION_BEHIND` past `LOOM_PG_PROJECTION_WAIT_MS`, a view serves what ClickHouse holds.
 Conversations and the request ledger are written to ClickHouse directly.
 
@@ -233,11 +389,23 @@ and no other grant, on one of two settings profiles that hold the same settings,
   result sets: `LOOM_CH_ANALYSIS_MAX_EXECUTION_S`, `_MAX_ROWS_TO_READ`, `_MAX_MEMORY_BYTES`
   and `_MAX_THREADS`, and `_MAX_CONCURRENT` statements at a time.
 
-Each view runs with its definer's privileges (`SQL SECURITY DEFINER`, the user that ran
-the migration) and admits only the rows whose `(org, namespace)` the table
-`loom.sql_access` grants to `currentUser()`, the user that sent the statement. A user with
-no granted row reads nothing, and so does every other ClickHouse user, Loom's own
-included.
+With `LOOM_CH_PROFILE_ANALYST` set, both profiles start with `INHERIT` of that operator
+profile, the one `insights.query` runs under, so its workload and priority apply to SQL
+users too and every setting above wins over it. The profiles change on the next
+`loom sql-access grant`, which rewrites both, and under the Postgres authority on the next
+setup of the surface, whose probe user is made the same way
+([below](#under-the-postgres-authority)). A profile name ClickHouse does not know leaves
+both profiles as they were: it fails that command, and the setup opens the surface without
+its probe. Where `LOOM_CH_ANALYST_HOST` names a compute of its own for `insights.query`,
+point SQL clients at the same host, so their reads stay off the serving compute.
+
+Each view runs with its definer's privileges (`SQL SECURITY DEFINER`, the user that ran the
+migration) and admits only the rows whose `(org, namespace)` the table `loom.sql_access`
+grants to `currentUser()`, the user that sent the statement, read through the view
+`loom.sql_surface_scope`, less the restricted namespaces `loom.sql_surface_restricted`
+lists. A user with no granted row reads nothing, and so does every other ClickHouse user,
+Loom's own included. Under the Postgres authority both read Postgres
+([below](#under-the-postgres-authority)).
 
 A grant's scope is namespaces and views. `--views` takes a comma-separated list of the short
 names `memories`, `memory_history`, `conversations`, `agent_events`, `usage_daily` and `runs`
@@ -296,9 +464,9 @@ loom sql-access revoke --user acme_bi
   the views it did not name and exits 2: run it again. Two grants of one user at once
   that name different namespaces can leave both sets of namespaces granted, read through
   the views the user is left with, until `grant` is run again: run the grants of one user
-  one after the other. When a step after a new password
-  fails, `grant` says so; run it again with
-  `--rotate --views` and the names it prints.
+  one after the other. Under the Postgres authority Loom runs their scope writes one after
+  the other itself. When a step after a new password fails, `grant` says so; run it again
+  with `--rotate --views` and the names it prints.
 - `list` prints each scope row with the user's views in a fourth column. The column reads
   `views not read` when ClickHouse refuses the command the read of `system.grants`, and is
   empty only for a user that holds no view and therefore reads nothing.
@@ -324,6 +492,17 @@ loom sql-access revoke --user acme_bi
   refused, the views are already set and the command exits 2. It refuses a name already
   taken by a ClickHouse user that is on neither profile, and Loom's own users
   (`LOOM_CH_USER`, the reader user, `loom_analyst`, `default`).
+- A statement ClickHouse or Postgres fails, or a store that cannot answer, ends `grant`,
+  `revoke` or `list` with one line on stderr and exit status 1: ClickHouse's error code and
+  the first line of its message, Postgres's message, or Loom's words naming the store. A
+  refusal whose cause is such an error prints it the same way on the line after the
+  reason, and exits 2. A data error (SQLSTATE class 22) or a constraint error (class 23)
+  Postgres refuses is in Loom's words too: `Postgres refused the statement:`, the error
+  and its SQLSTATE, and for a constraint error the constraint, table or column Postgres
+  reports, never the row. If a syntax error quotes a `CREATE USER` or `ALTER USER`
+  statement, Loom replaces the password with `'…'`, including any doubled or
+  backslash-escaped quotes. If shutdown fails after the command returns, Loom names
+  the retirement to run.
 - Drop a user with `revoke`, not with `DROP USER`: its scope rows stay granted until
   `revoke` writes them again, and a later user of the same name with `SELECT` on the views
   would read them.
@@ -386,6 +565,153 @@ or a rotation reads the user's views), and the sixth view before the first `--vi
 GRANT SELECT ON loom.sql_v1_runs TO <user> WITH GRANT OPTION;
 GRANT SELECT ON system.grants TO <user>;
 ```
+
+### Under the Postgres authority
+
+Under the Postgres authority `loom.sql_access` is a Postgres table, copied once from the
+ClickHouse table at the upgrade, and the two source views read it, and the restricted
+namespaces of the org directory and of the code repo registry, from Postgres at each query:
+a grant, a revoke or a restriction holds from its commit on, on every replica, and
+ClickHouse keeps no copy of a grant.
+
+ClickHouse reads Postgres as a role of the surface's own, `loom_sql_surface_<id>` (the first
+16 hex digits of the deployment id), through the named collection `<database>_sql_surface`
+and three PostgreSQL-engine tables over it. The role holds `USAGE` on schema `loom` and
+`SELECT` on three Postgres views, and owns or holds nothing else in any database of the
+cluster but `CONNECT` on Loom's database; each read is filtered on the caller's name, and
+its sessions are bounded: `statement_timeout` 30 s and `transaction_timeout` 60 s
+(`idle_in_transaction_session_timeout` on Postgres 16). Their number is the role's
+connection limit, `LOOM_SQL_SURFACE_PG_CONNECTIONS`, which the [connection
+budget](../operations/postgres.md#connection-budget) counts once for the cell. Each replica
+builds a pool for each of the three tables, and every pool gets an equal share of the limit,
+so a burst waits in ClickHouse instead of being refused by Postgres. Where
+`LOOM_CH_ANALYST_HOST` names a compute of its own, its replicas build pools of their own
+from the same tables: they share the limit, and every check below runs on them too.
+`loom migrate` sets the role's limit, makes the split from the replicas it counts, and
+records that count and the limit in each table's comment. A limit under three connections
+per replica would leave a pool none, so the setup fails and names the limit to set. After
+setting `LOOM_CH_ANALYST_HOST`, changing the limit or adding replicas to either compute, run
+`loom migrate` again: until then the role and the pools keep the recorded split, and
+`loom doctor` fails when the limit set now differs from the recorded one, or the replicas it
+counts could open more sessions than that limit. When the limit set now is under three
+connections for each of those replicas, it names the limit to set, as the setup would.
+
+Every boot checks this setup before it serves, and sets it up only when the views were never
+pointed at Postgres or a table they read is missing; `loom migrate` always sets it up:
+
+- When Loom's own Postgres role may set the surface's role up, it creates the role, or gives
+  it a new password, and sets the role's limit, bounds and grants. A superuser may; a role
+  with `CREATEROLE` may create the role, and alter it only with the ADMIN option on it,
+  which Postgres gives the role that creates it. Postgres receives the password as a SCRAM
+  verifier, and only the collection holds it, out of `system.query_log`. Otherwise an admin
+  creates the role, or gives the one that exists a password, with the statements
+  `loom migrate` prints, removes every entry beyond the setup's grants they leave, and sets
+  `LOOM_SQL_SURFACE_PG_PASSWORD` to its password; Loom then checks that role and never
+  changes it. When Loom's role holds `CREATEROLE` and lacks only the ADMIN option on the
+  role that exists, `loom migrate` first prints
+  `GRANT <role> TO <Loom's role> WITH ADMIN OPTION, INHERIT FALSE, SET FALSE`, the
+  membership Postgres gives a role that creates another. With it Loom's role may alter the
+  surface's role, so that role stays Loom's and each `loom migrate` gives it a new password.
+  `loom doctor` checks the role as Postgres holds it now, so a limit or grant changed in
+  Postgres since the last `loom migrate` fails it. The rule it and the setup check: the ACLs
+  of `loom.sql_access` and the three views, with their columns, hold no grant to `PUBLIC`
+  and none their owner did not make, and the role holds `USAGE` on schema `loom`, `SELECT`
+  on the three views and nothing else (`CONNECT` on Loom's database aside): no other
+  privilege, grant option, membership, attribute or object it owns, no grant it made, and no
+  member that inherits it or may `SET` it but Loom's own role. A grant the owner made to a
+  named role, such as a backup role's `SELECT` on every table of schema `loom`, is an
+  admin's and stays. Both name every entry beyond that in one run, each as
+  `<object>: <privilege> to <grantee> granted by <grantor>` (grantor `unknown` for an object
+  whose ACL Postgres lists only as a shared dependency of the role), an object the role owns
+  as `<object>: owned by <role>`, and an attribute as `role <role>: <attribute>`. For a role
+  Loom owns, `loom migrate` sets the role's password, limit, bounds and grants in one
+  transaction: it revokes, as the owner of schema `loom` and its relations, every privilege
+  the owner granted the role on the schema, on the three views and on each relation whose
+  ACL, or a column's, names the role, with `CASCADE`, which takes the grants made through
+  such a grant option as Postgres runs it, then reads the rule's entries again and commits
+  only when none is left. Otherwise it rolls back and refuses the role, naming each entry
+  left with its grantor for an admin to remove. A relation the role holds nothing on gets no
+  revoke, so its catalog row stays as it was. The transaction holds the catalog rows it
+  revokes on, which DDL on those objects changes too, so each statement waits for a lock
+  half of Postgres's `deadlock_timeout`, at least 1 ms and at most 100 ms. When DDL waits on
+  the transaction while the transaction waits on it, the setup gives up first and the DDL
+  goes on, unless the DDL had already waited on the setup for `deadlock_timeout` less that
+  bound when the setup began to wait: Postgres's deadlock check then cancels the DDL. When
+  the DDL commits while the setup waits for its row, the statement fails with an internal
+  error such as `tuple concurrently updated`, or, when the DDL dropped the relation, as on a
+  relation that does not exist. The setup tries the transaction again after such an error or
+  lock wait, other than a corrupted page or index, reading the relations to revoke on again,
+  five tries in all, 1 to 4 s apart; past them it closes the surface, naming the error.
+  `loom doctor` runs the same statements, without the password, in a transaction it always
+  rolls back, when the role holds anything beyond the setup's grants: a statement log or an
+  audit log shows them. They wait for a lock as the setup's do, and after such a lock wait
+  or error the doctor reports the role as not checked. It names `loom migrate` only when
+  nothing is left after them. The setup never removes `SUPERUSER`, and a Loom role that is
+  not a superuser may not alter such a role, so the setup sends a superuser role no
+  statement and names `SUPERUSER` for an admin to remove first. Postgres refuses these
+  revokes on a relation they name that Loom's role neither owns nor holds a privilege on, so
+  the setup names such a relation and the `GRANT SELECT` that lets them run. A grant is
+  revoked by its grantor, and Postgres takes the grant of a grantor other than the object's
+  owner with that revoke only when the grantor is not a superuser and the object's ACL, or
+  for a column its table's, holds an item granting the option to the grantor itself.
+  Otherwise it runs the revoke as the owner when the grantor is a superuser, else as a role
+  the grantor inherits the option from (the owner counts) or as the grantor with no option,
+  which revokes nothing; either way the grant stays. Such a grant, for example a column
+  grant made through an option on its table that a revoke of that option leaves, is named
+  with `which a revoke by its grantor leaves`. To remove such a grant, an admin takes
+  `SUPERUSER` from the grantor if it has it and may give it back afterwards, the object's
+  owner grants the grantor the privilege on the same object `WITH GRANT OPTION` unless the
+  grantor holds that option itself, the grantor revokes its grant, and, if the owner granted
+  it the option, the owner takes back what that grant added: the privilege, or only its
+  grant option (`REVOKE GRANT OPTION FOR`) when the owner had granted the grantor the
+  privilege before, so the grantor keeps what it held. An admin fixes every difference in an
+  admin's role, which Loom never alters.
+- `LOOM_CH_USER` needs `NAMED COLLECTION ADMIN` on the collection,
+  `TABLE ENGINE ON PostgreSQL` and `SELECT ON system.server_settings` (`loom ch-setup`
+  prints them). A replicated ClickHouse stores named collections in Keeper
+  (`named_collections_storage.type`), so that every replica holds the same password. A
+  replica logs in with the old password until the collection's change reaches it, so when a
+  replica fails to connect to Postgres, Loom makes the tables again and reads them again,
+  three reads at most, 5 s apart: a replica that cannot reach Postgres fails the setup on
+  the third read.
+- ClickHouse reaches Postgres at the first host of `LOOM_PG_DSN`, or at
+  `LOOM_SQL_SURFACE_PG_HOST`, with the DSN's `sslmode`; `verify-ca` and `verify-full` need
+  the CA, from the file the DSN's `sslrootcert` names or from `LOOM_SQL_SURFACE_PG_CA_PEM`.
+  Each `loom migrate` writes every key it has a value for into the collection again, the
+  DSN's database included, so a Postgres restored under another database name is read from
+  then on. A key it no longer has a value for, an `sslmode` the DSN dropped or a CA neither
+  source names, stays in the collection until an admin deletes it, with
+  `ALTER NAMED COLLECTION <database>_sql_surface DELETE sslmode` (or `sslrootcert_pem`),
+  and runs `loom migrate` again, which makes the three tables again from the collection.
+- Last, Loom logs in as the surface's probe user, `loom_sql_surface_probe_<id>` (a name
+  `loom sql-access` refuses), which holds the six views and no scope row, and reads each
+  view: an error or a row fails the setup. When the probe cannot run (`LOOM_CH_USER` lacks
+  access management, ClickHouse has no profile `LOOM_CH_PROFILE_ANALYST` names, or a
+  ClickHouse user that is not a SQL user holds the probe's name), the surface opens
+  unchecked: `loom migrate` says so and `loom doctor` warns.
+
+A setup that fails leaves both source views reading no table and admitting no row, so every
+SQL user reads nothing and no query opens a Postgres session, until a later `loom migrate`
+succeeds; boots do not try again. The boot and `loom migrate` go on, `/v1/health` reports
+`sql_surface_unprovisioned`, and `loom doctor` checks each replica's read of both views
+(`sql_surface`) and the session it opens to Postgres
+(`sql_surface_link`: it fails unless the DSN asks `sslmode=verify-full`, the session is TLS
+and it carries the role's bounds, and warns for a client address that is globally
+routable). Each serving process reads the views' state again on every heartbeat
+(`LOOM_INSTANCE_HEARTBEAT_SECONDS`), so its `/v1/health` follows a `loom migrate` that
+opened or closed them.
+
+The cause of a failed setup is Loom's reason (the link and its CA, the compute
+`LOOM_CH_ANALYST_HOST` names, the replicas' collection storage, the split of the connection
+limit, the role or the probe) or the error line of the store that failed, ClickHouse's or
+Postgres's, with any password it quotes cut out. It can name the Postgres host, database
+and role, a ClickHouse replica's host and the host `LOOM_CH_ANALYST_HOST` names, so
+`/v1/health` carries it only in a platform admin's answer: anyone else reads that the views
+admit no row and that `loom migrate` opens them or names why it cannot.
+`loom migrate` prints the cause, and so does the log line `the SQL surface admits no row`.
+
+Under ClickHouse-only nothing here runs: the source views read `loom.sql_access`, the
+directory and the code repo registry in ClickHouse.
 
 ## Querying
 

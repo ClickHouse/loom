@@ -13,6 +13,8 @@ from typing import Any, Literal
 
 import pytest
 
+from server.memory.app import after_write
+
 pytestmark = pytest.mark.skipif(
     not os.environ.get("LOOM_CH_HOST"),
     reason="LOOM_CH_HOST not set — integration tests require a live CH",
@@ -100,9 +102,25 @@ async def _saved_hits(
 
 
 async def _rows(ch: Any, table: str, namespace: str) -> list[dict[str, Any]]:
+    """The rows of m-1 as their readers see them. Under the Postgres authority a transcript
+    row's saved state, user and tombstone are its key's latest versions in the projection
+    (`turn_saves`, `turn_liveness`), and a save or an unsave adds an embedding version row
+    beside the older one, so an embedding row is its latest version."""
+    from server.core import pg
+    from server.knowledge.domain import turn_liveness, turn_saves
+
+    where = "org = 'itest-org' AND namespace = {ns:String} AND msg_id = 'm-1'"
+    if table == "loom.conversations" and pg.enabled():
+        return await ch.query_all(
+            f"SELECT run_id, {turn_saves.user_column()} AS user_id,"
+            f" states.{turn_saves.SAVED} AS is_saved, {turn_liveness.joined_tombstoned_column()}"
+            f" FROM loom.conversations{turn_liveness.gone_join(where)}"
+            f"{turn_saves.state_join(where)} WHERE {where}",
+            params={"ns": namespace},
+        )
+    final = " FINAL" if table == "loom.conversation_embeddings" else ""
     return await ch.query_all(
-        f"SELECT run_id, user_id, is_saved, tombstoned_at FROM {table} "
-        "WHERE org = 'itest-org' AND namespace = {ns:String} AND msg_id = 'm-1'",
+        f"SELECT run_id, user_id, is_saved, tombstoned_at FROM {table}{final} WHERE {where}",
         params={"ns": namespace},
     )
 
@@ -118,6 +136,7 @@ async def test_retry_repairs_a_save_interrupted_after_its_first_mutation(
     from server.knowledge.store import conversations as conversation_repo
 
     await handle_conversation_append(_transcript_turn(namespace))
+    await after_write.drain(timeout_s=30)  # its vector row is stored after the answer
 
     real_mark = conversation_repo.mark_message_saved
 
@@ -210,6 +229,7 @@ async def test_a_save_while_the_transcript_turn_is_embedding_stays_searchable(
 
     monkeypatch.setattr(conversation_repo, "append", append_then_save)
     await conversations.handle_conversation_append(_transcript_turn(namespace))
+    await after_write.drain(timeout_s=30)  # its vector row is stored after the answer
 
     assert [s.indexed for s in saves] == [True]
     assert [h.message_id for h in await _saved_hits(namespace, search_mode="semantic")] == ["m-1"]
@@ -265,6 +285,7 @@ async def test_two_users_claiming_one_logged_turn_leave_one_owner_on_both_tables
     )
 
     await handle_conversation_append(_transcript_turn(namespace))
+    await after_write.drain(timeout_s=30)  # its vector row is stored after the answer
     outs = await asyncio.gather(
         handle_conversation_save_message(_save(namespace, user_id="u-1")),
         handle_conversation_save_message(_save(namespace, user_id="u-2")),
@@ -473,12 +494,8 @@ async def test_a_save_during_summary_generation_survives_compaction(
         )
     )
     assert result.compacted
-    row = await ch.query_one(
-        "SELECT is_saved, tombstoned_at FROM loom.conversations "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND msg_id = 'm-1'",
-        params={"org": request.org, "ns": namespace},
-    )
-    assert row == {"is_saved": True, "tombstoned_at": None}
+    rows = await _rows(ch, "loom.conversations", namespace)
+    assert [(r["is_saved"], r["tombstoned_at"]) for r in rows] == [(True, None)]
     assert [hit.message_id for hit in await _saved_hits(namespace)] == [request.message_id]
 
 
@@ -627,7 +644,9 @@ async def test_a_late_append_does_not_revive_an_unsaved_copy(
 ) -> None:
     import asyncio
 
-    from server.knowledge.app import conversations
+    from server.core import pg
+    from server.core.datetimes import naive_utc_now
+    from server.knowledge.app import conversations, state_publish, state_saves
     from server.knowledge.store import conversations as repo
 
     recording = True
@@ -640,6 +659,7 @@ async def test_a_late_append_does_not_revive_an_unsaved_copy(
 
     monkeypatch.setattr(repo, "namespace_logging_enabled", logging_enabled)
     if peer:
+        ts = naive_utc_now()
         await repo.append(
             repo.MessageInsert(
                 org="itest-org",
@@ -651,11 +671,17 @@ async def test_a_late_append_does_not_revive_an_unsaved_copy(
                 content=content,
                 user_id="peer-user",
                 run_id="peer-run",
-                is_saved=True,
+                ts=ts,
+                is_saved=not pg.enabled(),
             )
         )
+        if pg.enabled():
+            # Under the Postgres authority the peer copy's save is its head.
+            key = ("c-1", "peer", "m-1")
+            held = await state_saves.claim("itest-org", namespace, key, ts=ts, user_id="peer-user")
+            await state_publish.send(held or [])
     written, embedding, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    real_append, real_embed = repo.append, conversations._embed_turn
+    real_append, real_embed = repo.append, conversations._embed_turns
     calls = 0
 
     async def observed_append(*args: Any, **kwargs: Any) -> None:
@@ -671,10 +697,13 @@ async def test_a_late_append_does_not_revive_an_unsaved_copy(
         return await real_embed(*args, **kwargs)
 
     monkeypatch.setattr(repo, "append", observed_append)
-    monkeypatch.setattr(conversations, "_embed_turn", paused_embed)
+    monkeypatch.setattr(conversations, "_embed_turns", paused_embed)
     append = asyncio.create_task(conversations.handle_conversation_append(turn))
     try:
         await asyncio.wait_for(asyncio.gather(written.wait(), embedding.wait()), 10)
+        # The append answered once its message row was in; its vector is still on its way.
+        result = await asyncio.wait_for(append, 10)
+        assert (result.stored, result.not_indexed) == (True, "pending")
         assert (await conversations.handle_conversation_save_message(request)).indexed
         recording = False
         assert (
@@ -693,8 +722,7 @@ async def test_a_late_append_does_not_revive_an_unsaved_copy(
             else []
         )
         release.set()
-        result = await asyncio.wait_for(append, 10)
-        assert not result.stored and result.reason == "deleted"
+        await after_write.drain(timeout_s=10)
         rows = await ch.query_all(
             "SELECT agent, user_id, run_id, is_saved FROM loom.conversation_embeddings FINAL "
             "WHERE org = 'itest-org' AND namespace = {ns:String} AND tombstoned_at IS NULL",

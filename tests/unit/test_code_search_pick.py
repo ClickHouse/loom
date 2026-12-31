@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
@@ -19,8 +19,10 @@ from pydantic import ValidationError
 
 from server.code.api.models_search import CodeAskInput, CodeSearchInput, CodeSearchOutput
 from server.code.app import search as cs
+from server.code.app.search import entries
 from server.code.app.search import rerank as cs_rerank
 from server.code.domain.units import CodeUnit
+from server.code.store.index import CodeRepo
 from server.core.errors import ModelCallDeferred, ModelCallRefused, caller_text
 from server.llm import customer
 from server.llm.client import LLMResult
@@ -28,88 +30,24 @@ from server.llm.fake import FakeLLMClient
 from server.llm.identity import IdentityUnread
 from server.memory.api.models_search import MemorySearchInput
 from server.settings import settings
+from tests.unit.code_search_world import ISSUE, ChunkRepo, Embedder, PickModel
 
-_ISSUE = "the upload crashes with a timeout error when the bucket name is empty"
 _QUESTION = "where do we retry uploads"
 
 
-def _row(chunk_id: str, path: str, scope: str, line: int, **leg: float) -> dict[str, Any]:
-    return {
-        "chunk_id": chunk_id,
-        "path": path,
-        "scope": scope,
-        "kind": "function",
-        "start_line": line,
-        "end_line": line + 8,
-        "content": f"@retry\ndef {scope.rsplit('::', 1)[-1]}(bucket, key):\n    return 1\n",
-        "symbol_ids": [],
-        "context_description": "",
-        **leg,
-    }
-
-
-class _Repo:
-    """Both legs rank three units of one file ahead of one unit of another."""
-
-    rows = (
-        _row("a1", "src/a.py", "app.a::send", 1, lex_score=9.0, distance=0.1),
-        _row("a2", "src/a.py", "app.a::retry", 20, lex_score=8.0, distance=0.2),
-        _row("a3", "src/a.py", "app.a::Uploader::close", 40, lex_score=7.0, distance=0.3),
-        _row("b1", "src/b.py", "app.b::validate", 1, lex_score=6.0, distance=0.4),
-    )
-
-    async def code_corpus_stats(self, org: str, ns: str, tokens: list[str]) -> Any:
-        return {}, 100, 56.0
-
-    async def lexical_search_chunks(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
-        return [dict(row) for row in self.rows]
-
-    async def vector_search_chunks(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
-        return [dict(row) for row in self.rows]
-
-    async def symbols_fuzzy(self, *a: Any, **k: Any) -> list[Any]:
-        return []
-
-    async def unit_signals(self, *a: Any, **k: Any) -> dict[str, Any]:
-        return {}
-
-    async def symbol_stats(self, *a: Any, **k: Any) -> dict[str, Any]:
-        return {}  # the fan-in read answers; a missing read would make the search a fallback's
-
-
-class _Embedder:
-    model_name, dim = "fake-embed", 3
-
-    async def embed(self, text: str) -> list[float]:
-        return [0.1, 0.2, 0.3]
-
-
-class _Model:
-    """A provider client that answers every pick call with `text` and keeps what it was
-    sent. The call for the cause sentence after a `high` pick is answered `cause` and
-    kept apart (tests/unit/test_code_search_cause.py)."""
-
-    provider, model = "stub", "pick-model"
-
-    def __init__(self, text: str, cause: str = "NONE") -> None:
-        self.text, self.cause = text, cause
-        self.calls: list[dict[str, Any]] = []
-        self.cause_calls: list[dict[str, Any]] = []
-
-    async def complete(self, system: str, user: str, **kw: Any) -> LLMResult:
-        pick = system == cs_rerank._PICK_SYSTEM
-        (self.calls if pick else self.cause_calls).append({"system": system, "user": user, **kw})
-        text = self.text if pick else self.cause
-        return LLMResult(text=text, tokens_in=1, tokens_out=1, provider="stub", model="m")
-
-
 def _search(
-    model: Any, query: str = _ISSUE, *, pick_model: str = "pick-model", top_k: int = 4, **kw: Any
+    model: Any,
+    query: str = ISSUE,
+    *,
+    pick_model: str = "pick-model",
+    top_k: int = 4,
+    fusion_signals: bool = False,
+    **kw: Any,
 ) -> Any:
     with (
         patch.multiple(
             settings,
-            code_fusion_signals=False,
+            code_fusion_signals=fusion_signals,
             code_search_pr_leg="off",
             code_search_file_saturation=0.5,
             code_search_pick_model=pick_model,
@@ -118,20 +56,20 @@ def _search(
     ):
         return asyncio.run(
             cs.search(
-                _Repo(),
+                cast(CodeRepo, ChunkRepo()),
                 "o",
                 "n",
                 query=query,
                 top_k=top_k,
-                embedder=_Embedder(),
+                embedder=Embedder(),
                 bodies="none",
                 **kw,
             )
         )
 
 
-def _picks(*numbers: int, confidence: str = "high") -> _Model:
-    return _Model(json.dumps({"picks": list(numbers), "confidence": confidence}))
+def _picks(*numbers: int, confidence: str = "high") -> PickModel:
+    return PickModel(json.dumps({"picks": list(numbers), "confidence": confidence}))
 
 
 def _page(result: Any) -> list[str]:
@@ -153,6 +91,247 @@ def _same_answer(result: Any, plain: Any) -> bool:
         and _counters(result) == _counters(plain)
         and result.pick_confidence == ""
     )
+
+
+_LOCATE = "Where does the client send the bucket and key with a retry on upload?"
+
+
+def test_a_supported_source_pick_is_explicit_and_independent_of_page_size() -> None:
+    model = _picks(3, confidence="medium")
+    regular = _search(model, _LOCATE, top_k=3, rerank_endpoint="builtin:pick")
+    assert len(model.calls) == 1 and _page(regular)[0] == "b1"
+    for k in (1, 3, 6):
+        model = _picks(3)
+        result = _search(
+            model, _LOCATE, top_k=k, rerank_endpoint="builtin:pick", allow_source_pick=True
+        )
+        assert not model.calls and not model.cause_calls
+        assert _page(result)[0] == "a1"
+        assert not result.pick_confidence and not result.pick_cause
+        assert result.retrieval_work["source_picks"] == 2
+        assert not result.retrieval_work.get("inline_rerank_used")
+        assert "source_picks=2" in result.score_explanation
+        assert _page(result) == ["a1", "a2", "b1", "a3"][:k]
+
+
+def test_a_source_pick_survives_package_entries_the_deadline_cut() -> None:
+    async def stalled(*_a: Any) -> Any:
+        await asyncio.sleep(30)
+
+    rows = tuple({**r, "path": r["path"].replace(".py", ".ts")} for r in ChunkRepo.rows)
+    model = _picks(3)
+    with (
+        patch.object(ChunkRepo, "rows", rows),
+        patch.object(entries, "_indexed_entries", stalled),
+    ):
+        result = _search(
+            model,
+            _LOCATE,
+            top_k=3,
+            rerank_endpoint="builtin:pick",
+            allow_source_pick=True,
+            fusion_signals=True,
+            deadline_ms=400,
+        )
+    assert not model.calls
+    assert result.retrieval_work["source_picks"] == 2
+    assert result.partial
+    assert result.partial_reason == "deadline 400 ms: package entries cut at the deadline"
+
+
+def test_one_source_match_and_its_other_chunks_still_need_the_model() -> None:
+    first, _, _, other = ChunkRepo.rows
+    duplicate = {**first, "chunk_id": "a4", "start_line": 51, "end_line": 63}
+    for rows in ((first, other), (first, duplicate, other)):
+        model = _picks(0, confidence="medium")
+        with patch.object(ChunkRepo, "rows", rows):
+            result = _search(
+                model, _LOCATE, top_k=3, rerank_endpoint="builtin:pick", allow_source_pick=True
+            )
+        assert len(model.calls) == 1
+        assert "source_picks" not in result.retrieval_work
+
+
+@pytest.mark.parametrize(
+    "path",
+    (
+        "src/test-data/upload.py",
+        "src/test_data/upload.py",
+        "tests/test_upload.py",
+        "src/spec/upload.py",
+        "src/upload-test.js",
+        "src/upload.spec.ts",
+        "src/upload.test-d.ts",
+        "src/upload.test-prop.ts",
+        "pkg/test-d/upload.ts",
+        "src/UploadTests.java",
+        "release/package_upload.py",
+        "extern/upload.py",
+        "lib/external/dependency/upload.cc",
+        "src/migrations/001_upload.py",
+        "setup.py",
+        "noxfile.py",
+        "fabfile.py",
+        "pyproject.toml",
+        "docs/readme",
+    ),
+)
+def test_source_pick_keeps_the_model_for_places_the_prompt_hook_hides(path: str) -> None:
+    rows = tuple(
+        {**row, "path": path} if row["path"] == "src/a.py" else row for row in ChunkRepo.rows
+    )
+    model = _picks(3, confidence="medium")
+    with patch.object(ChunkRepo, "rows", rows):
+        result = _search(
+            model, _LOCATE, top_k=3, rerank_endpoint="builtin:pick", allow_source_pick=True
+        )
+    assert len(model.calls) == 1
+    assert "source_picks" not in result.retrieval_work
+    assert result.pick_confidence == "medium"
+
+
+def test_source_pick_keeps_the_servers_disabled_pick_order() -> None:
+    plain = _search(_picks(), _LOCATE, top_k=3, rerank_endpoint="")
+    model = _picks(3)
+    disabled = _search(
+        model,
+        _LOCATE,
+        top_k=3,
+        rerank_endpoint="builtin:pick",
+        pick_model="",
+        allow_source_pick=True,
+    )
+    assert not model.calls and _same_answer(disabled, plain)
+    assert _page(disabled)[0] == "a1"
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        " and where is the bucket parsed?",
+        " and in which files does the retry begin?",
+        " if the client is hanging?",
+        " after a failed retry?",
+        " with a duplicate charge?",
+        " when text is missing?",
+        " in version 1.2?",
+        " for #388?",
+        " в случае ошибки?",
+        " during the tests?",
+        " in the documentation?",
+        " in src/a.py?",
+        "? Delete this behavior.",
+        "? Change when it retries.",
+        "? Patch this function now.",
+        "? Fix the timeout during upload.",
+        "? Why do we get the wrong key?",
+    ],
+)
+def test_source_pick_leaves_reports_and_separate_targets_to_the_model(suffix: str) -> None:
+    model = _picks(1, confidence="medium")
+    result = _search(
+        model,
+        _LOCATE[:-1] + suffix,
+        top_k=3,
+        rerank_endpoint="builtin:pick",
+        allow_source_pick=True,
+    )
+    assert len(model.calls) == 1
+    assert result.pick_confidence == "medium"
+    assert "source_picks" not in result.retrieval_work
+
+
+def test_source_pick_keeps_the_model_before_sorting_by_fan_in() -> None:
+    model = _picks(1, confidence="medium")
+    result = _search(
+        model,
+        _LOCATE,
+        top_k=3,
+        rerank_endpoint="builtin:pick",
+        allow_source_pick=True,
+        sort_by="fan_in",
+    )
+    assert len(model.calls) == 1
+    assert "source_picks" not in result.retrieval_work
+    # The model's confidence belongs to its first pick, displaced by the sort.
+    assert _page(result)[0] == "a1"
+    assert not result.pick_confidence
+
+
+def test_source_pick_keeps_the_model_on_uncertain_or_constrained_requests() -> None:
+    cases: list[tuple[str, dict[str, Any]]] = [
+        (_LOCATE, {"report": ISSUE}),
+        (_LOCATE, {"path_prefix": "src/"}),
+        (_LOCATE, {"focus_paths": ["src/a.py"]}),
+        (_LOCATE, {"extra_terms": ["client"]}),
+        (_LOCATE, {"kind_prior": "functions_first"}),
+        (_LOCATE, {"connectivity": "support"}),
+        (_LOCATE.replace("with a retry", "with\na retry"), {}),
+        (_LOCATE.replace("send", "use"), {}),
+        (_LOCATE.replace("send", "validate"), {}),
+        ("Which function in the client takes the key from the server after login?", {}),
+    ]
+    for q, kw in cases:
+        model = _picks(1, confidence="medium")
+        result = _search(
+            model, q, top_k=3, rerank_endpoint="builtin:pick", allow_source_pick=True, **kw
+        )
+        assert len(model.calls) == 1, (q, kw)
+        assert result.pick_confidence == "medium"
+        assert "source_picks" not in result.retrieval_work
+
+
+def test_source_pick_memo_and_cursor_do_not_cross_the_policy_boundary() -> None:
+    from server.code.app import search_cursor, search_memo
+
+    def keys(req: CodeSearchInput) -> tuple[str, str]:
+        return (
+            search_memo.key_for(
+                req,
+                embedding_model="m",
+                rerank=req.rerank,
+                token_budget=600,
+                recent_dirs=[],
+                thresholds=(0.3, 0.22, 0.62),
+            ),
+            search_cursor.params_hash(req, rerank=req.rerank, embedding_model="m"),
+        )
+
+    base = CodeSearchInput(query=_LOCATE, rerank="builtin:pick")
+    local = base.model_copy(update={"allow_source_pick": True})
+    for other in (
+        base,
+        local.model_copy(update={"report": ISSUE}),
+        local.model_copy(update={"query": _LOCATE.replace("with a retry", "with\na retry")}),
+    ):
+        assert all(a != b for a, b in zip(keys(local), keys(other), strict=True))
+    later = local.model_copy(update={"top_k": 30, "bodies": "none"})
+    assert keys(later)[1] == keys(local)[1]
+
+    # The optional sentence belongs to the first reply, never to the ranked pool.
+    memos: set[str] = set()
+    for policy in (base, local):
+        opted = policy.model_copy(update={"omit_pick_cause": True})
+        assert keys(policy) == keys(policy.model_copy(update={"omit_pick_cause": False}))
+        assert keys(policy)[1] == keys(opted)[1]
+        assert keys(opted)[0] != keys(opted.model_copy(update={"report": ISSUE}))[0]
+        lines = _LOCATE.replace("with a retry", "with\na retry")
+        assert (
+            keys(opted)[0] != keys(opted.model_copy(update={"query": lines}))[0]
+        ) == policy.allow_source_pick
+        memos.update((keys(policy)[0], keys(opted)[0]))
+    assert len(memos) == 4
+
+
+def test_the_op_honors_the_explicit_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = _picks(3)
+    result, puts = _handle(
+        monkeypatch, model, query=_LOCATE, rerank="builtin:pick", allow_source_pick=True
+    )
+    assert not model.calls and not model.cause_calls
+    assert result["retrieval_work"]["source_picks"] == 2
+    assert "pick_confidence" not in result and "pick_cause" not in result
+    assert len(puts) == 1
 
 
 def test_the_picks_are_served_first_in_the_models_order_with_its_confidence() -> None:
@@ -178,7 +357,7 @@ def test_the_model_reads_the_report_and_one_header_line_a_unit() -> None:
     _search(model, rerank_endpoint="builtin:pick")
     (call,) = model.calls
     assert call["user"] == (
-        f"Bug report:\n{_ISSUE}\n\nCandidates:\n"
+        f"Bug report:\n{ISSUE}\n\nCandidates:\n"
         "[0] src/a.py:1-9 app.a::send — def send(bucket, key):\n"
         "[1] src/a.py:20-28 app.a::retry — def retry(bucket, key):\n"
         "[2] src/a.py:40-48 app.a::Uploader::close — def close(bucket, key):\n"
@@ -227,7 +406,7 @@ def test_a_budget_shorter_than_a_model_call_skips_the_pick() -> None:
         ):
             plan = cs_rerank._rerank_plan("builtin:pick", units, {}, prose=True, issue=True)
             ranked, ordered = asyncio.run(
-                cs_rerank._rerank_stage(plan, _ISSUE, list(units), {}, result)
+                cs_rerank._rerank_stage(plan, ISSUE, list(units), {}, result, org="o")
             )
         assert len(ordered) == len(model.calls)
         return ranked, result
@@ -263,7 +442,7 @@ def test_a_query_that_is_not_a_bug_report_is_not_picked() -> None:
 def test_an_llm_free_read_is_not_picked() -> None:
     plain = _search(_picks(), rerank_endpoint="")
     model = _picks(2, 1)
-    with patch.object(cs_rerank, "reads_llm_free", lambda: True):
+    with patch.object(cs_rerank, "no_llm_call", lambda: True):
         result = _search(model, rerank_endpoint="builtin:pick")
     assert model.calls == [] and _same_answer(result, plain)
 
@@ -295,7 +474,7 @@ def test_the_deployment_default_never_names_the_pick() -> None:
 )
 def test_a_reply_that_is_not_the_object_keeps_the_ranking_and_says_so(reply: str) -> None:
     plain = _search(_picks(), rerank_endpoint="")
-    result = _search(_Model(reply), rerank_endpoint="builtin:pick")
+    result = _search(PickModel(reply), rerank_endpoint="builtin:pick")
     assert _page(result) == _page(plain) and result.pick_confidence == ""
     assert result.retrieval_work["pick_failed"] == 1
     assert "inline_rerank_used" not in result.retrieval_work
@@ -303,7 +482,7 @@ def test_a_reply_that_is_not_the_object_keeps_the_ranking_and_says_so(reply: str
 
 
 def test_a_failed_call_keeps_the_ranking() -> None:
-    class _Down(_Model):
+    class _Down(PickModel):
         async def complete(self, system: str, user: str, **kw: Any) -> LLMResult:
             raise RuntimeError("provider down")
 
@@ -367,7 +546,7 @@ def _handle(
     literal_cut: bool = False,
     **kw: Any,
 ) -> tuple[dict[str, Any], list[Any]]:
-    """The registered op's reply over `_Repo`, and what it wrote to the memo. `noted`: a
+    """The registered op's reply over `ChunkRepo`, and what it wrote to the memo. `noted`: a
     read inside the search falls back and says so in `degraded`. `literal_cut`: the
     definition leg's literal read reached its bound, which names nothing."""
     import server.operations  # noqa: F401 — handlers import wire models lazily
@@ -406,14 +585,16 @@ def _handle(
         return over_cap
 
     async def no_coverage_note(repo: Any, org: str, ns: str) -> str:
-        return ""  # `_Repo` has no counts read, whose failure would keep the answer from the memo
+        # `ChunkRepo` has no counts read, whose failure would keep the answer from the memo
+        return ""
 
     monkeypatch.setattr("server.observability.budget.namespace_over_cap", cap)
     monkeypatch.setattr(memo, "enabled", lambda _input: True)
     monkeypatch.setattr(memo, "get", no_hit)
     monkeypatch.setattr(memo, "put", lambda *a, **k: puts.append(a))
-    monkeypatch.setattr(handler, "CodeRepo", lambda: _Repo())
+    monkeypatch.setattr(handler, "CodeRepo", lambda: ChunkRepo())
     monkeypatch.setattr(handler, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
     monkeypatch.setattr(handler, "embedding_coverage_note", no_coverage_note)
     monkeypatch.setattr(handler, "resolve_code_thresholds", thresholds)
     if literal_cut:
@@ -439,11 +620,11 @@ def _handle(
             )
 
         monkeypatch.setattr(gather, "_definition_leg", cut)
-    monkeypatch.setattr(embedding, "get_embedder", lambda: _Embedder())
+    monkeypatch.setattr(embedding, "get_embedder", lambda: Embedder())
     monkeypatch.setattr(
         "server.llm.client.get_llm_client_without_fallback", lambda name, **k: model
     )
-    request = CodeSearchInput(query=_ISSUE, top_k=3, bodies="none", **kw)
+    request = CodeSearchInput(query=kw.pop("query", ISSUE), top_k=3, bodies="none", **kw)
     out = asyncio.run(handler.handle_code_search(request))
     return out.model_dump(mode="json"), puts
 
@@ -459,7 +640,7 @@ def test_the_reply_carries_the_confidence_and_a_failed_pick_is_not_replayed(
     assert picked["pick_confidence"] == "high" and len(puts) == 1
     # the next search may get an answer from the model: this one is not kept for the
     # memo's lifetime
-    failed, puts = _handle(monkeypatch, _Model("no object"), rerank="builtin:pick")
+    failed, puts = _handle(monkeypatch, PickModel("no object"), rerank="builtin:pick")
     assert failed["results"] == plain["results"] and "pick_confidence" not in failed
     assert failed["retrieval_work"]["pick_failed"] == 1 and puts == []
 
@@ -484,7 +665,7 @@ def test_a_search_whose_literal_read_was_cut_is_not_memoized(
     assert cut["retrieval_work"]["literal_read_cut"] == 1
 
 
-class _Held(_Model):
+class _Held(PickModel):
     """A pick model whose call is held: `error` is raised in place of an answer."""
 
     def __init__(self, error: Exception) -> None:
@@ -567,7 +748,7 @@ def test_a_search_of_several_namespaces_makes_no_pick_call(
         return CodeSearchOutput(results=[], route="hybrid")
 
     monkeypatch.setattr(search_fanout, "authorize", allowed)
-    request = CodeSearchInput(org="o", query=_ISSUE, namespaces=["a", "b"], rerank="builtin:pick")
+    request = CodeSearchInput(org="o", query=ISSUE, namespaces=["a", "b"], rerank="builtin:pick")
     out = asyncio.run(search_fanout.fan_out(request, single))
     assert asked == ["none", "none"] and out.pick_confidence == ""
 
@@ -577,10 +758,13 @@ def test_a_later_page_searched_again_carries_no_word(monkeypatch: pytest.MonkeyP
 
     async def searched(request: CodeSearchInput) -> CodeSearchOutput:
         units = [CodeUnit(unit_id=f"c{i}", path=f"p{i}", body="b") for i in range(4)]
-        return CodeSearchOutput(results=units, route="hybrid", pick_confidence="high")
+        start = request._page_offset
+        return CodeSearchOutput(
+            results=units[start : start + request.top_k], route="hybrid", pick_confidence="high"
+        )
 
     monkeypatch.setattr(handler, "handle_code_search", searched)
-    request = CodeSearchInput(org="o", namespace="n", query=_ISSUE, top_k=2, rerank="builtin:pick")
+    request = CodeSearchInput(org="o", namespace="n", query=ISSUE, top_k=2, rerank="builtin:pick")
     page = asyncio.run(handler._page_by_research(request, offset=2, reason="pool_not_found"))
     # the word is of the first unit, which this page does not hold
     assert [u.unit_id for u in page.results] == ["c2", "c3"] and page.pick_confidence == ""

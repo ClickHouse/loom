@@ -33,7 +33,13 @@ def world(monkeypatch):
         "ingested_at": datetime.now(UTC),
     }
     checked = source_documents.CheckedDocument(
-        Admitted("team", dict(metadata), dict(metadata)), SimpleNamespace(title="Checked title")
+        Admitted("team", dict(metadata), dict(metadata)),
+        SimpleNamespace(
+            title="Checked title",
+            source_class="external",
+            namespace=metadata["namespace"],
+            source_uri=input.source_uri,
+        ),
     )
     chunk = Hydrated(
         Admitted("team", {**metadata, "chunk_idx": 1, "doc_version": 1}, dict(metadata)),
@@ -56,7 +62,7 @@ def world(monkeypatch):
         phases.append("prepare")
         return plan
 
-    async def ordinary(*args):
+    async def ordinary(*args, **kwargs):
         phases.append("ordinary")
         return None
 
@@ -108,9 +114,21 @@ async def test_valid_empty_checked_document_is_found(world):
 async def test_ordinary_outline_wins_as_a_complete_copy(world, monkeypatch):
     input, _plan, phases = world
     documents.get_one.side_effect = None
-    documents.get_one.return_value = SimpleNamespace(title="Ordinary title")
+    documents.get_one.return_value = SimpleNamespace(
+        namespace="team",
+        source_uri=input.source_uri,
+        title="Ordinary title",
+        source_class="asserted",
+        superseded_at=None,
+        version=1,
+    )
     row = SimpleNamespace(
-        chunk_idx=0, content="Ordinary section.", chunk_metadata="{}", hidden=0, hidden_reason=""
+        namespace="team",
+        chunk_idx=0,
+        content="Ordinary section.",
+        chunk_metadata="{}",
+        hidden=0,
+        hidden_reason="",
     )
     monkeypatch.setattr(chunk_store, "list_for_doc", AsyncMock(return_value=[row]))
     monkeypatch.setattr(app.pg_serving, "keep_served", AsyncMock(return_value=([row], 0)))

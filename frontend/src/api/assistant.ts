@@ -3,7 +3,10 @@
 // and read-only; namespace.tune's one draft that calls a model, entity types, is asked
 // for only when an admin turns it on in the tune card. The types mirror their server
 // models. Its writes are namespace.tune_apply (WRITER), sent from the tune card's
-// dialog, and namespace.register_ontology (ADMIN), an ontology draft's Accept or Reject.
+// dialog; namespace.register_ontology (ADMIN), an ontology draft's Accept or Reject; and
+// namespace.apply_ontology (ADMIN, api/structure.ts), one per namespace for the rejects
+// still held as the page goes (`heldRejects`): it keeps the entry of a name stored since
+// the drafts were read, where the reject's register is refused.
 import { post } from "../api";
 import type { RequestOpts } from "../api";
 
@@ -187,9 +190,14 @@ export interface TuneProposal {
     /** For a document draft, the source_uri of documents or sources that show the problem,
      *  at most the sample limit; `supporting_count` counts them all. */
     documents?: string[];
+    /** For an entity type drafted from code, the definitions that name it, which its code
+     *  refs point at; `supporting_count` counts them. Absent from a server a release behind. */
+    code_symbols?: TuneCodeSymbol[];
+    /** The drafted name is a common word: a prompt names it to agents only as code. */
+    code_only?: boolean;
   };
   affected_agents: string[];
-  /** null when the namespace's writers could not be read. */
+  /** null when the namespace's writers were not read: their read failed, or `sources` is code alone. */
   affected_agents_total: number | null;
   effect: "future";
   historical: string;
@@ -205,6 +213,28 @@ export interface TuneProposal {
   /** Each exact name the text says in words (an op, setting, command, code or field). */
   refs?: string[];
 }
+
+/** One definition an entity type drafted from code names (server: TuneCodeSymbol). */
+export interface TuneCodeSymbol {
+  /** The repository, as owner/name. */
+  repo: string;
+  path: string;
+  qualified_name: string;
+  kind: string;
+  /** The definitions outside tests that use it. */
+  uses: number;
+}
+
+/** Why drafting from code drafted nothing, or less (server: TuneCodeSkip). */
+export interface TuneCodeSkip {
+  reason: "rollout_incomplete" | "no_repository" | "repository_unknown" | "not_indexed" | "all_taken" | "none_qualify";
+  /** The repository the cause names; "" when none. */
+  repo: string;
+}
+
+/** Where namespace.tune drafts from: the namespace's memories, and the domain types in the
+ *  code index of its repositories. */
+export type TuneSource = "memories" | "code";
 
 /** The ordinary write that would apply a proposal (server: TuneApply). */
 export interface TuneApply {
@@ -222,10 +252,13 @@ export interface TuneApply {
   guard: string;
 }
 
-/** A document sample cut at one chunk size and stride (server: ChunkStats). */
+/** A document sample's content class cut at one window and stride share, in the
+ *  embedder's tokens (server: ChunkStats). */
 export interface ChunkStats {
-  size: number;
-  stride: number;
+  /** The class, window and stride share are absent from a server a release behind. */
+  content_class?: string;
+  window_tokens?: number;
+  stride_share?: number;
   chunks: number;
   min_chars: number;
   median_chars: number;
@@ -234,12 +267,12 @@ export interface ChunkStats {
   sections: number;
   sections_cut: number;
   max_input_tokens: number;
-  /** null when the embedder's input limit is not known. */
-  over_input_limit?: number | null;
 }
 
-/** The namespace's documents re-chunked in process at the current values (server:
- *  ChunkingSample): no model, nothing written, no text returned. */
+/** The namespace's documents read and classed in process, those of the class with the
+ *  most re-chunked at its current window (server: ChunkingSample): no model, nothing
+ *  written, no text returned. `current` measures that class; `classes` counts the sampled
+ *  documents of each. */
 export interface ChunkingSample {
   cap: number;
   population: number | null;
@@ -248,6 +281,8 @@ export interface ChunkingSample {
   load_cap: number;
   embedder_model: string;
   input_token_limit?: number | null;
+  /** Absent from a server a release behind. */
+  classes?: Record<string, number>;
   current: ChunkStats;
 }
 
@@ -264,7 +299,11 @@ export interface NamespaceTune {
    *  absent from a server a release behind. */
   chunking?: ChunkingSample | null;
   skipped: string[];
+  /** Each cause of drafting nothing, or less, from code; absent from a server a release behind. */
+  code_skipped?: TuneCodeSkip[];
   model_used: boolean;
+  /** The inputs the server did not read: `sources` from a server that drafts from memories only. */
+  ignored_args?: string[];
 }
 
 /** The inputs the tune card reads its drafts with. `applyTune` sends the same object, so the
@@ -274,10 +313,11 @@ export interface NamespaceTune {
 export const TUNE_INPUTS = { min_rows: 5, max_category_proposals: 5 } as const;
 
 /** `draftEntityTypes` also drafts entity types: one model call, for an admin of the
- *  namespace, under its spend cap. */
+ *  namespace, under its spend cap. `sources`, sent only when given, says where the drafts
+ *  come from; the server's default is the memories alone. */
 export async function tuneNamespace(
   scope: Scope,
-  opts: RequestOpts & { draftEntityTypes?: boolean } = {},
+  opts: RequestOpts & { draftEntityTypes?: boolean; sources?: TuneSource[] } = {},
 ): Promise<NamespaceTune> {
   return post<NamespaceTune>(
     "/v1/namespace.tune",
@@ -286,14 +326,19 @@ export async function tuneNamespace(
       namespace: scope.namespace,
       ...TUNE_INPUTS,
       ...(opts.draftEntityTypes ? { draft_entity_types: true } : {}),
+      ...(opts.sources ? { sources: opts.sources } : {}),
     },
     opts.signal,
   );
 }
 
 /** An ontology draft's own write, its `apply` (accepted) or its `reject` (tombstoned), sent
- *  as namespace.tune drafted it to POST /v1/namespace.register_ontology, an admin's op. */
-export async function decideOntologyDraft(write: TuneApply): Promise<{ registered: boolean }> {
+ *  as namespace.tune drafted it to POST /v1/namespace.register_ontology, an admin's op.
+ *  Both carry `if_match_sha256: "absent"`: once the namespace stores an entry of the drafted
+ *  kind and name the write is refused with 409 (`termMoved`), and a server a release behind
+ *  stores it without the check and names `if_match_sha256` in `ignored_args`. The rejects
+ *  held as the page goes are sent as one `namespace.apply_ontology` instead (`heldRejects`). */
+export async function decideOntologyDraft(write: TuneApply): Promise<{ registered: boolean; ignored_args?: string[] }> {
   return post("/v1/namespace.register_ontology", write.args);
 }
 
@@ -313,6 +358,9 @@ export interface TuneApplyResult {
   /** For an applied guide draft, the guarded write that puts the guide back: its
    *  `expected_revision` is the revision the draft wrote. */
   undo: { op: string; restore_revision: number; expected_revision: number } | null;
+  /** For an applied category draft, the guarded removal that takes it back, sent with the
+   *  draft's name; absent from a server that does not answer it. */
+  undo_category?: { op: string; if_match_sha256: string } | null;
 }
 
 /** Apply the drafts a person selected, each named by its id: the body carries no value and
@@ -398,8 +446,11 @@ export interface WorklistItem {
   runs_sampled?: boolean | null;
 }
 
-/** One waiting thing that is not a memory row. It carries no count and no value or text of
- *  the thing it names. */
+/** One waiting thing that is not a memory row. It carries no value or text of the thing it
+ *  names but the names it quotes in `label` (under `decision_owner_inactive` the owner's,
+ *  under `definition_dispute` the names its definitions hold, under the channel kinds the
+ *  channel's, under `stale_section` the section's headings), and no count but an entity
+ *  kind's open suggestions or a person's open decisions, in `open_count`. */
 export interface WorklistEntry {
   kind: string;
   /** What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
@@ -424,6 +475,15 @@ export interface WorklistEntry {
    *  relation: one row resting on two upstreams, or on one by two relations, is two
    *  entries with one `ref`. Absent under every other kind. */
   upstream?: { key: string; relation: string };
+  /** Under `entity_suggestion`, the entity kind's open suggestions; under
+   *  `decision_owner_inactive`, the person's open decisions; under `decision_orphaned`, the
+   *  collection's decisions no one can read, at least this many when `state` is `capped`;
+   *  under `decision_owner_unadmitted`, the private decisions you review whose owner can no
+   *  longer read them, at least this many when `state` is `capped`; and under
+   *  `kept_person_inactive`, on the person's first entry, the memories kept for the person
+   *  (the person is `label`). Absent under every other kind, on the person's other entries
+   *  and from a server a release behind. */
+  open_count?: number;
 }
 
 /** A kind that was not read for the caller. It has no total: nothing here says whether
@@ -583,8 +643,15 @@ export interface DocumentChunks {
 
 export interface DecisionStage {
   total: number;
+  /** A person's confirmation at the current content. */
   confirmed: number;
+  /** Pinned, with no person's confirmation; absent from a server a release behind. */
+  pinned?: number;
+  /** The rest: confirmed + pinned + unconfirmed = total. */
   unconfirmed: number;
+  /** Of the unconfirmed, those a service account checked; absent from a server a release
+   *  behind. */
+  process_checked?: number;
   source_changed: number;
   outcome_known: number;
 }

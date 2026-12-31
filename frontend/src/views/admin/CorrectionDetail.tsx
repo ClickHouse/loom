@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
@@ -17,6 +17,7 @@ import { ListState } from "../../components/ui/ListState";
 import {
   CANCELLED_BY,
   CORRECTIONS_ABSENT,
+  planSummary,
   planWords,
   REASON,
   resultWords,
@@ -29,8 +30,10 @@ import { ApiError } from "../../lib/errors";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
+import { reviewDecided } from "../../lib/state";
 import { CorrectionPlan } from "./CorrectionPlan";
 import { CorrectionReasonDialog } from "./CorrectionReasonDialog";
+import { ReportNames } from "./reportNames";
 
 const OUTCOME: Record<string, string> = { completed: "Completed", skipped: "Skipped", failed: "Failed" };
 /** A reference the host did not read: the gap, in place of a revision. */
@@ -74,7 +77,7 @@ export interface CorrectionDetailProps {
  * One correction, in place of the list: its state, why it ended and the run it was made
  * in, its inputs and limits, and each stage the host recorded, in the stored order, with
  * what it inspected, what it read outside Loom and what it cost. A correction with a plan
- * shows it under the stages (`CorrectionPlan`), where it is accepted or rejected.
+ * shows it after the inputs (`CorrectionPlan`), where it is accepted or rejected.
  *
  * The server decides what the caller reads: a correction that does not exist and one the
  * caller may not read are one sentence. Cancel is offered on an open correction where the
@@ -139,6 +142,20 @@ export function CorrectionDetail({ org, namespace, correctionId, onBack, onChang
               ))}
             </ul>
           </section>
+          {held.plan_state && (
+            <CorrectionPlan
+              // Another correction starts with no refusal of the one before.
+              key={held.correction_id}
+              org={org}
+              namespace={namespace}
+              correction={held}
+              state={planWords(held, true)}
+              onChanged={() => {
+                setReload((n) => n + 1);
+                onChanged();
+              }}
+            />
+          )}
           <section>
             <SectionHeading label="Limits" />
             <MetaList>
@@ -160,20 +177,6 @@ export function CorrectionDetail({ org, namespace, correctionId, onBack, onChang
               </ol>
             )}
           </section>
-          {held.plan_state && (
-            <CorrectionPlan
-              // Another correction starts with no refusal of the one before.
-              key={held.correction_id}
-              org={org}
-              namespace={namespace}
-              correction={held}
-              state={planWords(held, true)}
-              onChanged={() => {
-                setReload((n) => n + 1);
-                onChanged();
-              }}
-            />
-          )}
           {cancelling && (
             // The correction is read again before the write: one that is no longer open
             // gets no call, and the dialog closes on the correction as it is.
@@ -191,6 +194,7 @@ export function CorrectionDetail({ org, namespace, correctionId, onBack, onChang
               onDone={() => {
                 setCancelling(false);
                 setReload((n) => n + 1);
+                reviewDecided();
                 onChanged();
               }}
             />
@@ -225,8 +229,11 @@ function Facts({
         <MetaRow label="Id" mono>
           {correction.correction_id}
         </MetaRow>
-        <MetaRow label="State">{stateWords(correction.state)}</MetaRow>
-        {correction.result && <MetaRow label="Result">{resultWords(correction.result)}</MetaRow>}
+        <MetaRow label="Investigation">{stateWords(correction.state)}</MetaRow>
+        {correction.plan_state && <MetaRow label="Proposed changes">{planSummary(correction)}</MetaRow>}
+        {correction.result && !(correction.plan_state && correction.result === "awaiting_review") && (
+          <MetaRow label="Result">{resultWords(correction.result)}</MetaRow>
+        )}
         {correction.reason && (
           <MetaRow label={REASON} className="whitespace-pre-wrap">
             {correction.reason}
@@ -274,16 +281,19 @@ function Facts({
 }
 
 /** A reference as it was given, or its kind alone for a record the caller cannot read
- *  now, with the revision that was read. A report or a run is the link to its page. */
+ *  now, with the revision that was read. A report or a run is the link to its page; a
+ *  report's link names what it is about (`ReportNames`). */
 function Reference({ reference, namespace }: { reference: CorrectionReference; namespace: string }) {
+  const reportName = useContext(ReportNames);
   const revision = reference.revision_text ?? "0";
   const page = reference.ref ? referencePage(reference.ref) : null;
+  const report = page?.query.report;
   return (
     <>
       {page ? (
-        <span className="min-w-0 break-all">
-          <PageLink view={page.view} query={page.query} namespace={namespace}>
-            {reference.ref}
+        <span className={report ? "min-w-0 [overflow-wrap:anywhere]" : "min-w-0 break-all"}>
+          <PageLink view={page.view} query={page.query} namespace={namespace} mono={!report}>
+            {report ? reportName(report) : reference.ref}
           </PageLink>
         </span>
       ) : reference.ref ? (

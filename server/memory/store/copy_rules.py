@@ -16,19 +16,21 @@ from contextlib import nullcontext
 from datetime import datetime
 from typing import Any
 
-from server.core import org_registry
+from server.core import label_scope, naming, org_registry
 from server.core.ch import caller_shaped, sequential_reads
+from server.core.principals import HUMAN_PREFIX
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_where
 from server.memory.domain.copy_rules import (
+    MAX_PENDING,
     MAX_SERVED_READERS,
     RETRY_AFTER_FAILED,
     CopyRuleConditions,
     served_since,
     updated_since,
 )
-from server.memory.domain.delete_marks import copy_rule_trace
-from server.memory.domain.trust import HUMAN_PREFIX
+from server.memory.domain.delete_marks import TRACE_BODY_SQL, copy_rule_trace
+from server.memory.domain.team_contribution import PROJECT_KEY
 from server.memory.store.receipt_reads import READER, SERVED_TO_NARROW
 from server.memory.store.rows import MemoryRow, _hydrate
 from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, attested_sql
@@ -170,8 +172,9 @@ async def due(
     The one read of copy rules outside an `(org, namespace)` range: the worker serves
     every namespace. It returns no rule's content, and it is not sequentially
     consistent: a run decides again from the two point reads under the rule's claim.
-    The `refused` orgs (`org_registry.work_refused`) have none due: a rule they cannot
-    run never moves its due time, so it would hold the head of the order."""
+    The `refused` orgs (`org_registry.work_refused`) have none due, nor does a rule whose
+    destination is `*`, where no write lands: a rule that cannot run never moves its due
+    time, so it would hold the head of the order."""
     params: dict[str, Any] = {
         "now": now,
         "lim": limit,
@@ -194,7 +197,7 @@ async def due(
                 FROM {TABLE} FINAL
                 WHERE schedule_hours > 0 AND schedule_revision = revision
                   AND schedule_consented_at IS NOT NULL
-                  AND enabled AND tombstoned_at IS NULL{left_out}
+                  AND enabled AND tombstoned_at IS NULL AND namespace != '*'{left_out}
             ) AS rule
             LEFT JOIN (
                 SELECT org, namespace, rule_id, started_at, outcome
@@ -263,27 +266,49 @@ async def candidates(
     from_namespace: str,
     conditions: CopyRuleConditions,
     *,
+    team: str,
+    rule_id: str,
     now: datetime,
     scope: ReadFilters,
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[MemoryRow]:
     """The source memories `conditions` select, whole, ordered by key, agent and
-    session: the live rows of `from_namespace` that `scope` reads, at most `limit`. A
-    row filed under a user is never one: a copy is filed under no user, so it would
-    leave the reach of that user's erasure. `limit` bounds the rows returned: the order
-    is not the table's, so the read covers the source's whole `(org, namespace)` range.
+    session: the live rows of `from_namespace` that `scope` reads and the request's label
+    scope admits, at most `limit`. A row the caller may not read is no candidate, so a
+    preview never names it. A row of the source's derived shadow is never one: the
+    worker's run, which has no caller, reads none, so the bound counts the same rows for
+    every run. A row filed under a user is never one either: a copy is filed under no
+    user, so it would leave the reach of that user's erasure. `limit` bounds the rows
+    returned: the order is not the table's, so the read covers the source's whole
+    `(org, namespace)` range.
 
     A rule with `served_to` also selects by the source's read receipts (`_served_to`),
     those under its `key_prefix` when it states one, counting the writer among the
     readers: its caller drops the rows whose readers besides the writer are too few.
     Only such a rule's read runs under the caller-shaped ceilings."""
-    params: dict[str, Any] = {"org": org, "ns": from_namespace, "lim": limit}
+    # `ns` names the source namespace of the receipts `served_to` reads.
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": from_namespace,
+        "lim": limit,
+        "project_key": PROJECT_KEY,
+        "project_prefix": f"lessons/{rule_id}/",
+        "project_team": f"project-team:{team}",
+    }
+    own = label_scope.without_shadows(await label_scope.scope(org, [from_namespace]))
     where = [
-        _AT,
+        "org = {org:String}",
+        label_scope.namespaces_sql(own, params, table="loom.memory"),
         "user_id = '-'",
         "tombstoned_at IS NULL",
         *conditions_where(conditions, params, now=now),
+        # Mirror team_contribution.routed_to before LIMIT. Another team's lessons take no slots.
+        "if(match(memory_key, {project_key:String}), "
+        "startsWith(memory_key, {project_prefix:String}) AND "
+        "arrayDistinct(arrayFilter(t -> startsWith(t, 'project-team:'), tags)) "
+        "= [{project_team:String}], "
+        "NOT arrayExists(t -> startsWith(t, 'project-team:'), tags))",
         *scope_where(scope, params),
     ]
     served = conditions.served_to
@@ -314,48 +339,99 @@ async def copies(
 ) -> dict[str, Any]:
     """What `namespace` holds of the copies the runs of `rule_id` proposed from
     `from_namespace`, in one aggregate over the identity a copy is filed under: the live
-    rows whose `source_trace` names the rule and whose lineage names the source
-    namespace. `pending` counts the undecided ones. `stopped` counts the accepted ones
-    whose source memory is not in `candidate_ids`, the ids one evaluation selected, and
-    `stopped_rows` lists the first `listed` of them by key as `(memory_key, memory_id,
-    source memory id)`. Sequentially consistent: a run's bound is judged from `pending`.
-    ClickHouse's rows under either authority."""
+    rows whose trace, as its writer stored it (`TRACE_BODY_SQL`), names the rule and whose
+    lineage names the source namespace. A labelled copy is stored in the namespace's
+    shadow, so both names are read.
+
+    `undecided` counts the undecided ones under both names, whatever the caller may read:
+    the bound a run writes up to, which no count of an answer serves; an outcome shows it
+    when the bound is full, as a write's draft limits do. `shared` counts the undecided
+    ones every reader of the namespace reads, whoever asks: under its own name, with no
+    label set and no removal entry, the count a run's record keeps, and `shared_ids` their
+    ids, as many as the bound: a run proposes only while the rule holds fewer, so a
+    proposal it writes over one of them is known as one already counted. What the caller is
+    answered counts only the rows the request's label scope of `namespace` admits:
+    `pending`, the undecided ones, and `stopped`, the accepted ones whose source memory is
+    not in `candidate_ids`, the ids one evaluation selected, of which `stopped_rows` lists
+    the first `listed` by key as `(memory_key, memory_id, source memory id)`, and
+    `stopped_labels` holds the name each counted one is stored under and its label columns,
+    once each, for the audit row that counts them. Sequentially consistent: a run's bound
+    is judged from `undecided`. ClickHouse's rows under either authority."""
+    params: dict[str, Any] = {
+        "org": org,
+        "trace": copy_rule_trace(rule_id),
+        "source": from_namespace,
+        "candidates": list(candidate_ids),
+        "listed": listed,
+        "bound": MAX_PENDING,
+    }
+    # The bound reads every row of both names, and `shared` those of the namespace's own
+    # name; the condition of the rows served is the request's label scope of the
+    # namespace, which admits rows of no other name.
+    every = label_scope.namespaces_sql(
+        label_scope.every_row(namespace, naming.shadow_of(namespace)),
+        params,
+        prefix="every",
+        table="loom.memory",
+    )
+    own = label_scope.namespaces_sql(
+        label_scope.every_row(namespace), params, prefix="own", table="loom.memory"
+    )
+    served = label_scope.namespaces_sql(
+        await label_scope.scope(org, [namespace]), params, table="loom.memory"
+    )
     with sequential_reads():
         row = await (ch or _default_client()).query_one(
             f"""
-            SELECT countIf(status = 'proposed') AS pending,
-                   countIf(gone) AS stopped,
+            SELECT countIf(status = 'proposed') AS undecided,
+                   countIf(status = 'proposed' AND served) AS pending,
+                   countIf(status = 'proposed' AND everyone) AS shared,
+                   arraySlice(groupArrayIf(toString(memory_id), status = 'proposed' AND everyone),
+                              1, {{bound:UInt32}}) AS shared_ids,
+                   countIf(gone AND served) AS stopped,
                    arraySlice(
                        arraySort(
-                           groupArrayIf((memory_key, toString(memory_id), source_id), gone)),
-                       1, {{listed:UInt32}}) AS stopped_rows
+                           groupArrayIf((memory_key, toString(memory_id), source_id),
+                                        gone AND served)),
+                       1, {{listed:UInt32}}) AS stopped_rows,
+                   arraySort(groupUniqArrayIf(
+                       (namespace, label_set_id, input_namespaces, reach_removed),
+                       gone AND served)) AS stopped_labels
             FROM (
-                SELECT memory_key, memory_id, status,
+                SELECT memory_key, memory_id, status, namespace, label_set_id,
+                       input_namespaces, reach_removed,
                        ifNull(toString(cross_promoted_from_memory_id), '') AS source_id,
                        status NOT IN ('proposed', 'rejected')
-                           AND NOT has({{candidates:Array(String)}}, source_id) AS gone
+                           AND NOT has({{candidates:Array(String)}}, source_id) AS gone,
+                       {served} AS served,
+                       {own} AND label_set_id = 0 AND empty(reach_removed) AS everyone
                 FROM loom.memory FINAL
-                WHERE {_AT}
+                WHERE org = {{org:String}} AND {every}
                   AND agent = '-' AND user_id = '-' AND session_id = '-'
                   AND tombstoned_at IS NULL
-                  AND startsWith(source_trace, {{trace:String}})
+                  AND startsWith({TRACE_BODY_SQL}, {{trace:String}})
                   AND cross_promoted_from_namespace = {{source:String}}
             )
             """,
-            params={
-                "org": org,
-                "ns": namespace,
-                "trace": copy_rule_trace(rule_id),
-                "source": from_namespace,
-                "candidates": list(candidate_ids),
-                "listed": listed,
-            },
+            params=params,
         )
     row = row or {}
     return {
+        "undecided": int(row.get("undecided") or 0),
         "pending": int(row.get("pending") or 0),
+        "shared": int(row.get("shared") or 0),
+        "shared_ids": frozenset(str(v) for v in row.get("shared_ids") or []),
         "stopped": int(row.get("stopped") or 0),
         "stopped_rows": [tuple(str(v) for v in r) for r in row.get("stopped_rows") or []],
+        "stopped_labels": [
+            {
+                "namespace": str(name),
+                "label_set_id": int(label_set_id),
+                "input_namespaces": list(inputs),
+                "reach_removed": list(removed),
+            }
+            for name, label_set_id, inputs, removed in row.get("stopped_labels") or []
+        ],
     }
 
 

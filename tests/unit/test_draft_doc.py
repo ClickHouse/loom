@@ -228,6 +228,8 @@ def test_public_facts_rank_by_fan_in_and_cite_the_span() -> None:
         "`Beta` (function)",
         "`Alpha` (class): Holds a thing",
     ]
+    # Only the line that ends in a doc comment's sentence quotes the repository's prose.
+    assert [f.quotes_doc for f in sorted(facts, key=lambda f: f.rank)] == [False, True]
     assert (facts[0].path, facts[0].start, facts[0].end, facts[0].symbol) == (
         "a.py",
         3,
@@ -369,6 +371,9 @@ def test_render_links_each_citation_to_the_commit() -> None:
     assert plain("a.py", 3, 9) == f"https://github.com/acme/shop/blob/{COMMIT}/a.py"
     _, content = dd.render(_doc(cut=cut))
     assert "- `F` (class), a.py:3-9\n" in content
+    # A template of the documentation site links no source file.
+    site = dd.citation_link("https://docs.example.com/{doc_path}", forge="github", commit=COMMIT)
+    assert site("a.py", 3, 9) is None
 
 
 def test_render_writes_frontmatter_anchors_and_decisions() -> None:
@@ -524,7 +529,10 @@ def test_digest_ignores_commit_links_and_rank() -> None:
         return dd.digest(**{**base, **kw})
 
     same = digest()
-    reranked = [dd.Fact(f.section, f.text, f.path, f.start, f.end, rank=(9,)) for f in facts]
+    reranked = [
+        dd.Fact(f.section, f.text, f.path, f.start, f.end, rank=(9,), quotes_doc=True)
+        for f in facts
+    ]
     assert digest(facts=list(reversed(reranked)), files=list(reversed(files))) == same
     moved = [facts[0], _fact("tests", "`t`", start=5)]
     other_decision = [dd.DecisionLine("decision:00000000000000aa", "x", "s", "o", "c:p")]
@@ -547,6 +555,36 @@ def test_digest_ignores_commit_links_and_rank() -> None:
     assert dd.purpose_plan("none") == "none"
 
 
+@pytest.mark.parametrize(
+    ("repo", "named"),
+    [
+        ("git.example/acme/shop", "git.example/acme/shop"),
+        ("acme/shop", "github.com/acme/shop"),
+        ("shop", "repo:0123456789"),
+        ("git.example/shop", "repo:0123456789"),
+        ("/srv/git/acme/shop.git", "repo:0123456789"),
+        ("file:///srv/git/acme/shop.git", "repo:0123456789"),
+    ],
+)
+@pytest.mark.parametrize(
+    "remote",
+    ["/srv/git/acme/shop.git", "file:///srv/git/acme/shop.git", "helper::/srv/git/shop.git"],
+)
+def test_a_document_names_an_entry_over_a_path_by_its_name(
+    remote: str, repo: str, named: str
+) -> None:
+    """Fails when the name a drafted document gives a repository whose remote is a path
+    on the machine (`loom-repo`, and its address outside the trunk) is not the
+    `host/owner/name` of the entry's name, or `repo:<id>` for a name of one part, of a
+    host and one part, or written as a path itself: the name then holds a folder of a
+    path."""
+    ref = dd.repo_ref(remote, repo, "0123456789")
+    assert ref == named
+    assert dd.address(scope=dd.Scope("a/b.py", False), in_trunk=False, repo_ref=ref) == (
+        f"code-doc:{named}/a/b.py"
+    )
+
+
 def test_addresses() -> None:
     root, file = dd.Scope("", True), dd.Scope("a/b.py", False)
     ref = "github.com/acme/shop"
@@ -557,8 +595,8 @@ def test_addresses() -> None:
     assert dd.index_address(scope=UPLOAD, in_trunk=True, repo_ref=ref) == (
         "code-doc-index:services/upload"
     )
-    assert dd.repo_ref("https://github.com/Acme/Shop.git", "0123456789") == ref
-    assert dd.repo_ref("git@git.example.com:shop.git", "0123456789") == "repo:0123456789"
+    assert dd.repo_ref("https://github.com/Acme/Shop.git", "acme/shop", "0123456789") == ref
+    assert dd.repo_ref("git@git.example.com:shop.git", "shop", "0123456789") == "repo:0123456789"
     assert dd.library_path("code-shop", "code-doc:a b") == (
         "/library?namespace=code-shop&doc=code-doc%3Aa+b"
     )
@@ -606,20 +644,24 @@ def test_index_page_lists_modules_and_not_drafted() -> None:
         dd.IndexEntry("services/upload", "/library?doc=b", None),
         dd.IndexEntry("services/x_y", "/library?doc=c", ""),
     ]
-    title, content = dd.index_page(UPLOAD, entries, repo_label="acme/shop", commit=COMMIT)
+    title, content = dd.index_page(UPLOAD, entries, more="", repo_label="acme/shop", commit=COMMIT)
     assert title == "services/upload: modules"
     assert content.splitlines()[4:] == [
         "- [services/auth](/library?doc=a): Signs people in.",
         "- services/upload: not drafted yet",
         r"- [services/x\_y](/library?doc=c)",
     ]
-    many = [dd.IndexEntry(f"m{i:03}", "/u", None) for i in range(502)]
-    _, content = dd.index_page(dd.Scope("", True), many, repo_label="acme/shop", commit=COMMIT)
+    more = dd.modules_count(1_500, more_exist=True)
+    _, content = dd.index_page(
+        dd.Scope("", True), entries, more=more, repo_label="acme/shop", commit=COMMIT
+    )
     assert content.splitlines()[0] == "# acme/shop: modules"
-    assert content.splitlines()[-1] == "- and 2 more"
-    assert dd.index_digest(entries) != dd.index_digest(entries[:2])
-    assert dd.index_digest(entries) == dd.index_digest(
-        [dd.IndexEntry(e.path, "/other", e.purpose) for e in entries]
+    assert content.splitlines()[-1] == "- and 1,500+ more"
+    assert dd.modules_count(700, more_exist=False) == "700"
+    assert dd.index_digest(entries, more="") != dd.index_digest(entries[:2], more="")
+    assert dd.index_digest(entries, more="") != dd.index_digest(entries, more="1")
+    assert dd.index_digest(entries, more="") == dd.index_digest(
+        [dd.IndexEntry(e.path, "/other", e.purpose) for e in entries], more=""
     )
 
 
@@ -652,3 +694,114 @@ def test_first_sentence_and_short_names() -> None:
     assert dd.first_sentence("x" * 200, 10) == "x" * 9 + "…"
     assert dd.short("pkg.mod::Store::put") == "Store::put"
     assert dd.short("put") == "put"
+
+
+D, E, R = "d" * 64, "e" * 64, "f" * 64
+
+
+@pytest.mark.parametrize(
+    ("state", "again", "replace_edits", "step"),
+    [
+        ({"open_digests": {D}}, False, False, "unchanged"),
+        ({"open_digests": {E}, "live_digest": D}, False, False, "unchanged"),
+        ({"rejected_digest": D}, False, False, "skipped"),
+        ({"rejected_digest": D}, True, False, "write"),
+        ({"rejected_digest": R}, False, False, "write"),
+        ({"edited": True}, False, False, "edited_since_draft"),
+        ({"edited": True}, False, True, "write"),
+        # An open draft at the digest answers before a rejection or an edit
+        ({"open_digests": {D}, "rejected_digest": D, "edited": True}, False, False, "unchanged"),
+        ({"rejected_digest": D, "edited": True}, True, False, "edited_since_draft"),
+        ({}, False, False, "write"),
+    ],
+)
+def test_next_step(state: dict[str, Any], again: bool, replace_edits: bool, step: str) -> None:
+    given = {"open_digests": set(), "live_digest": "", "rejected_digest": "", "edited": False}
+    assert dd.next_step(D, **(given | state), again=again, replace_edits=replace_edits) == step
+
+
+GIVEN = [_fact("public", "x", "a.py", 10, end=20), _fact("tests", "y", "b.py", 5)]
+
+
+@pytest.mark.parametrize(
+    ("path", "start", "end", "holds"),
+    [
+        ("a.py", 10, 20, True),
+        ("a.py", 12, 14, True),
+        ("b.py", 5, 5, True),
+        ("a.py", 9, 12, False),
+        ("a.py", 21, 21, False),
+        ("b.py", 6, 6, False),
+        ("c.py", 10, 20, False),
+    ],
+)
+def test_cited_within(path: str, start: int, end: int, holds: bool) -> None:
+    assert dd.cited_within(path, start, end, GIVEN) is holds
+
+
+def test_model_sentences() -> None:
+    kept, uncited = dd.model_sentences(
+        "It stores uploads (svc/a.py:10-20). Root files cite too (setup.py:3)!\n"
+        "No citation here. Backwards (a.py:9-2)."
+    )
+    assert [(f.text, f.path, f.start, f.end) for f in kept] == [
+        ("It stores uploads.", "svc/a.py", 10, 20),
+        ("Root files cite too!", "setup.py", 3, 3),
+    ]
+    assert all(f.section == "purpose" for f in kept)
+    assert uncited == 2
+    assert dd.model_sentences("") == ([], 0)
+
+
+def test_a_model_sentence_with_two_citations_is_uncited() -> None:
+    """Only the last citation of a sentence is checked, so one that holds another is
+    dropped: the first would be kept as text that reads like a checked citation."""
+    kept, uncited = dd.model_sentences(
+        "Takes uploads (svc/a.py:1-3) and retries them (svc/b.py:5-9). "
+        "Keeps one copy (see notes) (svc/c.py:4)."
+    )
+    assert [(f.text, f.path, f.start) for f in kept] == [
+        ("Keeps one copy (see notes).", "svc/c.py", 4)
+    ]
+    assert uncited == 1
+
+
+def test_notes_name_the_publisher_and_the_one_path_command() -> None:
+    assert dd.publisher(in_trunk=True, repo_label="acme/shop", namespace="code-shop") == (
+        "a maintainer of acme/shop"
+    )
+    assert dd.publisher(in_trunk=False, repo_label="acme/shop", namespace="team-arch") == (
+        "a writer of team-arch"
+    )
+    again = dd.from_code_command("svc", repo="acme/shop", namespace=None, flag="--again")
+    assert again == "loom docs from-code svc --repo acme/shop --again"
+    edited = dd.from_code_command(
+        "svc", repo="acme/shop", namespace="team-arch", flag="--replace-edits"
+    )
+    assert (
+        edited == "loom docs from-code svc --repo acme/shop --namespace team-arch --replace-edits"
+    )
+    note = dd.NOTE_EDITED.format(uri="code-doc:svc", command=edited)
+    assert "Ask the user before replacing their edits for this one path: " + edited in note
+    skipped = dd.NOTE_SKIPPED.format(
+        by="alice (person)", date="2026-12-10", note="n", command=again
+    )
+    assert "Ask the user before drafting it again for this one path: " + again in skipped
+    held = dd.NOTE_DRAFT.format(publisher="a writer of team-arch", review_url="/library?x")
+    assert held == (
+        "Held as a draft; nobody's search returns it until a writer of team-arch publishes it. "
+        "Ask them to review it: /library?x"
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "targets"),
+    [
+        ("src/pkg/storage/s3.py", [("src/pkg/storage", "directory"), ("src/pkg", "module")]),
+        ("src/pkg/x.py", [("src/pkg", "directory")]),
+        ("src/a.py", [("src", "directory")]),  # its module is the file itself
+        ("a.py", [("", "directory")]),
+    ],
+)
+def test_targets_of(path: str, targets: list[tuple[str, str]]) -> None:
+    assert dd.targets_of(path) == targets

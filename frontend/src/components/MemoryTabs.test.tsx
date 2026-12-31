@@ -28,18 +28,23 @@ describe("MemoryTabs", () => {
   });
 
   // What the namespace's usage says as a whole is the assistant's starters, not a tab.
-  it("has the Memories, Recall and Copy rules tabs only", () => {
+  it("has the Memories, Clean up, Recall and Copy rules tabs only", () => {
     const navigate = vi.fn();
     useStore.setState({ navigate });
     render(<MemoryTabs active="recall" />);
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Memories", "Recall", "Copy rules"]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
+      "Memories",
+      "Clean up",
+      "Recall",
+      "Copy rules",
+    ]);
     expect(screen.queryByRole("tab", { name: "Insights" })).toBeNull();
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Memories" }), { button: 0 });
     expect(navigate).toHaveBeenCalledWith("memories", { query: {} });
   });
 
-  // Fails if the third tab is not a link to its own route, or a plain click goes elsewhere.
-  it("opens Copy rules at its own address", async () => {
+  // Fails if a tab is not a link to its own route, or a plain click goes elsewhere.
+  it("opens Clean up and Copy rules at their own addresses", async () => {
     const setView = vi.fn();
     useStore.setState({ setView });
     const { container } = render(<MemoryTabs active="copy-rules" />);
@@ -47,6 +52,7 @@ describe("MemoryTabs", () => {
     expect(rules).toHaveAttribute("aria-current", "page");
     expect(rules.getAttribute("href")).toMatch(/^\/copy-rules/);
     expect(screen.getByRole("tab", { name: "Recall" }).getAttribute("href")).toMatch(/^\/recall/);
+    expect(screen.getByRole("tab", { name: "Clean up" }).getAttribute("href")).toMatch(/^\/clean-up/);
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Recall" }), { button: 0 });
     expect(setView).toHaveBeenCalledWith("recall");
     expect(await axeViolations(container)).toEqual([]);
@@ -54,5 +60,7 @@ describe("MemoryTabs", () => {
     render(<MemoryTabs active="memories" />);
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Copy rules" }), { button: 0 });
     expect(setView).toHaveBeenLastCalledWith("copy-rules");
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Clean up" }), { button: 0 });
+    expect(setView).toHaveBeenLastCalledWith("clean-up");
   });
 });

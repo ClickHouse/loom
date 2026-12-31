@@ -25,6 +25,7 @@ NOW = datetime(2026, 3, 1, 12, 0)
 DAY = timedelta(days=1)
 PASS = timedelta(seconds=settings.retention_reconcile_interval_seconds)
 RESTAMP = timedelta(seconds=settings.retention_restamp_interval_s)
+REWRITE = timedelta(seconds=settings.retention_restamp_rewrite_interval_s)
 LEDGERS = ("agent_events", "agent_events_private", "memory_usage_events")
 
 
@@ -36,9 +37,10 @@ def ch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
     return kept
 
 
-def _held(monkeypatch: pytest.MonkeyPatch, table: str) -> None:
-    """Under the Postgres authority, `table` reads its stamps; its last daily restamp ran
-    now, so the next is a restamp interval away, and the org has nothing else waiting."""
+def _held(monkeypatch: pytest.MonkeyPatch, table: str, *, patched: bool = True) -> None:
+    """Under the Postgres authority, `table` reads its stamps; its last restamp run started
+    now, so the next is an interval away, the daily one where a restamp patches the table
+    (`patched`), and the org has nothing else waiting."""
 
     async def held_tables(ch: Any) -> list[str]:
         return [table]
@@ -47,14 +49,14 @@ def _held(monkeypatch: pytest.MonkeyPatch, table: str) -> None:
         return {table: retention_state.TableState(table, daily_at=NOW)}
 
     async def lightweight(ch: Any) -> frozenset[str]:
-        return frozenset({table})
+        return frozenset({table} if patched else ())
 
     async def backlog(ch: Any, org: str, tables: list[str]) -> dict[str, int]:
         return {}
 
     monkeypatch.setattr(retention_admission, "held_tables", held_tables)
     monkeypatch.setattr(retention_state, "table_states", states)
-    monkeypatch.setattr(retention_state, "lightweight_tables", lightweight)
+    monkeypatch.setattr(retention_state, "restamp_patches", lightweight)
     monkeypatch.setattr(retention_admission, "_org_backlog", backlog)
 
 
@@ -86,6 +88,17 @@ async def test_a_lowering_restamped_on_conversations_waits_four_hours_for_its_me
     # clause takes the change at the next pass and merges within a day.
     four_hours = timedelta(seconds=14_400)
     assert await _lowering(ch) == (NOW + RESTAMP + PASS + four_hours).replace(tzinfo=UTC)
+
+
+async def test_a_lowering_on_a_table_a_restamp_rewrites_waits_for_the_weeks_run(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a table no restamp may patch, as every table is once a replica runs
+    ClickHouse 26.12, is answered the daily run's estimate: the caller would be told about
+    29 hours for a change that takes a week."""
+    _held(monkeypatch, "loom.conversations", patched=False)
+    four_hours = timedelta(seconds=14_400)
+    assert await _lowering(ch) == (NOW + REWRITE + PASS + four_hours).replace(tzinfo=UTC)
 
 
 async def test_a_lengthening_holds_at_the_next_pass(ch: KeptCH) -> None:

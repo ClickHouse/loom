@@ -17,6 +17,7 @@ from server.settings import settings
 from server.transport import http as http_mod
 from server.transport import mcp_call, mcp_outcome
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.code_fixtures import configure_repositories, repo_config
 
 INPUTS = {
     "code.symbol": {"name": "Parser.parse"},
@@ -68,14 +69,32 @@ def transport(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[tuple[str, str
     return TestClient(app, raise_server_exceptions=False), seen
 
 
-def token(org: str = "acme", namespaces: list[str] | None = None) -> str:
+def token(org: str = "acme", namespaces: list[str] | None = None, role: str = "viewer") -> str:
     return mint_token(
         subject="reader",
         org=org,
         namespaces=namespaces or ["code-repo"],
-        roles=["viewer"],
+        roles=[role],
         ttl_seconds=300,
     )
+
+
+def operator(monkeypatch: pytest.MonkeyPatch) -> str:
+    """A token that may act in every org: a platform admin's of its own org `ops`, which a
+    platform grant admits to `code-repo` in every other org."""
+    from types import SimpleNamespace
+
+    from server.core import grant_cache
+    from server.operations.base import grant_rank
+
+    async def _grant_map(org: str, subject: str) -> Any:
+        granted = org != "ops" and subject == "platform:reader"
+        return SimpleNamespace(
+            rank=lambda ns: grant_rank("viewer") if granted and ns == "code-repo" else 0
+        )
+
+    monkeypatch.setattr(grant_cache, "grant_map", _grant_map)
+    return token(org="ops", namespaces=["*"], role="platform_admin")
 
 
 def call(transport: Any, kind: str, op: str, body: dict[str, Any], credential: str | None) -> Any:
@@ -113,7 +132,7 @@ def test_a_code_request_keeps_the_deployment_org_precedence(
         kind,
         "code.symbol",
         {"namespace": "code-repo", "name": "Parser.parse"},
-        token(org="*", namespaces=["*"]),
+        operator(monkeypatch),
     )
     assert seen == [("code.symbol", "deployment-org", "code-repo")], response
 
@@ -129,7 +148,7 @@ def test_an_explicit_authorized_org_wins_over_the_deployment_default(
         kind,
         "code.symbol",
         {"org": "chosen-org", "namespace": "code-repo", "name": "Parser.parse"},
-        token(org="*", namespaces=["*"]),
+        operator(monkeypatch),
     )
     assert seen == [("code.symbol", "chosen-org", "code-repo")], response
 
@@ -177,11 +196,12 @@ def test_an_auth_disabled_request_keeps_the_deployment_identity(
 
 @pytest.mark.parametrize("namespace", [None, "code-repo"])
 def test_the_header_never_replaces_an_explicit_namespace(
-    transport: Any, namespace: str | None
+    transport: Any, monkeypatch: pytest.MonkeyPatch, namespace: str | None
 ) -> None:
     from server.code.domain.scope import reset_code_scope, set_code_scope
 
     client, seen = transport
+    configure_repositories(monkeypatch, repo_config(org="acme", namespace="code-repo"))
     body = {"name": "Parser.parse"}
     if namespace:
         body["namespace"] = namespace

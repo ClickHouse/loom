@@ -10,14 +10,26 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import logging
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
+import httpx
 import pytest
 
 import server.tracker.store.source as src
 import server.tracker.store.source.qa_intel as qi
-from server.core.errors import ValidationError
+from server.clients._http_errors import configuration_refusal, raise_for_status_with_detail
+from server.core.errors import (
+    AssistantUpstreamError,
+    EgressRefused,
+    GatewayRequiredError,
+    LoomServerError,
+    ModelEndpointInsecure,
+    ProviderUnavailableError,
+    ValidationError,
+)
 from server.observability import degradations
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -34,7 +46,11 @@ from server.tracker.domain.errors import TrackerUnavailable
 from server.tracker.store.source.rows import similar_row
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
 
+pytestmark = pytest.mark.usefixtures("seed_relations")
+
 ORG, NS, REPO = "clickhouse", "tracker-clickhouse", "ClickHouse/ClickHouse"
+# A standard namespace's item clause, before the statement's own predicate
+SCOPE = "is_private = 0 AND splitByChar('#', source_id)[1] IN {scope_repos:Array(String)} AND "
 T0 = datetime(2026, 8, 31, 14, 38, 18)
 
 
@@ -49,11 +65,10 @@ def _cfg(monkeypatch):
     qi.reset_for_tests()
     src.reset_cache_for_tests()
     hd.reset_fit_cache_for_tests()
-    monkeypatch.setattr(settings, "tracker_org", ORG, raising=False)
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
-        tracker_sources_json(f'{{"{REPO}": "{NS}"}}'),
+        tracker_sources_json(f'{{"{REPO}": "{NS}"}}', org=ORG),
         raising=False,
     )
     monkeypatch.setattr(
@@ -251,6 +266,8 @@ def test_curve_counts_negatives_as_false_alarms_and_reports_none_rates() -> None
 
 
 class _Src:
+    on_loom = False  # an external database's source
+
     def __init__(self, *, down: set[str] | None = None):
         self.down = down or set()
         self.cfg = type("C", (), {"restricted": False})()
@@ -263,7 +280,13 @@ class _Src:
         if name in self.down:
             raise TrackerUnavailable(f"{name} OPEN")
 
-    def repos(self):
+    async def reads_loom(self) -> bool:
+        return self.on_loom
+
+    async def admitted_on_loom(self) -> bool:
+        return await self.reads_loom()
+
+    async def repos(self):
         return [REPO]
 
     async def similar_item(self, org, ns, number):
@@ -604,7 +627,7 @@ async def test_empty_draft_is_refused_after_the_gate_and_an_outage_is_named(monk
 
 
 @pytest.mark.asyncio
-async def test_a_recorded_related_to_is_never_promoted_to_duplicate(monkeypatch) -> None:
+async def test_a_recorded_references_link_is_never_promoted_to_duplicate(monkeypatch) -> None:
     s = _Src()
     s.items[119601] = {
         "kind": "issue",
@@ -617,7 +640,7 @@ async def test_a_recorded_related_to_is_never_promoted_to_duplicate(monkeypatch)
         "created_at": T0,
         "has_embedding": False,
     }
-    s.edges = [{"source_id": f"{REPO}#31768", "rel_type": "related_to"}]
+    s.edges = [{"source_id": f"{REPO}#31768", "rel_type": "references"}]
     _wire(monkeypatch, s)
     # the filed item's own text is the query; it is excluded and walled at its creation
     out = await hd.handle_tracker_duplicate_check(
@@ -627,8 +650,8 @@ async def test_a_recorded_related_to_is_never_promoted_to_duplicate(monkeypatch)
     assert all(c[1]["before"] == T0 for c in s.calls if c[0] == "lexical")
     top = out.items[0]
     assert top["number"] == 31768 and top["confidence"] >= 0.9  # the score alone says duplicate
-    assert top["relation"] == "related" and top["relation_recorded"] == "related_to"
-    assert "recorded relation: related_to" in top["evidence"]
+    assert top["relation"] == "related" and top["relation_recorded"] == "references"
+    assert "recorded relation: references" in top["evidence"]
     assert out.verdict == "related" and not out.tracker_unavailable
     # a recorded duplicate_of is a duplicate whatever the score says
     s.edges = [{"source_id": f"{REPO}#31768", "rel_type": "duplicate_of"}]
@@ -699,7 +722,7 @@ async def test_fix_path_reads_the_fix_prs_files_once_and_names_them(monkeypatch)
     assert out.legs["fix_path"] == "tracker_unavailable" and not out.tracker_unavailable
     assert dc.path_overlap(["Parsers/P.cpp", "x.h"], ["src/Parsers/P.cpp"]) == ["Parsers/P.cpp"]
     assert dc.path_overlap(["src/Parsers/P.cpp"], ["Parsers/P.cpp"]) == ["src/Parsers/P.cpp"]
-    assert dc.cap_relation("duplicate", "related_to") == "related"
+    assert dc.cap_relation("duplicate", "references") == "related"
     assert dc.cap_relation("related", "duplicate_of") == "duplicate"
     assert dc.cap_relation("none", "duplicate_of") == "none"
     assert dc.cap_relation("duplicate", "fixed_by") == "duplicate"
@@ -878,16 +901,33 @@ async def test_gold_and_negative_statements_carry_the_predicate_the_period_and_t
     s = src.TrackerSource(ORG, NS)
     assert await s.duplicate_gold(ORG, NS, limit=50) == []
     sql, params = up.calls[-1]
-    assert "is_private = 0 AND state_reason = 'duplicate'" in sql
-    assert "rel_type = 'related_to'" in sql and "t.created_at < d.created_at" in sql
-    assert params == {"repos": [REPO], "limit": 50}
+    assert f"{SCOPE}state_reason = 'duplicate'" in sql
+    assert "rel_type IN {refs:Array(String)}" in sql and "t.created_at < d.created_at" in sql
+    # the seed's spellings of `references`: its name and its alias
+    assert params == {"scope_repos": [REPO], "limit": 50, "refs": ["references", "related_to"]}
     since, until = T0 - timedelta(days=700), T0
     assert await s.duplicate_negatives(ORG, NS, since=since, until=until, limit=7, seed=5) == []
     sql, params = up.calls[-1]
     assert "state_reason IN ('completed', 'not planned')" in sql
-    assert sql.count("NOT IN (SELECT") == 2 and "rel_type IN ('related_to', 'duplicate_of')" in sql
+    assert "rel_type IN {linked:Array(String)}" in sql
+    # an edge excludes a negative only when its other end is a row the namespace reads: the
+    # negative is one, so both ends are, and both ends of such an edge are excluded; a row
+    # is matched under its id and its source_id form, the two an edge end may name it by.
+    # Each set is one `IN`, so the linked ends and the readable ids are each built once
+    flat = " ".join(sql.split())
+    assert "AND NOT (arrayExists(form -> form IN (SELECT arrayJoin([from_id, to_id])" in flat
+    assert flat.count("IN (SELECT arrayJoin([from_id, to_id])") == 1
+    assert flat.count(f"AS f WHERE {SCOPE}1") == 2
+    assert "AND arrayAll(e -> e IN (SELECT f FROM" in flat and ", [from_id, to_id])" in flat
     assert "cityHash64(source_id, {seed:UInt64})" in sql and "is_private = 0" in sql
-    assert params == {"repos": [REPO], "since": since, "until": until, "limit": 7, "seed": 5}
+    assert params == {
+        "scope_repos": [REPO],
+        "since": since,
+        "until": until,
+        "limit": 7,
+        "seed": 5,
+        "linked": ["duplicate_of", "references", "related_to"],
+    }
     # Every candidate reader carries QA's version_affected
     await s.similar_lexical(
         ORG,
@@ -1395,7 +1435,7 @@ async def test_a_vector_only_candidate_is_scored_past_a_full_lexical_leg(monkeyp
     async def many_lexical(org, ns, *, kind, terms, idf, before, exclude, **kw):
         return fifty
 
-    async def vector_local(org, ns, *, vector, dim, kinds, before, exclude, limit, repo=None):
+    async def vector_local(org, ns, *, vector, dim, kinds, before, exclude, limit, **_):
         return [
             {
                 "kind": "issue",
@@ -1422,7 +1462,7 @@ async def test_a_vector_only_candidate_is_scored_past_a_full_lexical_leg(monkeyp
     monkeypatch.setattr(settings, "tracker_dupcheck_judge_enabled", False, raising=False)
     monkeypatch.setattr(hd, "_vector_query_for_tests", None, raising=False)
 
-    async def fake_vector_query(repo, input, q, item):
+    async def fake_vector_query(repo, input, q, item, item_vector=None):
         return [0.1] * 4, 4
 
     monkeypatch.setattr(tsim, "_vector_query", fake_vector_query)
@@ -1441,6 +1481,62 @@ async def test_a_vector_only_candidate_is_scored_past_a_full_lexical_leg(monkeyp
     got = next(it for it in out.items if it["number"] == 31768)
     assert "vector" in got["why"] and got["features"]["vector_inv_rank"] == 1.0
     assert out.query["legs_top"]["vector"] == [31768]
+
+
+@pytest.mark.asyncio
+async def test_a_filed_item_with_no_stored_vector_is_embedded_as_a_document(monkeypatch) -> None:
+    """Given an `issue_number`, the vector leg compares the filed item as `tracker.similar`
+    does: an item with no stored row is embedded as the pass stores one, a document, and
+    never as a query."""
+    from server.tracker.app.embed_index import CatchUp, embed_text
+
+    s = _Src()
+    s.items[119601] = _item(119601, DRAFT["title"], 0)
+    calls: list[tuple[str, str]] = []
+
+    class _Emb:
+        model_name, dim = "fake-ngram-8", 8
+
+        async def embed_many(self, texts):
+            calls.extend(("document", t) for t in texts)
+            return [[0.5] * 8 for _ in texts]
+
+        async def embed(self, text):
+            calls.append(("query", text))
+            return [0.25] * 8
+
+    class _Repo:
+        async def stored_vector(self, org, ns, kind, number):
+            return None
+
+        async def namespace_stats(self, org, ns):
+            return {"live": 10, "dead": 0, "last_updated": None, "dims": []}
+
+    async def vector_local(org, ns, *, vector, dim, kinds, before, exclude, limit, **_):
+        return []
+
+    async def upstream_embeddings_populated(org, ns):
+        return False
+
+    async def no_catch_up(*a, **k):
+        return CatchUp(status="skipped")
+
+    monkeypatch.setattr(s, "similar_vector_local", vector_local, raising=False)
+    monkeypatch.setattr(
+        s, "upstream_embeddings_populated", upstream_embeddings_populated, raising=False
+    )
+    _wire(monkeypatch, s)
+    monkeypatch.setattr(settings, "tracker_similar_vector_leg", True, raising=False)
+    monkeypatch.setattr(settings, "tracker_embed_body_chars", 100)
+    monkeypatch.setattr(tsim, "_embed_repo", lambda: _Repo())
+    monkeypatch.setattr(tsim, "_vector_catch_up", no_catch_up)
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: _Emb())
+    out = await hd.handle_tracker_duplicate_check(
+        TrackerDuplicateCheckInput(org=ORG, namespace=NS, issue_number=119601)
+    )
+    assert out.query["number"] == 119601 and out.legs["vector"] == "empty"
+    item = s.items[119601]
+    assert calls == [("document", embed_text(item["title"], item["body"], body_chars=100))]
 
 
 def _flaky_lexical(s: _Src, errors: list[BaseException]) -> dict[str, int]:
@@ -1532,6 +1628,151 @@ async def test_two_transient_failures_leave_the_leg_degraded_with_its_reason(mon
     assert [n for n in degradations.current() if "_leg_dropped" in n] == [
         "tracker: lexical_leg_dropped (ch_transient)"
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_vector_leg_held_for_its_endpoint_degrades_the_check_unretried(
+    monkeypatch, caplog
+) -> None:
+    """A vector leg whose embedding is held for its endpoint sent nothing: the check answers
+    from its other legs, the leg degraded with the hold's own reason and not retried (a
+    second try is held again), and `epistemic` says `degraded`. The hold is logged where
+    it is held, once a minute, not as the leg's outage on every request."""
+    s = _Src()
+    _wire(monkeypatch, s)
+    tries = _refusing_vector_leg(
+        monkeypatch, ModelEndpointInsecure("A model endpoint is plain HTTP", hold_s=300.0)
+    )
+    degradations.begin()
+    with caplog.at_level(logging.INFO, logger="server.tracker.app.common"):
+        out = await hd.handle_tracker_duplicate_check(
+            TrackerDuplicateCheckInput(org=ORG, namespace=NS, **DRAFT)
+        )
+    assert not [r for r in caplog.records if "tracker.similar/vector" in r.getMessage()]
+    vec = _leg(out, "vector")
+    assert (vec.status, vec.reason, vec.cause, vec.retried) == (
+        "degraded",
+        "model_endpoint_insecure",
+        "model_endpoint_insecure",
+        False,
+    )
+    assert tries["n"] == 1
+    assert out.legs["lexical"] == "served" and out.epistemic == "degraded"
+    assert out.items and out.items[0]["number"] == 31768
+    assert [n for n in degradations.current() if "_leg_dropped" in n] == [
+        "tracker: vector_leg_dropped (model_endpoint_insecure)"
+    ]
+
+
+def _provider_refusal(status: int) -> BaseException:
+    """The embedder's refusal as its client raises it after a 401, 403 or 404: the
+    provider's own error, tagged with the call (`configuration_refusal`)."""
+    request = httpx.Request("POST", "https://embed.example/v1/embeddings")
+    body = {"error": {"message": "Incorrect API key provided: sk-embed-example"}}
+    response = httpx.Response(status, request=request, json=body)
+    with pytest.raises(httpx.HTTPStatusError) as raised:
+        raise_for_status_with_detail(response, "openai")
+    # the client's error quotes the provider's message, key and all
+    assert "sk-embed-example" in str(raised.value)
+    return configuration_refusal(raised.value, "openai", "text-embedding-3-small")
+
+
+# The embedder's failures that only an operator's change ends, with the code the leg's
+# message names; each is built when its case runs.
+CONFIGURATION_REFUSALS: list[Any] = [
+    pytest.param(
+        lambda: GatewayRequiredError(
+            "embed.example is not in LOOM_INFERENCE_GATEWAY_HOSTS: model calls go only to the "
+            "gateway"
+        ),
+        "GATEWAY_REQUIRED",
+        id="gateway_required",
+    ),
+    pytest.param(
+        lambda: EgressRefused("embed.example is not on the outbound host allowlist"),
+        "EGRESS_REFUSED",
+        id="egress_refused",
+    ),
+    pytest.param(lambda: _provider_refusal(401), "PROVIDER_REFUSED", id="key_refused_401"),
+    pytest.param(lambda: _provider_refusal(404), "PROVIDER_REFUSED", id="unknown_model_404"),
+]
+
+
+def _refusing_vector_leg(monkeypatch, refusal: BaseException) -> dict[str, int]:
+    """The duplicate check's vector leg on, its query embedding raising `refusal`; the
+    count of tries."""
+    from server.tracker.app.embed_index import CatchUp
+
+    monkeypatch.setattr(settings, "tracker_similar_vector_leg", True, raising=False)
+    monkeypatch.setattr(settings, "tracker_dupcheck_leg_retry_delay_ms", 0, raising=False)
+    tries = {"n": 0}
+
+    async def refused(repo, input, q, item, item_vector=None):
+        tries["n"] += 1
+        raise refusal
+
+    async def no_catch_up(*a, **k):
+        return CatchUp(status="skipped")
+
+    monkeypatch.setattr(tsim, "_vector_query", refused)
+    monkeypatch.setattr(tsim, "_vector_catch_up", no_catch_up)
+    return tries
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("refusal", "code"), CONFIGURATION_REFUSALS)
+async def test_a_vector_leg_refused_for_its_configuration_is_tried_once(
+    monkeypatch, refusal: Callable[[], BaseException], code: str
+) -> None:
+    """A failure only an operator's change ends (a Loom error the errors reference classes
+    `configuration`, or the embedder's refused key or unknown model, which the transports
+    answer `PROVIDER_REFUSED`) is not an upstream's outage: the leg is degraded with the
+    `configuration` reason, its message names the code and not the refusal's text, and it
+    is not retried."""
+    s = _Src()
+    _wire(monkeypatch, s)
+    tries = _refusing_vector_leg(monkeypatch, refusal())
+
+    degradations.begin()
+    out = await hd.handle_tracker_duplicate_check(
+        TrackerDuplicateCheckInput(org=ORG, namespace=NS, **DRAFT)
+    )
+    assert tries["n"] == 1
+    vec = _leg(out, "vector")
+    assert (vec.status, vec.reason, vec.cause, vec.retried) == (
+        "degraded",
+        "configuration",
+        "configuration",
+        False,
+    )
+    assert vec.message.endswith(f"({code})")
+    assert "embed.example" not in vec.message and "sk-" not in vec.message
+    assert out.legs["lexical"] == "served" and out.epistemic == "degraded"
+    assert [n for n in degradations.current() if "_leg_dropped" in n] == [
+        "tracker: vector_leg_dropped (configuration)"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_vector_leg_the_embedders_provider_refuses_403_is_not_a_configuration_failure(
+    monkeypatch,
+) -> None:
+    """A proxy in front of the provider can answer one text's content 403, so the
+    embedder's 403 keeps the fallback reason `unavailable`, not `configuration`."""
+    s = _Src()
+    _wire(monkeypatch, s)
+    tries = _refusing_vector_leg(monkeypatch, _provider_refusal(403))
+    out = await hd.handle_tracker_duplicate_check(
+        TrackerDuplicateCheckInput(org=ORG, namespace=NS, **DRAFT)
+    )
+    vec = _leg(out, "vector")
+    assert (vec.status, vec.reason, vec.cause, vec.retried) == (
+        "degraded",
+        "unavailable",
+        "unavailable",
+        False,
+    )
+    assert tries["n"] == 1
 
 
 @pytest.mark.asyncio
@@ -1663,6 +1904,64 @@ def test_classify_names_transient_and_deterministic_failures() -> None:
     ):
         got = dl.classify(TrackerUnavailable(text))
         assert (got.reason, got.transient) == (want, False), text
+    # a call held for its endpoint sent nothing, and a second try is held again: its 503
+    # is no upstream's server error
+    held = ModelEndpointInsecure("A model endpoint is plain HTTP", hold_s=300.0)
+    for e in (held, wrapped(held)):
+        got = dl.classify(e)
+        assert (got.reason, got.transient) == ("model_endpoint_insecure", False)
+
+
+def test_classify_reads_a_configuration_failure_from_the_errors_class() -> None:
+    """A Loom error whose class the errors reference prints as `configuration` (never
+    retried) is the `configuration` reason, bare or wrapped, and not transient, whatever
+    its status, since its class decides. The message names the code, never the error's
+    text. The class is read from the error's metadata, so every such code is covered, as
+    is an error that sets that class on itself; one that sets itself retryable, or a 503
+    of another category, still reads as a transient upstream failure."""
+    from server.core import errors as ce
+    from server.tracker.app import dupcheck_legs as dl
+
+    def wrapped(cause: BaseException) -> BaseException:
+        e = TrackerUnavailable(f"vector leg: {cause}")
+        e.__cause__ = cause
+        return e
+
+    def stub(code: str, status: int, **extra: Any) -> LoomServerError:
+        # Set on the instance: a subclass made here would stay among LoomServerError's
+        # subclasses, which other tests read, until the cycle collector ran.
+        e = LoomServerError("embed.example", **extra)
+        e.code, e.status_code = code, status
+        return e
+
+    named = [
+        GatewayRequiredError("embed.example is not in LOOM_INFERENCE_GATEWAY_HOSTS"),
+        EgressRefused("embed.example is not on the outbound host allowlist"),
+    ]
+    listed = [
+        stub(code, 403)
+        for code, (category, _) in ce.CLASS_BY_CODE.items()
+        if category == "configuration" and code != "MODEL_ENDPOINT_INSECURE"
+    ]
+    for err in [*named, *listed]:
+        for e in (err, wrapped(err)):
+            got = dl.classify(e)
+            assert (got.reason, got.transient) == ("configuration", False), err.code
+            assert got.message == f"{dl.MESSAGES['configuration']} ({err.code})", err.code
+    own = AssistantUpstreamError("the provider refused the request", reason="provider_refused")
+    for e in (own, wrapped(own)):
+        assert dl.classify(e) == dl.Failure(
+            "configuration", f"{dl.MESSAGES['configuration']} (ASSISTANT_UPSTREAM_FAILED)", False
+        )
+    transient = [
+        ProviderUnavailableError("upstream down"),
+        AssistantUpstreamError("the model failed", reason="model_failed"),
+        stub("GATEWAY_REQUIRED", 503, retryable=True),
+    ]
+    for err in transient:
+        assert dl.classify(wrapped(err)) == dl.Failure(
+            "upstream_5xx", f"{dl.MESSAGES['upstream_5xx']} (HTTP 503)", True
+        ), err.code
 
 
 @pytest.mark.asyncio
@@ -1683,7 +1982,9 @@ async def test_a_restricted_namespace_borrows_the_standard_fit(monkeypatch) -> N
         "tracker-y": _NS(ORG, "tracker-y", False),
         "tracker-other": _NS("other", "tracker-other", False),
     }
-    monkeypatch.setattr(qn, "configured_namespaces", lambda: dict(table))
+    monkeypatch.setattr(
+        qn, "org_namespaces", lambda org: {k: v for k, v in table.items() if v.org == org}
+    )
     monkeypatch.setattr(
         qn,
         "tracker_namespace",
@@ -1778,28 +2079,19 @@ async def test_a_failed_hydrate_marks_the_legs_whose_rows_it_dropped() -> None:
     assert hd_answer._epistemic({"coef": {}}, status) == "degraded"
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("held", ["switched_off", "unread"])
-async def test_a_refit_whose_vector_leg_is_held_raises_and_stores_nothing(
-    monkeypatch, held
-) -> None:
-    """The replay's vector leg embeds each gold query: a call the model-call switch
-    holds is no outage of the leg, so the refit raises it (the links pass skips the
-    namespace) rather than fitting, or degrading, without vectors."""
-    from server.llm import customer
-
-    error = (
-        customer.ModelCallsDisabled("model calls are switched off for org 'clickhouse'")
-        if held == "switched_off"
-        else customer.SwitchUnread("the model-call switch could not be read")
-    )
+def _refit_embedding_refused(monkeypatch, error: BaseException, *, gold: int = 1) -> _Src:
+    """`gold` gold issues whose replays embed their query, the embedder raising `error`."""
     monkeypatch.setattr(df, "PACE_S", 0.0)
     monkeypatch.setattr(df, "MIN_POSITIVES", 1)
     monkeypatch.setattr(settings, "tracker_similar_vector_leg", True, raising=False)
     s = _Src()
     monkeypatch.setattr(tsrc, "tracker_source", lambda org, ns: s)
-    s.gold = [{"number": 117352, "created_at": T0, "targets": [31768], "label": 1}]
-    s.items[117352] = _item(117352, "avgWeighted incorrect float", 0)
+    s.gold = [
+        {"number": 117352 - i, "created_at": T0 - timedelta(days=i), "targets": [31768], "label": 1}
+        for i in range(gold)
+    ]
+    for g in s.gold:
+        s.items[g["number"]] = _item(g["number"], f"avgWeighted incorrect float {g['number']}", 0)
 
     class _Repo:
         async def stored_vector(self, org, ns, kind, number):
@@ -1823,7 +2115,106 @@ async def test_a_refit_whose_vector_leg_is_held_raises_and_stores_nothing(
     monkeypatch.setattr(
         "server.tracker.app.embed_index.cursor_state", lambda code_repo=None: _NoCursor()
     )
+    return s
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", ["switched_off", "unread", "refused", "deferred"])
+async def test_a_refit_whose_vector_leg_is_held_raises_and_stores_nothing(
+    monkeypatch, held
+) -> None:
+    """The replay's vector leg embeds each gold query: a call the model-call switch
+    holds, or the gateway refused or deferred for its identity, is no outage of the leg,
+    so the refit raises it (the links pass skips the namespace) rather than fitting, or
+    degrading, without vectors."""
+    from server.core.errors import ModelCallDeferred, ModelCallRefused
+    from server.llm import customer
+
+    error = {
+        "switched_off": customer.ModelCallsDisabled(
+            "model calls are switched off for org 'clickhouse'"
+        ),
+        "unread": customer.SwitchUnread("the model-call switch could not be read"),
+        "refused": ModelCallRefused("the agent is over its budget"),
+        "deferred": ModelCallDeferred("too many of the agent's requests in progress"),
+    }[held]
+    s = _refit_embedding_refused(monkeypatch, error)
     state = _State()
     with pytest.raises(type(error)):
         await df.refit_namespace(s, state, ORG, NS, now=T0, negatives=0)
+    assert not state.rows
+
+
+@pytest.mark.asyncio
+async def test_a_refit_whose_vector_leg_is_held_for_its_endpoint_stops_at_the_first_replay(
+    monkeypatch,
+) -> None:
+    """Every replay's embedding is held for its endpoint: the refit stops at the first,
+    `held`, rather than replaying the whole gold set to end `degraded`, and stores
+    nothing, so the stored fit keeps serving."""
+    held = ModelEndpointInsecure("A model endpoint is plain HTTP", hold_s=300.0)
+    s = _refit_embedding_refused(monkeypatch, held, gold=3)
+    state = _State()
+    out = await df.refit_namespace(s, state, ORG, NS, now=T0, negatives=0)
+    assert (out.status, out.replays) == ("held", 1)
+    assert out.detail == (
+        "replay of 117352, the vector leg: the model endpoint is plain HTTP or keyless and the"
+        " scope restricted: nothing was sent"
+    )
+    assert not state.rows
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("refusal", "code"), CONFIGURATION_REFUSALS)
+async def test_a_refit_whose_vector_leg_is_refused_for_its_configuration_stops_at_the_first_replay(
+    monkeypatch, refusal: Callable[[], BaseException], code: str
+) -> None:
+    """What refuses the replay's embedding until an operator changes it refuses every later
+    replay too: the refit stops at the first, `held`, with the refusal's code, and stores
+    nothing, rather than replaying the whole gold set to end `degraded`."""
+    from server.tracker.app import dupcheck_legs as dl
+
+    s = _refit_embedding_refused(monkeypatch, refusal(), gold=3)
+    state = _State()
+    out = await df.refit_namespace(s, state, ORG, NS, now=T0, negatives=0)
+    assert (out.status, out.replays) == ("held", 1)
+    assert (
+        out.detail == f"replay of 117352, the vector leg: {dl.MESSAGES['configuration']} ({code})"
+    )
+    assert not state.rows
+
+
+@pytest.mark.asyncio
+async def test_a_refit_whose_embedder_is_refused_403_replays_on(monkeypatch) -> None:
+    """The embedder's 403 can be a proxy's answer to one text's content, so it does not stop
+    the refit: every replay runs, and with all of them unavailable the refit is
+    `degraded` and stores nothing."""
+    s = _refit_embedding_refused(monkeypatch, _provider_refusal(403), gold=3)
+    state = _State()
+    out = await df.refit_namespace(s, state, ORG, NS, now=T0, negatives=0)
+    assert (out.status, out.replays) == ("degraded", 3)
+    assert not state.rows
+
+
+@pytest.mark.asyncio
+async def test_a_refit_with_one_replay_held_for_its_endpoint_stores_no_fit(monkeypatch) -> None:
+    """One held replay among others that embed nothing is within the share of unavailable
+    legs a refit tolerates, and would be fitted with its vector features at 0: the refit
+    stops at it, `held`, and stores nothing."""
+    held = ModelEndpointInsecure("A model endpoint is plain HTTP", hold_s=300.0)
+    s = _refit_embedding_refused(monkeypatch, held, gold=3)
+    monkeypatch.setattr(df, "MAX_UNAVAILABLE_SHARE", 0.5)  # one replay in three tolerated
+    monkeypatch.setattr(df, "degenerate", lambda fit: "")  # three synthetic queries
+    queried: list[Any] = []
+
+    async def query(repo, input, q, item, item_vector=None):
+        queried.append(q)
+        if len(queried) == 2:
+            raise held
+        return None, 0  # nothing to embed: the leg is skipped, not unavailable
+
+    monkeypatch.setattr(tsim, "_vector_query", query)
+    state = _State()
+    out = await df.refit_namespace(s, state, ORG, NS, now=T0, negatives=0)
+    assert (out.status, out.replays, out.n) == ("held", 2, 1)
     assert not state.rows

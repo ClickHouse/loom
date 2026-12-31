@@ -6,6 +6,7 @@
 // `api/upstreamProbe.ts` instead.
 import { post } from "../api";
 import type { RequestOpts } from "../api";
+import type { SetAsideReason } from "./kinds";
 
 type Scope = { org: string; namespace: string };
 
@@ -45,13 +46,29 @@ export interface KeepCall {
   arguments: KeepCallArguments;
 }
 
+/** What made an upstream refuted or set aside; a kind a newer server sends is any other
+ *  string. */
+export interface UpstreamCause {
+  kind: "experiment" | "writer" | "set_aside" | (string & {});
+  /** The experiment whose evidence refuted it; "" otherwise. */
+  experiment_key?: string;
+  /** Why it was set aside. */
+  reason?: SetAsideReason | null;
+  /** The note it was set aside with; "" for none. */
+  note?: string;
+}
+
 /** One changed upstream row on one edge of the row a read served. */
 export interface UpstreamChange extends RowRef {
   relation: UpstreamRelation;
   change: UpstreamChangeKind;
   changed_at: string;
-  /** Who made the change; null for a retirement and an expiry, which name no writer. */
+  /** Who made the change; null for a retirement and an expiry, which name no writer,
+   *  and for a change made where a version's stated end or expiry passed and handed the
+   *  row to its version under the other name, which nobody wrote. */
   changed_by?: string | null;
+  /** Under refuted and set_aside, what refuted the upstream or why it was set aside. */
+  cause?: UpstreamCause;
   /** The live row that replaced a superseded or retired upstream; null when none is live
    *  or readable. */
   successor?: RowRef | null;
@@ -111,6 +128,10 @@ export interface UpstreamEntry {
   upstream_changed_rows: number;
   /** How many entries the upstream's change raises for the caller, a floor when capped. */
   upstream_dependents_flagged: number;
+  /** The resting row's kind, when it is one of the four; absent otherwise. */
+  dependent_kind?: string;
+  /** The resting row's own state, refuted or set aside; absent otherwise. */
+  dependent_state?: string;
 }
 
 /** One read of the tab's list. */
@@ -149,7 +170,7 @@ export async function listUpstreamChanges(
       namespace: scope.namespace,
       kinds: [KIND],
       limit: 100,
-      ...(opts.upstreamKey ? { upstream_key: opts.upstreamKey } : {}),
+      ...(opts.upstreamKey != null ? { upstream_key: opts.upstreamKey } : {}),
     },
     opts.signal,
   );

@@ -19,6 +19,7 @@ from server.settings.catalog import OP_BUDGETS_P99_MS
 from server.transport import http as http_mod
 from server.transport import mcp_call
 from server.transport.request_scope import HTTPApplication
+from tests.unit._assistant_script import tool_call
 from tests.unit.mcp_probe import FLAT_PATH, FLAT_TOOL, serve_probe
 
 _PROVIDER_S = 0.3
@@ -216,6 +217,38 @@ async def test_the_time_left_of_a_budget_leaves_out_the_provider_wait(
     assert budgets.request_time_left_s("memory.get") > 0.15
 
 
+async def test_the_time_left_of_a_budget_stands_still_while_a_provider_call_is_in_flight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a provider wait counts against the budget until its call ends, so a
+    deadline read from the time left passes while the embedder is still answering."""
+    monkeypatch.setitem(OP_BUDGETS_P99_MS, "memory.get", 1000)
+    request_work.begin()
+    seen: list[float] = []
+
+    async def _read_while_waiting() -> None:
+        await asyncio.sleep(0.4)
+        seen.append(budgets.request_time_left_s("memory.get"))
+
+    await asyncio.gather(_stub_provider(0.6), _read_while_waiting())
+    # Counted only once the call ends, the wait would leave about 0.6 s.
+    assert seen[0] > 0.8
+    assert request_work.provider_wait_ms() >= 600
+
+
+async def test_the_time_left_of_a_budget_leaves_out_the_gates_waits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the time left counts a gate's wait the op's budget does not price,
+    which the budget the request is judged by leaves out."""
+    monkeypatch.setitem(OP_BUDGETS_P99_MS, "memory.get", 1000)
+    request_work.begin()
+    with request_work.gate_wait():
+        await asyncio.sleep(0.4)
+    # Counted against the budget, the wait would leave about 0.6 s.
+    assert budgets.request_time_left_s("memory.get") > 0.8
+
+
 _WAIT_S = 0.05
 
 
@@ -309,6 +342,8 @@ async def test_the_local_embedders_inference_is_loom_time(
     monkeypatch.setattr(settings, "embedding_cache_shared", False)
     embedder = local.LocalEmbedder(spec="local:bge-small")
     embedder._embedder = _Model()
+    # A word is one token: the size check counts without the model's files.
+    embedder._tok = types.SimpleNamespace(encode=lambda t: types.SimpleNamespace(ids=t.split()))
     request_work.begin()
     (vec,) = await embedder.embed_many(["a"])
     assert vec[0] == 1.0
@@ -436,7 +471,7 @@ async def test_an_assistant_answer_counts_its_tool_calls_provider_waits(
     answer = request_work.begin()
     _, budget = routes._sli()
     native = tools.Tools("acme", "n", "alice", "answer")
-    receipt = await native.call("loom_memory_get", {"memory_key": "k"}, origin="model_tool")
+    receipt = await tool_call(native, "loom_memory_get", {"memory_key": "k"}, origin="model_tool")
     assert receipt.result == {"ok": True}
     (tool_bag,) = tool_bags
     assert tool_bag is not None and tool_bag is not answer

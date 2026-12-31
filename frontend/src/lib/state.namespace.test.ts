@@ -56,12 +56,13 @@ describe("reading a link", () => {
       ["/?view=memories", "memories"],
       ["/?view=admin:health", "admin:health"],
       ["/?view=admin/health", "admin:health"],
+      ["/?view=documents", "knowledge"],
       ["/?view=library", "knowledge"],
       ["/?view=knowledge", "knowledge"],
       ["/?memory=api%2Frate-limit", "memories"],
       ["/?view=nope", null],
       ["/?namespace=team", null],
-      ["/library?view=memories", "knowledge"],
+      ["/documents?view=memories", "knowledge"],
     ] as const) {
       at(url);
       expect(pathnameView(), url).toBe(view);
@@ -152,6 +153,16 @@ describe("writing the address", () => {
     expect(address()).toBe("/admin/review_queue?namespace=other&tab=corrections");
   });
 
+  // Fails if the Decisions tab stays filtered to another namespace's item or decision.
+  it("a switch drops the item and the decision the Decisions tab shows", () => {
+    at("/admin/review_queue?namespace=team&tab=meetings_chat&source_uri=zoom%3A%2F%2Fm1");
+    useStore.getState().setIdentity({ ...team, namespace: "other" });
+    expect(address()).toBe("/admin/review_queue?namespace=other&tab=meetings_chat");
+    at("/admin/review_queue?namespace=other&tab=meetings_chat&key=decision%3A1");
+    useStore.getState().setIdentity(team);
+    expect(address()).toBe("/admin/review_queue?namespace=team&tab=meetings_chat");
+  });
+
   // Fails if a list of corrections stays filtered to another namespace's report.
   it("a switch drops the report filter", () => {
     at("/admin/review_queue?namespace=team&tab=corrections&for_report=0123456789abcdef0123456789abcdef");
@@ -177,7 +188,7 @@ describe("writing the address", () => {
 
   it.each([
     ["tasks", "/tasks", "task"],
-    ["knowledge", "/library", "doc"],
+    ["knowledge", "/documents", "doc"],
     ["sessions", "/conversations", "thread"],
   ] as const)("navigation to %s drops a denied namespace's object", (view, path, key) => {
     at(`${path}?namespace=unreadable&${key}=foreign`);
@@ -210,14 +221,14 @@ describe("writing the address", () => {
 
   it("Back to a collection's document made in another namespace keeps and opens it; a namespace's does not", () => {
     useStore.setState({ pendingDocSourceUri: null });
-    at("/library?namespace=old&collection=col-c&doc=x.md", { loomNamespace: "old" });
+    at("/documents?namespace=old&collection=col-c&doc=x.md", { loomNamespace: "old" });
     useStore.getState().arriveFromHistory("knowledge", null);
-    expect(address()).toBe("/library?namespace=team&collection=col-c&doc=x.md");
+    expect(address()).toBe("/documents?namespace=team&collection=col-c&doc=x.md");
     expect(useStore.getState().pendingDocSourceUri).toBe("x.md");
     useStore.setState({ pendingDocSourceUri: null });
-    at("/library?namespace=old&doc=y.md", { loomNamespace: "old" });
+    at("/documents?namespace=old&doc=y.md", { loomNamespace: "old" });
     useStore.getState().arriveFromHistory("knowledge", null);
-    expect(address()).toBe("/library?namespace=team");
+    expect(address()).toBe("/documents?namespace=team");
     expect(useStore.getState().pendingDocSourceUri).toBeNull();
   });
 

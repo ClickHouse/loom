@@ -31,6 +31,7 @@ POLICY = dict(
     admit_disk_bytes=16 * GIB,
     stop_mem_bytes=4 * GIB,
     stop_disk_bytes=16 * GIB,
+    # a process of Loom's; a store's is held to its container's memory limit
     stop_process_rss_bytes=7 * GIB // 2,
     sample_seconds=1,
     wall_seconds=140 * 60,
@@ -56,7 +57,7 @@ BUDGET_BYTES = 512
 HERE = Path(__file__).resolve().parent
 FILES = ("fixture.py", "native.py", "tls_proxy.py", "capture.py", "owned_children.py")
 PROTOCOL = "protocol.json"
-PROTOCOL_SHA = "cab56ca5343ff0a2f7be85d642924910fdc8316e29b46b5a43a3378f1c3b5cea"
+PROTOCOL_SHA = "5331f1eafab4edb235fa1e09ae4898803ba7817f935f3484e6ba7627da5d33e2"
 SPEC_FIELDS = {
     "schema",
     "fixture_id",
@@ -564,6 +565,8 @@ def child_env(spec: dict, settings: dict, *, ca: bool = False) -> dict:
         "TMPDIR": str(Path(spec["workdir"]) / "tmp"),
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONPYCACHEPREFIX": str(Path(spec["workdir"]) / "bytecode"),
+        # Importing `server` sets it, and the driver's birth hashes the environment after that.
+        "ORT_DISABLE_TELEMETRY": "1",
         "GITHUB_ACTIONS": os.environ.get("GITHUB_ACTIONS", ""),
         "CI": os.environ.get("CI", ""),
         **{
@@ -822,13 +825,17 @@ class Owner:
             need(all(births.values()), "resource root disappeared")
             observed = dict(births)
             disappeared = set()
+            store_limits = {
+                store["host_pid"]: store["memory_limit_bytes"]
+                for store in self.spec["stores"].values()
+            }
 
             def complete_forest() -> bool:
-                pending = list(roots)
+                pending = [(pid, store_limits.get(pid)) for pid in roots]
                 seen = set()
                 while pending:
                     need(time.monotonic() - now < 3, "resource census stale")
-                    pid = pending.pop()
+                    pid, store_limit = pending.pop()
                     if pid in seen:
                         continue
                     seen.add(pid)
@@ -844,10 +851,12 @@ class Owner:
                     )
                     observed[pid] = before
                     try:
-                        need(
-                            self.owned.rss(pid) * 1024 <= POLICY["stop_process_rss_bytes"],
-                            "process RSS",
-                        )
+                        rss = self.owned.rss(pid) * 1024
+                        # The evidence keeps a refusal's line and not its text.
+                        if store_limit is None:
+                            need(rss <= POLICY["stop_process_rss_bytes"], "process RSS")
+                        else:
+                            need(rss <= store_limit, "store process RSS")
                         children = self.owned.children(pid)
                     except (FileNotFoundError, ProcessLookupError):
                         need(
@@ -862,7 +871,7 @@ class Owner:
                         disappeared.add(pid)
                         return False
                     need(after[:2] == before[:2], "resource process birth changed")
-                    pending.extend(children)
+                    pending.extend((child, store_limit) for child in children)
                 return True
 
             # Discard an incomplete traversal; only a fresh whole forest can renew the sample.

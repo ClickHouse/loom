@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import copy
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -18,10 +19,12 @@ import server.identity.app.namespace_kinds as nk
 import server.identity.app.namespace_visibility as nv
 from server.auth.fanout import Fanout, namespaces_to_search
 from server.auth.jwt import AuthInfo
+from server.core.read_envelope import fanout_coverage
 from server.core.vectors.private_first import private_first_passes
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import knowledge_search
 from server.knowledge.app.search import ChunkHit
+from server.knowledge.app.source_ranking import RankedHit
 from server.operations.base import Role
 from server.settings import settings
 from server.transport import mcp_call, mcp_tools
@@ -80,6 +83,50 @@ def test_auth_on_without_a_token_reads_no_ones_grants(
     monkeypatch.setattr(settings, "identity_provider", "gateway")
     grants["you"] = ["local", "work"]
     assert _fanout().namespaces == ()
+
+
+def test_a_collection_whose_default_label_the_caller_does_not_hold_is_not_fanned_out(
+    grants: dict[str, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A member's namespaces, and so its all_mine fan-out, leave out a collection the gate
+    reads as missing for its default label, as a read of it alone would; once the caller
+    reads the label's namespace, the collection is in."""
+    from server.auth import authz, namespace_labels, sharing
+    from server.core import grant_cache
+
+    held: set[str] = set()
+
+    async def tree(org: str) -> sharing.Tree:
+        return sharing.Tree(parent={"col-hr": "", "col-q3": ""})
+
+    async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
+        return grant_cache.GrantMap(ranks={"col-hr": 1, "col-q3": 1} if subject == "alice" else {})
+
+    async def no_groups(org: str, principal: str) -> list[str]:
+        return []
+
+    async def load(org: str) -> namespace_labels._OrgState:
+        return namespace_labels._state_of([{"namespace": "col-hr", "default_label": ["k"]}])
+
+    async def claims_reach(auth: Any, org: str, namespace: str, *_: Any) -> bool:
+        return namespace in held
+
+    monkeypatch.setattr(sharing, "tree", tree)
+    monkeypatch.setattr(sharing, "groups_of", no_groups)
+    monkeypatch.setattr(grant_cache, "grant_map", grant_map)
+    monkeypatch.setattr(namespace_labels, "_load", load)
+    monkeypatch.setattr(authz, "claims_reach", claims_reach)
+    grant_cache.clear()
+    try:
+        ctx.set_current_auth(_flat("notes"))
+        assert asyncio.run(ctx.resolve_my_namespaces(ORG)) == ["notes", "col-q3"]
+        assert _fanout().namespaces == ("notes", "col-q3")
+        held.add("k")
+        ctx.set_current_auth(_flat("notes"))  # a new request: nothing kept from the last
+        assert asyncio.run(ctx.resolve_my_namespaces(ORG)) == ["notes", "col-hr", "col-q3"]
+        assert _fanout().namespaces == ("notes", "col-hr", "col-q3")
+    finally:
+        grant_cache.clear()
 
 
 def test_the_cap_keeps_private_namespaces_and_names_the_rest(
@@ -214,18 +261,134 @@ def test_knowledge_reads_an_addressed_public_namespace_in_the_first_pass(
     assert read == [["team", "home"]], "one statement for the first pass; the public one not needed"
 
 
-def test_the_loom_search_text_names_the_skipped_namespaces() -> None:
-    payload = copy.deepcopy(SEARCH_PAYLOAD)
-    payload["namespaces_skipped"] = ["work", "home"]
-    answer = mcp_tools.search_answer(payload, {"query": "q"}, "local", "session-1")
-    text = answer["content"][0]["text"]
-    assert "Not read, over the fan-out cap: work, home." in text.splitlines()
+@pytest.mark.parametrize(
+    ("distance", "read"), [(0.2, ["team", "home"]), (0.9, ["team", "wiki", "home"])]
+)
+async def test_a_search_of_mirrored_copies_lists_the_namespaces_of_the_passes_it_serves(
+    monkeypatch: pytest.MonkeyPatch, distance: float, read: list[str]
+) -> None:
+    """It reads every pass, but a close hit of the first leaves the public ones' hits out:
+    fails when a namespace whose hits were left out is listed as one that held none."""
 
-    payload["namespaces_skipped"] = [f"ns-{i}" for i in range(8)]
-    text = mcp_tools.search_answer(payload, {"query": "q"}, "local", "session-1")["content"][0][
-        "text"
-    ]
-    assert "ns-0, ns-1, ns-2, ns-3, ns-4 and 3 more (namespaces_skipped)." in text
+    async def _visibility(org: str, namespaces: list[str]) -> dict[str, str]:
+        return {"home": "private", "team": "public", "wiki": "public"}
+
+    async def _search(namespaces: list[str]) -> list[tuple[str, list[ChunkHit]]]:
+        return []
+
+    def hit(ns: str, distance: float) -> list[RankedHit]:
+        return [RankedHit(ChunkHit(ns, f"{ns}.md", 0, "", [], distance=distance))]
+
+    async def finish() -> list[list[RankedHit]]:
+        return passes
+
+    monkeypatch.setattr(nv, "visibility_map", _visibility)
+    passes = [hit("team", distance), hit("wiki", 0.3)]
+    checked: Any = SimpleNamespace(
+        finish=finish, ordinary=lambda: passes, restrict_proofs=lambda _: None
+    )
+    asked = KnowledgeSearchInput(org=ORG, namespace="team", query="q", namespace_scope="all_mine")
+    final, ordinary, _ = await knowledge_search._search_marked(
+        asked, ["team", "home", "wiki"], _search, checked, knowledge_search._Dropped()
+    )
+    assert [ns for ns, _ in final] == [ns for ns, _ in ordinary] == read
+
+
+def test_the_loom_search_text_names_the_unread_namespaces() -> None:
+    def _text(names: list[str], more: int | None = None) -> str:
+        payload = copy.deepcopy(SEARCH_PAYLOAD)
+        payload["coverage"] = fanout_coverage("memory", unread=names, hits=1).model_dump(
+            mode="json"
+        )
+        if more:
+            payload["coverage"]["legs"][0].update(reason="fanout_limit", namespaces_more=more)
+        answer = mcp_tools.search_answer(payload, {"query": "q"}, "local")
+        return str(answer["content"][0]["text"])
+
+    assert "Not read: work, home; name one to search it." in _text(["work", "home"]).splitlines()
+    eight = [f"ns-{i}" for i in range(8)]
+    assert "Not read: ns-0, ns-1, ns-2, ns-3, ns-4 (+3 more); name one to search it." in _text(
+        eight
+    )
+    # The summary view cut the names a long list held to a count.
+    assert "Not read: ns-0 (+9 more); name one to search it." in _text(["ns-0"], 9)
+    assert "Not read: 9 namespaces; name one to search it." in _text([], 9)
+    assert "Not read" not in _text([])
+
+
+def test_the_unread_count_of_legs_with_different_names_is_a_floor() -> None:
+    """Fails when the line adds up or takes the largest of counts that legs reading
+    different names left, as if it were exact: names one leg's count stands for may be
+    names another leg lists. Legs that left the same names keep the exact count."""
+
+    def _text(*legs: tuple[str, list[str], int]) -> str:
+        payload = copy.deepcopy(SEARCH_PAYLOAD)
+        payload["coverage"] = {
+            "complete": False,
+            "summary": "",
+            "legs": [
+                {
+                    "leg": leg,
+                    "state": "partial",
+                    "reason": "fanout_limit",
+                    "namespaces": names,
+                    "namespaces_more": more or None,
+                }
+                for leg, names, more in legs
+            ],
+        }
+        answer = mcp_tools.search_answer(payload, {"query": "q"}, "local")
+        return str(answer["content"][0]["text"])
+
+    fanned = ("memory", ["ns-0"], 9)
+    assert "Not read: ns-0, docs-a (at least 8 more); name one to search it." in _text(
+        fanned, ("knowledge", ["docs-a"], 0)
+    )
+    assert "Not read: ns-0 (+9 more); name one to search it." in _text(
+        fanned, ("profile", ["ns-0"], 9)
+    )
+    assert "Not read: at least 9 namespaces; name one to search it." in _text(
+        ("memory", [], 9), ("knowledge", [], 4)
+    )
+    assert "Not read: ns-0, docs-a; name one to search it." in _text(
+        ("memory", ["ns-0"], 0), ("knowledge", ["docs-a"], 0)
+    )
+
+
+def test_the_request_memo_keeps_every_fanout_it_resolved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when resolving a fan-out of another cap or kinds evicts the one resolved
+    before it, so a search's sections, which run as tasks after its plan resolved the
+    memory and the knowledge fan-outs, read the caller's grants again; or when a task's
+    read reaches the request that started it."""
+    from types import SimpleNamespace
+
+    reads: list[str | None] = []
+
+    async def _mine(org: str, subject: str | None = None) -> list[str]:
+        return ["home", "team"]
+
+    async def _kinds(org: str, readable: list[str], kinds: str | None) -> list[str]:
+        reads.append(kinds)
+        return readable
+
+    monkeypatch.setattr(ctx, "resolve_my_namespaces", _mine)
+    monkeypatch.setattr(fanout_mod, "directory", lambda: SimpleNamespace(fanout_namespaces=_kinds))
+
+    async def request() -> None:
+        ctx.set_current_auth(_flat("home", "team"))
+        await fanout_mod.resolve_fanout(ORG)
+        await fanout_mod.resolve_fanout(ORG, 8, "collection")
+        # a section's read, after the plan's
+        await asyncio.create_task(fanout_mod.resolve_fanout(ORG))
+        await asyncio.create_task(fanout_mod.resolve_fanout(ORG, 3))
+        await fanout_mod.resolve_fanout(ORG, 3)
+
+    asyncio.run(request())
+    # The memory, the knowledge and the task's own fan-outs; the task's own once more,
+    # since its read stays in the task.
+    assert reads == [None, "collection", None, None]
 
 
 def test_an_unaddressed_search_starts_at_home_even_past_the_cap(
@@ -296,7 +459,15 @@ def test_the_conversation_search_reads_the_same_namespaces(
     assert read == [["local", "work"]], "every namespace in one search"
     # a hit names its namespace only when it is not the addressed one
     assert [(h.namespace, h.msg_id) for h in out.hits] == [("work", "work"), ("", "local")]
-    assert out.namespaces_skipped == ["home"]
+    assert out.coverage is not None
+    [leg] = out.coverage.legs
+    assert (leg.leg, leg.state, leg.reason, leg.namespaces) == (
+        "conversations",
+        "partial",
+        "fanout_limit",
+        ["home"],
+    )
+    assert "namespaces_skipped" not in out.model_dump()
 
 
 def test_private_first_reads_the_public_pass_only_when_the_private_one_misses() -> None:

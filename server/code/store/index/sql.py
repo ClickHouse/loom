@@ -9,8 +9,24 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from server.code.domain.index.test_conventions import (
+    TS_TEST_DIR_PATTERN,
+    TS_TEST_VARIANT,
+    in_type_test_dir,
+)
 from server.code.domain.search_scope import SearchScope
 from server.core.ch_params import chunks
+
+# A `loom.code_symbols` row's key within a namespace. The table sorts by it, not by path, so
+# a read that paths select reads these keys first (`final_reads.keyed_by_index`); a key's
+# versions may name different paths, so the read keeps exact mode on under FINAL.
+SYMBOL_KEY = "tier, qualified_name, symbol_id"
+
+
+# Ends a FINAL read whose conditions a skip index serves on sort-key columns alone: every
+# version of a key carries the same values there, so a granule the index passes over holds
+# no version of a key the read returns.
+EXACT_OFF = "SETTINGS use_skip_indexes_if_final_exact_mode = 0"
 
 
 def _batched(items: list[Any], size: int) -> list[list[Any]]:
@@ -82,7 +98,10 @@ def _head_until() -> str:
     """The instant a namespace's ledger is read up to, as a scalar subquery: the
     `history_until` row while it names the current `git_head`, else the far future (no
     row, or a row resolved for another head, bounds nothing). It binds the statement's
-    own {org:String} and {ns:String}."""
+    own {org:String} and {ns:String}. The backport-gaps pass compares the same three values
+    to tell a held ledger read from one under a moved bound
+    (`backport_gaps._BranchLedgers`); a change to what this reads must change that
+    comparison too."""
     until = f"state_key = '{HISTORY_UNTIL_KEY}'"
     return f"""(
                 SELECT if(countIf({until}) = 1
@@ -142,19 +161,22 @@ def is_test_path(path: str) -> bool:
         or "_test." in p
         or ".test." in p
         or ".spec." in p
+        or bool(TS_TEST_VARIANT.search(p))
+        or in_type_test_dir(p)
     )
 
 
 def skip_tests_sql(col: str) -> str:
     """The SQL that keeps a read to source files — no `tests/` trees, no
     `*_test.*` / `*.test.*` /
-    `*.spec.*` files. Prepend to a WHERE with a leading AND. The `_` of
+    `*.spec.*` files or type and property tests. Prepend to a WHERE with a leading AND. The `_` of
     `_test.` is escaped: bare, LIKE reads it as any one character and drops
     `latest.cpp` or `src/test.py`, which `is_test_path` keeps."""
     return (
         f" AND NOT (startsWith({col}, 'tests/') OR {col} LIKE '%/tests/%'"
         f" OR {col} LIKE '%/test/%' OR {col} LIKE '%\\\\_test.%'"
-        f" OR {col} LIKE '%.test.%' OR {col} LIKE '%.spec.%')"
+        f" OR {col} LIKE '%.test.%' OR {col} LIKE '%.spec.%'"
+        f" OR match({col}, '{TS_TEST_VARIANT.pattern}|{TS_TEST_DIR_PATTERN}'))"
     )
 
 

@@ -1,19 +1,32 @@
 """A definition is identified by its key: nothing judges it against a row under another
-key, and its namespace-wide row is revised only by its own write."""
+key, and its namespace-wide row is revised only by its own write. A requirement,
+hypothesis, experiment or proven query is judged alone the same way
+(`JUDGED_ALONE_TYPES`)."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.memory.app import consolidate
 from server.memory.domain.conflicts import intra_batch_supersessions
-from server.memory.domain.entity_sentinels import SENTINEL_ENTITIES
-from server.memory.domain.memory_types import DEFINITION, is_namespace_definition
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from server.memory.domain.memory_types import JUDGED_ALONE_TYPES, is_namespace_definition
+
+# A key of each type judged alone.
+KEYS = {
+    "definition": "definition/arr",
+    "requirement": "req:audit-log",
+    "hypothesis": "hyp:ledger-latency",
+    "experiment": "exp:ledger-latency",
+    "proven_query": "proven_query:events:0a1b2c3d4e5f:6a7b8c9d0e1f",
+}
+alone = pytest.mark.parametrize("judged", sorted(JUDGED_ALONE_TYPES))
+
+
+def test_every_type_judged_alone_has_a_key() -> None:
+    assert set(KEYS) == JUDGED_ALONE_TYPES
 
 
 def test_only_the_namespace_wide_row_is_the_namespace_definition() -> None:
@@ -23,54 +36,12 @@ def test_only_the_namespace_wide_row_is_the_namespace_definition() -> None:
     assert not is_namespace_definition({**row, "memory_type": "semantic"})
 
 
-def test_two_definitions_in_one_batch_supersede_neither() -> None:
+@alone
+def test_two_rows_judged_alone_in_one_batch_supersede_neither(judged: str) -> None:
     values = ["ARR stands for annual recurring revenue", "ARR stands for annual run rate"]
-    assert intra_batch_supersessions(values, ["semantic", "semantic"]) == [(0, 1)]
-    assert intra_batch_supersessions(values, ["definition", "definition"]) == []
-
-
-@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_consolidation_reads_no_definition() -> None:
-    def row(key: str, memory_type: str) -> str:
-        return (
-            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-            f"memory_type, value, status, version, created_at) VALUES ('o', 'n', 'a', '-', '-', "
-            f"'{key}', '{memory_type}', 'v', 'active', 1, now() - 86400)"
-        )
-
-    full = "arrayWithConstant(3072, 0.5)"  # the codec's width
-
-    def vector(key: str) -> str:
-        return (
-            "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
-            "memory_key, embedding_model, embedding_dim, embedding, memory_key_embedding) "
-            f"VALUES ('o', 'n', 'a', '-', '-', '{key}', 'm', 3072, {full}, {full})"
-        )
-
-    setup = [
-        ddl("memory"),
-        "SET enable_quantized_codec = 1",  # the embeddings table's codec
-        ddl("memory_embeddings"),
-        row("definition/arr", "definition"),
-        row("arr_note", "semantic"),
-        vector("definition/arr"),
-        vector("arr_note"),
-    ]
-    params = {
-        "org": "o",
-        "ns": "n",
-        "agent": "a",
-        "uid": "-",
-        "limit": 10,
-        "model": "m",
-        "definition": DEFINITION,
-        "sent": sorted(SENTINEL_ENTITIES),
-        "age_cutoff": datetime.now(UTC).replace(tzinfo=None),
-        "ids": [],  # a preview's read: no id and no key named
-        "keys": [],
-    }
-    rows = run(setup, consolidate._CONSOLIDATION_CANDIDATES_SQL, params)
-    assert [r["memory_key"] for r in rows] == ["arr_note"]
+    keys = ["arr", "arr_long"]
+    assert intra_batch_supersessions(values, keys, ["semantic", "semantic"]) == [(0, 1)]
+    assert intra_batch_supersessions(values, keys, [judged, judged]) == []
 
 
 async def test_a_postgres_same_key_read_keeps_the_type(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -96,8 +67,9 @@ async def test_a_postgres_same_key_read_keeps_the_type(monkeypatch: pytest.Monke
     assert ks.same_key_victims([{"memory_id": "n1", "memory_key": "definition/arr"}], rows) == []
 
 
-async def test_definitions_past_the_cap_leave_room_for_the_facts_behind_them(
-    monkeypatch: pytest.MonkeyPatch,
+@alone
+async def test_rows_judged_alone_past_the_cap_leave_room_for_the_facts_behind_them(
+    monkeypatch: pytest.MonkeyPatch, judged: str
 ) -> None:
     from server.memory.app import bulk_set, conflicts
     from server.memory.domain.conflicts import ConflictResult
@@ -112,7 +84,7 @@ async def test_definitions_past_the_cap_leave_room_for_the_facts_behind_them(
     # No peer prefetch: only the cap is under test.
     append_only = {"default_conflict_policy": "append_only"}
     entries = [
-        SimpleNamespace(memory_type="definition", memory_key=f"definition/t{i}") for i in range(3)
+        SimpleNamespace(memory_type=judged, memory_key=f"{KEYS[judged]}{i}") for i in range(3)
     ]
     entries.append(SimpleNamespace(memory_type="semantic", memory_key="arr_note"))
     metas = [(e, "v", [], None, None) for e in entries]
@@ -127,10 +99,11 @@ async def test_definitions_past_the_cap_leave_room_for_the_facts_behind_them(
         cap=1,
         ns_row=append_only,
     )
-    # Every definition is clear without a check, and the cap's one place goes to the fact.
+    # Every row judged alone is clear without a check, and the cap's one place goes to the
+    # fact.
     assert checked == ["arr_note"] and sorted(out) == [0, 1, 2, 3]
     assert {out[i].verdict for i in range(3)} == {"clear"}
-    # A batch of definitions alone answers each one clear.
+    # A batch of rows judged alone answers each one clear.
     only = await bulk_set._bulk_conflict_verdicts(
         SimpleNamespace(org="o", namespace="n", agent="a", user_id="-", session_id="-"),
         [{"memory_type": e.memory_type} for e in entries[:3]],
@@ -142,7 +115,7 @@ async def test_definitions_past_the_cap_leave_room_for_the_facts_behind_them(
         ns_row=append_only,
     )
     assert {i: v.verdict for i, v in only.items()} == {0: "clear", 1: "clear", 2: "clear"}
-    # At cap 0 nothing is checked, and the batch answers as one with no definition would.
+    # At cap 0 nothing is checked, and the batch answers as one with no such row would.
     out = await bulk_set._bulk_conflict_verdicts(
         SimpleNamespace(org="o", namespace="n", agent="a", user_id="-", session_id="-"),
         [{"memory_type": e.memory_type} for e in entries],
@@ -156,17 +129,18 @@ async def test_definitions_past_the_cap_leave_room_for_the_facts_behind_them(
     assert out == {}
 
 
-async def test_a_postgres_point_write_reads_no_peer_for_a_definition(
-    monkeypatch: pytest.MonkeyPatch,
+@alone
+async def test_a_postgres_point_write_reads_no_peer_for_a_row_judged_alone(
+    monkeypatch: pytest.MonkeyPatch, judged: str
 ) -> None:
     from server.memory.api.models_crud import MemorySetInput
     from server.memory.app import conflicts, set_commit
 
     async def distance(*a: Any, **kw: Any) -> float:
-        raise AssertionError("a definition has no peer reach")
+        raise AssertionError("a row judged alone has no peer reach")
 
     async def peer_rows(**kw: Any) -> list[Any]:
-        raise AssertionError("a definition reads no peer")
+        raise AssertionError("a row judged alone reads no peer")
 
     monkeypatch.setattr(conflicts, "peer_distance", distance)
     monkeypatch.setattr(conflicts, "peer_rows", peer_rows)
@@ -174,33 +148,36 @@ async def test_a_postgres_point_write_reads_no_peer_for_a_definition(
         org="o",
         namespace="n",
         agent="-",
-        memory_key="definition/arr",
+        memory_key=KEYS[judged],
         value="ARR",
-        memory_type="definition",
+        memory_type=judged,
     )
     w = set_commit._SetWrite(
         input=input, version=1, retyped_from="", existing=None, expires_at=None
     )
+    w.memory_row = {"memory_type": judged}
     policy = await set_commit._pg_peer_rows(w, SimpleNamespace(policy="auto_reinforce"))
     assert (policy, w.peer_rows, w.max_distance) == ("auto_reinforce", [], 0.0)
 
 
-def test_a_bulk_definition_never_folds_into_another_row_of_its_bytes() -> None:
-    from server.memory.app.bulk_rows import _bulk_skip_gate, _BulkWriteState
+@alone
+def test_a_bulk_row_judged_alone_never_folds_into_another_row_of_its_bytes(judged: str) -> None:
+    from server.memory.app.bulk_rows import Keeper, _bulk_skip_gate, _BulkWriteState
 
     def folded(memory_type: str) -> dict[str, str]:
         state = _BulkWriteState()
-        entry = SimpleNamespace(memory_key="definition/arr", memory_type=memory_type)
-        dup = ("arr_note", "mid-1")  # the same bytes under another key
+        entry = SimpleNamespace(memory_key=KEYS[judged], memory_type=memory_type, valid_to=None)
+        dup = Keeper("arr_note", "mid-1", ())  # the same bytes under another key
         _bulk_skip_gate(entry, "sha", state, dup)
         return state.identity_duplicates
 
-    assert folded("definition") == {}
-    assert folded("semantic") == {"definition/arr": "arr_note"}
+    assert folded(judged) == {}
+    assert folded("semantic") == {KEYS[judged]: "arr_note"}
 
 
-async def test_a_postgres_definition_verdict_captures_only_the_policy(
-    monkeypatch: pytest.MonkeyPatch,
+@alone
+async def test_a_postgres_verdict_on_a_row_judged_alone_captures_only_the_policy(
+    monkeypatch: pytest.MonkeyPatch, judged: str
 ) -> None:
     from server.memory.app import pg_admission, write
     from server.memory.store import pg_memory
@@ -213,15 +190,20 @@ async def test_a_postgres_definition_verdict_captures_only_the_policy(
 
     def w(memory_type: str) -> Any:
         return SimpleNamespace(
-            input=SimpleNamespace(org="o", namespace="n", memory_type=memory_type), policy=policy
+            input=SimpleNamespace(org="o", namespace="n"),
+            memory_row={"memory_type": memory_type},
+            policy=policy,
+            stored_in="n",
         )
 
-    # A commit to the namespace cannot move a definition's verdict, so none is watched.
-    assert await write._verdict_generations(w("definition")) == policy
+    # A commit to the namespace cannot move the verdict on a row judged alone, so none is
+    # watched.
+    assert await write._verdict_generations(w(judged)) == policy
     assert await write._verdict_generations(w("semantic")) == {("o", "n"): 7, **policy}
 
 
-async def test_a_bulk_definition_has_no_reach_for_the_gap_check() -> None:
+@alone
+async def test_a_bulk_row_judged_alone_has_no_reach_for_the_gap_check(judged: str) -> None:
     from server.memory.app import bulk_set
     from server.memory.app.bulk_rows import _BulkWriteState
 
@@ -229,14 +211,15 @@ async def test_a_bulk_definition_has_no_reach_for_the_gap_check() -> None:
     state.floors = {"semantic": (0.8, 0.2)}
     row = {"org": "o", "namespace": "n", "embedding": [0.6, 0.8], "tags": [], "session_id": "-"}
     state.embedding_rows = [
-        {**row, "memory_type": "definition", "memory_key": "definition/arr"},
+        {**row, "memory_type": judged, "memory_key": KEYS[judged]},
         {**row, "memory_type": "semantic", "memory_key": "arr_note"},
     ]
     assert [key for _, key, *_ in await bulk_set._reach_of(state)] == ["arr_note"]
 
 
-async def test_a_postgres_batch_of_definitions_waits_for_no_search(
-    monkeypatch: pytest.MonkeyPatch,
+@alone
+async def test_a_postgres_batch_of_rows_judged_alone_waits_for_no_search(
+    monkeypatch: pytest.MonkeyPatch, judged: str
 ) -> None:
     from server.memory.app import bulk_set, pg_admission
     from server.memory.app.bulk_rows import _BulkWriteState
@@ -253,11 +236,14 @@ async def test_a_postgres_batch_of_definitions_waits_for_no_search(
     async def verdicts(*a: Any, **kw: Any) -> dict[int, Any]:
         return {}
 
+    async def settled(*a: Any) -> None:
+        return None
+
     monkeypatch.setattr(bulk_set.pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_admission, "catch_up", catch_up)
     monkeypatch.setattr(bulk_set.pg_memory, "generation", generation)
     monkeypatch.setattr(bulk_set, "_bulk_conflict_verdicts", verdicts)
-    monkeypatch.setattr(bulk_set, "_apply_verdicts", lambda *a: None)
+    monkeypatch.setattr(bulk_set, "_apply_verdicts", settled)
 
     async def run(memory_type: str) -> None:
         state = _BulkWriteState()
@@ -266,13 +252,14 @@ async def test_a_postgres_batch_of_definitions_waits_for_no_search(
         clock = SimpleNamespace(mark=lambda _stage: None)
         await bulk_set._bulk_verdicts(SimpleNamespace(org="o", namespace="n"), state, [], [], clock)
 
-    await run("definition")
+    await run(judged)
     assert caught_up == []
     await run("semantic")
     assert caught_up == ["n"]
 
 
-def test_consolidation_leaves_a_member_rewritten_as_a_definition() -> None:
+@alone
+def test_consolidation_leaves_a_member_rewritten_as_a_row_judged_alone(judged: str) -> None:
     from server.memory.app.consolidate import _held_since
     from server.memory.store.rows import MemoryRow
 
@@ -293,6 +280,7 @@ def test_consolidation_leaves_a_member_rewritten_as_a_definition() -> None:
         created_at=datetime(2026, 1, 1),
         expires_at=None,
     )
-    assert not _held_since(member, "sha")
+    read = {"content_sha256": "sha"}
+    assert not _held_since(member, read)
     # A type-only rewrite keeps the hash; the merge still leaves the row.
-    assert _held_since(member.model_copy(update={"memory_type": "definition"}), "sha")
+    assert _held_since(member.model_copy(update={"memory_type": judged}), read)

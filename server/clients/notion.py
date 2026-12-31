@@ -6,16 +6,17 @@ constant here, and every id that goes into a request path is checked first.
 
 Errors are the shared ones of `server.clients._vendor`: a refused token or
 capability is `CredentialRefused` (a 401, or a 403 that is not a rate limit), a
-page past the caller's bounds `TooLarge`.
+page past the caller's bounds `TooLarge`. Every request draws from the upstream budget
+at the store's published rate (`DOCUMENTED`) unless the source declares one.
 """
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
+import contextlib
 import re
-import time
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Literal
 
 from server.clients._checked_access import CheckedAccess, Credential
 from server.clients._http import get_client
@@ -27,13 +28,16 @@ from server.clients._vendor import (
     VendorError,
     request_json,
 )
+from server.core.upstream_budget import Declared
 
 _API_URL = "https://api.notion.com/v1"
+# The upstream a source of this kind reads, as an evidence pack's governance file names it.
+ORIGIN = _API_URL
 # The API version the request and response shapes here follow.
 API_VERSION = "2026-03-11"
-# Seconds between two requests to the store, so a turn stays under its average of
-# three requests a second per integration.
-PAGE_PACE_S = 0.35  # not a setting: the store's limit, the same on every deployment
+# not a setting: the upstream's average of three requests a second per integration, one at
+# a time.
+DOCUMENTED = Declared(rps=1 / 0.35, burst=1)
 # Results per listing page.
 _PAGE_SIZE = 100  # not a setting: the most the store hands out
 # A timestamp as the store reports it (RFC 3339, UTC). Kept here, not shared: it
@@ -43,11 +47,20 @@ _STAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z")
 _ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 # Block types whose children are other pages or databases, never read into a page.
 _OTHER_PAGES = {"child_page", "child_database"}
+# A meeting block, and the sections it points to by id (`<name>_block_id`), in order.
+_MEETING = "meeting_notes"
+_MEETING_SECTIONS = ("summary", "notes", "transcript")
 
 
 def valid_id(value: str) -> bool:
     """Whether `value` is an id in the store's dashed form, safe in a request path."""
     return bool(_ID_RE.fullmatch(value))
+
+
+def ends_turn(e: VendorError) -> bool:
+    """A rate limit or a refused token: every request with the token would meet it, so it
+    stops a sync turn, not one page."""
+    return isinstance(e, RateLimited) or e.status == 401
 
 
 def _valid_stamp(stamp: str) -> bool:
@@ -62,37 +75,11 @@ def valid_token(credential: Credential) -> bool:
     return bool(re.fullmatch(r"[\x21-\x7e]{8,256}", credential))
 
 
-# When the next request of each integration may go out (time.monotonic), by a digest
-# of its token: the store limits each integration on its own, so two integrations do
-# not wait on each other.
-_next_request_at: dict[str, float] = {}
-
-
-async def _pace(token: Credential) -> None:
-    """Wait until PAGE_PACE_S has passed since this integration's previous request."""
-    now = time.monotonic()
-    if len(_next_request_at) > 64:
-        # Forget the integrations that are no longer waiting, so the map stays small.
-        for key, at in list(_next_request_at.items()):
-            if at <= now:
-                del _next_request_at[key]
-    key = (
-        token.pacing_key()
-        if isinstance(token, CheckedAccess)
-        else hashlib.sha256(token.encode()).hexdigest()[:16]
-    )
-    start = max(now, _next_request_at.get(key, 0.0))
-    _next_request_at[key] = start + PAGE_PACE_S
-    if start > now:
-        await asyncio.sleep(start - now)
-
-
 async def _call(
     method: str, path: str, token: Credential, what: str, *, params: Any = None, body: Any = None
 ) -> dict[str, Any]:
     checked = token if isinstance(token, CheckedAccess) else None
     async with asyncio.timeout_at(checked.deadline if checked is not None else None):
-        await _pace(token)
         headers = {"Notion-Version": API_VERSION}
         if checked is None:
             headers["Authorization"] = f"Bearer {token}"
@@ -105,6 +92,7 @@ async def _call(
             params=params,
             json=body,
             checked=checked,
+            documented=DOCUMENTED,
         )
 
 
@@ -147,19 +135,100 @@ def data_source_ids(db: dict[str, Any]) -> list[str]:
     return [i for i in ids if valid_id(i)]
 
 
-def _query_body(edited_after: str) -> dict[str, Any]:
-    if edited_after and not _valid_stamp(edited_after):
-        raise ValueError("edited_after is not a timestamp")
+async def data_source(token: Credential, data_source_id: str) -> dict[str, Any]:
+    """A data source's creation time, trash flag, its database (`parent`) and where that
+    database sits (`database_parent`)."""
+    return await _call(
+        "GET", f"/data_sources/{_checked(data_source_id)}", token, f"data source {data_source_id}"
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class ResultPage:
+    """One page of a search's or a query's results: the objects found (a page or data
+    source each, a search's possibly partial), where the next page starts ('' at the end),
+    and whether the store says its answer is incomplete."""
+
+    results: list[dict[str, Any]]
+    next_cursor: str
+    incomplete: bool
+
+
+def _result_page(data: dict[str, Any], object_type: str) -> ResultPage:
+    results = [
+        r
+        for r in data.get("results") or []
+        if isinstance(r, dict) and r.get("object") == object_type
+    ]
+    after = data.get("next_cursor")
+    cursor = after if isinstance(after, str) and data.get("has_more") else ""
+    return ResultPage(results, cursor, _incomplete(data))
+
+
+async def search(
+    token: Credential, *, object_type: Literal["page", "data_source"], cursor: str = ""
+) -> ResultPage:
+    """One page of everything of `object_type` shared with the integration, the latest
+    edit first, from `cursor` ('' for the first page)."""
+    body: dict[str, Any] = {
+        "filter": {"property": "object", "value": object_type},
+        "sort": {"timestamp": "last_edited_time", "direction": "descending"},
+        "page_size": _PAGE_SIZE,
+    }
+    if cursor:
+        body["start_cursor"] = cursor
+    data = await _call("POST", "/search", token, f"search {object_type}", body=body)
+    return _result_page(data, object_type)
+
+
+async def users(token: Credential, *, cursor: str = "") -> ResultPage:
+    """One page of the workspace's users, people and bots, from `cursor` ('' for the first
+    page). A person's `person.email` is answered only to an integration that may read
+    users' emails; one that may read no user information is refused."""
+    params: dict[str, Any] = {"page_size": _PAGE_SIZE}
+    if cursor:
+        params["start_cursor"] = cursor
+    data = await _call("GET", "/users", token, "users", params=params)
+    return _result_page(data, "user")
+
+
+def _incomplete(data: dict[str, Any]) -> bool:
+    """Whether an answer says the store did not return everything it matched."""
+    status = data.get("request_status")
+    return isinstance(status, dict) and status.get("type") == "incomplete"
+
+
+def _stamp_filter(field: str, test: str, stamp: str) -> dict[str, Any]:
+    if not _valid_stamp(stamp):
+        raise ValueError(f"{field} {test}: not a timestamp")
+    return {"timestamp": field, field: {test: stamp}}
+
+
+def _query_body(
+    edited_after: str, *, created_from: str = "", created_before: str = ""
+) -> dict[str, Any]:
+    """A data-source query: every row, or those edited after `edited_after` and created in
+    [`created_from`, `created_before`), each bound given; ordered by creation time when a
+    creation bound is given, else by last edit."""
+    order = "created_time" if created_from or created_before else "last_edited_time"
     body: dict[str, Any] = {
         "page_size": _PAGE_SIZE,
         "result_type": "page",
-        "sorts": [{"timestamp": "last_edited_time", "direction": "ascending"}],
+        "sorts": [{"timestamp": order, "direction": "ascending"}],
     }
-    if edited_after:
-        body["filter"] = {
-            "timestamp": "last_edited_time",
-            "last_edited_time": {"after": edited_after},
-        }
+    tests = [
+        _stamp_filter(field, test, stamp)
+        for field, test, stamp in (
+            ("created_time", "on_or_after", created_from),
+            ("created_time", "before", created_before),
+            ("last_edited_time", "after", edited_after),
+        )
+        if stamp
+    ]
+    if len(tests) == 1:
+        body["filter"] = tests[0]
+    elif tests:
+        body["filter"] = {"and": tests}
     return body
 
 
@@ -190,13 +259,33 @@ async def query_pages(
     after `edited_after` (a stamp the store issued), and whether the store returned them all:
     False when it says its result is incomplete. A failure on any listing page
     raises, so every page was read."""
-    body = _query_body(edited_after)
+    return await _every_page(token, data_source_id, _query_body(edited_after))
+
+
+async def query_window(
+    token: Credential,
+    data_source_id: str,
+    *,
+    created_from: str,
+    created_before: str,
+    cursor: str = "",
+) -> ResultPage:
+    """One page of the pages of a data source created in [`created_from`,
+    `created_before`), oldest first, from `cursor` ('' for the first page)."""
+    body = _query_body("", created_from=created_from, created_before=created_before)
+    if cursor:
+        body["start_cursor"] = cursor
+    return _result_page(await _query(token, data_source_id, body), "page")
+
+
+async def _every_page(
+    token: Credential, data_source_id: str, body: dict[str, Any]
+) -> tuple[list[dict[str, Any]], bool]:
     pages: list[dict[str, Any]] = []
     whole = True
     while True:
         data = await _query(token, data_source_id, body)
-        status = data.get("request_status")
-        whole = whole and not (isinstance(status, dict) and status.get("type") == "incomplete")
+        whole = whole and not _incomplete(data)
         pages.extend(_pages_of(data))
         cursor = data.get("next_cursor")
         if not data.get("has_more") or not isinstance(cursor, str) or not cursor:
@@ -205,13 +294,18 @@ async def query_pages(
 
 
 async def page_blocks(
-    token: Credential, page_id: str, *, max_requests: int
+    token: Credential, page_id: str, *, max_requests: int, synced_copies: bool = True
 ) -> list[dict[str, Any]]:
     """A page's blocks in order, each block with children carrying them under
-    `children`; child pages and databases are not read into it. A synced copy whose
+    `children`; child pages and databases are not read into it. A meeting block's
+    sections (its summary, notes and transcript, each a block it points to by id) are
+    read as containers and carried under `meeting_sections` by name; a section with no
+    pointer, or one the store answers 404 for, is left out of it, and the converter counts
+    it (`convert.page_markdown`). A synced copy whose
     original the integration cannot see (404, 403) is marked `unreadable` and read
-    no further. TooLarge once the walk would take more than `max_requests`
-    requests."""
+    no further; without `synced_copies` every synced copy is, since its content is the
+    original's, which may live on a page of its own. TooLarge once the walk would take
+    more than `max_requests` requests."""
     requests = 0
 
     async def children(block_id: str) -> list[dict[str, Any]]:
@@ -235,8 +329,14 @@ async def page_blocks(
                 break
             params = {**params, "start_cursor": cursor}
         for block in out:
+            if block.get("type") == _MEETING:
+                block["meeting_sections"] = await sections(block)
+                continue
             # A synced copy's content lives under the block it was synced from.
             synced = (block.get("synced_block") or {}).get("synced_from") or {}
+            if synced and not synced_copies:
+                block["unreadable"] = True
+                continue
             if block.get("type") in _OTHER_PAGES or not (block.get("has_children") or synced):
                 continue
             nested = str(synced.get("block_id") or block.get("id") or "")
@@ -250,6 +350,20 @@ async def page_blocks(
                     raise
                 block["unreadable"] = True
         return out
+
+    async def sections(block: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+        body = block.get(_MEETING)
+        pointers = body.get("children") if isinstance(body, dict) else None
+        found: dict[str, list[dict[str, Any]]] = {}
+        if not isinstance(pointers, dict):
+            return found
+        for name in _MEETING_SECTIONS:
+            pointer = str(pointers.get(f"{name}_block_id") or "")
+            if not valid_id(pointer):
+                continue
+            with contextlib.suppress(NotFound):
+                found[name] = await children(pointer)
+        return found
 
     return await children(page_id)
 
@@ -271,20 +385,27 @@ def title_of(obj: dict[str, Any]) -> str:
 
 __all__ = [
     "API_VERSION",
-    "PAGE_PACE_S",
+    "DOCUMENTED",
+    "ORIGIN",
     "CredentialRefused",
     "NotFound",
     "RateLimited",
+    "ResultPage",
     "TooLarge",
     "VendorError",
     "block",
+    "data_source",
     "data_source_ids",
     "database",
+    "ends_turn",
     "first_pages",
     "page",
     "page_blocks",
     "query_pages",
+    "query_window",
+    "search",
     "title_of",
+    "users",
     "valid_id",
     "valid_token",
 ]

@@ -2,6 +2,8 @@
 
 Python SDK for [ClickHouse Loom](https://loom.clickhouse.com/docs/), memory for coding agents, linked to your code. The server is self-hosted and stores shared memory, a code index, document search, decision records, and run history.
 
+> **This is not an officially supported ClickHouse product.** [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
+
 This package contains the **client SDK only**. The server runs as the Docker image `ghcr.io/clickhouse/loom` against ClickHouse: on your own machine as a single-user install, or as a team deployment an operator runs.
 
 ## Install
@@ -31,7 +33,9 @@ from loom import Agent
 
 async def main() -> None:
     async with Agent(org="dev", namespace="local", agent="my-agent") as agent:
-        await agent.memory.set("deploy_window", "Deploy Tue/Thu, never Friday")
+        await agent.memory.set(  # waits until a search finds it
+            "deploy_window", "Deploy Tue/Thu, never Friday", wait_for_verdict=True
+        )
         got = await agent.memory.get("deploy_window")  # by key
         hits = await agent.memory.search("when do we deploy")  # by meaning
         print(got["value"] if got else "not found")
@@ -49,18 +53,19 @@ session and refreshes it; or pass a token from **Settings → Tokens**, or one y
 operator mints, as `api_key=` or `LOOM_API_KEY`. A token is the right choice for CI and
 services.
 
-The `Agent` exposes 30 client modules: `client`, `account`, `deployment`, `assistant`, `memory`, `working_memory`, `knowledge`, `conversations`, `profile`, `context`, `facts`, `learnings`, `conflicts`, `blacklist`, `grants`, `erasure`, `cost`, `audit`, `namespaces`, `procedure`, `run`, `tasks`, `questions`, `policy`, `decision`, `calibration`, `briefs`, `code`, `tracker`, `instance`. Each of the named ones is the hand-written layer over a wire-op group on the Loom server (`account`, `deployment` and `assistant` cover the routes outside the op registry: service accounts, MCP setup, model settings, worker health, the assistant's streamed chat); `client` holds every served op as a generated method (below).
+The `Agent` exposes 33 client modules: `client`, `account`, `deployment`, `assistant`, `memory`, `working_memory`, `knowledge`, `live`, `conversations`, `profile`, `context`, `facts`, `learnings`, `conflicts`, `blacklist`, `grants`, `erasure`, `cost`, `audit`, `compliance`, `namespaces`, `procedure`, `run`, `tasks`, `questions`, `policy`, `decision`, `calibration`, `briefs`, `code`, `tracker`, `instance`, `delegation`. Each of the named ones is the hand-written layer over a wire-op group on the Loom server (`account`, `deployment` and `assistant` cover the routes outside the op registry: service accounts, MCP setup, model settings, worker health, the assistant's streamed chat, and `delegation` the token endpoint's grants that read as a person); `client` holds every served op as a generated method (below).
 
-Framework adapters live under `loom.integrations`: LangChain retrievers (`pip install 'clickhouse-loom[langchain]'`), a LlamaIndex retriever and memory block (`[llamaindex]`), a Haystack document store and retriever (`pip install "clickhouse-loom[haystack]"`), OpenAI Agents SDK tools and sessions (`[openai-agents]`), CrewAI crew memory (`[crewai]`), an AutoGen memory (`[autogen]`), an AG2 recall policy and tools (`[ag2]`), a Microsoft Agent Framework context provider (`[agent-framework]`), a Claude API memory tool backend (`[claude-memory]`), a Google ADK memory service (`[google-adk]`), an Agno user-memory database (`[agno]`), a Pydantic AI toolset (`[pydantic-ai]`), a Pipecat memory service (`[pipecat]`), DSPy retrievers (`[dspy]`), a LangGraph store and a Strands Agents memory store ([frameworks](https://github.com/ClickHouse/loom/blob/main/docs/features/integrations/frameworks.md)).
+Framework adapters live under `loom.integrations`: LangChain retrievers (`pip install 'clickhouse-loom[langchain]'`), a LlamaIndex retriever and memory block (`[llamaindex]`), a Haystack document store and retriever (`pip install "clickhouse-loom[haystack]"`), OpenAI Agents SDK tools and sessions (`[openai-agents]`), CrewAI crew memory, document search and code search (`[crewai]`), an AutoGen memory (`[autogen]`), an AG2 recall policy and tools (`[ag2]`), a Microsoft Agent Framework context provider (`[agent-framework]`), a Claude API memory tool backend (`[claude-memory]`), a Google ADK memory service (`[google-adk]`), an Agno user-memory database (`[agno]`), a Pydantic AI toolset (`[pydantic-ai]`), a Pipecat memory service (`[pipecat]`), DSPy retrievers and a lesson tool (`[dspy]`), a Semantic Kernel plugin (`[semantic-kernel]`), a LangGraph store and a Strands Agents memory store ([frameworks](https://github.com/ClickHouse/loom/blob/main/docs/features/integrations/frameworks.md)).
 
 For Pipecat installation, pipeline placement, the single-file text example and its
 checked scope, see the [Pipecat integration README](https://github.com/ClickHouse/loom/blob/main/sdk/python/examples/pipecat/README.md).
+The same adapter is published as [`pipecat-clickhouse-loom`](https://github.com/ClickHouse/loom/blob/main/integrations/pipecat-clickhouse-loom/README.md).
 
 Full guide: [docs/reference/python-sdk.md](https://github.com/ClickHouse/loom/blob/main/docs/reference/python-sdk.md). Deployment paths (how an operator stands up the server): [docs/operations/deployment.md](https://github.com/ClickHouse/loom/blob/main/docs/operations/deployment.md).
 
 ## Every op by name, any op by call, a probe before you rely
 
-`loom.ops` is generated from the server's operation registry: `OPS` (name → idempotency, required role, maturity, latency budget, audit, read-only, client timeout), `OpName`, and one `TypedDict` per request / response (`MemorySearchInput`, …) with `Required[...]` on the fields the server requires — names for your editor and type checker while the SDK stays dict-in / dict-out. `MemorySearchBody` is the same shape with the identity keys (`org`, `namespace`, `agent`, `user_id`, `session_id`, `run_id`) optional: what you write when `agent.call` stamps the identity for you.
+`loom.ops` is generated from the server's operation registry: `OPS` (name → idempotency, required role, maturity, latency budget, audit, read-only, client timeout, `every_agent` for a read whose `agent` defaults to every agent's rows), `OpName`, and one `TypedDict` per request / response (`MemorySearchInput`, …) with `Required[...]` on the fields the server requires — names for your editor and type checker while the SDK stays dict-in / dict-out. `MemorySearchBody` is the same shape with the identity keys (`org`, `namespace`, `agent`, `user_id`, `session_id`, `run_id`) optional: what you write when `agent.call` stamps the identity for you. `agent.memory` methods return the output types: `get` returns `MemoryGetOutput`, or None for a missing key, and `set` returns `MemorySetResult` (`MemorySetOutput` plus `coalesced`).
 
 `agent.client` has one method per served op, generated from the same registry: the group is the op name's first segment and the method the rest with `.` → `_`, so `tracker.source.add` is `agent.client.tracker.source_add({...})`. It takes the op's `<Op>Body`, returns its `<Op>Output`, and passes `user_id=`, `session_id=`, `timeout_s=` and the other `agent.call` options through. The TypeScript SDK exposes the same ops at the same group, camel-cased: `loom.tracker.sourceAdd({...})`; a unit test fails when the two differ.
 
@@ -70,7 +75,7 @@ from loom.ops import OPS, MemorySearchBody
 body: MemorySearchBody = {"query": "deploy window", "top_k": 5, "exclude_keys": ["seen_1"]}
 out = await agent.call(
     "memory.search", body, user_id="u-42"
-)  # identity stamped; Idempotency-Key when OPS says idempotent
+)  # identity stamped; a read-only op such as this one gets no Idempotency-Key
 p = await agent.probe(
     ops=["memory.ask", "context.pack"], fields={"memory.search": ["exclude_keys"]}
 )
@@ -82,7 +87,7 @@ print(OPS["memory.search"].idempotent, OPS["memory.search"].role)
 
 `await agent.capabilities()` pairs `ops.capabilities` with what the bearer token itself says (`roles` / `ns_roles`, decoded, not verified) so an integration does not poll ops its token cannot call: `caps.can_call("conflicts.list")` is `True` / `False` when known and `None` when the SDK cannot tell — then make the call; `await agent.can_call(op)` answers for the Agent's namespace; `caps.callable()` lists every served op the token may call. Cached 60 s.
 
-`agent.call_with_meta(...)` is the same call returning a `CallResult`: `.data`, `.request_id` (finds the call in the server's ledger), `.schema_version`, `.server_timing_ms`, `.rate_limit` and `.attempts`. Every request identifies itself (`User-Agent` / `X-Loom-SDK: loom-py/<version>`, `X-Loom-Runtime`, `X-Loom-Retry-Count`); `Retry-After` is honoured as seconds or an HTTP-date. The credential never appears in `repr(agent.transport)` (it shows `api_key=…1234`), and a blank `LOOM_API_KEY` is treated as unset. The package ships `py.typed` and passes `mypy --strict`.
+`agent.call_with_meta(...)` is the same call returning a `CallResult`: `.data`, `.request_id` (finds the call in the server's ledger), `.schema_version`, `.server_timing_ms`, `.rate_limit` and `.attempts`. Every request identifies itself (`User-Agent` / `X-Loom-SDK: loom-py/<version>`, `X-Loom-Runtime`, `X-Loom-Retry-Count`); `Retry-After` is honoured as seconds or an HTTP-date. A header of a call or of a stream whose name is not an HTTP token, or whose value is not printable ASCII text with no space at either end, is refused before anything is sent, with an `input` `LoomError`, not retryable, that names the argument to fix and holds no header name a caller wrote and no header value. So is a header named as one the connection keeps for itself (`Host`, `Connection`, `Content-Length` and six more, which the [reference](https://github.com/ClickHouse/loom/blob/main/docs/reference/python-sdk.md#errors) lists). The credential never appears in `repr(agent.transport)` (it shows `api_key=…1234`), and a blank `LOOM_API_KEY` is treated as unset. The package ships `py.typed` and passes `mypy --strict`.
 
 ## Give your agent the guide
 
@@ -123,15 +128,22 @@ other anonymous caller to the ledger, the mentor and the cost views.
 The Loom assistant answers a question about a namespace as your token: it reads
 only what you may read, and each answer spends from the namespace's daily model
 cost cap. `stream` yields the text as it is written, then one `AssistantAnswer`
-whose citations the server checked against Loom:
+whose citations the server checked against Loom. `citation_retry=True` gives a
+citation or name that fails its check one correction turn, which voids the text
+so far: the pieces yielded before it stay yielded, `stream(progress=True)` yields
+an `AssistantTextRetry` where it starts, and the answer's `text` holds only what
+follows.
 
 ```python
-from loom import AssistantText
+from loom import AssistantAnswer, AssistantText, AssistantTextRetry
 
-async for event in bot.assistant.stream("When are production deploys frozen?"):
+question = "When are production deploys frozen?"
+async for event in bot.assistant.stream(question, citation_retry=True, progress=True):
     if isinstance(event, AssistantText):
         print(event.text, end="")
-    elif not event.verified:
+    elif isinstance(event, AssistantTextRetry):  # the text so far is void
+        print("\n(the answer is written again)")
+    elif isinstance(event, AssistantAnswer) and not event.verified:
         print("\n(no verified citation: treat the answer as unsupported)")
 ```
 
@@ -153,7 +165,7 @@ async with agent.session("thread-42", user_id="u1") as s:
     await s.note(blob["pointer"])
 ```
 
-`agent.tools(user_id=..., session_id=...)` gives a model six loom verbs — `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_fetch`, `loom_note` — as `definitions("openai" | "anthropic" | "generic")` and one `await execute(name, arguments)` that returns the string the model reads. The schemas are the same as the TypeScript SDK's.
+`agent.tools(user_id=..., session_id=...)` gives a model six loom verbs — `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_read_parked`, `loom_note` — as `definitions("openai" | "anthropic" | "generic")` and one `await execute(name, arguments)` that returns the string the model reads. The schemas are the same as the TypeScript SDK's.
 
 An explicit code namespace offers a read-only code lookup before the memory tools.
 The model chooses `symbol`, `search`, `callers` or `impact`; tenant scope and request
@@ -189,11 +201,17 @@ the same block. See the
 `loom_remember` returns the server's receipt: `stored` confirms a persisted row, while
 `noop` and `merged_into_key` distinguish reuse of an existing fact. Conflicts retain their
 peers and next action. `loom_recall` preserves abstention, code freshness, row status,
-provenance and verification fields when the server supplies them. `retrieval_risk` and
-`retrieval_confidence` score non-governed hits; `governed` identifies authoritative
-definitions and `term_leg` reports the definition lookup status. A missing attestation
-is not verification. Memory results remain valid JSON: whole memories that do not fit are
-counted in `omitted`; metadata that cannot fit returns `insufficient` and
+provenance and verification fields when the server supplies them. A memory says how far it
+holds in `code_changed_since`, `upstream_changed`, `names_replaced`,
+`contradicted_by_user`, `protected`, `fact_scope_label`, `fact_branch` and
+`fact_scope_ended`, each present only when set. The caller's own
+[private notes](https://github.com/ClickHouse/loom/blob/main/docs/features/namespaces-and-sharing.md#private-notes)
+are placed among the memories by similarity, each with `private: true`; `abstain` judges
+the team's memories alone. `searched` says where a search that found nothing looked.
+`retrieval_risk` and `retrieval_confidence` score non-governed hits; `governed` identifies
+authoritative definitions and `term_leg` reports the definition lookup status. A missing
+attestation is not verification. Memory results remain valid JSON: whole memories that do
+not fit are counted in `omitted`; metadata that cannot fit returns `insufficient` and
 `metadata_omitted`. A budget too small for that marker is rejected before the call.
 
 For a durable fact about code, the application can use `agent.memory.set(...,
@@ -207,9 +225,48 @@ when file or repository association matters. Linking is asynchronous, so a saved
 does not confirm a resolved link. Read the link state before relying on the claim; see
 [memories linked to code](https://github.com/ClickHouse/loom/blob/main/docs/concepts/memory.md#memories-linked-to-code).
 
+## Push documents from your own service
+
+A push source is a document source your own service sends to Loom; a namespace admin
+assigns it to the service account your service runs as, with reader `push`,
+`PUSH_PROFILE_DIGEST` and a `max_documents` that holds the whole set: past it, 2,000 by
+default, a new document is counted `over_cap` and not stored. `PushSession` runs one
+turn: it skips each document already stored at its revision, sends the rest in batches
+and records the progress. A full session (`full=True`) replaces the source's set:
+`finish()` retires every copy it did not name. A turn lasts the server's
+`knowledge_source_sync_max_pass_seconds`, so load a large set with incremental sessions,
+then run one full session that names the unchanged documents with `keep()`. On a source
+assigned `mirrored`, `keep()` returns the ids whose stored access list is older than half
+the source's `permission_lag_bound_s`: send those again with `put()`, with their current
+`access`.
+
+```python
+from loom import PushSession
+
+for start in range(0, len(pages), 20_000):  # the first load, a turn each
+    async with PushSession(agent, namespace="handbook", source="pages") as push:
+        for page in pages[start : start + 20_000]:
+            await push.put(
+                {"id": page.id, "title": page.title, "text": page.text, "revision": page.etag}
+            )
+        await push.finish()
+
+async with PushSession(agent, namespace="handbook", source="pages", full=True) as push:
+    due = set(await push.keep(p.id for p in pages if not p.changed))
+    for page in (p for p in pages if p.changed or p.id in due):
+        await push.put(
+            {"id": page.id, "title": page.title, "text": page.text, "revision": page.etag}
+        )
+    result = await push.finish()  # status "ok", or "held" when the share guard holds a loss
+```
+
+A dependency the server reports down raises `PushError` with its `retry_after_s`: run the
+session again after it. See
+[documents an owner's service pushes](https://github.com/ClickHouse/loom/blob/main/docs/guides/document-worker-as-a-service.md#documents-an-owners-service-pushes).
+
 ## Retries and logging
 
-The retry policy is one frozen dataclass, set on the Agent and overridable per call with a `RetryPolicy` or a dict of its fields; every field is validated and named when wrong. Defaults: 3 attempts; 0.1 s backoff doubling to 5 s with ±25 % jitter; 408 and 5xx retried for registry-idempotent ops (any other op only on a 408 or a 503 `AUTH_UNAVAILABLE`, which the server answers before running it), except an answer the server classes `configuration`; connection errors retried; a read timeout, a cut-off response or a write that broke off retried only for an op the registry marks idempotent and not read-only (the server dedups its `Idempotency-Key`); a `Retry-After` on a retried status honoured up to 60 s. A 429 is paced, not retried.
+The retry policy is one frozen dataclass, set on the Agent and overridable per call with a `RetryPolicy` or a dict of its fields; every field is validated and named when wrong. Defaults: 3 attempts; 0.1 s backoff doubling to 5 s with ±25 % jitter; 408 and 5xx retried for registry-idempotent ops (any other op only on a 408, a 503 `AUTH_UNAVAILABLE` or a 503 `BACKEND_UNAVAILABLE` with reason `idempotency_unavailable`, which the server answers before running it; the resend carries the same `Idempotency-Key`), except an answer the server classes `configuration`; connection errors retried; a read timeout, a cut-off response or a write that broke off retried only for an op the registry marks idempotent and not read-only (the server dedups its `Idempotency-Key`); a `Retry-After` on a retried status honoured up to 60 s. A 429 is paced, not retried.
 
 ```python
 from loom import Agent, RetryPolicy
@@ -225,7 +282,7 @@ await agent.call("memory.get", memory_key="k", retry={"max_attempts": 1})  # thi
 await agent.call("memory.set_from_messages", messages=msgs, retry={"retry_timeouts": "always"})
 ```
 
-The SDK logs through the stdlib logger `loom` (a `NullHandler` by default; your logging config routes it): one line per completed call at INFO (`/v1/memory.get 200 12 ms attempts=2 rid=…`), retries and rate-limit waits at WARNING, the final failure at ERROR, the request headers at DEBUG. `LOOM_LOG_LEVEL` (any stdlib level name — `debug`, `info`, `warning`, `error`, `critical` — or `off`) sets the logger's level when your application has not; a value it cannot read is a warning, not an import error. A credential header (`Authorization`, `Proxy-Authorization`, `X-Api-Key`, `Cookie`, `Set-Cookie`) is logged as `…` followed by the last four characters of the last word of its value, and by none when that word is eight characters or fewer; `Authorization` and `Proxy-Authorization` keep their scheme word when it is `Bearer`, `Basic` or `Token` in any letter case (`Bearer …1234`), a `Basic` credential shows no character, and a value of one word is all secret. A filter on the logger rewrites any bearer token that reaches a record anyway.
+The SDK logs through the stdlib logger `loom` (a `NullHandler` by default; your logging config routes it): one line per completed call at INFO (`/v1/memory.get 200 12 ms attempts=2 rid=…`), retries and rate-limit waits at WARNING, the final failure at ERROR, the request headers at DEBUG. `LOOM_LOG_LEVEL` (any stdlib level name — `debug`, `info`, `warning`, `error`, `critical` — or `off`) sets the logger's level when your application has not; a value it cannot read is a warning, not an import error. A credential header is one whose name ends in `Authorization`, `Cookie`, `Key`, `Secret` or `Token` in any letter case (`X-Api-Key`, `Proxy-Authorization`, `X-Auth-Token`), `Idempotency-Key` excepted; a header whose name is not an HTTP token (ASCII letters, digits and ``!#$%&'*+-.^_`|~``), such as a name that holds a space, a colon or a character outside ASCII, is a credential header too; a name is read as given, its ends not trimmed. A credential header is logged as `…` followed by the last four characters of the last word of its value, and by none when that word is eight characters or fewer; a name that ends in `Authorization` keeps its scheme word when it is `Bearer`, `Basic` or `Token` in any letter case (`Bearer …1234`), and a `Basic` credential shows no character under any credential header; a header whose name is not text, and a credential header's value that is not text, are logged as `…` alone; any other header is logged as given, so a credential under another name belongs at a level above debug. A filter on the logger rewrites any bearer token that reaches a record anyway.
 
 ## Examples
 

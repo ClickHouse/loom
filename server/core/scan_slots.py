@@ -20,6 +20,7 @@ from contextlib import contextmanager
 from server.core import background, pg, tenant_slots
 from server.core.error_summary import error_summary
 from server.core.errors import RateLimitedError
+from server.core.listed_names import quoted_name
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -104,7 +105,7 @@ def _statement_bound_s() -> float:
 
 def _full(org: str) -> RateLimitedError:
     return RateLimitedError(
-        f"org {org!r} holds all its search slots and the cell's pool; retry shortly",
+        f"org {quoted_name(org)} holds all its search slots and the cell's pool; retry shortly",
         retry_after_s=1,
     )
 
@@ -165,7 +166,7 @@ def _claim_done(task: asyncio.Task[None]) -> None:
         task.exception()  # each statement awaiting it raised it
 
 
-class _Account:
+class Account:
     """One request's claim on its org's scan slots, shared by every statement it counts."""
 
     def __init__(self, org: str, *, admitted: bool, permits: int) -> None:
@@ -180,14 +181,34 @@ class _Account:
         self.pending: asyncio.Task[None] | None = None
         self.linger: asyncio.TimerHandle | None = None
         self.permits = asyncio.Semaphore(permits) if permits > 0 else None
+        # The context its claims and renewals run in: while the search runs they wait for
+        # Postgres as the search does, also when a deferred task of it sends one
+        # (`background.outside_request`); `counting` lets them wait as background work does
+        # once the search has answered, except as `_claim_context` says.
+        self.context = contextvars.copy_context()
+
+    def _claim_context(self) -> contextvars.Context:
+        """The context for a claim or renewal sent now: the account's, which waits as a
+        request does when the statement that sends it answers one. Other searches wait for
+        the recall-credit closer read's answer, so its claims keep a request's wait also
+        after the search that started it answered."""
+        context = self.context.copy()
+        if pg.answering():
+            context.run(pg.answer_request)
+        return context
 
     async def _held(self) -> None:
         """Return once the hold was confirmed under `RENEW_AFTER_S` ago, sending its claim
         or renewal unless another statement is."""
         while self.row is None or time.monotonic() - self.confirmed_at >= RENEW_AFTER_S:
             if self.pending is None:
-                self.pending = asyncio.get_running_loop().create_task(self._claim_or_renew())
+                self.pending = asyncio.get_running_loop().create_task(
+                    self._claim_or_renew(), context=self._claim_context()
+                )
                 self.pending.add_done_callback(_claim_done)
+            # A statement that finds a claim or renewal in flight awaits it rather than send
+            # its own: it waits for Postgres with that claim's bound (`_claim_context`), not
+            # its own, and for a row as that claim does.
             await asyncio.shield(self.pending)
 
     async def _claim_or_renew(self) -> None:
@@ -267,7 +288,7 @@ class Statement:
     """A counted statement: it must end by `deadline` (a `time.monotonic()` instant) and
     runs on at most `threads` threads (0: no pin)."""
 
-    def __init__(self, account: _Account, permit: bool, threads: int) -> None:
+    def __init__(self, account: Account, permit: bool, threads: int) -> None:
         self.account = account
         self.permit = permit
         self.deadline = account.confirmed_at + HOLD_S - END_MARGIN_S
@@ -279,8 +300,14 @@ class Statement:
         self.account.finish(self.permit)
 
 
-# The request's account: every task the request starts sees the same object.
-ACCOUNT: contextvars.ContextVar[_Account | None] = contextvars.ContextVar(
+# The request's account: every task the request starts sees the same object, a deferred one
+# included (`background.outside_request`). A load other requests join starts without it
+# (`ch.shared_context`, `ch.shared_work`, `background.shared_load_context`,
+# `background.detached_task`): one request's refusal is never theirs. The recall-credit
+# closer read puts it back (`recall_credit.consumer_closed_loop`): a refusal there only
+# leaves the searches that share it uncredited, and its claims wait as
+# `Account._claim_context` says.
+ACCOUNT: contextvars.ContextVar[Account | None] = contextvars.ContextVar(
     "loom_scan_account", default=None
 )
 # The counted statement `server.core.ch` is sending in this task.
@@ -303,9 +330,10 @@ def counting(org: str) -> Iterator[None]:
         yield
         return
     listing_token = _listing.set(False)
+    account: Account | None = None
     account_token = None
     if ACCOUNT.get() is None:
-        account = _Account(
+        account = Account(
             org,
             admitted=tenant_slots.admitted(org),
             permits=int(settings.memory_search_slot_statements),
@@ -316,6 +344,11 @@ def counting(org: str) -> Iterator[None]:
     finally:
         if account_token is not None:
             ACCOUNT.reset(account_token)
+        if account is not None:
+            # The search has answered: a claim a deferred task of it sends from now on fails
+            # nobody's response, so it waits as background work does, except as
+            # `Account._claim_context` says.
+            account.context = pg.leave_request(account.context)
         _listing.reset(listing_token)
 
 
@@ -330,7 +363,7 @@ def listing() -> Iterator[None]:
         _listing.reset(token)
 
 
-def current_account() -> _Account | None:
+def current_account() -> Account | None:
     """The account a read sent here counts on: None outside a search or in a listing."""
     return None if _listing.get() else ACCOUNT.get()
 

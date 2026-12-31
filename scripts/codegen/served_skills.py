@@ -81,6 +81,10 @@ SERVED: dict[str, dict[str, Served]] = {
                     "with nothing\nto read first; a Loom defect is `improve-loom-for-my-repo`.",
                     "with nothing\nto read first.",
                 ),
+                (  # `loom_decision_record` is a tool only in the coding listing
+                    "(`decision.record` is the tool\n`loom_decision_record`)",
+                    "(`memory.set` is the tool\n`loom_memory_set`)",
+                ),
                 (  # no session start names the trunk or, under Codex, the run
                     "trunk code namespace (the session\n"
                     "start names it, else `primary_namespace` on its `code.repos` entry); if that\n"
@@ -101,13 +105,19 @@ SERVED: dict[str, dict[str, Served]] = {
                     " by pinning it.",
                     "The user decides it\n  by pinning it.",
                 ),
-                (  # capture review holds what the plugin's session capture writes
-                    '- Memories waiting for review (capture review): "Review" in reference.md.\n',
+                (  # no session start asks about out-of-date memories: the agent does
+                    "add it\n  to the question about out-of-date memories that this session "
+                    "already asks, and\n  send `memory.verify` when the person says keep.",
+                    "add it\n  to the one question you ask the user about out-of-date memories, "
+                    "and send\n  `memory.verify` when they say keep.",
+                ),
+                (  # capture review and suggestions are reviewed through the plugin's script
+                    '- Memories and suggestions waiting for review: "Review" in reference.md.\n',
                     "",
                 ),
                 (
-                    "when a task ends, and to review or hold Loom memories.",
-                    "and when a task ends.",
+                    "at task end, to review or hold memories.",
+                    "and at task end.",
                 ),
                 (  # the `loom:` switches are read by the plugin's prompt hook
                     "If the user asks you not to remember something or not to use memory, give\n"
@@ -125,16 +135,25 @@ SERVED: dict[str, dict[str, Served]] = {
                 (
                     "run `namespace.audit` and the\n"
                     "`loom-optimize` skill — it plans the rework, waits for the owner, and keeps\n"
-                    "every old key readable through a redirect. You do not have to go looking:\n"
+                    "every old key readable through a redirect. You do not have to go looking\n"
+                    "in a session whose token reads the whole namespace:\n"
                     "when the namespace is being used as an object store, `context.pack` carries\n"
                     "a `namespace_health` block at session start and the plugin's Stop hook\n"
                     "(`loom-namespace-health`) hands you one line at session end\n"
-                    "naming the critical codes — both point at `/loom-optimize`.",
-                    "run `namespace.audit`. You do not have to go looking:\n"
-                    "when the namespace is being used as an object store, `context.pack` carries\n"
-                    "a `namespace_health` block.",
+                    "naming the critical codes (a session narrowed to one user or session gets\n"
+                    "neither) — both point at `/loom-optimize`.",
+                    "run `namespace.audit`. When the namespace is being\n"
+                    "used as an object store, a `context.pack` that reads the whole namespace\n"
+                    "carries a `namespace_health` block once the server has audited it, so a\n"
+                    "pack without the block does not mean the namespace is healthy. A pack\n"
+                    "narrowed to one user or session carries none.",
                 ),
                 (" The plugin's `LOOM_PROJECT_SCOPE=tag` mode relies on this.", ""),
+                (  # no hook opens the run
+                    "`run_id` is left out in Claude Code; in Codex it is that of the session's "
+                    "start line.",
+                    "`run_id` is that of a run your `run.begin` returned.",
+                ),
                 (
                     "The plugin's Stop hook (`loom-validate-gate`) runs that call\n"
                     "for you, scoped to the keys this session wrote, and blocks your first stop\n"
@@ -150,7 +169,8 @@ SERVED: dict[str, dict[str, Served]] = {
                     "passes; `info` findings never block. A sibling hook "
                     "(`loom-namespace-health`) audits the namespace's usage once per session "
                     "and blocks\n"
-                    "the first stop with one line only when a finding is critical; it is not\n"
+                    "the first stop with one line only when a finding is critical (never in a\n"
+                    "session narrowed to one user or session, whose audit is refused); it is not\n"
                     "about your keys but about how the namespace is being used — answer it by\n"
                     "running `/loom-optimize`, not by rewriting rows by hand.\n\n",
                     "Fix the key a finding names (same key, `memory.set`; a conflict between "
@@ -180,17 +200,14 @@ SERVED: dict[str, dict[str, Served]] = {
                     "",
                 ),
                 (
-                    " Follow this routing even\n"
-                    "without hooks. A hook may supply evidence or redirect a local lookup; "
-                    "reuse that\n"
-                    "evidence when it answers the question.\n\n"
-                    "If a hook or the current prompt",
+                    " Follow this routing even without hooks.\n\nIf a hook or the current prompt",
                     "\n\nIf the current prompt",
                 ),
                 (
                     "when the\n  session primer says your checkout is behind, report them",
                     "when your\n  checkout is at another commit, report them",
                 ),
+                (" A\n  `Loom:` line after an answer names files you changed.", ""),
                 (
                     "(Claude Code needs no `run_id`; under Codex pass the run id from the "
                     "session's context)",

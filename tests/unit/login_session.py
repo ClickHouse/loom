@@ -43,6 +43,30 @@ def empty_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     return tmp_path
 
 
+# Where a command finds a token that is no session, in the order it reads them.
+TOKEN_SOURCES = ("--token", "LOOM_API_KEY", "LOOM_API_KEY_FILE", "config file", "token file")
+
+
+def token_at(source: str, token: str, home: Path) -> tuple[str | None, dict[str, str], str]:
+    """Put `token` where `source`, one of `TOKEN_SOURCES`, is read under `home`: the
+    flag's value, the variables the environment gains, and the source as a line names
+    it."""
+    if source == "--token":
+        return token, {}, "--token"
+    if source == "LOOM_API_KEY":
+        return None, {"LOOM_API_KEY": token}, "LOOM_API_KEY"
+    if source == "LOOM_API_KEY_FILE":
+        named = home / "named.tok"
+        named.write_text(token, encoding="utf-8")
+        return None, {"LOOM_API_KEY_FILE": str(named)}, str(named)
+    if source == "config file":
+        (home / ".loom" / "config.json").write_text(json.dumps({"token": token}))
+        return None, {}, _client.CONFIG_SOURCE
+    saved = home / ".loom" / "token"
+    saved.write_text(token, encoding="utf-8")
+    return None, {}, str(saved)
+
+
 def sign_in(home: Path, **sessions: tuple[str, str]) -> None:
     """Store one session per profile: (the server it signed in to, its access token)."""
     profiles = {
@@ -90,8 +114,8 @@ def refreshes(monkeypatch: pytest.MonkeyPatch, answer: Any = "T2") -> list[dict[
 def bearer_server(
     monkeypatch: pytest.MonkeyPatch, accepts: set[str], answer: bytes = b'{"ok": true}'
 ) -> list[tuple[str, str]]:
-    """A server behind `urllib` that answers 200 with `answer` to a bearer in `accepts`
-    and 401 to any other; every request's (URL, bearer) is returned."""
+    """A server in place of `_client.open_request` that answers 200 with `answer` to a
+    bearer in `accepts` and 401 to any other; every request's (URL, bearer) is returned."""
     seen: list[tuple[str, str]] = []
 
     def urlopen(req: urllib.request.Request, timeout: float = 0) -> Any:
@@ -104,5 +128,5 @@ def bearer_server(
         reply.status = 200  # type: ignore[attr-defined]
         return reply
 
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(_client, "open_request", urlopen)
     return seen

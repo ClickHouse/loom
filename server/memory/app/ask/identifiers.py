@@ -6,18 +6,21 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import nullcontext
 from typing import Any
 
 from server.memory.api.models_search import _MemorySearchHit
+from server.memory.app.ask.completion import _identity_kwargs
 from server.memory.app.ask.question_shapes import (
     is_decisive_question,
     is_latest_word_question,
     is_mention_time_question,
 )
 from server.memory.app.ask.result import _is_chunk_hit
-from server.memory.domain.search_types import row_identity
+from server.memory.domain.provenance import chunk_class, fenced_class
+from server.memory.domain.query_planner import IDENTIFIER_STOP_WORDS, technical_identifiers
+from server.memory.domain.search_types import row_identity, row_label, row_namespace
 from server.memory.domain.sensitivity import HELD_MARGIN, without_high
 from server.observability import degradations
 
@@ -94,6 +97,37 @@ async def _plain_chunks(
     return without_high(rows, lambda r: str(r.get("content_excerpt") or ""), limit)
 
 
+def _is_chunk_row(row: Any) -> bool:
+    return str(row.get("memory_key") or "").startswith("chunk:")
+
+
+def _repeats_unattested(row: Mapping[str, Any]) -> bool:
+    """Whether memory.ask's probation holds a chunk `row` out of synthesis: one of its
+    parent key's rows is an `external` row nobody attested, or the parent read that says
+    so did not run (`_with_chunk_parents`)."""
+    return bool(row.get("parent_unattested_external", True))
+
+
+async def _with_chunk_parents(search_input: Any, rows: list[Any]) -> list[Any]:
+    """`rows` with the classes of every chunk's parent key and whether one of its rows is an
+    `external` row nobody attested, read once over all the chunks among them
+    (`with_parent_classes`) under the bound the chunks were read under
+    (`_identity_kwargs`). A failed read leaves the chunks with no parent named, so each
+    is served as copied text (`provenance.chunk_class`) and held out of synthesis
+    (`_repeats_unattested`)."""
+    import server.memory.store as memory_repo
+
+    chunks = [r for r in rows if _is_chunk_row(r)]
+    if not chunks:
+        return rows
+    try:
+        read = iter(await memory_repo.with_parent_classes(chunks, **_identity_kwargs(search_input)))
+    except Exception as e:  # noqa: BLE001 — a chunk whose parents were not read is fenced
+        degradations.partial("memory.ask", "chunk_parents_unread", e)
+        return rows
+    return [next(read) if _is_chunk_row(r) else r for r in rows]
+
+
 def ordinal_line_markers(query_text: str) -> list[str]:
     """The list-line markers a question's ordinals name: "27th" → "\n27.";
     "fourth option" → "\n4."; none for "first" without a list noun."""
@@ -135,8 +169,10 @@ async def _mention_window_chunks(search_input: Any, question: str, ranked: list[
         qvec: list[float] = []
         try:
             from server.embedding import get_embedder
+            from server.embedding.bound import fit_search_query
 
-            qvec = list(await get_embedder().embed(question))
+            embedder = get_embedder()
+            qvec = list(await embedder.embed(await fit_search_query(embedder, question)))
         except Exception as exc:  # noqa: BLE001 — length order is the fallback
             degradations.partial("memory.ask", "mention_ranking_dropped", exc)
             qvec = []
@@ -148,16 +184,13 @@ async def _mention_window_chunks(search_input: Any, question: str, ranked: list[
         with tenant_slots.vector_scan(org) if qvec else nullcontext():
             rows = await _plain_chunks(
                 memory_repo.find_chunks_by_session_date,
-                org=org,
-                namespace=getattr(search_input, "namespace", ""),
                 start_date=lo.isoformat(),
                 end_date=hi.isoformat(),
                 limit=_n,
                 query_embedding=qvec or None,
-                scope=getattr(search_input, "scope", "private"),
-                agent=getattr(search_input, "agent", "*"),
-                user_id=getattr(search_input, "user_id", None),
+                **_identity_kwargs(search_input),
             )
+        rows = await _with_chunk_parents(search_input, rows)
     except Exception as e:  # noqa: BLE001 — additive, never fatal
         degradations.partial("memory.ask", "mention_window_dropped", e)
         logger.debug("mention-window chunks skipped: %s", e)
@@ -171,76 +204,27 @@ async def _mention_window_chunks(search_input: Any, question: str, ranked: list[
             continue
         have.add(k)
         try:
-            out.append(
-                _MemorySearchHit(
-                    memory_key=k,
-                    memory_type="episodic",
-                    content_excerpt=str(r.get("content_excerpt") or ""),
-                    distance=0.05,
-                    similarity=0.95,
-                    rank_score=0.95,
-                    source="chunk",
-                    valid_at=str(r.get("valid_at") or "")[:19],
-                )
+            hit = _MemorySearchHit(
+                memory_key=k,
+                memory_type="episodic",
+                content_excerpt=str(r.get("content_excerpt") or ""),
+                distance=0.05,
+                similarity=0.95,
+                rank_score=0.95,
+                source="chunk",
+                source_class=chunk_class(r),
+                # The row the passage was cut from: its receipt and the run's record.
+                parent_memory_key=str(r.get("parent_memory_key") or ""),
+                valid_at=str(r.get("valid_at") or "")[:19],
             )
         except Exception as exc:  # noqa: BLE001 — skip a row that won't validate
             degradations.partial("memory.ask", "mention_chunk_dropped", exc)
             continue
+        hit._row_namespace = row_namespace(r)
+        hit._row_label = row_label(r)  # what the window's note records it with
+        hit._repeats_unattested_external = _repeats_unattested(r)
+        out.append(hit)
     return out
-
-
-# The humps are one run, as in _INJECT_HANDLE_RE.
-_TECH_PASCAL_RE = re.compile(r"\b([A-Z][a-z0-9]++[A-Z][a-zA-Z0-9]++(?:::\w+)?)\b")
-_TECH_CAMEL_RE = re.compile(r"\b([a-z]{2,}[A-Z][A-Za-z0-9]+)\b")
-# group 1, read from a path's first word only, so a long path costs one pass
-_TECH_FILE_RE = re.compile(
-    r"(?<![\w/.-])[/.-]*+\b([\w/.-]+\.(?:cpp|hpp|cc|cxx|h|py|sql|go|rs|cmake|sh|yml|yaml|reference|xml)"
-    r"(?::\d+)?)\b"
-)
-_TECH_QUOTE_RE = re.compile(r"[\"“'‘]([^\"”'’\n]{8,120})[\"”'’]")
-_TECH_SNAKE_RE = re.compile(r"\b([a-z][a-z0-9]*(?:_[a-z0-9]+){1,})\b")
-# Product and prose words that match the shapes above but name nothing.
-_TECH_STOP = {
-    "clickhouse",
-    "github",
-    "zookeeper",
-    "postgresql",
-    "clickstack",
-    "youtube",
-    "javascript",
-    "typescript",
-    "pull request",
-    "linkedin",
-    "wikipedia",
-    "stackoverflow",
-}
-
-
-def _technical_identifiers(text: str) -> list[str]:
-    """Identifier shapes a coding agent's questions and rows carry that the
-    number/@handle set (retrieval_calibration._salient_identifiers) and the
-    planner's UUID/hex/mixed tokens both miss: PascalCase and
-    camelCase symbols, bare file names, snake_case names and quoted phrases
-    (an error string is the identifier of its bug). First-seen order, deduped
-    case-insensitively, product words dropped. Pure."""
-    t = text or ""
-    out: list[str] = []
-    seen: set[str] = set()
-
-    def _add(tok: str) -> None:
-        k = tok.strip().lower()
-        if len(k) < 5 or k in seen or k in _TECH_STOP:
-            return
-        seen.add(k)
-        out.append(tok.strip())
-
-    for m in _TECH_QUOTE_RE.finditer(t):
-        _add(m.group(1))
-    # each pattern's identifier is its group 1
-    for pat in (_TECH_FILE_RE, _TECH_PASCAL_RE, _TECH_CAMEL_RE, _TECH_SNAKE_RE):
-        for m in pat.finditer(t):
-            _add(m.group(1))
-    return out[:12]
 
 
 def _injectable_identifiers(query_text: str) -> list[str]:
@@ -263,9 +247,9 @@ def _injectable_identifiers(query_text: str) -> list[str]:
     ):
         for m in pat.finditer(query_text or ""):
             t = m.group(1)
-            # A product word is not an identifier: OR-ed into the exact fetch
+            # A stop word is not an identifier: OR-ed into the exact fetch
             # it would crowd the numbered rows out.
-            if len(t) >= 5 and t.lower() not in seen and t.lower() not in _TECH_STOP:
+            if len(t) >= 5 and t.lower() not in seen and t.lower() not in IDENTIFIER_STOP_WORDS:
                 seen.add(t.lower())
                 out.append(t)
     for marker in ordinal_line_markers(query_text):
@@ -274,7 +258,7 @@ def _injectable_identifiers(query_text: str) -> list[str]:
             out.append(marker)
     for m in _INJECT_ACCOUNT_RE.finditer(query_text or ""):
         t = m.group(1)
-        if len(t) >= 5 and t.lower() not in seen and t.lower() not in _TECH_STOP:
+        if len(t) >= 5 and t.lower() not in seen and t.lower() not in IDENTIFIER_STOP_WORDS:
             seen.add(t.lower())
             out.append(t)
     # The planner's identifier shapes — UUIDs, hash-like hex
@@ -290,7 +274,7 @@ def _injectable_identifiers(query_text: str) -> list[str]:
     except Exception as exc:  # noqa: BLE001 — injection is additive; the shapes above still apply
         degradations.partial("memory.ask", "identifiers_dropped", exc)
     # Symbols, file names and quoted phrases.
-    for t in _technical_identifiers(query_text or ""):
+    for t in technical_identifiers(query_text or ""):
         if t.lower() not in seen:
             seen.add(t.lower())
             out.append(t)
@@ -325,7 +309,7 @@ def next_identifiers(hits: list[Any], *, seen: list[str]) -> list[str]:
         text = str(getattr(h, "content_excerpt", "") or "")
         # A symbol, file or quoted error string the window names
         # is a hop too — that is where a coding agent's mechanism rows live.
-        for tok in list(identifier_tokens(text)) + _technical_identifiers(text):
+        for tok in list(identifier_tokens(text)) + technical_identifiers(text):
             t = tok.lower()
             if any(t == x or t in x for x in seen_l) or t in (o.lower() for o in out):
                 continue
@@ -341,12 +325,15 @@ async def _chase_identifiers(
     ranked: list[Any],
     hops: int,
     cap: int,
+    keep: Callable[[list[Any]], list[Any]],
 ) -> tuple[list[Any], int]:
     """Walk identifier → memories → new identifiers for up to `hops` hops.
     Each hop is one `_inject_identifier_memories` read over
     the identifiers the previous hop's memories named; chased rows rank just
-    under the direct injections (0.9) so the direct hit stays first. Stops
-    when a hop names nothing new, adds nothing new, or `cap` rows are held.
+    under the direct injections (0.9) so the direct hit stays first. A hop's rows
+    pass `keep` (memory.ask's probation) first, so a row it drops names no identifier
+    to the next hop and counts against no cap. Stops when a hop names nothing new,
+    adds nothing new, or `cap` rows are held.
     Returns (rows added, hops walked). Fail-open: an error ends the walk."""
     added: list[Any] = []
     seen_all = list(seen)
@@ -358,7 +345,7 @@ async def _chase_identifiers(
             break
         seen_all.extend(idents)
         try:
-            rows = await _inject_identifier_memories(search_input, idents, have + added)
+            rows = keep(await _inject_identifier_memories(search_input, idents, have + added))
         except Exception as e:  # noqa: BLE001 — additive, never fatal
             degradations.partial("memory.ask", "identifier_chase_cut", e)
             logger.debug("identifier chase stopped: %s", e)
@@ -381,6 +368,8 @@ async def _chase_identifiers(
             # The caps left nothing to add: the hop did no work.
             walked -= 1
             break
+        # Only the rows the caps keep join the pool, so only they count as injected.
+        note_injected_rows(rows)
         for r in rows:
             try:
                 r.rank_score = 0.9
@@ -472,16 +461,12 @@ async def _read_decisive_chunks(
     try:
         return await _plain_chunks(
             memory_repo.find_chunks_by_identifier,
-            org=getattr(search_input, "org", ""),
-            namespace=getattr(search_input, "namespace", ""),
             identifiers=idents,
             limit=n,
             query_embedding=qvec or None,
             case_insensitive=case_insensitive,
-            scope=getattr(search_input, "scope", "private"),
-            agent=getattr(search_input, "agent", "*"),
-            user_id=getattr(search_input, "user_id", None),
             markers=list(_DECISIVE_MARKERS),
+            **_identity_kwargs(search_input),
         )
     except Exception as e:  # noqa: BLE001 — additive
         degradations.partial("memory.ask", "decisive_chunks_dropped", e)
@@ -506,30 +491,22 @@ async def _read_latest_word(
         for group in _identifier_groups(idents):
             rows += list(
                 await memory_repo.find_by_identifier(
-                    org=getattr(search_input, "org", ""),
-                    namespace=getattr(search_input, "namespace", ""),
                     identifiers=group,
                     limit=n,
                     query_embedding=None,
                     case_insensitive=case_insensitive,
-                    scope=getattr(search_input, "scope", "private"),
-                    agent=getattr(search_input, "agent", "*"),
-                    user_id=getattr(search_input, "user_id", None),
                     order="recency",
+                    **_identity_kwargs(search_input),
                 )
             )
         rows += await _plain_chunks(
             memory_repo.find_chunks_by_identifier,
-            org=getattr(search_input, "org", ""),
-            namespace=getattr(search_input, "namespace", ""),
             identifiers=idents,
             limit=n,
             query_embedding=None,
             case_insensitive=case_insensitive,
-            scope=getattr(search_input, "scope", "private"),
-            agent=getattr(search_input, "agent", "*"),
-            user_id=getattr(search_input, "user_id", None),
             order="recency",
+            **_identity_kwargs(search_input),
         )
     except Exception as e:  # noqa: BLE001 — additive
         degradations.partial("memory.ask", "latest_word_dropped", e)
@@ -538,8 +515,11 @@ async def _read_latest_word(
 
 
 def _injected_hits(rows: list[Any], ranked: list[Any]) -> list[Any]:
-    """The rows `ranked` does not hold yet as hits, deduped by key: a fact at rank 1.0 and a
-    chunk just under it."""
+    """The rows `ranked` does not hold yet as hits, deduped by key: a fact at rank 1.0,
+    which names the class its row stores (`provenance.fenced_class`) and whether an
+    attestation binds its text, and a chunk just under it, which names the class its text
+    is served under (`provenance.chunk_class`) and carries whether it repeats an `external`
+    row nobody attested. memory.ask's probation reads both."""
     have = {getattr(h, "memory_key", "") for h in ranked}
     out: list[Any] = []
     for r in rows:
@@ -547,16 +527,23 @@ def _injected_hits(rows: list[Any], ranked: list[Any]) -> list[Any]:
         if not k or k in have:
             continue
         have.add(k)
+        chunk = k.startswith("chunk:")
         try:
             hit = _MemorySearchHit(
                 memory_key=k,
                 memory_type=str(r.get("memory_type") or "semantic"),
                 content_excerpt=str(r.get("content_excerpt") or ""),
-                distance=0.0 if not k.startswith("chunk:") else 0.05,
-                similarity=1.0 if not k.startswith("chunk:") else 0.95,
+                distance=0.05 if chunk else 0.0,
+                similarity=0.95 if chunk else 1.0,
                 # Injected chunks rank just under the injected facts.
-                rank_score=1.0 if not k.startswith("chunk:") else 0.95,
-                source="chunk" if k.startswith("chunk:") else "fact",
+                rank_score=0.95 if chunk else 1.0,
+                source="chunk" if chunk else "fact",
+                source_class=(
+                    chunk_class(r) if chunk else fenced_class(str(r.get("source_class") or ""))
+                ),
+                verified=not chunk and bool(int(r.get("verified") or 0)),
+                # A chunk's row is the memory it was cut from: its receipt and the run's record.
+                parent_memory_key=str(r.get("parent_memory_key") or ""),
                 # The fact's own clock (valid_at), not the ingest wall-clock:
                 # the latest-statement verifier compares this against the
                 # `[user @ ...]` turn stamps in chunks, and created_at is
@@ -568,6 +555,10 @@ def _injected_hits(rows: list[Any], ranked: list[Any]) -> list[Any]:
             degradations.partial("memory.ask", "identifier_rows_dropped", exc)
             continue
         hit._row_identity = row_identity(r)  # the row read (none for a chunk), for the authority
+        hit._row_namespace = row_namespace(r)
+        hit._row_label = row_label(r)  # what the window's note records it with
+        if chunk:
+            hit._repeats_unattested_external = _repeats_unattested(r)
         out.append(hit)
     return out
 
@@ -595,10 +586,12 @@ async def _inject_identifier_memories(
         qvec: list[float] = []
         try:
             from server.embedding import get_embedder
+            from server.embedding.bound import fit_search_query
 
             q = getattr(search_input, "query", "") or ""
             if q:
-                qvec = list(await get_embedder().embed(q))
+                embedder = get_embedder()
+                qvec = list(await embedder.embed(await fit_search_query(embedder, q)))
         except Exception as err:  # noqa: BLE001 — relevance ranking is best-effort
             degradations.partial("embedder", "identifier_ranking_dropped", err)
             qvec = []
@@ -638,19 +631,15 @@ async def _inject_identifier_memories(
                 rows: list[Any] = []
                 for _group in _identifier_groups(idents):
                     _got = await memory_repo.find_by_identifier(
-                        org=getattr(search_input, "org", ""),
-                        namespace=getattr(search_input, "namespace", ""),
                         identifiers=_group,
                         limit=_fact_limit,
                         query_embedding=qvec or None,
                         case_insensitive=case_insensitive,
                         # Identity eligibility must match the main retrieval leg — else the
                         # injected rows (prepended to synthesis at rank 1.0) can carry
-                        # another agent's/user's private or expired memories on a shared
-                        # namespace.
-                        scope=getattr(search_input, "scope", "private"),
-                        agent=getattr(search_input, "agent", "*"),
-                        user_id=getattr(search_input, "user_id", None),
+                        # another agent's, user's or session's, or expired, memories on a
+                        # shared namespace.
+                        **_identity_kwargs(search_input),
                     )
                     rows = list(rows) + list(_got or [])
                 # The same exact-substring read over verbatim chunks.
@@ -660,15 +649,11 @@ async def _inject_identifier_memories(
                     try:
                         rows = list(rows) + await _plain_chunks(
                             memory_repo.find_chunks_by_identifier,
-                            org=getattr(search_input, "org", ""),
-                            namespace=getattr(search_input, "namespace", ""),
                             identifiers=idents,
                             limit=_n_chunks,
                             query_embedding=qvec or None,
                             case_insensitive=case_insensitive,
-                            scope=getattr(search_input, "scope", "private"),
-                            agent=getattr(search_input, "agent", "*"),
-                            user_id=getattr(search_input, "user_id", None),
+                            **_identity_kwargs(search_input),
                         )
                     except Exception as e:  # noqa: BLE001 — chunks are additive too
                         degradations.partial("memory.ask", "identifier_chunks_dropped", e)
@@ -679,19 +664,22 @@ async def _inject_identifier_memories(
             rows = list(rows) + await _read_latest_word(
                 search_input, idents, case_insensitive, _lim_settings
             )
+            rows = await _with_chunk_parents(search_input, rows)
     except Exception as e:  # noqa: BLE001 — additive, never fatal
         degradations.partial("memory.ask", "identifier_rows_dropped", e)
         logger.debug("identifier injection failed: %s", e)
         return []
 
-    out = _injected_hits(rows, ranked)
+    return _injected_hits(rows, ranked)
+
+
+def note_injected_rows(hits: list[Any]) -> None:
+    """Count `hits`, the rows an exact read put in memory.ask's pool once probation held
+    out what it holds, as injected facts and verbatim chunks (`request_work.note_injected`)."""
     try:
         from server.core import request_work as _rw
 
-        _n_chunk_rows = sum(
-            1 for h in out if str(getattr(h, "memory_key", "")).startswith("chunk:")
-        )
-        _rw.note_injected(facts=len(out) - _n_chunk_rows, chunks=_n_chunk_rows)
+        chunks = sum(1 for h in hits if _is_chunk_hit(h))
+        _rw.note_injected(facts=len(hits) - chunks, chunks=chunks)
     except Exception:  # noqa: BLE001 — a counter never fails an answer
         pass
-    return out

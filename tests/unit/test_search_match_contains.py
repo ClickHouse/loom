@@ -7,8 +7,10 @@ the real `loom.chunks`, whose lower-case text columns and text indexes the terms
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -16,7 +18,7 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import ValidationError
 
-from server.core import errors
+from server.core import bm25, errors
 from server.core.cursor_envelope import filters_digest
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import bm25 as knowledge_bm25
@@ -31,11 +33,18 @@ from server.knowledge.app.search import (
     lexical_search,
     recent_page,
 )
+from server.knowledge.domain.docset import (
+    HOLDS_NEEDLE,
+    WHOLE_MATCH,
+    DocSetFilter,
+    docset_sql,
+    whole_identifier_bounds,
+)
 from server.knowledge.domain.search_match import MATCH_ALL_MAX_TOKENS, inner_tokens
 from server.knowledge.store import lexical, source_candidates
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH, Statement
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, COPIED_CHUNKS, LocalCH, ddl
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -65,17 +74,25 @@ def _chunk(uri: str, content: str, *, context: str = "runbook", namespace: str =
 
 def _local(*chunks: str) -> LocalCH:
     return LocalCH(
-        "SET enable_quantized_codec = 1", ddl("chunks"), ddl("chunk_supersessions"), *chunks
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        ddl("chunk_ivf"),
+        *chunks,
+        COPIED_CHUNKS,
     )
 
 
-def _q(**overrides: Any) -> HybridSearchQuery:
+def _q(
+    *, contains: str | None = None, contains_whole: bool = False, **overrides: Any
+) -> HybridSearchQuery:
     base: dict[str, Any] = {
         "org": "o",
         "namespaces": ("ns",),
         "embedding_model": MODEL,
         "query_vec": [0.1] * 3072,
         "top_k": 20,
+        "docset": DocSetFilter(contains=contains, contains_whole=contains_whole),
     }
     return HybridSearchQuery(**{**base, **overrides})
 
@@ -86,7 +103,8 @@ def _found(q: HybridSearchQuery, *chunks: str) -> set[str]:
 
 
 class _Recorder:
-    """A ClickHouse client that answers no row and records each statement with its
+    """A ClickHouse client that answers no row, and no key to a count of the keys a
+    filtered scan ranks the copy rows of, and records each statement with its
     parameters and per-statement settings."""
 
     def __init__(self) -> None:
@@ -100,7 +118,7 @@ class _Recorder:
         settings: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         self.calls.append((sql, dict(params or {}), settings))
-        return []
+        return [{"n": 0}] if "SELECT count() AS n" in sql else []
 
 
 def _input(**fields: Any) -> KnowledgeSearchInput:
@@ -169,6 +187,26 @@ async def test_more_tokens_than_the_bound_is_refused(monkeypatch: pytest.MonkeyP
     await ks.handle_knowledge_search(_input(query=" ".join(words[1:]), match="all", **served))
     await ks.handle_knowledge_search(_input(query=over, **served))
     assert len(_chunk_reads(ch)) == 2
+
+
+async def test_a_run_written_without_spaces_counts_as_its_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bound counts a Chinese sentence's words as ICU finds them, the words each of
+    its terms tests: fails when eight sentences written as one run of 57 words pass it as
+    one word, or when four of them, 31 words, are refused."""
+    ch = _handler(monkeypatch)
+    fixture = Path(__file__).with_name("fixtures") / "unspaced_sentences.json"
+    sentences = [s["text"] for s in json.loads(fixture.read_text())["zh"]]
+    over, under = "".join(sentences), "".join(sentences[:4])
+    assert len(bm25.query_tokens(over, min_len=bm25.MIN_TERM_LEN)) > MATCH_ALL_MAX_TOKENS
+    assert len(bm25.query_tokens(under, min_len=bm25.MIN_TERM_LEN)) <= MATCH_ALL_MAX_TOKENS
+    with pytest.raises(errors.TooManyTokensError):
+        await ks.handle_knowledge_search(_input(query=over, match="all", namespaces=["n"]))
+    assert ch.calls == []
+    served = {"search_mode": "lexical", "order": "recent", "namespaces": ["n"]}
+    await ks.handle_knowledge_search(_input(query=under, match="all", **served))
+    assert len(_chunk_reads(ch)) == 1
 
 
 # --- match: all ----------------------------------------------------------------------
@@ -249,9 +287,10 @@ def test_contains_is_a_parameter_never_spliced() -> None:
     asyncio.run(lexical_search(q, ch=ch))
     asyncio.run(keys_search(q, ch=ch))
     asyncio.run(recent_page(_q(contains=HOSTILE, recent=True), ch=ch))
-    assert len(ch.calls) == 4
+    # The vector leg counts the keys its filter selects, then ranks their copy rows.
+    assert len(ch.calls) == 5
     for sql, params, _settings in ch.calls:
-        assert lexical.HOLDS_NEEDLE in sql
+        assert HOLDS_NEEDLE in sql
         assert params["needle"] == HOSTILE
         assert "100%" not in sql and "it's" not in sql and "done" not in sql
 
@@ -286,10 +325,10 @@ def test_the_guard_names_only_whole_inner_tokens() -> None:
     assert inner_tokens("a-café-b") == []
     assert inner_tokens("a-café au-lait-b") == ["au", "lait"]
 
-    where, params = lexical.holds("max-insert-threads", inner_tokens("max-insert-threads"))
-    assert where == ["hasAllTokens(content_lc, {inner:Array(String)})", lexical.HOLDS_NEEDLE]
+    where, params = docset_sql(DocSetFilter(contains="max-insert-threads"))
+    assert where == ["hasAllTokens(content_lc, {inner:Array(String)})", HOLDS_NEEDLE]
     assert params == {"needle": "max-insert-threads", "inner": ["insert"]}
-    assert lexical.holds("error-42", []) == ([lexical.HOLDS_NEEDLE], {"needle": "error-42"})
+    assert docset_sql(DocSetFilter(contains="error-42")) == ([HOLDS_NEEDLE], {"needle": "error-42"})
 
 
 @needs_clickhouse
@@ -322,13 +361,13 @@ async def test_both_are_hard_filters_on_every_leg(monkeypatch: pytest.MonkeyPatc
         keys=["deploys"],
     )
     terms, bound = lexical.every_token(["harbour", "pilot"])
-    needle, bound_needle = lexical.holds("max-insert-threads", ["insert"])
+    needle, bound_needle = docset_sql(DocSetFilter(contains="max-insert-threads"))
     ch = _Recorder()
     await hybrid_search(q, ch=ch)
     await keys_search(q, ch=ch)
     await recent_page(replace(q, recent=True), ch=ch)
     await lexical_leg.rank(q, ch=ch)
-    where, common = search_app._common_where(q)
+    where, common = await search_app._common_where(q)
     key = ("ns", "doc", 0, 1)
     await source_candidates.chunks_at([key], lexical_leg._FIELDS, where, common, ch=ch)
     await lexical.tie_group(
@@ -353,6 +392,9 @@ async def test_both_are_hard_filters_on_every_leg(monkeypatch: pytest.MonkeyPatc
         org="o",
         discovery_sources={(MIRROR, SID): "ns"},
         discovery_reader=None,
+        discovery_keys=lambda: ["anyone"],
+        discovery_tags=lambda: [],
+        unpresented=lambda: [],
         failed=False,
         unread=False,
         check=AsyncMock(return_value=[]),
@@ -362,7 +404,7 @@ async def test_both_are_hard_filters_on_every_leg(monkeypatch: pytest.MonkeyPatc
     assert not plan.failed
 
     statements = [(sql, params) for sql, params, _settings in ch.calls] + opened
-    assert len(statements) == 6 + 4
+    assert len(statements) == 7 + 4
     for sql, params in statements:
         for term in (*terms, *needle):
             assert term in sql
@@ -379,19 +421,25 @@ async def test_both_are_hard_filters_on_every_leg(monkeypatch: pytest.MonkeyPatc
     assert {"match", "contains"} <= set(ks._STORED_CHUNK_FILTERS)
 
 
-async def test_a_statement_without_a_text_term_carries_no_setting() -> None:
-    """A search that sets neither filter sends its statements as before: fails when the
-    text-index setting rides a statement that names no text-index function."""
+async def test_without_a_filter_only_the_lexical_ranking_names_a_text_index() -> None:
+    """A search that sets neither filter: the vector and exact-key statements name no
+    text-index function and carry no setting, and the lexical ranking carries its token
+    guard with direct read off. Fails when the setting rides a statement that names no
+    text-index function, or the guard's statement reads the index directly."""
     ch = _Recorder()
     q = _q(tokens=["harbour"], idfs=[1.0], avgdl=8.0, keys=["deploys"])
     await hybrid_search(q, ch=ch)
     await keys_search(q, ch=ch)
     await lexical_leg.rank(q, ch=ch)
-    assert len(ch.calls) == 3
-    for sql, params, sent in ch.calls:
-        assert sent is None
+    *plain, (ranking, ranked, sent) = ch.calls
+    assert len(plain) == 2
+    for sql, params, plain_sent in plain:
+        assert plain_sent is None
         assert "Tokens(" not in sql and "position(" not in sql
         assert "needle" not in params and "inner" not in params
+    assert sent == DIRECT_READ_OFF and ranked["itoks"] == ["harbour"]
+    assert "hasAllTokens(" not in ranking and "position(" not in ranking
+    assert "needle" not in ranked and "inner" not in ranked
 
 
 def test_a_literal_of_one_hyphen_is_a_filter_like_any_other(
@@ -430,7 +478,7 @@ async def test_contains_alone_with_recent_needs_no_token(monkeypatch: pytest.Mon
     reads = _chunk_reads(ch)
     assert len(reads) == 2
     for read in reads:
-        assert f"PREWHERE {lexical.HOLDS_NEEDLE}" in read.sql
+        assert f"PREWHERE {HOLDS_NEEDLE}" in read.sql
         assert "hasAnyTokens" not in read.sql and "toks" not in read.params
         assert read.params["needle"] == "error-42-abc" and read.params["inner"] == ["42"]
         assert "query_plan_direct_read_from_text_index = 0" in read.sql
@@ -438,6 +486,29 @@ async def test_contains_alone_with_recent_needs_no_token(monkeypatch: pytest.Mon
         await ks.handle_knowledge_search(_input(query="? !", **recent))
     assert "contains" in refused.value.message
     assert len(_chunk_reads(ch)) == 2
+
+
+async def test_a_whole_literal_alone_with_recent_filters_by_its_bounds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A search ordered by date with a literal matched as a whole identifier and no word
+    keeps the literal's position term first in PREWHERE and adds the bounded match to
+    its WHERE, with the bounds bound as parameters. Fails when the request's flag does
+    not reach the statement, or the match is read before the position term."""
+    ch = _handler(monkeypatch)
+    recent = {"search_mode": "lexical", "order": "recent", "namespaces": ["n"]}
+    out = await ks.handle_knowledge_search(
+        _input(query="", contains="error-42-abc", contains_whole=True, **recent)
+    )
+    assert out.results == [] and out.next_cursor is None
+    (read,) = _chunk_reads(ch)
+    prewhere, where = read.sql.split("PREWHERE", 1)[1].split("WHERE", 1)
+    assert HOLDS_NEEDLE in prewhere and WHOLE_MATCH not in prewhere
+    assert WHOLE_MATCH in where
+    assert read.params["needle"] == "error-42-abc" and read.params["inner"] == ["42"]
+    assert (read.params["whole_l"], read.params["whole_r"]) == whole_identifier_bounds(
+        "error-42-abc"
+    )
 
 
 @needs_clickhouse

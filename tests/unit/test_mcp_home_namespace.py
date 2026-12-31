@@ -222,7 +222,9 @@ class _StarTokenCH(_CH):
             mine = self.saved and params["sub"] == self.owner
             return {"namespace": self.saved} if mine else None
         if "namespace_grants" in sql:
-            mine = self.owner in params["subs"] and params.get("ns") in self.grants
+            # The saved default's grant check binds `subs` and its namespace. The creator's
+            # account statement binds `owners` and `holders` and counts no row here.
+            mine = self.owner in params.get("subs", ()) and params.get("ns") in self.grants
             return {"role": "writer"} if mine else None
         return None
 
@@ -453,10 +455,11 @@ def test_loom_search_from_a_qa_only_token_searches_its_claim(
 
 
 def test_a_restricted_namespace_is_off_limits_to_a_token_of_another_org(_wired) -> None:
-    # The gate refuses an org-`*` token on a restricted namespace, even named.
+    # The gate refuses an org-`*` token on a restricted namespace, even named, and a token
+    # of `*` claims no org's namespaces at all: it gets no default in any org.
     _wired(_StarTokenCH(saved="secret-team", grants=["secret-team", "alice"]))
     token = _token(("*", "secret-team"), subject="alice", org="*", creator="")
-    assert asyncio.run(home.default_namespace(token, "clickhouse")) == "alice"
+    assert asyncio.run(home.default_namespace(token, "clickhouse")) == ""
 
 
 def test_a_wildcard_token_whose_creator_holds_no_grant_has_no_default(_wired) -> None:

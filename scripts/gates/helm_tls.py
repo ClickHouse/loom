@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from scripts.gates.helm_metadata_egress import EVERYTHING, REQUIRED, loom_pods, render, sets
+from scripts.gates.helm_metadata_egress import EVERYTHING, loom_pods, render, required, sets
 
 CHART = Path(__file__).resolve().parents[2] / "deploy" / "helm" / "loom"
 EKS = ("-f", str(CHART / "values-eks.yaml"))
@@ -71,6 +71,14 @@ def check_served(docs: list[dict[str, Any]], what: str, min_version: str) -> Non
     assert 'base = "https://' in health_test(docs), what
 
 
+def check_timeouts(docs: list[dict[str, Any]], want: list[int]) -> None:
+    """The serving pods' probes carry `probes.<name>.timeoutSeconds`."""
+    for name, pod in loom_pods(docs).items():
+        if name in SERVING:
+            got = [loom_container(pod)[probe]["timeoutSeconds"] for probe in PROBES]
+            assert got == want, (name, got)
+
+
 def check_plain_pod(pod: dict[str, Any], what: str) -> None:
     for container in pod["spec"]["containers"]:
         names = {e["name"] for e in container.get("env", [])}
@@ -88,7 +96,7 @@ def check_plain(docs: list[dict[str, Any]], what: str) -> None:
 
 
 def refused(want: str, *args: str) -> None:
-    cmd = ["helm", "template", "loom", str(CHART), *EKS, *sets(*REQUIRED)]
+    cmd = ["helm", "template", "loom", str(CHART), *EKS, *required(*EKS)]
     done = subprocess.run([*cmd, *args], capture_output=True, text=True)
     assert done.returncode != 0, f"the chart accepted {args}"
     assert want in done.stderr, f"unexpected refusal for {args}: {done.stderr}"
@@ -99,6 +107,13 @@ def main() -> None:
     check_served(render(*EKS, *sets(*on)), "eks", "1.2")
     check_served(render(*EKS, *sets("tls.minVersion=1.3", *on)), "TLS 1.3", "1.3")
     check_plain(render(*EKS, *sets(*EVERYTHING)), "eks")
+    check_timeouts(render(*EKS, *sets(*EVERYTHING)), [3, 3, 3])
+    probes = ("probes.startup.timeoutSeconds=5", "probes.liveness.timeoutSeconds=6")
+    slow = (*probes, "probes.readiness.timeoutSeconds=7")
+    check_timeouts(render(*EKS, *sets(*slow, *EVERYTHING)), [5, 6, 7])
+    # A release upgraded with --reuse-values from a chart without the key keeps 3.
+    unset = sets("probes.liveness.timeoutSeconds=null", *EVERYTHING)
+    check_timeouts(render(*EKS, *unset), [3, 3, 3])
     # A release upgraded with --reuse-values from a chart without the block has no key.
     check_plain(render(*EKS, *sets("tls=null", *EVERYTHING)), "no tls key")
     for name in RENDERED:

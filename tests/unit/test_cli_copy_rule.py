@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import io
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -131,7 +131,7 @@ def test_cli_prints_withheld_not_zero(
         "copy rule runbooks revision 3, from alice-notes: run, source counts withheld",
         "applied 1, failed 0; 1 undecided before this call",
         "outcome: ran",
-        "  applied: runbook/deploy",
+        "  runbook/deploy: proposed",
         "",
     ]
     for word in ("matched", "would_apply", "noop", "refused", "already_copied", "None"):
@@ -184,14 +184,67 @@ def test_the_default_is_a_preview_that_prints_the_counts_and_the_revision(
         "copy rule runbooks revision 3, from alice-notes: preview, 3 matched",
         "would_apply 1, applied 0, failed 0, noop 1, refused 1, already_copied 0; "
         "1 undecided before this call",
-        "reasons: pending 1, removed 1",
-        "  would_apply: runbook/deploy",
-        "  noop (pending): runbook/pager",
+        "reasons: 1 already proposed and undecided; 1 its copy was deleted here",
+        "  runbook/deploy: would be proposed",
+        "  runbook/pager: left as is, already proposed and undecided",
         # A key is its writer's text: a line break in it stays on the row's line.
-        "  refused (removed): runbook/old\\nline",
+        "  runbook/old\\nline: skipped, its copy was deleted here",
         "dry run: nothing was sent; re-run with --apply to send it, with --revision 3",
         "",
     ]
+
+
+def test_a_row_says_in_words_why_a_memory_is_not_copied(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = [
+        {"memory_key": "a", "status": "refused", "reason": "not_served"},
+        # A code a newer server sends is printed as sent.
+        {"memory_key": "b", "status": "refused", "reason": "brand_new"},
+        {"memory_key": "c", "status": "later", "reason": ""},
+    ]
+    reply = {**ANSWER, "rows": rows, "reasons": {"not_served": 1, "brand_new": 1}}
+    _wired(monkeypatch, tmp_path, _Wire(reply))
+    code, out, _ = _run(capsys)
+    assert code == 0
+    lines = out.split("\n")
+    assert (
+        "reasons: 1 not current in the source: superseded, conflicted, a duplicate, "
+        "expired or ended there; 1 brand_new"
+    ) in lines
+    assert (
+        "  a: skipped, not current in the source: superseded, conflicted, a duplicate, "
+        "expired or ended there"
+    ) in lines
+    assert "  b: skipped, brand_new" in lines
+    assert "  c: later" in lines
+    # The JSON keeps the codes.
+    code, out, _ = _run(capsys, "--json")
+    assert json.loads(out)["rows"] == rows
+
+
+def test_a_kind_row_refused_for_its_label_says_what_the_owner_can_do(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a decision's or another kind's row a run refused for a label stored apart
+    is printed as a label too wide, whose fix never lets the row through, or does not say
+    what the owner can do."""
+    rows = [
+        {"memory_key": "d", "status": "refused", "reason": "kind_row_apart"},
+        {"memory_key": "w", "status": "refused", "reason": "label_too_wide"},
+    ]
+    reply = {**ANSWER, "rows": rows, "reasons": {"kind_row_apart": 1, "label_too_wide": 1}}
+    _wired(monkeypatch, tmp_path, _Wire(reply))
+    code, out, _ = _run(capsys)
+    assert code == 0
+    lines = out.split("\n")
+    kind = (
+        "a decision's or another kind's row cannot be copied apart here; narrow the rule's "
+        "type, key prefix or tags, or have the destination's default label cover the source"
+    )
+    assert f"  d: skipped, {kind}" in lines
+    assert "  w: skipped, its copy's label would name too many namespaces" in lines
+    assert f"reasons: 1 {kind}; 1 its copy's label would name too many namespaces" in lines
 
 
 RULE: dict[str, Any] = {
@@ -408,21 +461,27 @@ def test_list_prints_the_last_run_and_the_next_due(
         # No live schedule: the last run is printed and no due time.
         {**RULE, "rule_id": "c-refused", "last_run": refused, "next_due": None},
         {**RULE, "rule_id": "d-never", "last_run": None, "next_due": None},
+        # The owner's own run says so.
+        {**RULE, "rule_id": "e-by-hand", "last_run": {**LAST_RUN, "trigger": "manual"}}
+        | {"next_due": None},
     ]
     _wired(monkeypatch, tmp_path, _Rules(rules))
     code, out, err = _copy_rule(capsys, "list")
     assert (code, err) == (0, "")
     assert out.split("\n") == [
         f"a-ran {_HEAD}{_LIVE}"
-        "last run 2030-01-03T03:04:05 ran: proposed 2, failed 1, 5 undecided; "
+        "last run 2030-01-03T03:04:05 ran: proposed 2 that every reader sees, failed 1, 5 undecided that every reader sees; "
         "next due 2030-01-04T03:04:05",
         _SELECTS,
         f"b-never {_HEAD}{_LIVE}never run; next due 2030-01-02T03:04:05",
         _SELECTS,
         f"c-refused {_HEAD}schedule: none; "
-        "last run 2030-01-03T03:04:05 refused (restricted): proposed 0, failed 0, 5 undecided",
+        "last run 2030-01-03T03:04:05 refused (restricted): proposed 0 that every reader sees, failed 0, 5 undecided that every reader sees",
         _SELECTS,
         f"d-never {_HEAD}schedule: none; never run",
+        _SELECTS,
+        f"e-by-hand {_HEAD}schedule: none; "
+        "last run by hand 2030-01-03T03:04:05 ran: proposed 2 that every reader sees, failed 1, 5 undecided that every reader sees",
         _SELECTS,
         "",
     ]
@@ -443,7 +502,7 @@ def test_list_prints_no_reason_the_server_withheld(
     _wired(monkeypatch, tmp_path, _Rules(rules))
     code, out, err = _copy_rule(capsys, "list")
     assert (code, err) == (0, "")
-    counts = ": proposed 0, failed 0, 5 undecided"
+    counts = ": proposed 0 that every reader sees, failed 0, 5 undecided that every reader sees"
     assert out.split("\n") == [
         f"runbooks {_HEAD}schedule: none; last run 2030-01-03T03:04:05 refused{counts}",
         _SELECTS,
@@ -809,6 +868,35 @@ def test_pause_and_resume_send_the_stored_rule_with_the_state_alone(
     )
 
 
+def test_a_withheld_source_prints_withheld_and_the_rule_is_not_changed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The server names a rule's source only to a reader of it. Fails when the list
+    prints a blank source, when pause, resume or schedule send the blank source back:
+    the save would be refused as malformed instead of the command saying why, or when a
+    save's dry run gives another reason than they do."""
+    unnamed = "the source of copy rule runbooks is not named to you, so you cannot change it"
+    withheld = {**RULE, "from_namespace": ""}
+    wire = _wired(monkeypatch, tmp_path, _Rules([withheld]))
+    code, out, err = _copy_rule(capsys, "list")
+    assert (code, err) == (0, "")
+    assert out.split("\n")[0] == (
+        "runbooks revision 3, from withheld, enabled, owner alice; schedule: none; never run"
+    )
+    for action in (("pause",), ("resume",), ("schedule", "--off")):
+        wire.sent.clear()
+        code, out, err = _copy_rule(capsys, action[0], "runbooks", *action[1:])
+        assert (code, out) == (1, "")
+        assert unnamed in err
+        assert wire.ops == ["memory.copy_rule.list"]
+    wire.now([withheld])
+    code, out, _ = _copy_rule(capsys, "save", "--from", _file(tmp_path, FILE))
+    assert code == 0 and out.split("\n")[1:3] == [
+        "  from: alice-notes",
+        f"    stored: withheld; {unnamed}",
+    ]
+
+
 def test_delete_is_a_dry_run_until_apply(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -891,7 +979,7 @@ def test_run_sends_the_limit_and_prints_json(
     wire.reply = {**ANSWER, "would_apply": 5}
     code, out, _ = _run(capsys)
     assert code == 0 and out.split("\n")[-4:] == [
-        "  refused (removed): runbook/old\\nline",
+        "  runbook/old\\nline: skipped, its copy was deleted here",
         "  listed 3 of 7; --limit lists up to 1000",
         hint,
         "",
@@ -923,7 +1011,7 @@ SUBJECT: dict[str, Any] = {
     "failed": 0,
     "pending": 1,
 }
-_MORE = "More: repeat the command with cursor=older for the next, older page."
+_MORE = f"More: repeat the command with since={SINCE} cursor=older for the next, older page."
 
 
 def _record(ts: str, actor: str, subject: object) -> dict[str, Any]:
@@ -1071,6 +1159,26 @@ def test_runs_filters_by_rule_and_takes_the_ops_fields(
     with pytest.raises(SystemExit) as exit_:
         _copy_rule(capsys, "runs", "curser=x")
     assert exit_.value.code == 2 and wire.sent == []
+
+
+def test_runs_names_the_window_its_next_page_is_read_with(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`audit.list` binds its cursor to the `since` its page was read with, and `runs`
+    with no `since=` reads the 90 days before the time it runs. Fails when the line of the
+    next page names the cursor without that `since`: the same command a moment later
+    sends another window, which the server refuses 422 `CURSOR_INVALID`."""
+    rows = [_record("2030-01-03T03:00:00.000", "alice", SUBJECT)]
+    wire = _past(monkeypatch, tmp_path, rows, cursor="older")
+    code, out, err = _copy_rule(capsys, "runs")
+    assert (code, err) == (0, "") and out.split("\n")[-2] == _MORE
+    named = _MORE.removeprefix("More: repeat the command with ")
+    tokens = named.removesuffix(" for the next, older page.").split()
+    monkeypatch.setattr("loom.cli_copy_rule._now", lambda: NOW + timedelta(hours=1))
+    code, out, err = _copy_rule(capsys, "runs", *tokens)
+    assert (code, err) == (0, "")
+    sent = wire.sent[-1][1]
+    assert (sent["since"], sent["cursor"]) == (SINCE, "older")
 
 
 def test_runs_says_what_a_refusal_means(

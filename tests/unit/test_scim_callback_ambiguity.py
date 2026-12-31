@@ -164,6 +164,8 @@ def _owner_grant(org: str, namespace: str, owner: str) -> dict[str, Any]:
         "granted_at": STAMP,
         "granted_by": owner,
         "revoked_at": None,
+        "expires_at": None,
+        "reason": "",
         "version": 17,
     }
 

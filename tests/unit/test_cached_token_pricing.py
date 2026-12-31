@@ -30,6 +30,105 @@ def test_haiku_default_is_priced_across_the_long_context_boundary(model: str) ->
 
 
 @pytest.mark.parametrize(
+    ("model", "dollars"),
+    [
+        # $5 in and $22.50 out per M
+        ("gpt-5.4", 1.5225),
+        # $10 in and $45 out per M
+        ("gpt-5.5", 3.045),
+        # $0.20 in and $0.75 out per M
+        ("gpt-6-luna", 0.06075),
+        # $4 in and $15 out per M
+        ("gpt-6-sol", 1.215),
+        # $4 in and $15 out per M
+        ("gpt-6.1-sol", 1.215),
+        # $20 in and $75 out per M
+        ("gpt-6-astra", 6.075),
+        # gpt-6-sol behind its provider prefix
+        ("openai/gpt-6-sol", 1.215),
+    ],
+)
+def test_gpt_long_context_rates_apply_past_272k_input_tokens(model: str, dollars: float) -> None:
+    """300,000 in and 1,000 out bill at each model's list rates past 272K input tokens."""
+    threshold, in_mult, out_mult = cost._LONG_CONTEXT[cost._price_key(model)]
+    base_in, base_out = cost.price_per_1k_tokens(model)
+    assert threshold == 272_000
+    assert cost.llm_cost_usd(model, 272_000, 1000) == pytest.approx(272 * base_in + base_out)
+    assert cost.llm_cost_usd(model, 272_001, 1000) == pytest.approx(
+        272.001 * base_in * in_mult + base_out * out_mult
+    )
+    assert cost.llm_cost_usd(model, 300_000, 1000) == pytest.approx(dollars)
+
+
+def test_gpt_long_context_prices_cached_input_at_the_long_context_rate() -> None:
+    """Cached input counts toward the 272K threshold, and past it reads at the long
+    rate: $0.50 per M on gpt-5.4 rather than $0.25."""
+    in_mult = cost._LONG_CONTEXT["gpt-5.4"][1]
+    assert cost.cache_read_price_per_1k("gpt-5.4", input_tokens=272_000) == pytest.approx(0.00025)
+    assert cost.cache_read_price_per_1k("gpt-5.4", input_tokens=300_000) == pytest.approx(
+        0.00025 * in_mult
+    )
+    # 10,000 uncached at $5 per M, 290,000 read at $0.50 per M, 1,000 out at $22.50 per M
+    assert cost.turn_cost_usd(
+        "gpt-5.4", input_tokens=10_000, output_tokens=1_000, cache_read_tokens=290_000
+    ) == pytest.approx(0.05 + 0.145 + 0.0225)
+    acc = cost.begin_op()
+    cost.report_llm("openai/gpt-5.4", 10_000, 1_000, cache_read=290_000)
+    assert acc.cost_usd == pytest.approx(0.2175)
+
+
+def test_a_model_without_a_long_context_tier_keeps_its_base_rate() -> None:
+    """The provider lists no long-context rate for gpt-5.4-mini."""
+    assert "gpt-5.4-mini" not in cost._LONG_CONTEXT
+    assert cost.llm_cost_usd("gpt-5.4-mini", 300_000, 1000) == pytest.approx(0.225 + 0.0045)
+    assert cost.cache_read_price_per_1k("gpt-5.4-mini", input_tokens=300_000) == pytest.approx(
+        0.000075
+    )
+
+
+@pytest.mark.parametrize("model", sorted(cost._LONG_CONTEXT))
+def test_cache_writes_that_carry_a_request_past_the_threshold_reprice_all_of_it(
+    model: str,
+) -> None:
+    """The whole request picks the tier, cache writes included: with its uncached and cached
+    input under the threshold and its writes taking it over, every share bills at the
+    tier's rates. The accumulator books the call at exactly that price."""
+    threshold, in_mult, out_mult = cost._LONG_CONTEXT[model]
+    base_in, base_out = cost.price_per_1k_tokens(model)
+    fresh, read, output = 1_000, threshold // 4, 2_000
+    write_5m, write_1h = threshold // 2, threshold // 4
+    assert fresh + read < threshold < fresh + read + write_5m + write_1h
+    tier = (
+        fresh * base_in * in_mult
+        + read * cost.cache_read_price_per_1k(model, input_tokens=0) * in_mult
+        + write_5m * base_in * in_mult * cost.CACHE_WRITE_5M_MULT
+        + write_1h * base_in * in_mult * cost.CACHE_WRITE_1H_MULT
+        + output * base_out * out_mult
+    ) / 1000
+    priced = cost.turn_cost_usd(
+        model,
+        input_tokens=fresh,
+        output_tokens=output,
+        cache_read_tokens=read,
+        cache_creation_5m_tokens=write_5m,
+        cache_creation_1h_tokens=write_1h,
+    )
+    assert priced == pytest.approx(tier)
+    acc = cost._Accumulator()
+    acc.add_llm(
+        model, fresh, output, cache_read=read, cache_write_5m=write_5m, cache_write_1h=write_1h
+    )
+    (entry,) = acc.breakdown()
+    assert (entry.cost_usd, entry.unpriced) == (priced, 0)
+
+
+def test_every_long_context_tier_names_a_priced_completion_model() -> None:
+    """A tier is looked up by the resolved key, so it must name a table key exactly: an
+    alias such as `claude-haiku-5.5` would resolve to a price and never apply."""
+    assert cost._LONG_CONTEXT.keys() <= cost._COMPLETION_PRICE_PER_1K_TOKENS.keys()
+
+
+@pytest.mark.parametrize(
     ("model", "key"),
     [
         ("openai/gpt-6-luna", "gpt-6-luna"),
@@ -268,8 +367,15 @@ class _Gen:
     def record_content(self, **kw: Any) -> None:
         pass
 
-    def note_attempt(self) -> None:
-        pass
+    async def send(self, request: Any) -> Any:
+        return await request
+
+
+class _Requests(list[dict[str, Any]]):
+    """The usage recorded on each request span, in the order the replies were read."""
+
+    def record_usage(self, tokens_in: int, tokens_out: int, **kw: Any) -> None:
+        self.append({"tokens_in": tokens_in, "tokens_out": tokens_out, **kw})
 
 
 async def test_anthropic_client_passes_the_split_to_the_ledger(
@@ -295,7 +401,7 @@ async def test_anthropic_client_passes_the_split_to_the_ledger(
     def _span(**kw: Any):
         yield _Gen(span)
 
-    monkeypatch.setattr("server.observability.genai.generation_span", _span)
+    monkeypatch.setattr("server.observability.genai.provider_call", _span)
     acc = cost.begin_op()
     result = await anthropic_mod.AnthropicLLMClient(model="claude-opus-4-8").complete(
         "be terse", "say hello", max_tokens=64
@@ -373,7 +479,7 @@ async def test_openai_client_passes_the_cached_share_to_the_ledger(
     def _span(**kw: Any):
         yield _Gen(span)
 
-    monkeypatch.setattr("server.observability.genai.generation_span", _span)
+    monkeypatch.setattr("server.observability.genai.provider_call", _span)
     acc = cost.begin_op()
     result = await openai_mod.OpenAILLMClient(model="gpt-4o-mini").complete(
         "sys", "user", max_tokens=64
@@ -382,6 +488,58 @@ async def test_openai_client_passes_the_cached_share_to_the_ledger(
     assert acc.llm_input_tokens == 21500
     assert acc.cost_usd == pytest.approx(1.5 * MINI_IN + 20.0 * MINI_IN * 0.5 + 0.4 * MINI_OUT)
     assert span["cached_input_tokens"] == 20000
+
+
+def test_each_request_of_a_re_sent_call_is_priced_on_its_own_prompt() -> None:
+    """A starved reply and its re-send are two requests: each 200,000-token prompt bills at
+    gpt-5.4's base rate, not the long-context rate their sum would cross, and each
+    request's span carries its own tokens and its entry's cost."""
+    from server.llm import openai as openai_mod
+    from server.llm.billing import Billed
+
+    starved = openai_mod.Reply("", 200_000, 1_000, 0, 1_000, "length")
+    answer = openai_mod.Reply("hi", 200_000, 2_000, 0, 500, "stop")
+    requests = _Requests()
+    acc = cost.begin_op()
+    billed = Billed("gpt-5.4", requests)
+    billed.add(starved.usage)
+    billed.add(answer.usage)
+    base_in, base_out = cost.price_per_1k_tokens("gpt-5.4")
+    assert acc.llm_calls == 2
+    assert acc.cost_usd == pytest.approx(400 * base_in + 3 * base_out)
+    sent = [(r["tokens_in"], r["tokens_out"], r["reasoning_tokens"]) for r in requests]
+    assert sent == [(200_000, 1_000, 1_000), (200_000, 2_000, 500)]
+    assert [r["cost_usd"] for r in requests] == pytest.approx(
+        [200 * base_in + base_out, 200 * base_in + 2 * base_out]
+    )
+
+
+def test_a_reply_whose_ledger_entry_failed_costs_the_span_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`report_llm` books the ledger last, so one that raises booked nothing, and that
+    reply's span costs nothing too: the two agree."""
+    from server.llm.billing import Billed, Usage
+    from server.observability import provider_budget
+
+    observed = provider_budget.observed
+    calls: list[str] = []
+
+    def fails_once(model: str, dollars: float) -> None:
+        calls.append(model)
+        if len(calls) == 1:
+            raise RuntimeError("budget unavailable")
+        observed(model, dollars)
+
+    monkeypatch.setattr(provider_budget, "observed", fails_once)
+    requests = _Requests()
+    acc = cost.begin_op()
+    billed = Billed("gpt-4o-mini", requests)
+    billed.add(Usage(1_000, 100))
+    billed.add(Usage(2_000, 200))
+    assert len(calls) == 2 and acc.llm_calls == 1
+    assert acc.cost_usd == pytest.approx(2 * MINI_IN + 0.2 * MINI_OUT)
+    assert [r["cost_usd"] for r in requests] == pytest.approx([0.0, acc.cost_usd])
 
 
 @pytest.mark.parametrize(
@@ -400,17 +558,15 @@ def test_span_cost_agrees_with_the_ledger(monkeypatch: pytest.MonkeyPatch, model
         def set_attribute(self, k: str, v: Any) -> None:
             self.attrs[k] = v
 
-    g = genai._Generation.__new__(genai._Generation)
-    g._span = _Span()
-    g._model = model
-    g._attempts = 0
+    span = _Span()
+    g = genai._Attempt(span, model)
     g.record_accounting(usage_status="reported", price_model=model)
     g.record_usage(7400, 300, priced=cost.is_priced(model), cached_input_tokens=1400)
     acc = cost.begin_op()
     cost.report_llm(model, 6000, 300, cache_read=1400)
-    assert g._span.attrs["gen_ai.usage.cost"] == pytest.approx(acc.cost_usd)
-    assert g._span.attrs["gen_ai.usage.input_tokens"] == 7400
-    assert g._span.attrs["loom.llm.price_model"] == model
+    assert span.attrs["gen_ai.usage.cost"] == pytest.approx(acc.cost_usd)
+    assert span.attrs["gen_ai.usage.input_tokens"] == 7400
+    assert span.attrs["loom.llm.price_model"] == model
     assert list(acc.by_model) == [model]
     event = _worker_event(
         acc, org="example", namespace="test", operation="worker.test", started=time.monotonic()
@@ -440,11 +596,11 @@ def test_gpt41_family_is_priced_and_an_unlisted_model_is_named_once(caplog) -> N
 
 
 def test_gpt5x_is_priced_and_the_41_and_5x_cached_reads_use_their_list_rates() -> None:
-    """gpt-5.4 / 5.5 / 5.4-mini at list
-    price; cached input for the 4.1 family is 0.25x and for 5.x 0.1x of the
-    input rate, not OpenAI's generic 0.5x (which stays right for gpt-4o-mini)."""
-    assert cost.llm_cost_usd("gpt-5.4", 1_000_000, 100_000) == pytest.approx(2.5 + 1.5)
-    assert cost.llm_cost_usd("gpt-5.5", 1_000_000, 0) == pytest.approx(5.0)
+    """gpt-5.4 / 5.5 / 5.4-mini at list price under 272K input tokens; cached
+    input for the 4.1 family is 0.25x and for 5.x 0.1x of the input rate, not
+    OpenAI's generic 0.5x (which stays right for gpt-4o-mini)."""
+    assert cost.llm_cost_usd("gpt-5.4", 200_000, 100_000) == pytest.approx(0.5 + 1.5)
+    assert cost.llm_cost_usd("gpt-5.5", 200_000, 0) == pytest.approx(1.0)
     assert cost.llm_cost_usd("gpt-5.4-mini", 0, 1_000_000) == pytest.approx(4.5)
     assert cost.cache_read_price_per_1k("gpt-5.4") == pytest.approx(0.00025)
     assert cost.cache_read_price_per_1k("gpt-4.1") == pytest.approx(0.0005)
@@ -463,3 +619,32 @@ def test_an_unpriced_model_on_the_llm_path_is_named_once(caplog) -> None:
         assert cost.turn_cost_usd("gpt-10-unlisted", input_tokens=5, output_tokens=5) == 0.0
     hits = [r for r in caplog.records if "no price for model 'gpt-10-unlisted'" in r.getMessage()]
     assert len(hits) == 1
+
+
+# Every long-context model, two without a tier, and a provider-prefixed alias of a tiered one.
+@pytest.mark.parametrize(
+    "model",
+    [*sorted(cost._LONG_CONTEXT), "claude-opus-4-8", "gpt-4.1", "anthropic/claude-haiku-5.5"],
+)
+@pytest.mark.parametrize("above", [False, True])
+def test_the_per_share_rates_add_up_to_the_turn_cost(model: str, above: bool) -> None:
+    """Each share of a request priced at its rate, at the tier the whole input reaches,
+    adds up to `turn_cost_usd` on either side of a long-context threshold."""
+    tier = cost._LONG_CONTEXT.get(cost._price_key(model))
+    threshold = tier[0] if tier else 200_000
+    whole = threshold + 1 if above else threshold
+    shares = dict(cache_read_tokens=whole // 2, cache_creation_5m_tokens=1_000)
+    shares["cache_creation_1h_tokens"] = 2_000
+    shares["input_tokens"] = whole - sum(shares.values())
+    rates = cost.token_rates_per_1k(model, input_tokens=whole)
+    by_share = (
+        shares["input_tokens"] * rates.fresh
+        + shares["cache_read_tokens"] * rates.cache_read
+        + shares["cache_creation_5m_tokens"] * rates.cache_write_5m
+        + shares["cache_creation_1h_tokens"] * rates.cache_write_1h
+        + 3_000 * rates.output
+    ) / 1000
+    assert cost.turn_cost_usd(model, output_tokens=3_000, **shares) == pytest.approx(by_share)
+    if tier:
+        below = cost.token_rates_per_1k(model, input_tokens=threshold)
+        assert (rates.fresh > below.fresh) is above

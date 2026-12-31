@@ -12,8 +12,15 @@ from typing import Any
 import pytest
 
 from server.core import ch_params
+from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.removal_audit import address_sha256
-from server.knowledge.domain.removals import NIL_DOC_ID, deferral_id, removal_id_for
+from server.knowledge.domain.removals import (
+    NIL_DOC_ID,
+    Decided,
+    deferral_id,
+    listing_digest,
+    removal_id_for,
+)
 from server.knowledge.store import document_removals as store
 from tests.unit import schema_ddl
 from tests.unit.ch_fake import RecordingCH
@@ -51,6 +58,11 @@ def _row(uri: str, state: str, *, days_ago: float = 0, **over: Any) -> dict[str,
         "actor": "worker:test",
         "created_at": at.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
         "changed_at": at.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+        "mechanism": "retention",
+        "listing_count": 0,
+        "listing_digest": "",
+        "profile_digest": "",
+        "removed_version": 0,
         **over,
     }
 
@@ -90,6 +102,22 @@ async def test_a_key_finished_121_days_ago_goes_with_every_version(kept: KeptCH)
     )
     assert sent == 1
     assert await _count(kept) == 0 and await _count(kept, final=True) == 0
+
+
+@needs_clickhouse
+async def test_a_retirement_candidate_a_crash_left_is_finished_after_120_days(
+    kept: KeptCH,
+) -> None:
+    """Fails when the candidate a retirement wrote before a crash, which nothing settles
+    once its pass is over, is kept for good, or one of a pass still running goes."""
+    retiring = {"kind": "restorable", "cause": "store_retired"}
+    await _versions(
+        kept,
+        _row("doc://a", "candidate", days_ago=121, **retiring),
+        _row("doc://b", "candidate", days_ago=0, removal_id="b1", **retiring),
+    )
+    _, keys = await store.expired_finished_keys(ch=kept)
+    assert [k.address_sha256 for k in keys] == [address_sha256("doc://a")]
 
 
 @needs_clickhouse
@@ -142,11 +170,14 @@ async def test_the_reads_answer_each_address_and_state(kept: KeptCH) -> None:
         _row("doc://b", "deferred", removal_id="b1", hold_ids=[7, 9], doc_id=NIL_DOC_ID),
         _row("doc://c", "removed", removal_id="c1", namespace="other"),
         _row("doc://d", "cancelled", removal_id="d1"),
+        # A source's retirement after the privacy records: not what a request waits on.
+        _row("doc://a", "candidate", removal_id="r1", kind="restorable", cause="store_retired"),
+        _row("doc://e", "candidate", removal_id="e1", kind="restorable", cause="store_retired"),
     )
-    a, b, d = (address_sha256(u) for u in ("doc://a", "doc://b", "doc://d"))
-    latest = await store.latest(ORG, NS, [a, b, d], ch=kept)
+    a, b, d, e = (address_sha256(u) for u in ("doc://a", "doc://b", "doc://d", "doc://e"))
+    latest = await store.latest(ORG, NS, [a, b, d, e], ch=kept)
     assert latest[a].removal_id == "newer" and latest[b].hold_ids == (7, 9)
-    assert latest[b].doc_id == "" and d not in latest
+    assert latest[b].doc_id == "" and d not in latest and e not in latest
     by_cause = await store.records_of_cause(ORG, NS, [a], "retention", ch=kept)
     assert a not in by_cause  # purged: no record of the cause to write over
     removed = await store.removed_records(ORG, NS, [a, b], ch=kept)
@@ -170,8 +201,59 @@ async def test_the_reads_answer_each_address_and_state(kept: KeptCH) -> None:
 
 
 @needs_clickhouse
+async def test_the_deferrals_of_addresses_answer_each_ones_newest_of_the_source(
+    kept: KeptCH,
+) -> None:
+    """Fails when the read answers an address not asked about, another source's deferral,
+    a record no longer deferred, an older deferral of the address than its newest, or a
+    removed source's deferral, which the hold's release cancels instead of retiring."""
+    held = {"kind": "restorable", "cause": "store_retired", "hold_ids": [7]}
+    retired = {**held, "cause": "source_retired", "mechanism": "source_removed"}
+    await _versions(
+        kept,
+        _row("doc://a", "deferred", days_ago=2, removal_id="older", **held),
+        _row("doc://a", "deferred", days_ago=1, removal_id="newer", **held),
+        _row("doc://a", "deferred", removal_id="a-retired", **retired),
+        _row("doc://b", "deferred", removal_id="b1", source_name="other", **held),
+        _row("doc://c", "deferred", removal_id="c1", **held),
+        _row("doc://c", "cancelled", removal_id="c1", **held),
+        _row("doc://d", "deferred", removal_id="d1", **held),
+        _row("doc://e", "deferred", removal_id="e1", **retired),
+    )
+    asked = [address_sha256(u) for u in ("doc://a", "doc://b", "doc://c", "doc://e")]
+    found = await store.deferred_of(ORG, NS, asked, source_name="tracker", ch=kept)
+    assert [(r.source_uri, r.removal_id) for r in found] == [("doc://a", "newer")]
+
+
+@needs_clickhouse
+async def test_retirements_of_an_address_never_crowd_out_its_privacy_removal(
+    kept: KeptCH,
+) -> None:
+    """Fails when the bound on an address's removed records counts both kinds together:
+    a source writes a restorable record per retirement, so enough of them newer than a
+    privacy removal would hide it from every reader of `privacy_removal`."""
+    retired = {"kind": "restorable", "cause": "store_retired", "mechanism": "lookup"}
+    count = store.REMOVED_PER_ADDRESS + 1
+    await _versions(
+        kept,
+        _row("doc://a", "purged", days_ago=count + 1),
+        *(
+            _row("doc://a", "removed", days_ago=n, removal_id=f"r{n}", **retired)
+            for n in range(count)
+        ),
+    )
+    a = address_sha256("doc://a")
+    records = (await store.removed_records(ORG, NS, [a], ch=kept))[a]
+    kinds = [r.kind for r in records]
+    assert kinds == ["restorable"] * store.REMOVED_PER_ADDRESS + ["privacy"]
+    assert records[-1].state == "purged"
+
+
+@needs_clickhouse
 async def test_a_rewrite_carries_every_column(kept: KeptCH) -> None:
-    await _versions(kept, _row("doc://a", "removed", rule_id="r1", change_id="c1"))
+    await _versions(
+        kept, _row("doc://a", "removed", rule_id="r1", change_id="c1", removed_version=7)
+    )
     (record,) = (await store.removed_records(ORG, NS, [address_sha256("doc://a")], ch=kept))[
         address_sha256("doc://a")
     ]
@@ -179,8 +261,8 @@ async def test_a_rewrite_carries_every_column(kept: KeptCH) -> None:
         ORG, NS, [record], state="purged", hold_ids=None, pass_id="p2", ch=kept
     ) == {(record.address_sha256, record.removal_id)}
     (row,) = await kept.query_all(
-        "SELECT state, rule_id, change_id, pass_id, toString(doc_id) AS doc_id"
-        " FROM loom.document_removals FINAL"
+        "SELECT state, rule_id, change_id, pass_id, toString(doc_id) AS doc_id,"
+        " removed_version FROM loom.document_removals FINAL"
     )
     assert row == {
         "state": "purged",
@@ -188,6 +270,7 @@ async def test_a_rewrite_carries_every_column(kept: KeptCH) -> None:
         "change_id": "c1",
         "pass_id": "p2",
         "doc_id": DOC,
+        "removed_version": 7,
     }
 
 
@@ -206,6 +289,42 @@ async def test_a_record_another_writer_moved_since_its_read_is_left(kept: KeptCH
     assert row == {"state": "removed"}
 
 
+@needs_clickhouse
+async def test_a_rewrite_holds_the_version_handed_for_a_record_and_carries_the_others(
+    kept: KeptCH,
+) -> None:
+    """A rewrite handed the version of the head read at one record's address writes it on
+    that record alone, which keeps the rule, change and document id it stored. Fails when
+    a handed version lands on every record of the call or on none, or when the record it
+    names loses its rule, change or document id."""
+    await _versions(
+        kept,
+        _row("doc://made-up/one", "deferred", rule_id="r1", change_id="c1"),
+        _row("doc://made-up/two", "deferred", removed_version=7),
+    )
+    records = await store.removals_where(ORG, NS, state="deferred", limit=10, ch=kept)
+    (one,) = [r for r in records if r.source_uri == "doc://made-up/one"]
+    written = await store.rewrite(
+        ORG,
+        NS,
+        records,
+        state="removed",
+        hold_ids=None,
+        pass_id="p2",
+        removed_versions={(one.address_sha256, one.removal_id): 9},
+        ch=kept,
+    )
+    assert written == {(r.address_sha256, r.removal_id) for r in records} and len(written) == 2
+    rows = await kept.query_all(
+        "SELECT source_uri, state, rule_id, change_id, pass_id, toString(doc_id) AS doc_id,"
+        " removed_version FROM loom.document_removals FINAL ORDER BY source_uri"
+    )
+    assert [tuple(r.values()) for r in rows] == [
+        ("doc://made-up/one", "removed", "r1", "c1", "p2", DOC, 9),
+        ("doc://made-up/two", "removed", "", "", "p2", DOC, 7),
+    ]
+
+
 def test_a_rewrite_in_the_same_state_keeps_when_the_record_entered_it() -> None:
     row = _row("doc://a", "removed", days_ago=2)
     assert store.rewritten(row, state="removed", pass_id="p2")["changed_at"] == row["changed_at"]
@@ -215,6 +334,277 @@ def test_a_rewrite_in_the_same_state_keeps_when_the_record_entered_it() -> None:
 
 def test_the_table_has_no_ttl() -> None:
     assert schema_ddl.ttl("document_removals") is None
+
+
+def test_a_new_record_and_a_rewrite_carry_every_column_but_the_version() -> None:
+    """FINAL serves a key's newest row whole: a column a row leaves out lands its DEFAULT
+    over the stored value. `insert` adds the version."""
+    from server.knowledge.app.document_removals import _new_row
+
+    schema = set(schema_ddl.column_names("document_removals", materialized=False))
+    row = _new_row(
+        ORG,
+        NS,
+        "doc://a",
+        removal_id="r",
+        kind="privacy",
+        cause="retention",
+        state="removed",
+        head=None,
+        source_name="",
+        hold_ids=(),
+        pass_id="p",
+        actor="system:test",
+        decided=Decided("retention"),
+    )
+    assert set(row) == set(store._STORED) == schema - {"version"}
+
+
+def test_a_record_written_removed_holds_the_version_of_the_head_its_removal_read() -> None:
+    """A new record holds the version of the head it is given in state `removed`, and 0
+    in every other state and with no head. Fails when a candidate or a deferral, written
+    before any removal read the head, holds a version a reconcile would compare heads
+    with."""
+    from server.knowledge.app.document_removals import _new_row
+
+    head = HeadFacts(
+        version=7,
+        deleted=False,
+        superseded_at=None,
+        user_id="-",
+        doc_id=DOC,
+        revision=1,
+        metadata={},
+        tags=(),
+    )
+
+    def version(state: str, read: HeadFacts | None) -> int:
+        row = _new_row(
+            ORG,
+            NS,
+            "doc://a",
+            removal_id="r",
+            kind="privacy",
+            cause="retention",
+            state=state,
+            head=read,
+            source_name="",
+            hold_ids=(),
+            pass_id="p",
+            actor="system:test",
+            decided=Decided("retention"),
+        )
+        return int(row["removed_version"])
+
+    assert version("removed", head) == 7
+    assert version("candidate", head) == version("deferred", head) == 0
+    assert version("removed", None) == 0
+
+
+_NOON = datetime(2026, 5, 4, 12, 0, tzinfo=UTC)
+_DOC_2 = "22222222-2222-2222-2222-222222222222"
+_DOC_3 = "33333333-3333-3333-3333-333333333333"
+_DOC_4 = "44444444-4444-4444-4444-444444444444"
+
+
+def _purged_row(
+    uri: str, pass_id: str, doc_id: str, below: int, minutes: int, **over: Any
+) -> dict[str, Any]:
+    """A `purged` privacy record of `org-a`/`a` that entered the state `minutes` past noon."""
+    return {
+        **_row(uri, "purged"),
+        "org": "org-a",
+        "namespace": "a",
+        "removal_id": removal_id_for(pass_id, uri),
+        "doc_id": doc_id,
+        "removed_version": below,
+        "changed_at": (_NOON + timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+        **over,
+    }
+
+
+@needs_clickhouse
+async def test_the_purged_records_answer_the_version_each_removal_read(kept: KeptCH) -> None:
+    """One row for each document id and version of the `purged` privacy records at an
+    address, with when the newest such record entered the state; a record that holds no
+    version answers 0, and so does one whose newest row a build without the column
+    wrote. Fails when the records of one id are folded into one version (a record that
+    holds none would stop being judged by its time), when a `removed` or `deferred`
+    record is answered, or when a record is answered under another org."""
+    one, two, three, four = (f"doc://made-up/{n}" for n in ("one", "two", "three", "four"))
+    carried = _purged_row(four, "p1", _DOC_4, 7, 240)
+    await _versions(
+        kept,
+        _purged_row(one, "p1", DOC, 7, 0),
+        _purged_row(one, "p2", DOC, 7, 30),
+        _purged_row(one, "p3", DOC, 9, 45),
+        _purged_row(one, "p4", DOC, 0, 60),
+        _purged_row(two, "p1", _DOC_2, 0, 120),
+        _purged_row(three, "p1", _DOC_3, 5, 180),
+        # Not answered: a record that is not `purged`.
+        _purged_row(two, "p2", _DOC_3, 7, 300, state="removed"),
+        _purged_row(three, "p2", _DOC_2, 7, 300, state="deferred"),
+        # Another org at the same hash.
+        _purged_row(one, "p1", _DOC_2, 3, 90, org="org-b"),
+        # A record that held 7, then a newer row written without the column.
+        {**carried, "state": "removed"},
+        {k: v for k, v in carried.items() if k != "removed_version"},
+    )
+    hashes = [address_sha256(u) for u in (one, two, three, four)]
+    at = [("org-a", "a", h) for h in hashes] + [("org-b", "a", hashes[0])]
+    rows = await store.purges(at, ch=kept)
+
+    def minutes(m: int) -> datetime:
+        return _NOON + timedelta(minutes=m)
+
+    assert sorted(rows) == sorted(
+        [
+            ("org-a", "a", hashes[0], DOC, 0, minutes(60)),
+            ("org-a", "a", hashes[0], DOC, 7, minutes(30)),
+            ("org-a", "a", hashes[0], DOC, 9, minutes(45)),
+            ("org-a", "a", hashes[1], _DOC_2, 0, minutes(120)),
+            ("org-a", "a", hashes[2], _DOC_3, 5, minutes(180)),
+            ("org-a", "a", hashes[3], _DOC_4, 0, minutes(240)),
+            ("org-b", "a", hashes[0], _DOC_2, 3, minutes(90)),
+        ]
+    )
+    # Each org's records answer under its own org alone.
+    assert {r[3] for r in await store.purges([("org-b", "a", hashes[0])], ch=kept)} == {_DOC_2}
+
+
+def test_a_record_carries_how_its_removal_was_decided() -> None:
+    from server.knowledge.app.document_removals import _new_row
+
+    digest = listing_digest(["b", "a"])
+    decided = Decided("listing", 2, digest, "ab" * 32)
+    row = _new_row(
+        ORG,
+        NS,
+        "doc://a",
+        removal_id="r",
+        kind="restorable",
+        cause="store_retired",
+        state="candidate",
+        head=None,
+        source_name="drive",
+        hold_ids=(),
+        pass_id="p",
+        actor="worker:test",
+        decided=decided,
+    )
+    assert {k: row[k] for k in decided.columns()} == {
+        "mechanism": "listing",
+        "listing_count": 2,
+        "listing_digest": digest,
+        "profile_digest": "ab" * 32,
+    }
+    read = store.removal({**row, "address_sha256": "a" * 64})
+    columns = (read.mechanism, read.listing_count, read.listing_digest, read.profile_digest)
+    assert columns == ("listing", 2, digest, "ab" * 32)
+    # A rewrite carries them, and the state it moves to.
+    assert store.rewritten(row, state="removed")["listing_digest"] == digest
+
+
+@pytest.mark.parametrize(
+    ("cause", "mechanism"), [("store_retired", "lookup"), ("channel_change", "scope_change")]
+)
+def test_a_record_written_before_mechanisms_takes_its_causes_on_a_rewrite(
+    cause: str, mechanism: str
+) -> None:
+    row = _row("doc://a", "deferred", cause=cause, mechanism="")
+    assert store.rewritten(row, state="removed")["mechanism"] == mechanism
+    # A named one is kept, and a rewrite that names one wins.
+    assert store.rewritten({**row, "mechanism": "feed"}, state="removed")["mechanism"] == "feed"
+    assert store.rewritten(row, mechanism="rule")["mechanism"] == "rule"
+
+
+async def test_the_retirement_reads_count_a_sources_decided_records_in_its_window() -> None:
+    at = datetime(2026, 12, 1, tzinfo=UTC)
+    ch = (
+        RecordingCH()
+        .on(
+            "GROUP BY mechanism, cause",
+            [{"mechanism": "listing", "cause": "store_retired", "n": 3, "last_at": at}],
+        )
+        .on("mechanism = 'listing'", [])
+    )
+    (count,) = await store.retirement_summary(ORG, NS, source_name="drive", days=30, ch=ch)
+    assert count == store.RetirementTally("listing", "store_retired", 3, at)
+    assert await store.last_listing(ORG, NS, source_name="drive", days=30, ch=ch) is None
+    for call in ch.calls:
+        assert "FROM loom.document_removals FINAL" in call.sql
+        assert "source_name = {name:String}" in call.sql
+        # Both bounds: created in the window, and changed in it, which the minmax index
+        # of `changed_at` skips granules by under FINAL without the exact mode.
+        for column in ("created_at", "changed_at"):
+            assert f"{column} >= now64(3) - toIntervalDay({{days:UInt16}})" in call.sql
+        assert call.sql.endswith(
+            "SETTINGS use_skip_indexes_if_final_exact_mode = 0,"
+            " ignore_data_skipping_indices = 'state_set'"
+        )
+        assert {k: call.params[k] for k in ("org", "ns", "name", "days")} == {
+            "org": ORG,
+            "ns": NS,
+            "name": "drive",
+            "days": 30,
+        }
+    summary, last = ch.calls
+    assert "state IN ('removed', 'purged', 'deferred')" in summary.sql
+    assert summary.params["lim"] == store.RETIREMENT_ROWS
+    assert (
+        "GROUP BY pass_id, listing_count, listing_digest, profile_digest ORDER BY at DESC LIMIT 1"
+    ) in last.sql
+    assert "AND listing_digest != ''" in last.sql  # a repository's deferral records none
+
+
+@needs_clickhouse
+async def test_the_retirement_reads_answer_the_newest_versions_inside_the_window(
+    kept: KeptCH,
+) -> None:
+    """Fails when a retirement read counts a record created before the window, or one
+    whose newest version is `cancelled`, or answers a listing that recorded no digest
+    (a repository's deferral) as the newest listing decision."""
+    listed = Decided("listing", 2, listing_digest(["file-1", "file-2"]), "ab" * 32).columns()
+    retiring = {"kind": "restorable", "cause": "store_retired", "source_name": "drive"}
+    await _versions(
+        kept,
+        _row("doc://a", "removed", days_ago=2, pass_id="p_list", **retiring, **listed),
+        _row("doc://b", "candidate", days_ago=2, pass_id="p_list", **retiring, **listed),
+        _row("doc://b", "cancelled", days_ago=2, pass_id="p_list", **retiring, **listed),
+        _row("doc://c", "removed", days_ago=40, pass_id="p_old", **retiring, **listed),
+        _row("doc://d", "deferred", days_ago=1, pass_id="p_repo", **retiring, mechanism="listing"),
+    )
+    counts = await store.retirement_summary(ORG, NS, source_name="drive", days=30, ch=kept)
+    assert [(c.mechanism, c.cause, c.count) for c in counts] == [("listing", "store_retired", 2)]
+    last = await store.last_listing(ORG, NS, source_name="drive", days=30, ch=kept)
+    assert last is not None
+    assert (last.pass_id, last.listing_count, last.retired) == ("p_list", 2, 1)
+    assert (last.listing_digest, last.profile_digest) == (
+        listed["listing_digest"],
+        listed["profile_digest"],
+    )
+
+
+@needs_clickhouse
+async def test_the_newest_listing_decision_is_one_listing_whole(kept: KeptCH) -> None:
+    """Fails when a pass that recorded two listings is answered with one listing's count
+    beside another's digest, a pair that matches no listing read."""
+    first = Decided("listing", 2, listing_digest(["file-1", "file-2"])).columns()
+    second = Decided("listing", 3, listing_digest(["file-1", "file-2", "file-3"])).columns()
+    retiring = {"kind": "restorable", "cause": "store_retired", "source_name": "drive"}
+    await _versions(
+        kept,
+        _row("doc://a", "removed", days_ago=0.5, pass_id="p_two", **retiring, **first),
+        _row("doc://b", "removed", days_ago=0.1, pass_id="p_two", **retiring, **second),
+    )
+    last = await store.last_listing(ORG, NS, source_name="drive", days=30, ch=kept)
+    assert last is not None
+    assert (last.pass_id, last.listing_count, last.listing_digest, last.retired) == (
+        "p_two",
+        3,
+        second["listing_digest"],
+        1,
+    )
 
 
 def _within_a_field(ch: RecordingCH) -> None:
@@ -261,3 +651,14 @@ async def test_a_thousand_addresses_are_read_a_slice_at_a_time() -> None:
     await store.rewrite(ORG, NS, records, state="purged", hold_ids=None, pass_id="p", ch=ch)
     assert len(ch.calls) > 1
     _within_a_field(ch)
+
+
+async def test_a_stored_head_binds_its_address_hash_as_a_new_record_does() -> None:
+    """The driver reads a FixedString column as bytes and writes one all bytes or all text:
+    a rewritten head beside a new record in one insert is refused unless both are text."""
+    row = _row("doc://a", "candidate")
+    key = (row["address_sha256"], row["removal_id"])
+    read = {**row, "address_sha256": row["address_sha256"].encode()}
+    ch = RecordingCH().on("address_sha256", [read])
+    heads = await store.stored(ORG, NS, [key], ch=ch)
+    assert heads == {key: row}

@@ -27,6 +27,7 @@ def setup(monkeypatch):
     monkeypatch.setattr(command, "get_model_work_gate", lambda: gate)
     monkeypatch.setattr(command, "register_process", AsyncMock())
     monkeypatch.setattr(command, "_retire_until", AsyncMock(return_value=True))
+    monkeypatch.setattr(command, "retire_dead_on_host", AsyncMock(return_value=0))
     monkeypatch.setattr(command, "load_active_configuration", AsyncMock())
     monkeypatch.setattr(command, "drain_task_sets", AsyncMock(return_value=True))
     monkeypatch.setattr(command, "flush_registered_buffers", AsyncMock(return_value=True))
@@ -42,6 +43,26 @@ async def test_command_enrolls_loads_settings_then_admits_and_retires(setup):
         command._retire_until.assert_not_awaited()
     assert setup.active == 0
     command._retire_until.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_command_checks_saved_model_with_live_host_permissions(setup, monkeypatch):
+    from server.core import runtime_overrides, settings_overrides
+
+    async def load():
+        if not command.settings.local_llm_allowed("http://models.example/v1"):
+            setup.close("saved")
+
+    stored = {("model_endpoint_insecure_allowed",): '{"models.example":"local model server"}'}
+    monkeypatch.setattr(
+        runtime_overrides, "load", AsyncMock(return_value={settings_overrides.KIND: stored})
+    )
+    monkeypatch.setattr(command, "load_active_configuration", load)
+    try:
+        async with command.model_command():
+            assert setup.active == 1
+    finally:
+        settings_overrides.reset()
 
 
 @pytest.mark.asyncio

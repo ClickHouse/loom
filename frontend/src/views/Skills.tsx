@@ -62,12 +62,12 @@ import { roleOnNamespace, useNamespaceRoleRead, type NamespaceRoleRead } from ".
 import { oneOf } from "../lib/oneOf";
 import { isOpAbsent } from "../lib/opAbsent";
 import { focusViewHeading, readBackLabel } from "../lib/place";
-import { setViewParam, urlParam, useIdentity, useStore } from "../lib/state";
+import { reviewDecided, setViewParam, urlParam, useIdentity, useStore } from "../lib/state";
 import { RUNS_SERVED_THIS } from "../lib/runsWords";
 import { PageLink } from "../components/PageLink";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
-import { PHONE_QUERY, useMedia } from "../lib/useMedia";
-import { useOpReason } from "../lib/useOpReason";
+import { useMedia } from "../lib/useMedia";
+import { RetryNamespaceAccess } from "../components/RetryNamespaceAccess";
 import { useRowNav } from "../lib/useRowNav";
 import { useUrlParam } from "../lib/useUrlParam";
 import { AnswerText, inline } from "./assistant/AnswerText";
@@ -171,12 +171,19 @@ interface ListRead {
   error: unknown;
 }
 
+/** How many of the caller's namespaces a page of `skill.list` left out: the names its
+ *  `skills` coverage leg holds and the ones the summary view counted without naming. */
+function unread(answer: SkillListResponse): number {
+  const leg = answer.coverage?.legs?.find((l) => l.leg === "skills");
+  return (leg?.namespaces?.length ?? 0) + (leg?.namespaces_more ?? 0);
+}
+
 /** What one page of `skill.list` adds to a read. */
 function pageOf(answer: SkillListResponse) {
   return {
     // A count the server did not send is no count, never zero.
     total: typeof answer.total === "number" ? answer.total : null,
-    skipped: (answer.namespaces_skipped ?? []).length,
+    skipped: unread(answer),
     notListed: answer.namespaces_not_listed ?? [],
     nextCursor: answer.next_cursor ?? "",
   };
@@ -185,14 +192,15 @@ function pageOf(answer: SkillListResponse) {
 function SkillList() {
   const identity = useIdentity();
   const navigate = useStore((s) => s.navigate);
-  const phone = useMedia(PHONE_QUERY);
+  const compact = useMedia("(max-width: 679px)");
   const whoami = useStore((s) => s.whoami);
   const mine = useStore((s) => s.myNamespaces);
   const [query, setQuery] = useState("");
   const [builtinOnly, setBuiltinOnly] = useState(false);
   // Which namespaces are read, which state a skill is in, and whether its latest revision
   // is a draft: each is sent with the read, so it covers what the server holds.
-  const [within, setWithin] = useState<(typeof SCOPES)[number]>("all_mine");
+  const filters = useRef<HTMLFieldSetElement>(null);
+  const [within, setWithin] = useState<(typeof SCOPES)[number]>("this");
   const [state, setState] = useState<(typeof STATE_FILTERS)[number]>("all");
   const [draftOnly, setDraftOnly] = useState(false);
   // Bumped by Clear filters: the search box empties with the filters.
@@ -310,11 +318,11 @@ function SkillList() {
   );
   const staleOf = (row: SkillRow): string[] =>
     stale?.scope === scope && row.namespace === identity.namespace ? (stale.codes[row.name] ?? []) : [];
-  const filtering = builtinOnly || within !== "all_mine" || state !== "all" || draftOnly || query !== "";
+  const filtering = builtinOnly || within !== "this" || state !== "all" || draftOnly || query !== "";
   const clearFilters = () => {
     setQuery("");
     setBuiltinOnly(false);
-    setWithin("all_mine");
+    setWithin("this");
     setState("all");
     setDraftOnly(false);
     setSearchBox((n) => n + 1);
@@ -332,10 +340,15 @@ function SkillList() {
   const newSkill = () => setEditing({ namespace: identity.namespace, name: null });
   const reload = () => setReads((n) => n + 1);
 
-  // The empty state of a writer's namespace offers New skill: the header's copy of it
-  // leaves while that one shows.
+  // Only a complete list can say the namespace has no skills.
   const noneHeld =
-    !!current && current.error === null && !filtering && !current.skills.some((r) => r.kind !== "builtin");
+    !!current &&
+    current.error === null &&
+    !filtering &&
+    !current.nextCursor &&
+    current.skipped === 0 &&
+    (current.total === null || current.total === current.skills.length) &&
+    !current.skills.some((r) => r.kind !== "builtin");
   const offeredBelow = noneHeld && holdsSkills && newReason === null;
   const header = (action: boolean) => (
     <PageHeader
@@ -370,25 +383,27 @@ function SkillList() {
     );
   }
 
-  const count =
-    current && current.error === null && current.total !== null && current.skills.length > 0
-      ? countText(current.skills.length, current.total)
-      : undefined;
   const filter = (
     <>
       <Select
         value={within}
-        onSelect={(value) => setWithin(oneOf(SCOPES, value) ?? "all_mine")}
+        onSelect={(value) => setWithin(oneOf(SCOPES, value) ?? "this")}
         triggerProps={{ "aria-label": "Namespace" }}
-        className="w-auto"
+        useFullWidthItems
+        itemCharacterLimit="calc(100vw - 2rem)"
+        className="w-auto max-w-full"
       >
-        <Select.Item value="all_mine">All my namespaces</Select.Item>
-        <Select.Item value="this">{identity.namespace} only</Select.Item>
+        <Select.Item value="this" className="[&_span]:whitespace-normal [&_span]:wrap-anywhere">
+          <span>{identity.namespace} only</span>
+        </Select.Item>
+        <Select.Item value="all_mine">All namespaces</Select.Item>
       </Select>
       <Select
         value={state}
         onSelect={(value) => setState(oneOf(STATE_FILTERS, value) ?? "all")}
         triggerProps={{ "aria-label": "State" }}
+        useFullWidthItems
+        itemCharacterLimit="calc(100vw - 2rem)"
         className="w-auto"
       >
         <Select.Item value="all">Any state</Select.Item>
@@ -396,7 +411,7 @@ function SkillList() {
         <Select.Item value="unpublished">{STATE_LABEL.unpublished}</Select.Item>
         <Select.Item value="archived">{STATE_LABEL.archived}</Select.Item>
       </Select>
-      <Checkbox label="Waiting for review" checked={draftOnly} onCheckedChange={(c) => setDraftOnly(c === true)} />
+      <Checkbox label="Has draft" checked={draftOnly} onCheckedChange={(c) => setDraftOnly(c === true)} />
       <Checkbox
         label="Built into this server"
         checked={builtinOnly}
@@ -427,6 +442,13 @@ function SkillList() {
     });
   // The namespaces a fork may go to, read once for the list: each row leaves its own out.
   const writable = forkTargets(whoami, roleRead.rows, "", identity.namespace);
+  const copyReason = (row: SkillRow) =>
+    forkReason(
+      row,
+      roleRead,
+      whoami,
+      writable.filter((n) => n !== row.namespace),
+    );
   const menu = (row: SkillRow): RowMenuItem[] => [
     {
       label: "Edit…",
@@ -435,14 +457,9 @@ function SkillList() {
       onSelect: () => setEditing({ namespace: row.namespace, name: row.name }),
     },
     {
-      label: "Fork to another namespace…",
+      label: "Copy to namespace…",
       icon: "share-network",
-      reason: forkReason(
-        row,
-        roleRead,
-        whoami,
-        writable.filter((n) => n !== row.namespace),
-      ),
+      reason: copyReason(row),
       onSelect: () => setForking({ namespace: row.namespace, name: row.name }),
     },
     {
@@ -461,25 +478,35 @@ function SkillList() {
   ];
   const builtin = shown?.skills.filter((r) => r.kind === "builtin") ?? [];
   const held = shown?.skills.filter((r) => r.kind !== "builtin") ?? [];
+  const published = held.find((row) => row.state === "published");
+  const count =
+    current && shown === current && current.error === null && current.total !== null && current.skills.length > 0
+      ? skillCount(current.skills.length, current.total, builtin.length, !!current.nextCursor)
+      : undefined;
 
   return (
     <PageContainer>
       {header(true)}
+      <RetryNamespaceAccess key={identity.namespace} read={roleRead} namespace={identity.namespace} />
+      <p className="mb-3 text-sm text-text-muted wrap-anywhere">
+        Publishing makes a skill available to sessions. It does not install files on a device or schedule a job.
+      </p>
       <ListToolbar label="Search and filters" count={count}>
         <ListToolbarSearch>
           <DraftSearch
             key={searchBox}
             onSearch={(text) => setQuery(text.trim())}
             settle={{ debounceMs: SEARCH_DEBOUNCE_MS }}
-            placeholder="Search skills by name or description"
+            placeholder={compact ? "Search skills" : "Search skills by name or description"}
             aria-label="Search skills"
             maxLength={MAX_SEARCH_CHARS}
           />
         </ListToolbarSearch>
-        {!phone && filter}
       </ListToolbar>
-      {/* A phone's toolbar has room for the search only: the filters sit under it. */}
-      {phone && <div className="mb-3 flex flex-wrap items-center gap-2">{filter}</div>}
+      {/* A long namespace can fill the toolbar. Keep the filters in one place as results change. */}
+      <fieldset ref={filters} aria-label="Skill filters" className="mb-3 flex min-w-0 flex-wrap items-center gap-2">
+        {filter}
+      </fieldset>
       {!holdsSkills && (
         <div className="mb-3">
           <Alert
@@ -505,16 +532,49 @@ function SkillList() {
       {current && current.error === null && current.skills.length === 0 && filtering && (
         <ListState kind="filtered" things="skills" filter={query || undefined} onClear={clearFilters} />
       )}
-      {/* No namespace of the caller holds a skill: said above the built-in ones. */}
+      {/* Only the current namespace, before applying any filters. */}
       {noneHeld && holdsSkills && (
         <div className="mb-4">
           <ListState
             kind="empty"
             icon="puzzle-piece"
-            title="No skills yet"
-            description={`A skill is a folder of instructions an agent loads by its description. The skills of your namespaces are listed here: the published ones, and the drafts where you can write.${signInOff(whoami) ? ` ${STAYS_DRAFT}` : ""}`}
+            title={offeredBelow ? "No skills saved in this namespace" : "No published skills in this namespace"}
+            description={
+              offeredBelow
+                ? `A skill is a folder of instructions an agent loads by its description. You can copy a published skill from another namespace as a draft.${signInOff(whoami) ? ` ${STAYS_DRAFT}` : ""}`
+                : "Browse published skills from your other namespaces. A writer or admin can copy one into this namespace."
+            }
             action={offeredBelow ? { label: "New skill", onClick: newSkill } : undefined}
+            actions={
+              <Button
+                type="secondary"
+                htmlType="button"
+                onClick={() => {
+                  setWithin("all_mine");
+                  filters.current?.querySelector<HTMLButtonElement>('button[aria-label="Namespace"]')?.focus();
+                }}
+              >
+                Browse all namespaces
+              </Button>
+            }
           />
+        </div>
+      )}
+      {within === "all_mine" && current && current === shown && held.length > 0 && (
+        <div className="mb-3 space-y-1 text-sm text-text-muted">
+          {published && (
+            <p className="m-0">
+              {held.some((row) => copyReason(row) === null)
+                ? "To copy a published skill, open More actions on its row and choose Copy to namespace. The copy starts as a draft. The original stays in place."
+                : copyReason(published)}
+            </p>
+          )}
+          {held.some((row) => row.open_draft && writable.some((n) => n !== row.namespace)) && (
+            <p className="m-0">
+              For a draft, use a browser that supports folder selection. Switch to the destination namespace and choose
+              Import a folder to upload the original files.
+            </p>
+          )}
         </div>
       )}
       {shown && shown.skills.length > 0 && (
@@ -531,9 +591,7 @@ function SkillList() {
             <section aria-labelledby="skills-builtin">
               <SectionHeading id="skills-builtin" level={2} label="Built into this server" />
               <div className="mb-2 text-sm text-text-muted">
-                <p className="m-0">
-                  These are the skills this server holds. Each one's page says how the server serves it.
-                </p>
+                <p className="m-0">These skills come with the server. Open one to see how to use it in a session.</p>
                 {/* On a line of its own: in the sentence, only its colour would tell it from the text. */}
                 <div>
                   <ExternalLink href={docsUrl("features/integrations/standalone-skills.md")}>
@@ -596,13 +654,24 @@ function SkillList() {
   );
 }
 
-/** The toolbar's count, from the server's total: "73 skills", or "50 of 73 skills" while
- *  the rows drawn are fewer than match. */
-function countText(shown: number, total: number): string {
+/** The total can shrink while paging. A cursor always means more rows are coming. */
+function skillCount(shown: number, total: number, builtIn: number, more: boolean) {
   const noun = total === 1 ? "skill" : "skills";
-  return shown < total
-    ? `${shown.toLocaleString()} of ${total.toLocaleString()} ${noun}`
-    : `${total.toLocaleString()} ${noun}`;
+  if (shown < total) return `${shown.toLocaleString()} of ${total.toLocaleString()} ${noun}`;
+  if (more || shown > total) return `${shown.toLocaleString()} ${shown === 1 ? "skill" : "skills"} loaded`;
+  if (!builtIn) return `${total.toLocaleString()} ${noun}`;
+  const included = `${builtIn.toLocaleString()} built-in ${builtIn === 1 ? "skill" : "skills"}`;
+  const saved = total - builtIn;
+  if (!saved) return included;
+  return (
+    <span className="flex flex-col items-end leading-tight @min-[544px]:flex-row @min-[544px]:gap-1">
+      <span>{`${saved.toLocaleString()} saved ${saved === 1 ? "skill" : "skills"}`}</span>
+      <span aria-hidden="true" className="hidden @min-[544px]:inline">
+        ·
+      </span>
+      <span>{included}</span>
+    </span>
+  );
 }
 
 /** The rows of one group. A namespace's skill also shows its state, the revision that is
@@ -640,7 +709,13 @@ function SkillRows({
                 {row.name}
               </button>
               <span className="text-xs text-text-muted">
-                {row.kind === "builtin" ? "Built into this server" : <span className="font-mono">{row.namespace}</span>}
+                {row.kind === "builtin" ? (
+                  "Built into this server"
+                ) : (
+                  <span>
+                    Namespace <span className="font-mono">{row.namespace}</span>
+                  </span>
+                )}
               </span>
               {row.kind !== "builtin" && (
                 <>
@@ -652,7 +727,7 @@ function SkillRows({
                     />
                   )}
                   {/* Only where the read answered a draft: the page infers none. */}
-                  {row.open_draft && <Badge text="A draft waits" state="info" size="sm" />}
+                  {row.open_draft && <Badge text="Draft" state="info" size="sm" />}
                   <StaleBadges codes={staleOf?.(row) ?? []} />
                   {!!row.published_revision && (
                     <span className="text-xs text-text-muted">revision {row.published_revision}</span>
@@ -710,10 +785,12 @@ function SkillPage({ address }: { address: string }) {
   const [reviewing, setReviewing] = useState(false);
   // The server's refusal of the last decision, shown with the read that followed it.
   const [refused, setRefused] = useState<unknown>(null);
-  // Set by a press in the Decision section, until the focus was moved for it.
+  // Move focus when the reviewer jumps to Decision or its controls change.
   const [toDecision, setToDecision] = useState(false);
-  const saveReason = useOpReason("skill.save", namespace);
-  const forkAgainReason = useOpReason("skill.fork", namespace);
+  const roleRead = useNamespaceRoleRead(namespace);
+  const whoami = useStore((s) => s.whoami);
+  const saveReason = callReason("skill.save", roleRead, whoami, namespace);
+  const forkAgainReason = callReason("skill.fork", roleRead, whoami, namespace);
   // The record time the page reads a namespace's skill at (`?known_as_of=`); a built-in
   // has no recorded history.
   const [time, setTime] = usePastTime();
@@ -899,15 +976,20 @@ function SkillPage({ address }: { address: string }) {
         }
       >
         {detail && !team && <span className="text-xs text-text-muted">Built into this server</span>}
-        {detail && team && <span className="font-mono text-xs text-text-muted">{namespace}</span>}
+        {detail && team && (
+          <span className="text-xs text-text-muted">
+            Namespace <span className="font-mono">{namespace}</span>
+          </span>
+        )}
         <StaleBadges codes={staleCodes} />
       </PageHeader>
+      {detail && team && <RetryNamespaceAccess key={namespace} read={roleRead} namespace={namespace} />}
       <StaleMeanings codes={staleCodes} className="mb-3" />
       {forkAgain && (
         <div className="mb-3">
           <Unavailable reason={at ? PAST_READ_ONLY : forkAgainReason}>
             <Button type="secondary" htmlType="button" iconLeft="share-network" onClick={() => setForkingAgain(true)}>
-              Fork the original's new revision
+              Copy the latest published revision
             </Button>
           </Unavailable>
         </div>
@@ -967,8 +1049,15 @@ function SkillPage({ address }: { address: string }) {
           {(notice || text.unserved) && (
             <Alert
               state={text.unserved ? "warning" : "info"}
-              text={<span>{notice ? inline(notice) : "Not reviewed."}</span>}
+              text={<span>{notice ? inline(notice) : "Read this unpublished revision for review only."}</span>}
             />
+          )}
+          {hasSection && detail.revision_state === "draft" && (
+            <div>
+              <Link component="button" type="button" onClick={() => setToDecision(true)}>
+                See review status
+              </Link>
+            </div>
           )}
           {hasListing(detail) && <SessionListing detail={detail} org={identity.org} namespace={namespace} />}
           {team && (
@@ -980,9 +1069,17 @@ function SkillPage({ address }: { address: string }) {
                 {noPublisher ? (
                   <span className="block text-xs text-text-muted">{noPublisher}</span>
                 ) : (
-                  detail.state === "unpublished" && (
+                  // The open draft shown waits; a draft sent back, or one a newer
+                  // revision replaced, waits for nothing.
+                  detail.state === "unpublished" &&
+                  detail.revision_state === "draft" &&
+                  detail.open_draft?.revision === revision && (
                     <span className="block text-xs text-text-muted">
-                      Waits for an administrator other than its author, signed in as a person.
+                      {detail.can_publish_approved
+                        ? "An administrator approved this revision. You can publish it."
+                        : detail.self_publish
+                          ? "You can publish this draft yourself."
+                          : "An administrator can approve this draft for the author or publish it directly."}
                     </span>
                   )
                 )}
@@ -1019,7 +1116,7 @@ function SkillPage({ address }: { address: string }) {
               <SourceRow detail={detail} />
               {/* Where a forked revision's text came from, as the server answered it. */}
               {lineage && (
-                <MetaRow label="Fork">
+                <MetaRow label="Copy">
                   {lineage.lead}
                   {lineage.original && (
                     <>
@@ -1181,9 +1278,8 @@ function SkillPage({ address }: { address: string }) {
               onDecided={() => {
                 setToDecision(true);
                 setRefused(null);
-                // The sidebar's Review queue badge counts the drafts that wait: it reads
-                // again now, as after a decision in the queue.
-                useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
+                // The Review queue's counts hold the drafts that wait: they are read again.
+                reviewDecided();
                 readAgain();
               }}
               onRefused={(e) => {
@@ -1191,7 +1287,7 @@ function SkillPage({ address }: { address: string }) {
                 setRefused(e);
                 readAgain();
               }}
-              onMembersClosed={() => {
+              onDialogClosed={() => {
                 setToDecision(true);
                 readAgain();
               }}
@@ -1270,8 +1366,15 @@ async function readTeamSkill(
 ): Promise<SkillDetail> {
   const named = { name, kind: "team" as const };
   const full = revision
-    ? await getSkill(id, named, { revision, history: true, includeFiles: true, includeEvidence: true, signal })
-    : await getLatestSkill(id, name, { includeFiles: true, includeEvidence: true, signal });
+    ? await getSkill(id, named, {
+        revision,
+        history: true,
+        includeFiles: true,
+        includeEvidence: true,
+        includeReviews: true,
+        signal,
+      })
+    : await getLatestSkill(id, name, { includeFiles: true, includeEvidence: true, includeReviews: true, signal });
   return full.found ? full : getSkill(id, named, { revision, includeEvidence: true, signal });
 }
 

@@ -9,7 +9,10 @@ byte for byte what it was."""
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
+from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -22,6 +25,7 @@ from server.settings import settings
 ORG, NS = "o", "n"
 HEAD = "a" * 40
 BASE = "b" * 40
+OPENED = datetime(2026, 12, 1)
 
 
 # ---- gitrepo: the PR-head refspecs -------------------------------------------
@@ -46,7 +50,14 @@ async def test_fetch_pull_heads_sends_one_stdin_fetch_without_prune(monkeypatch)
     calls: list[tuple[tuple[str, ...], bytes | None]] = []
 
     async def fake_git(
-        git_dir, *args, timeout_s=0.0, remote="", token="", stdin=None, proxy_identity=""
+        git_dir,
+        *args,
+        timeout_s=0.0,
+        remote="",
+        token="",
+        stdin=None,
+        proxy_identity="",
+        by_path=False,
     ):
         calls.append((args, stdin))
         return ""
@@ -141,16 +152,6 @@ def test_merge_name_table_keeps_the_indexs_id_for_a_known_name() -> None:
     assert master == {"old": [("id-old", "DB::A::old", "function")]}  # the input is not mutated
 
 
-def test_merge_edge_rows_counts_a_site_once_index_tier_first() -> None:
-    master = [{"from_qualified_name": "f", "to_qualified_name": "g", "path": "p", "tier": "scip"}]
-    overlay = [
-        {"from_qualified_name": "f", "to_qualified_name": "g", "path": "p", "tier": "overlay"},
-        {"from_qualified_name": "h", "to_qualified_name": "g", "path": "p", "tier": "overlay"},
-    ]
-    out = po.merge_edge_rows(master, overlay)
-    assert [r["tier"] for r in out] == ["scip", "overlay"] and out[1]["from_qualified_name"] == "h"
-
-
 def _overlay(**kw: Any) -> po.PrOverlay:
     ov = po.PrOverlay(pr_number=77, head_sha=HEAD, base_sha=BASE, **kw)
     return ov
@@ -171,9 +172,9 @@ def test_overlay_lookup_and_disclosure() -> None:
     assert ov.ok and ov.added == [fresh]
     assert ov.symbols_named("fresh") == [fresh] and ov.symbols_named("A::fresh") == [fresh]
     assert ov.symbols_named("DB::A::fresh") == [fresh] and ov.symbols_named("nope") == []
-    rows = ov.edge_rows(["sid-f"], direction="callers")
-    assert len(rows) == 1 and rows[0]["tier"] == "overlay" and rows[0]["from_symbol_id"] == "sid-c"
-    assert ov.edge_rows(["sid-f"], direction="callees") == []
+    [row] = po.apply_overlay([], ov, ["sid-f"], direction="callers").rows
+    assert row["tier"] == "overlay" and row["from_symbol_id"] == "sid-c"
+    assert po.apply_overlay([], ov, ["sid-f"], direction="callees").rows == []
     assert ov.disclosure() == {
         "overlay": True,
         "overlay_head_sha": HEAD,
@@ -431,6 +432,28 @@ def _patch_overlay(intel, overlay: po.PrOverlay):
         return overlay
 
     return patch.object(intel, "_pr_overlay", fake)
+
+
+async def test_impact_counts_the_declined_calls_of_a_replaced_file_in_its_sent_text(intel) -> None:
+    from server.code.api.models_symbol import CodeImpactInput
+
+    class Declines(_Repo):
+        async def call_misses_for_names(self, org, ns, names):
+            assert "old" in names
+            return {"old": {"ambiguous": 3, "unresolved": 1}}
+
+        async def call_misses_in_paths(self, org, ns, names, paths):
+            assert "old" in names and paths == {"src/A.cpp"}
+            return Counter(ambiguous=3)
+
+    path = "src/A.cpp"
+    sites = tuple(po.CallSite("DB::A::fresh", n, 55, n, "ambiguous", 2) for n in ("old", "other"))
+    ov = replace(OVERLAY, replaced=frozenset({path}), misses={path: sites})
+    with patch.object(intel, "CodeRepo", return_value=Declines()), _patch_overlay(intel, ov):
+        out = await intel.handle_code_impact(CodeImpactInput(org=ORG, namespace=NS, pr_number=77))
+    assert (out.ambiguous_calls, out.unresolved_calls) == (1, 1)
+    # the compiler tier covers the file, and never read the text the pull request sends
+    assert out.causes[:3] == ["unresolved_calls", "ambiguous_calls", "treesitter_only_files"]
 
 
 async def test_impact_with_pr_number_seeds_added_functions_and_counts_pr_call_sites(intel) -> None:
@@ -970,13 +993,13 @@ async def test_ingest_fetches_only_open_pr_heads_the_mirror_lacks(monkeypatch) -
 
     sent: list[list[int]] = []
 
-    async def remote(git_dir, remote, *, token="", proxy_identity=""):
+    async def remote(git_dir, remote, *, token="", proxy_identity="", by_path=False):
         return {5: "5" * 40, 4: "4" * 40, 3: "3" * 40, 2: "2" * 40}
 
     async def local(git_dir):
         return {5: "5" * 40}  # 5 is current; 4, 3, 2 are behind; the batch takes two
 
-    async def fetch(git_dir, remote, numbers, *, token="", proxy_identity=""):
+    async def fetch(git_dir, remote, numbers, *, token="", proxy_identity="", by_path=False):
         sent.append(list(numbers))
         return len(numbers)
 
@@ -1065,7 +1088,8 @@ async def test_pr_history_fills_heads_from_the_mirror_and_carries_them_forward(
             written.append(new_rows)
 
         async def pr_heads_by_number(self, org, ns, numbers):
-            return {8: {"head_sha": HEAD, "base_sha": BASE, "files": ["src/B.cpp"]}}
+            head = {"head_sha": HEAD, "base_sha": BASE, "files": ["src/B.cpp"]}
+            return {8: {**head, "opened_at": OPENED}}
 
     async def local(git_dir):
         return {7: "7" * 40, 8: HEAD}
@@ -1108,7 +1132,8 @@ async def test_pr_history_fills_heads_from_the_mirror_and_carries_them_forward(
     )
     assert row["is_pr"] is True and row["title"] == "seven" and row["state"] == "open"
     # the items sync carries a fill forward instead of blanking it
-    carried = await w._carried_heads(_R(), ORG, NS, [7, 8])
+    items = [SimpleNamespace(number=n, is_pr=True, opened_at=OPENED) for n in (7, 8)]
+    carried = await w._carried_heads(_R(), ORG, NS, items)
     assert w._head_cols(carried.get(8)) == {
         "head_sha": HEAD,
         "base_sha": BASE,

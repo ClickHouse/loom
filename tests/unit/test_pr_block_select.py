@@ -6,9 +6,13 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
+from itertools import product
+
+import pytest
 
 from server.memory.domain import pr_block as pb
 from server.memory.domain.pr_block_select import (
+    SHOWABLE_SQL,
     Candidate,
     Departed,
     KeyRowFacts,
@@ -21,6 +25,7 @@ from server.memory.domain.pr_block_select import (
     served_privacy,
     writer_row,
 )
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 T0 = datetime(2026, 3, 2, 9, 0)
 A, B, C = 41, 42, 43
@@ -302,3 +307,33 @@ def test_a_private_decision_counts_in_the_block_of_its_pr_only() -> None:
     b = _select([replace(mine, in_block=True)], pr=B, found=found, **args)  # type: ignore[arg-type]
     assert [d.why for d in b.removed] == ["private"] and len(b.withheld) == 1
     assert b.elsewhere_count == 0
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_showable_sql_matches_private_reason() -> None:
+    """`SHOWABLE_SQL` holds on exactly the `loom.memory` rows `private_reason` passes: team
+    scope ('' read as '-'), no scope tag, sensitivity neither medium nor high."""
+    people = ["-", "", "u1"]
+    sessions = ["-", "", "s1"]
+    tag_sets = [[], ["scope:session"], ["scope:branch"], ["scope:person"], ["decision", "x"]]
+    levels = ["low", "medium", "high", ""]
+    rows = [
+        _facts(memory_key=f"k{n}", user_id=u, session_id=s, tags=tuple(t), sensitivity=v)
+        for n, (u, s, t, v) in enumerate(product(people, sessions, tag_sets, levels))
+    ]
+
+    def literal(r: KeyRowFacts) -> str:
+        tags = "[" + ", ".join(f"'{t}'" for t in r.tags) + "]"
+        return f"('{r.memory_key}', '{r.user_id}', '{r.session_id}', {tags}, '{r.sensitivity}')"
+
+    insert = (
+        "INSERT INTO loom.memory (memory_key, user_id, session_id, tags, sensitivity) VALUES "
+        + ", ".join(literal(r) for r in rows)
+    )
+    got = run(
+        [ddl("memory"), insert],
+        f"SELECT memory_key, {SHOWABLE_SQL} AS shown FROM loom.memory",
+    )
+    assert {r["memory_key"]: bool(r["shown"]) for r in got} == {
+        r.memory_key: private_reason(r) is None for r in rows
+    }

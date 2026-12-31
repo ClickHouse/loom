@@ -9,7 +9,7 @@ goes through; lower is 409 GRANT_WOULD_DOWNGRADE unless `replace=true`.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -154,7 +154,10 @@ async def test_insert_mirrors_every_grant_column(monkeypatch: pytest.MonkeyPatch
         "granted_at",
         "granted_by",
         "revoked_at",
+        "expires_at",
+        "reason",
         "version",
+        "field_classes",
     }
 
 
@@ -426,7 +429,7 @@ async def test_the_only_admin_under_two_spellings_is_refused_before_any_write(
     monkeypatch.setattr(grants_repo, "find_any_grant", _find_any)
     monkeypatch.setattr(grants_repo, "insert_row", _insert)
     _admins(monkeypatch, admins)
-    with pytest.raises(PreconditionFailedError, match="only admin"):
+    with pytest.raises(PreconditionFailedError, match="whose grant does not expire"):
         await grants_mod.handle_grants_revoke(
             GrantsRevokeInput(org="o", namespace="ns", subject="dave")
         )
@@ -434,11 +437,155 @@ async def test_the_only_admin_under_two_spellings_is_refused_before_any_write(
 
 
 @pytest.mark.asyncio
-async def test_the_last_admin_is_not_lowered(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("ends", "refusal"), [(False, "whose grant does not expire"), (True, "is the only admin")]
+)
+async def test_the_last_admin_is_not_lowered(
+    monkeypatch: pytest.MonkeyPatch, ends: bool, refusal: str
+) -> None:
+    # The only admin is refused whether or not their grant has an expiry.
     from server.core.errors import PreconditionFailedError
 
-    inserted, _ = _wire(monkeypatch, _row("admin"))
+    later = datetime.now(UTC).replace(tzinfo=None) + timedelta(days=365)
+    inserted, _ = _wire(monkeypatch, _row("admin", expires_at=later if ends else None))
     _admins(monkeypatch, 1)
-    with pytest.raises(PreconditionFailedError, match="only admin"):
+    with pytest.raises(PreconditionFailedError, match=refusal):
         await grants_mod.handle_grants_create(_create("viewer", replace=True))
     assert inserted == []
+
+
+def _grants_only(most: str = "viewer") -> Any:
+    from server.auth.bot_flags import BotFlags
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+
+    return AuthInfo(
+        subject="sa:granter",
+        org="o",
+        namespaces=("ns",),
+        roles=(),
+        ns_roles=(("ns", "admin"),),
+        is_service_account=True,
+        bot_flags=BotFlags(grants_only=True, grants_only_max_role=Role[most.upper()]),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", ["admin", "writer"])
+async def test_a_grants_only_bot_writes_over_no_wider_grant(
+    monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    """Fails when a grants-only bot's `replace=true` lowers a grant above its maximum, the
+    owner's admin grant included: the row is checked as the write reads it, under the
+    grant's claim, so a concurrent raise cannot slip past an earlier read."""
+    from server.auth.bot_flags import GrantsOnlyRefused
+    from server.auth.context import set_current_auth
+
+    inserted, looked_up = _wire(monkeypatch, _row(held))
+    taken: list[str] = []
+
+    async def _taking_admin(input: Any, subject: str, *_: Any, **__: Any) -> None:
+        taken.append(subject)  # would take the admin off the repository's other branches
+
+    monkeypatch.setattr(grants_mod, "_taking_admin", _taking_admin)
+    set_current_auth(_grants_only())
+    try:
+        with pytest.raises(GrantsOnlyRefused, match=f"the grant is {held}"):
+            await grants_mod.handle_grants_create(_create("viewer", replace=True))
+    finally:
+        set_current_auth(None)
+    assert looked_up and set(looked_up) == {("o", "ns", "alice")}
+    assert inserted == [] and taken == []
+
+
+@pytest.mark.asyncio
+async def test_a_grants_only_bot_grants_a_person_within_its_maximum(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth.bot_flags import GrantsOnlyRefused
+    from server.auth.context import set_current_auth
+
+    inserted, _ = _wire(monkeypatch, None)
+    set_current_auth(_grants_only("writer"))
+    try:
+        await grants_mod.handle_grants_create(_create("writer"))
+        with pytest.raises(GrantsOnlyRefused, match="at most writer"):
+            await grants_mod.handle_grants_create(_create("admin"))
+        group = GrantsCreateInput(org="o", namespace="ns", subject="group:eng", role="viewer")
+        with pytest.raises(GrantsOnlyRefused, match="for persons only"):
+            await grants_mod.handle_grants_create(group)
+    finally:
+        set_current_auth(None)
+    assert [r["role"] for r in inserted] == ["writer"]
+
+
+@pytest.mark.asyncio
+async def test_a_grants_only_bot_revokes_no_wider_grant(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a grants-only bot revokes a grant above its maximum, such as the
+    repository owner's admin grant."""
+    from server.auth.bot_flags import GrantsOnlyRefused
+    from server.auth.context import set_current_auth
+    from server.identity.api.models_grants import GrantsRevokeInput
+
+    inserted: list[dict[str, Any]] = []
+
+    async def _verified(org: str, subject: str, ch: Any) -> list[str]:
+        return [subject]
+
+    async def _find_any(org: str, ns: str, sub: str, **_: Any) -> GrantState | None:
+        return GrantState.from_row(_row("admin"))
+
+    async def _insert(row: dict[str, Any], **_: Any) -> None:
+        inserted.append(row)
+
+    monkeypatch.setattr("server.auth.aliases.read_aliases", _verified)
+    monkeypatch.setattr(grants_repo, "find_any_grant", _find_any)
+    monkeypatch.setattr(grants_repo, "insert_row", _insert)
+    set_current_auth(_grants_only())
+    try:
+        with pytest.raises(GrantsOnlyRefused, match="the grant is admin"):
+            await grants_mod.handle_grants_revoke(
+                GrantsRevokeInput(org="o", namespace="ns", subject="alice")
+            )
+    finally:
+        set_current_auth(None)
+    assert inserted == []
+
+
+@pytest.mark.asyncio
+async def test_a_grants_only_revoke_of_a_grant_raised_to_admin_meanwhile_takes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a grants-only bot's revoke, which read a viewer grant before any claim,
+    finds it raised to admin under the grant's claim and goes on to take the admin off the
+    repository's other branches before the refusal."""
+    from server.auth.bot_flags import GrantsOnlyRefused
+    from server.auth.context import set_current_auth
+    from server.identity.api.models_grants import GrantsRevokeInput
+
+    reads = iter(["viewer", "admin"])
+    inserted: list[dict[str, Any]] = []
+    taken: list[str] = []
+
+    async def _find_any(org: str, ns: str, sub: str, **_: Any) -> GrantState | None:
+        return GrantState.from_row(_row(next(reads)))
+
+    async def _insert(row: dict[str, Any], **_: Any) -> None:
+        inserted.append(row)
+
+    async def _taking_admin(input: Any, subject: str, *_: Any, **__: Any) -> None:
+        taken.append(subject)  # would take the admin off the repository's other branches
+
+    monkeypatch.setattr(grants_repo, "find_any_grant", _find_any)
+    monkeypatch.setattr(grants_repo, "insert_row", _insert)
+    monkeypatch.setattr(grants_mod, "_taking_admin", _taking_admin)
+    set_current_auth(_grants_only())
+    try:
+        with pytest.raises(GrantsOnlyRefused, match="the grant is admin"):
+            await grants_mod.handle_grants_revoke(
+                GrantsRevokeInput(org="o", namespace="ns", subject="alice")
+            )
+    finally:
+        set_current_auth(None)
+    assert next(reads, None) is None  # the claimed read was the one refused
+    assert inserted == [] and taken == []

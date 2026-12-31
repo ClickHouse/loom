@@ -6,6 +6,10 @@ export interface ChoiceOption<V extends string> {
   label: string;
   hint?: string;
   disabled?: boolean;
+  /** Why the option cannot be picked now: it stays focusable, `aria-disabled` and
+   *  described by this reason in place of its hint (the disabled-with-a-reason pattern),
+   *  and picking it changes nothing. */
+  unavailable?: string;
 }
 
 export interface ChoiceGroupProps<V extends string> {
@@ -16,6 +20,8 @@ export interface ChoiceGroupProps<V extends string> {
   disabled?: boolean;
   inline?: boolean;
   error?: ReactNode;
+  /** A fixed line under the group that describes it (`aria-describedby`); no tooltip. */
+  description?: string;
 }
 
 /**
@@ -32,15 +38,18 @@ export function ChoiceGroup<V extends string>({
   disabled,
   inline = false,
   error,
+  description,
 }: ChoiceGroupProps<V>) {
   const labelId = useId();
   const errorId = useId();
-  return (
+  const descriptionId = useId();
+  const describedBy = [error ? errorId : "", description ? descriptionId : ""].filter(Boolean).join(" ");
+  const group = (
     <RadioGroup
       value={value}
       onValueChange={(v) => {
         const next = options.find((o) => o.value === v);
-        if (next) onChange(next.value);
+        if (next && !next.unavailable) onChange(next.value);
       }}
       disabled={disabled}
       inline={inline}
@@ -48,27 +57,44 @@ export function ChoiceGroup<V extends string>({
       label={<span id={labelId}>{label}</span>}
       aria-labelledby={labelId}
       aria-invalid={error ? true : undefined}
-      aria-describedby={error ? errorId : undefined}
+      aria-describedby={describedBy || undefined}
     >
       {options.map((o) => (
         <Choice key={o.value} option={o} />
       ))}
     </RadioGroup>
   );
+  // One tree with or without a description, so a description that comes or goes (a switch
+  // of scope) keeps the radios, and the focus in one, mounted. With none, the wrapper is a
+  // full-width block, the box the group's own root draws, so a parent's spacing and flex
+  // sizing apply to it.
+  return (
+    <div className={description ? "min-w-0" : "w-full"}>
+      {group}
+      {description && (
+        <p id={descriptionId} className="mt-1 text-xs text-text-muted">
+          {description}
+        </p>
+      )}
+    </div>
+  );
 }
 
 function Choice<V extends string>({ option }: { option: ChoiceOption<V> }) {
   const ref = useRef<HTMLDivElement>(null);
   const hintId = useId();
-  const { hint } = option;
+  const { unavailable } = option;
+  const hint = unavailable || option.hint;
   // Click UI's Item spreads extra props onto its wrapper, not the radio, so the
-  // description is set on the radio itself.
+  // description and the unavailable state are set on the radio itself.
   useEffect(() => {
     const radio = ref.current?.querySelector('[role="radio"]');
     if (!radio) return;
     if (hint) radio.setAttribute("aria-describedby", hintId);
     else radio.removeAttribute("aria-describedby");
-  }, [hint, hintId]);
+    if (unavailable) radio.setAttribute("aria-disabled", "true");
+    else radio.removeAttribute("aria-disabled");
+  }, [hint, hintId, unavailable]);
   return (
     <div ref={ref}>
       <RadioGroup.Item value={option.value} label={option.label} disabled={option.disabled} />

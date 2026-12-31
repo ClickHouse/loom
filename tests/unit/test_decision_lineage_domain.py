@@ -6,13 +6,14 @@ from __future__ import annotations
 
 import inspect
 import json
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.erasure.store.steps_lineage import version_at
 from server.knowledge.domain.discussion import discussion_kind
 from server.memory.app.decision_lineage import frozen_by
 from server.memory.domain import lineage
@@ -52,7 +53,7 @@ from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG
     ],
 )
 def test_origin_and_item_type(md: dict[str, Any], origin: str, item_type: str) -> None:
-    assert (lineage.origin_of(md), lineage.item_type_of(md)) == (origin, item_type)
+    assert (lineage.origin_of(md, widened=False), lineage.item_type_of(md)) == (origin, item_type)
 
 
 @pytest.mark.parametrize(
@@ -66,7 +67,7 @@ def test_origin_and_item_type(md: dict[str, Any], origin: str, item_type: str) -
     ],
 )
 def test_the_origin_is_the_discussion_kind_else_document(md: dict[str, Any]) -> None:
-    assert lineage.origin_of(md) == (discussion_kind(md) or "document")
+    assert lineage.origin_of(md, widened=False) == (discussion_kind(md) or "document")
 
 
 def test_the_origin_delegates_to_the_one_discussion_test() -> None:
@@ -170,9 +171,13 @@ EXTRACTOR = "worker:knowledge-source-sync"
         (_row(), _E("m2", "restored"), EXTRACTOR, "restored"),
         # an earlier incarnation's edge says nothing of this row
         (_row(), _E("m1", "restored"), EXTRACTOR, ""),
+        # an author not found judges every reason but "edited"
+        (_row(pinned=True), None, None, "pinned"),
+        (_row(tags=["decision", OUTCOME_KNOWN_TAG]), None, None, "outcome"),
+        (_row(), None, None, ""),
     ],
 )
-def test_the_frozen_rule_in_order(row: Any, edge: Any, author: str, reason: str) -> None:
+def test_the_frozen_rule_in_order(row: Any, edge: Any, author: str | None, reason: str) -> None:
     assert frozen_by(row, edge, content_author=author) == reason
 
 
@@ -252,3 +257,108 @@ def test_check_flags_round_trip_and_read_defaults() -> None:
     (bare,) = lineage.flags_from_json('[{"text": "x"}]')
     assert bare.char_start == 0 and bare.quote_index is None
     assert lineage.flags_from_json("{}") == ()
+
+
+def test_pr_citation_round_trip() -> None:
+    cited = lineage.pr_citation("github.com/a/b", 7)
+    assert cited == "pr:github.com/a/b#7"
+    assert lineage.parse_pr_citation(cited) == lineage.PrCitation("github.com/a/b", 7)
+    assert lineage.parse_pr_citation("pr:git.example.org/team/sub/repo#12") == (
+        lineage.PrCitation("git.example.org/team/sub/repo", 12)
+    )
+    for other in (
+        "pr:a/b#7",
+        "pr:github.com/a/b#0",
+        "pr:github.com//b#7",
+        "pr:github.com/a/b#",
+        "pr:github.com/a/b#-1",
+        "pr:github.com/a/b#٣",
+        f"pr:github.com/a/b#{2**31}",
+        "pr:github.com/a/b#" + "9" * 5000,
+        "knowledge:x/y#z",
+    ):
+        assert lineage.parse_pr_citation(other) is None, other
+    # A PR citation is no knowledge citation: the cascade's backfill never meets one.
+    assert lineage.parse_citation(cited) is None
+
+
+def test_pr_metadata_reads_origin_document() -> None:
+    md = {"source_kind": "pr", "source_item_type": "pr_description"}
+    assert lineage.origin_of(md, widened=True) == "document"
+    assert lineage.item_type_of(md) == "pr_description"
+
+
+def test_read_back_never_freezes_its_own_rows() -> None:
+    assert lineage.PR_DECISIONS_ACTOR in lineage.EXTRACTOR_ACTORS
+
+
+@dataclass(frozen=True)
+class _Edge:
+    memory_id: str
+    state: str = "live"
+
+
+def test_a_principals_delete_is_a_tombstone_of_the_live_edges_row_by_no_cascade() -> None:
+    edge = _Edge("m1")
+    assert lineage.deleted_by_principal(edge, "m1", True, "")
+    assert lineage.deleted_by_principal(edge, "m1", True, "memory.delete_version:4")
+    assert lineage.deleted_by_principal(edge, "m1", True, "memory.withdraw_version:4")
+    assert not lineage.deleted_by_principal(edge, "m1", False, "")  # standing
+    assert not lineage.deleted_by_principal(edge, "m2", True, "")  # another row's tombstone
+    assert not lineage.deleted_by_principal(edge, "m1", True, "decision_cascade:deleted")
+    assert not lineage.deleted_by_principal(edge, "m1", True, "decision_cascade:privacy:erasure")
+    for state in ("retired", "kept", "refused"):
+        assert not lineage.deleted_by_principal(_Edge("m1", state), "m1", True, ""), state
+
+
+def test_a_pr_address_has_the_citation_shape() -> None:
+    assert lineage.is_pr_address(lineage.pr_citation("github.com/a/b", 7))
+    assert not lineage.is_pr_address("design/pr.md")
+    # The prefix alone is no PR: such an address reads gone when its document is.
+    for other in ("pr:notes.md", "pr:a/b/c#07", "pr:a/b/c#d#7", "pr:a/b/c#7\n"):
+        assert not lineage.is_pr_address(other), other
+    # Past PR_NUMBER_MAX it is still an address, which no citation is.
+    assert lineage.is_pr_address(f"pr:github.com/a/b#{2**31}")
+
+
+def test_an_edges_first_write_is_the_time_its_version_was_drawn() -> None:
+    """Fails when an edge's first write moves with a state change, which moves its
+    `changed_at` and raises its version by one, or is not the time its first writer's
+    clock read (`steps_lineage.version_at`, the version a time is drawn as, which
+    `first_written_at` inverts): the governance pass judges an edge the decision cascade's
+    backfill wrote by it (`rolling.stamp_at`), so a backfill edge from before mining was
+    turned on that the cascade released since would wait for a range no copy of its
+    decision holds."""
+    at = datetime(2026, 12, 1, 12, 0, 0, 123456, tzinfo=UTC)
+    drawn = version_at(at)
+    edge = lineage.LineageEdge(
+        org="acme",
+        key=("docs", "loom-decisions", "-", "-", "decision:a"),
+        doc_namespace="docs",
+        source_uri="https://example.com/a",
+        memory_id="00000000-0000-0000-0000-0000000000a1",
+        section="",
+        doc_revision=0,
+        origin="document",
+        item_type="other_document",
+        item_time=None,
+        quotes=(),
+        outcome_quote_sha256="",
+        check_flags=(),
+        state="kept",
+        cause="unknown",
+        kept_by="pinned",
+        pass_id="",
+        changed_at=at,
+        version=drawn,
+    )
+    released = replace(
+        edge,
+        state="live",
+        cause="",
+        kept_by="",
+        changed_at=at + timedelta(days=3),
+        version=drawn + 1,
+    )
+    assert edge.first_written_at == released.first_written_at == at
+    assert replace(edge, version=0).first_written_at is None

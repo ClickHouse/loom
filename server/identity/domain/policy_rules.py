@@ -53,7 +53,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
-from server.core.event_source import ALL_EVENTS
+from server.core.event_source import ALL_EVENTS, ARGS_WITHHELD
 
 log = logging.getLogger(__name__)
 
@@ -327,6 +327,16 @@ class CallContext:
     # Verified token subject ('' when auth is off). Breadth pins exposures by
     # actor and their coarse event participation by subject.
     actor: str = ""
+    # The agent, user and session a breadth leaf keyed by one of them pins, where they
+    # are not the three above: the exposure rows of a call carry the agent of the
+    # call's validated input (where the call names none, the op's own default or the
+    # one the transport fills in) and the user and session of the read its handler
+    # makes, and the three above are the labels the ledger row of the call is filed
+    # under (`ledger_identity`). The leaf counts the exposure rows under these, the
+    # user and the session without the white space around them and an empty one of the
+    # three as `-` (`compile_breadth`), and reads the marked calls recorded under the
+    # label it counts and under the three above.
+    exposed_as: tuple[str, str, str] | None = None
 
     def key_clause(self, key: KeyKind) -> tuple[str, dict[str, Any]]:
         """The pin: which slice of the trace this leaf may see."""
@@ -364,6 +374,9 @@ class CompiledLeaf:
     params: dict[str, Any]
     kind: str  # formerly | count_within | not_since | breadth_within
     unresolved: bool = False
+    # The statement counts the rows in the window whose arguments are withheld
+    # (`withheld`), which a leaf that compares arguments cannot match or rule out.
+    withheld: bool = False
 
 
 class RuleCompileError(ValueError):
@@ -378,7 +391,15 @@ def _resolve_arg(template: str, ctx: CallContext) -> str | None:
 
 
 def compile_leaf(leaf: Formerly | CountWithin | NotSince, ctx: CallContext) -> CompiledLeaf:
-    """Read coarse participation and ordinary predicates in one pinned statement."""
+    """Read coarse participation and ordinary predicates in one pinned statement. A leaf
+    that compares arguments (`args_equal`) also counts the rows in its window whose
+    arguments are withheld (`ARGS_WITHHELD`), that meet its `success` condition, that its
+    predicates did not match and that lack one of the arguments it compares, as
+    `withheld`: each may be a row it asks for, so the leaf's verdict is unknown unless no
+    number of them could change it (`history_policy`). A withheld row keeps its closed
+    labels, such as `hook_event`, and one that keeps every compared argument is judged by
+    them. One whose reference is unresolved is false whatever the rows hold, and reads
+    coarse participation alone."""
     key_clause, params = ctx.key_clause(leaf.key)
     params["p_secs"] = window_seconds(leaf.within)
     now = ctx.now_clause(params)
@@ -403,6 +424,20 @@ def compile_leaf(leaf: Formerly | CountWithin | NotSince, ctx: CallContext) -> C
         params[f"p_ak{i}"] = key
         params[f"p_av{i}"] = value
     ordinary = " AND ".join(predicates)
+    withheld = bool(leaf.args_equal) and not unresolved
+    counted = ""
+    if withheld:
+        # A withheld row that keeps every compared argument is judged by them as `n` judges
+        # it: only one that the predicates did not match and that lacks one of them may
+        # still be a row the leaf asks for.
+        params["p_withheld"] = ARGS_WITHHELD
+        lacks = " OR ".join(
+            f"NOT mapContains(args, {{p_ak{i}:String}})" for i in range(len(leaf.args_equal))
+        )
+        marked = f"args[{{p_withheld:String}}] = 'true' AND NOT ({ordinary}) AND ({lacks})"
+        if leaf.success is not None:
+            marked += " AND success = {p_success:Bool}"
+        counted = f", countIf({marked}) AS withheld"
     if isinstance(leaf, NotSince):
         params["p_left"] = list(leaf.operation)
         params["p_anchor"] = list(leaf.anchor)
@@ -413,24 +448,47 @@ def compile_leaf(leaf: Formerly | CountWithin | NotSince, ctx: CallContext) -> C
             "SELECT max(mirror_marked) AS protected_history, "
             f"maxOrNullIf(ts, ({ordinary}) AND operation IN {{p_anchor:Array(String)}})"
             " AS anchor_ts, "
-            f"maxOrNullIf(ts, ({ordinary}) AND operation IN {{p_left:Array(String)}}) AS left_ts "
-            f"FROM {ALL_EVENTS} WHERE " + " AND ".join(where)
+            f"maxOrNullIf(ts, ({ordinary}) AND operation IN {{p_left:Array(String)}}) AS left_ts"
+            f"{counted} FROM {ALL_EVENTS} WHERE " + " AND ".join(where)
         )
-        return CompiledLeaf(sql=sql, params=params, kind="not_since", unresolved=unresolved)
+        return CompiledLeaf(
+            sql=sql, params=params, kind="not_since", unresolved=unresolved, withheld=withheld
+        )
     params["p_ops"] = list(leaf.operation)
     where.append("operation IN {p_ops:Array(String)}")
     sql = (
-        f"SELECT max(mirror_marked) AS protected_history, countIf({ordinary}) AS n "
+        f"SELECT max(mirror_marked) AS protected_history, countIf({ordinary}) AS n{counted} "
         f"FROM {ALL_EVENTS} WHERE " + " AND ".join(where)
     )
-    return CompiledLeaf(sql=sql, params=params, kind=leaf.op, unresolved=unresolved)
+    return CompiledLeaf(
+        sql=sql, params=params, kind=leaf.op, unresolved=unresolved, withheld=withheld
+    )
 
 
 EXPOSURES_TABLE = "loom.memory_exposures"
 
 
+# A breadth leaf keyed by agent, user or session: the column both reads pin, the
+# parameter of the exposure read, and the label's place in a context's three.
+_BREADTH_PINS = {
+    "agent": ("agent", "p_agent", 0),
+    "user": ("user_id", "p_user", 1),
+    "session": ("session_id", "p_session", 2),
+}
+
+
 def compile_breadth(leaf: BreadthWithin, ctx: CallContext) -> CompiledLeaf | None:
-    """Read ordinary exposures and coarse marked participation under the same pin."""
+    """Count ordinary exposures and read coarse marked participation in one statement.
+    A leaf keyed by actor pins both reads to the token's subject. A leaf keyed by agent,
+    user or session pins the count to the label the exposure rows carry: that of
+    `ctx.exposed_as`, else the context's own, for user and session without the white
+    space around it, and `-` for an empty one of any of the three, as the row builder
+    files it (`exposure_ledger.build_row`). The rows of a call carry the agent of the
+    call's validated input, whatever agent its handler hands the read it makes
+    (`exposure_ledger.record_exposure`). It pins the marker to that label and the one
+    the ledger row of the call is filed under (`ledger_identity`): a marked read's
+    exposure rows name none of what it read in a mirror, and a read that served no
+    other key files none, so its ledger row may alone carry a label."""
     params: dict[str, Any] = {
         "p_org": ctx.org,
         "p_ns": ctx.namespace,
@@ -449,15 +507,18 @@ def compile_breadth(leaf: BreadthWithin, ctx: CallContext) -> CompiledLeaf | Non
         pin = "actor = {p_actor:String}"
         history_pin = "subject = {p_actor:String}"
         params["p_actor"] = ctx.actor
-    elif leaf.key == "agent":
-        pin = history_pin = "agent = {p_agent:String}"
-        params["p_agent"] = ctx.agent
-    elif leaf.key == "session":
-        pin = history_pin = "session_id = {p_session:String}"
-        params["p_session"] = ctx.session_id
     else:
-        pin = history_pin = "user_id = {p_user:String}"
-        params["p_user"] = ctx.user_id
+        column, parameter, at = _BREADTH_PINS[leaf.key]
+        filed = (ctx.agent, ctx.user_id, ctx.session_id)
+        exposed = (ctx.exposed_as or filed)[at]
+        if leaf.key in ("user", "session"):
+            exposed = exposed.strip()
+        # The row builder files `-` for an empty label of any of the three.
+        exposed = exposed or "-"
+        pin = f"{column} = {{{parameter}:String}}"
+        history_pin = f"{column} IN {{p_recorded:Array(String)}}"
+        params[parameter] = exposed
+        params["p_recorded"] = sorted({exposed, filed[at]})
     if leaf.operation:
         common.append("operation IN {p_ops:Array(String)}")
         params["p_ops"] = list(leaf.operation)

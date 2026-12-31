@@ -37,9 +37,11 @@ import httpx
 import pytest
 from loom import cli_curator
 
+from server.core import pg
 from server.memory.app.curator_opinions import hash_prefix
 from server.memory.domain import curator as codes
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
+from server.memory.store import pg_learnings
 from server.settings import settings
 from server.settings.catalog import OP_BUDGETS_P99_MS
 from server.tasks.domain.session_runs import (
@@ -50,11 +52,14 @@ from server.tasks.domain.session_runs import (
     pass_run_id,
     request_run_id,
 )
+from tests.integration import _in_process, _knowledge_reports
 from tests.integration._eventually import eventually
 from tests.integration._resources import past_rate_limit, unique_org
-from tests.integration.test_curator_draft_candidate import _seed
+from tests.integration.test_curator_draft_candidate import _seed_async
 
 pytestmark = pytest.mark.asyncio
+
+OWNER = "curator-admin"
 
 NO_PROPOSALS = {
     "pending": 0,
@@ -72,6 +77,7 @@ NO_PROPOSALS = {
     "rejected_7d": 0,
     "accepted_30d": 0,
     "rejected_30d": 0,
+    "decided_unavailable": "",
     "overridden_30d": 0,
     "overridden_since": None,
     "overridden_unavailable": "",
@@ -88,6 +94,7 @@ NO_REPORTS: dict[str, Any] = {
     "missing": 0,
     "incorrect": 0,
     "outdated": 0,
+    "remove": 0,
     "oldest_at": None,
     "documents": [],
     "not_listed": 0,
@@ -143,8 +150,8 @@ class _Namespace:
         self.org, self.ns = unique_org("curator"), f"cur-{uuid.uuid4().hex[:6]}"
         self.scope = {"org": self.org, "namespace": self.ns}
         self._mint = mint_test_token
-        self.admin = self.token("admin")
-        self.writer = self.token("writer")
+        self.admin = self.token("admin", subject=OWNER, is_service_account=False)
+        self.writer = self.token("writer", is_service_account=False)
 
     def token(self, role: str, *, namespace: str = "", **claims: Any) -> str:
         return self._mint(
@@ -312,7 +319,7 @@ async def test_status_needs_admin_and_a_whole_namespace_scope(space: _Namespace)
 
 
 async def test_proposal_counts_follow_the_queue(space: _Namespace) -> None:
-    await space.call("namespace.register", {"owner_email": "owner@example.com"})
+    await space.call("namespace.register", {"owner_email": OWNER})
     await space.remember("standing-fact", "Invoices go out on the first of the month.")
     for key in ("lesson-a", "lesson-b"):
         filed = await space.remember(key, f"A lesson a run drew, filed as {key}.", proposed=True)
@@ -425,7 +432,7 @@ async def test_a_harmed_fact_is_flagged_and_its_apply_runs(
     assert code == 0, printed.err
     assert printed.out.split("\n") == [
         # The state leads: this namespace set no curator mode.
-        "curator: off; no scheduled pass reads this namespace, and the findings are computed on every call",
+        "curator: off; scheduled reviews are off, and the findings are computed on every call",
         "proposals: 0 pending, oldest 0 days; 0 filed and 0 decided in the last 7 days",
         # No decision in 30 days, and no stored opinion a decision could go against.
         "  decided: 0 accepted, 0 rejected in the last 7 days; 0 accepted, 0 rejected in the last 30 days",
@@ -601,7 +608,7 @@ async def test_a_fact_with_a_stale_link_or_the_source_changed_tag_is_stale(
 async def test_a_fact_served_on_three_days_is_a_pin_candidate_and_its_apply_pins_it(
     space: _Namespace, ch_client: Any
 ) -> None:
-    await space.call("namespace.register", {"owner_email": "owner@example.com"})
+    await space.call("namespace.register", {"owner_email": OWNER})
     often = await space.remember("deploy-checklist", "Run the smoke test before every deploy.")
     twice = await space.remember("lunch-menu", "The canteen serves soup on Mondays.")
     pinned = await space.pin("on-call", "The on-call engineer carries the pager.")
@@ -759,6 +766,8 @@ async def test_a_day_candidate_on_a_key_several_rows_hold_has_null_readers(
     assert await space.pinnable() == [("editor", 3, None, None)]
     # The one row of the key that was served on three days, and not the other.
     section = (await space.status("pin"))["pin"]
+    (item,) = section["items"]
+    assert (item["agent"], item["user_id"], item["session_id"]) == ("bot", "ann", "-")
     assert [i["memory_id"] for i in section["items"]] == [served["memory_id"]]
 
 
@@ -933,6 +942,7 @@ async def test_a_report_on_a_shared_memory_is_flagged_until_it_is_resolved(
     listed = await flagged()
     (item,) = listed["items"]
     assert (item["memory_id"], item["memory_key"]) == (fact["memory_id"], key)
+    assert (item["agent"], item["user_id"], item["session_id"]) == ("bot", "-", "-")
     assert (item["code"], item["title"]) == ("problem_reported", "Reported incorrect or outdated")
     assert (item["count"], item["ref"]) == (1, report_id)
     assert item["apply"]["op"] == "memory.update_by_id"
@@ -944,7 +954,7 @@ async def test_a_report_on_a_shared_memory_is_flagged_until_it_is_resolved(
 
     # The same report in a second namespace of the org, and in a second org.
     elsewhere = {"namespace": f"{space.ns}-other"}
-    there = space.token("admin", namespace=elsewhere["namespace"])
+    there = space.token("admin", namespace=elsewhere["namespace"], is_service_account=False)
     await space.call(
         "memory.set", {**space.row(key), **elsewhere, "value": "14 days."}, token=there
     )
@@ -978,47 +988,48 @@ async def test_a_reported_document_is_listed_only_while_the_namespace_holds_it(
     space: _Namespace, ch_client: Any
 ) -> None:
     """Fails when a document the namespace holds, deleted or not, is not listed with its
-    open reports, or when the address of a mirrored copy or of a document the namespace
-    never held is in the answer or is not counted as not listed."""
+    open `incorrect` and `outdated` reports, or when the address of a mirrored copy or of a
+    document the namespace never held is in the answer or is not counted as not listed, or
+    when an open removal request is not counted apart from them."""
     held, never_held, mirrored = "wiki://runbook", "wiki://never-held", "drive://plan"
     await space.call("knowledge.add", {"source_uri": held, "content": "Restart the worker."})
     copy = f"acl-0123456789abcdef01234567/{uuid.uuid4()}"
     filed = datetime.now(UTC).replace(tzinfo=None)
-    ch_client.insert(
-        "loom.knowledge_reports",
-        [
-            [space.org, space.ns, report_id, 1, kind, "open", "document", address, at_copy]
-            + ["The steps changed.", reporter, filed + timedelta(seconds=n)]
+    await _knowledge_reports.insert(
+        ch_client,
+        *(
+            {
+                "org": space.org,
+                "namespace": space.ns,
+                "report_id": report_id,
+                "version": 1,
+                "kind": kind,
+                "state": "open",
+                "target_kind": "document",
+                "target_key": address,
+                "target_copy": at_copy,
+                "problem": "The steps changed.",
+                "reporter": reporter,
+                "created_at": filed + timedelta(seconds=n),
+            }
             for n, (report_id, kind, address, at_copy, reporter) in enumerate(
                 [
                     ("rep-own-1", "outdated", held, "", "human:ann"),
                     ("rep-own-2", "incorrect", held, "", "human:bea"),
                     ("rep-gone", "incorrect", never_held, "", "human:ann"),
                     ("rep-copy", "incorrect", mirrored, copy, "human:ann"),
+                    ("rep-remove", "remove", held, "", "human:cy"),
                 ]
             )
-        ],
-        column_names=[
-            "org",
-            "namespace",
-            "report_id",
-            "version",
-            "kind",
-            "state",
-            "target_kind",
-            "target_key",
-            "target_copy",
-            "problem",
-            "reporter",
-            "created_at",
-        ],
+        ),
     )
     for _ in range(2):
         flagged = (await space.status("flagged"))["flagged"]
         assert flagged["items"] == []
         reports = flagged["reports"]
         assert reports["documents"] == [{"source_uri": held, "count": 2, "ref": "rep-own-2"}]
-        assert (reports["incorrect"], reports["outdated"], reports["not_listed"]) == (3, 1, 2)
+        counts = {k: reports[k] for k in ("incorrect", "outdated", "remove", "not_listed")}
+        assert counts == {"incorrect": 3, "outdated": 1, "remove": 1, "not_listed": 2}
         served = str(flagged)
         assert not [
             kept for kept in (never_held, mirrored, copy, "steps changed") if kept in served
@@ -1117,7 +1128,7 @@ async def test_two_accepts_and_three_rejects_read_2_3_and_5(space: _Namespace) -
     """Fails when the answer does not read two accepted, three rejected and five
     decided over 7 days with the same two counts over 30, or when `loom curator status`
     does not print them."""
-    await space.call("namespace.register", {"owner_email": "owner@example.com"})
+    await space.call("namespace.register", {"owner_email": OWNER})
     hashes: dict[str, str] = {}
     for i in range(5):
         filed = await space.remember(
@@ -1367,9 +1378,9 @@ async def _drafts_read(space: _Namespace, want: tuple[int, int, int]) -> dict[st
     return await eventually(counted, max_wait=120.0, description=f"draft decisions {want}")
 
 
-def _draft(ch: Any, space: _Namespace, name: str) -> str:
+async def _draft(ch: Any, space: _Namespace, name: str) -> str:
     """One pending draft of the namespace, with a key and a text of its own."""
-    return _seed(
+    return await _seed_async(
         ch,
         space.org,
         space.ns,
@@ -1393,7 +1404,7 @@ async def test_one_accepted_one_rejected_and_one_rewritten_draft_read_1_1_and_1(
         ("opened", {"decision": "reject", "reason": "The handbook says otherwise."}),
         ("worn", {"decision": "rewrite", "value": REWRITE}),
     ):
-        done = await _review(space, alice, _draft(ch_client, space, name), **body)
+        done = await _review(space, alice, await _draft(ch_client, space, name), **body)
         assert done.status_code == 200, done.text
 
     answer = await _drafts_read(space, (1, 1, 1))
@@ -1415,12 +1426,12 @@ async def test_a_typed_reason_that_begins_rewritten_counts_as_rejected(
     as a rewrite, or when a reason that begins with the marker a rewrite stores is
     accepted by the review and changes a count."""
     alice = _person(space, "alice")
-    typed = _draft(ch_client, space, "boxed")
+    typed = await _draft(ch_client, space, "boxed")
     done = await _review(space, alice, typed, decision="reject", reason="rewritten by hand")
     assert done.status_code == 200, done.text
     assert (await _drafts_read(space, (0, 1, 0)))["drafts"]["open"] == 0
 
-    forged = _draft(ch_client, space, "opened")
+    forged = await _draft(ch_client, space, "opened")
     refused = await _review(
         space, alice, forged, decision="reject", reason=f"rewritten:{uuid.uuid4()}"
     )
@@ -1439,6 +1450,10 @@ _FACT_VERSION = (
     "SELECT max(version) FROM loom.memory_versions "
     "WHERE org = {org:String} AND namespace = {ns:String} AND memory_id = {id:UUID}"
 )
+_PG_FACT_VERSION = (
+    "SELECT max(version) FROM loom.memory_journal "
+    "WHERE org = $1 AND namespace = $2 AND memory_id = $3"
+)
 
 
 async def test_a_rewritten_draft_blanked_by_a_redaction_counts_as_rejected(
@@ -1447,7 +1462,7 @@ async def test_a_rewritten_draft_blanked_by_a_redaction_counts_as_rejected(
     """Fails when a rewritten draft whose reason a redaction of its fact blanked still
     reads as rewritten, or leaves the counts: without its reason it names no fact."""
     alice = _person(space, "alice")
-    cid = _draft(ch_client, space, "boxed")
+    cid = await _draft(ch_client, space, "boxed")
     done = await _review(space, alice, cid, decision="rewrite", value=REWRITE)
     assert done.status_code == 200, done.text
     memory_id = done.json()["memory_id"]
@@ -1455,9 +1470,14 @@ async def test_a_rewritten_draft_blanked_by_a_redaction_counts_as_rejected(
 
     # A redaction names a version that is no longer the live head.
     scope = {"org": space.org, "ns": space.ns}
-    ((version,),) = ch_client.query(
-        _FACT_VERSION, parameters={**scope, "id": memory_id}
-    ).result_rows
+    if pg.enabled():
+        async with _in_process.stores():
+            version = await pg.fetchval(_PG_FACT_VERSION, space.org, space.ns, uuid.UUID(memory_id))
+        assert version is not None
+    else:
+        ((version,),) = ch_client.query(
+            _FACT_VERSION, parameters={**scope, "id": memory_id}
+        ).result_rows
     await space.call(
         "memory.delete", {"agent": PASS_AGENT, "memory_key": "curator/gap/boxed"}, token=alice
     )
@@ -1470,7 +1490,13 @@ async def test_a_rewritten_draft_blanked_by_a_redaction_counts_as_rejected(
 
     # The scrub is a mutation the redaction does not wait for.
     await _drafts_read(space, (0, 1, 0))
-    ((reason,),) = ch_client.query(_DRAFT_REASON, parameters={**scope, "cid": cid}).result_rows
+    if pg.enabled():
+        async with _in_process.stores():
+            candidate = await pg_learnings.find_candidate(space.org, space.ns, cid)
+        assert candidate is not None
+        reason = candidate["decision_reason"]
+    else:
+        ((reason,),) = ch_client.query(_DRAFT_REASON, parameters={**scope, "cid": cid}).result_rows
     assert reason == ""
 
 
@@ -1539,7 +1565,13 @@ async def test_a_namespace_of_5_000_candidates_counts_only_curator_drafts(
         _decided_candidate(space, _CANDIDATES + n, CURATOR_DRAFT_KIND, status, reason)
         for n, (status, reason) in enumerate(decided)
     ]
-    ch_client.insert("loom.learnings_queue", rows, column_names=_DECIDED_COLUMNS)
+    if pg.enabled():
+        async with _in_process.stores():
+            async with pg.transaction() as conn:
+                for row in rows:
+                    await pg_learnings.upsert(conn, dict(zip(_DECIDED_COLUMNS, row, strict=True)))
+    else:
+        ch_client.insert("loom.learnings_queue", rows, column_names=_DECIDED_COLUMNS)
 
     took = []
     for _ in range(_TIMED_CALLS):

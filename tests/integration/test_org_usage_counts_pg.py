@@ -1,6 +1,8 @@
 """Each org's usage counters under the Postgres authority, on a Postgres database of the
 test's own (LOOM_PG_DSN): the counter statement's check, its spread over the shard rows,
-the knowledge head sites' deltas and the recount (server/core/usage_counts.py)."""
+the knowledge head sites' deltas, the recount (server/core/usage_counts.py), the counted
+usages and the orgs near a limit (server/core/org_quota.py), and a commit refused whole
+when its counters cannot be read."""
 
 from __future__ import annotations
 
@@ -11,10 +13,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.core import org_quota, pg, usage_counts
+from server.core import org_quota, pg, pg_cursors, usage_counts
 from server.core.errors import QuotaExceededError
+from server.knowledge.domain.sources import SYNC_STATE_COPY
 from server.settings import settings
 from tests.integration._pg_database import own_database
+from tests.integration._review_rule import rules_off
 
 pytestmark = pytest.mark.asyncio
 
@@ -29,8 +33,15 @@ async def dsn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
         monkeypatch.setattr(settings, "cell", "")
         monkeypatch.setattr(settings, "org_default_max_memories", 0)
         monkeypatch.setattr(settings, "org_default_max_documents", 0)
+        monkeypatch.setattr(pg_cursors, "_done", set())
         org_quota.reset()
         try:
+            await pg.execute(
+                "INSERT INTO loom.cursors (org, consumer, namespace, scope, value) "
+                "VALUES ('', $1, '', '', $2)",
+                SYNC_STATE_COPY,
+                pg_cursors.DONE,
+            )
             yield target
         finally:
             org_quota.reset()
@@ -225,13 +236,6 @@ async def test_the_recount_counts_the_live_heads_and_corrects_the_sum(dsn: str) 
     assert await usage_counts.due(3600, 10) == []  # counted within the interval
     [shard0] = [r for r in await _rows(dsn, "o") if r["shard"] == 0]
     assert shard0["counted_at"] is not None
-    # A head that owes ClickHouse nothing and is dropped: a live one leaves the count.
-    from server.knowledge.store import pg_documents
-
-    await pg_documents.drop_unbacked("o", "ns", "s0", 1)
-    await pg_documents.drop_unbacked("o", "ns", "s3", 1)  # a deleted one was not counted
-    assert await _sum("o", DOCUMENTS) == 2
-    assert await usage_counts.recount("o", DOCUMENTS, timeout_s=10) == 0
 
 
 async def test_the_knowledge_head_sites_apply_their_deltas(
@@ -271,7 +275,12 @@ async def test_the_knowledge_head_sites_apply_their_deltas(
     assert await _sum("o", DOCUMENTS) == 1
     assert await pg_documents.committed_revision("o", "ns", "c", "x") is None
     assert org_quota._state()["hints"] == [("o", DOCUMENTS)]
-    # An erasure takes the live source out of the count, not the deleted ones.
+    # The same commit by a write that retires a live source right after (a repository
+    # file under its repository's new id) is admitted at the limit, and counted.
+    with org_quota.retiring(1):
+        await _commit([_doc("c", 1)], {})
+    assert await _sum("o", DOCUMENTS) == 2
+    # An erasure takes the live sources out of the count, not the deleted ones.
     from server.erasure.store import steps_pg
 
     async def _no_clickhouse_documents(*_a: Any, **_k: Any) -> AsyncIterator[Any]:
@@ -281,6 +290,69 @@ async def test_the_knowledge_head_sites_apply_their_deltas(
     monkeypatch.setattr(steps_pg, "documents_in_clickhouse", _no_clickhouse_documents)
     monkeypatch.setattr(pg, "wait_out", AsyncMock())  # no publisher sends to ClickHouse here
     assert await steps_pg.delete_pg_knowledge_by_namespace("o", "ns") > 0
+    assert await _sum("o", DOCUMENTS) == 0
+
+
+async def test_the_counted_usages_and_the_orgs_near_a_limit_read_the_counted_orgs(
+    dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.identity.workers import org_usage_recount
+    from server.observability import metrics_gauges
+
+    monkeypatch.setattr(settings, "org_default_max_documents", 10)
+    for org in ("near", "full", "under", "uncounted"):
+        org_quota.set_limit(org, DOCUMENTS, 5)
+    org_quota.set_limit("mem", MEMORIES, 10)
+    held = {"near": 4, "full": 5, "under": 3, "uncounted": 5, "default": 8, "low": 7}
+    for org, n in held.items():
+        await _apply(dsn, org, DOCUMENTS, n, key=f"{org}-k")
+        if org != "uncounted":
+            await _mark_counted(dsn, org, DOCUMENTS)
+    await _apply(dsn, "mem", MEMORIES, 9)
+    await _mark_counted(dsn, "mem", MEMORIES)
+
+    usages = await org_quota.counted_usages(["near", "uncounted", "mem", "absent"])
+    assert usages == {
+        ("near", DOCUMENTS): 4,
+        ("uncounted", DOCUMENTS): None,
+        ("mem", MEMORIES): 9,
+    }
+    # near (4 of 5), full (5 of 5) and default (8 of the default 10); an org never counted
+    # is not, whatever it holds.
+    assert await org_quota.near_counts() == {MEMORIES: 1, DOCUMENTS: 3}
+    published: list[dict[str, int]] = []
+    monkeypatch.setattr(metrics_gauges, "set_quota_near", published.append)
+    monkeypatch.setattr(org_usage_recount, "_near_due", 0.0)
+    await org_usage_recount._publish_near()
+    assert published == [{MEMORIES: 1, DOCUMENTS: 3}]
+
+
+async def test_a_commit_whose_usage_counters_cannot_be_read_stores_nothing(dsn: str) -> None:
+    """The commit is the check: with the counter table unreadable a new source's commit
+    fails whole, and no head is written."""
+    import asyncpg
+
+    from server.knowledge.store import pg_documents
+
+    row = {
+        "org": "o",
+        "namespace": "ns",
+        "source_uri": "new",
+        "version": 1,
+        "revision": 1,
+        "doc_id": "new-1",
+        "user_id": "-",
+        "superseded_at": None,
+    }
+    conn = await asyncpg.connect(dsn)
+    try:
+        await conn.execute("ALTER TABLE loom.org_usage_counts RENAME TO org_usage_counts_gone")
+        with pytest.raises(asyncpg.exceptions.UndefinedTableError):
+            await pg_documents.commit([row], over={}, targets={"new": 1})
+        assert await pg_documents.committed_revision("o", "ns", "new", "x") is None
+    finally:
+        await conn.execute("ALTER TABLE loom.org_usage_counts_gone RENAME TO org_usage_counts")
+        await conn.close()
     assert await _sum("o", DOCUMENTS) == 0
 
 
@@ -321,7 +393,7 @@ async def test_a_memory_commit_applies_its_delta_and_is_refused_past_the_limit(
     async def _commit(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         audits = [audit_row_for(r, request_id="", writer="") for r in rows]
         done = await pg_memory.commit_versions(
-            rows, audits, writer="human:test", rules={}, publisher_lease=False
+            rows, audits, writer="human:test", rules=rules_off(rows), protection=frozenset()
         )
         return done.rows
 
@@ -338,9 +410,9 @@ async def test_a_memory_commit_applies_its_delta_and_is_refused_past_the_limit(
     with pytest.raises(QuotaExceededError):
         await _commit([_row("a", memory_id=str(a["memory_id"]))])  # back over a tombstone
     assert await _sum("o", MEMORIES) == 1
-    assert await pg_memory.live_keys("o", "ns", ["a", "b", "c"]) == {"b"}
+    assert await pg_memory.live_keys("o", ["ns"], ["a", "b", "c"]) == {"b"}
     # The deleted key keeps its tombstone as a head; the refused one never had one.
-    assert await pg_memory.live_keys("o", "ns", ["a", "b", "c"], deleted=True) == {"a", "b"}
+    assert await pg_memory.live_keys("o", ["ns"], ["a", "b", "c"], deleted=True) == {"a", "b"}
 
     # An erasure removes the live head and the tombstoned one; only the live one counted.
     # Its pages' refusal twin goes to ClickHouse, which this test does not reach.

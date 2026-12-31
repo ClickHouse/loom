@@ -10,6 +10,13 @@ import type { Coverage, DecisionOrigin, Identity } from "../api";
 
 export type RunStatus = "active" | "completed" | "failed" | "cancelled";
 
+/** PrivateSignal: what a run reported of one private note. */
+export interface PrivateSignal {
+  memory_key: string;
+  signal: "used" | "misled" | "likely_used";
+  at: string;
+}
+
 export interface RunRow {
   run_id: string;
   agent: string;
@@ -29,6 +36,11 @@ export interface RunRow {
   confidence: number;
   memories_used: string[];
   memories_written: string[];
+  /** The memories the run's client said misled the agent, and those it judged likely used. */
+  misled?: string[];
+  likely_used?: string[];
+  /** What the reader, whose run it is, reported of their own private notes. */
+  private_signals?: PrivateSignal[];
   metadata: Record<string, unknown>;
   budget_usd: number; // 0 = none
   budget_seconds: number;
@@ -197,6 +209,9 @@ export interface QuestionAnswerWire {
   decision_key: string;
   decision_namespace: string;
   decision_record_id: string;
+  /** True when the answer is kept for someone the reader does not act for, or when the
+   *  reader's check refuses the answer's items: no other field of it is served. */
+  answered_privately?: boolean;
 }
 
 /** QuestionSummary: one question the run asked a person. */
@@ -214,10 +229,10 @@ export interface QuestionSummary {
 
 export interface RunGetResponse {
   found: boolean;
+  /** The run, its `memories_written` read live. */
   run: RunRow | null;
   recalled: number; // -1 = recall telemetry off
   recalled_keys: string[];
-  memories_written: string[];
   observations: number;
   turns: number;
   cost_usd: number;
@@ -387,8 +402,12 @@ export type RunOrder =
   | "relied_on_desc"
   | "relied_on_asc";
 
+/** run.list's `grade`: the runs no grade was given, any graded one, or one verdict. */
+export type RunGradeFilter = "" | "ungraded" | "graded" | "pass" | "fail";
+
 export interface RunListOptions {
   status?: RunStatus | "";
+  grade?: RunGradeFilter;
   agent?: string;
   limit?: number;
   // Runs to skip before the page (0 = first page).
@@ -464,6 +483,7 @@ export async function listRunsPage(
       limit: opts.limit ?? 100,
       // The fold is a server filter so `limit` counts visible runs.
       memory_activity: opts.memoryActivity ?? "",
+      ...(opts.grade ? { grade: opts.grade } : {}),
       ...(opts.offset ? { offset: opts.offset } : {}),
       ...(opts.orderBy ? { order_by: opts.orderBy } : {}),
       ...(q ? { q } : {}),
@@ -543,7 +563,7 @@ export interface RunRelianceResponse {
   coverage?: Coverage | null;
 }
 
-/** What a run was served, at which revisions, and what its agent reported relying on, in
+/** What a run was served, at which revisions, and what its agent reported using, in
  *  the run's namespace and in the other `namespaces` named. The server refuses the read
  *  (403) when the caller may not read one of them. */
 export async function getRunReliance(

@@ -7,10 +7,15 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from server.auth.aliases import subject_aliases
+from server.auth.context import current_auth
+from server.auth.own_namespace import person_behind
+from server.auth.service_accounts import personal_tokens_of
 from server.code.domain.clients import CLIENT_IDS, ID_RE
+from server.core.principals import actor_for, is_platform, subject_in
 from server.memory.app.provenance import label_actor, writer_actor
 from server.memory.domain.trust import fold_principal
-from server.observability import invocation
+from server.observability import degradations, invocation
 from server.observability.consumer import UI_CONSUMER, current_consumer
 
 _SESSION = re.compile(ID_RE)
@@ -57,3 +62,47 @@ async def own_actor_spellings(org: str) -> list[str]:
     from server.memory.app.search.trace import reader_actors
 
     return sorted({fold_principal(a) for a in await reader_actors(org, writer_actor())})
+
+
+@dataclass(frozen=True, slots=True)
+class OwnPrincipals:
+    """Whose rows are the caller's own, in the two spellings the tables hold; both empty
+    with no auth."""
+
+    # Lower case, for a column that holds the token's bare subject; an operator in another
+    # org's `platform:<subject>`.
+    subjects: list[str]
+    # Folded `human:<s>` and `process:<s>`, as `label_actor()` stores them; an operator in
+    # another org's folded `platform:<subject>`.
+    actors: list[str]
+
+
+async def own_principals(org: str) -> OwnPrincipals:
+    """The caller's principal in every spelling: its own, those of the person behind the
+    credential, and that person's personal tokens, each of which is a principal of its own
+    that no column ties to the person; an operator in another org its `platform:` spelling
+    alone (`subject_in`). Unread tokens are left out and noted."""
+    auth = current_auth()
+    if auth is None or not auth.subject:
+        return OwnPrincipals([], [])
+    acting = subject_in(auth, org)
+    if is_platform(acting):
+        # An operator in another org has no alias or personal token there, and its rows
+        # name it as `platform:<subject>`.
+        return OwnPrincipals([acting.lower()], [fold_principal(acting)])
+    person = person_behind(auth, org)
+    spellings = await subject_aliases(org, person or acting)
+    tokens: list[str] = []
+    if person:
+        try:
+            tokens = await personal_tokens_of(org, sorted({s.lower() for s in spellings}))
+        except Exception as e:  # noqa: BLE001 — own rows narrow to the spellings already read
+            degradations.partial("identity", "personal_tokens_unread", e)
+    people = [actor_for(s, is_service_account=False) for s in spellings] if person else []
+    processes = [actor_for(t, is_service_account=True) for t in tokens]
+    return OwnPrincipals(
+        subjects=sorted({s.lower() for s in (auth.subject, *spellings, *tokens)}),
+        actors=sorted(
+            {*await own_actor_spellings(org), *map(fold_principal, (*people, *processes))}
+        ),
+    )

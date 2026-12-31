@@ -221,10 +221,17 @@ async def test_head_unchanged_at_present_time(client, me, ch_client) -> None:
             await asyncio.to_thread(_document, ch_client, me, "oncall"),
         )
 
+    # Under Postgres memory.set answers at its commit, before the lanes publish its search
+    # document, and an amend past its lease before its rows: compare once both are in.
+    await eventually(
+        lambda: asyncio.to_thread(_document, ch_client, me, "oncall"),
+        description="the head's search document",
+    )
     before = await now_held()
     assert before[1] and before[2], "the head is not searchable: nothing was compared"
     out = await _amend(client, me, "oncall", B, 20, 10)
     assert datetime.fromisoformat(out["head_valid_from"]) == _ago(5)
+    await _mirrored(ch_client, me, "oncall", 3)
     assert await now_held() == before
     assert (await _get(client, me, "oncall"))["version"] == out["head_version"]
 
@@ -442,8 +449,8 @@ async def test_actor_and_source_class_set(
 
 
 async def test_amend_is_audited(client, me, ch_client) -> None:
-    """Fails when the call leaves other than one audit row, or the row lacks a version
-    or the hash, or holds the corrected text."""
+    """Fails when the call leaves other than one audit row, or the row lacks a version, or
+    holds the corrected text or its hash."""
     await _set(client, me, "oncall", valid_at=_ago(30))
     out = await _amend(client, me, "oncall", B, 20, 10, reason="roster fix")
 
@@ -459,9 +466,9 @@ async def test_amend_is_audited(client, me, ch_client) -> None:
         return await asyncio.to_thread(audit)
 
     rows = await eventually(audited, description="the amend's audit row")
-    assert len(rows) == 1 and B not in rows[0]
+    assert len(rows) == 1 and B not in rows[0] and out["content_sha256"] not in rows[0]
     subject = json.loads(rows[0])
-    for field in ("correction_version", "head_version", "content_sha256", "memory_id"):
+    for field in ("correction_version", "head_version", "memory_id"):
         assert subject[field] == out[field], field
     assert (subject["reason"], subject["amended"], subject["source_class"]) == (
         "roster fix",

@@ -98,6 +98,9 @@ class _Client:
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
         return dict(self.row) if self.row else None
 
+    async def query_all(self, sql: str, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return []  # no repository names an audience
+
     async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
         self.inserted.append((table, rows))
 
@@ -142,6 +145,7 @@ async def test_every_ingest_pass_sets_a_restricted_entrys_mirror_to_repo_dir_mod
 async def test_set_access_restricted_sets_the_mirror_to_repo_dir_mode(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from server.code.api.models_repos import CodeRepoSetAccessInput
     from server.code.app import repo_admin as h
     from server.code.app.index import repo_registry as reg
     from server.identity.app import namespace_classification as nc
@@ -158,6 +162,8 @@ async def test_set_access_restricted_sets_the_mirror_to_repo_dir_mode(
         return []
 
     monkeypatch.setattr(reg, "refresh_db_repos", _noop)
+    # The registry read the trunk's write makes under its claims.
+    monkeypatch.setattr(reg, "read_registry", AsyncMock(return_value=True))
     monkeypatch.setattr(reg, "upsert_access", _noop)
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda org, ns: cfg)
     monkeypatch.setattr("server.core.ch.get_client", lambda: _Client(None))
@@ -166,12 +172,8 @@ async def test_set_access_restricted_sets_the_mirror_to_repo_dir_mode(
     monkeypatch.setitem(nc._cache, "o", (float("inf"), frozenset()))
     try:
         await h.handle_code_repo_set_access(
-            SimpleNamespace(
-                org="o",
-                namespace="code-p",
-                classification="restricted",
-                join_policy="approval",
-                confirm="",
+            CodeRepoSetAccessInput(
+                org="o", namespace="code-p", classification="restricted", join_policy="approval"
             )
         )
         assert nc.is_restricted_cached("o", "code-p")
@@ -235,7 +237,7 @@ def test_a_failed_chmod_is_logged_once_per_path(
         raise PermissionError(1, "Operation not permitted", str(path))
 
     monkeypatch.setattr(bootstrap, "_CHMOD_FAILED", set())
-    monkeypatch.setattr(bootstrap.os, "chmod", _refuse)
+    monkeypatch.setattr(bootstrap.os, "fchmod", _refuse)
     with caplog.at_level(logging.WARNING, logger="loom.code_index.bootstrap"):
         for _ in range(3):
             bootstrap.restrict_dir(git_dir)
@@ -304,10 +306,31 @@ def test_restricted_entry_jvm_checkout_is_private(
     assert _mode(str(jvm)) == 0o700
 
 
+@pytest.mark.parametrize("shared", [False, True])
+def test_restricted_entry_go_cache_is_private(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, shared: bool
+) -> None:
+    """A Go pass before entries were marked left its module cache entry world-readable:
+    restrict_entry takes the entry's cache directory back to 0700, the mode the Go tier
+    sets, also where its group is code_repos_shared_gid (which gives a mirror 2770)."""
+    from server.code.app.index import bootstrap
+
+    gid = tmp_path.stat().st_gid if shared else None
+    monkeypatch.setattr("server.settings.settings.code_repos_shared_gid", gid)
+    monkeypatch.setattr("server.settings.settings.code_scip_go_modcache", str(tmp_path / "gomod"))
+    cfg = repo_config(git_dir=_mirror(tmp_path), scip_producer="go", classification="restricted")
+    entry = tmp_path / "gomod" / cfg.org / cfg.namespace
+    (entry / "mod").mkdir(parents=True)
+    os.chmod(entry, 0o755)
+    bootstrap.restrict_entry(cfg)
+    assert _mode(str(entry)) == 0o700
+
+
 @pytest.mark.asyncio
 async def test_a_restriction_joins_the_snapshot_and_a_widening_drops_it(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from server.code.api.models_repos import CodeRepoSetAccessInput
     from server.code.app import repo_admin as h
     from server.code.app.index import repo_registry as reg
     from server.identity.app import namespace_classification as nc
@@ -318,6 +341,8 @@ async def test_a_restriction_joins_the_snapshot_and_a_widening_drops_it(
         return []
 
     monkeypatch.setattr(reg, "refresh_db_repos", _noop)
+    # The registry read the trunk's write makes under its claims.
+    monkeypatch.setattr(reg, "read_registry", AsyncMock(return_value=True))
     monkeypatch.setattr(reg, "upsert_access", _noop)
     monkeypatch.setattr(
         "server.code.domain.index.repos.repo_for_namespace", lambda org, ns: entry["cfg"]
@@ -326,8 +351,8 @@ async def test_a_restriction_joins_the_snapshot_and_a_widening_drops_it(
     monkeypatch.setattr(h, "current_caller", lambda: ("alice", "o"))
     monkeypatch.setitem(nc._cache, "o", (float("inf"), frozenset({"code-other"})))
 
-    def _set(classification: str, join_policy: str) -> Any:
-        return SimpleNamespace(
+    def _set(classification: str, join_policy: str) -> CodeRepoSetAccessInput:
+        return CodeRepoSetAccessInput(
             org="o",
             namespace="code-p",
             classification=classification,

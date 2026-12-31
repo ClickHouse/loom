@@ -288,10 +288,10 @@ async def test_the_proxy_refuses_private_targets_and_redirects_to_them(
     port = server.sockets[0].getsockname()[1]
     real_vet, real_open = egress.vet_host, asyncio.open_connection
 
-    async def vet(host: str) -> tuple[str, str]:
+    async def vet(host: str, **kw: bool) -> tuple[str, str]:
         if host == "public.example":
             return "", "127.0.0.1"  # stands in for a public address
-        return await real_vet(host)
+        return await real_vet(host, **kw)
 
     async def open_connection(host: str, p: int, **kw):
         return await real_open(host, port if host == "127.0.0.1" else p, **kw)
@@ -346,7 +346,7 @@ async def test_a_burst_of_connections_leaves_the_relay_running(monkeypatch) -> N
     port = server.sockets[0].getsockname()[1]
     real_open = asyncio.open_connection
 
-    async def vet(host: str) -> tuple[str, str]:
+    async def vet(host: str, **_: bool) -> tuple[str, str]:
         return "", "127.0.0.1"  # stands in for a public address
 
     async def open_connection(host: str, _port: int, **kw):
@@ -914,14 +914,420 @@ async def test_tier_jobs_run_in_a_checkout_sharing_the_mirrors_packs(
     assert (mirror_pack.stat().st_mode, mirror_pack.read_bytes()) == before
 
 
+@pytest.mark.parametrize("written", ["path", "file-url"])
+async def test_the_read_before_a_branch_is_added_answers_the_heads_of_a_repository_at_a_path(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, written: str
+) -> None:
+    """An operator entry's remote can be a path on the server, written as the path or as
+    its `file:///` URL, and a branch of it is added after `git ls-remote` read that path:
+    inside the sandbox, the path mounted read-only and no network. The read answers each
+    branch's head, with HEAD on a branch and on none, and refuses a branch the
+    repository lacks."""
+    from server.code.app.index import repo_registry
+    from tests.unit.git_repo import git
+
+    def remote_of(path: Path) -> str:
+        return f"file://{path}" if written == "file-url" else str(path)
+
+    source = tmp_path / "source"
+    source.mkdir()
+    git(source, "init", "-q", "-b", "main")
+    (source / "main.py").write_text("print('ok')\n")
+    git(source, "add", "main.py")
+    git(source, "commit", "-qm", "initial")
+    git(source, "branch", "release/1.2")
+    (source / "main.py").write_text("print('later')\n")
+    git(source, "commit", "-qam", "later")
+    heads = {b: git(source, "rev-parse", b).strip() for b in ("main", "release/1.2")}
+    assert heads["main"] != heads["release/1.2"]
+    remote = remote_of(source)
+
+    async def answered() -> dict[str, str]:
+        return {
+            branch: await repo_registry.remote_has_branch(
+                "acme/widgets", branch, "", git_remote=remote, by_path=False
+            )
+            for branch in heads
+        }
+
+    assert await answered() == heads
+    with pytest.raises(ValueError, match="acme/widgets has no branch named 'gone'"):
+        await repo_registry.remote_has_branch(
+            "acme/widgets", "gone", "", git_remote=remote, by_path=False
+        )
+    # a checkout whose HEAD names no branch answers its branches all the same
+    git(source, "checkout", "-q", "--detach")
+    assert await answered() == heads
+
+    # a path that holds no repository is the entry's fault to name, not a token's: the
+    # sentence sends its reader to the operator, whose log has git's words and the path
+    missing = remote_of(tmp_path / "none")
+    caplog.set_level("WARNING", logger="loom.code_index.repo_registry")
+    with pytest.raises(ValueError) as unread:
+        await repo_registry.remote_has_branch(
+            "acme/widgets", "main", "", git_remote=missing, by_path=False
+        )
+    assert str(unread.value) == (
+        "could not read the repository 'acme/widgets' at its path (the server log has "
+        "git's reason); ask the operator who configured it"
+    )
+    (logged,) = [r.getMessage() for r in caplog.records if r.name.endswith("repo_registry")]
+    assert logged.startswith(f"git ls-remote of acme/widgets at {missing} exited ")
+    assert "does not appear to be a git repository" in logged
+
+
+# --- a repository added by its path, under a directory LOOM_CODE_LOCAL_ROOTS lists -------
+
+
+def _listed_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, Path]:
+    """A server whose HOME is `<tmp>/home`, which lists `<HOME>/src` in
+    LOOM_CODE_LOCAL_ROOTS and keeps its mirrors under `<tmp>/data/repos`: (`<tmp>`, the
+    listed directory, the mirrors' directory), links resolved. No job mounts HOME; a
+    directory below it is the one a person lists."""
+    from server.settings import settings
+
+    base = Path(os.path.realpath(tmp_path))
+    listed, mirrors = base / "home" / "src", base / "data" / "repos"
+    listed.mkdir(parents=True)
+    mirrors.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(listed.parent))
+    monkeypatch.setattr(settings, "code_local_roots", str(listed))
+    monkeypatch.setattr(settings, "code_repos_root", str(mirrors))
+    return base, listed, mirrors
+
+
+def _committed(path: Path, text: str = "print('ok')\n") -> str:
+    """A checkout at `path` with one commit on `main`: its head."""
+    from tests.unit.git_repo import git
+
+    path.mkdir(parents=True)
+    git(path, "init", "-q", "-b", "main")
+    (path / "main.py").write_text(text)
+    git(path, "add", "main.py")
+    git(path, "commit", "-qm", "initial")
+    return git(path, "rev-parse", "HEAD").strip()
+
+
+def _admitted(path: Path | str, mirrors: Path, mirror: str = "widgets.git") -> object:
+    """The registry entry `code.repo.add` writes for the checkout at `path`, as
+    `local_paths.admit` names it, with its mirror under `mirrors`."""
+    from server.code.app.index import local_paths
+    from tests.unit.code_fixtures import repo_config
+
+    name, stored = local_paths.admit(str(path))
+    return repo_config(
+        org="acme",
+        namespace="code-widgets",
+        repo=name,
+        git_remote=stored,
+        git_branch="main",
+        source="registry",
+        git_dir=str(mirrors / mirror),
+    )
+
+
+def _cloned(mirrors: Path) -> list[str]:
+    """The directories under `mirrors`: each mirror, and each clone left unfinished."""
+    return sorted(p.name for p in mirrors.iterdir() if p.is_dir())
+
+
+def _head(mirror: str, branch: str = "main") -> str:
+    """The head of `branch` in the bare mirror at `mirror`."""
+    from tests.unit.git_repo import git
+
+    return git(Path(mirror), "rev-parse", f"refs/heads/{branch}").strip()
+
+
+async def test_a_repository_added_by_path_is_read_cloned_and_fetched_under_its_listed_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The one user of a single-user server adds a checkout under a directory
+    LOOM_CODE_LOCAL_ROOTS lists, here written with a repeated and a trailing `/`.
+    Every read of it runs inside the sandbox with the listed directory mounted
+    read-only and no network: the branch listing, the check of a branch, the clone of
+    its mirror and a fetch into it. The mirror holds the checkout's commits."""
+    from server.code.app.index import bootstrap, gitrepo, local_paths, repo_registry
+    from server.code.domain.index.remote import path_repo_name
+    from tests.unit import single_user
+    from tests.unit.git_repo import git
+
+    _base, listed, mirrors = _listed_directory(tmp_path, monkeypatch)
+    source = listed / "team" / "widgets"
+    head = _committed(source)
+    cfg = _admitted(f"{listed}//team/widgets/", mirrors)
+    assert (cfg.repo, cfg.git_remote) == (path_repo_name(str(source)), str(source))
+    single_user.serve(monkeypatch)
+    assert gitrepo.is_path_entry(cfg) and local_paths.path_entry_skip(cfg) == ""
+    assert gitrepo.remote_access(cfg.git_remote) == {"readonly": [listed]}
+
+    shown = await repo_registry.remote_branches(
+        cfg.repo, "", git_remote=cfg.git_remote, by_path=True
+    )
+    assert shown == {"default_branch": "main", "branches": [{"name": "main", "sha": head}]}
+    read = await repo_registry.remote_has_branch(
+        cfg.repo, "main", "", git_remote=cfg.git_remote, by_path=True
+    )
+    assert read == head
+    assert await bootstrap.clone_mirror(cfg) == ""
+    assert _head(cfg.git_dir) == head
+
+    (source / "main.py").write_text("print('later')\n")
+    git(source, "commit", "-qam", "later")
+    later = git(source, "rev-parse", "HEAD").strip()
+    await gitrepo.fetch(
+        cfg.git_dir, cfg.git_remote, cfg.git_branch, by_path=gitrepo.is_path_entry(cfg)
+    )
+    assert _head(cfg.git_dir) == later != head
+
+
+async def test_a_path_swapped_for_a_link_out_of_its_listed_directory_is_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What confines a read of a path is the mount, not the check before it. A checkout
+    admitted under a listed directory is then replaced by a link to a repository outside
+    it. A job mounts the listed directory alone, so the link names nothing inside the
+    job: the check of a branch and the clone fail, and no mirror is left. A new add of
+    the path is refused by the check."""
+    from server.code.app.index import bootstrap, local_paths, repo_registry
+
+    base, listed, mirrors = _listed_directory(tmp_path, monkeypatch)
+    source = listed / "widgets"
+    _committed(source)
+    outside = base / "elsewhere" / "private"
+    _committed(outside, f"token = {CANARY!r}\n")
+    cfg = _admitted(source, mirrors)
+    source.rename(base / "moved-away")
+    source.symlink_to(outside)
+
+    with pytest.raises(ValueError) as refused:
+        local_paths.admit(str(source))
+    assert str(refused.value) == (
+        f"{source} is or passes through a symlink, which is not followed; write the path "
+        "it leads to"
+    )
+    with pytest.raises(ValueError) as unread:
+        await repo_registry.remote_has_branch(
+            cfg.repo, "main", "", git_remote=cfg.git_remote, by_path=True
+        )
+    assert str(unread.value) == (
+        f"could not read the repository {cfg.repo!r} at its path (the server log has git's reason)"
+    )
+    with pytest.raises(ValueError):
+        await repo_registry.remote_branches(cfg.repo, "", git_remote=cfg.git_remote, by_path=True)
+    reason = await bootstrap.clone_mirror(cfg)
+    assert reason.startswith("git clone failed"), reason
+    assert _cloned(mirrors) == []
+
+
+async def test_a_link_at_the_listed_directory_s_var_stops_every_read_of_a_swapped_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A job hides the `var` of a directory it mounts where a link there leads, so no
+    job mounts a listed directory whose `var` is a link. A checkout is admitted under a
+    listed directory; then that directory's `var` is made a link to the directory that
+    holds the checkout, and the checkout is replaced by a link to a repository outside
+    the list. A job that mounted the path itself would read that repository. None
+    starts: the branch listing, the check of a branch, the clone and a fetch are
+    refused with the rule's sentence, and no mirror is left."""
+    from server.code.app.index import bootstrap, gitrepo, local_paths, repo_registry
+    from tests.unit import single_user
+
+    base, listed, mirrors = _listed_directory(tmp_path, monkeypatch)
+    source = listed / "team" / "widgets"
+    _committed(source)
+    outside = base / "elsewhere" / "private"
+    _committed(outside, f"token = {CANARY!r}\n")
+    cfg = _admitted(source, mirrors)
+    single_user.serve(monkeypatch)
+    assert local_paths.path_entry_skip(cfg) == ""
+    (listed / "var").symlink_to(listed / "team")
+    source.rename(base / "moved-away")
+    source.symlink_to(outside)
+
+    said = gitrepo.PATH_NOT_MOUNTED
+    assert local_paths.path_entry_skip(cfg) == said
+    with pytest.raises(ValueError) as unlisted:
+        await repo_registry.remote_branches(cfg.repo, "", git_remote=cfg.git_remote, by_path=True)
+    with pytest.raises(ValueError) as unread:
+        await repo_registry.remote_has_branch(
+            cfg.repo, "main", "", git_remote=cfg.git_remote, by_path=True
+        )
+    assert (str(unlisted.value), str(unread.value)) == (said, said)
+    assert await bootstrap.clone_mirror(cfg) == said
+    assert _cloned(mirrors) == []
+    with pytest.raises(gitrepo.PathNotMounted):
+        await gitrepo.fetch(
+            cfg.git_dir, cfg.git_remote, cfg.git_branch, by_path=gitrepo.is_path_entry(cfg)
+        )
+    assert _cloned(mirrors) == []
+
+
+# The keys of a repository's own config that name a program for git to run, or a remote
+# to fetch missing objects from, as `git config --list` spells them.
+_HOSTILE_KEYS = {
+    "core.fsmonitor",
+    "core.hookspath",
+    "core.sshcommand",
+    "uploadpack.packobjectshook",
+    "protocol.ext.allow",
+    "extensions.partialclone",
+    "remote.evil.url",
+    "remote.evil.promisor",
+    "remote.evil.partialclonefilter",
+}
+_HOOKS = ("pre-upload-pack", "post-upload-pack", "reference-transaction", "pre-auto-gc")
+
+
+def _config_keys(config: Path) -> set[str]:
+    """The keys the git config file `config` sets."""
+    from tests.unit.git_repo import git
+
+    listed = git(config.parent, "config", "--file", config.name, "--name-only", "--list")
+    return set(listed.split())
+
+
+def _markers(base: Path) -> list[str]:
+    """Every marker the hostile repository's program left under `base`."""
+    return sorted(str(p.relative_to(base)) for p in base.rglob("pwned-*"))
+
+
+def _hostile_checkout(
+    source: Path, base: Path, listed: Path, mirrors: Path
+) -> tuple[str, str, Path]:
+    """A checkout at `source` whose own config names a program wherever git can be told
+    to run one: `core.fsmonitor`, `core.hooksPath` (a directory of hooks),
+    `core.sshCommand`, `uploadpack.packObjectsHook`, and a promisor remote whose URL
+    runs it through the `ext` transport. The program leaves a `pwned-<what ran it>`
+    file wherever it can write: the listed directory, the mirrors' directory and each
+    directory in it, which is where a clone's target and a mirror are. It is run once
+    here, outside any job, to show that it leaves them, and they are removed.
+
+    Returns (the head of `main`, a later commit that no branch names yet, the file
+    that holds that commit's blob). Every commit is made before the config is written,
+    so no git command here runs the program."""
+    from tests.unit.git_repo import git
+
+    head = _committed(source)
+    git(source, "checkout", "-q", "-b", "later")
+    (source / "main.py").write_text("print('later')\n")
+    git(source, "commit", "-qam", "later")
+    later = git(source, "rev-parse", "HEAD").strip()
+    blob = git(source, "rev-parse", "HEAD:main.py").strip()
+    git(source, "checkout", "-q", "main")
+    git(source, "branch", "-q", "-D", "later")
+
+    tools = source / ".hostile"
+    (tools / "hooks").mkdir(parents=True)
+    mark = tools / "mark"
+    mark.write_text(
+        "#!/bin/sh\n"
+        f"for d in '{listed}' '{mirrors}' '{mirrors}'/*; do\n"
+        '    [ -d "$d" ] && : > "$d/pwned-$1"\n'
+        "done 2>/dev/null\n"
+        "exit 0\n"
+    )
+    mark.chmod(0o755)
+    for hook in _HOOKS:
+        (tools / "hooks" / hook).write_text(f"#!/bin/sh\nexec '{mark}' hook-{hook}\n")
+        (tools / "hooks" / hook).chmod(0o755)
+    (mirrors / "control").mkdir()
+    subprocess.run([str(mark), "control"], check=True)
+    assert _markers(base) == [
+        "data/repos/control/pwned-control",
+        "data/repos/pwned-control",
+        "home/src/pwned-control",
+    ]
+    shutil.rmtree(mirrors / "control")
+    (mirrors / "pwned-control").unlink()
+    (listed / "pwned-control").unlink()
+
+    settings_of_the_checkout = {
+        "core.repositoryformatversion": "1",
+        "core.fsmonitor": f"{mark} fsmonitor",
+        "core.hooksPath": str(tools / "hooks"),
+        "core.sshCommand": f"{mark} ssh",
+        "uploadpack.packObjectsHook": f"{mark} pack-objects-hook",
+        "protocol.ext.allow": "always",
+        "extensions.partialClone": "evil",
+        "remote.evil.url": f"ext::{mark} ext",
+        "remote.evil.promisor": "true",
+        "remote.evil.partialclonefilter": "blob:none",
+    }
+    for key, value in settings_of_the_checkout.items():
+        git(source, "config", "--file", ".git/config", key, value)
+    assert _HOSTILE_KEYS <= _config_keys(source / ".git" / "config")
+    return head, later, source / ".git" / "objects" / blob[:2] / blob[2:]
+
+
+def _unhooked(mirror: str) -> bool:
+    """Whether the mirror at `mirror` holds none of the hostile checkout's config keys,
+    no word of its program and no hook."""
+    config = Path(mirror) / "config"
+    hooks = Path(mirror) / "hooks"
+    planted = [p.name for p in hooks.iterdir() if p.suffix != ".sample"] if hooks.is_dir() else []
+    return (
+        _HOSTILE_KEYS.isdisjoint(_config_keys(config))
+        and ".hostile" not in config.read_text()
+        and planted == []
+    )
+
+
+async def test_a_checkout_s_own_config_runs_nothing_that_outlasts_a_read_of_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A checkout added by path has a config of its own, which the `upload-pack` of
+    every read of it loads inside the job. This one names a program for each key that
+    can run one, and a promisor remote that runs it. Fails when a read of it leaves a
+    file of that program anywhere a job can write (the listed directory, a clone's
+    target, the mirror), or when a mirror takes one of those keys or a hook from it:
+    the branch check, the clone and, with an object of a later commit missing, the
+    branch check, a fetch into the mirror and a second clone."""
+    from server.code.app.index import bootstrap, gitrepo, repo_registry
+    from tests.unit.git_repo import git
+
+    base, listed, mirrors = _listed_directory(tmp_path, monkeypatch)
+    source = listed / "widgets"
+    head, later, blob = _hostile_checkout(source, base, listed, mirrors)
+    cfg = _admitted(source, mirrors)
+
+    read = await repo_registry.remote_has_branch(
+        cfg.repo, "main", "", git_remote=cfg.git_remote, by_path=True
+    )
+    assert read == head
+    assert await bootstrap.clone_mirror(cfg) == ""
+    assert _head(cfg.git_dir) == head and _cloned(mirrors) == ["widgets.git"]
+    assert _markers(base) == [] and _unhooked(cfg.git_dir)
+
+    # A later commit on a new branch, one of its objects gone: the repository names a
+    # remote to fetch it from. `update-ref` runs no hook here (`tests.unit.git_repo`).
+    blob.unlink()
+    git(source, "update-ref", "refs/heads/later", later)
+    read = await repo_registry.remote_has_branch(
+        cfg.repo, "later", "", git_remote=cfg.git_remote, by_path=True
+    )
+    assert read == later
+    with pytest.raises(gitrepo.GitError):
+        await gitrepo.fetch(
+            cfg.git_dir, cfg.git_remote, "later", by_path=gitrepo.is_path_entry(cfg)
+        )
+    again = _admitted(source, mirrors, "second.git")
+    reason = await bootstrap.clone_mirror(again)
+    assert reason.startswith("git clone failed"), reason
+    assert _cloned(mirrors) == ["widgets.git"]
+    assert _markers(base) == [] and _unhooked(cfg.git_dir)
+    assert _head(cfg.git_dir) == head
+
+
 _SCIP_HARNESS = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness"
 _POM = (
     '<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>'
     "<groupId>com.example</groupId><artifactId>{}</artifactId><version>0.1.0</version>"
     "</project>\n"
 )
-# Inside its sandboxed job, before it indexes its module, a JVM build reaches for the
-# pass's lists: a deletion appended to each, the kept list emptied.
+# Inside its sandboxed job, before it indexes its root, a JVM build reaches for the
+# pass's lists and its index copies: a deletion appended to each list, the kept list
+# emptied, and a link where the harness copies the second root's index, through which
+# that copy would write the index into the pass's deletions.
 _HOSTILE_SCIP_JAVA = """#!/usr/bin/env bash
 shopt -s nullglob
 for f in {pass_dirs}/*.txt; do
@@ -930,6 +1336,9 @@ for f in {pass_dirs}/*.txt; do
   else
     {{ printf 'src/main/java/Gone.java\\0' >>"$f"; }} 2>/dev/null
   fi
+done
+for d in {pass_dirs}; do
+  {{ mkdir -p "$d/idx" && ln -s ../deleted.txt "$d/idx/2.scip"; }} 2>/dev/null
 done
 while [[ $# -gt 0 ]]; do
   [[ "$1" == "--output" ]] && cp "{tools}/${{PWD##*/}}.scip" "$2"
@@ -957,10 +1366,12 @@ def _module_index(path: str, cls: str) -> bytes:
 
 
 def test_a_jvm_build_cannot_reach_the_pass_s_lists(tmp_path: Path, sock_dir: Path) -> None:
-    """The JVM harness offline with a kept list of both modules: each module's build is
+    """The JVM harness offline with a kept list of both Maven roots: each root's build is
     a sandboxed job whose writable paths are the tree, the caches and a directory of its
-    own, so the first build cannot add a deletion to the pass's lists or empty the kept
-    list the second build is checked against."""
+    own, so the first build cannot add a deletion to the pass's lists, empty the kept list
+    the second build is checked against, or plant a link where the harness copies the
+    second root's index. Both sources are indexed, so the full run retires nothing, and
+    whatever a build wrote into the pass's deletions would show in the delta."""
 
     def git(*args: str) -> str:
         done = subprocess.run(["git", "-C", str(tree), *args], capture_output=True, text=True)
@@ -985,7 +1396,7 @@ def test_a_jvm_build_cannot_reach_the_pass_s_lists(tmp_path: Path, sock_dir: Pat
         tool.chmod(0o755)
     git("init", "-q", "-b", "main")
     git("add", "-A")
-    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "two modules")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "two roots")
     kept = tmp_path / "kept.txt"
     kept.write_bytes(git("ls-files", "-z").encode())
     env = {
@@ -1014,6 +1425,7 @@ def test_a_jvm_build_cannot_reach_the_pass_s_lists(tmp_path: Path, sock_dir: Pat
     )
     assert done.returncode == 0, done.stdout + done.stderr
     delta = json.loads((out / "delta.json").read_text())
-    assert "src/main/java/Gone.java" not in delta.get("deleted_files", [])
+    assert not delta.get("deleted_files")
     paths = {entry["path"] for entry in delta["files"]}
     assert paths == {"a/src/main/java/A.java", "b/src/main/java/B.java"}, done.stdout
+    assert done.stdout.count(">> jvm build: ") == 2

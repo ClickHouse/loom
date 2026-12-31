@@ -5,8 +5,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.core import deployment_config
 from server.core.model_work_gate import ModelWorkGate
 from server.transport.model_maintenance import ModelMaintenanceMiddleware
+
+# A drift entry as `deployment_config.check` stores it.
+_MODEL_DRIFT = deployment_config.Drift(
+    "embedding_model", "fake-ngram-3072", "text-embedding-3-large"
+)
 
 
 @pytest.mark.asyncio
@@ -113,9 +119,7 @@ async def test_closed_websocket_is_retryable_without_entering_handler():
 async def test_drifted_process_refuses_and_closes_without_running_handler(
     monkeypatch, method, path
 ):
-    from server.core import deployment_config
-
-    monkeypatch.setitem(deployment_config.STATE, "drift", ["LOOM_EMBEDDING_MODEL differs"])
+    monkeypatch.setitem(deployment_config.STATE, "drift", [_MODEL_DRIFT])
     app, send = AsyncMock(), AsyncMock()
     await ModelMaintenanceMiddleware(app, ModelWorkGate())(
         {"type": "http", "method": method, "path": path}, AsyncMock(), send
@@ -133,9 +137,7 @@ async def test_drifted_process_refuses_and_closes_without_running_handler(
     [("GET", "/v1/health"), ("GET", "/v1/health/ready"), ("GET", "/"), ("GET", "/assets/a.js")],
 )
 async def test_drifted_process_still_answers_probes_and_pages(monkeypatch, method, path):
-    from server.core import deployment_config
-
-    monkeypatch.setitem(deployment_config.STATE, "drift", ["LOOM_EMBEDDING_MODEL differs"])
+    monkeypatch.setitem(deployment_config.STATE, "drift", [_MODEL_DRIFT])
     app = AsyncMock()
     await ModelMaintenanceMiddleware(app, ModelWorkGate())(
         {"type": "http", "method": method, "path": path}, AsyncMock(), AsyncMock()
@@ -144,9 +146,35 @@ async def test_drifted_process_still_answers_probes_and_pages(monkeypatch, metho
 
 
 @pytest.mark.asyncio
-async def test_agreeing_process_is_not_refused(monkeypatch):
-    from server.core import deployment_config
+async def test_drift_the_real_check_finds_refuses_traffic(monkeypatch):
+    """The drift `deployment_config.check` stores, an embedding endpoint the drift lines
+    word without its host, still turns the process's traffic away."""
+    import json
 
+    from server.settings import settings
+
+    class _Published:
+        async def query_one(self, *a, **k):
+            snapshot = deployment_config.snapshot(settings)
+            published = {**snapshot, "embedding_base_url": "https://embed.example/v1"}
+            return {"value": json.dumps(published), "published_by": "", "published_at": ""}
+
+    monkeypatch.setattr(settings, "deployment", True)
+    for key in ("drift", "checked", "published_by", "published_at", "error"):
+        monkeypatch.setitem(deployment_config.STATE, key, deployment_config.STATE[key])
+    await deployment_config.check(_Published())
+    assert deployment_config.drifted() and "embed.example" not in str(deployment_config.drift())
+    app, send = AsyncMock(), AsyncMock()
+    await ModelMaintenanceMiddleware(app, ModelWorkGate())(
+        {"type": "http", "method": "POST", "path": "/v1/memory.set"}, AsyncMock(), send
+    )
+    app.assert_not_awaited()
+    assert send.await_args_list[0].args[0]["status"] == 503
+    assert b"CONFIG_DRIFT" in send.await_args_list[1].args[0]["body"]
+
+
+@pytest.mark.asyncio
+async def test_agreeing_process_is_not_refused(monkeypatch):
     monkeypatch.setitem(deployment_config.STATE, "drift", [])
     app = AsyncMock()
     await ModelMaintenanceMiddleware(app, ModelWorkGate())(

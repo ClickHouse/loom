@@ -72,13 +72,20 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import itertools
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, NoReturn
 from uuid import UUID
 
 from server.core.ch import sequential_reads
 from server.core.errors import ChecksRequiredError, ValidationError
-from server.knowledge.app import connected_accounts, mirrors, private_sync
+from server.knowledge.app import (
+    connected_accounts,
+    document_removals,
+    mirror_access_sets,
+    mirrors,
+    private_sync,
+)
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.in_flight import InFlight
@@ -105,7 +112,7 @@ from server.knowledge.domain.mcp_worker_source import (
     decode_worker_source,
     worker_copied,
 )
-from server.knowledge.domain.source_fields import display_link
+from server.knowledge.domain.source_fields import DOCUMENT_ID_KEY, display_link
 from server.knowledge.domain.sources import (
     CUT_DOCUMENTS,
     CUT_TIME,
@@ -136,6 +143,8 @@ _REFRESHED_FOR = "refreshed_for"
 _SWEPT = "worker_selection_swept"
 # not a setting: the longest lease the source worker takes for a watch
 _MAX_WATCH_LEASE_S = 3600
+# not a setting: copies one page of a sweep retires, between reads of the pass's time
+SWEEP_PAGE = 100
 
 
 async def registered(src: KnowledgeSource) -> KnowledgeSource | None:
@@ -411,7 +420,7 @@ class _Turn:
                 extra_metadata={
                     "content_sha256": reading.content_sha256,
                     "mime_type": document.mime_type,
-                    "source_document_id": copy.item.id,
+                    DOCUMENT_ID_KEY: copy.item.id,
                     "source_link": display_link(document.source_link) or "",
                 },
                 permissions=access_list.AccessList(owner=src.owner_subject),
@@ -505,14 +514,23 @@ class _Turn:
         if not failing or not await self._authority_holds():
             return
         asked = datetime.now(UTC)
-        for copy in failing:
+        # Each record names the lookup: the resource failed every check since its due.
+        decided = document_removals.decided_for(self.src, "lookup")
+        for page in itertools.batched(failing, document_removals.MAX_ADDRESSES):
             pass_context.check_stop()
-            if await sync.retire(self.src, copy.uri):
-                self.result.removed += 1
-            copy.stored = False
-            copy.forget()
-            self._retry_later(copy, asked, resource_word=True)
-            self.result.note = "copy_unconfirmable"
+            done = await sync.retire_page(
+                self.src,
+                [copy.uri for copy in page],
+                cause="store_retired",
+                decided=decided,
+                pass_id=self.run.pass_id,
+            )
+            self.result.removed += len(done)
+            for copy in page:
+                copy.stored = False
+                copy.forget()
+                self._retry_later(copy, asked, resource_word=True)
+                self.result.note = "copy_unconfirmable"
 
     async def _refused(
         self, copy: _Copy, refusal: WorkerReadRefused, asked: datetime, *, content: bool
@@ -542,7 +560,13 @@ class _Turn:
             if copy.stored and result.status != "ok":
                 # The turn ended while this denial's authority was read again: keep the copy.
                 return
-            if copy.stored and await sync.retire(self.src, copy.uri):
+            if copy.stored and await sync.retire_page(
+                self.src,
+                [copy.uri],
+                cause="copy_expired",
+                decided=document_removals.decided_for(self.src, "revocation"),
+                pass_id=self.run.pass_id,
+            ):
                 result.removed += 1
             copy.stored = False
             copy.forget()
@@ -614,7 +638,8 @@ async def _sweep(
     resource's. It asks the worker nothing and spends no place in the document bound. A
     first generation's selection was never replaced, so it is never swept. Out of time,
     the sweep stops and records nothing, so the next turn lists the copies again; only a
-    sweep that reached the end records its generation."""
+    sweep that reached the end records its generation. It retires a page at a time,
+    each record naming the scope change."""
     if generation <= 1 or detail.get(_SWEPT) == generation:
         return
     held = {resource_uri(src.source_id, item.id) for item in selected}
@@ -622,16 +647,18 @@ async def _sweep(
         stored = await source_store.source_revisions(
             src.org, src.mirror, source_id_tag(src.source_id), searchable_only=False
         )
-    for copy in stored:
-        if copy["source_uri"] in held:
-            continue
+    dropped = [copy["source_uri"] for copy in stored if copy["source_uri"] not in held]
+    decided = document_removals.decided_for(src, "scope_change")
+    for page in itertools.batched(dropped, SWEEP_PAGE):
         if run.budget.exhausted():
             result.mark(sync.TurnMark.PASS_BOUND, bound=CUT_TIME)
             return
         await require_current(src)
         pass_context.check_stop()
-        if await sync.retire(src, copy["source_uri"]):
-            result.removed += 1
+        done = await sync.retire_page(
+            src, page, cause="store_retired", decided=decided, pass_id=run.pass_id
+        )
+        result.removed += len(done)
     result.kind_state[_SWEPT] = generation
 
 
@@ -709,7 +736,8 @@ async def _watchable(src: KnowledgeSource, directory: LiveSourceDirectory) -> bo
 
 
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
-    """Copy or check the resources that are due, then vouch for the stored copies."""
+    """Copy or check the resources that are due, then vouch for the stored copies, and
+    keep the mirror's access sets (`mirror_access_sets.upkeep`)."""
     await require_current(src)
     mirror = await mirrors.ensure_mirror(
         src.org, src.namespace, still_current=functools.partial(require_current, src)
@@ -719,9 +747,10 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     detail = json_object((await sync.mirror_state(src, mirror)).get("detail", ""))
     # The refresh request the turn started with, which its end clears by this stamp.
     requested = str(json_object(state.get("detail", "")).get("requested_at") or "")
-    async with private_sync.mirror_costs(src.org, mirror, sync.WORKER):
+    async with private_sync.mirror_costs(src.org, mirror, sync.WORKER, source_id=src.source_id):
         set_worker_identity(sync.WORKER, org=src.org, namespace=mirror)
         await _sync_copies(src, detail, run, result, requested=requested)
+        await mirror_access_sets.upkeep(src.org, mirror, src.source_id)
     return result
 
 
@@ -746,13 +775,13 @@ async def _sync_copies(
         # An id outside the selection names no copy and is ignored.
         copy.hinted = copy.item.id in noticed
     now = datetime.now(UTC)
+    read = [c.copy_due(config.interval_seconds, now) or c.refresh_due(requested) for c in copies]
     due = [
-        c
-        for c in copies
-        if c.copy_due(config.interval_seconds, now)
-        or c.refresh_due(requested)
-        or (c.stored and c.check_due(now))
+        c for c, text in zip(copies, read, strict=True) if text or (c.stored and c.check_due(now))
     ]
+    # A turn that reads every selected resource's text lists the registration from its
+    # start; one that reads some, or checks access alone, lists what changed since.
+    result.walk_began = bool(copies) and all(read)
     oldest = _oldest_confirmation(copies)
     if not due and oldest is not None and oldest.isoformat() == listed:
         return  # every copy was confirmed lately, and the listing says so

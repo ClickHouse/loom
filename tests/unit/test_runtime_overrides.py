@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -58,6 +59,31 @@ def test_put_clear_load_round_trip() -> None:
         ro.BUDGET_CONSUMER: {("bench", "*"): "3x"},
     }
     assert json.loads(ch.rows[(ro.BUDGET_OP, '["memory.get"]')]["value"]) is None
+
+
+def test_an_overrides_write_time_is_its_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The version is the store's clock in nanoseconds; a cleared key has no time."""
+
+    class _Dated(_CH):
+        now = 1_767_225_600 * 10**9  # 2026-01-01T00:00:00Z
+
+        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
+            self.now += 1
+            return {"v": self.now}
+
+    ch = _Dated()
+    monkeypatch.setattr(ro, "_last_version", 0)
+
+    async def go() -> dict[tuple[str, ...], datetime]:
+        await ro.put(ro.BUDGET_OP, ("memory.get",), 50, ch=ch)
+        await ro.put(ro.BUDGET_OP, ("memory.set",), 60, ch=ch)
+        await ro.clear(ro.BUDGET_OP, ("memory.set",), ch=ch)
+        await ro.put(ro.BUDGET_CONSUMER, ("bench", "*"), "3x", ch=ch)
+        return ro.written_at(ro.BUDGET_OP, *await ro.stored(ch=ch))
+
+    got = asyncio.run(go())
+    assert list(got) == [("memory.get",)]
+    assert got[("memory.get",)] == datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def test_the_limiter_adopts_overrides_and_resizes_live_buckets() -> None:
@@ -365,3 +391,36 @@ def test_an_unusable_override_warns_once_not_every_refresh(
             lim.adopt(snap)
         lim.adopt({ro.RATELIMIT_NAMESPACE: {("bad", "memory"): "4x"}})  # a new row: said again
     assert sum("unusable" in r.getMessage() for r in caplog.records) == 2
+
+
+def test_the_newest_version_of_a_kind_is_when_it_last_changed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cleared row is a change too, another kind's rows are not, and this process's own
+    write counts before any read shows it."""
+    monkeypatch.setattr(ro, "_newest", {})
+    monkeypatch.setattr(ro, "_last_version", 0)
+    ch = _CH()
+    assert ro.newest_version_ns(ro.SETTING) == 0
+    for kind, key, value, version in (
+        (ro.SETTING, '["memory_ask_top_k"]', None, 5),
+        (ro.SETTING, '["memory_ask_recency_weight"]', 0.35, 3),
+        (ro.RATELIMIT_NAMESPACE, '["ns", "memory"]', None, 9),
+    ):
+        ch.rows[(kind, key)] = {
+            "kind": kind,
+            "key": key,
+            "value": json.dumps(value),
+            "deleted": int(value is None),
+            "version": version,
+        }
+    asyncio.run(ro.load(ch=ch))
+    assert ro.newest_version_ns(ro.SETTING) == 5
+    assert ro.newest_version_ns(ro.RATELIMIT_NAMESPACE) == 9
+    # This process's own write, which the next read may not show yet.
+    monkeypatch.setattr(_CH, "clock", 6)
+    asyncio.run(ro.put(ro.SETTING, ("memory_ask_top_k",), 7, ch=ch))
+    assert ro.newest_version_ns(ro.SETTING) == 7
+    del ch.rows[(ro.SETTING, '["memory_ask_top_k"]')]
+    asyncio.run(ro.load(ch=ch))
+    assert ro.newest_version_ns(ro.SETTING) == 7

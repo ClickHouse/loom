@@ -440,9 +440,12 @@ async def test_server_enrolls_after_pair_verification_before_first_cell_read(mon
     monkeypatch.setattr(main, "get_client", lambda: SimpleNamespace(connect=AsyncMock()))
     monkeypatch.setattr(boot, "require_clickhouse_ready", AsyncMock())
     monkeypatch.setattr(boot, "register_readiness_checks", lambda ch: None)
+    monkeypatch.setattr(boot, "refuse_moved_away", AsyncMock())
     monkeypatch.setattr(boot, "run_fenced_boot_migrations", migrations)
     monkeypatch.setattr(boot, "require_keeper", AsyncMock())
     monkeypatch.setattr(boot, "require_storage_authority", paired)
+    # The latch's own boot read is not under test (test_session_protection_admission.py).
+    monkeypatch.setattr(boot, "require_session_protection", AsyncMock())
     monkeypatch.setattr(boot, "start_cell_gate", first_read)
     monkeypatch.setattr(barrier, "register_process", enrolled)
     monkeypatch.setattr(settings, "boot_migrate", migrate)
@@ -517,7 +520,12 @@ def test_retirement_writers_and_accepting_command_roots_are_an_explicit_census()
                 commands.add(relative)
             if name == "participant_command":
                 plain.add(relative)
-            if name == "stopped" and isinstance(func, ast.Attribute):
+            if (
+                name == "stopped"
+                and isinstance(func, ast.Attribute)
+                # a restore's mark on a move, not a participant's stop
+                and relative != "router/moves.py"
+            ):
                 stopped.add(relative)
     assert constructors == {"core/retirement.py"}
     assert writers == {"insights/app/provider_barrier.py"}
@@ -797,6 +805,7 @@ def test_nonmodel_principal_command_enrolls_before_acceptance(monkeypatch):
     monkeypatch.setattr(provider_command, "drain_task_sets", AsyncMock(return_value=True))
     monkeypatch.setattr(provider_command, "flush_registered_buffers", AsyncMock(return_value=True))
     monkeypatch.setattr(provider_command, "_retire_until", AsyncMock(return_value=True))
+    monkeypatch.setattr(provider_command, "retire_dead_on_host", AsyncMock(return_value=0))
     monkeypatch.setattr(_ch, "check_orgs", acceptance)
     assert sql_access._connected(work, orgs=("example",)) == 7
     assert retirement.get_gate().closed and retirement.get_gate().active == 0
@@ -926,13 +935,14 @@ async def test_websocket_lifetime_and_shutdown_refusal_share_the_same_counter():
 
 
 @pytest_asyncio.fixture(loop_scope="function")
-async def _request_clock():
+async def _request_clock(request):
     """Loop time moves only while every task waits: these tests' waits span several
     request task steps, and CPU load on the host must not expire them."""
     import asyncio
 
-    from tests.unit.clock_fake import ManualClock, idle_time
+    from tests.unit.clock_fake import ManualClock, idle_time, needs_function_loop
 
+    needs_function_loop(request)
     before = set(asyncio.all_tasks())
     loop = asyncio.get_running_loop()
     with idle_time(loop, ManualClock(t=loop.time())) as clock:

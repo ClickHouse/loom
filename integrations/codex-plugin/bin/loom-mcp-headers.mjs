@@ -19,11 +19,13 @@
 // session's context resolves, unless LOOM_SHUNT_REPORT is off: that switch
 // ties none of the developer's lookups to the session. Claude Code's entry
 // also names the session's run (`X-Loom-Run-Id: cc-<session>`), whatever that
-// switch says: the run is the session's own. Where the listing
-// holds memory tools it also names the checkout's repository (`X-Loom-Repo`),
-// so the agent's own memory searches leave out what the repository's
-// instruction file already says, as the hooks' requests do (`repoHeader`,
-// lib/loom-client.mjs); the client alone hides nothing.
+// switch says: the run is the session's own. The helper notes the run it named
+// under that session, so the hooks' writes cite the run the connection reads
+// under (`runCitation`, lib/run-citation.mjs). It also names the checkout's
+// repository (`X-Loom-Repo`): the agent's own memory searches then leave out
+// what the repository's instruction file already says, as the hooks' requests
+// do (`repoHeader`, lib/loom-client.mjs; the client alone hides nothing), and
+// its code calls in a checkout with no index are answered as such.
 //
 // For Claude Code's endpoint on the plugin profile (`schema_profile=plugin`) it
 // also asks the server to mark no tool schema to load up front:
@@ -44,7 +46,10 @@
 // path, so one account results.
 // Sign-up off, refused or unreachable → no bearer: the server then answers 401
 // and Claude Code shows the connection as failed, which is the honest state.
-// Stdout is exactly one JSON object; nothing else is written.
+// The same for a token that is not printable ASCII, found or handed back:
+// no bearer, nobody signed up beside it, and one line on standard error that
+// names its source.
+// Stdout is exactly one JSON object; nothing else is written to it.
 import { isAbsolute } from "node:path";
 import { ID_RE } from "../lib/code-contract.mjs";
 import { ensureCredential } from "../lib/first-session.mjs";
@@ -55,6 +60,7 @@ import {
   envNumber,
   envSwitch,
   gitToplevel,
+  hostRunsThisProcess,
   loomConfigPath,
   planeEnabled,
   readConfigFile,
@@ -62,10 +68,12 @@ import {
   repoIdentity,
   resolveRemote,
   resolveServerUrl,
-  resolveToken,
+  tokenLookup,
+  tokenRefusal,
 } from "../lib/loom-client.mjs";
 import { claudeEndpoint, claudeEndpointOrNull } from "../lib/mcp-endpoint.mjs";
-import { entryIsFixed, projectContextOn, repoContextOn } from "../lib/plugin-options.mjs";
+import { entryIsFixed, projectContextOn } from "../lib/plugin-options.mjs";
+import { noteConnectionRun } from "../lib/run-citation.mjs";
 import { runIdFor } from "../lib/run-hook.mjs";
 import { CONTEXT_WAIT_MS, projectReceiptKey, sessionProject } from "../lib/mcp-project.mjs";
 import { noteHeaderScope, resolveIndexedRepo, scopeHeader, scopeKey } from "../lib/repo-scope.mjs";
@@ -165,11 +173,11 @@ export async function helperProject({
 
 /** The checkout X-Loom-Repo names: Codex's fixed entry → its cwd (its listing
  *  does not follow LOOM_MODE, so it keeps the memory tools in every mode);
- *  Claude Code → the published project's cwd when repoContextOn; else "" (a
+ *  Claude Code → the published project's cwd when projectContextOn; else "" (a
  *  guessed repository would hide memories in another one). */
 export function repoDir(project, { fixed = entryIsFixed(), env = process.env } = {}) {
   if (fixed) return process.cwd();
-  return project && repoContextOn(env) ? project.cwd : "";
+  return project && projectContextOn(env) ? project.cwd : "";
 }
 
 /** The token the SessionStart hook saves to ~/.loom/config.json. The helper
@@ -198,6 +206,21 @@ export async function hookToken({
   }
 }
 
+/** The token the connection carries: the lookup's; with none, the one the
+ *  SessionStart hook saves, then a first-session sign-up's. A token the lookup
+ *  refuses as a header value is still a token: "" is answered, no saved one
+ *  is waited for and nobody is signed up beside it. What the hook saves or a
+ *  sign-up hands back is in the config file, and is judged as the lookup
+ *  judges the one it finds there. */
+export async function connectionToken({ lookup = tokenLookup, hook = hookToken, signUp = signedUpToken } = {}) {
+  const found = lookup();
+  if (found.token || found.refusal) return found.token;
+  const saved = String((await hook()) || (await signUp()) || "").trim();
+  const refusal = tokenRefusal(saved, "config");
+  if (refusal) process.stderr.write(`${refusal}\n`);
+  return refusal ? "" : saved;
+}
+
 /** The scope this connection carries, noted under the session's receipt for
  *  the SessionStart hook. Without the session's context, no scope: a checkout
  *  or `code_repo` guessed here could bind the connection to another repository
@@ -211,26 +234,34 @@ export async function connectionScope(project, { token, fixed = entryIsFixed(), 
 
 /** The connection's headers for the session context `project` (null: none):
  *  the bearer, the checkout's code scope, its repository, the client, the
- *  session and its run. */
+ *  session and its run, which is noted under the session for its hooks. No
+ *  repository while the index lookup is unanswered: the checkout may be a fork
+ *  whose upstream is indexed, and its own remote would read as a repository
+ *  with no index. */
 export async function connectionHeaders(token, project, { fixed = entryIsFixed(), env = process.env } = {}) {
   const scope = await connectionScope(project, { token, fixed, env });
-  const dir = repoDir(project, { fixed, env });
+  const dir = scope?.unresolved ? "" : repoDir(project, { fixed, env });
   const repo = dir ? repoIdentity(resolveRemote(dir)) : null;
+  const run = runHeader(project, { fixed });
+  if (project && !fixed) noteConnectionRun(project.session, run["X-Loom-Run-Id"]);
   return {
     ...headersFor(token, scope, repo, { fixed }),
     ...conversationHeader(project, env),
-    ...runHeader(project, { fixed }),
+    ...run,
   };
 }
 
 async function main() {
+  // Claude Code runs the helper for the MCP connection: its lookups are the plugin's
+  // own reads, and the session rule does not hold them, since the agent's calls go on.
+  hostRunsThisProcess();
   let token = "";
   let out = {};
   try {
     // An invalid endpoint throws here: the helper then sends no token.
     resolveServerUrl();
     const fixed = entryIsFixed();
-    token = resolveToken() || (await hookToken()) || (await signedUpToken());
+    token = await connectionToken();
     out = await connectionHeaders(token, await helperProject(), { fixed });
   } catch {
     out = headersFor(token);

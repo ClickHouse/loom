@@ -1,4 +1,6 @@
-"""Integration credentials remain usable when a suite outlasts one token."""
+"""Integration credentials remain usable when a suite outlasts one token. The inner run
+that shows it is bounded, and one that runs past the bound fails with its output so far
+(`tests/_inner_run.py`)."""
 
 from __future__ import annotations
 
@@ -6,8 +8,12 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
+
+from tests._inner_run import INNER_TIMEOUT_S, run_inner
 
 
 @pytest.mark.parametrize("provided", [False, True])
@@ -49,7 +55,7 @@ def check_token():
     else:
         claims = jwt.decode(token, options={"verify_signature": False})
         assert claims["exp"] > clock["now"]
-        assert claims["org"] == "*"
+        assert claims["org"] == "test-org"
         assert claims["roles"] == ["writer"]
 
 def test_first():
@@ -82,15 +88,43 @@ def test_later():
         env["LOOM_API_KEY"] = env["PROVIDED_TOKEN"]
     else:
         env.pop("LOOM_API_KEY", None)
-    result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "--tb=short"],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    result = run_inner([sys.executable, "-m", "pytest", "-q", "--tb=short"], cwd=tmp_path, env=env)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("stdout", "stderr", "shown"),
+    [
+        (b"collected 2 items\n", b"a warning\n", "collected 2 items\na warning\n"),
+        ("collected 2 items\n", None, "collected 2 items\n"),
+        (None, None, ""),
+    ],
+    ids=["bytes", "text", "nothing"],
+)
+def test_a_child_run_past_its_bound_fails_the_case_with_its_output_so_far(
+    monkeypatch: pytest.MonkeyPatch, stdout: Any, stderr: Any, shown: str
+) -> None:
+    """What `subprocess.run` raises for a child that runs past its bound holds the output
+    read so far: bytes even from a child opened as text, and None for a stream with none."""
+    asked: dict[str, Any] = {}
+
+    def expired(argv: list[str], **kwargs: Any) -> None:
+        asked.update(kwargs)
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"], output=stdout, stderr=stderr)
+
+    monkeypatch.setattr(subprocess, "run", expired)
+    with pytest.raises(pytest.fail.Exception) as failed:
+        run_inner(["child"], cwd="its-directory")
+    assert asked == {
+        "capture_output": True,
+        "text": True,
+        "check": False,
+        "timeout": INNER_TIMEOUT_S,
+        "cwd": "its-directory",
+    }
+    assert failed.value.msg == (
+        f"the child process ran past its bound of {INNER_TIMEOUT_S} s; its output so far:\n{shown}"
+    )
 
 
 @pytest.mark.parametrize("provided", [False, True])
@@ -119,7 +153,7 @@ def test_client_signer_restores_exact_snapshot_on_every_exit(monkeypatch, provid
     with pytest.raises(BackendUnavailableError, match="stale"):
         keyring.signing_key()
 
-    lifecycle = _seed_test_api_key.__wrapped__(None)
+    lifecycle = _seed_test_api_key.__wrapped__(None, SimpleNamespace(module=None))
     next(lifecycle)
     assert keyring._view is not stale
     token = os.environ["LOOM_API_KEY"]
@@ -127,7 +161,7 @@ def test_client_signer_restores_exact_snapshot_on_every_exit(monkeypatch, provid
         assert token == "caller-token"
     else:
         assert jwt.get_unverified_header(token)["kid"] == "default"
-        assert jwt.decode(token, options={"verify_signature": False})["org"] == "*"
+        assert jwt.decode(token, options={"verify_signature": False})["org"] == "test-org"
     # A handler can replace its own snapshot; teardown still restores the original.
     keyring._view = dataclasses.replace(keyring._view, read_at=time.monotonic())
     if body_fails:

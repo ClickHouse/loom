@@ -1,0 +1,162 @@
+{
+  "rows": [
+    {
+      "memory_id": "mem-beta",
+      "memory_key": "decision:mem-beta",
+      "namespace": "bench-decision-strata",
+      "origin": "meeting",
+      "version": 1,
+      "item": {
+        "title": "Beta planning call",
+        "source_uri": "meeting-1"
+      },
+      "quote": {
+        "text": "Agreed. We ship the beta on March 14.",
+        "turn_id": 3,
+        "speaker": "Priya"
+      },
+      "more_quotes": [
+        {
+          "text": "The test suite is green, so we could ship the beta on March 14.",
+          "source_uri": "knowledge:bench-decision-strata/meeting-1"
+        }
+      ],
+      "more_quotes_count": 1,
+      "decision_maker": "Priya",
+      "decision_maker_basis": "stated"
+    },
+    {
+      "memory_id": "mem-beta-again",
+      "memory_key": "decision:mem-beta-again",
+      "namespace": "bench-decision-strata",
+      "origin": "meeting",
+      "version": 1,
+      "item": {
+        "title": "Beta planning call",
+        "source_uri": "meeting-1"
+      },
+      "quote": {
+        "text": "We ship the beta",
+        "turn_id": 3,
+        "speaker": "Priya"
+      },
+      "more_quotes": [],
+      "more_quotes_count": 0
+    },
+    {
+      "memory_id": "mem-checklist",
+      "memory_key": "decision:mem-checklist",
+      "namespace": "bench-decision-strata",
+      "origin": "meeting",
+      "version": 1,
+      "item": {
+        "title": "Beta planning call",
+        "source_uri": "meeting-1"
+      },
+      "quote": {
+        "text": "Marco will own the release checklist and have it ready by March 10.",
+        "turn_id": 3,
+        "speaker": "Priya"
+      },
+      "more_quotes": [],
+      "more_quotes_count": 0,
+      "owner": "marco@acme.example",
+      "owner_basis": "stated",
+      "due": "2026-03-10",
+      "due_basis": "stated"
+    },
+    {
+      "memory_id": "mem-sync",
+      "memory_key": "decision:mem-sync",
+      "namespace": "bench-decision-strata",
+      "origin": "meeting",
+      "version": 1,
+      "item": {
+        "title": "Team sync",
+        "source_uri": "meeting-2"
+      },
+      "quote": {
+        "text": "I have decided to move the weekly sync to Thursdays from next week.",
+        "turn_id": 2,
+        "speaker": "Ines"
+      },
+      "more_quotes": [],
+      "more_quotes_count": 0,
+      "decision_maker": "Ines",
+      "decision_maker_basis": "stated"
+    },
+    {
+      "memory_id": "mem-backups",
+      "memory_key": "decision:mem-backups",
+      "namespace": "bench-decision-strata",
+      "origin": "document",
+      "version": 1,
+      "item": {
+        "title": "Backup policy",
+        "source_uri": "document-1"
+      },
+      "quote": {
+        "text": "We keep backups  for thirty days."
+      },
+      "more_quotes": [],
+      "more_quotes_count": 0,
+      "owner": "The platform team",
+      "owner_basis": "field",
+      "due": "2026-04-01",
+      "due_basis": "stated"
+    },
+    {
+      "memory_id": "mem-import",
+      "memory_key": "decision:mem-import",
+      "namespace": "bench-decision-strata",
+      "origin": "document",
+      "version": 1,
+      "item": {
+        "title": "Import design",
+        "source_uri": "document-2"
+      },
+      "quote": {
+        "text": "The design review chose the queue-based import over the batch import."
+      },
+      "more_quotes": [],
+      "more_quotes_count": 0,
+      "decision_maker": "Ines",
+      "decision_maker_basis": "self"
+    },
+    {
+      "memory_id": "mem-ghost",
+      "memory_key": "decision:mem-ghost",
+      "namespace": "bench-decision-strata",
+      "origin": "document",
+      "version": 1,
+      "item": {
+        "title": "Import design",
+        "source_uri": "document-2"
+      },
+      "quote": {
+        "text": "We rewrite the importer from scratch."
+      },
+      "more_quotes": [],
+      "more_quotes_count": 0
+    },
+    {
+      "memory_id": "mem-elsewhere",
+      "memory_key": "decision:mem-elsewhere",
+      "namespace": "bench-decision-strata",
+      "origin": "document",
+      "version": 1,
+      "item": {
+        "title": "",
+        "source_uri": "elsewhere-1"
+      },
+      "quote": {
+        "text": "A decision on a document outside the set."
+      },
+      "more_quotes": [],
+      "more_quotes_count": 0
+    }
+  ],
+  "total": 8,
+  "participant_items": 0,
+  "next_cursor": ""
+}

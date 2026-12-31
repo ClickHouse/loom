@@ -2,7 +2,8 @@
 and `loom settings` share. Every change writes one `setting.changed` audit row,
 deployment-wide (org and namespace `-`), with the value before and after and where the
 value before came from. A stored and audited change then answers its warnings: what the
-new value means for sources already there (`copy_bounds.advise`)."""
+new value means for sources already there (`copy_bounds.advise`) and for reads on the
+deployment's ClickHouse replicas (`setting_notices.advise`)."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from server.core import settings_overrides
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient
+from server.insights.app import setting_gates, setting_notices
 from server.insights.store import admin as admin_repo
 from server.observability import audit
 
@@ -32,11 +34,22 @@ async def change(
     ch: _CHClient | None = None,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     """`settings_overrides.change`, audited; returns the setting's row after and the
-    warnings of the change. A warning never refuses or fails a change: the advice runs
-    after the value is stored and audited, and advice that cannot be computed is the
-    warning `advice_unavailable`."""
-    from server.knowledge.app import copy_bounds
+    warnings of the change. A change that turns the mirrored sources switch on while mirror
+    readiness is not green is refused first, naming what is not green and how the switch
+    is set (`mirror_readiness.refuse_switch_write`), before the refusal of every restart
+    setting, which any other change of the switch meets.
+    A value that waits for the fleet is refused next, with nothing stored or audited
+    (`setting_gates.refuse_early`), and so is a window setting past the serving embedder's
+    limit (`window_settings.refuse_past_limit`). A warning never refuses or fails a
+    change: the advice runs after the value is stored and audited, and advice that cannot
+    be computed is the warning `advice_unavailable`."""
+    from server.knowledge.app import copy_bounds, mirror_readiness, window_settings
 
+    if name == mirror_readiness.SWITCH:
+        await mirror_readiness.refuse_switch_write(value, clear=clear)
+    await setting_gates.refuse_early(name, value, clear=clear, ch=ch)
+    if not clear and name in window_settings.WINDOW_SETTINGS:
+        window_settings.refuse_past_limit(name, settings_overrides.check_field(name, value))
     before, row = await settings_overrides.change(
         name, value, clear=clear, expected=expected, ch=ch
     )
@@ -58,6 +71,7 @@ async def change(
     )
     try:
         warnings = await copy_bounds.advise(name, before=before, after=row, ch=ch)
+        warnings += await setting_notices.advise(name, before=before, after=row, ch=ch)
     except Exception as e:  # noqa: BLE001 — a stored change must not fail on its advice
         log.warning("settings: no advice on %s: %s", log_value(name), error_summary(e))
         warnings = [{"code": "advice_unavailable", "setting": name}]

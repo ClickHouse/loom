@@ -935,12 +935,13 @@ def test_the_degraded_notes_are_costed_in_the_reply(
     env.world.fan_in_error = BackendUnavailableError("caller counts " + "unread " * 30)
     real_as_of = read_bundle.index_as_of
 
-    async def lagging(*a: Any) -> dict[str, Any]:
+    async def lagging(*a: Any, **k: Any) -> dict[str, Any]:
         for i in range(3):  # notes the request records before the build
             degradations.partial("git_mirror", "lag_unknown", f"{i} " + "x" * 200)
-        return await real_as_of(*a)
+        return await real_as_of(*a, **k)
 
     monkeypatch.setattr(read_bundle, "index_as_of", lagging)
+    monkeypatch.setattr("server.code.app.common.index_as_of", lagging)
     for token_budget in range(1_800, 4_200, 61):
         with degradations.scoped() as notes:
             out = env.call(prefix="pkg/", token_budget=token_budget)

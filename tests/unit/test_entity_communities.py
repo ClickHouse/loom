@@ -15,6 +15,8 @@ from unittest.mock import patch
 
 import pytest
 
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.memory.app import entity_communities as ec
 from server.memory.app.entity_communities import (
     EntityCommunitiesConfig,
@@ -682,3 +684,41 @@ def test_hub_drop_default_is_the_top_fraction_of_a_percent() -> None:
     from server.settings import settings
 
     assert settings.entity_communities_hub_drop_fraction == 0.002
+
+
+@pytest.mark.parametrize(
+    "hiding",
+    [
+        LabelScope(targets=("n",), unheld={"n": ("m#0:r",)}),
+        LabelScope(targets=("n",), summary_unread=True),
+    ],
+    ids=["lapsed-removal", "removals-unread"],
+)
+async def test_a_reader_a_removal_hides_rows_from_is_served_no_community(
+    monkeypatch: pytest.MonkeyPatch, hiding: LabelScope
+) -> None:
+    """Fails when a reader for whom a removal of the namespace lapsed, or whose removals
+    could not be read, is served a community, or when a reader the scope leaves nothing out
+    for is served none. An older build projected entities and edges from rows that carry
+    removals, the graph keeps them, and a community names them in its label and top
+    entities."""
+    scopes = {"n": hiding, "plain": LabelScope(targets=("plain",))}
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return scopes["n"] if "n" in (targets or ()) else scopes["plain"]
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    ch = _StubCH(namespaces=[], edges={})
+    assert await ec.fetch_communities(ch, org="o", namespace="n") == []
+    assert await ec.outline_communities(ch, org="o", namespace="n", limit=5) == []
+    # One namespace that hides rows withholds every entity's community.
+    assigned = await ec.community_assignment(
+        ch, org="o", namespaces=["plain", "n"], entities=["a", "b"]
+    )
+    assert assigned == {"a": None, "b": None}
+    assert ch.queries == []
+    await ec.fetch_communities(ch, org="o", namespace="plain")
+    await ec.outline_communities(ch, org="o", namespace="plain", limit=5)
+    await ec.community_assignment(ch, org="o", namespaces=["plain"], entities=["a"])
+    assert len(ch.queries) == 3
+    assert all("(namespace = {ls_t0:String})" in sql for sql, _ in ch.queries)

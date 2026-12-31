@@ -10,10 +10,12 @@ against an in-process fake IdP.
 from __future__ import annotations
 
 import json
+import logging
 import sys
 import time
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import jwt as pyjwt
 import pytest
@@ -29,13 +31,20 @@ sys.path.insert(0, str(ROOT))
 
 from server.auth import jit, login, oauth, oidc, revocation, self_signup, sso_links  # noqa: E402
 from server.auth.jwt import verify_token  # noqa: E402
-from server.core import org_admins  # noqa: E402
-from server.core.secrets_at_rest import unseal  # noqa: E402
+from server.core import org_admins, pg  # noqa: E402
+from server.core.errors import (  # noqa: E402
+    BackendTimeoutError,
+    BackendUnavailableError,
+    OverloadedError,
+)
+from server.core.secrets_at_rest import open_sealed  # noqa: E402
 from server.settings import settings  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("subjects_not_revoked", "auth_attempts")
 
 _ISS = "https://idp.example.com"
+# The JIT alias check itself: every case but its own stubs it (`_no_alias_holders`).
+_HELD_AS_ALIAS = jit.held_as_alias
 _CLIENT_ID = "loom-oidc-client"
 # verify_id_token raises ValueError (nonce) or a PyJWT error (sig/aud/exp).
 _VERIFY_ERRORS = (pyjwt.PyJWTError, ValueError)
@@ -54,6 +63,12 @@ def _no_password_accounts(monkeypatch: pytest.MonkeyPatch) -> None:
         return []
 
     monkeypatch.setattr(sso_links, "reaching", no_links)
+
+
+@pytest.fixture(autouse=True)
+def _no_alias_holders(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No person holds the signed-in email as a verified alias unless a test says so."""
+    monkeypatch.setattr(jit, "held_as_alias", AsyncMock(return_value=False))
 
 
 @pytest.fixture
@@ -76,6 +91,8 @@ def _oidc_settings(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(settings, "oidc_issuer", _ISS)
     monkeypatch.setattr(settings, "oidc_client_id", _CLIENT_ID)
     monkeypatch.setattr(settings, "oidc_client_secret", "shh")
+    # A callback's `iss` is judged against discovery (tests/unit/test_issuer_check.py).
+    monkeypatch.setattr(oidc, "check_callback_issuer", AsyncMock(return_value=True))
 
 
 def _id_token(priv: Any, **overrides: Any) -> str:
@@ -424,6 +441,31 @@ def _jit_on(monkeypatch, *, real_holds_state: bool = False) -> dict[str, Any]:
     return provisioned
 
 
+async def test_jit_makes_no_account_at_a_persons_verified_alias(monkeypatch) -> None:
+    """An address a person proved as an alias has one holder: a sign-in with it (a mailbox
+    the identity provider gave someone else) provisions no second account there."""
+    provisioned = _jit_on(monkeypatch)
+    monkeypatch.setattr(jit, "registry_row", _none_registered)
+    held = AsyncMock(return_value=True)
+    monkeypatch.setattr(jit, "held_as_alias", held)
+    assert await jit.jit_provision_for_email("Lee@Old.example.com") is None
+    assert provisioned == {}
+    held.assert_awaited_once_with("acme", "lee@old.example.com")
+
+
+async def test_an_alias_admits_the_jit_check_reads(monkeypatch) -> None:
+    """`held_as_alias` is the tie the reads admit by (`aliases.alias_holder`): an alias that
+    ties nobody (its person deactivated) leaves the address free."""
+    from server.auth import aliases
+
+    holder = AsyncMock(return_value=None)
+    monkeypatch.setattr(aliases, "alias_holder", holder)
+    assert await _HELD_AS_ALIAS("acme", "lee@old.example.com") is False
+    holder.return_value = "lee"
+    assert await _HELD_AS_ALIAS("acme", "Lee@Old.example.com") is True
+    holder.assert_awaited_with("acme", "Lee@Old.example.com")
+
+
 async def _no_admin_rows(org: str, subject: str) -> bool:
     return False
 
@@ -493,7 +535,6 @@ async def test_jit_hands_out_no_name_whose_state_it_cannot_read(monkeypatch, why
 
 async def test_jit_in_clickhouse_only_mode_reads_the_census_and_no_postgres(monkeypatch) -> None:
     from server.auth import directory
-    from server.core import pg
     from server.identity.app.directory import IdentityDirectory
     from server.identity.store import namespace_census
 
@@ -509,7 +550,16 @@ async def test_jit_in_clickhouse_only_mode_reads_the_census_and_no_postgres(monk
     monkeypatch.setattr(pg, "fetchrow", fetchrow)
     census: list[tuple[str, str]] = []
 
-    async def in_use(org: str, namespace: str, tables: list[str], *, ch: Any = None) -> bool:
+    async def in_use(
+        org: str,
+        namespace: str,
+        tables: list[str],
+        *,
+        ch: Any = None,
+        pg_answered: frozenset[str] = frozenset(),
+        skip_state: frozenset[str] = frozenset(),
+    ) -> bool:
+        assert pg_answered == frozenset()  # ClickHouse-only reads every mirror's leg
         census.append((org, namespace))
         return False
 
@@ -566,7 +616,7 @@ async def test_jit_refuses_a_person_whose_account_was_revoked(monkeypatch) -> No
             {"namespace": "bob", "owner": "bob", "active": False, "sso": True},
         ]
 
-    async def revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def revoked(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         asked.append(sorted(set(subjects)))
         return "bob" in subjects
 
@@ -586,7 +636,7 @@ async def test_a_revoked_password_account_naming_the_email_blocks_jit(monkeypatc
     async def accounts(org: str, ident: str) -> list[dict[str, Any]]:
         return [{"namespace": "eve", "owner": "eve", "active": False, "sso": False}]
 
-    async def revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def revoked(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         return "eve" in subjects
 
     monkeypatch.setattr(jit, "accounts_naming", accounts)
@@ -603,7 +653,7 @@ async def test_an_active_password_account_naming_the_email_blocks_jit(monkeypatc
     async def accounts(org: str, ident: str) -> list[dict[str, Any]]:
         return [{"namespace": "mallory", "owner": "mallory", "active": True, "sso": False}]
 
-    async def not_revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def not_revoked(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         return False
 
     monkeypatch.setattr(jit, "accounts_naming", accounts)
@@ -621,7 +671,7 @@ async def test_a_deleted_account_alone_is_no_offboarding(monkeypatch) -> None:
             {"namespace": "u-bob-1234abcd", "owner": "u-bob-1234abcd", "active": False, "sso": True}
         ]
 
-    async def not_revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def not_revoked(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         return False
 
     async def registry_row(org: str, namespace: str) -> dict[str, Any] | None:
@@ -876,22 +926,76 @@ async def test_authorize_redirects_to_idp(monkeypatch) -> None:
     assert r.headers["location"].startswith(f"{_ISS}/authorize")
     # The browser's sealed cookie carries the MCP client's params and the nonce.
     sealed = r.cookies[oauth._state_cookie(captured["state"])]
-    pend = json.loads(unseal(oauth._PENDING_PURPOSE, sealed))
+    pend = json.loads(open_sealed(oauth._PENDING_PURPOSE, sealed) or "")
     assert pend["client_id"] == cid and pend["mcp_state"] == "mcp-state"
     assert pend["nonce"] == captured["nonce"]
     # PKCE on the IdP leg: the challenge sent is the S256 of the kept verifier.
     assert oauth.verify_pkce_s256(pend["code_verifier"], captured["pkce"])
 
 
-async def test_a_jit_read_that_fails_is_a_retryable_sign_in_failure(monkeypatch) -> None:
+@pytest.mark.parametrize("path", ["provision", "finish"])
+async def test_a_jit_read_that_fails_is_a_retryable_sign_in_failure(
+    monkeypatch, caplog, path: str
+) -> None:
     _jit_on(monkeypatch)
 
     async def down(org: str, ident: str) -> list[dict[str, Any]]:
         raise RuntimeError("replica away")
 
     monkeypatch.setattr(jit, "accounts_naming", down)
-    with pytest.raises(login.SignInUnavailable):
-        await jit.jit_provision_for_email("bob@acme.com")
+    if path == "finish":
+        sign_in = jit.finish_unfinished_account("bob@acme.com")
+    else:
+        sign_in = jit.jit_provision_for_email("bob@acme.com")
+    with caplog.at_level(logging.WARNING, logger=jit.log.name):
+        with pytest.raises(login.SignInUnavailable):
+            await sign_in
+    # Not a store outage: the failure is unexpected and keeps its ERROR and traceback.
+    logged = [r for r in caplog.records if r.name == jit.log.name]
+    assert [(r.levelno, r.exc_info is not None) for r in logged] == [(logging.ERROR, True)]
+
+
+@pytest.mark.parametrize(
+    "outage",
+    [
+        BackendUnavailableError,
+        BackendTimeoutError,
+        OverloadedError,
+        pg.PgPoolBusyError,
+        pg.PostgresUnavailableError,
+    ],
+)
+@pytest.mark.parametrize("path", ["provision", "finish"])
+async def test_a_store_outage_at_jit_logs_one_warning_and_no_traceback(
+    monkeypatch, caplog, path: str, outage: type[Exception]
+) -> None:
+    # Every sign-in during a store outage meets it, here at the cell's tenancy check: the
+    # JIT handler raises SignInUnavailable (the callback's restart page) and logs one
+    # warning line, not an ERROR with a traceback.
+    from server.auth import tenancy
+
+    provisioned = _jit_on(monkeypatch)
+    held = AsyncMock(side_effect=outage("store away"))
+    monkeypatch.setattr(tenancy, "ensure_held", held)
+    granted = AsyncMock()
+    monkeypatch.setattr(self_signup, "insert_owner_grant", granted)
+    if path == "finish":
+        unfinished = {"namespace": "u-bob", "owner": "u-bob", "active": True, "tags": [jit.JIT_TAG]}
+        monkeypatch.setattr(jit, "accounts_naming", AsyncMock(return_value=[unfinished]))
+        monkeypatch.setattr(jit, "_ever_granted", AsyncMock(return_value=False))
+        sign_in = jit.finish_unfinished_account("bob@acme.com")
+    else:
+        monkeypatch.setattr(jit, "registry_row", _none_registered)
+        sign_in = jit.jit_provision_for_email("bob@acme.com")
+    with caplog.at_level(logging.WARNING, logger=jit.log.name):
+        with pytest.raises(login.SignInUnavailable) as failed:
+            await sign_in
+    assert type(failed.value.__cause__) is outage
+    held.assert_awaited_once_with("acme", None)
+    assert provisioned == {} and granted.await_count == 0
+    logged = [r for r in caplog.records if r.name == jit.log.name]
+    assert [(r.levelno, r.exc_info) for r in logged] == [(logging.WARNING, None)]
+    assert logged[0].args[:3] == ("bob@acme.com", "acme", outage.__name__)
 
 
 @pytest.mark.parametrize("granted_before", [False, True])
@@ -964,7 +1068,7 @@ async def test_signing_in_finishes_a_jit_account_whose_owner_grant_never_landed(
 @pytest.mark.parametrize(
     ("groups", "carried", "want"),
     [
-        (["eng", "loom-admins"], False, ["platform_admin"]),
+        (["eng", "loom-admins"], False, ["writer", "platform_admin"]),
         (["eng"], False, ["writer"]),
         ("loom-admins", False, ["writer"]),  # a groups claim that is no list lists nothing
         (["loom-admins-old"], False, ["writer"]),  # an exact entry, never a prefix
@@ -1198,7 +1302,9 @@ async def test_a_link_or_a_consent_finishes_only_at_the_connection_its_sign_in_s
             "sign_in": org_connections.Via.from_pending(sign_in).pending_fields(),
         },
     )
-    approved = await oauth._decide_connect({"ticket": ticket, "decision": "approve"})
+    approved = await oauth._decide_connect(
+        {"ticket": ticket, "decision": "approve"}, iss="https://loom.example"
+    )
     if now == 3:
         assert reached == ["link in acme", "code through c-1"] and approved.status_code == 302
         assert revoked == ["link-idp-token"]  # the link resolved no account

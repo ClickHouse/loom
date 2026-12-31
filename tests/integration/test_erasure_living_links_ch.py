@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from server.core.datetimes import naive_utc_now_ms  # noqa: E402
+from server.erasure.store import mutations as erasure_mutations  # noqa: E402
 from server.erasure.store import steps_living_documents as living_steps  # noqa: E402
 from server.knowledge.app import link_pass  # noqa: E402
 from server.knowledge.app.anchor_pass import AnchorPassResult  # noqa: E402
@@ -56,14 +57,14 @@ def merges_held(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[Non
         for table in tables:
             ch_client.command(f"SYSTEM {verb} MERGES {table}")
 
-    delete = living_steps.run_lightweight_delete
+    delete = erasure_mutations.run_lightweight_delete
 
     async def start_then_delete(*args: Any, **kwargs: Any) -> None:
         merges("START")
         await delete(*args, **kwargs)
 
     merges("STOP")
-    monkeypatch.setattr(living_steps, "run_lightweight_delete", start_then_delete)
+    monkeypatch.setattr(erasure_mutations, "run_lightweight_delete", start_then_delete)
     try:
         yield
     finally:
@@ -114,8 +115,10 @@ def test_erasing_a_sources_namespace_leaves_no_link_naming_it(
         "knowledge.upsert",
         {"namespace": src, "source_uri": SOURCE, "content": "# Refunds\n\n30 days.\n"},
     )
+    # Through knowledge.add, which labels no write: knowledge.upsert would store a page
+    # built from another namespace apart from `pages`.
     post(
-        "knowledge.upsert",
+        "knowledge.add",
         {
             "namespace": pages,
             "source_uri": PAGE,

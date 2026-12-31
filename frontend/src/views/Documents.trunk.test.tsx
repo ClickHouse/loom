@@ -157,6 +157,17 @@ describe("The Library on a trunk", () => {
     expect(screen.queryByRole("heading", { name: /Documents in/ })).toBeNull();
   });
 
+  // Fails when the rail's Document sources, which opens the Sources panel on any place,
+  // opens nothing on a trunk while the rail marks it as the page shown.
+  it("a trunk opened on its Sources panel says it has no document sources", async () => {
+    window.history.replaceState(null, "", `/library?namespace=${NS}&sources=open`);
+    seed("viewer");
+    render(<Documents />);
+    const panel = await screen.findByRole("region", { name: "Sources" }, { timeout: 5000 });
+    expect(panel).toHaveTextContent("A repository's documents come from its own files: it has no document sources.");
+    expect(screen.queryByRole("button", { name: /^Sources/ })).toBeNull();
+  });
+
   // Fails if a trunk reads "holds no documents" before code.repos says it is a trunk.
   it("a code namespace shows the skeleton until code.repos answers, never noPlace first", async () => {
     let answer: (r: CodeRepoSummary[]) => void = () => {};
@@ -164,7 +175,7 @@ describe("The Library on a trunk", () => {
     seed("viewer");
     render(<Documents />);
     expect(await screen.findByRole("status", { name: "Loading documents" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 1, name: "Library" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Documents" })).toBeInTheDocument();
     expect(screen.queryByText(/holds no documents/)).toBeNull();
     await act(async () => answer(REPOS));
     expect(await screen.findByRole("heading", { level: 1, name: "Documents in acme/shop" })).toBeInTheDocument();
@@ -174,7 +185,7 @@ describe("The Library on a trunk", () => {
   // Fails if a reader is offered a decision the server refuses, or reads it in writer words a
   // repository does not grant.
   it("a reader sees Publish, Reject and Still accurate disabled with Needs maintainer on acme/shop, never Needs writer", async () => {
-    window.history.replaceState(null, "", `/library?namespace=${NS}&doc=${encodeURIComponent(URI)}&draft=d1`);
+    window.history.replaceState(null, "", `/documents?namespace=${NS}&doc=${encodeURIComponent(URI)}&draft=d1`);
     seed("viewer");
     useStore.getState().bootView("knowledge");
     render(<Documents />);
@@ -204,6 +215,68 @@ describe("The Library on a trunk", () => {
       expect(within(preview).queryByRole("button", { name })).toBeNull();
     // The document view's controls are there: only its writes are not.
     expect(within(preview).getByRole("button", { name: /^Download/ })).toBeInTheDocument();
+  });
+
+  // Fails if the shelf reads an org admin's claim as a role on the repository: its own reach
+  // covers none, so a reader by grant is offered a decision the server refuses.
+  it("an org admin who is a reader by grant sees Publish, Reject and Still accurate disabled with Needs maintainer on acme/shop", async () => {
+    window.history.replaceState(null, "", `/documents?namespace=${NS}&doc=${encodeURIComponent(URI)}&draft=d1`);
+    seed("viewer");
+    useStore.setState({
+      whoami: {
+        authenticated: true,
+        subject: "ada",
+        org: "acme",
+        roles: ["ORG_ADMIN"],
+        namespaces: [],
+        reads_org: true,
+      },
+      myNamespaces: Object.assign(useStore.getState().myNamespaces ?? [], { token_roles_read: true }),
+    });
+    useStore.getState().bootView("knowledge");
+    render(<Documents />);
+    await settle();
+    const review = await screen.findByRole("dialog", { name: docsText("ui.review.title", { uri: URI }) });
+    for (const name of [docsText("ui.review.publish"), docsText("ui.review.reject")]) {
+      const button = await within(review).findByRole("button", { name });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAccessibleDescription(MAINTAINER);
+    }
+    await userEvent.click(within(review).getByRole("button", { name: "Close" }));
+    await settle();
+    const preview = screen.getByRole("dialog", { name: "Setup" });
+    const callout = await within(preview).findByRole("region", { name: "Setup > Config" });
+    const still = within(callout).getByRole("button", { name: "Still accurate" });
+    expect(still).toHaveAttribute("aria-disabled", "true");
+    expect(still).toHaveAccessibleDescription(MAINTAINER);
+  });
+
+  // Pins the other side: the same caller as a maintainer by grant decides and confirms.
+  it("an org admin who is a maintainer by grant is offered Publish, Reject and Still accurate", async () => {
+    window.history.replaceState(null, "", `/documents?namespace=${NS}&doc=${encodeURIComponent(URI)}&draft=d1`);
+    seed("admin");
+    useStore.setState({
+      whoami: {
+        authenticated: true,
+        subject: "ada",
+        org: "acme",
+        roles: ["ORG_ADMIN"],
+        namespaces: [],
+        reads_org: true,
+      },
+      myNamespaces: Object.assign(useStore.getState().myNamespaces ?? [], { token_roles_read: true }),
+    });
+    useStore.getState().bootView("knowledge");
+    render(<Documents />);
+    await settle();
+    const review = await screen.findByRole("dialog", { name: docsText("ui.review.title", { uri: URI }) });
+    for (const name of [docsText("ui.review.publish"), docsText("ui.review.reject")])
+      expect(await within(review).findByRole("button", { name })).not.toHaveAccessibleDescription(MAINTAINER);
+    await userEvent.click(within(review).getByRole("button", { name: "Close" }));
+    await settle();
+    const preview = screen.getByRole("dialog", { name: "Setup" });
+    const callout = await within(preview).findByRole("region", { name: "Setup > Config" });
+    expect(within(callout).getByRole("button", { name: "Still accurate" })).not.toHaveAttribute("aria-disabled");
   });
 
   // Fails if the Possibly stale list tells a reader they need writer, a role a repository
@@ -243,8 +316,7 @@ describe("The Library on a trunk", () => {
         "Replace content",
         "Edit details",
         "Move to…",
-        "Add to collection…",
-        "Stewardship…",
+        "Owners & review dates…",
         "Place legal hold…",
         "Delete",
       ])
@@ -277,8 +349,8 @@ describe("The Library on a trunk", () => {
       expect(screen.queryByTestId("library-empty-drop")).toBeNull();
       expect(screen.queryByRole("button", { name: "Add document" })).toBeNull();
       expect(screen.queryByText(/Upload/)).toBeNull();
-      expect(screen.queryByText("Nothing has been added yet. Its members who write can add documents.")).toBeNull();
-      await waitFor(() => expect(screen.queryByText(/Your library is empty/)).toBeNull());
+      expect(screen.queryByText("A writer or admin can add documents here.")).toBeNull();
+      await waitFor(() => expect(screen.queryByText(/No documents yet/)).toBeNull());
     });
   }
 });

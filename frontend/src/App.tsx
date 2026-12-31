@@ -1,9 +1,9 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { flushView, installVitals, startView } from "./lib/vitals";
 import { ReloadBar } from "./components/ReloadBar";
-import { sharedMine, sharedHealth } from "./lib/sharedReads";
+import { membershipSession, sharedMine, sharedHealth } from "./lib/sharedReads";
 import { SkeletonCard } from "./components/Skeleton";
-import { Loading, LoadingSkeleton } from "./components/ui";
+import { Loading, LoadingSkeleton } from "./components/ui/Loading";
 import {
   getSavedNamespace,
   authOffWhoami,
@@ -11,6 +11,7 @@ import {
   isProxyMode,
   isAuthDisabled,
   setToken,
+  restoreSession,
   hasToken,
   clearToken,
   forgetToken,
@@ -22,7 +23,8 @@ import {
   type MyNamespaceEntry,
   type WhoAmI,
 } from "./api";
-import { hasPlatformAdminClaim } from "./lib/role";
+import { hasOwnReach, readsOrg } from "./lib/role";
+import { openedOrg } from "./lib/openedOrg";
 import {
   authOffLanding,
   canReadNamespace,
@@ -34,8 +36,6 @@ import {
   landingTarget,
   needsMemoryNamespace,
   needsNamespace,
-  reachableNamespaces,
-  roleWord,
 } from "./lib/namespace";
 import {
   claimsFromToken,
@@ -46,16 +46,14 @@ import {
   takeSignInStarted,
   takeSsoAsk,
 } from "./lib/boot";
-import { pendingKey, readWaiting, settleWaiting } from "./lib/waitingRequests";
-import { allGrants } from "./lib/grantPages";
-import { mySpellings, namesMe } from "./lib/grantSubject";
-import { RANK, type MinRole } from "./lib/canCall";
+import { pendingKey, readWaiting } from "./lib/waitingRequests";
 import { optionalLazy } from "./lib/optionalLazy";
 import { helpAddressDocs } from "./lib/docsLinks";
 import { VIEW_LOADERS, preloadView } from "./views/registry";
 import {
   useStore,
   pathnameView,
+  missingPage,
   linkedNamespace,
   addressPageNamespace,
   collectionLinkView,
@@ -65,11 +63,10 @@ import {
 import { arriveAt, readPlace, restorePlace } from "./lib/place";
 import { useKeyboard } from "./lib/hooks";
 import { NetworkProgress } from "./components/NetworkProgress";
-import { Sidebar } from "./layout/Sidebar";
+import { Sidebar, policiesChecked } from "./layout/Sidebar";
 import { Header } from "./layout/Header";
 import { MobileNav } from "./layout/MobileNav";
 import { ToastViewport, toast, toastError } from "./components/Toast";
-import { PendingRequestBanner } from "./components/PendingRequestBanner";
 import {
   assistantAddress,
   assistantPopstate,
@@ -100,47 +97,13 @@ onTokenStored((token, before) => {
 // explorer, the graph and every admin page. React.lazy loads a view the first time it is
 // shown, through the loader boot preloads it with (views/registry.ts); the shell (header,
 // sidebar, store) is what every page pays for.
-const Recent = lazy(() => VIEW_LOADERS.memories().then((m) => ({ default: m.Recent })));
-const RecallLab = lazy(() => VIEW_LOADERS.recall().then((m) => ({ default: m.RecallLab })));
-const CopyRules = lazy(() => VIEW_LOADERS["copy-rules"]().then((m) => ({ default: m.CopyRules })));
-const Profile = lazy(() => VIEW_LOADERS.profile().then((m) => ({ default: m.Profile })));
-const Documents = lazy(() => VIEW_LOADERS.knowledge().then((m) => ({ default: m.Documents })));
-const Skills = lazy(() => VIEW_LOADERS.skills().then((m) => ({ default: m.Skills })));
-const Conversations = lazy(() => VIEW_LOADERS.sessions().then((m) => ({ default: m.Conversations })));
-const Runs = lazy(() => VIEW_LOADERS.runs().then((m) => ({ default: m.Runs })));
-const GraphExplorer = lazy(() => VIEW_LOADERS.graph().then((m) => ({ default: m.GraphExplorer })));
-const Sharing = lazy(() => VIEW_LOADERS.sharing().then((m) => ({ default: m.Sharing })));
-const Browse = lazy(() => VIEW_LOADERS.browse().then((m) => ({ default: m.Browse })));
-const CodeView = lazy(() => VIEW_LOADERS.code().then((m) => ({ default: m.CodeView })));
-const Setup = lazy(() => VIEW_LOADERS.setup().then((m) => ({ default: m.Setup })));
-const ConnectedAccounts = lazy(() =>
-  VIEW_LOADERS["connected-accounts"]().then((m) => ({ default: m.ConnectedAccounts })),
+const VIEWS = Object.fromEntries(
+  Object.entries(VIEW_LOADERS).map(([view, load]) => [view, lazy(() => load().then((c) => ({ default: c })))]),
 );
-const WorkerConnectCallback = lazy(() =>
-  VIEW_LOADERS["worker-connect"]().then((m) => ({ default: m.WorkerConnectCallback })),
-);
-const Tasks = lazy(() => VIEW_LOADERS.tasks().then((m) => ({ default: m.Tasks })));
-const ReviewQueue = lazy(() => VIEW_LOADERS["admin:review_queue"]().then((m) => ({ default: m.ReviewQueue })));
-const Health = lazy(() => VIEW_LOADERS["admin:health"]().then((m) => ({ default: m.Health })));
-const Blacklist = lazy(() => VIEW_LOADERS["admin:guardrails"]().then((m) => ({ default: m.Blacklist })));
-const Policies = lazy(() => VIEW_LOADERS["admin:policies"]().then((m) => ({ default: m.Policies })));
-const Suites = lazy(() => VIEW_LOADERS["admin:suites"]().then((m) => ({ default: m.Suites })));
-const LegalHolds = lazy(() => VIEW_LOADERS["admin:legal_holds"]().then((m) => ({ default: m.LegalHolds })));
-const Audit = lazy(() => VIEW_LOADERS["admin:activity"]().then((m) => ({ default: m.Audit })));
-const Spending = lazy(() => VIEW_LOADERS["admin:usage"]().then((m) => ({ default: m.Spending })));
-const Agents = lazy(() => VIEW_LOADERS["admin:agents"]().then((m) => ({ default: m.Agents })));
-const AdminUsersView = lazy(() => VIEW_LOADERS["admin:users"]().then((m) => ({ default: m.Users })));
-const Orgs = lazy(() => VIEW_LOADERS["admin:orgs"]().then((m) => ({ default: m.Orgs })));
-const DeploymentSettings = lazy(() =>
-  VIEW_LOADERS["admin:settings"]().then((m) => ({ default: m.DeploymentSettings })),
-);
-const Transfers = lazy(() => VIEW_LOADERS["admin:transfers"]().then((m) => ({ default: m.Transfers })));
 // The shell's own optional surfaces load when first needed, not with every page. The
 // memory inspector (47 kB of source) opens on a card click; the token gate shows only
 // when signed out; the profile dialog opens on a click.
-const MemoryInspector = lazy(() =>
-  import("./components/MemoryInspector").then((m) => ({ default: m.MemoryInspector })),
-);
+const SelectedMemory = lazy(() => import("./components/MemoryInspector").then((m) => ({ default: m.SelectedMemory })));
 const ProfileSectionDialog = lazy(() =>
   import("./flows/ProfileSectionDialog").then((m) => ({ default: m.ProfileSectionDialog })),
 );
@@ -154,7 +117,12 @@ const LinkTokenConfirm = lazy(() => import("./flows/TokenGate").then((m) => ({ d
 const sessionCard = import("./components/SessionExpiredBar").catch(() => ({
   default: () => null,
   tokenChangedElsewhere: reloadPage,
+  PendingRequestBanner: () => null,
 }));
+const PendingRequestBanner = optionalLazy(
+  () => sessionCard,
+  (m) => m.PendingRequestBanner,
+);
 const SessionExpiredBar = optionalLazy(
   () => sessionCard,
   (m) => m.default,
@@ -180,6 +148,7 @@ const SKIP =
 // The assistant panel and its behaviour load the first time it opens (lib/assistantDock.ts).
 const AssistantPanel = lazy(() => import("./layout/AssistantPanel").then((m) => ({ default: m.AssistantPanel })));
 
+const PageNotFound = lazy(() => import("./components/PageNotFound"));
 const NamespaceNoAccess = lazy(() =>
   import("./components/NamespaceNoAccess").then((m) => ({ default: m.NamespaceNoAccess })),
 );
@@ -225,9 +194,10 @@ export default function App() {
     sharedHealth()
       .then((h) => {
         buildRef.current = typeof h?.build_commit === "string" ? h.build_commit : "";
+        useStore.setState({ policiesOn: policiesChecked(h) });
       })
       .catch(() => {
-        /* unknown build */
+        /* unknown build; Policies stays unlisted, and its address still opens it */
       });
   }, [authed]);
   useEffect(() => {
@@ -243,30 +213,17 @@ export default function App() {
   }, [view, authed, identity?.org, identity?.namespace]);
 
   const inspectedKey = useStore((s) => s.inspectedMemoryKey);
-  const inspectedAgent = useStore((s) => s.inspectedAgent);
-  const inspectedOwner = useStore((s) => s.inspectedOwner);
   const inspectedScope = useStore((s) => s.inspectedScope);
-  // Override agent with the writer's identity (captured when the list-view
-  // card was clicked) so strict-tuple memory.get doesn't 404 on cross-agent
-  // rows. Memoised: a fresh object every render would replay the inspector's seven reads
-  // on any App re-render.
-  const inspectorIdentity = useMemo(
-    () =>
-      identity
-        ? {
-            ...identity,
-            namespace: inspectedScope?.namespace ?? identity.namespace,
-            ...(inspectedAgent ? { agent: inspectedAgent } : {}),
-            // A row filed under a user or session is read under them, or memory.get misses it.
-            ...(inspectedOwner ?? {}),
-          }
-        : null,
-    [identity, inspectedAgent, inspectedOwner, inspectedScope],
-  );
   const inspect = useStore((s) => s.inspect);
   // A memory is read in a namespace: with none picked and none named by how it was opened,
   // there is none to read it in (memory.get requires one), and the drawer stays closed.
-  const inspecting = !!inspectedKey && !!inspectorIdentity?.namespace && !denied;
+  // An exact ID can name a record stored under an empty key.
+  const inspecting =
+    inspectedKey !== null &&
+    (inspectedKey !== "" || !!inspectedScope?.memoryId) &&
+    !!identity &&
+    !!(inspectedScope?.namespace ?? identity.namespace) &&
+    !denied;
   const setAuthed = useStore((s) => s.setAuthed);
   const gateReason = useStore((s) => s.gateReason);
   const sessionExpired = useStore((s) => s.sessionExpired);
@@ -304,6 +261,7 @@ export default function App() {
       // (the sheet put the focus back on its launcher), and an overlay closes on Back.
       if (assistantPopstate(e.state)) return;
       const v = pathnameView();
+      useStore.setState({ pageMissing: missingPage(v) });
       if (!v) {
         // A /help entry an earlier build pushed: its page on the docs site.
         const docs = helpAddressDocs(window.location);
@@ -332,7 +290,14 @@ export default function App() {
   }, [shellDrawn]);
   const dockMounted = useDock((s) => s.mounted);
 
-  // Auth bootstrap on mount
+  const [signIn, setSignIn] = useState(0);
+  const latestSignIn = useRef(0);
+  // A pending anonymous whoami must not reload away a new in-memory session.
+  function onLogin() {
+    latestSignIn.current += 1;
+    setSignIn(latestSignIn.current);
+  }
+  // Boot again after a password sign-in, including one this tab can hold only in memory.
   useEffect(() => {
     (async () => {
       // A sign-in link's token, taken first thing; the catch below reads it too.
@@ -360,6 +325,7 @@ export default function App() {
           else if (token && !started) {
             // Asked about with its own header first; nothing is stored, nor any tab told, before.
             const answer = await whoamiWhenReady(token).catch(() => null);
+            if (signIn !== latestSignIn.current) return;
             // Refused, expired or unanswered: dropped without asking.
             if (!answer?.authenticated) {
               linkRefused = answer?.authenticated === false;
@@ -381,7 +347,7 @@ export default function App() {
               if (!ok) link = { ...link, token: null };
             } else linkAnswer = answer;
           }
-          if (link.token) setToken(link.token);
+          if (link.token && !(await setToken(link.token))) return reloadPage();
           try {
             (await import("./lib/linkToken")).returnToSignInStart(link.atRoot);
           } catch {
@@ -391,10 +357,16 @@ export default function App() {
 
         // A link that names a collection as its namespace opens it in the Library instead.
         const initial = collectionLinkView(pathnameView());
+        // An address no page answers says so, over the landing page, and stays as it came.
+        useStore.setState({ pageMissing: missingPage(initial) });
+        // The chunk for the view the address names (Memories' when it names none) starts
+        // beside the first reads; any other landing, or the sign-in gate, leaves it fetched
+        // for nothing.
+        preloadView(initial ?? "memories");
 
         // Auth-disabled mode (LOOM_AUTH_REQUIRED=false): no TokenGate, and no whoami (it
         // answers unauthenticated without a token). The page acts as the server's single
-        // user, the subject and org every no-token call acts as (`authOffWhoami`). Its
+        // user, the subject and org the boot snippet names (`authOffWhoami`). Its
         // namespaces are the ones list_mine grants that user (the default's bootstrap
         // grant, and each namespace it registered or indexed): a link's or the saved pick
         // opens only when that list names it, so a stale pick (left by auth-on mode or an
@@ -430,11 +402,9 @@ export default function App() {
           return;
         }
 
-        // Everything that does not depend on whoami starts now — the membership read
-        // keyed by the token's own org claim, and the chunk for the view the URL names.
-        // whoami still decides the gate below; on a token the server rejects the early
-        // read fails quietly and one chunk was fetched for nothing.
-        preloadView(initial ?? "memories");
+        // The membership read, keyed by the token's own org claim, starts before whoami
+        // answers; whoami still decides the gate below, and on a token the server rejects
+        // that read fails quietly.
         const early = claimsFromToken(storedToken());
         // The waiting list as the membership read starts: its answer may predate a join,
         // withdraw or leave made meanwhile, in this tab or another.
@@ -446,6 +416,8 @@ export default function App() {
 
         sent = storedToken();
         const w = linkAnswer ?? (await whoamiWhenReady());
+        if (!storedToken() && hasToken()) await restoreSession();
+        if (signIn !== latestSignIn.current) return;
         // Another tab stored someone's token while whoami answered for this one: that
         // token decides, on a fresh boot.
         if (storedToken() && storedToken() !== sent) {
@@ -473,6 +445,8 @@ export default function App() {
 
         setAuthed(true);
         setWhoami(w);
+        const session = membershipSession;
+        const current = () => signIn === latestSignIn.current && session === membershipSession;
         // Saved pick → the user's own namespace → first real claim → none. Access comes
         // from the JWT `namespaces` claim AND namespaces joined from Namespaces in your org
         // (loom.namespace_grants, not in the JWT), so list_mine is consulted too — else a
@@ -482,7 +456,8 @@ export default function App() {
         const saved = getSavedNamespace();
         const linked = linkedNamespace();
         const claims = w.namespaces || [];
-        const effectiveOrg = w.org || "dev";
+        // A platform admin works in the org it opened from Admin → Orgs, for this tab.
+        const effectiveOrg = openedOrg(w) || w.org || "dev";
         // The boot joins the membership read that started before whoami when the token's org
         // claim is the verified one. The list read beside it is this boot's where its key is the
         // one whoami gives; under another (a session whoami names no subject for) it is read now.
@@ -506,7 +481,9 @@ export default function App() {
         try {
           // The one list_mine every asker joins — here the read that started before whoami.
           const joined = joinsEarly ? await earlyMine : null;
+          if (!current()) return;
           mine = joined ?? (await sharedMine(effectiveOrg));
+          if (!current()) return;
           membershipRead = true;
           useStore.getState().setMyNamespaces(mine); // roles for the admin gate
           rememberKinds(mine); // the next visit's deep link knows its kind
@@ -515,6 +492,7 @@ export default function App() {
         } finally {
           useStore.setState({ membershipSettled: true });
         }
+        if (!current()) return;
         // A link's namespace opens when the account can read it, and is never saved as the
         // pick. One it cannot read leaves the page on the namespace a visit without the
         // link opens, behind a page that says so (`ViewSwitch`). Every address the app writes
@@ -523,22 +501,20 @@ export default function App() {
         // says its access could not be checked.
         const known = useStore.getState().myNamespaces;
         let readable = linked !== null && (canReadNamespace(linked, claims, known) || (!known && linked === saved));
-        // A platform admin's link no claim or active grant opens, and the saved pick the
-        // landing rule would pass over behind no link or a denied one, read namespace.get
-        // first (`reachAtBoot`). Loaded on demand, as `collectionPlaces` is: only such a boot
-        // needs it, and a failed load leaves the link as the claims and grants decided.
-        const savedUnreached =
-          !!known &&
-          !!saved &&
-          !isCollectionName(saved) &&
-          !reachableNamespaces(landableClaims(claims, known), known).has(saved);
-        if (known && hasPlatformAdminClaim(w) && !readable && (linked !== null || savedUnreached)) {
-          readable = await import("./lib/platformReach").then(
-            (m) => m.reachAtBoot(effectiveOrg, linked, savedUnreached ? saved : null),
+        // The link no claim or active grant opens of a token the server admits past them
+        // (`readsOrg`: an org admin, a `*` claim), and the saved pick the landing
+        // rule would pass over behind no link or a denied one, read namespace.get first
+        // (`reachAtBoot`). Loaded on demand, as `collectionPlaces` is: only such a boot needs
+        // it, and a failed load leaves the link as the claims and grants decided.
+        const ownReach = () => import("./lib/ownReach");
+        if (known && readsOrg(w) && !readable && (linked || saved)) {
+          readable = await ownReach().then(
+            (m) => current() && m.reachAtBoot(effectiveOrg, linked, saved),
             () => false,
           );
         }
-        // With the rows platform reach added: this boot's, or an earlier boot's whose
+        if (!current()) return;
+        // With the rows the reach added: this boot's, or an earlier boot's whose
         // namespace.get has already answered.
         mine = useStore.getState().myNamespaces ?? mine;
         // A Library link to a collection is the collection's: one its namespace denies the
@@ -555,34 +531,27 @@ export default function App() {
         // kind the view needs (a code or QA one for Repositories, Graph, Settings,
         // Namespaces in your org and the admin views; nothing for a memory view, which renders
         // its own empty state — see `ViewSwitch`). No deep link is redirected to Setup.
-        if (initial) {
-          const ns = deepLinkNamespace(initial, pick, reach, mine);
-          // An empty namespace is the honest "nothing selected" state; every
-          // view's ScopeBadge names it. The provisional paint above usually already
-          // holds this answer, and an equal identity keeps its object.
-          bootIdentity({ org: effectiveOrg, namespace: ns ?? "", agent: "loom-ui" }, denied, opened);
-          bootView(initial);
-        } else {
-          // The bare root: the default-namespace chain (saved pick → own memory namespace →
-          // first memory claim) lands on Memories, where the first-run checklist sits. A saved
-          // pick of a code or tracker namespace, or a token that reaches only code/tracker
-          // namespaces, lands on Repositories with the picker on that namespace; one that
-          // reaches only shared collections lands on the Library, and one that reaches nothing
-          // else lands on Setup, whose notice says how to get in.
-          let target = landingTarget(pick, reach, mine);
-          if (target.view === "setup") {
-            // Nothing but shared collections, maybe: `collection.list` decides, with the gate's
-            // rules (`landingWithCollections`). Loaded on demand: in the shell it takes the index
-            // chunk over its budget; a failed load lands on Setup.
-            const setup = target;
-            target = await import("./lib/collectionPlaces").then(
-              (m) => m.landingWithCollections(effectiveOrg, mine),
-              () => setup,
-            );
-          }
-          bootIdentity({ org: effectiveOrg, namespace: target.namespace ?? "", agent: "loom-ui" }, denied, opened);
-          bootView(target.view ?? "memories");
+        let target = initial
+          ? { view: initial, namespace: deepLinkNamespace(initial, pick, reach, mine) }
+          : landingTarget(pick, reach, mine);
+        if (!initial && target.view === "setup") {
+          // On the bare root, only a collection grant can still change Setup to Library.
+          const setup = target;
+          target = await import("./lib/collectionPlaces").then(
+            (m) => m.landingWithCollections(effectiveOrg, mine),
+            () => setup,
+          );
         }
+        if (!current()) return;
+        bootIdentity({ org: effectiveOrg, namespace: target.namespace ?? "", agent: "loom-ui" }, denied, opened);
+        bootView(target.view ?? "memories");
+        // An org admin's picker lists the org's namespaces (`reachOrg`), read once the page is
+        // up: a link to one opens through namespace.get above, a pick as that link would.
+        if (hasOwnReach(w))
+          void ownReach().then(
+            (m) => (current() ? m.reachOrg(effectiveOrg) : undefined),
+            () => undefined,
+          );
 
         // A request gone from the waiting list since the last visit was decided, and the
         // membership list says what is left: no row after a rejected or withdrawn request that
@@ -594,45 +563,34 @@ export default function App() {
         // decided, and the list is kept.
         const waitingNow = membershipRead ? readWaiting(PENDING_KEY) : null;
         if (waitingNow) {
+          let leaving = false;
+          const onHide = () => {
+            leaving = true;
+          };
           try {
-            const { waiting, ended } = settleWaiting(waitingBefore, waitingNow, mine);
-            // Written before the granters are read: a join, withdraw or leave made meanwhile
-            // edits this list, and a later write would undo it.
-            localStorage.setItem(PENDING_KEY, JSON.stringify(waiting));
-            const me = w.subject || "";
-            for (const { namespace: ns, asked } of ended) {
-              const row = mine.find((m) => m.namespace === ns && m.status !== "pending" && !m.pending_role);
-              // A token's claim, a row platform reach added (`reachedNamespaces`) and the
-              // creator's grant a client token inherits (`inherited`) are no grant of its own.
-              if (!row || row.role === "jwt" || row.inherited) continue;
-              // The row's granter, which only grants.list names, on any page `allGrants` reads
-              // (up to `GRANTS_READ` grants) and under any of the person's spellings, as the gate
-              // matches them; unread, an approval is announced without it and a grant below the
-              // request says nothing.
-              const grants = await allGrants({ org: effectiveOrg, namespace: ns }).catch(() => null);
-              const spellings = grants ? mySpellings(me, grants.rows) : [];
-              const granter = grants?.rows.find((g) => namesMe(g, spellings))?.granted_by ?? "";
-              if (spellings.includes(granter.toLowerCase())) continue;
-              const word = (role: string) => roleWord(row.kind, role);
-              if (RANK[row.role] >= RANK[asked as MinRole]) {
-                toast(
-                  granter
-                    ? `${granter} approved your ${word(asked)} request on ${ns}`
-                    : `Your ${word(asked)} request on ${ns} was approved`,
-                  "ok",
-                );
-              } else if (granter) {
-                toast(
-                  `Your ${word(asked)} request on ${ns} is no longer waiting: you're a ${word(row.role)} there`,
-                  "info",
-                );
-              }
+            if (!waitingNow.length && !mine.some((m) => m.pending_role || m.status === "pending")) {
+              localStorage.setItem(PENDING_KEY, "[]");
+              return;
             }
+            window.addEventListener("pagehide", onHide);
+            const { checkRequests } = await import("./lib/membership");
+            await checkRequests(
+              effectiveOrg,
+              w.subject || "",
+              PENDING_KEY,
+              waitingBefore ?? waitingNow,
+              mine,
+              () => !leaving && current() && storedToken() === sent,
+              toast,
+            );
           } catch {
             /* notification check is best-effort */
+          } finally {
+            window.removeEventListener("pagehide", onHide);
           }
         }
       } catch (e) {
+        if (signIn !== latestSignIn.current) return;
         // Still unavailable after whoami's retries: the toast says so, and the token stays
         // for the next load. A sign-in link refused on the way says so and leaves no note,
         // so the next load does not start a sign-in by itself (the link may be the way in).
@@ -646,9 +604,7 @@ export default function App() {
         setAuthed(false);
       }
     })();
-    // Auth bootstrap runs once per page load; later store changes must not re-run it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [signIn]);
 
   if (linkAsk) {
     return (
@@ -668,7 +624,7 @@ export default function App() {
     return (
       <>
         <Suspense fallback={null}>
-          <TokenGate onLogin={() => location.reload()} reason={gateReason} ssoAsked={ssoAsked} />
+          <TokenGate onLogin={onLogin} reason={gateReason} ssoAsked={ssoAsked} />
         </Suspense>
         <ToastViewport />
         <Suspense fallback={null}>
@@ -719,7 +675,9 @@ export default function App() {
               <Suspense fallback={null}>
                 <ProblemsBanner />
               </Suspense>
-              <PendingRequestBanner />
+              <Suspense fallback={null}>
+                <PendingRequestBanner />
+              </Suspense>
               {/* In-app navigation fades in. The first view paints immediately.
                 The no-access page has its own key so leaving it mounts the view afresh. `h-full`
                 gives a view that wants the page's height (the Explorer's
@@ -755,15 +713,9 @@ export default function App() {
           panel and its chunk, so it is live from the first paint and never inert. */}
       <p id="loom-assistant-status" role="status" aria-live="polite" aria-atomic="true" className="sr-only" />
 
-      {inspecting && inspectedKey && inspectorIdentity && (
+      {inspecting && (
         <Suspense fallback={null}>
-          <MemoryInspector
-            identity={inspectorIdentity}
-            verifyWriter={inspectedScope?.exact}
-            memoryKey={inspectedKey}
-            onClose={() => inspect(null)}
-            onChanged={() => useStore.getState().bumpMemoriesVersion()}
-          />
+          <SelectedMemory identity={identity} memoryKey={inspectedKey} />
         </Suspense>
       )}
 
@@ -795,6 +747,8 @@ export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState
   const namespace = useStore((s) => s.identity?.namespace ?? "");
   const mine = useStore((s) => s.myNamespaces);
   const denied = useStore((s) => s.deniedNamespace);
+  const missing = useStore((s) => s.pageMissing);
+  if (missing) return <PageNotFound />;
   // A link to a namespace the account cannot read shows that, never the view: on the
   // namespace under it the view would read data the link did not ask for.
   if (denied && view !== "connected-accounts" && view !== "worker-connect")
@@ -816,66 +770,6 @@ export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState
   // A view that reads only the picked namespace, of any kind, has nothing to ask without one:
   // each of its ops requires a namespace, and a blank one is refused.
   if (!namespace && needsNamespace(view)) return <MemoryScopeMissing view={view} />;
-  switch (view) {
-    case "memories":
-      return <Recent />;
-    case "recall":
-      return <RecallLab />;
-    case "copy-rules":
-      return <CopyRules />;
-    case "profile":
-      return <Profile />;
-    case "knowledge":
-      return <Documents />; // file unchanged, just relabelled
-    case "skills":
-      return <Skills />;
-    case "sharing":
-      return <Sharing />;
-    case "sessions":
-      return <Conversations />; // file unchanged, just relabelled
-    case "runs":
-      return <Runs />;
-    case "graph":
-      return <GraphExplorer />;
-    case "browse":
-      return <Browse />;
-    case "code":
-      return <CodeView />;
-    case "setup":
-      return <Setup />;
-    case "connected-accounts":
-      return <ConnectedAccounts />;
-    case "worker-connect":
-      return <WorkerConnectCallback />;
-    case "tasks":
-      return <Tasks />; // task inbox board
-    case "admin:review_queue":
-      return <ReviewQueue />; // Conflicts + Learnings merged
-    case "admin:health":
-      return <Health />; // Workers + Consolidations merged
-    case "admin:guardrails":
-      return <Blacklist />; // file unchanged, just relabelled
-    case "admin:policies":
-      return <Policies />; // history-policy rules
-    case "admin:suites":
-      return <Suites />;
-    case "admin:legal_holds":
-      return <LegalHolds />;
-    case "admin:activity":
-      return <Audit />; // file unchanged, just relabelled
-    case "admin:usage":
-      return <Spending />; // file unchanged, just relabelled
-    case "admin:agents":
-      return <Agents />;
-    case "admin:users":
-      return <AdminUsersView />;
-    case "admin:orgs":
-      return <Orgs />;
-    case "admin:settings":
-      return <DeploymentSettings />;
-    case "admin:transfers":
-      return <Transfers />;
-    default:
-      return <Recent />;
-  }
+  const Page = VIEWS[view];
+  return <Page />;
 }

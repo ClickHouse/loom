@@ -1,5 +1,6 @@
 """Record writers retain their explicit target across reconnects."""
 
+import math
 import time
 from datetime import UTC
 from types import SimpleNamespace
@@ -7,14 +8,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.core import ch
+from server.core import ch, provider_process
 
 
 @pytest.mark.asyncio
 async def test_external_client_uses_only_explicit_connection_and_utc(monkeypatch):
     driver = SimpleNamespace(server_tz=None, close=AsyncMock())
     connect = AsyncMock(return_value=driver)
-    monkeypatch.setattr(ch.clickhouse_connect, "get_async_client", connect)
+    monkeypatch.setattr(ch.remote_ch, "driver_client", connect)
     client = ch.ExternalCHClient(
         host="record.example",
         port=8443,
@@ -28,6 +29,8 @@ async def test_external_client_uses_only_explicit_connection_and_utc(monkeypatch
     assert connect.call_args.kwargs["host"] == "record.example"
     assert connect.call_args.kwargs["database"] == "team_record"
     assert connect.call_args.kwargs["username"] == "record_writer"
+    # A takeover finds another process's statements by the tag (`loom cell move`).
+    assert connect.call_args.kwargs["client_name"] == provider_process.client_name()
     assert driver.server_tz is UTC
     await client._reconnect(0)
     assert connect.call_count == 2
@@ -39,7 +42,7 @@ async def test_external_client_uses_only_explicit_connection_and_utc(monkeypatch
 async def test_external_failed_connect_keeps_existing_client(monkeypatch):
     driver = SimpleNamespace(server_tz=None, close=AsyncMock())
     connect = AsyncMock(side_effect=[driver, OSError("connection refused")])
-    monkeypatch.setattr(ch.clickhouse_connect, "get_async_client", connect)
+    monkeypatch.setattr(ch.remote_ch, "driver_client", connect)
     client = ch.ExternalCHClient(
         host="record.example",
         port=8443,
@@ -61,7 +64,7 @@ async def test_leased_insert_measures_its_own_target_clock(monkeypatch, deployme
     from server.core import rmt_carry
 
     monkeypatch.setattr(rmt_carry, "_server_anchor", (deployment, time.monotonic()))
-    monkeypatch.setattr(rmt_carry, "_skew_at", time.monotonic())
+    monkeypatch.setattr(rmt_carry, "_skew_due", math.inf)
     client = ch.CHClient()
     client.query_one = AsyncMock(return_value={"ms": int(external * 1000)})
     client._column_type_names = AsyncMock(return_value=None)
@@ -74,7 +77,7 @@ async def test_leased_insert_measures_its_own_target_clock(monkeypatch, deployme
     with rmt_carry.under_lease(time.monotonic() + 60):
         await client._insert_rows("feed_issues", [{"number": 1}], None)
     client.query_one.assert_awaited_once()
-    deadline = client._fenced_insert.call_args.args[-1]
+    *_, deadline, _handed = client._fenced_insert.call_args.args
     assert external + 14 <= deadline <= external + 16
     assert rmt_carry._server_anchor[0] == deployment
 

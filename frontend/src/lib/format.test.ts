@@ -5,17 +5,31 @@ import {
   clockTime,
   dayLabel,
   daysLeftToRestore,
+  fmtCount,
   hoursSince,
   formatBytesShort,
   momentAhead,
+  monthYear,
   relativeTime,
   restoreText,
   timeOfDay,
   truncate,
   sentenceCase,
   andList,
+  commaEntries,
+  utcDate,
   utcDay,
+  utcTime,
 } from "./format";
+
+describe("fmtCount", () => {
+  it("picks the noun by count, and takes an irregular plural", () => {
+    expect(fmtCount(1, "row")).toBe("1 row");
+    expect(fmtCount(0, "row")).toBe("0 rows");
+    expect(fmtCount(1200, "code chunk")).toMatch(/^1.200 code chunks$/);
+    expect(fmtCount(2, "batch", "batches")).toBe("2 batches");
+  });
+});
 
 describe("truncate", () => {
   it("returns short and exact-length strings unchanged", () => {
@@ -214,6 +228,14 @@ describe("andList", () => {
   });
 });
 
+describe("commaEntries", () => {
+  // Fails when a typed list keeps a blank entry, a space around a name or a repeat.
+  it("reads a comma-separated field as trimmed entries, once each", () => {
+    expect(commaEntries("")).toEqual([]);
+    expect(commaEntries(" team:docs ,, kind:faq, team:docs ,")).toEqual(["team:docs", "kind:faq"]);
+  });
+});
+
 describe("utcDay", () => {
   afterEach(() => vi.useRealTimers());
 
@@ -226,6 +248,55 @@ describe("utcDay", () => {
     expect(utcDay("2026-01-01")).toBe("Jan 1");
     expect(utcDay("2026-12-31")).toBe("Dec 31");
     expect(utcDay("not a day")).toBe("not a day");
+  });
+});
+
+describe("monthYear", () => {
+  it("writes a time's month and year in UTC, a ClickHouse time as UTC", () => {
+    // Half an hour into March two hours east of UTC is still February in UTC.
+    expect(monthYear("2026-03-01T00:30:00+02:00")).toBe("Feb 2026");
+    expect(monthYear("2026-03-14 10:00:00")).toBe("Mar 2026");
+    expect(monthYear("2026-03-14T10:00:00Z")).toBe("Mar 2026");
+  });
+
+  it("writes nothing for no time or one that does not parse", () => {
+    expect(monthYear("nope")).toBe("");
+    expect(monthYear("")).toBe("");
+    expect(monthYear(undefined)).toBe("");
+  });
+});
+
+describe("utcTime", () => {
+  it("writes a time's UTC time of day, to the second and after its day when asked", () => {
+    // Half an hour into the day two hours east of UTC is still the evening before in UTC.
+    expect(utcTime("2026-12-04T00:30:00+02:00")).toBe("22:30");
+    expect(utcTime("2026-12-03 14:05:09")).toBe("14:05");
+    expect(utcTime("2026-12-03 14:05:09", { seconds: true })).toBe("14:05:09");
+    expect(utcTime("2026-12-03 14:05:09", { day: true })).toBe("Dec 3, 14:05");
+    expect(utcTime("2026-12-03 04:05:09", { day: true, seconds: true })).toBe("Dec 3, 04:05:09");
+  });
+
+  it("writes nothing for no time or one that does not parse", () => {
+    expect(utcTime("nope")).toBe("");
+    expect(utcTime(undefined)).toBe("");
+  });
+});
+
+describe("a time held as a Date", () => {
+  it("is written in UTC as its text would be", () => {
+    const at = new Date(Date.UTC(2026, 11, 3, 14, 5, 9));
+    expect(monthYear(at)).toBe("Dec 2026");
+    expect(utcDate(at)).toBe("Dec 3, 2026");
+    expect(utcTime(at, { day: true, seconds: true })).toBe(
+      utcTime("2026-12-03 14:05:09", { day: true, seconds: true }),
+    );
+  });
+
+  it("writes nothing when it is invalid", () => {
+    const invalid = new Date(Number.NaN);
+    expect(monthYear(invalid)).toBe("");
+    expect(utcDate(invalid)).toBe("");
+    expect(utcTime(invalid)).toBe("");
   });
 });
 

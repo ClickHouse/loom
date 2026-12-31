@@ -271,13 +271,15 @@ def test_require_pin_refuses_a_moving_ref(tmp_path: Path) -> None:
 
 class StubLoom:
     """The Loom server the plugin's script talks to. A plan adds, at the end of the target,
-    each of `rules` that no sent file holds and no review declined; a sync answers
-    `unmatched`; `failing_syncs` syncs answer HTTP 500 first. Every call is kept."""
+    each of `rules` that no sent file holds and no review declined, and names
+    `restricted`; a sync answers `unmatched`; `failing_syncs` syncs answer HTTP 500 first.
+    Every call is kept."""
 
     def __init__(self) -> None:
         self.url = ""
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.rules: list[str] = []  # letters
+        self.restricted: list[dict[str, str]] = []  # the plan's `restricted` entries
         self.served_days = 3
         self.unmatched = 0
         self.failing_syncs = 0
@@ -318,6 +320,7 @@ class StubLoom:
             "target_path": target,
             "base_sha256": hashlib.sha256(text.encode()).hexdigest() if target in sent else "",
             "scanned": {"namespaces": body["namespaces"]},
+            "restricted": self.restricted,
         }
         if not lines:
             return {**answer, "reason": "all_stated", "edits": [], "new_text": None}
@@ -667,6 +670,19 @@ def test_new_file_opens_pr(lab: Lab) -> None:
     assert "Memories search" in body
     parent = git(lab.origin, "rev-parse", f"{BRANCH}^")
     assert parent == lab.tip("main"), "the branch starts at the default branch"
+
+
+def test_rules_on_items_stay_out_of_the_pr_body(lab: Lab) -> None:
+    """The workflow plans on a namespace token, for which the server names no rule in
+    `restricted`; the PR body, which every reader of the pull request reads, names none even
+    from an answer that does."""
+    lab.loom.rules = ["a"]
+    lab.loom.restricted = [{"memory_id": "m-9", "key": "deploy/freeze", "namespace": NAMESPACES}]
+    assert_ok(lab.plan())
+    body = lab.pr(1)["body"]
+    assert "deploy/freeze" not in body and "m-9" not in body
+    (added,) = [line for line in body.splitlines() if line.startswith("- ")]
+    assert f"`{marker('a')}`" in added
 
 
 def test_pr_title_names_target(lab: Lab) -> None:

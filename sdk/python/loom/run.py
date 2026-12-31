@@ -13,7 +13,7 @@ the block's calls with the run (see `RunScope`).
 `memories_used` is the credit-assignment signal: each key gets a `used`
 usage event (search-side reinforcement), and on a completed run a positive
 `evidence` event as well. `used_versions` names the version of each key the
-run relied on, so `run.reliance` can say that the run was served that
+run used, so `run.reliance` can say that the run was served that
 revision. The server derives what the run wrote and recalled from the
 run_id, and its cost from the session.
 
@@ -26,12 +26,16 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import time
 import uuid
 from collections.abc import Coroutine, Mapping, Sequence
 from contextvars import ContextVar
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
+
+from loom.credentials import _header_text
+from loom.errors import ValidationError
 
 # The run the calling task is inside, if any: `credit_answer` notes cited
 # keys on it, writes carry its run_id, the scope completes it on exit.
@@ -178,15 +182,28 @@ def run_header(run_id: str | None) -> dict[str, str]:
     never fails the call it is on. The server strips a run id it stores, so
     the stripped id is the same label."""
     label = (run_id or "").strip()
-    if label and label.isascii() and label.isprintable():
+    if label and _header_text(label):
         return {AMBIENT_RUN_HEADER: label}
     return {}
 
 
+def _takes_run(op_path: str, payload: Mapping[str, Any]) -> bool:
+    """Whether a write to `op_path` takes the open run's id: its body names no run."""
+    return op_path in AMBIENT_WRITE_PATHS and str(payload.get("run_id") or "") in ("", "-")
+
+
 def stamp_write(op_path: str, payload: dict[str, Any], run_id: str | None) -> None:
     """Carry `run_id` on a write body that names no run of its own."""
-    if run_id and op_path in AMBIENT_WRITE_PATHS and str(payload.get("run_id") or "") in ("", "-"):
+    if run_id and _takes_run(op_path, payload):
         payload["run_id"] = run_id
+
+
+def stamps_run(op_path: str, payload: Mapping[str, Any], *, ambient: bool) -> bool:
+    """Whether the Agent would write a run's id into this body: inside a `run_scope`,
+    or, when it binds an `AmbientRun` (`ambient`), on that run's planes."""
+    if not _takes_run(op_path, payload):
+        return False
+    return current_run_id() is not None or (ambient and op_path.startswith(AMBIENT_PLANE_PREFIXES))
 
 
 # Recall reads where a body `run_id` filters to the run's own rows (see
@@ -307,7 +324,7 @@ class AmbientRun:
                 status="failed" if failed else "completed",
                 outcome="negative" if failed else "none",
                 duration_ms=int((time.perf_counter() - self._t0) * 1000) if self._t0 else 0,
-                metadata={"closed_by": "sdk_close", "calls": self.calls},
+                metadata={"calls": self.calls},
             )
         except Exception:  # noqa: BLE001 — never masks the caller's exit
             self.completed = None
@@ -318,6 +335,7 @@ if TYPE_CHECKING:
     from concurrent.futures import Future
 
     from loom.agent import Agent
+    from loom.memory import MemorySearchHit
     from loom.questions import Question
 
 
@@ -348,8 +366,9 @@ class RunClient:
         base_commit: str = "",
         task_id: str = "",
         presence: Literal["on", "off"] | None = "on",
+        parent_run: str = "",
     ) -> dict[str, Any]:
-        """Open a run. Returns {run_id, status, started_at, next}. Pass the
+        """Open a run. Returns {run_id, status, started_at, next, parent_run}. Pass the
         run_id on writes (memory.set, memory.update, observe.record); on
         memory.search or memory.ask a body run_id filters to the run's rows,
         so label reads with `run_scope` (the `X-Loom-Run-Id` header) instead.
@@ -367,8 +386,15 @@ class RunClient:
         may see that it runs: `on` shows its presence (never its goal or
         replies) to its repository's maintainers, as the deployment's
         `run_presence_scope` allows; None sends no choice, so a re-begin keeps
-        the stored one and a run no begin chose for stays `off`. Each is sent
-        only when set."""
+        the stored one and a run no begin chose for stays `off`.
+        `parent_run` names the run this run continues, one the caller's run
+        family began: the reads recorded for it count as this run's too, and
+        the answer echoes it once linked. A begin the server records nothing
+        for opens the run without the link and echoes none, so this raises
+        `NotAppliedError` after the run opened: with auth off, for a read-only
+        bot without a companion writer, before every replica runs the release
+        that records runs, and for a person while the replicas cannot be read
+        or an older release serves again. Each is sent only when set."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
@@ -388,6 +414,8 @@ class RunClient:
             payload["budget_seconds"] = budget_seconds
         if run_id:
             payload["run_id"] = run_id
+        if parent_run:
+            payload["parent_run"] = parent_run
         if session_id is not None:
             payload["session_id"] = session_id
         if user_id is not None:
@@ -524,16 +552,23 @@ class RunClient:
         checks: Sequence[Mapping[str, Any]] | None = None,
         commits: Sequence[Mapping[str, Any]] | None = None,
         pr_number: int | None = None,
+        memories_misled: Sequence[str] | None = None,
+        memories_likely_used: Sequence[str] | None = None,
     ) -> dict[str, Any]:
-        """Close a run once. `memories_used` = memory_keys you relied on;
+        """Close a run once. `memories_used` = memory_keys you used;
         `used_versions` = the version of each of them, in the same order (as
         `memory.ask` answers it in `memory_key_versions`; 0 for unknown), sent
         as decimal text; one entry for each key, or the server refuses the call.
         `recalled_keys` = memory_keys your searches RETURNED (recorded,
-        never credited — a served row is not a relied-on row;
+        never credited — a served row is not a used row;
         ≤500, the plugin's hooks send the same list).
         `memories_delivered` = memory_keys the client put in front of the
         model; when given, a `memories_used` key outside it earns nothing.
+        `memories_misled` = memory_keys that sent you the wrong way, each charged
+        whatever the outcome. `memories_likely_used` = memory_keys your client
+        judges were used, from what it saw of the session (≤100); they rank no
+        memory. A key in more than one of these lists counts in the first of
+        misled, used, likely used.
         `reflection` = {what_worked, what_failed, assumptions, lessons,
         improvements: list[str], confidence} — process learning stored as a
         `reflection` memory, excluded from plain recall (search it with
@@ -542,9 +577,12 @@ class RunClient:
         omitted keeps the stored one. `checks`, `commits` and `pr_number` = the
         checks the run ran, the commits it made and the pull request it opened,
         as `progress` takes them. Returns {run_id, status, duration_ms,
-        used_applied, evidence_applied, undelivered, memories_written,
-        recalled, observations, reflection_key, checks_recorded,
-        commits_recorded}."""
+        already_closed, used_applied, evidence_applied, harm_applied,
+        misled_applied, likely_used_applied, undelivered,
+        memories_written, recalled, observations, reflection_key,
+        checks_recorded, commits_recorded}; `already_closed` means your
+        earlier close stands: this one credited only the memories it did not
+        report."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
@@ -579,6 +617,11 @@ class RunClient:
             payload["commits"] = [_wire_commit(c) for c in commits]
         if pr_number is not None:
             payload["pr_number"] = pr_number
+        # Sent only when given: a server that predates a field refuses a call that names it.
+        if memories_misled:
+            payload["memories_misled"] = list(memories_misled)
+        if memories_likely_used:
+            payload["memories_likely_used"] = list(memories_likely_used)
         return await self._agent.transport.post("/v1/run.complete", payload)
 
     async def retract_credit(
@@ -589,12 +632,14 @@ class RunClient:
         until: datetime | str | None = None,
         dry_run: bool = False,
     ) -> dict[str, Any]:
-        """Cancel the `used`, `evidence` and `harm` credit already posted, with
+        """Cancel the credit and the `misled` and `likely_used` labels already posted, with
         compensating events: a run's (`run_id`), or your own labels credited in
         [`since`, `until`) (at most 30 days; `until` defaults to now). Pass one
         of `run_id` and `since`. Calling it twice cancels once. Returns
         {run_id, used_retracted, evidence_retracted, harm_retracted,
-        events_written, more, dry_run}; `more` means call again."""
+        misled_retracted, likely_used_retracted, events_written, more,
+        dry_run}, and `private_retracted` when the run's report named private
+        notes of yours; `more` means call again."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
@@ -611,8 +656,8 @@ class RunClient:
         return RunScope(self, **begin_kwargs)
 
     async def get(self, run_id: str) -> dict[str, Any]:
-        """Replay one run: the row plus live derivations (recalled keys,
-        memories written, observations, turns, cost_usd, elapsed_seconds and
+        """Replay one run: the row, its `memories_written` read live, plus live
+        derivations (recalled keys, observations, turns, cost_usd, elapsed_seconds and
         the `over_budget` list), its live `state` (`state`, `reason`,
         `state_since`, `doing`, `waiting` and the reported repository fields;
         null for a run that reports none) and `own`, whether the run is the
@@ -705,10 +750,12 @@ class RunClient:
         keys: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         """What the run was served, at which revisions, and what its client
-        reported relying on: `found`, `items` (each with `namespace`, `kind`,
+        reported using: `found`, `items` (each with `namespace`, `kind`,
         `key`, `state`, `revisions` and `last_served_at`), `truncated` and
         `coverage`. `request_id` lists what one request served instead of a
-        run; send one of the two. `namespaces` are other namespaces whose
+        run: the caller's own receipts, and every reader's in a namespace the
+        caller administers that is not another person's own. Send `run_id` or
+        `request_id`, not both. `namespaces` are other namespaces whose
         receipts of the run are listed too; the caller needs `viewer` on each,
         else the call is refused. `include_content=True` adds to each revision
         the text the run was served where its history retains it (`match`,
@@ -751,12 +798,12 @@ class RunClient:
     ) -> dict[str, Any]:
         """The revisions of one memory, document or skill of the agent's
         namespace that reads were served in [`since`, `until`) (30 days up to
-        now by default, at most 190), newest served first: `found`, `revisions`
-        (each with `versions`, `written_at`, `comparable`, `revision_recorded`,
-        the served times, `receipts`, `runs`, `session_runs`, `readers`, the
-        runs that read it and a `statement`), `revisions_total`, `truncated`
-        and `statement`. `key` is the memory key, the document's source URI or
-        the skill's name.
+        now by default, at most as long as the server keeps read receipts),
+        newest served first: `found`, `revisions` (each with `versions`,
+        `written_at`, `comparable`, `revision_recorded`, the served times,
+        `receipts`, `runs`, `session_runs`, `readers`, the runs that read it
+        and a `statement`), `revisions_total`, `truncated` and `statement`.
+        `key` is the memory key, the document's source URI or the skill's name.
 
         Of a revision's `runs`, `runs_readable` have a row in the namespace or
         in `run_namespaces` (each needs `viewer`; `@me` is the end user's
@@ -801,10 +848,10 @@ class RunClient:
     ) -> dict[str, Any]:
         """Two revisions of one memory, document or skill of the agent's
         namespace compared by the runs each was served in [`since`, `until`)
-        (30 days up to now by default, at most 190). `baseline` and `compared`
-        each name a revision by one of its versions: copy it from the
-        `versions` of a `revision_runs` answer (text or an integer; it is sent
-        as decimal text).
+        (30 days up to now by default, at most as long as the server keeps
+        read receipts). `baseline` and `compared` each name a revision by one
+        of its versions: copy it from the `versions` of a `revision_runs`
+        answer (text or an integer; it is sent as decimal text).
 
         The answer holds `found`, `baseline` and `compared` (each with `runs`,
         `grades`, `pass_share` and its 95% Wilson interval
@@ -865,8 +912,9 @@ class RunClient:
     ) -> dict[str, Any]:
         """Runs in `order_by` order (newest first by default).
 
-        `memory_activity="with"` keeps only runs that relied on or wrote a
-        memory or went off the record, `"without"` only the others;
+        `memory_activity="with"` keeps active runs, whose lists their close
+        writes, and runs that used or wrote a memory or went off the
+        record, `"without"` only the others;
         `grade="ungraded"` the closed runs still owed a verdict (`"graded"`,
         `"pass"`, `"fail"` also work).
         `q` matches the goal, run id or agent, in any case; `offset` skips at
@@ -916,7 +964,7 @@ class RunClient:
         usually once the verdict arrives: a maintainer confirmed the finding,
         CI passed, a reviewer rejected it. Pass `run_id` for one run or
         `session_id` for every closed run of a session. Each memory the runs
-        relied on (`memories_used`) is counted against the grade. Under an
+        used (`memories_used`) is counted against the grade. Under an
         owner-set `auto` proposal policy, the grade rejects a proposal among
         them once its failed graded runs reach `reject_after_fails`; no
         policy accepts one."""
@@ -935,6 +983,41 @@ class RunClient:
         )
 
 
+def _named(item: str | Mapping[str, Any] | MemorySearchHit | None) -> tuple[str, Any]:
+    """The memory key an item names and the version it prints, None for a key alone: the
+    item itself, or the `memory_key` and `version` of a hit, as the mapping an op answers
+    or as the object `memory.search` returns. A hit on a passage (it names a
+    `parent_memory_key`, or its `source` is `chunk`) names the memory the passage is of
+    with no version, and nothing when it is of none: a run reports memories, and a
+    passage id is none.
+
+    A hit of any other kind is named by its `memory_key`, whatever namespace it came
+    from: the server reads a report as keys of the run's namespace and of the caller's
+    private notes, and keeps the keys that are live memories there. An item that is
+    neither a key, a mapping nor a hit, and a key of a hit that is no text, are refused
+    where they are named: kept as a key, either would fail the close of the run or name
+    no memory."""
+    if item is None:
+        return "", None
+    if isinstance(item, str):
+        return item, None
+    fields = ("memory_key", "parent_memory_key", "version", "source")
+    if isinstance(item, Mapping):
+        key, parent, version, source = (item.get(f) for f in fields)
+        key = "" if key is None else key
+    else:
+        key, parent, version, source = (getattr(item, f, None) for f in fields)
+        if not isinstance(key, str):
+            kind = type(item).__name__
+            raise TypeError(f"a run names a memory by its key or by a hit: got {kind}")
+    for name in (key, parent):
+        if name is not None and not isinstance(name, str):
+            raise TypeError(f"a hit names its memory by a text key: got {type(name).__name__}")
+    if parent or source == "chunk":
+        return parent or "", None
+    return key, version
+
+
 class RunScope:
     """One agent execution as an `async with` block.
 
@@ -948,13 +1031,14 @@ class RunScope:
     sent beside the block, which waits on it only to send a report of its own;
     on exit `run.complete` with the keys the block's
     `memory.ask` answers cited (plus anything passed to `used()`), the version
-    of each where an answer or a hit named one, status
+    of each where an answer or a hit named one, the keys passed to `misled()`, status
     `completed` (or `run.status` when the block set it), `failed` on an
     exception or `cancelled` on a cancellation (either propagates after the
-    ledger row is written), and outcome `positive` when memories were used on
-    a clean exit, `negative` on failure, unless set explicitly, and
-    `run.summary` when the block set it. Inside the block,
-    writes without a run_id carry the run's, typed or through `Agent.call`
+    ledger row is written), and `run.summary` when the block set it. The outcome
+    is `run.outcome` when the block set it, else `negative` for a failed run and
+    `positive` for a completed one with a used key that `misled()` does not name;
+    otherwise it is left empty, and the server derives it from the status. Inside
+    the block, writes without a run_id carry the run's, typed or through `Agent.call`
     (Session, AgentTools), and every call is labelled with it (`scope_label`).
     The ledger write is best-effort: a failed complete() never masks the
     block's own exception."""
@@ -964,9 +1048,11 @@ class RunScope:
         self._begin_kwargs = begin_kwargs
         self.run_id: str = str(begin_kwargs.get("run_id") or "")
         self.used_keys: list[str] = []
-        # The version the run relied on of a used key, where an answer or a hit named
+        # The version the run used of a key, where an answer or a hit named
         # one: the first recorded for the key.
         self.used_versions: dict[str, int] = {}
+        # The keys that sent the run the wrong way (`misled()`).
+        self.misled_keys: list[str] = []
         # The keys the client put in front of the model (`delivered()`); None bounds nothing.
         self.delivered_keys: list[str] | None = None
         # The keys a memory.ask answer cited: the model read them, so they count as
@@ -988,15 +1074,24 @@ class RunScope:
         # The report that opens the run's turn, while it may still be in flight.
         self._turn: asyncio.Future[Any] | Future[Any] | None = None
 
-    def used(self, *items: str | Mapping[str, Any]) -> None:
-        """Name memories the run relied on (in addition to what recall cited): each a
-        memory key, or a hit (a mapping with `memory_key` and `version`), which also
-        names the version relied on."""
+    def used(self, *items: str | Mapping[str, Any] | MemorySearchHit | None) -> None:
+        """Name memories the run used (in addition to what recall cited): each a
+        memory key, or a hit (a mapping with `memory_key` and `version`, or the hit
+        `memory.search` returns), which also names the version used. A hit on a passage
+        names the memory the passage is of."""
         for item in items:
-            if isinstance(item, Mapping):
-                self._use(str(item.get("memory_key") or ""), item.get("version"))
-            else:
-                self._use(item, None)
+            self._use(*_named(item))
+
+    def misled(self, *items: str | Mapping[str, Any] | MemorySearchHit | None) -> None:
+        """Name memories that sent the run the wrong way, each a memory key or a hit as
+        `used()` takes them. Each is charged whatever the run's outcome, whether or not
+        `delivered()` names it, and earns no credit when it was also used. A server that
+        predates the field closes the run without them: `run.completed` then has no
+        `misled_applied`."""
+        for item in items:
+            key, _ = _named(item)
+            if key and key not in self.misled_keys:
+                self.misled_keys.append(key)
 
     def _use(self, key: str, version: Any) -> None:
         if not key:
@@ -1007,15 +1102,18 @@ class RunScope:
         if named:
             self.used_versions.setdefault(key, named)
 
-    def delivered(self, *keys: str) -> None:
-        """Name memories the client put in front of the model. Once called, only the
-        used keys among them and the keys an answer cited earn credit (a prompt that
-        trimmed recall to fit credits what it kept), and run.complete carries only those,
-        however many were shown."""
+    def delivered(self, *items: str | Mapping[str, Any] | MemorySearchHit | None) -> None:
+        """Name memories the client put in front of the model, each a key or a hit as
+        `used()` takes it. Once called, only the used keys among them and the keys an
+        answer cited earn credit (a prompt that trimmed recall to fit credits what it
+        kept), and run.complete carries only those, however many were shown."""
+        # Every item is named before the credit is bounded: a call that refuses an item
+        # bounds nothing.
+        named = [_named(item)[0] for item in items]
         self.delivered_keys = self.delivered_keys or []
-        for k in keys:
-            if k and k not in self.delivered_keys:
-                self.delivered_keys.append(k)
+        for key in named:
+            if key and key not in self.delivered_keys:
+                self.delivered_keys.append(key)
 
     async def note(self, content: str, *, block_key: str = "scratchpad") -> dict[str, Any]:
         """Write the run's scratchpad block: the task's current
@@ -1028,11 +1126,18 @@ class RunScope:
         )
 
     async def append_note(
-        self, addition: str, *, block_key: str = "scratchpad", separator: str = "\n"
+        self,
+        addition: str,
+        *,
+        block_key: str = "scratchpad",
+        separator: str = "\n",
+        labels: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Append to the run's scratchpad block."""
+        """Append to the run's scratchpad block. `labels` names the namespaces the text came
+        from beyond the run's reads (`[]` for text from outside Loom, which a bot whose run
+        read nothing must send)."""
         return await self._client._agent.working_memory.append(
-            addition, block_key=block_key, separator=separator, run_id=self.run_id
+            addition, block_key=block_key, separator=separator, run_id=self.run_id, labels=labels
         )
 
     async def trace(
@@ -1248,13 +1353,16 @@ class RunScope:
         status = self.status
         if exc_type is not None:
             status = "cancelled" if issubclass(exc_type, asyncio.CancelledError) else "failed"
+        # A key named both ways is misled only, as the server counts it.
+        misled = {k.strip() for k in self.misled_keys}
+        used = [k for k in self.used_keys if k.strip() not in misled]
         outcome = self.outcome
         if not outcome:
             if status == "failed":
                 outcome = "negative"
-            elif status == "completed" and self.used_keys:
+            elif status == "completed" and used:
                 outcome = "positive"
-        used, credited = list(self.used_keys), None
+        credited: list[str] | None = None
         if self.delivered_keys is not None:
             # Only the used keys among the delivered ones earn credit. Sending just those
             # as memories_used keeps the list within run.complete's bound and needs no
@@ -1265,19 +1373,28 @@ class RunScope:
         # One version for each key sent, 0 for a key with none; no field when no key
         # has one, so a block that names no version sends the body it sent without it.
         versions: list[int | str] = [str(self.used_versions.get(k, 0)) for k in sent]
+        close = functools.partial(
+            self._client.complete,
+            self.run_id,
+            status=status,
+            final_response=self.final_response,
+            confidence=self.confidence,
+            memories_used=sent,
+            outcome=outcome,
+            duration_ms=int((time.perf_counter() - self._t0) * 1000),
+            metadata=self.metadata or None,
+            used_versions=versions if any(v != "0" for v in versions) else None,
+            summary=self.summary,
+        )
         try:
-            self.completed = await self._client.complete(
-                self.run_id,
-                status=status,
-                final_response=self.final_response,
-                confidence=self.confidence,
-                memories_used=sent,
-                outcome=outcome,
-                duration_ms=int((time.perf_counter() - self._t0) * 1000),
-                metadata=self.metadata or None,
-                used_versions=versions if any(v != "0" for v in versions) else None,
-                summary=self.summary,
-            )
+            try:
+                self.completed = await close(memories_misled=self.misled_keys)
+            except ValidationError as e:
+                # A server that predates `memories_misled` refuses the whole close for it,
+                # and nothing was written: close the run with the rest.
+                if not self.misled_keys or e.code != "UNKNOWN_ARGUMENT":
+                    raise
+                self.completed = await close()
         except Exception:  # noqa: BLE001 — the ledger never masks the block's outcome
             self.completed = None
         if isinstance(self.completed, dict) and credited is not None:

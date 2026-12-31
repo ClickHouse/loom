@@ -12,9 +12,11 @@ statement's text shows, so the census holds what text and imports do show:
    unlisted function on the way, or a method's class;
 3. every listed function reaches one, or another listed function, but one that takes a
    `conn` and writes only on it;
-4. a listed function, with the helpers it reaches, opens no `pg.transaction(` or
-   `pg.dedicated(`, and every call that passes a listed function a `conn` passes the one
-   an enclosing `async with election_fence.transaction() as conn` binds;
+4. a listed function, with the helpers it reaches, opens no `pg.transaction(`,
+   `pg.execute_in_transaction(`, `pg.fetchrow_in_transaction(`,
+   `pg.fetchval_in_transaction(` or `pg.dedicated(`, and every call that passes a listed
+   function a `conn` passes the one an enclosing
+   `async with election_fence.transaction() as conn` binds;
 5. every reference to a listed function under server/, scripts/, bench/ and dev/ is in its
    own module or a module LEADER_WRITES names for it;
 6. every NOT_PICKS entry (a SKIP LOCKED holder) is a listed function, a statement one
@@ -32,6 +34,8 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import cache
 
+import pytest
+
 from server.workers import registry
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
@@ -39,7 +43,15 @@ SCANNED = ("server", "scripts", "bench", "dev")
 FENCE = "server.core.election_fence"
 PG = "server.core.pg"
 POOLED = frozenset({"execute", "fetch", "fetchrow", "fetchval"})
-OPENS = frozenset({"transaction", "dedicated"})
+OPENS = frozenset(
+    {
+        "transaction",
+        "execute_in_transaction",
+        "fetchrow_in_transaction",
+        "fetchval_in_transaction",
+        "dedicated",
+    }
+)
 
 Def = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -516,10 +528,18 @@ def test_a_listed_write_that_reaches_no_fence_is_refused() -> None:
     assert "(3) fake.store.bare: reaches no fence" in _problems(store, listed=listed)
 
 
-def test_a_listed_write_that_opens_a_transaction_is_refused() -> None:
+@pytest.mark.parametrize(
+    "opens",
+    [
+        "async with pg.transaction() as c:\n        pass",
+        "await pg.execute_in_transaction('X')",
+        "await pg.fetchrow_in_transaction('X')",
+        "await pg.fetchval_in_transaction('X')",
+    ],
+)
+def test_a_listed_write_that_opens_a_transaction_is_refused(opens: str) -> None:
     store = _STORE.replace(
-        "async def sweep() -> None:\n",
-        "async def sweep() -> None:\n    async with pg.transaction() as c:\n        pass\n",
+        "async def sweep() -> None:\n", f"async def sweep() -> None:\n    {opens}\n"
     )
     assert any(p.startswith("(4) fake.store.sweep: ") for p in _problems(store))
 

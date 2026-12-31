@@ -48,6 +48,8 @@ PERSONAL_NS = personal_name("dev", "someone-else")
     [
         ("VALIDATION_FAILED", 422, ("input", False)),
         ("PRECONDITION_FAILED", 409, ("input", False)),
+        # The same turn key answers the same way until its window ends: use the run id.
+        ("ANSWER_ALREADY_STARTED", 409, ("input", False)),
         ("LOCKED", 423, ("input", False)),
         ("AUTH_INVALID", 401, ("auth", False)),
         ("AUTH_INSUFFICIENT", 403, ("auth", False)),
@@ -63,6 +65,7 @@ PERSONAL_NS = personal_name("dev", "someone-else")
         ("IDEMPOTENT_TAKEN_OVER", 503, ("capacity", True)),
         ("ADMISSION_CONTENDED", 503, ("capacity", True)),
         ("PROJECTION_BEHIND", 503, ("capacity", True)),
+        ("MIRROR_BEHIND", 503, ("capacity", True)),
         ("PUBLICATION_PENDING", 503, ("dependency", False)),
         ("POSTGRES_UNAVAILABLE", 503, ("dependency", True)),
         ("POSTGRES_REFUSED", 500, ("internal", False)),
@@ -388,10 +391,13 @@ def test_the_mcp_screen_refusal_carries_its_class_and_next_step(
         "auth",
         False,
     )
-    from server.operations.registry import OPERATIONS_BY_NAME
 
     text = result["content"][0]["text"]
-    assert OPERATIONS_BY_NAME["namespace.list_mine"].mcp_tool_name in body["next"]
+    for message in (text, body["error"]):
+        assert message.startswith("namespace 'alhpa' is not in your accessible list.")
+    assert "namespace.list_accessible" in body["next"]
+    assert "loom_op" in body["next"]
+    assert "namespace.list_mine" in body["next"]
     # The step comes before the grant advice it tells the caller to check first.
     assert text.index("Next:") < text.index("request a grant from")
     # The class, in words, for a host that shows the model only the text.
@@ -525,7 +531,7 @@ def test_the_maintenance_middleware_answers_carry_their_class(
     from server.core.model_work_gate import ModelWorkGate
     from server.transport.model_maintenance import ModelMaintenanceMiddleware
 
-    monkeypatch.setattr(deployment_config, "drift", lambda: state == "drift")
+    monkeypatch.setattr(deployment_config, "drifted", lambda: state == "drift")
     gate = ModelWorkGate()
     if state != "drift":
         gate.close("t", refusal="off the gateway" if state == "refused" else "")
@@ -542,7 +548,7 @@ def test_the_maintenance_middleware_answers_carry_their_class(
     [
         ("col-team-docs", {}),  # a collection
         (PERSONAL_NS, {}),  # someone else's personal collection
-        ("other", {"assistant": True}),  # the assistant toolset
+        ("other", {"no_router": True}),  # recall and assistant
     ],
 )
 def test_the_namespace_screen_names_no_step_where_it_would_not_help(
@@ -563,18 +569,18 @@ def test_the_namespace_screen_names_no_step_where_it_would_not_help(
     assert body["code"] == "NAMESPACE_NOT_ACCESSIBLE" and "next" not in body
 
 
-@pytest.mark.parametrize("assistant", [False, True])
-def test_a_refusal_in_another_org_never_advises_omitting_the_namespace(assistant: bool) -> None:
+@pytest.mark.parametrize("no_router", [False, True])
+def test_a_refusal_in_another_org_never_advises_omitting_the_namespace(no_router: bool) -> None:
     """No default fills an omitted namespace in another org: omitting it would fail
     validation, so the refusal there names only the grant."""
     from server.transport import mcp_auth
 
     auth = principal(Role.VIEWER, org="dev", subject="viewer@dev", service_account=False)
     home = mcp_auth._not_accessible_result(
-        "loom_memory_get", auth, "x", org="dev", assistant=assistant
+        "loom_memory_get", auth, "x", org="dev", no_router=no_router
     )
     away = mcp_auth._not_accessible_result(
-        "loom_memory_get", auth, "x", org="dev", assistant=assistant, away=True
+        "loom_memory_get", auth, "x", org="dev", no_router=no_router, away=True
     )
     assert "Omit the namespace argument" in home["structuredContent"]["error"]
     text = away["structuredContent"]["error"]

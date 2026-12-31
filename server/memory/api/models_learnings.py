@@ -4,9 +4,15 @@ candidates into the institutional shared zone."""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
+
+from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
+from server.operations.reply_shape import ReplyResume
 
 LearningStatus = Literal["pending", "promoted", "rejected"]
 ReviewDecision = Literal["promote", "reject", "rewrite"]
@@ -16,7 +22,7 @@ ReviewDecision = Literal["promote", "reject", "rewrite"]
 ListedDecision = Literal["", "promoted", "rejected", "rewritten"]
 
 
-class LearningsListInput(BaseModel):
+class LearningsListInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     status: LearningStatus | None = None  # None = pending
@@ -29,7 +35,7 @@ class _LearningEntry(BaseModel):
     candidate_id: str
     memory_key: str
     memory_type: str
-    proposed_value: Any
+    proposed_value: Annotated[Any, CONTENT]
     # Supporters behind the candidate; for `assistant_turn`, the distinct end users.
     supporter_count: int
     # `assistant_turn` only (0 otherwise): distinct (user, session) pairs that
@@ -40,13 +46,16 @@ class _LearningEntry(BaseModel):
     supporter_writers: int = 0
     confidence_avg: float
     supporters: list[str]
-    rationale: str
+    rationale: Annotated[str, CONTENT]
     source_kind: str = "memory_supporters"
-    # The gap id or query-history group that produced a definition draft, or the gap a
-    # `curator_draft` answers; empty otherwise.
+    # The gap id or query-history group that produced a definition draft, the gap a
+    # `curator_draft` answers, or `<live source id>/<12 hex of the statement shape>` for a
+    # `live_operation`; empty otherwise.
     source_resource_id: str = ""
-    # `curator_draft` only ('' otherwise): the server's hash of `proposed_value`. Echo
-    # it as `approved_sha256` to `learnings.review`; never compute it.
+    # The server's hash of `proposed_value` for a `curator_draft`, and for a pending
+    # `live_operation` whose `proposed_value` carries the `golden_params` its approval
+    # would add, read from the newest kept run; '' otherwise. Echo it as
+    # `approved_sha256` to `learnings.review`; never compute it.
     content_sha256: str = ""
     # `curator_draft` only (null otherwise): where the draft's text comes from, as a
     # pointer: the `kind`, `key`, `version` and `sha256` of the shared document it
@@ -60,7 +69,7 @@ class _LearningEntry(BaseModel):
     proposed_at: datetime
     decided_at: datetime | None = None
     decided_by: str = ""
-    decision_reason: str = ""
+    decision_reason: Annotated[str, CONTENT] = ""
     # What was decided; '' while pending. `rewritten`, for a `curator_draft` only: its
     # reviewer wrote the fact in their own text, and `status` is `rejected`.
     decision: ListedDecision = ""
@@ -68,7 +77,7 @@ class _LearningEntry(BaseModel):
     memory_id: str = ""
 
 
-class LearningsListOutput(BaseModel):
+class LearningsListOutput(AudienceEcho):
     # Candidates with the requested status in `namespace`, newest proposal first.
     rows: list[_LearningEntry]
 
@@ -88,23 +97,27 @@ class LearningsReviewInput(BaseModel):
     # takes no other decision (409).
     decision: ReviewDecision
     # Why; stored as `decision_reason` and carried into the promoted row's provenance.
-    # Empty on `rewrite`, and never text that begins `rewritten:` (422).
-    reason: str = ""
+    # Empty on `rewrite`, and never text that begins `rewritten:` (422). The ledger row
+    # keeps only its length.
+    reason: Annotated[str, LEDGER_WITHHELD] = ""
     # On `rewrite`: the reviewer's text of the fact, at most 2,000 characters, not blank
-    # and not the draft's own text (422). Refused on `promote` and `reject` (422).
-    value: str = Field(default="", max_length=2000)
+    # and not the draft's own text (422). Refused on `promote` and `reject` (422). It is
+    # written as a `memory.set` value is, so the ledger row keeps only its length.
+    value: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=2000)
     # Where a promotion lands: 'memory', 'knowledge' or 'both', but query_history,
-    # knowledge_gap and curator_draft candidates allow only 'memory'; unset is
-    # 'knowledge' for an assistant_turn rule and 'memory' otherwise.
+    # knowledge_gap and curator_draft candidates allow only 'memory', and a live_operation,
+    # approved into its live source's spec, takes none (422); unset is 'knowledge' for an
+    # assistant_turn rule and 'memory' otherwise.
     destination: PromotionDestination | None = None
     # Promotion label for other candidates (default 'learnings-reviewer'); query_history,
-    # knowledge_gap and curator_draft use the authenticated actor instead, and the audit
-    # subject always records the authenticated actor.
+    # knowledge_gap, curator_draft and live_operation use the authenticated actor instead,
+    # and the audit subject always records the authenticated actor.
     approver: str = "learnings-reviewer"
-    # To promote or rewrite a `curator_draft`: the `content_sha256` `learnings.list`
-    # served for it, so the text decided on is the text read. Empty or another hash
-    # answers 409 PRECONDITION_FAILED and changes nothing; ignored for every other
-    # candidate and on `reject`.
+    # To promote or rewrite a `curator_draft`, or to promote a `live_operation`: the
+    # `content_sha256` `learnings.list` served for it, so the text or the golden
+    # parameters decided on are the ones read. Empty or another hash answers 409
+    # PRECONDITION_FAILED and changes nothing; ignored for every other candidate and on
+    # `reject`.
     approved_sha256: str = ""
 
 
@@ -143,7 +156,7 @@ class LearningsReviewOutput(BaseModel):
 
 # Per-namespace pending/promoted/rejected counts + approve-ratio for the
 # Health view's Extraction Quality panel.
-class LearningsQualityInput(BaseModel):
+class LearningsQualityInput(ReplyResume):
     org: str
     namespace: str | None = None  # None = org-wide rollup
     # Only candidates from this producer; None counts every producer. The default

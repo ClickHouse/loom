@@ -97,14 +97,18 @@ an import from a linked worktree finds the keys an import from the main checkout
 while a second clone of the repository, or another person's import, keeps its own.
 Codex's summary is keyed by the short hash of your token's subject alone. Writes are
 `imported` content tagged `source:native-memory`, `native-type:<the note's type>`, the
-batch (`import-batch:imp_<16 hex>`) and, for a project note, the repository tag the
-plugin's captures carry, or `project:<folder name>` without a git remote. Secrets are
-redacted before anything is sent.
+batch (`import-batch:imp_<16 hex>`) and, for a project note, the repository tag, or
+`project:<folder name>` without a git remote that names a repository for a checkout. The
+repository tag is the one the plugin's captures carry from the same remote, by
+[the server's reduction](../features/code-index/repositories.md#how-loom-reads-a-repository-reference);
+the plugin names no repository for a remote of more than 1,024 characters once read (its
+user info is not counted), a bound the import does not have.
+Secrets are redacted before anything is sent.
 
 Two kinds of note stay on your machine unless you name a flag:
 
 - **Personal notes**, Claude Code's `user` notes and Codex's user profile and
-  preferences, go only into a namespace that only you can read
+  preferences, go only into your own namespace, while nobody else holds a grant on it
   (`--include-personal` writes them anyway).
 - **Notes an off-the-record session may have written**: a note that last changed after
   an off-the-record session began, in a session that could reach its folder, is skipped,
@@ -164,7 +168,7 @@ Total: 1 changed, 1 unchanged, 1 skipped.
 ## Undo an import
 
 `--undo` with the batch id the import printed removes what that import wrote. A key it
-created is deleted, a proposal it made is withdrawn, a key it revised gets its earlier
+created is deleted, a proposal it made is retracted, a key it revised gets its earlier
 value back, and a key changed in Loom since is kept. A revised key is deleted instead
 when its earlier value was redacted, or when Loom holds that value under another key,
 which the undo names. It is kept when Loom refuses that value, because it was deleted or
@@ -177,7 +181,7 @@ would do; with `--apply` it removes them:
 $ loom import-native-memory --client claude-code --server-url http://localhost:7777 --namespace coding --agent claude-code --undo imp_40de03264309814e --apply
   removed    native/claude-code/acme-dafbd2a5/feedback-testing
   removed    native/claude-code/acme-dafbd2a5/project-layout
-Undo of imp_40de03264309814e: 2 removed, 0 withdrawn, 0 restored, 0 kept.
+Undo of imp_40de03264309814e: 2 removed, 0 retracted, 0 restored, 0 kept.
 Loom now refuses the removed text: a later import lists these notes as deleted, and with --include-deleted writes one again once its text no longer holds what was removed.
 ```
 
@@ -242,7 +246,7 @@ On the dashboard, a run's replay on the Runs page lists them under **Where this 
 saved**, and its **Wrote** column adds the native saves, as in `3 · auto memory 1`. With
 a Loom server of this release or later, only you and your namespace's admins see a run's
 counts; an older server keeps them as ordinary run metadata, which every member of the
-namespace can read. **Health → Namespace** shows the share of agent saves that went to
+namespace can read. Health's **This namespace's memory** section shows the share of agent saves that went to
 native memory over the sessions closed in its window. `LOOM_RUN_LEDGER=off` turns the
 counts off with the session's run.
 
@@ -274,11 +278,8 @@ counts off with the session's run.
   `/workspaces/<repo>` in dev containers. Each import then rewrites the other machine's
   notes of the same name as `changed` and lists its other notes as `removed`.
 - A note held only by a memory outside your read scope, such as another person's, is
-  listed `in Loom` and not written, and your sessions do not recall it; the
+  listed `in Loom` and not written, and it is not served to your sessions; the
   `Now served` count leaves it out.
-- A dry run cannot tell that Loom refuses a text because it was deleted. An import lists
-  such a note as `new`, and the run with `--apply` lists it as `deleted`; an undo lists a
-  key whose earlier value Loom refuses as `restored`, and the run with `--apply` keeps it.
 - An undo without `--apply` asks Loom about each key before any key is undone. A key
   whose earlier value the same import wrote under another key is listed `kept`; with
   `--apply` it is `restored` when that other key is listed before it and gets its own

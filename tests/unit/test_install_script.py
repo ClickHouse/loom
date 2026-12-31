@@ -21,6 +21,8 @@ from pathlib import Path
 import pytest
 
 from scripts.release import build_stack_bundle
+from server.cli import local_llm_preset
+from server.core.llm_provider import DEFAULT_MODEL_BY_PROVIDER
 from tests.unit.install_versions import GUARD_CASES
 from tests.unit.tracked_files import tracked
 
@@ -379,6 +381,44 @@ def test_ctrl_c_stops_the_agent_cli_and_cleans_up(
     assert list(tmp.iterdir()) == []
 
 
+TELEMETRY_NOTICE = "\nAdoption telemetry is on. The server sends ClickHouse a usage report"
+# False values a person may set in .env by hand, each in a form Compose reads as false.
+HAND_SET_FALSE = (
+    "0",
+    "No",
+    "OFF",
+    '"false"',
+    "'off'",
+    "false  # kept off",
+    '"false" # kept off',
+    "'no'# off",
+    '"false"  ',
+    " false",
+)
+
+
+def test_ctrl_c_while_the_images_download_stops_the_run_before_the_server_starts(
+    installer_env: dict[str, str],
+) -> None:
+    """The telemetry notice's way out: ^C during `compose pull` ends the run with 130 and
+    no `compose up`, so the server does not start and sends no report."""
+    pulling = Path(installer_env["PATH"].split(":")[0]) / "pulling"
+    _, docker_log = _start_stubs(
+        installer_env,
+        docker_body=f'case "$*" in *" pull"*) touch {pulling}; sleep 30 ;; esac\nexit 0',
+    )
+    seen = _on_terminal(
+        {**installer_env, "LOOM_SKIP_START": "0"},
+        [],
+        None,
+        b"\x03",
+        ready=pulling.exists,
+        exit_code=130,
+    )
+    assert TELEMETRY_NOTICE.encode() in seen.replace(b"\r\n", b"\n"), seen
+    assert not any(" up " in c for c in docker_log.read_text().splitlines())
+
+
 def _running(pid: int) -> bool:
     """Alive and not a zombie an init that does not reap has kept."""
     try:
@@ -423,6 +463,296 @@ def test_the_port_and_image_given_to_a_run_stay_in_env(install) -> None:
     # not fall back to port 7777 or the public image.
     assert run().returncode == 0
     assert {k: _env(target)[k] for k in given} == given
+
+
+def test_the_install_says_adoption_telemetry_is_on_and_keeps_the_opt_out(install) -> None:
+    run, target = install
+    # Before the server first starts, with what is sent and how to turn it off.
+    first = run()
+    assert first.returncode == 0, first.stderr
+    assert TELEMETRY_NOTICE in first.stdout
+    assert "email domains of namespace contact addresses" in first.stdout
+    assert "https://loom.clickhouse.com/adoption" in first.stdout
+    assert (
+        "no report has gone out: to turn it off before it starts, run the install command again"
+        in first.stdout
+    )
+    assert "LOOM_ADOPTION_TELEMETRY_ENABLED=false in front of `sh loom-install.sh`" in first.stdout
+    assert "LOOM_ADOPTION_TELEMETRY_ENABLED" not in _env(target)
+    # The opt-out given to a run stays in .env, and later runs say nothing more.
+    off = run(LOOM_ADOPTION_TELEMETRY_ENABLED="false")
+    assert off.returncode == 0, off.stderr
+    assert _env(target)["LOOM_ADOPTION_TELEMETRY_ENABLED"] == "false"
+    assert TELEMETRY_NOTICE not in off.stdout
+    later = run()
+    assert later.returncode == 0, later.stderr
+    assert TELEMETRY_NOTICE not in later.stdout
+    # A false value set in .env by hand, in any form the server reads as false, is off too.
+    env_file = target / ".env"
+    for value in HAND_SET_FALSE:
+        text = re.sub(r"(?m)^LOOM_ADOPTION_TELEMETRY_ENABLED=.*$", "", env_file.read_text())
+        env_file.write_text(f"{text}LOOM_ADOPTION_TELEMETRY_ENABLED={value}\n")
+        hand_set = run()
+        assert hand_set.returncode == 0, (value, hand_set.stderr)
+        assert TELEMETRY_NOTICE not in hand_set.stdout, value
+    # Turned back on (any word the server reads as true), the notice returns and the switch's
+    # line goes: on is the default.
+    on = run(LOOM_ADOPTION_TELEMETRY_ENABLED="Yes")
+    assert on.returncode == 0, on.stderr
+    assert "LOOM_ADOPTION_TELEMETRY_ENABLED" not in _env(target)
+    assert TELEMETRY_NOTICE in on.stdout
+
+
+def test_the_telemetry_notice_comes_before_the_server_starts(
+    install, installer_env: dict[str, str]
+) -> None:
+    run, target = install
+    # `compose up` says so on standard output, where the notice goes.
+    _start_stubs(
+        installer_env, docker_body='case "$*" in *" up -d"*) echo "compose up" ;; esac\nexit 0'
+    )
+    # Files alone: the way out is a rerun before the server starts.
+    files = run()
+    assert files.returncode == 0, files.stderr
+    assert "no report has gone out: to turn it off before it starts" in files.stdout
+    # The start after it. The memory check's marker cannot tell a first start from one after
+    # a start by hand, so the notice says which case its Ctrl-C step is for, and claims
+    # neither.
+    first = run(LOOM_SKIP_START="0")
+    assert first.returncode == 0, first.stderr
+    assert first.stdout.index(TELEMETRY_NOTICE) < first.stdout.index("compose up\n")
+    assert (
+        "If the server of this install has not run before, its first report goes out once it "
+        "starts. To keep it from going out, stop this run with Ctrl-C while the images "
+        "download, before Compose starts the server, and run the install command again"
+    ) in first.stdout
+    assert not (target / ".memory-check-pending").exists()
+    # Once a server of this install answered, it has been reporting: nothing to stop now.
+    again = run(LOOM_SKIP_START="0")
+    assert again.returncode == 0, again.stderr
+    assert (
+        "The server reports while it runs. To turn it off, run the install command again with"
+        in again.stdout
+    )
+    assert "Ctrl-C" not in again.stdout and "first report" not in again.stdout
+    # A files-only run over it, whose rerun would start nothing, gives the .env route at
+    # the next start, not a recreate that would also start the files this run wrote.
+    files_again = run()
+    assert files_again.returncode == 0, files_again.stderr
+    assert (
+        "The server reports while it runs. To turn it off, set LOOM_ADOPTION_TELEMETRY_ENABLED"
+        f"=false in {target}/.env before the server next starts on these files (the install "
+        "command without LOOM_SKIP_START=1 starts it)."
+    ) in files_again.stdout
+    assert "force-recreate" not in files_again.stdout
+    assert "no report has gone out" not in files_again.stdout
+
+
+def test_turning_telemetry_on_keeps_the_template_opt_out_the_one_line(install) -> None:
+    run, target = install
+    env_file = target / ".env"
+    # Off appends the switch's line; on again removes it, wherever it is.
+    off_first = run(LOOM_ADOPTION_TELEMETRY_ENABLED="false")
+    assert off_first.returncode == 0, off_first.stderr
+    assert _env(target)["LOOM_ADOPTION_TELEMETRY_ENABLED"] == "false"
+    on = run(LOOM_ADOPTION_TELEMETRY_ENABLED="true")
+    assert on.returncode == 0, on.stderr
+    assert "LOOM_ADOPTION_TELEMETRY_ENABLED" not in _env(target)
+    assert "\n# LOOM_ADOPTION_TELEMETRY_ENABLED=false\n" in env_file.read_text()
+    # Uncommented, as the template says, it is the switch's one line, and the server reads it.
+    env_file.write_text(
+        env_file.read_text().replace(
+            "\n# LOOM_ADOPTION_TELEMETRY_ENABLED=false\n",
+            "\nLOOM_ADOPTION_TELEMETRY_ENABLED=false\n",
+        )
+    )
+    off = run()
+    assert off.returncode == 0, off.stderr
+    assert TELEMETRY_NOTICE not in off.stdout
+    assert re.findall(r"(?m)^LOOM_ADOPTION_TELEMETRY_ENABLED=.*$", env_file.read_text()) == [
+        "LOOM_ADOPTION_TELEMETRY_ENABLED=false"
+    ]
+    # On again, that line goes back to the commented opt-out, in its place under the template's comment.
+    before = env_file.read_text()
+    again = run(LOOM_ADOPTION_TELEMETRY_ENABLED="true")
+    assert again.returncode == 0, again.stderr
+    assert TELEMETRY_NOTICE in again.stdout
+    assert env_file.read_text() == before.replace(
+        "\nLOOM_ADOPTION_TELEMETRY_ENABLED=false\n", "\n# LOOM_ADOPTION_TELEMETRY_ENABLED=false\n"
+    )
+
+
+def test_turning_telemetry_on_over_an_env_without_the_template_line_adds_no_line(install) -> None:
+    run, target = install
+    assert run().returncode == 0
+    env_file = target / ".env"
+    # An .env an older release's template wrote: no opt-out line, commented or not.
+    env_file.write_text(
+        env_file.read_text().replace("\n# LOOM_ADOPTION_TELEMETRY_ENABLED=false\n", "\n")
+    )
+    on = run(LOOM_ADOPTION_TELEMETRY_ENABLED="true")
+    assert on.returncode == 0, on.stderr
+    assert TELEMETRY_NOTICE in on.stdout
+    assert "LOOM_ADOPTION_TELEMETRY_ENABLED" not in env_file.read_text()
+
+
+def test_a_telemetry_variable_in_the_callers_environment_is_not_the_switch(install) -> None:
+    run, target = install
+    off = run(LOOM_ADOPTION_TELEMETRY_ENABLED="false")
+    assert off.returncode == 0, off.stderr
+    # The installer's own name for the switch it was given, exported by the caller.
+    again = run(telemetry="true")
+    assert again.returncode == 0, again.stderr
+    assert _env(target)["LOOM_ADOPTION_TELEMETRY_ENABLED"] == "false"
+    assert TELEMETRY_NOTICE not in again.stdout
+    (target / ".env").unlink()
+    fresh = run(telemetry="false")
+    assert fresh.returncode == 0, fresh.stderr
+    assert "LOOM_ADOPTION_TELEMETRY_ENABLED" not in _env(target)
+    assert TELEMETRY_NOTICE in fresh.stdout
+
+
+def test_get_env_reads_the_last_line_and_keeps_escapes_and_references(tmp_path: Path) -> None:
+    script = (ROOT / "install.sh").read_text().splitlines()
+    start = script.index("  get_env() {")
+    get_env = "\n".join(script[start : script.index("  }", start) + 1])
+    (tmp_path / ".env").write_text(
+        "PLAIN=  kept  # a note\n"
+        'DOUBLE="kept" # a note\n'
+        "SINGLE='kept # in quotes'\n"
+        'ESCAPED="say \\"hi\\"" and the rest\n'
+        'NEWLINE="a\\nb"\n'
+        "REFERENCE=${HOME}\n"
+        "TWICE=first\n"
+        "TWICE=last\n"
+    )
+    expected = {
+        "PLAIN": "kept",
+        "DOUBLE": "kept",
+        "SINGLE": "kept # in quotes",
+        "ESCAPED": 'say \\"hi\\"',
+        "NEWLINE": "a\\nb",
+        "REFERENCE": "${HOME}",
+        "TWICE": "last",
+        "MISSING": "",
+    }
+    for key, value in expected.items():
+        result = subprocess.run(
+            ["sh", "-c", f"{get_env}\nget_env {key}"],
+            env={**os.environ, "INSTALL_DIR": str(tmp_path)},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert result.stdout == f"{value}\n", key
+
+
+def test_compose_reads_each_hand_set_false_value_as_false(tmp_path: Path) -> None:
+    docker = shutil.which("docker")
+    if not docker or subprocess.run([docker, "compose", "version"], capture_output=True).returncode:
+        pytest.skip("needs Docker Compose to parse .env")
+    (tmp_path / ".env").write_text(
+        "".join(f"V{i}={value}\n" for i, value in enumerate(HAND_SET_FALSE))
+    )
+    probe = tmp_path / "probe.yaml"
+    probe.write_text("services:\n  t:\n    image: busybox\n    env_file: [.env]\n")
+    config = subprocess.run(
+        [
+            docker,
+            "compose",
+            "--project-directory",
+            str(tmp_path),
+            "-f",
+            str(probe),
+            "config",
+            "--format",
+            "json",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    environment = json.loads(config.stdout)["services"]["t"]["environment"]
+    # The words the server reads as false (bool_of in install.sh).
+    for i, value in enumerate(HAND_SET_FALSE):
+        assert environment[f"V{i}"].lower() in {"0", "f", "false", "n", "no", "off"}, value
+
+
+@pytest.mark.parametrize(
+    ("env_text", "said"),
+    [
+        ("LOOM_ADOPTION_TELEMETRY_ENABLED=false\n", False),
+        ("LOOM_ADOPTION_TELEMETRY_ENABLED=true\n", True),
+        (None, True),
+    ],
+)
+def test_the_codespace_names_the_opt_out_until_env_holds_the_installers_opt_out_line(
+    tmp_path: Path, env_text: str | None, said: bool
+) -> None:
+    script = (ROOT / ".devcontainer" / "start-loom.sh").read_text().splitlines()
+    start = next(
+        i
+        for i, line in enumerate(script)
+        if line.startswith("grep -qx 'LOOM_ADOPTION_TELEMETRY_ENABLED=false'")
+    )
+    if env_text is not None:
+        (tmp_path / ".env").write_text(env_text)
+    result = subprocess.run(
+        ["sh", "-c", "\n".join(script[start : start + 2])],
+        env={**os.environ, "LOOM_INSTALL_DIR": str(tmp_path)},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert ("To turn adoption telemetry off" in result.stdout) is said
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        "1",
+        "t",
+        "TRUE",
+        "y",
+        "Yes",
+        "on",
+        "0",
+        "F",
+        "false",
+        "n",
+        "NO",
+        "Off",
+        "2",
+        "nope",
+        "enabled",
+        "no thanks",
+        "false!",
+    ],
+)
+def test_the_install_reads_the_telemetry_switch_as_the_server_does(
+    install, monkeypatch, word: str
+) -> None:
+    from pydantic import ValidationError
+
+    from server.settings import Settings
+
+    monkeypatch.setenv("LOOM_ADOPTION_TELEMETRY_ENABLED", word)
+    try:
+        server = str(Settings(_env_file=None).adoption_telemetry_enabled).lower()  # type: ignore[call-arg]
+    except ValidationError:
+        server = None
+    run, target = install
+    result = run(LOOM_ADOPTION_TELEMETRY_ENABLED=word)
+    # A word the server refuses stops the install; one it reads is kept as it reads it.
+    assert (result.returncode == 0) == (server is not None), (word, result.stderr)
+    if server is not None:
+        # On is the default, so a new install that turns it on keeps no line for it.
+        assert _env(target).get("LOOM_ADOPTION_TELEMETRY_ENABLED") == (
+            None if server == "true" else server
+        ), word
+    else:
+        assert f"LOOM_ADOPTION_TELEMETRY_ENABLED takes true or false: {word}" in result.stderr, word
+        assert not (target / ".env").exists(), word
 
 
 @pytest.mark.parametrize(
@@ -613,6 +943,340 @@ def test_an_upgrade_keeps_an_operators_own_extractor_url(install) -> None:
     env = _env(target)
     assert env["LOOM_DOCUMENT_EXTRACTOR_URL"] == "https://mine:8790"
     assert len(env["LOOM_DOCUMENT_EXTRACTOR_TOKEN"]) == 48
+
+
+def test_a_new_env_holds_a_sealing_root_apart_from_the_signing_root(install) -> None:
+    run, target = install
+    assert run().returncode == 0
+    env = _env(target)
+    assert re.fullmatch(r"[0-9a-f]{64}", env["LOOM_SEALING_SECRET"])
+    assert env["LOOM_SEALING_SECRET"] != env["LOOM_JWT_SECRET"]
+
+
+def _installed(target: Path) -> dict[str, bytes]:
+    return {name: (target / name).read_bytes() for name in (".env", "compose.yaml", "VERSION")}
+
+
+@pytest.mark.parametrize(("installed", "refusal"), [("1.4.2", "offline"), ("9.9.8", "removed")])
+def test_an_upgrade_without_a_sealing_root_is_refused_before_any_file_changes(
+    install, installed: str, refusal: str
+) -> None:
+    """Fails when an install at or past the release that moves values to the sealing root is
+    sent back to it (a downgrade that release's installer refuses) rather than told to put
+    its root back."""
+    run, target = install
+    assert run().returncode == 0
+    (target / "VERSION").write_text(f"{installed}\n")
+    env_path = target / ".env"
+    lines = [x for x in env_path.read_text().splitlines() if not x.startswith("LOOM_SEALING_")]
+    env_path.write_text("\n".join(lines) + "\n")
+    before = _installed(target)
+    result = run()
+    assert result.returncode == 1
+    removed = (
+        f"Loom installer: {target}/.env names no sealing root, and Loom {installed} seals "
+        "stored credentials under one: put the deployment's LOOM_SEALING_SECRET (or "
+        "LOOM_SEALING_KMS_KEY) back in .env, then run this installer again. Nothing was "
+        "changed."
+    )
+    refusals = {"offline": "the 1.4 upgrade needs Docker", "removed": removed}
+    assert [name for name, text in refusals.items() if text in result.stderr] == [refusal]
+    assert _installed(target) == before
+
+
+@pytest.mark.parametrize(
+    "line", ["LOOM_SEALING_SECRET=" + "c" * 64, "LOOM_SEALING_KMS_KEY=wrapped-by-the-key-manager"]
+)
+def test_an_upgrade_keeps_a_sealing_root_or_a_key_managers_key(install, line: str) -> None:
+    """Fails when a kept root is drawn again: every value it sealed would stop opening."""
+    run, target = install
+    assert run().returncode == 0
+    env_path = target / ".env"
+    lines = [x for x in env_path.read_text().splitlines() if not x.startswith("LOOM_SEALING_")]
+    env_path.write_text("\n".join([*lines, line]) + "\n")
+    result = run()
+    assert result.returncode == 0, result.stderr
+    # Not started, so the check is named with the files it runs on after this install, and
+    # so is the way back to the release this install replaced.
+    installed = "9.9.9"  # the stub bundle's VERSION, which the first run installed
+    assert (
+        "Not checked with LOOM_SKIP_START=1. Before this release starts, run\n"
+        f"  docker compose --project-directory {target} run --rm loom loom secrets reseal "
+        f"--check-open\nIf it does not exit 0, go back to Loom {installed} before anything "
+        f"starts: run the install command again with LOOM_VERSION={installed} "
+        "LOOM_SKIP_START=1 in front of `sh loom-install.sh`."
+    ) in result.stdout
+    assert env_path.read_text().splitlines() == [*lines, line]
+
+
+def test_a_started_upgrade_runs_the_installed_releases_check_before_any_change(
+    install, installer_env: dict[str, str]
+) -> None:
+    run, _ = install
+    assert run().returncode == 0
+    _, docker_log = _start_stubs(installer_env)
+    result = run(LOOM_SKIP_START="0")
+    assert result.returncode == 0, result.stderr
+    calls = docker_log.read_text().splitlines()
+    checks = [i for i, c in enumerate(calls) if c.endswith("loom secrets reseal --check-open")]
+    up = next(i for i, c in enumerate(calls) if " up -d" in c)
+    assert len(checks) == 1 and checks[0] < up, calls
+    assert " run --rm loom " in calls[checks[0]]
+
+
+def test_a_new_install_runs_no_check(install, installer_env: dict[str, str]) -> None:
+    run, _ = install
+    _, docker_log = _start_stubs(installer_env)
+    assert run(LOOM_SKIP_START="0").returncode == 0
+    assert "--check-open" not in docker_log.read_text()
+
+
+def _entered_again(target: Path) -> str:
+    return (
+        "Loom installer: This release opens stored credentials only under the sealing root, "
+        "and the values above do not open under it. Run `docker compose --project-directory "
+        f"{target} run --rm loom loom secrets reseal`, which moves those the installed Loom "
+        "opens, or enter again each value named above. Then run this installer again. "
+        "Nothing was changed."
+    )
+
+
+CHECK_NOT_RUN = (
+    "Loom installer: The installed Loom's `loom secrets reseal --check-open` could not run: "
+    "see its output above. Fix what it names, then run this installer again. Nothing was "
+    "changed."
+)
+
+
+# The check's own line when a value opens under no sealing root.
+REMAIN = "✗ stored values remain that do not open under the sealing root"
+# A failure of Compose itself, which exits 1 too.
+UNHEALTHY = "dependency failed to start: container loom-clickhouse is unhealthy"
+
+
+# 1 with the check's line: a value opens under no sealing root; 1 without it: Compose did not
+# run the check; 2: the check refuses to run (no root the key manager has unwrapped).
+@pytest.mark.parametrize(
+    ("status", "output", "refusal"),
+    [
+        (1, REMAIN, "entered"),
+        (1, UNHEALTHY, "not_run"),
+        (2, "set LOOM_SEALING_SECRET or LOOM_SEALING_KMS_KEY first", "not_run"),
+    ],
+)
+def test_a_check_that_fails_refuses_the_upgrade_and_shows_its_output(
+    install,
+    installer_env: dict[str, str],
+    status: int,
+    output: str,
+    refusal: str,
+) -> None:
+    """Fails when the refusal sends an install at or past the release that moves values to
+    the sealing root back to it (from there that is a downgrade, and its reseal moves
+    nothing the installed release does not), or says values do not open when the check
+    did not run."""
+    run, target = install
+    assert run().returncode == 0
+    (target / "VERSION").write_text("9.9.8\n")
+    before = _installed(target)
+    _start_stubs(
+        installer_env,
+        docker_body=(
+            f'case "$*" in *"--check-open") echo "{output}" >&2; exit {status} ;; esac\nexit 0'
+        ),
+    )
+    result = run(LOOM_SKIP_START="0")
+    assert result.returncode == 1
+    assert output in result.stderr
+    refusals = {
+        "offline": "the 1.4 upgrade needs Docker",
+        "entered": _entered_again(target),
+        "not_run": CHECK_NOT_RUN,
+    }
+    assert [name for name, text in refusals.items() if text in result.stderr] == [refusal]
+    assert _installed(target) == before
+
+
+def test_the_checks_own_lines_come_before_the_refusal(
+    install, installer_env: dict[str, str]
+) -> None:
+    """Fails when what the check prints on its standard output is not shown: its line on
+    the sessions' refresh grants, which no reseal or new entry clears under the Postgres
+    authority, is the only one the refusal has."""
+    run, target = install
+    assert run().returncode == 0
+    (target / "VERSION").write_text("9.9.8\n")
+    named = "! loom.oauth_state.upstream_refresh: does not open under the sealing root: s/a"
+    lapse = "  under the Postgres authority no reseal rewrites these values"
+    _start_stubs(
+        installer_env,
+        docker_body=(
+            f'case "$*" in *"--check-open") echo "{named}"; echo "{lapse}"; echo "{REMAIN}" >&2; '
+            "exit 1 ;; esac\nexit 0"
+        ),
+    )
+    result = run(LOOM_SKIP_START="0")
+    assert result.returncode == 1
+    assert f"{named}\n{lapse}\n{REMAIN}\n{_entered_again(target)}" in result.stderr
+
+
+@pytest.mark.parametrize("bundle", ["1.5.0-rc.1", "1.5.0", "9.9.9"])
+@pytest.mark.parametrize("root", [True, False])
+def test_14_upgrade_stops_before_resealing_and_verifies_before_boot(
+    install, installer_env: dict[str, str], tmp_path: Path, bundle: str, root: bool
+) -> None:
+    run, target = install
+    assert run().returncode == 0
+    (target / "VERSION").write_text("1.4.2\n")
+    env_path = target / ".env"
+    original = _env(target)
+    if not root:
+        lines = [x for x in env_path.read_text().splitlines() if not x.startswith("LOOM_SEALING_")]
+        env_path.write_text("\n".join(lines) + "\n")
+    _, docker_log = _start_stubs(installer_env)
+    archive, checksum = _build(tmp_path / "named", bundle)
+    result = run(
+        LOOM_SKIP_START="0",
+        LOOM_VERSION=bundle,
+        LOOM_INSTALL_BUNDLE=str(archive),
+        LOOM_INSTALL_CHECKSUM=str(checksum),
+    )
+    assert result.returncode == 0, result.stderr
+    env = _env(target)
+    assert env["LOOM_VERSION"] == bundle
+    assert env["LOOM_JWT_SECRET"] == original["LOOM_JWT_SECRET"]
+    if root:
+        assert env["LOOM_SEALING_SECRET"] == original["LOOM_SEALING_SECRET"]
+    assert re.fullmatch("[0-9a-f]{64}", env["LOOM_SEALING_SECRET"])
+    assert env["LOOM_SEALING_SECRET"] != env["LOOM_JWT_SECRET"]
+    calls = docker_log.read_text()
+    for secret in (env["LOOM_JWT_SECRET"], env["LOOM_SEALING_SECRET"]):
+        assert secret not in calls + result.stdout + result.stderr
+    commands = iter(calls.splitlines())
+    for cmd in (
+        "pull loom",
+        "stop loom",
+        "up -d --wait clickhouse",
+        "secrets reseal --from-1-4 --dry-run",
+        "loom migrate --dry-run --strict",
+        "loom migrate",
+        "secrets reseal --from-1-4",
+        "secrets reseal --check-open",
+        "up -d",
+    ):
+        assert any(c.endswith(cmd) for c in commands), calls
+
+
+@pytest.mark.parametrize(
+    ("setting", "message"),
+    [
+        ("LOOM_JWT_SECRET_PREVIOUS=rotating", "signing key rotation"),
+        ("LOOM_SEALING_SECRET_PREVIOUS=rotating", "sealing key rotation"),
+        ("LOOM_STORAGE_AUTHORITY=postgres", "requires ClickHouse alone"),
+    ],
+)
+def test_14_upgrade_rejects_the_wrong_configuration_before_stopping(
+    install, installer_env: dict[str, str], setting: str, message: str
+) -> None:
+    run, target = install
+    assert run().returncode == 0
+    (target / "VERSION").write_text("1.4.2\n")
+    with (target / ".env").open("a") as env:
+        env.write(f"\n{setting}\n")
+    before = _installed(target)
+    _, log = _start_stubs(installer_env)
+    result = run(LOOM_SKIP_START="0")
+    assert result.returncode == 1 and message in result.stderr
+    assert _installed(target) == before
+    assert "stop loom" not in log.read_text()
+
+
+@pytest.mark.parametrize("profile", [None, ""])
+def test_14_upgrade_starts_only_the_installed_bundled_clickhouse(
+    install, installer_env: dict[str, str], profile: str | None
+) -> None:
+    run, target = install
+    assert run().returncode == 0
+    (target / "VERSION").write_text("1.4.2\n")
+    env = target / ".env"
+    lines = [
+        line for line in env.read_text().splitlines() if not line.startswith("COMPOSE_PROFILES=")
+    ]
+    if profile is not None:
+        lines.extend(["COMPOSE_PROFILES=", "LOOM_CH_HOST=ch.example"])
+    env.write_text("\n".join(lines) + "\n")
+    _, log = _start_stubs(installer_env)
+    result = run(LOOM_SKIP_START="0")
+    assert result.returncode == 0, result.stderr
+    before_import = log.read_text().split("secrets reseal --from-1-4 --dry-run")[0]
+    assert ("up -d --wait clickhouse" in before_import) == (profile is None)
+    assert _env(target)["COMPOSE_PROFILES"] == ("bundled" if profile is None else "")
+
+
+def test_14_upgrade_keeps_version_until_the_image_pin_is_saved(
+    install, installer_env: dict[str, str]
+) -> None:
+    run, target = install
+    assert run().returncode == 0
+    (target / "VERSION").write_text("1.4.2\n")
+    env = target / ".env"
+    env.write_text(env.read_text().replace("LOOM_VERSION=9.9.9", "LOOM_VERSION=1.4.2"))
+    _start_stubs(installer_env)
+    move = Path(installer_env["PATH"].split(":")[0]) / "mv"
+    move.write_text('#!/bin/sh\ncase "$1" in */env.updated) exit 17 ;; esac\nexec /bin/mv "$@"\n')
+    move.chmod(0o755)
+    assert run(LOOM_SKIP_START="0").returncode == 17
+    assert (target / "VERSION").read_text().strip() == _env(target)["LOOM_VERSION"] == "1.4.2"
+    move.unlink()
+    assert run(LOOM_SKIP_START="0").returncode == 0
+    assert (target / "VERSION").read_text().strip() == _env(target)["LOOM_VERSION"] == "9.9.9"
+
+
+@pytest.mark.parametrize("failure", ["--from-1-4 --dry-run", "--strict", "--check-open"])
+def test_14_upgrade_retries_with_the_same_root_and_keeps_loom_stopped_on_failure(
+    install, installer_env: dict[str, str], failure: str
+) -> None:
+    run, target = install
+    assert run().returncode == 0
+    (target / "VERSION").write_text("1.4.2\n")
+    env_path = target / ".env"
+    lines = [x for x in env_path.read_text().splitlines() if not x.startswith("LOOM_SEALING_")]
+    env_path.write_text("\n".join(lines) + "\n")
+    _, log = _start_stubs(installer_env, docker_body=f'case "$*" in *"{failure}") exit 1 ;; esac')
+    failed = run(LOOM_SKIP_START="0")
+    assert failed.returncode == 1
+    assert "Keep Loom stopped" in failed.stderr and failure in failed.stderr
+    assert (target / "VERSION").read_text().strip() == "1.4.2"
+    key = _env(target)["LOOM_SEALING_SECRET"]
+    assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
+    assert not any(c.endswith(" up -d") for c in log.read_text().splitlines())
+    assert log.read_text().rstrip().endswith(failure)
+    _start_stubs(installer_env)
+    assert run(LOOM_SKIP_START="0").returncode == 0
+    assert _env(target)["LOOM_SEALING_SECRET"] == key
+
+
+@pytest.mark.parametrize(("installed", "bundle"), [("1.4.2", "1.4.3"), ("9.9.9", "1.5.0")])
+def test_a_release_up_to_the_sealing_release_installs_without_the_check(
+    install, installer_env: dict[str, str], tmp_path: Path, installed: str, bundle: str
+) -> None:
+    """Fails when an upgrade between releases before the one that moves values, or a
+    rollback to that release, which opens every value sealed under either root, is refused
+    or waits on the check."""
+    run, target = install
+    assert run().returncode == 0
+    (target / "VERSION").write_text(f"{installed}\n")
+    _, docker_log = _start_stubs(installer_env)
+    archive, checksum = _build(tmp_path / "named", bundle)
+    result = run(
+        LOOM_SKIP_START="0",
+        LOOM_VERSION=bundle,
+        LOOM_INSTALL_BUNDLE=str(archive),
+        LOOM_INSTALL_CHECKSUM=str(checksum),
+    )
+    assert result.returncode == 0, result.stderr
+    assert (target / "VERSION").read_text().strip() == bundle
+    assert "--check-open" not in docker_log.read_text()
 
 
 def _stub_curl(bin_dir: Path, *, fail: bool = False) -> Path:
@@ -1579,7 +2243,7 @@ def test_loom_connect_vscode_adds_the_mcp_server(install, installer_env: dict[st
     result = run(LOOM_SKIP_START="0", LOOM_CONNECT="vscode")
     assert result.returncode == 0, result.stderr
     assert code.read_text().splitlines() == [
-        '--add-mcp {"name":"loom","type":"http","url":"http://localhost:7777/mcp?toolset=coding"}'
+        '--add-mcp {"name":"loom","type":"http","url":"http://localhost:7777/mcp?toolset=coding&schema_profile=compact"}'
     ]
     assert "Connected: VS Code." in result.stdout
 
@@ -1956,7 +2620,7 @@ def test_claude_code_without_node_18_on_path_gets_the_mcp_line_instead(
     assert result.returncode == 0, result.stderr
     assert claude.read_text().splitlines() == ["plugin list"]
     assert (
-        'alone: `claude mcp add --transport http loom "http://localhost:7777/mcp?toolset=coding" '
+        'alone: `claude mcp add --transport http loom "http://localhost:7777/mcp?toolset=coding&schema_profile=compact" '
         "-s user`\n" in result.stdout
     )
     assert "Connected:" not in result.stdout
@@ -1986,7 +2650,7 @@ def test_codex_without_node_on_path_gets_the_mcp_line_too(
     assert "plugin add loom@loom" in codex.read_text().splitlines()
     assert (
         'instead: `codex plugin remove loom@loom && codex mcp add loom --url "http://localhost:7777'
-        '/mcp?toolset=coding"`\n' in result.stdout
+        '/mcp?toolset=coding&schema_profile=compact"`\n' in result.stdout
     )
 
 
@@ -2139,22 +2803,15 @@ def test_a_codex_mcp_entry_on_another_port_is_kept(
     assert "always uses" not in result.stdout
 
 
+# The model server on the host answers the container over plain HTTP with no key.
+LOCAL_ALLOWED = '{"host.docker.internal":"the model server on this machine"}'
+# The preset writes the model the server would run on `local` with none named.
+LOCAL_MODEL = DEFAULT_MODEL_BY_PROVIDER["local"]
+# Loom Lite's preset, through the host name the container reaches the host by, with the
+# allowance that host needs.
 LOCAL_PRESET = {
-    "LOOM_LLM_PROVIDER": "local",
-    "LOOM_LLM_MODEL": "qwen2.5:3b",
-    "LOOM_LOCAL_LLM_BASE_URL": "http://host.docker.internal:11434/v1",
-    "LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED": "false",
-    "LOOM_LLM_REQUEST_TIMEOUT_S": "900",
-    "LOOM_LLM_RETRY_ATTEMPTS": "1",
-    "LOOM_EXTRACTION_QUEUE_MAX_BATCHES_PER_PASS": "1",
-    "LOOM_EXTRACTION_QUEUE_MAX_PASS_SECONDS": "3600",
-    "LOOM_EXTRACTION_QUEUE_MAX_ATTEMPTS": "2",
-    "LOOM_ENTITY_EXTRACT_ENABLED": "false",
-    "LOOM_MEMORY_EXTRACT_VERIFY_MODELS": "",
-    "LOOM_SESSION_BRIEF_LLM_MODEL": "",
-    "LOOM_CODE_BISECT_LLM_RERANK_MODEL": "",
-    "LOOM_TRACKER_DUPCHECK_RERANK_MODEL": "",
-    "LOOM_RETRIEVAL_JUDGE_MODEL": "",
+    **local_llm_preset.preset("http://host.docker.internal:11434/v1"),
+    "LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED": LOCAL_ALLOWED,
 }
 
 
@@ -2163,36 +2820,69 @@ def test_local_models_ollama_sets_every_model_job_on_it(install) -> None:
     out = run(LOOM_LOCAL_MODELS="ollama")
     assert out.returncode == 0, out.stderr
     assert {k: _env(target)[k] for k in LOCAL_PRESET} == LOCAL_PRESET
-    # The stub curl answers nothing, so the model is not there yet.
-    assert "extraction: `ollama pull qwen2.5:3b`\n" in out.stdout
-    assert "OLLAMA_CONTEXT_LENGTH=32768" in out.stdout
-    assert "entity tagging too" in out.stdout
-    assert "Models & keys wins over .env" not in out.stdout
-    # A rerun over that .env is told a dashboard configuration still wins.
+    # It says what Lite says, in order; the stub curl answers nothing, so the model is
+    # not there yet.
+    said = [
+        local_llm_preset.CHOSEN.format(model=LOCAL_MODEL),
+        local_llm_preset.JOBS_OFF,
+        local_llm_preset.PULL.format(model=LOCAL_MODEL),
+        local_llm_preset.CONTEXT,
+    ]
+    lines = out.stdout.splitlines()
+    assert [line for line in lines if line in said] == said, out.stdout
+    saved_wins = local_llm_preset.SAVED_WINS.format(file=".env")
+    # Said by install.sh alone, which writes the allowance.
+    allowance_wins = (
+        "An Admin → Settings override of LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED wins over .env "
+        "too: restricted content goes to the model only while that override names "
+        "host.docker.internal"
+    )
+    assert saved_wins not in lines
+    assert allowance_wins not in lines
+    # A rerun over that .env is told a configuration saved in Models & keys, or an
+    # Admin → Settings override of a preset key or of the allowance, still wins.
     again = run(LOOM_LOCAL_MODELS="ollama")
     assert again.returncode == 0, again.stderr
-    assert "Models & keys wins over .env" in again.stdout
+    said_again = again.stdout.splitlines()
+    assert said_again.index(saved_wins) + 1 == said_again.index(allowance_wins)
+
+
+def test_the_local_preset_changes_no_other_setting(install) -> None:
+    run, target = install
+    assert run().returncode == 0
+    before = _env(target)
+    assert run(LOOM_LOCAL_MODELS="ollama").returncode == 0
+    after = _env(target)
+    changed = {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)}
+    assert changed and changed <= set(LOCAL_PRESET)
 
 
 def test_the_local_preset_loads_with_the_verifier_resolver_and_entity_tagging_off(
     monkeypatch,
 ) -> None:
     from server.settings import Settings
+    from server.settings.catalog import parse_insecure_allowed
 
     for key, value in LOCAL_PRESET.items():
         monkeypatch.setenv(key, value)
     loaded = Settings(_env_file=None)  # type: ignore[call-arg]
     assert loaded.llm_provider == "local"
     assert loaded.memory_extract_verify_models == ""
+    # Restricted content may go to the model server on the host.
+    assert parse_insecure_allowed(loaded.model_endpoint_insecure_allowed) == {
+        "host.docker.internal": "the model server on this machine"
+    }
     assert loaded.memory_conflict_resolver_enabled is False
     assert loaded.entity_extract_enabled is False
     assert loaded.assistant_answer_ceiling_usd == 0.10
     assert loaded.assistant_enabled is False
     # A call with every retry fits in the extraction queue's pass (its lease follows the
-    # pass: test_extraction_queue).
-    tries = loaded.llm_retry_attempts
-    call = loaded.llm_request_timeout_s * tries + loaded.llm_retry_max_wait_s * (tries - 1)
+    # pass: test_extraction_queue): its last retry starts within the retry budget, and the
+    # budget never cuts the attempt in flight.
+    call = loaded.llm_retry_total_s + loaded.llm_request_timeout_s
     assert loaded.extraction_queue_max_pass_seconds > call
+    # An attempt that times out outlasts the budget, so it is not tried again.
+    assert loaded.llm_request_timeout_s > loaded.llm_retry_total_s
 
 
 def test_without_a_terminal_ollama_is_not_offered(install, installer_env) -> None:
@@ -2202,6 +2892,49 @@ def test_without_a_terminal_ollama_is_not_offered(install, installer_env) -> Non
     assert run().returncode == 0
     assert _env(target)["LOOM_LLM_PROVIDER"] == "fake"
     assert "LOOM_LOCAL_LLM_BASE_URL" not in _env(target)
+    assert "LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED" not in _env(target)
+
+
+@pytest.mark.parametrize(
+    ("lines", "allowed"),
+    [
+        # A local preset from before the allowance gets it.
+        (["LOOM_LOCAL_LLM_BASE_URL=http://host.docker.internal:11434/v1"], LOCAL_ALLOWED),
+        # The operator's own allowance stays as it is, empty included.
+        (
+            [
+                "LOOM_LOCAL_LLM_BASE_URL=http://host.docker.internal:11434/v1",
+                'LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED={"emb.internal": "lab"}',
+            ],
+            '{"emb.internal": "lab"}',
+        ),
+        (
+            [
+                "LOOM_LOCAL_LLM_BASE_URL=http://host.docker.internal:11434/v1",
+                "LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED=",
+            ],
+            "",
+        ),
+        # A model server elsewhere is the operator's to allow.
+        (["LOOM_LOCAL_LLM_BASE_URL=https://models.example/v1"], None),
+        (["# LOOM_LOCAL_LLM_BASE_URL=http://host.docker.internal:11434/v1"], None),
+    ],
+)
+def test_an_upgrade_allows_the_local_model_server_once(
+    install, lines: list[str], allowed: str | None
+) -> None:
+    run, target = install
+    assert run().returncode == 0
+    env_path = target / ".env"
+    env_path.write_text(env_path.read_text() + "\n".join(lines) + "\n")
+    for _ in range(2):  # a rerun changes nothing more
+        result = run()
+        assert result.returncode == 0, result.stderr
+        text = env_path.read_text()
+        assert _env(target).get("LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED") == allowed
+        assert text.count("\nLOOM_MODEL_ENDPOINT_INSECURE_ALLOWED=") == (allowed is not None)
+    for line in lines:  # every line the operator wrote is kept byte for byte
+        assert line in text.splitlines()
 
 
 def test_local_models_takes_only_ollama_or_off(install) -> None:
@@ -2213,12 +2946,13 @@ def test_local_models_takes_only_ollama_or_off(install) -> None:
 def _ollama_answers(installer_env: dict[str, str]) -> None:
     """Every curl succeeds, as with Ollama listening here and holding the model."""
     curl = Path(installer_env["PATH"].split(":", 1)[0]) / "curl"
-    curl.write_text('#!/bin/sh\necho \'{"models":[{"name":"qwen2.5:3b"}]}\'\n')
+    curl.write_text(f'#!/bin/sh\necho \'{{"models":[{{"name":"{LOCAL_MODEL}"}}]}}\'\n')
 
 
 def test_a_new_install_on_a_terminal_is_offered_a_running_ollama(installer_env) -> None:
     _ollama_answers(installer_env)
-    seen = _on_terminal(installer_env, [], b"Use it for extraction", b"\n")
+    offer = local_llm_preset.OFFER.format(model=LOCAL_MODEL).encode()
+    seen = _on_terminal(installer_env, [], offer, b"\n")
     assert b"Loom will run its model jobs on Ollama" in seen, seen
     assert b"ollama pull" not in seen
     assert _env(Path(installer_env["LOOM_INSTALL_DIR"]))["LOOM_LLM_PROVIDER"] == "local"
@@ -2231,6 +2965,7 @@ def test_declining_the_ollama_offer_keeps_the_fake_models(installer_env) -> None
     env = _env(Path(installer_env["LOOM_INSTALL_DIR"]))
     assert env["LOOM_LLM_PROVIDER"] == "fake"
     assert "LOOM_LOCAL_LLM_BASE_URL" not in env
+    assert "LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED" not in env
 
 
 def test_a_rerun_or_off_is_not_offered_ollama(install, installer_env) -> None:

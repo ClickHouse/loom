@@ -12,10 +12,11 @@ the author of the change it is indexing) and the backfill's.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from datetime import date, datetime
-from typing import Any, TypedDict, cast
+from collections.abc import Mapping, Sequence
+from datetime import UTC, date, datetime
+from typing import Any, NamedTuple, TypedDict, cast
 
+from server.code.domain.pr_lexemes import BODY_EXCERPT_CHARS
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import (
     _branch_predicate,
@@ -23,7 +24,51 @@ from server.code.store.index.sql import (
     _head_bound_having,
     _hex,
 )
+from server.core import ch_params
 from server.core.repo_base import query_all_sliced
+
+
+class CodeRow(TypedDict):
+    """One row of a namespace's change history a login wrote: a merged change, a review
+    comment, an issue (or an unmerged change's item row), or a merged change's
+    description read back for decisions."""
+
+    number: int
+    row_kind: str  # change | review_comment | issue | read_back
+    time: datetime  # merged, commented, opened or queued
+
+
+# The rows `logins` wrote in one namespace's change history, the whole ledger: the history,
+# review and item rows by their `author`, an item row of a change the history holds once
+# (as its history row), and the read-back rows, which hold no author, by their change.
+# Every leg stays in the (org, namespace) key range.
+_BY_LOGINS = """org = {org:String} AND namespace = {ns:String}
+      AND lower(author) IN {logins:Array(String)}"""
+_CHANGES = f"""(SELECT pr_number FROM loom.code_pr_history FINAL
+      WHERE {_BY_LOGINS} AND tombstoned_at IS NULL)"""
+_AUTHOR_ROWS = f"""
+    SELECT pr_number AS number, 'change' AS row_kind, merged_at AS time
+    FROM loom.code_pr_history FINAL WHERE {_BY_LOGINS} AND tombstoned_at IS NULL
+    UNION ALL
+    SELECT pr_number, 'review_comment', comment_created_at FROM loom.code_pr_reviews FINAL
+    WHERE {_BY_LOGINS} AND tombstoned_at IS NULL
+    UNION ALL
+    SELECT number, if(is_pr, 'change', 'issue'), opened_at FROM loom.code_gh_items FINAL
+    WHERE {_BY_LOGINS} AND tombstoned_at IS NULL AND number NOT IN {_CHANGES}
+    UNION ALL
+    SELECT pr_number, 'read_back', toDateTime(queued_at) FROM loom.code_pr_decision_reads FINAL
+    WHERE org = {{org:String}} AND namespace = {{ns:String}} AND pr_number IN {_CHANGES}
+"""
+
+
+class PrVersion(NamedTuple):
+    """A change's ledger row as the closing links' catch-up reads it. `cut`: the row is
+    live and its excerpt holds at least BODY_EXCERPT_CHARS bytes, so the description may
+    run past it (a shorter one of many-byte characters counts too)."""
+
+    pr_number: int
+    version: int
+    cut: bool
 
 
 class PrFacts(TypedDict):
@@ -117,18 +162,23 @@ class PrHistoryMixin(CodeRepoBase):
         )
         return [r | {"merge_commit_sha": _hex(r.get("merge_commit_sha"))} for r in rows]
 
-    async def pr_numbers_merged_on(self, org: str, ns: str, day: date) -> set[int]:
-        """The PRs the ledger holds merged on one UTC day, tombstoned ones too, so the
-        history walk reads only the others and never writes a tombstoned PR back."""
+    async def prs_merged_on(self, org: str, ns: str, day: date) -> set[tuple[int, datetime]]:
+        """The PRs the ledger holds merged on one UTC day, each its number and the time it
+        merged (naive UTC), tombstoned ones too, so the history walk reads only the others
+        and never writes a tombstoned PR back. The time tells a PR from another
+        repository's of the same number."""
         rows = await self._ch.query_all(
             """
-            SELECT DISTINCT pr_number FROM loom.code_pr_history
+            SELECT DISTINCT pr_number, toUnixTimestamp(merged_at) AS at FROM loom.code_pr_history
             WHERE org = {org:String} AND namespace = {ns:String}
               AND toDate(merged_at, 'UTC') = {day:Date}
             """,
             {"org": org, "ns": ns, "day": day},
         )
-        return {int(r["pr_number"]) for r in rows or []}
+        return {
+            (int(r["pr_number"]), datetime.fromtimestamp(int(r["at"]), UTC).replace(tzinfo=None))
+            for r in rows or []
+        }
 
     async def merge_commit_of(self, org: str, ns: str, pr_number: int) -> str:
         """The merge commit the ledger records for a PR, or ''."""
@@ -273,8 +323,7 @@ class PrHistoryMixin(CodeRepoBase):
             return []
         return await self._ch.query_all(
             """
-            SELECT pr_number, title, author, labels, files, merged_at, opened_at,
-                   linked_issues, lexemes
+            SELECT pr_number, title, author, labels, files, merged_at, opened_at, lexemes
             FROM loom.code_pr_history FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND tombstoned_at IS NULL AND pr_number IN {nums:Array(UInt32)}
@@ -285,8 +334,8 @@ class PrHistoryMixin(CodeRepoBase):
     async def prs_by_number(
         self, org: str, ns: str, numbers: list[int]
     ) -> dict[int, dict[str, Any]]:
-        """Authoritative merged-PR facts (author, merged_at, title, files,
-        linked_issues) keyed by pr_number, for grounding a memory answer's PR
+        """Authoritative merged-PR facts (author, merged_at, title, files)
+        keyed by pr_number, for grounding a memory answer's PR
         claims against loom's own code plane and for the history section.
         Only merged PRs are recorded here, so a miss means the number is an
         issue, an unmerged PR, outside the indexed window, or a change the indexed
@@ -298,7 +347,7 @@ class PrHistoryMixin(CodeRepoBase):
             f"""
             SELECT pr_number, any(title) AS title, any(author) AS author,
                    min(merged_at) AS merged_at, max(opened_at) AS opened_at,
-                   any(files) AS files, any(linked_issues) AS linked_issues
+                   any(files) AS files
             FROM loom.code_pr_history FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND tombstoned_at IS NULL AND pr_number IN {{nums:Array(UInt32)}}
@@ -323,8 +372,7 @@ class PrHistoryMixin(CodeRepoBase):
         rows = await self._ch.query_all(
             f"""
             SELECT pr_number, any(title) AS title, any(body_excerpt) AS body_excerpt,
-                   any(merge_commit_sha) AS merge_commit_sha, min(merged_at) AS merged_at,
-                   any(linked_issues) AS linked_issues
+                   any(merge_commit_sha) AS merge_commit_sha, min(merged_at) AS merged_at
             FROM loom.code_pr_history FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND tombstoned_at IS NULL AND pr_number IN {{nums:Array(UInt32)}}
@@ -335,34 +383,31 @@ class PrHistoryMixin(CodeRepoBase):
         )
         return {int(r["pr_number"]): r for r in rows}
 
-    async def prs_linking_issue(
+    async def prs_among(
         self,
         org: str,
         ns: str,
-        numbers: list[int],
+        numbers: Sequence[int],
         *,
         limit: int = 9,
         within_head: bool = True,
     ) -> list[dict[str, Any]]:
-        """Merged PRs whose description closes / fixes / resolves any of the
-        issue numbers: `hasAny(linked_issues, N)` under the
-        identity prefix — the bloom_filter index prunes to
-        the PR's granules — newest first, the higher number among PRs merged
-        in one second, bot authors excluded, reverts marked. Plain WHERE."""
-        nums = sorted({int(n) for n in numbers if int(n) > 0})[:16]
+        """The merged PRs among `numbers` (the changes that close an issue, read from
+        links), newest first, the higher number among PRs merged in one second, bot
+        authors excluded, reverts marked."""
+        nums = sorted({int(n) for n in numbers if int(n) > 0})
         if not nums:
             return []
-        rows = await self._ch.query_all(
+        return await self._ch.query_all(
             f"""
-            SELECT pr_number, title, author, merged_at, files, linked_issues,
+            SELECT pr_number, title, author, merged_at, files,
                    (match(title, {{revert_re:String}})
                     OR positionCaseInsensitive(body_excerpt, 'this reverts commit') > 0
                    ) AS is_revert
             FROM loom.code_pr_history FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND tombstoned_at IS NULL
+              AND pr_number IN {{nums:Array(UInt32)}} AND tombstoned_at IS NULL
               AND NOT endsWith(author, '[bot]') AND NOT startsWith(author, 'robot-')
-              AND hasAny(linked_issues, {{nums:Array(UInt32)}})
               {_head_bound(within_head)}
             ORDER BY merged_at DESC, pr_number DESC
             LIMIT {{limit:UInt32}}
@@ -376,7 +421,57 @@ class PrHistoryMixin(CodeRepoBase):
                 "revert_re": r"(?i)^\s*revert\b",
             },
         )
-        return rows
+
+    async def pr_history_generation(self, org: str, ns: str) -> tuple[int, int]:
+        """(rows, sum of versions) of the namespace's ledger: any insert, rewrite or
+        tombstone moves it, on any writer's clock."""
+        row = await self._ch.query_one(
+            """
+            SELECT count() AS n, sum(toUInt128(version)) AS total
+            FROM loom.code_pr_history FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+            """,
+            {"org": org, "ns": ns},
+        )
+        return (int(row["n"]), int(row["total"])) if row else (0, 0)
+
+    async def pr_versions(self, org: str, ns: str) -> list[PrVersion]:
+        """Every change of the namespace's ledger, tombstoned ones too, by number: its
+        number, its row's version and whether its excerpt is cut. About 20 bytes a row:
+        the excerpt's length is read from its size alone."""
+        rows = await self._ch.query_all(
+            """
+            SELECT pr_number, version,
+                   tombstoned_at IS NULL AND length(body_excerpt) >= {cut:UInt32} AS cut
+            FROM loom.code_pr_history FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+            ORDER BY pr_number
+            """,
+            {"org": org, "ns": ns, "cut": BODY_EXCERPT_CHARS},
+        )
+        return [PrVersion(int(r["pr_number"]), int(r["version"]), bool(r["cut"])) for r in rows]
+
+    async def bodies_for(
+        self, org: str, ns: str, numbers: Sequence[int]
+    ) -> dict[int, dict[str, Any]]:
+        """The stored description excerpt, author, version, merge commit (hex) and
+        tombstone of each change of `numbers` the ledger holds, by number."""
+        out: dict[int, dict[str, Any]] = {}
+        for part in ch_params.chunks(sorted({int(n) for n in numbers})):
+            rows = await self._ch.query_all(
+                """
+                SELECT pr_number, version, body_excerpt, author, merge_commit_sha, tombstoned_at
+                FROM loom.code_pr_history FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND pr_number IN {nums:Array(UInt32)}
+                """,
+                {"org": org, "ns": ns, "nums": part},
+            )
+            out |= {
+                int(r["pr_number"]): {**r, "merge_commit_sha": _hex(r.get("merge_commit_sha"))}
+                for r in rows
+            }
+        return out
 
     async def pr_history_for(
         self,
@@ -397,7 +492,7 @@ class PrHistoryMixin(CodeRepoBase):
         return await self._ch.query_all(
             f"""
             SELECT pr_number, title, author, labels, merged_at, files, assignees,
-                   body_excerpt, linked_issues, additions, deletions, merge_commit_sha,
+                   body_excerpt, additions, deletions, merge_commit_sha,
                    -- mirrors code/domain/index/pr_signals.is_revert_pr
                    (match(title, '(?i)^\\s*revert\\b')
                     OR positionCaseInsensitive(body_excerpt, 'this reverts commit') > 0
@@ -499,8 +594,7 @@ class PrHistoryMixin(CodeRepoBase):
 
         return await self._ch.query_all(
             f"""
-            SELECT pr_number, title, author, labels, merged_at, merge_commit_sha, linked_issues,
-                   body_excerpt
+            SELECT pr_number, title, author, labels, merged_at, merge_commit_sha, body_excerpt
             FROM loom.code_pr_history FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND has(files, {{path:String}}) AND tombstoned_at IS NULL
@@ -596,8 +690,7 @@ class PrHistoryMixin(CodeRepoBase):
 
     # Merged-PR text scored like the chunk lexical leg: sum idf x tf over the
     # app-tokenized `lexemes` column, idf bound positionally. Bot authors and
-    # reverts do not vote; a PR with no files has nothing to vote for. Plain
-    # WHERE throughout (no PREWHERE in the code plane).
+    # reverts do not vote; a PR with no files has nothing to vote for.
 
     _PR_VOTER_FILTER = (
         "AND tombstoned_at IS NULL AND notEmpty(files)\n"
@@ -629,7 +722,7 @@ class PrHistoryMixin(CodeRepoBase):
         where_before = "AND merged_at < {before:DateTime}" if before is not None else ""
         return await self._ch.query_all(
             f"""
-            SELECT pr_number, title, author, files, merged_at, linked_issues,
+            SELECT pr_number, title, author, files, merged_at,
                    arraySum(
                        arrayMap(
                            (tok, idf) -> idf * countSubstrings({hay}, concat(' ', tok, ' ')),
@@ -929,32 +1022,38 @@ class PrHistoryMixin(CodeRepoBase):
         )
 
     async def backport_prs_titled(
-        self, org: str, ns: str, upstream: int, *, limit: int = 8
-    ) -> list[dict[str, Any]]:
-        """Merged PRs in THIS namespace's ledger titled as the backport of
-        `upstream` ("Backport #N to X: …") — a release-branch namespace's
-        record of a cherry-pick that landed, with its merge commit (the
-        ledger leg beside the tracker record). The title prefix is a
-        parameter; the ledger holds merged PRs only, so a row is a merge. The
-        aggregates are aliased away from their source columns: `title` is in
-        the WHERE, and `any(title) AS title` is the analyzer's code 184."""
-        n = int(upstream)
-        if n <= 0:
-            return []
-        return await self._ch.query_all(
+        self, org: str, ns: str, upstreams: Sequence[int], *, limit: int = 8
+    ) -> dict[int, list[dict[str, Any]]]:
+        """Upstream PR number -> the merged PRs in THIS namespace's ledger titled as its
+        backport ("Backport #N to X: ..."), newest first, at most `limit` a number (a number
+        with none has no entry): a release-branch namespace's record of a cherry-pick that
+        landed, with its merge commit (the ledger leg beside the tracker record). The number
+        is read from the title, so `#12` never matches `#123`; the ledger holds merged PRs
+        only, so a row is a merge. `title` feeds `upstream`, so the aggregate is aliased
+        away from it: `any(title) AS title` is the analyzer's code 184."""
+        number = "extract(title, '^Backport #([0-9]+) ')"
+        wanted = [str(n) for n in sorted({int(u) for u in upstreams}) if n > 0]
+        rows = await query_all_sliced(
+            self._ch,
             f"""
-            SELECT pr_number, any(title) AS pr_title, any(merge_commit_sha) AS merge_sha,
+            SELECT {number} AS upstream, pr_number,
+                   any(title) AS pr_title, any(merge_commit_sha) AS merge_sha,
                    min(merged_at) AS merged
             FROM loom.code_pr_history FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND tombstoned_at IS NULL AND startsWith(title, {{prefix:String}})
+              AND tombstoned_at IS NULL AND {number} IN {{upstreams:Array(String)}}
               {_head_bound()}
-            GROUP BY pr_number
+            GROUP BY upstream, pr_number
             ORDER BY merged DESC
-            LIMIT {{limit:UInt32}}
+            LIMIT {{limit:UInt32}} BY upstream
             """,
-            {"org": org, "ns": ns, "prefix": f"Backport #{n} ", "limit": max(1, int(limit))},
+            {"org": org, "ns": ns, "upstreams": wanted, "limit": max(1, int(limit))},
+            "upstreams",
         )
+        out: dict[int, list[dict[str, Any]]] = {}
+        for r in rows:
+            out.setdefault(int(r.pop("upstream")), []).append(r)
+        return out
 
     async def pr_file_pairs(
         self, org: str, ns: str, *, min_cooccur: int = 2, limit: int = 20000
@@ -1070,3 +1169,67 @@ class PrHistoryMixin(CodeRepoBase):
             },
         )
         return rows
+
+    async def rows_by_author(
+        self, org: str, ns: str, logins: Sequence[str], *, limit: int
+    ) -> tuple[list[CodeRow], int]:
+        """(the rows `logins` wrote in the namespace's change history, newest first, at most
+        `limit`; how many more there are). The whole ledger, as an erasure reads it, a
+        login compared case-insensitively. One statement reads one row past `limit`, and
+        only then a second counts them all."""
+        wanted = sorted({login.strip().lower() for login in logins if login.strip()})
+        if not wanted:
+            return [], 0
+        params = {"org": org, "ns": ns, "logins": wanted, "lim": limit + 1}
+        rows = cast(
+            list[CodeRow],
+            await self._ch.query_all(
+                f"SELECT number, row_kind, time FROM ({_AUTHOR_ROWS})"
+                " ORDER BY time DESC, row_kind, number LIMIT {lim:UInt32}",
+                params,
+            ),
+        )
+        if len(rows) <= limit:
+            return rows, 0
+        counted = await self._ch.query_one(f"SELECT count() AS n FROM ({_AUTHOR_ROWS})", params)
+        total = int((counted or {}).get("n") or 0)
+        return rows[:limit], max(total, len(rows)) - limit
+
+    async def authors_by_namespace(
+        self,
+        org: str,
+        namespaces: Sequence[str],
+        logins: Sequence[str],
+        *,
+        limit: int,
+        where: str = "",
+        params: Mapping[str, Any] | None = None,
+    ) -> dict[str, list[str]]:
+        """namespace -> each of `logins` as its history, review or item rows write it, for
+        those of `namespaces` holding a live row by one, as `rows_by_author` reads them, by
+        name, at most `limit`; `where` and `params`, a caller's org-wide view
+        (`auth_context.every_namespace_scope`), keep only the namespaces it reads. A login
+        is compared case-insensitively and answered in each spelling the rows hold. Each
+        leg stays in the (org, namespace) key range."""
+        wanted = sorted({login.strip().lower() for login in logins if login.strip()})
+        if not wanted or not namespaces:
+            return {}
+        legs = " UNION DISTINCT ".join(
+            f"SELECT namespace, author FROM loom.{table} FINAL WHERE org = {{org:String}}"
+            " AND namespace IN {nss:Array(String)}"
+            " AND lower(author) IN {logins:Array(String)} AND tombstoned_at IS NULL"
+            " GROUP BY namespace, author"
+            for table in ("code_pr_history", "code_pr_reviews", "code_gh_items")
+        )
+        rows = await self._ch.query_all(
+            f"SELECT namespace, groupUniqArray(author) AS authors FROM ({legs}) WHERE 1{where}"
+            " GROUP BY namespace ORDER BY namespace LIMIT {lim:UInt32}",
+            {
+                **(params or {}),
+                "org": org,
+                "nss": sorted(namespaces),
+                "logins": wanted,
+                "lim": limit,
+            },
+        )
+        return {str(r["namespace"]): sorted(map(str, r["authors"])) for r in rows}

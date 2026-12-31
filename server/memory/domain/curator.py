@@ -13,7 +13,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal, get_args
+from typing import Any, Literal, get_args
 
 from server.memory.domain.context_layout import _DEFAULT_SECTION_TOKENS
 
@@ -156,17 +156,17 @@ def citation_state(doc_sha256: str, head_sha256: str | None) -> str:
     return SOURCE_GONE if head_sha256 is None else SOURCE_CHANGED
 
 
-def over_budget(used_pins: Sequence[tuple[str, int, int]]) -> list[str]:
-    """The ids of the pins to lift, least used first, until the pins left fit the pinned
+def over_budget[T](used_pins: Sequence[tuple[T, int, int]]) -> list[T]:
+    """The pins to lift, least used first, until the pins left fit the pinned
     facts' startup budget. `used_pins` holds each pin with a `used` event as
-    (id, tokens, uses): a pin without one is listed as unused, so it counts as lifted.
+    (pin, tokens, uses): a pin without one is listed as unused, so it counts as lifted.
     Pins of equal use keep the order given."""
     left = sum(tokens for _, tokens, _ in used_pins)
-    lifted: list[str] = []
-    for memory_id, tokens, _ in sorted(used_pins, key=lambda pin: pin[2]):
+    lifted: list[T] = []
+    for pin, tokens, _ in sorted(used_pins, key=lambda pin: pin[2]):
         if left <= PINNED_BUDGET_TOKENS:
             break
-        lifted.append(memory_id)
+        lifted.append(pin)
         left -= tokens
     return lifted
 
@@ -312,6 +312,30 @@ OVERRIDDEN_BY: dict[str, str] = {
     "memory.proposal_accept": "does_not_fit",
     "memory.proposal_reject": "fits",
 }
+# The audit event of a rejection's Undo: the proposal waits again.
+PROPOSAL_REOPEN = "memory.proposal_reopen"
+
+
+def standing_decisions(rows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The acceptances and rejections among `rows` (audit decision rows with `id`,
+    `event_type` and `decided_ms`) that no reopen undid: a rejection whose next row on
+    the same proposal is a reopen counts as none, and a reopen is no decision."""
+    by_proposal: dict[str, list[Mapping[str, Any]]] = {}
+    for row in sorted(rows, key=lambda r: int(r["decided_ms"])):
+        by_proposal.setdefault(str(row["id"]), []).append(row)
+    return [
+        row
+        for decided in by_proposal.values()
+        for row, after in zip(decided, [*decided[1:], None], strict=True)
+        if row["event_type"] in OVERRIDDEN_BY
+        and not (
+            row["event_type"] == "memory.proposal_reject"
+            and after is not None
+            and after["event_type"] == PROPOSAL_REOPEN
+        )
+    ]
+
+
 # The decision rows one count of overridden opinions reads; with more the count is
 # withheld.
 # not a setting: bounds one read of the audit log; the docs state it
@@ -359,6 +383,11 @@ QUESTION_BLACKLISTED = "blacklisted"
 QUESTION_KEY_HOLDS_FACT = "key_holds_fact"
 QUESTION_PINNED_CONFLICT = "pinned_conflict"
 QUESTION_WRITE_REFUSED = "write_refused"
+# The material is a copy of a rolling source, derived again within its window, or a
+# document whose row is not read: no draft derived from it is kept
+# (`hit_documents.rolling_rows`). Its hash is kept only when the row's own mark decided
+# it, since a source's window may stop binding the copy with the material unchanged.
+QUESTION_ROLLING_SOURCE = "rolling_source"
 # A code of the second group says why the step did not finish with the question in this
 # pass. No hash is kept with one, so the next pass takes the question up again.
 # `erasure`, `gap_ineligible` and `older_misses` are of this group when the draft step
@@ -400,6 +429,7 @@ QUESTION_TITLES: dict[str, str] = {
     QUESTION_KEY_HOLDS_FACT: "A fact is stored under the draft's key",
     QUESTION_PINNED_CONFLICT: "The drafted answer conflicts with a pinned fact",
     QUESTION_WRITE_REFUSED: "The write path refuses the drafted answer",
+    QUESTION_ROLLING_SOURCE: "The answer is in a copy of a rolling source, not drafted from",
     QUESTION_MODEL_ERROR: "The model call failed",
     QUESTION_TIMEOUT: "The model call ran out of time",
     QUESTION_OVER_CAP: "The curator's share of the daily cost cap is spent",
@@ -409,7 +439,8 @@ QUESTION_TITLES: dict[str, str] = {
     QUESTION_REPORT_CLOSED: "The report is no longer open",
 }
 # The codes the draft step records with a hash of the material the question was decided
-# on. Any other code it records is not remembered.
+# on, `rolling_source` only when the row's own mark decided it. Any other code it records
+# is not remembered.
 DRAFT_DECIDED: frozenset[str] = frozenset(
     {
         QUESTION_DRAFTED,
@@ -424,6 +455,7 @@ DRAFT_DECIDED: frozenset[str] = frozenset(
         QUESTION_KEY_HOLDS_FACT,
         QUESTION_PINNED_CONFLICT,
         QUESTION_WRITE_REFUSED,
+        QUESTION_ROLLING_SOURCE,
         QUESTION_ALREADY_DRAFTED,
     }
 )

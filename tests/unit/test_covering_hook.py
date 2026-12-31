@@ -6,16 +6,22 @@ escaping of every line an agent reads."""
 from __future__ import annotations
 
 import asyncio
+import re
+from collections.abc import Iterable
 from typing import Any
 
 import pytest
 
 from server.code.app import memory_links
 from server.code.domain.anchor import Definition
+from server.code.domain.index.repo_documents import KIND_TAG
 from server.code.store.index import CodeRepo
 from server.core import pg
+from server.core.field_classes import MASKED, Declaration, Held
+from server.core.read_envelope import ReplyBudget, bind_budget
 from server.knowledge.app import covering, document_rules
 from server.knowledge.app.covering import HookDocuments
+from server.knowledge.domain.covering_rank import tokens
 from server.knowledge.domain.document_review import NO_RULES
 from server.knowledge.domain.hidden_text import HiddenSpan, passage_sha256, spans_json
 from server.knowledge.domain.mark_notes import BRANCH_FIX_ONCE, ServedMark, ServedPlace
@@ -23,8 +29,11 @@ from server.knowledge.domain.section_split import body_sha256, hashed_sections
 from server.knowledge.store import documents, pg_documents
 from server.knowledge.store.documents import SectionSlice
 from server.knowledge.store.pg_documents import Head
+from server.memory.domain import prompt_fence
+from server.memory.domain.prompt_fence import UNTRUSTED_NOTE, fence_untrusted
 from server.operations.base import Role
 from tests.unit._covering_world import ORG, RID, SESSION, TRUNK, World, indexed, page_document
+from tests.unit._field_class_world import classed_world
 from tests.unit._hook_world import (
     AUTH,
     AUTH_LINE,
@@ -33,10 +42,11 @@ from tests.unit._hook_world import (
     BILLING_LINE,
     NOTE,
     PATH,
+    copied_hook_world,
     hook_world,
     stale,
 )
-from tests.unit._served_marks import CHECKED, LATEST, mark, part
+from tests.unit._served_marks import CHECKED, LATEST, decision_mark, mark, part, superseded
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 
@@ -49,6 +59,24 @@ async def _hook(path: str = PATH, budget: int = 300, client: str = "") -> HookDo
         token_budget=budget,
         client_host=client,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", [PATH, "docs/specs/auth.md"])
+async def test_a_file_no_anchor_names_reads_the_heads_once_under_postgres(
+    monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """Fails when the documents part of a file no anchor names reads no head under the
+    Postgres authority (with Postgres down, it would print as a file no document covers),
+    or reads them twice, one read after the other inside its deadline: a Markdown file's
+    part reads the head of its repository document, any other file's one row of the
+    org's heads."""
+    world = hook_world(monkeypatch, anchors=[], postgres=True)
+    got = await _hook(path=path)
+    assert got.rows == []
+    markdown = path.endswith(".md")
+    assert len(world.asked("serving")) == (1 if markdown else 0)
+    assert world.asked("heads_answer") == ([] if markdown else [ORG])
 
 
 @pytest.mark.asyncio
@@ -405,6 +433,388 @@ async def test_marks_of_a_repository_document_read(monkeypatch: pytest.MonkeyPat
     assert got.rows == [] and got.header == ""
 
 
+NONCE = "0a1b2c3d"
+_FIELD = "the file `text_owner.repo_path` names"
+_FENCE = re.compile(r"<<data (\w+) ([0-9a-f]{8})>>\s(.*?)\s<</data \2>>", re.S)
+
+
+def _data(label: str, text: str) -> str:
+    return f"<<data {label} {NONCE}>>\n{text}\n<</data {NONCE}>>"
+
+
+def _on_line(label: str, text: str) -> str:
+    """`text` fenced on a printed line, under the nonce drawn from it."""
+    nonce = prompt_fence.new_nonce(text)
+    return f"<<data {label} {nonce}>> {text} <</data {nonce}>>"
+
+
+@pytest.mark.asyncio
+async def test_a_copied_document_s_printed_lines_carry_its_path_and_title_fenced_over_mcp(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Over MCP (a budget that fences copied text), the lines a reader prints of a copied
+    document's rows with no `text_owner` beside them (line, short line, pointer, note,
+    checkout and edit lines) follow the field they name its file by with the path, fenced;
+    a copied page's line follows with the title its location leaves out, fenced; the text
+    shown is fenced, each under a nonce drawn from what it fences, so a second read prints
+    the same lines; and the documents header leads with the markers sentence. The row's
+    location, which its `text_owner` rides beside, names the file by the field alone, and
+    each row names its class, so a reply fences its `text_owner.repo_path`, `local_path`
+    and title. Fails with the rows built from the owner as it is (`_Doc.owner`) or their
+    printed lines naming the field with no path."""
+    copied_hook_world(monkeypatch)
+    with bind_budget(ReplyBudget(fences_copied_text=True)):
+        got = await _hook()
+        assert await _hook() == got
+    nearest, shown = got.rows
+    path = " (text_owner.repo_path: " + _on_line("repo_path", "docs/specs/auth.md") + ")"
+    assert nearest.location == f"{_FIELD} › Token validation"
+    assert nearest.line == f"  - {_FIELD} › Token validation (describes validateToken){path}"
+    assert nearest.short_line == f"  - {_FIELD} › Token validation{path}"
+    assert nearest.pointer == f"    Read it in your checkout: {_FIELD} › Token validation{path}"
+    assert nearest.note.endswith(f"fix {_FIELD} in code-widgets and commit){path}")
+    assert nearest.checkout is not None
+    printed = [
+        nearest.line,
+        nearest.short_line,
+        nearest.pointer,
+        nearest.note,
+        nearest.checkout.changes,
+        nearest.checkout.predates,
+    ]
+    assert all(line.endswith(path) for line in printed if _FIELD in line)
+    assert not [line for line in printed if "docs/specs/auth.md" in _FENCE.sub("", line)]
+    assert shown.location == "[specs/billing.md] › Rounding"
+    title = " (title: " + _on_line("title", "Billing spec") + ")"
+    assert shown.line == f"  - [specs/billing.md] › Rounding (covers src/**){title}"
+    assert "Billing spec" not in _FENCE.sub("", shown.substituted + shown.short_line)
+    body = "    Amounts are rounded half to even, to the cent, before tax is added."
+    nonce = prompt_fence.new_nonce(body)
+    assert shown.text == f"<<data content {nonce}>>\n{body}\n<</data {nonce}>>"
+    assert got.header == f"{UNTRUSTED_NOTE}\nDocs covering src/auth/token.ts (Loom):"
+    (sym,) = got.anchored
+    (section,) = sym.sections
+    assert section.source_class == "imported"
+    assert section.edit_line.startswith(f"{_FIELD} › Token validation describes validateToken")
+    assert section.edit_line.endswith(path) and section.edit_line_short.endswith(path)
+    fenced, _ = fence_untrusted([r.model_dump() for r in got.rows], NONCE)
+    assert fenced[0]["text_owner"]["repo_path"] == _data("repo_path", "docs/specs/auth.md")
+    assert fenced[0]["local_path"] == _data("local_path", "docs/specs/auth.md")
+    assert fenced[1]["title"] == _data("title", "Billing spec")
+    assert fence_untrusted(section.model_dump(), NONCE)[0]["text_owner"]["repo_path"] == (
+        _data("repo_path", "docs/specs/auth.md")
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_copied_row_the_budget_leaves_out_costs_the_kept_rows_no_markers_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Over MCP, the documents header leads with the markers sentence only when a row the
+    budget keeps fences: a budget that keeps the trusted nearest row and not the copied
+    page after it prints the row under the plain header, and one that keeps both without
+    the sentence but neither with it keeps the trusted row alone. Fails with the sentence
+    decided from every row, kept or not, which costs about 65 tokens and leaves the
+    trusted row out of both."""
+    hook_world(
+        monkeypatch,
+        documents=[
+            page_document(AUTH, namespace=TRUNK, tags=[KIND_TAG], actor="worker:repo-documents"),
+            page_document(BILLING, title="Billing spec", source_class="external"),
+        ],
+    )
+    header = "Docs covering src/auth/token.ts (Loom):"
+    with bind_budget(ReplyBudget(fences_copied_text=True)):
+        whole = await _hook(budget=10_000)
+        assert whole.header == f"{UNTRUSTED_NOTE}\n{header}"
+        nearest, copied = whole.rows
+        rows = [nearest.line, nearest.note]
+        both = [*rows, copied.line, *([copied.note] if copied.note else [])]
+        assert tokens(UNTRUSTED_NOTE) > tokens("\n".join(both)) - tokens("\n".join(rows))
+        for lines in (rows, both):
+            got = await _hook(budget=tokens("\n".join([header, *lines])))
+            assert [r.source_uri for r in got.rows] == [AUTH]
+            assert got.header == header and UNTRUSTED_NOTE not in got.rendered
+
+
+@pytest.mark.asyncio
+async def test_the_file_hook_s_rows_of_a_copied_document_are_fenced_over_http_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the rows the file hook reads over HTTP, which it prints as served and
+    nothing else fences, name a copied document's file or title outside a fence: they
+    are the rows MCP serves. The row's own fields keep the path and title as written;
+    `knowledge.covering` over HTTP names them in its locations (`test_knowledge_covering_op`)."""
+    copied_hook_world(monkeypatch)
+    http = await _hook()
+    with bind_budget(ReplyBudget(fences_copied_text=True)):
+        assert await _hook() == http
+    nearest, shown = http.rows
+    assert (nearest.location, nearest.text_owner.repo_path) == (
+        f"{_FIELD} › Token validation",
+        "docs/specs/auth.md",
+    )
+    assert (shown.location, shown.title) == ("[specs/billing.md] › Rounding", "Billing spec")
+    assert http.header == f"{UNTRUSTED_NOTE}\nDocs covering src/auth/token.ts (Loom):"
+
+
+@pytest.mark.asyncio
+async def test_a_value_of_a_hidden_field_class_is_masked_in_all_the_hook_prints_and_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the file hook serves a value of a field class hidden from the caller, in a
+    row's lines or fields, the section text it prints, a section's edit lines or a mark of
+    the repository document read, or counts its budget over the unmasked lines; or when it
+    masks a document that holds no value, or a caller who reads the class."""
+    hook_world(monkeypatch, marked=False)
+    classed = classed_world(
+        monkeypatch, [Declaration(TRUNK, "symbol", "customer_id", "facet:specs/symbol")]
+    )
+    classed.value(AUTH, "validateToken", ns=TRUNK, field="symbol")
+    got = await _hook()
+    nearest, other = got.rows
+    assert "validateToken" not in got.rendered
+    assert got.rendered.splitlines()[1:3] == [
+        AUTH_LINE.replace("validateToken", MASKED),
+        f"    Tokens are checked by {MASKED} before any call.",
+    ]
+    assert got.tokens == -(-len(got.rendered) // 4)
+    assert (nearest.line, nearest.text) == tuple(got.rendered.splitlines()[1:3])
+    assert other.line == BILLING_LINE
+    (sym,) = got.anchored
+    assert sym.symbol == "validateToken"  # the code's own name, which no document holds
+    assert "validateToken" not in sym.sections[0].edit_line
+    assert ("customer_id", "for_file") in {(c, surface) for c, surface, _ in classed.counted}
+    hook_world(monkeypatch, anchors=[])
+    marks = await _hook(path="docs/specs/auth.md")
+    (row,) = marks.marks
+    assert "validateToken" not in marks.rendered and MASKED in row.line
+    assert "validateToken" not in row.checkout.changes
+    classed.held[TRUNK] = Held(False, frozenset({"customer_id"}))
+    assert "validateToken" in (await _hook(path="docs/specs/auth.md")).rendered
+
+
+@pytest.mark.asyncio
+async def test_the_hook_lines_mask_a_value_inside_a_longer_word_of_a_section(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a line of the file hook that names a section (a document row's line,
+    short line or pointer, the label above a text shown in place of a nearer one, a mark
+    row's line, a section's edit line) holds a value of a field class hidden from the
+    caller inside a longer word of its location and does not read `masked` in place of
+    that word; when a row's field differs from the line printed; or when a word a line
+    holds beside its location (the symbol it describes, a mark's note), the row's note
+    or the section text printed reads `masked` in place of a longer word that holds the
+    value."""
+    hook_world(monkeypatch)
+    classed = classed_world(
+        monkeypatch,
+        [
+            Declaration(TRUNK, "symbol", "customer_id", "facet:specs/symbol"),
+            Declaration(SESSION, "symbol", "customer_id", "facet:specs/symbol"),
+        ],
+    )
+    # `validation` and `validateToken` hold the first value, `Rounding` and `rounded` the
+    # second.
+    classed.value(AUTH, "valid", ns=TRUNK, field="symbol")
+    classed.value(BILLING, "Round", ns=SESSION, field="symbol")
+
+    got = await _hook()
+
+    nearest, shown = got.rows
+    located = f"docs/specs/auth.md › Token {MASKED}"
+    assert (nearest.line, nearest.short_line, nearest.pointer, nearest.note) == (
+        f"  - {located} (describes validateToken)",
+        f"  - {located}",
+        f"    Read it in your checkout: {located}",
+        NOTE,
+    )
+    billing = f"[specs/billing.md] Billing spec › {MASKED}"
+    assert (shown.line, shown.substituted, shown.text) == (
+        f"  - {billing} (covers src/**)",
+        f"    (nearer sections are possibly stale; showing {billing})",
+        "    Amounts are rounded half to even, to the cent, before tax is added.",
+    )
+    assert got.rendered.splitlines()[1:7] == [
+        nearest.line,
+        nearest.pointer,
+        nearest.note,
+        shown.line,
+        shown.substituted,
+        shown.text,
+    ]
+    (sym,) = got.anchored
+    (section,) = sym.sections
+    assert section.edit_line_short == f"{located} describes validateToken in this file."
+    assert section.edit_line.startswith(f"{located} describes validateToken in this file;")
+    hook_world(monkeypatch, anchors=[])
+    marks = await _hook(path="docs/specs/auth.md")
+    (row,) = marks.marks
+    assert row.short_line == f"  - {located}"
+    assert row.line == f"  - {located}: " + NOTE.removeprefix("    ")
+    assert row.line == marks.rendered.splitlines()[1]
+    assert "validateToken" in row.mark.note
+
+
+def _inside_a_code(lines: Iterable[str]) -> set[str]:
+    """Three characters from inside the code of each fence marker `lines` hold."""
+    return {m[2][2:5] for line in lines for m in _FENCE.finditer(line)}
+
+
+def _headings_masked(text: str) -> str:
+    """`text` with the word of each heading of the hook world that holds a value of
+    `_classed_inside_loom_s_words` read as `masked`."""
+    return text.replace("Token validation", f"Token {MASKED}").replace("Rounding", MASKED)
+
+
+def _classed_inside_loom_s_words(monkeypatch: pytest.MonkeyPatch, lines: Iterable[str]) -> None:
+    """Both documents of the hook world hold, under a field class hidden from the caller,
+    a value inside a word of their heading and values that lie inside the longer words
+    Loom adds to a line: both the code of each fence marker of `lines` and the marker's
+    `data`; the billing page the operation and argument names of a pointer's call and a
+    word of the label above a text shown in place of a nearer one; the repository's
+    document the words a location names a copied repository's file by."""
+    classed = classed_world(
+        monkeypatch,
+        [Declaration(ns, "symbol", "customer_id", "facet:specs/symbol") for ns in (TRUNK, SESSION)],
+    )
+    codes = _inside_a_code(lines)
+    for value in ("valid", "ata", "path", "nam", *codes):
+        classed.value(AUTH, value, ns=TRUNK, field="symbol")
+    for value in ("Round", "dat", "out", "edge", "name", "uri", "path", "poss", *codes):
+        classed.value(BILLING, value, ns=SESSION, field="symbol")
+
+
+@pytest.mark.asyncio
+async def test_a_hook_line_keeps_the_words_loom_adds_around_a_masked_section(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a line of the file hook reads `masked` in place of a longer word Loom
+    adds to it that holds a value of a field class hidden from the caller (the code or
+    the `data` of a fence marker, the operation or an argument name of the pointer's
+    call, a word of the label above a text shown in place of a nearer one, a word its
+    location names a copied repository's file by), so a fenced line no longer holds its
+    marker or a line that names the file by its field prints no path; or when the word
+    of a heading that holds a value does not read `masked` in a line. A line's location,
+    past the words that name a copied repository's file, and its section path alone are
+    read as texts that spell cleaned headings, and the line composed around them by
+    whole words."""
+    copied_hook_world(monkeypatch)
+    plain = await _hook()
+    (section,) = plain.anchored[0].sections
+    assert plain.rows[0].checkout is not None
+    fenced = [
+        *(x for r in plain.rows for x in (r.line, r.short_line, r.pointer, r.note) if "<<" in x),
+        plain.rows[0].checkout.changes,
+        plain.rows[0].checkout.predates,
+        section.edit_line,
+        section.edit_line_short,
+    ]
+    assert len(fenced) == 9 and all(prompt_fence.has_fence(line) for line in fenced)
+    _classed_inside_loom_s_words(monkeypatch, fenced)
+
+    got = await _hook()
+
+    assert got.rendered == _headings_masked(plain.rendered)
+    assert got.header == plain.header
+    for row, stored in zip(got.rows, plain.rows, strict=True):
+        assert (row.line, row.short_line, row.pointer, row.note, row.substituted) == tuple(
+            _headings_masked(x)
+            for x in (
+                stored.line,
+                stored.short_line,
+                stored.pointer,
+                stored.note,
+                stored.substituted,
+            )
+        )
+    assert got.rows[1].pointer == (
+        f'    Read it: loom_op knowledge.outline {{namespace: "{SESSION}", '
+        f'source_uri: "{BILLING}", section_path: ["{MASKED}"]}}'
+    )
+    assert got.rows[0].checkout is not None
+    assert (got.rows[0].checkout.changes, got.rows[0].checkout.predates) == (
+        _headings_masked(plain.rows[0].checkout.changes),
+        _headings_masked(plain.rows[0].checkout.predates),
+    )
+    (masked,) = got.anchored[0].sections
+    assert (masked.edit_line, masked.edit_line_short) == (
+        _headings_masked(section.edit_line),
+        _headings_masked(section.edit_line_short),
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_mark_line_keeps_the_fence_of_the_decision_it_quotes_around_a_masked_section(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the line of an open mark of the repository document read, or its
+    checkout line, reads `masked` in place of the code of the fence marker around the
+    decision text its note quotes, which holds a value of a field class hidden from the
+    caller, so the marks header no longer leads with the sentence on the markers; or
+    when the word of the mark's heading that holds a value does not read `masked`."""
+    decided = decision_mark(
+        superseded(),
+        section_key="tv",
+        section="Token validation",
+        section_path=("Token validation",),
+    )
+    hook_world(monkeypatch, anchors=[], marks={(TRUNK, AUTH): (decided,)})
+    plain = await _hook(path="docs/specs/auth.md")
+    (stored,) = plain.marks
+    fenced = [stored.line, stored.checkout.predates]
+    assert all(prompt_fence.has_fence(line) for line in fenced)
+    assert plain.marks_header.startswith(UNTRUSTED_NOTE)
+    _classed_inside_loom_s_words(monkeypatch, fenced)
+
+    got = await _hook(path="docs/specs/auth.md")
+
+    (row,) = got.marks
+    assert (got.rendered, got.marks_header) == (
+        _headings_masked(plain.rendered),
+        plain.marks_header,
+    )
+    assert (row.line, row.short_line, row.checkout.changes, row.checkout.predates) == tuple(
+        _headings_masked(x)
+        for x in (stored.line, stored.short_line, stored.checkout.changes, stored.checkout.predates)
+    )
+    assert MASKED in row.line and prompt_fence.has_fence(row.line)
+
+
+@pytest.mark.asyncio
+async def test_the_hook_counts_a_masked_value_only_where_its_budget_serves_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `loom.read.masked_values` counts a value masked in a row, a section text
+    or a mark the budget then leaves out: every candidate is masked before the budget
+    weighs it, and only what is served is counted."""
+    hook_world(monkeypatch, marked=False, definitions=[])
+    classed = classed_world(
+        monkeypatch, [Declaration(TRUNK, "symbol", "customer_id", "facet:specs/symbol")]
+    )
+    classed.value(AUTH, "validateToken", ns=TRUNK, field="symbol")
+
+    async def counted(budget: int, path: str = PATH) -> tuple[HookDocuments, int]:
+        classed.counted.clear()
+        got = await _hook(path=path, budget=budget)
+        assert {(c, surface) for c, surface, _ in classed.counted} <= {("customer_id", "for_file")}
+        return got, sum(n for _, _, n in classed.counted)
+
+    whole, every = await counted(300)
+    assert len(whole.rows) == 2 and whole.rows[0].text and every > 1
+    # The nearest row's text is weighed, and left out.
+    no_text, fewer = await counted(50)
+    row, _ = no_text.rows
+    assert not row.text and MASKED in row.line and fewer == every - 1
+    none, nothing = await counted(0)
+    assert none.rows == [] and nothing == 0
+    hook_world(monkeypatch, anchors=[], definitions=[])
+    marked, every = await counted(300, "docs/specs/auth.md")
+    assert len(marked.marks) == 1 and every > 0
+    unmarked, nothing = await counted(10, "docs/specs/auth.md")
+    assert unmarked.marks == [] and nothing == 0
+
+
 @pytest.mark.asyncio
 async def test_an_unreadable_repository_answers_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when an unknown or unreadable repository answers any documents field or
@@ -593,24 +1003,44 @@ async def test_section_slice_counts_code_points_on_clickhouse() -> None:
 
 @pytest.mark.asyncio
 async def test_section_slice_cuts_the_postgres_head(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when under the Postgres authority the slice is not the head's text cut at
-    the code-point offsets with the passages a person shows, or when a deleted head or a
-    source with no head reads as live."""
-    live = {"content": WIDE, "superseded_at": None, "hidden_json": "[]", "hidden_visible": ["p1"]}
+    """Fails when under the Postgres authority the slice is not the text of the head's
+    version cut at the code-point offsets with the passages a person shows, or when a
+    deleted head or a source with no head reads as live."""
+    from server.knowledge.store import document_text
+
     heads = {
-        "wide.md": Head(live, owed=False),
-        "gone.md": Head({"content": WIDE, "superseded_at": "2026-12-01 09:00:00"}, owed=False),
+        "wide.md": Head({"version": 7, "superseded_at": None}, owed=False),
+        "gone.md": Head({"version": 8, "superseded_at": "2026-12-01 09:00:00"}, owed=False),
     }
+    text = {"content": WIDE, "hidden_json": "[]", "hidden_visible": ["p1"]}
 
     async def read_heads(
         org: str, ns: str, uris: list[str], *, columns: tuple[str, ...] = ()
     ) -> dict[str, Head]:
-        # the head's text, state, hidden spans and shown passages alone
-        assert columns == ("content", "superseded_at", "hidden_json", "hidden_visible")
+        # the head's version, state and label columns alone: a head holds no text
+        assert columns == (
+            "source_uri",
+            "version",
+            "superseded_at",
+            "label_set_id",
+            "reach_removed",
+        )
         return {u: heads[u] for u in uris if u in heads}
+
+    async def text_at(
+        org: str,
+        ns: str,
+        at: dict[str, tuple[int, bool]],
+        *,
+        columns: tuple[str, ...],
+        ch: Any = None,
+    ) -> dict[str, Any]:
+        assert at == {"wide.md": (7, False)}
+        return {"wide.md": {c: text[c] for c in columns}}
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_documents, "heads", read_heads)
+    monkeypatch.setattr(document_text, "text_at", text_at)
     got = [
         await documents.section_slice(ORG, SESSION, uri, WIDE_SECTION.start, WIDE_SECTION.end)
         for uri in ("wide.md", "gone.md", "none.md")

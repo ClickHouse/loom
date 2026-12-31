@@ -6,8 +6,9 @@ every statement of a proof is sent after each request that joined its group arri
 
 For each kind of proof, `enabled` or `ensure`, a decided answer is kept for
 `KEPT_SECONDS` from the arrival of the latest request its proof was started for (`_keep`
-says which answer stays). A refusal is never kept (docs/architecture/document-sources.md,
-The session rule).
+says which answer stays). An `ensure` is kept for `enabled` too, so the process that set
+the latch reads it set at once. A refusal is never kept
+(docs/architecture/document-sources.md, The session rule).
 
 A proof that reads the latch absent sends five statements in one coordination session:
 the head (both engines, the Keeper client and the latch; it creates the session and names
@@ -15,6 +16,13 @@ the backend), the barrier write of the proof's own key, the ordered read (the la
 that key), the release of the key, and the tail (the key is gone, on the Keeper client the
 head read). A latch the head reads as set answers with that one statement. `ensure` sends
 a head, the latch write on the request pool and a head in a second session.
+
+Under the Postgres authority a proof sends no ClickHouse statement: the latch is the
+Postgres row `pg_mirror_latch` reads and sets, on the process's one proof connection, whose
+wait is the proof's gate as a slot is for a ClickHouse proof. The boot copies the KeeperMap
+latch into it once (`server/knowledge/app/latch_boot.py`, through `keeper_enabled`).
+Everything else here, the groups, the kept answers and the deadlines, is the same in both
+modes.
 """
 
 from __future__ import annotations
@@ -29,12 +37,13 @@ from functools import partial
 from time import monotonic
 from typing import Any, Literal, NamedTuple
 
+from server.core import pg
 from server.core.ch import CHClient, CoordinationSessionLost, get_client, query_tag
-from server.core.ch_errors import error_code, is_shared_memory_limit, is_too_many_queries
+from server.core.ch_errors import error_code, retry_may_pass
 from server.core.ch_names import database, qualify
-from server.core.errors import OverloadedError
 from server.core.leases import LOCK_INSERT, LOCK_RELEASE, key_exists
 from server.core.logging_config import request_id_var
+from server.knowledge.store import pg_mirror_latch
 
 log = logging.getLogger(__name__)
 
@@ -98,28 +107,32 @@ class LatchUnavailable(RuntimeError):
 
 
 class LatchUnreadable(LatchUnavailable):
-    """The proof ran past its deadline, or the store was too busy to run one of its
-    statements (no pool slot; ClickHouse short of shared memory or at its limit of
-    queries). It ended without a decision, and a later proof may reach one."""
+    """The proof ran past its deadline, the store could not answer one of its statements
+    now (`ch_errors.retry_may_pass`: no pool slot, a refused or dropped connection, the
+    client's statement deadline, or a state of ClickHouse's own that clears by itself), or
+    the client's reconnect ended the proof's coordination session. It ended without a
+    decision, and a later proof may reach one."""
 
 
 def _refusal(error: Exception) -> LatchUnavailable:
-    # Out of time, or with a statement the store was too busy to run, the proof says
-    # nothing about the latch. Too busy is the client's `OverloadedError` (no pool slot)
-    # or ClickHouse's own answer: short of shared memory, or at its limit of queries. The
-    # client maps only the first of those to `OverloadedError`, and not inside a
-    # coordination session, so both are also read from the driver's error: a busy store
-    # gets the same answer in or out of a session.
-    if (
-        isinstance(error, TimeoutError | OverloadedError)
-        or is_shared_memory_limit(error)
-        or is_too_many_queries(error)
-    ):
+    # `retry_may_pass` reads the driver's error, which a statement of a coordination
+    # session raises, and the client's own classes, so the store gets the same answer in
+    # or out of a session. A proof loses its session when the client reconnects under it,
+    # and the next proof opens one of its own.
+    if retry_may_pass(error) or isinstance(error, CoordinationSessionLost):
         return LatchUnreadable()
-    # Every other failure refuses as a set latch does. A query's own memory limit is that
-    # statement's refusal. Keeper lost, a read-only table and an insert of unknown status
-    # concern the latch's own store and may need an operator. A connection failure or a
-    # lost coordination session leaves unknown what the store answered.
+    # Every other failure refuses as a set latch does: a proof that distrusts what it
+    # read, a statement's own memory limit, and any statement ClickHouse refuses.
+    return LatchUnavailable()
+
+
+def _pg_refusal(error: Exception) -> LatchUnavailable:
+    # Out of time, or Postgres could not answer (a lost or refused connection, a retryable
+    # SQLSTATE, a server in recovery, a cancelled or failed standby wait): a later proof
+    # may decide. A missing table, a statement Postgres refused or a row of the wrong
+    # shape refuses as a set latch does. It never falls back to the KeeperMap latch.
+    if isinstance(error, TimeoutError | pg.PostgresUnavailableError) or pg.is_outage(error):
+        return LatchUnreadable()
     return LatchUnavailable()
 
 
@@ -158,12 +171,14 @@ class _ProofProgress:
         self.stage, self.timed = stage, timed
 
     def session(self, prefix: str = "") -> Callable[[str], None]:
-        """The report a coordination session makes as each part of its entry begins.
-        With a `prefix` each part is a stage of its own; without one the stage keeps
-        its name."""
+        """The report a coordination session or a Postgres proof makes as each part
+        begins: a session's parts of its entry, a Postgres proof's wait, connection and
+        statements. With a `prefix` each part is a stage of its own; without one the
+        stage keeps its name."""
 
         def entering(part: str) -> None:
-            timed = "gate_wait" if part == "gate" else "channel_open"
+            # A Postgres proof also reports the statements it sends.
+            timed = {"gate": "gate_wait", "channel": "channel_open"}.get(part, "statements")
             self.enter(prefix + part if prefix else self.stage, timed)
 
         return entering
@@ -350,6 +365,14 @@ async def ensure(*, ch: CHClient | None = None, reuse_kept: bool = False) -> Non
     await _member(ch or get_client(), "ensure", reuse_kept=reuse_kept)
 
 
+async def keeper_enabled(ch: CHClient) -> bool:
+    """Whether the KeeperMap latch is set, by one ordered proof with no group and no kept
+    answer, under the same 5-second deadline: the boot copy's read under the Postgres
+    authority (`server/knowledge/app/latch_boot.py`). A refused proof raises
+    `LatchUnavailable`."""
+    return await _enabled(ch, _ProofProgress("enabled.gate"), lambda: None)
+
+
 async def _member(ch: CHClient, proof: str, *, reuse_kept: bool) -> str:
     """One request's answer, `absent` or `set`: with `reuse_kept`, the kept answer while the
     request is inside its window, otherwise a proof that started after the request
@@ -443,11 +466,14 @@ async def _prove(ch: CHClient, proof: str, group: _Group) -> None:
         if ch.proof_waiting.get(proof) is group:
             del ch.proof_waiting[proof]
 
-    first = "enabled.gate" if proof == "enabled" else "ensure.coordination_before"
+    postgres = pg.enabled()
+    first = "ensure.coordination_before" if proof == "ensure" and not postgres else proof + ".gate"
     progress = _ProofProgress(first)
     try:
-        if proof == "enabled":
-            decided: Answer = "set" if await _enabled(ch, progress, begun) else "absent"
+        if postgres:
+            decided: Answer = "set" if await _pg_proof(proof, progress, begun) else "absent"
+        elif proof == "enabled":
+            decided = "set" if await _enabled(ch, progress, begun) else "absent"
         else:
             await _ensure(ch, progress, begun)
             decided = "set"
@@ -456,6 +482,10 @@ async def _prove(ch: CHClient, proof: str, group: _Group) -> None:
     else:
         outcome = decided
         _keep(ch, proof, group.last_arrival, decided)
+        if proof == "ensure":
+            # The latch this process wrote closes its own reads at once: an absence an
+            # `enabled` proof kept would admit an undeclared call for up to 5 s more.
+            _keep(ch, "enabled", group.last_arrival, decided)
     # Closed before it answers: a group that holds an answer is never joined.
     begun()
     members = group.members
@@ -499,6 +529,24 @@ def _starting(
         entering(part)
 
     return report
+
+
+async def _pg_proof(proof: str, progress: _ProofProgress, begun: Callable[[], None]) -> bool:
+    """A proof under the Postgres authority: `enabled` reads the row and answers what it
+    holds, `ensure` sets it and answers True once the standbys hold it. Its wait for the
+    proof connection is outside its deadline and inside each waiting request's, as a
+    ClickHouse proof's wait for a slot is."""
+    deadline: asyncio.Timeout | None = None
+    try:
+        async with asyncio.timeout(None) as deadline:
+            stage = _starting(progress.session(proof + "."), deadline, begun)
+            if proof == "enabled":
+                return await pg_mirror_latch.read(stage=stage)
+            await pg_mirror_latch.ensure(stage=stage)
+            return True
+    except Exception as error:  # noqa: BLE001 — uncertain privacy state refuses without public backend diagnostics
+        _log_unavailable(progress, error, deadline)
+        raise _pg_refusal(error) from None
 
 
 def _started(deadline: asyncio.Timeout) -> None:

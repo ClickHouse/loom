@@ -68,8 +68,12 @@ def test_revoking_the_jti_kills_exactly_that_token(monkeypatch: pytest.MonkeyPat
     a = mint_token("sa:bot", "acme", ["shop"], ["viewer"], secret=_SECRET)
     b = mint_token("sa:bot", "acme", ["shop"], ["viewer"], secret=_SECRET)
     monkeypatch.setattr(revocation, "_revoked_jtis", frozenset({_claims(a)["jti"]}))
-    with pytest.raises(TokenError, match="jti .* is revoked"):
+    with pytest.raises(TokenError, match="jti .* is revoked") as refused:
         verify_token(a, secret=_SECRET)
+    # The refusal says what to do: the token never works again.
+    assert str(refused.value).endswith(
+        "is revoked; it no longer signs in: sign in again or use another token"
+    )
     assert verify_token(b, secret=_SECRET).subject == "sa:bot"
 
 
@@ -95,8 +99,12 @@ def test_verify_kills_the_old_mint_and_keeps_the_re_mint(monkeypatch: pytest.Mon
     payload = {**_claims(fresh), "iat": cutoff - 3600, "jti": new_jti()}  # minted an hour before
     old = pyjwt.encode(payload, _SECRET, algorithm="HS256", headers={"kid": "override"})
     monkeypatch.setattr(revocation, "_revoked_before", {"sa:clickgap": cutoff})
-    with pytest.raises(TokenError, match="sub 'sa:clickgap' is revoked"):
+    with pytest.raises(TokenError, match="sub 'sa:clickgap' is revoked") as refused:
         verify_token(old, secret=_SECRET)
+    # A principal revoked outright gets no new token either, so the next step names both.
+    assert str(refused.value).endswith(
+        "is revoked; get a new token, or ask an org admin if a new one is refused too"
+    )
     assert verify_token(fresh, secret=_SECRET).subject == "sa:clickgap"
 
 
@@ -119,6 +127,8 @@ class _FakeCH:
         self.disconnected += 1
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
+        if "FROM loom.namespaces WHERE org" in sql:  # acme holds a namespace
+            return {"x": 1} if params["org"] == "acme" else None
         return revocation_read(self.rows, sql, params)
 
     async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
@@ -173,11 +183,11 @@ def test_cutoff_cells_from_ch_parse_as_datetime_or_epoch() -> None:
 # ---- CLI ----------------------------------------------------------------------
 
 
-def test_cli_issued_before_needs_subject(
+def test_cli_issued_before_needs_a_subject_or_jti(
     fake_ch: _FakeCH, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    rc = cli.main(["revoke-token", "--jti", "abc", "--issued-before", "2026-09-17T16:30:00Z"])
-    assert rc == 2 and "--subject" in capsys.readouterr().err
+    rc = cli.main(["revoke-token", "--list", "--issued-before", "2026-09-17T16:30:00Z"])
+    assert rc == 2 and "--subject or --jti" in capsys.readouterr().err
     assert fake_ch.inserts == [] and fake_ch.connects == 0
 
 
@@ -274,6 +284,41 @@ def test_cli_list_prints_the_cutoff_column(
     assert "issued_before" in out and "2026-09-17 16:30:00" in out
     line_b = next(line for line in out.splitlines() if line.startswith("sa:b"))
     assert " - " in line_b
+
+
+@pytest.mark.parametrize(
+    ("argv", "said"),
+    [
+        (["--list"], "  ✗ could not list the revocations: RuntimeError: "),
+        (["--list", "--json"], "  ✗ could not list the revocations: RuntimeError: "),
+        (["--jti", "tok-1"], "  ✗ revocation not recorded: RuntimeError: "),
+    ],
+)
+def test_cli_saved_model_settings_that_do_not_open_fail_a_listing_as_a_listing(
+    fake_ch: _FakeCH,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    argv: list[str],
+    said: str,
+) -> None:
+    """Fails when a `--list` run that could not open the saved model settings says a
+    revocation was not recorded, as a listing records nothing, or when a revocation run
+    that could not open them stops saying it was not recorded."""
+    from server.insights.app import provider_command
+    from server.insights.app.provider_credentials import unopened_refusal
+
+    refusal = f"{unopened_refusal()} before starting Loom."
+
+    @asynccontextmanager
+    async def unopened() -> AsyncIterator[None]:
+        raise RuntimeError(refusal)  # what `committed_setup` raises
+        yield
+
+    monkeypatch.setattr(provider_command, "model_command", unopened)
+    assert cli.main(["revoke-token", *argv]) == 1
+    printed = capsys.readouterr()
+    assert printed.err == f"{said}{refusal}\n" and printed.out == ""
+    assert fake_ch.inserts == []
 
 
 def test_cli_mint_reports_the_jti_but_never_beside_a_saved_token(
@@ -385,20 +430,18 @@ def test_cli_refuses_to_restore_tokens_revoked_by_another_process(
 ) -> None:
     fake_ch.rows.append(
         {
-            "jti": "alice",
+            "jti": revocation.in_org_key("acme", "alice"),
             "issued_before": None,
             "expires_at": revocation.revocation_expiry(None),
             "revoked_at": datetime.now(UTC).replace(tzinfo=None),
             "version": 1,
         }
     )
-    rc = cli.main(["revoke-token", "--subject", "alice", "--issued-before", "2026-09-17T16:30:00Z"])
+    cutoff = ["--org", "acme", "--issued-before", "2026-09-17T16:30:00Z"]
+    rc = cli.main(["revoke-token", "--subject", "alice", *cutoff])
     assert rc == 2 and "cannot expire or restore" in capsys.readouterr().err
     assert len(fake_ch.rows) == 1 and fake_ch.rows[0]["issued_before"] is None
-    assert (
-        cli.main(["revoke-token", "--subject", "bob", "--issued-before", "2026-09-17T16:30:00Z"])
-        == 0
-    )
+    assert cli.main(["revoke-token", "--subject", "bob", *cutoff]) == 0
 
 
 @asynccontextmanager
@@ -520,7 +563,8 @@ def test_a_plain_narrowing_says_scim_still_revokes_it(
 ) -> None:
     asyncio.run(revocation.scim_revoke("alice", reason="scim: deactivated", revoked_by="scim"))
     when = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    assert cli.main(["revoke-token", "--subject", "alice", "--issued-before", when]) == 0
+    narrowing = ["--subject", "alice", "--org", "acme", "--issued-before", when]
+    assert cli.main(["revoke-token", *narrowing]) == 0
     assert "SCIM also revokes 'alice' outright" in capsys.readouterr().err
 
 
@@ -585,3 +629,20 @@ def test_cli_mint_refuses_a_blank_or_padded_subject_without_a_traceback(
     monkeypatch.setattr(keyring, "load_for_connected_mint", _read)
     rc = cli.main(["mint-token", "--subject", subject, "--org", "acme", "--namespaces", "shop"])
     assert rc == 2 and "nor start or end with whitespace" in capsys.readouterr().err
+
+
+def test_cli_mint_refuses_the_sentinel_subject_without_a_traceback(
+    fake_ch: _FakeCH,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Refused before the keyring is read: `-` stands for no caller, so it is never
+    signed, connected or not."""
+    from server.auth import keyring
+
+    def _read(**_k: Any) -> None:
+        raise AssertionError("the keyring was read for a subject no token may carry")
+
+    monkeypatch.setattr(keyring, "load_for_connected_mint", _read)
+    rc = cli.main(["mint-token", "--subject", "-", "--org", "acme", "--namespaces", "shop"])
+    assert rc == 2 and "which stands for no caller: '-'" in capsys.readouterr().err

@@ -9,13 +9,37 @@ ClickHouse rows (clients, refresh grants, owed revocations) are dicts.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass, field
 from typing import Any
 
 from fastapi import FastAPI
 
-from server.auth import claims, device, oauth, platform_signin
-from server.auth.oauth_store import ClickHouseStore, Grant
+from server.auth import (
+    alias_proof,
+    claims,
+    delegation_page,
+    device,
+    login,
+    oauth,
+    platform_signin,
+    revocation,
+    scim,
+)
+from server.auth.oauth_store import UPSTREAM_PURPOSE, ClickHouseStore, Grant
+from server.core.secrets_at_rest import seal
 from server.identity.app import password_link
+from server.observability import audit
+from server.settings import settings
+
+ANOTHER_ROOT = "a-root-secret-this-deployment-did-not-seal-with"
+
+
+def sealed_under_another_root(monkeypatch: Any, token: str) -> str:
+    """`token` as an identity provider token is stored, sealed under a sealing root this
+    deployment does not hold."""
+    with monkeypatch.context() as m:
+        m.setattr(settings, "sealing_secret", ANOTHER_ROOT)
+        return seal(UPSTREAM_PURPOSE, token)
 
 
 def oauth_app() -> FastAPI:
@@ -25,6 +49,8 @@ def oauth_app() -> FastAPI:
     app.add_exception_handler(claims.Busy, oauth._busy_response)
     app.include_router(oauth.router)
     app.include_router(platform_signin.router)
+    app.include_router(alias_proof.router)
+    app.include_router(delegation_page.router)
     app.include_router(device.router)
     app.include_router(password_link.router)
     app.include_router(oauth.connect_router)
@@ -97,3 +123,50 @@ class MemoryOAuthStore(ClickHouseStore):
         for key, value in self.keeper.items():
             if key.startswith(f"{kind}:"):
                 self.keeper[key] = json.dumps(json.loads(value) | fields)
+
+
+@dataclass
+class SessionWorld:
+    """What `password_sessions` installed: the store, the audit rows emitted and the token
+    ids revoked."""
+
+    store: MemoryOAuthStore
+    events: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+    revoked: list[str] = field(default_factory=list)
+
+
+def password_sessions(monkeypatch: Any) -> SessionWorld:
+    """What starting a sign-in session reads and writes (`oauth.password_session`), in
+    process memory: a `MemoryOAuthStore`, a loaded revocation list whose writes land in it, an
+    org registry and a provisioning policy that admit everyone, and the audit rows recorded."""
+    world = SessionWorld(MemoryOAuthStore())
+    monkeypatch.setattr(oauth, "store", world.store)
+    monkeypatch.setattr(revocation, "_loaded", True)
+    monkeypatch.setattr(revocation, "_revoked_jtis", frozenset())
+    monkeypatch.setattr(revocation, "_revoked_before", {})
+
+    async def revoke(token_id: str, **kw: Any) -> dict[str, Any]:
+        world.revoked.append(token_id)
+        before = kw.get("issued_before")
+        revocation._apply_locally(token_id, int(before.timestamp()) + 1 if before else None)
+        return {}
+
+    async def subjects_revoked(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
+        return any(revocation.is_revoked(s, issued_at=issued_at) for s in subjects)
+
+    async def not_refused(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    async def admitted(org: str) -> None:
+        return None
+
+    async def emit(event_type: str, **kw: Any) -> str:
+        world.events.append((event_type, kw))
+        return ""
+
+    monkeypatch.setattr(revocation, "revoke", revoke)
+    monkeypatch.setattr(revocation, "subjects_revoked", subjects_revoked)
+    monkeypatch.setattr(scim, "refuses_subject", not_refused)
+    monkeypatch.setattr(login, "refuse_unadmitted_org", admitted)
+    monkeypatch.setattr(audit, "emit", emit)
+    return world

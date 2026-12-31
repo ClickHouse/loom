@@ -84,6 +84,11 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "nothing\nto read first; a Loom defect is `improve-loom-for-my-repo`.",
             "nothing\nto read first.",
         ),
+        # `loom_decision_record` is a tool only in the coding listing the plugin selects.
+        Edit(
+            "(`decision.record` is the tool\n`loom_decision_record`)",
+            "(`memory.set` is the tool\n`loom_memory_set`)",
+        ),
         # Without the plugin no session start names the trunk or, under Codex, the run.
         Edit(
             "trunk code namespace (the session\n",
@@ -108,8 +113,15 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "If the user asks you not to remember something or not to use memory, give\n",
             until="says so.\n\n",
         ),
-        # Capture review holds what the plugin's session capture writes.
-        Edit('- Memories waiting for review (capture review): "Review" in reference.md.\n'),
+        # Without the plugin no session start asks about out-of-date memories: the agent does.
+        Edit(
+            "add it\n  to the question about out-of-date memories that this session already asks,"
+            " and\n  send `memory.verify` when the person says keep.",
+            "add it\n  to the one question you ask the user about out-of-date memories, and send\n"
+            "  `memory.verify` when they say keep.",
+        ),
+        # Capture review and suggestions are reviewed through the plugin's script.
+        Edit('- Memories and suggestions waiting for review: "Review" in reference.md.\n'),
     ),
     "loom-memory/reference.md": (
         Edit(
@@ -117,7 +129,10 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "run `namespace.audit` and show the owner its\n"
             "findings before any rework: `memory.move` keeps an old key readable\n"
             "through a redirect. When the namespace is being used as an object store,\n"
-            "`context.pack` carries a `namespace_health` block.",
+            "a `context.pack` that reads the whole namespace carries a\n"
+            "`namespace_health` block once the server has audited it, so a pack without\n"
+            "the block does not mean the namespace is healthy. A pack narrowed to one\n"
+            "user or session carries none.",
             until="both point at `/loom-optimize`.",
         ),
         Edit(" The plugin's `LOOM_PROJECT_SCOPE=tag` mode relies on this."),
@@ -125,6 +140,11 @@ EDITS: dict[str, tuple[Edit, ...]] = {
         Edit(
             "## Review: memories waiting for review\n",
             until="Relay what they print. Let a Loom line the user ignores pass.\n\n",
+        ),
+        # Without the plugin no hook opens the run.
+        Edit(
+            "`run_id` is left out in Claude Code; in Codex it is that of the session's start line.",
+            "`run_id` is that of a run your `run.begin` returned.",
         ),
         Edit(
             "The plugin's Stop hook (`loom-validate-gate`) runs that call",
@@ -156,15 +176,11 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "stands down. Use Loom only when asked about upstream, naming the indexed commit.\n\n"
         ),
         Edit(
-            "not indexed: work locally.",
-            "not indexed: work locally,\n"
-            "or with no checkout (a chat client) say the index does not hold it.",
+            "use grep and Read for the rest of the session.",
+            "use grep and Read for the rest of the session,\n"
+            "  or with no checkout (a chat client) say the index does not hold it.",
         ),
-        Edit(
-            " Follow this routing even\n"
-            "without hooks. A hook may supply evidence or redirect a local lookup; reuse that\n"
-            "evidence when it answers the question."
-        ),
+        Edit(" Follow this routing even without hooks."),
         Edit("If a hook or the current prompt", "If the current prompt"),
         Edit(
             "Pass `namespace` when the session primer names it.",
@@ -175,6 +191,7 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "when the\n  session primer says your checkout is behind,",
             "when\n  your checkout is at another commit,",
         ),
+        Edit(" A\n  `Loom:` line after an answer names files you changed."),
         Edit(
             "(Claude Code needs no `run_id`; under Codex pass the run id from the "
             "session's context)",
@@ -210,7 +227,7 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "and one next action, from the\nstep that failed.",
         ),
         Edit(
-            "The user decides it by saying so\nin a session, which the capture adopts, or by"
+            "The user decides it by saying so in a session, which the capture\nadopts, or by"
             " pinning it.",
             "The user decides it by pinning it.",
         ),

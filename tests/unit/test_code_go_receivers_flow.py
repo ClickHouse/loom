@@ -11,7 +11,7 @@ from typing import Any
 
 from server.code.app.index.ingest_parse import parse_file
 from server.code.domain.extract.edges_treesitter import extract_edges_and_misses
-from server.code.domain.extract.go_implementors import candidate_method_ids, struct_embeds
+from server.code.domain.extract.go_implementors import candidate_method_keys, struct_embeds
 from server.code.domain.extract.go_receivers import GoReceiverTyper
 from server.code.domain.extract.lang_go import go_module_index, go_package_context
 from server.code.domain.extract.name_scope import gate_name_table
@@ -165,16 +165,16 @@ def test_an_unqualified_type_is_the_files_own_packages() -> None:
     pf = parsed["query_test.go"]
     returns = {s.qualified_name: s.return_type for f in parsed.values() for s in f.symbols}
     ctx = {"go_packages": go_package_context(pf, index), "go_method_sigs": {}}
-    callee_returns = {"Conn": returns["root.ch::Conn"]}
+    callee_returns = {"Conn": returns["/.ch::Conn"]}
     edges, misses = extract_edges_and_misses(pf, table, None, callee_returns, ctx)
     assert {(e.line, e.to_qualified_name, e.confidence) for e in edges} >= {
-        (4, "root.ch::Client::Do", 0.9),
+        (4, "/.ch::Client::Do", 0.9),
     }
     assert [m.callee_name for m in misses] == []
 
 
 def test_the_ingest_reads_the_bound_types_struct_rows() -> None:
     parsed, table, _index = _module()
-    ids = set(candidate_method_ids(parsed["app/main.go"], table))
+    ids = {sid for _qn, sid in candidate_method_keys(parsed["app/main.go"], table)}
     t_row = next(s for s in parsed["core/t.go"].symbols if s.qualified_name == "core.core::T")
     assert t_row.id in ids  # the struct row whose signature names the embeds

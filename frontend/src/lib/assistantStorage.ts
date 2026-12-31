@@ -7,13 +7,16 @@
 // (`loom_assistant_index`: each entry's id, owner, namespace, title, time and size, plus
 // the tombstones of deleted ids) and a shared epoch (`loom_assistant_epoch`),
 // bumped by a sign-out, another person signing in and Delete all: a tab whose epoch is
-// older writes nothing.
+// older writes nothing. Beside them, the namespaces each person chose for an answer to read,
+// per home namespace (`loom_assistant_sets`), which a sign-out and another person signing
+// in clear with them.
 
 export const INDEX_KEY = "loom_assistant_index";
 /** The panel's own preferences, kept per browser: whether it was open and its width. */
 export const PANEL_KEY = "loom_assistant_panel";
 export const EPOCH_KEY = "loom_assistant_epoch";
 export const CONVERSATION_PREFIX = "loom_assistant_c_";
+export const SETS_KEY = "loom_assistant_sets";
 
 /** Whose conversation it is: the person, their org, and the read scope and read user of the
  *  token it was asked with ("-" for none), so a narrower token never lists a wider one's. */
@@ -75,13 +78,12 @@ function storedKeys(): string[] {
   return keys;
 }
 
-/** Delete every stored conversation (a sign-out): the epoch first, so a tab still answering
- *  cannot write one back. */
+/** Delete every stored conversation and chosen set (a sign-out): the epoch first, so a tab
+ *  still answering cannot write one back. */
 export function forgetAssistantConversations(): void {
   bumpEpoch();
   try {
-    for (const k of storedKeys()) localStorage.removeItem(k);
-    localStorage.removeItem(INDEX_KEY);
+    for (const k of [...storedKeys(), INDEX_KEY, SETS_KEY]) localStorage.removeItem(k);
   } catch {
     /* refused: nothing stored */
   }

@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
+
+from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
+from server.operations.reply_shape import ReplyResume
 
 PatternType = Literal["substring", "regex"]
 Scope = Literal["namespace", "org", "global"]
@@ -16,16 +22,17 @@ class BlacklistAddInput(BaseModel):
 
     org: str
     namespace: str
-    # The text to refuse, matched case-sensitively against a stored value: as a
-    # substring, or as a regex of at most 256 characters.
-    pattern: str = Field(..., min_length=1, max_length=4096)
+    # The text to refuse: as a substring in any case (in a stored value its ASCII letters,
+    # in plain text every letter), or as a regex of at most 256 characters, as written
+    # (`(?i)` ignores case).
+    pattern: Annotated[str, LEDGER_WITHHELD] = Field(..., min_length=1, max_length=4096)
     # `substring` (plain text) or `regex` (RE2, on writes and in the sweep; bounded at add).
     pattern_type: PatternType = "substring"
     # Reach: `namespace` (this one), `org` (every namespace; needs org admin) or
-    # `global` (every tenant; needs platform admin).
-    scope: Scope = "namespace"
+    # `global` (every tenant; needs platform admin); MCP serves `namespace` only.
+    scope: Scope = Field("namespace", json_schema_extra=MCP_HIDDEN)
     # Why the pattern exists; stored and listed.
-    reason: str = ""
+    reason: Annotated[str, LEDGER_WITHHELD] = ""
     # Author recorded only when the call has no authenticated principal to stamp.
     created_by: str = ""
     # Also tombstone the live rows the pattern already matches: inside this org, and
@@ -39,14 +46,18 @@ class BlacklistAddOutput(BaseModel):
     pattern_id: str
     # When the pattern was stored (UTC).
     created_at: datetime
-    # Rows the sweep tombstoned; 0 without `sweep`.
+    # Rows the sweep tombstoned that the caller reads; 0 without `sweep`. A match the caller
+    # cannot read is tombstoned too and counted in no field.
     swept: int = 0
     # True when more rows matched than one sweep takes; call `blacklist.sweep`.
     swept_truncated: bool = False
     # "" when the sweep finished, else why not (the pattern is stored either way):
-    # `<code>: <message>` (rerun with blacklist.sweep), RE2's reason when a regex cannot
-    # run (no query ran), or the kind of error the match query failed with.
+    # `<code>: <message>` (rerun with blacklist.sweep), the reason the write path refuses the
+    # regex (no query ran), or the kind of error the match query failed with.
     sweep_error: str = ""
+    # Matched rows the sweep left: a person pinned or verified them, and the namespace's
+    # `memory_protection` lets only a person's own call delete one.
+    skipped_protected: int = 0
 
 
 class BlacklistSweepInput(BaseModel):
@@ -60,20 +71,25 @@ class BlacklistSweepInput(BaseModel):
 class BlacklistSweepOutput(BaseModel):
     # The pattern swept with, echoed.
     pattern_id: str
-    # Live rows the pattern matched in this call: at most 5,000 in ClickHouse, plus,
-    # under the Postgres authority, the parked heads this call tombstoned.
+    # Live rows the caller reads that the pattern matched in this call: at most 5,000 in
+    # ClickHouse, plus, under the Postgres authority, the parked heads this call tombstoned
+    # or left protected. A match the caller cannot read is tombstoned too and counted in no
+    # field.
     matched: int
-    # Rows this call tombstoned.
+    # Of those rows, the ones this call tombstoned.
     tombstoned: int
     # True when more rows matched than one call takes; call again.
     truncated: bool
     # "" when the sweep finished, else `<code>: <message>` once rows may have landed (call
-    # again), RE2's reason when a regex cannot run (no query ran), or the kind of error
-    # the match query failed with; a failure before that is the call's.
+    # again), the reason the write path refuses the regex (no query ran), or the kind of
+    # error the match query failed with; a failure before that is the call's.
     error: str = ""
+    # Matched rows this call left: a person pinned or verified them, and the namespace's
+    # `memory_protection` lets only a person's own call delete one.
+    skipped_protected: int = 0
 
 
-class BlacklistListInput(BaseModel):
+class BlacklistListInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # scope=None returns every pattern that applies to this (org, namespace),
@@ -88,17 +104,17 @@ class _BlacklistRow(BaseModel):
     pattern_id: str
     org: str
     namespace: str
-    pattern: str
+    pattern: Annotated[str, CONTENT]
     pattern_type: PatternType
     scope: Scope
-    reason: str
+    reason: Annotated[str, CONTENT]
     created_by: str
     hit_count: int
     last_hit_at: datetime | None = None
     created_at: datetime
 
 
-class BlacklistListOutput(BaseModel):
+class BlacklistListOutput(AudienceEcho):
     # The live patterns that match the scope filter, newest first.
     rows: list[_BlacklistRow]
 

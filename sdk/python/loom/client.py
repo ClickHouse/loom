@@ -75,6 +75,33 @@ class AssistantOps:
             "_ops.AssistantAskOutput", await self._agent.call("assistant.ask", body, **options)
         )
 
+    async def feedback_close(
+        self, body: _ops.AssistantFeedbackCloseBody | None = None, /, **options: Any
+    ) -> _ops.AssistantFeedbackCloseOutput:
+        """`assistant.feedback.close`."""
+        return cast(
+            "_ops.AssistantFeedbackCloseOutput",
+            await self._agent.call("assistant.feedback.close", body, **options),
+        )
+
+    async def feedback_list(
+        self, body: _ops.AssistantFeedbackListBody | None = None, /, **options: Any
+    ) -> _ops.AssistantFeedbackListOutput:
+        """`assistant.feedback.list`."""
+        return cast(
+            "_ops.AssistantFeedbackListOutput",
+            await self._agent.call("assistant.feedback.list", body, **options),
+        )
+
+    async def feedback_submit(
+        self, body: _ops.AssistantFeedbackSubmitBody | None = None, /, **options: Any
+    ) -> _ops.AssistantFeedbackSubmitOutput:
+        """`assistant.feedback.submit`."""
+        return cast(
+            "_ops.AssistantFeedbackSubmitOutput",
+            await self._agent.call("assistant.feedback.submit", body, **options),
+        )
+
 
 class AuditOps:
     """The `audit.*` operations."""
@@ -90,6 +117,20 @@ class AuditOps:
     ) -> _ops.AuditListOutput:
         """`audit.list`."""
         return cast("_ops.AuditListOutput", await self._agent.call("audit.list", body, **options))
+
+    async def mirror_purges(
+        self, body: _ops.AuditMirrorPurgesBody | None = None, /, **options: Any
+    ) -> _ops.AuditListOutput:
+        """`audit.mirror_purges`."""
+        return cast(
+            "_ops.AuditListOutput", await self._agent.call("audit.mirror_purges", body, **options)
+        )
+
+    async def reads(
+        self, body: _ops.AuditReadsBody | None = None, /, **options: Any
+    ) -> _ops.AuditReadsOutput:
+        """`audit.reads`."""
+        return cast("_ops.AuditReadsOutput", await self._agent.call("audit.reads", body, **options))
 
 
 class BlacklistOps:
@@ -339,6 +380,23 @@ class CodeOps:
             "_ops.CodeDiagramOutput", await self._agent.call("code.diagram", body, **options)
         )
 
+    async def draft_doc(
+        self, body: _ops.CodeDraftDocBody | None = None, /, **options: Any
+    ) -> _ops.CodeDraftDocOutput:
+        """`code.draft_doc`."""
+        return cast(
+            "_ops.CodeDraftDocOutput", await self._agent.call("code.draft_doc", body, **options)
+        )
+
+    async def draft_targets(
+        self, body: _ops.CodeDraftTargetsBody | None = None, /, **options: Any
+    ) -> _ops.CodeDraftTargetsOutput:
+        """`code.draft_targets`."""
+        return cast(
+            "_ops.CodeDraftTargetsOutput",
+            await self._agent.call("code.draft_targets", body, **options),
+        )
+
     async def edit_context(
         self, body: _ops.CodeEditContextBody | None = None, /, **options: Any
     ) -> _ops.CodeSymbolOutput:
@@ -453,6 +511,24 @@ class CodeOps:
             "_ops.CodePathGuardsOutput", await self._agent.call("code.path_guards", body, **options)
         )
 
+    async def paths_ingest(
+        self, body: _ops.CodePathsIngestBody | None = None, /, **options: Any
+    ) -> _ops.CodePathsIngestOutput:
+        """`code.paths_ingest`."""
+        return cast(
+            "_ops.CodePathsIngestOutput",
+            await self._agent.call("code.paths_ingest", body, **options),
+        )
+
+    async def paths_status(
+        self, body: _ops.CodePathsStatusBody | None = None, /, **options: Any
+    ) -> _ops.CodePathsStatusOutput:
+        """`code.paths_status`."""
+        return cast(
+            "_ops.CodePathsStatusOutput",
+            await self._agent.call("code.paths_status", body, **options),
+        )
+
     async def pr_check(
         self, body: _ops.CodePrCheckBody | None = None, /, **options: Any
     ) -> _ops.CodePrCheckOutput:
@@ -561,6 +637,15 @@ class CodeOps:
             await self._agent.call("code.repo.set_documents", body, **options),
         )
 
+    async def repo_set_pr_decisions(
+        self, body: _ops.CodeRepoSetPrDecisionsBody | None = None, /, **options: Any
+    ) -> _ops.CodeRepoSetPrDecisionsOutput:
+        """`code.repo.set_pr_decisions`."""
+        return cast(
+            "_ops.CodeRepoSetPrDecisionsOutput",
+            await self._agent.call("code.repo.set_pr_decisions", body, **options),
+        )
+
     async def repo_set_source(
         self, body: _ops.CodeRepoSetSourceBody | None = None, /, **options: Any
     ) -> _ops.CodeRepoSetSourceOutput:
@@ -568,6 +653,14 @@ class CodeOps:
         return cast(
             "_ops.CodeRepoSetSourceOutput",
             await self._agent.call("code.repo.set_source", body, **options),
+        )
+
+    async def repo_update(
+        self, body: _ops.CodeRepoUpdateBody | None = None, /, **options: Any
+    ) -> _ops.CodeRepoUpdateOutput:
+        """`code.repo.update`."""
+        return cast(
+            "_ops.CodeRepoUpdateOutput", await self._agent.call("code.repo.update", body, **options)
         )
 
     async def repo_group_delete(
@@ -780,6 +873,34 @@ class CollectionOps:
             "_ops.CollectionMoveOutput", await self._agent.call("collection.move", body, **options)
         )
 
+    async def settings_set(
+        self, body: _ops.CollectionSettingsSetBody | None = None, /, **options: Any
+    ) -> _ops.CollectionSettingsSetOutput:
+        """`collection.settings_set`."""
+        return cast(
+            "_ops.CollectionSettingsSetOutput",
+            await self._agent.call("collection.settings_set", body, **options),
+        )
+
+
+class ComplianceOps:
+    """The `compliance.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def export(
+        self, body: _ops.ComplianceExportBody | None = None, /, **options: Any
+    ) -> _ops.ComplianceExportOutput:
+        """`compliance.export`."""
+        return cast(
+            "_ops.ComplianceExportOutput",
+            await self._agent.call("compliance.export", body, **options),
+        )
+
 
 class ConflictsOps:
     """The `conflicts.*` operations."""
@@ -887,6 +1008,42 @@ class ConsolidationsOps:
         return cast(
             "_ops.ConsolidationsListOutput",
             await self._agent.call("consolidations.list", body, **options),
+        )
+
+
+class ContentOps:
+    """The `content.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def screen(
+        self, body: _ops.ContentScreenBody | None = None, /, **options: Any
+    ) -> _ops.ContentScreenOutput:
+        """`content.screen`."""
+        return cast(
+            "_ops.ContentScreenOutput", await self._agent.call("content.screen", body, **options)
+        )
+
+    async def screen_terms_list(
+        self, body: _ops.ContentScreenTermsListBody | None = None, /, **options: Any
+    ) -> _ops.ContentScreenTermsListOutput:
+        """`content.screen_terms.list`."""
+        return cast(
+            "_ops.ContentScreenTermsListOutput",
+            await self._agent.call("content.screen_terms.list", body, **options),
+        )
+
+    async def screen_terms_set(
+        self, body: _ops.ContentScreenTermsSetBody | None = None, /, **options: Any
+    ) -> _ops.ContentScreenTermsSetOutput:
+        """`content.screen_terms.set`."""
+        return cast(
+            "_ops.ContentScreenTermsSetOutput",
+            await self._agent.call("content.screen_terms.set", body, **options),
         )
 
 
@@ -1132,6 +1289,25 @@ class CostOps:
         )
 
 
+class CredentialsOps:
+    """The `credentials.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def list(
+        self, body: _ops.CredentialsListBody | None = None, /, **options: Any
+    ) -> _ops.CredentialsListOutput:
+        """`credentials.list`."""
+        return cast(
+            "_ops.CredentialsListOutput",
+            await self._agent.call("credentials.list", body, **options),
+        )
+
+
 class CuratorOps:
     """The `curator.*` operations."""
 
@@ -1168,14 +1344,6 @@ class DecisionOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
-    async def chain(
-        self, body: _ops.DecisionChainBody | None = None, /, **options: Any
-    ) -> _ops.DecisionChainOutput:
-        """`decision.chain`."""
-        return cast(
-            "_ops.DecisionChainOutput", await self._agent.call("decision.chain", body, **options)
-        )
-
     async def outcome(
         self, body: _ops.DecisionOutcomeBody | None = None, /, **options: Any
     ) -> _ops.DecisionOutcomeOutput:
@@ -1203,6 +1371,15 @@ class DecisionOps:
             await self._agent.call("decision.precedents", body, **options),
         )
 
+    async def purge_orphaned(
+        self, body: _ops.DecisionPurgeOrphanedBody | None = None, /, **options: Any
+    ) -> _ops.DecisionPurgeOrphanedOutput:
+        """`decision.purge_orphaned`."""
+        return cast(
+            "_ops.DecisionPurgeOrphanedOutput",
+            await self._agent.call("decision.purge_orphaned", body, **options),
+        )
+
     async def record(
         self, body: _ops.DecisionRecordBody | None = None, /, **options: Any
     ) -> _ops.DecisionRecordOutput:
@@ -1217,6 +1394,106 @@ class DecisionOps:
         """`decision.review`."""
         return cast(
             "_ops.DecisionReviewOutput", await self._agent.call("decision.review", body, **options)
+        )
+
+    async def review_queue(
+        self, body: _ops.DecisionReviewQueueBody | None = None, /, **options: Any
+    ) -> _ops.DecisionReviewQueueOutput:
+        """`decision.review_queue`."""
+        return cast(
+            "_ops.DecisionReviewQueueOutput",
+            await self._agent.call("decision.review_queue", body, **options),
+        )
+
+
+class DelegationOps:
+    """The `delegation.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def admin_consent_list(
+        self, body: _ops.DelegationAdminConsentListBody | None = None, /, **options: Any
+    ) -> _ops.DelegationAdminConsentListOutput:
+        """`delegation.admin_consent.list`."""
+        return cast(
+            "_ops.DelegationAdminConsentListOutput",
+            await self._agent.call("delegation.admin_consent.list", body, **options),
+        )
+
+    async def admin_consent_revoke(
+        self, body: _ops.DelegationAdminConsentRevokeBody | None = None, /, **options: Any
+    ) -> _ops.DelegationAdminConsentRevokeOutput:
+        """`delegation.admin_consent.revoke`."""
+        return cast(
+            "_ops.DelegationAdminConsentRevokeOutput",
+            await self._agent.call("delegation.admin_consent.revoke", body, **options),
+        )
+
+    async def admin_consent_set(
+        self, body: _ops.DelegationAdminConsentSetBody | None = None, /, **options: Any
+    ) -> _ops.DelegationAdminConsentSetOutput:
+        """`delegation.admin_consent.set`."""
+        return cast(
+            "_ops.DelegationAdminConsentSetOutput",
+            await self._agent.call("delegation.admin_consent.set", body, **options),
+        )
+
+    async def consent_link(
+        self, body: _ops.DelegationConsentLinkBody | None = None, /, **options: Any
+    ) -> _ops.DelegationConsentLinkOutput:
+        """`delegation.consent_link`."""
+        return cast(
+            "_ops.DelegationConsentLinkOutput",
+            await self._agent.call("delegation.consent_link", body, **options),
+        )
+
+    async def grant(
+        self, body: _ops.DelegationGrantBody | None = None, /, **options: Any
+    ) -> _ops.DelegationGrantOutput:
+        """`delegation.grant`."""
+        return cast(
+            "_ops.DelegationGrantOutput",
+            await self._agent.call("delegation.grant", body, **options),
+        )
+
+    async def list(
+        self, body: _ops.DelegationListBody | None = None, /, **options: Any
+    ) -> _ops.DelegationListOutput:
+        """`delegation.list`."""
+        return cast(
+            "_ops.DelegationListOutput", await self._agent.call("delegation.list", body, **options)
+        )
+
+    async def revoke(
+        self, body: _ops.DelegationRevokeBody | None = None, /, **options: Any
+    ) -> _ops.DelegationRevokeOutput:
+        """`delegation.revoke`."""
+        return cast(
+            "_ops.DelegationRevokeOutput",
+            await self._agent.call("delegation.revoke", body, **options),
+        )
+
+
+class DeploymentOps:
+    """The `deployment.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def status(
+        self, body: _ops.DeploymentStatusBody | None = None, /, **options: Any
+    ) -> _ops.DeploymentStatusOutput:
+        """`deployment.status`."""
+        return cast(
+            "_ops.DeploymentStatusOutput",
+            await self._agent.call("deployment.status", body, **options),
         )
 
 
@@ -1243,6 +1520,15 @@ class EntityOps:
         """`entity.history`."""
         return cast(
             "_ops.EntityHistoryOutput", await self._agent.call("entity.history", body, **options)
+        )
+
+    async def suggestions(
+        self, body: _ops.EntitySuggestionsBody | None = None, /, **options: Any
+    ) -> _ops.EntitySuggestionsOutput:
+        """`entity.suggestions`."""
+        return cast(
+            "_ops.EntitySuggestionsOutput",
+            await self._agent.call("entity.suggestions", body, **options),
         )
 
 
@@ -1279,12 +1565,58 @@ class ErasureOps:
             "_ops.ErasureRequestOutput", await self._agent.call("erasure.request", body, **options)
         )
 
+    async def speaker_preview(
+        self, body: _ops.ErasureSpeakerPreviewBody | None = None, /, **options: Any
+    ) -> _ops.ErasureSpeakerPreviewOutput:
+        """`erasure.speaker_preview`."""
+        return cast(
+            "_ops.ErasureSpeakerPreviewOutput",
+            await self._agent.call("erasure.speaker_preview", body, **options),
+        )
+
     async def status(
         self, body: _ops.ErasureStatusBody | None = None, /, **options: Any
     ) -> _ops.ErasureStatusOutput:
         """`erasure.status`."""
         return cast(
             "_ops.ErasureStatusOutput", await self._agent.call("erasure.status", body, **options)
+        )
+
+    async def suppressions_list(
+        self, body: _ops.ErasureSuppressionsListBody | None = None, /, **options: Any
+    ) -> _ops.ErasureSuppressionsListOutput:
+        """`erasure.suppressions_list`."""
+        return cast(
+            "_ops.ErasureSuppressionsListOutput",
+            await self._agent.call("erasure.suppressions_list", body, **options),
+        )
+
+    async def suppressions_remove(
+        self, body: _ops.ErasureSuppressionsRemoveBody | None = None, /, **options: Any
+    ) -> _ops.ErasureSuppressionsRemoveOutput:
+        """`erasure.suppressions_remove`."""
+        return cast(
+            "_ops.ErasureSuppressionsRemoveOutput",
+            await self._agent.call("erasure.suppressions_remove", body, **options),
+        )
+
+
+class ExperimentOps:
+    """The `experiment.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def record(
+        self, body: _ops.ExperimentRecordBody | None = None, /, **options: Any
+    ) -> _ops.ExperimentRecordOutput:
+        """`experiment.record`."""
+        return cast(
+            "_ops.ExperimentRecordOutput",
+            await self._agent.call("experiment.record", body, **options),
         )
 
 
@@ -1372,6 +1704,34 @@ class FactsOps:
         )
 
 
+class GovernanceOps:
+    """The `governance.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def declassify(
+        self, body: _ops.GovernanceDeclassifyBody | None = None, /, **options: Any
+    ) -> _ops.GovernanceDeclassifyOutput:
+        """`governance.declassify`."""
+        return cast(
+            "_ops.GovernanceDeclassifyOutput",
+            await self._agent.call("governance.declassify", body, **options),
+        )
+
+    async def labelled_list(
+        self, body: _ops.GovernanceLabelledListBody | None = None, /, **options: Any
+    ) -> _ops.GovernanceLabelledListOutput:
+        """`governance.labelled_list`."""
+        return cast(
+            "_ops.GovernanceLabelledListOutput",
+            await self._agent.call("governance.labelled_list", body, **options),
+        )
+
+
 class GrantsOps:
     """The `grants.*` operations."""
 
@@ -1447,6 +1807,14 @@ class GrantsOps:
             await self._agent.call("grants.pending_for_me", body, **options),
         )
 
+    async def resolve(
+        self, body: _ops.GrantsResolveBody | None = None, /, **options: Any
+    ) -> _ops.GrantsResolveOutput:
+        """`grants.resolve`."""
+        return cast(
+            "_ops.GrantsResolveOutput", await self._agent.call("grants.resolve", body, **options)
+        )
+
     async def revoke(
         self, body: _ops.GrantsRevokeBody | None = None, /, **options: Any
     ) -> _ops.GrantsRevokeOutput:
@@ -1494,6 +1862,44 @@ class HelpOps:
     ) -> _ops.HelpSearchOutput:
         """`help.search`."""
         return cast("_ops.HelpSearchOutput", await self._agent.call("help.search", body, **options))
+
+
+class HypothesisOps:
+    """The `hypothesis.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def record(
+        self, body: _ops.HypothesisRecordBody | None = None, /, **options: Any
+    ) -> _ops.HypothesisRecordOutput:
+        """`hypothesis.record`."""
+        return cast(
+            "_ops.HypothesisRecordOutput",
+            await self._agent.call("hypothesis.record", body, **options),
+        )
+
+
+class IdentityOps:
+    """The `identity.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def members_in(
+        self, body: _ops.IdentityMembersInBody | None = None, /, **options: Any
+    ) -> _ops.IdentityMembersInOutput:
+        """`identity.members_in`."""
+        return cast(
+            "_ops.IdentityMembersInOutput",
+            await self._agent.call("identity.members_in", body, **options),
+        )
 
 
 class InboxOps:
@@ -1591,6 +1997,12 @@ class InstanceOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def absorb(
+        self, body: _ops.InstanceAbsorbBody | None = None, /, **options: Any
+    ) -> _ops.Transfer:
+        """`instance.absorb`."""
+        return cast("_ops.Transfer", await self._agent.call("instance.absorb", body, **options))
+
     async def bundle_get_part(
         self, body: _ops.InstanceBundleGetPartBody | None = None, /, **options: Any
     ) -> _ops.InstanceBundleGetPartOutput:
@@ -1655,6 +2067,15 @@ class KnowledgeOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def access_explain(
+        self, body: _ops.KnowledgeAccessExplainBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeAccessExplainOutput:
+        """`knowledge.access.explain`."""
+        return cast(
+            "_ops.KnowledgeAccessExplainOutput",
+            await self._agent.call("knowledge.access.explain", body, **options),
+        )
+
     async def add(
         self, body: _ops.KnowledgeAddBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeAddOutput:
@@ -1681,6 +2102,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.bulk_delete", body, **options),
         )
 
+    async def catalog(
+        self, body: _ops.KnowledgeCatalogBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCatalogOutput:
+        """`knowledge.catalog`."""
+        return cast(
+            "_ops.KnowledgeCatalogOutput",
+            await self._agent.call("knowledge.catalog", body, **options),
+        )
+
     async def citations_check(
         self, body: _ops.KnowledgeCitationsCheckBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeCitationsCheckOutput:
@@ -1688,6 +2118,42 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeCitationsCheckOutput",
             await self._agent.call("knowledge.citations.check", body, **options),
+        )
+
+    async def composite_approve(
+        self, body: _ops.KnowledgeCompositeApproveBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCompositeApproveOutput:
+        """`knowledge.composite.approve`."""
+        return cast(
+            "_ops.KnowledgeCompositeApproveOutput",
+            await self._agent.call("knowledge.composite.approve", body, **options),
+        )
+
+    async def composite_list(
+        self, body: _ops.KnowledgeCompositeListBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCompositeListOutput:
+        """`knowledge.composite.list`."""
+        return cast(
+            "_ops.KnowledgeCompositeListOutput",
+            await self._agent.call("knowledge.composite.list", body, **options),
+        )
+
+    async def composite_remove(
+        self, body: _ops.KnowledgeCompositeRemoveBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCompositeRemoveOutput:
+        """`knowledge.composite.remove`."""
+        return cast(
+            "_ops.KnowledgeCompositeRemoveOutput",
+            await self._agent.call("knowledge.composite.remove", body, **options),
+        )
+
+    async def composite_set(
+        self, body: _ops.KnowledgeCompositeSetBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCompositeSetOutput:
+        """`knowledge.composite.set`."""
+        return cast(
+            "_ops.KnowledgeCompositeSetOutput",
+            await self._agent.call("knowledge.composite.set", body, **options),
         )
 
     async def corrections_apply(
@@ -1877,6 +2343,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.ingest_cancel", body, **options),
         )
 
+    async def ingest_retry(
+        self, body: _ops.KnowledgeIngestRetryBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeIngestRetryOutput:
+        """`knowledge.ingest_retry`."""
+        return cast(
+            "_ops.KnowledgeIngestRetryOutput",
+            await self._agent.call("knowledge.ingest_retry", body, **options),
+        )
+
     async def ingest_status(
         self, body: _ops.KnowledgeIngestStatusBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeIngestStatusOutput:
@@ -1938,6 +2413,24 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeLegalHoldUpdateOutput",
             await self._agent.call("knowledge.legal_hold.update", body, **options),
+        )
+
+    async def links_audit(
+        self, body: _ops.KnowledgeLinksAuditBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeLinksAuditOutput:
+        """`knowledge.links.audit`."""
+        return cast(
+            "_ops.KnowledgeLinksAuditOutput",
+            await self._agent.call("knowledge.links.audit", body, **options),
+        )
+
+    async def links_confirm(
+        self, body: _ops.KnowledgeLinksConfirmBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeLinksConfirmOutput:
+        """`knowledge.links.confirm`."""
+        return cast(
+            "_ops.KnowledgeLinksConfirmOutput",
+            await self._agent.call("knowledge.links.confirm", body, **options),
         )
 
     async def list(
@@ -2035,6 +2528,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.reports.list", body, **options),
         )
 
+    async def reports_request_removal(
+        self, body: _ops.KnowledgeReportsRequestRemovalBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeReportsRequestRemovalOutput:
+        """`knowledge.reports.request_removal`."""
+        return cast(
+            "_ops.KnowledgeReportsRequestRemovalOutput",
+            await self._agent.call("knowledge.reports.request_removal", body, **options),
+        )
+
     async def reports_submit(
         self, body: _ops.KnowledgeReportsSubmitBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeReportsSubmitOutput:
@@ -2125,6 +2627,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.check", body, **options),
         )
 
+    async def source_consolidate(
+        self, body: _ops.KnowledgeSourceConsolidateBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceConsolidateOutput:
+        """`knowledge.source.consolidate`."""
+        return cast(
+            "_ops.KnowledgeSourceConsolidateOutput",
+            await self._agent.call("knowledge.source.consolidate", body, **options),
+        )
+
     async def source_exclude(
         self, body: _ops.KnowledgeSourceExcludeBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceExcludeOutput:
@@ -2132,6 +2643,24 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeSourceExcludeOutput",
             await self._agent.call("knowledge.source.exclude", body, **options),
+        )
+
+    async def source_held(
+        self, body: _ops.KnowledgeSourceHeldBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceHeldOutput:
+        """`knowledge.source.held`."""
+        return cast(
+            "_ops.KnowledgeSourceHeldOutput",
+            await self._agent.call("knowledge.source.held", body, **options),
+        )
+
+    async def source_import_archive(
+        self, body: _ops.KnowledgeSourceImportArchiveBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceImportArchiveOutput:
+        """`knowledge.source.import_archive`."""
+        return cast(
+            "_ops.KnowledgeSourceImportArchiveOutput",
+            await self._agent.call("knowledge.source.import_archive", body, **options),
         )
 
     async def source_inspect(
@@ -2152,6 +2681,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.list", body, **options),
         )
 
+    async def source_list_org(
+        self, body: _ops.KnowledgeSourceListOrgBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceListOrgOutput:
+        """`knowledge.source.list_org`."""
+        return cast(
+            "_ops.KnowledgeSourceListOrgOutput",
+            await self._agent.call("knowledge.source.list_org", body, **options),
+        )
+
     async def source_live(
         self, body: _ops.KnowledgeSourceLiveBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceLiveOutput:
@@ -2161,6 +2699,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.live", body, **options),
         )
 
+    async def source_locate(
+        self, body: _ops.KnowledgeSourceLocateBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceLocateOutput:
+        """`knowledge.source.locate`."""
+        return cast(
+            "_ops.KnowledgeSourceLocateOutput",
+            await self._agent.call("knowledge.source.locate", body, **options),
+        )
+
     async def source_parse_links(
         self, body: _ops.KnowledgeSourceParseLinksBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceParseLinksOutput:
@@ -2168,6 +2715,15 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeSourceParseLinksOutput",
             await self._agent.call("knowledge.source.parse_links", body, **options),
+        )
+
+    async def source_presenter_set(
+        self, body: _ops.KnowledgeSourcePresenterSetBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourcePresenterSetOutput:
+        """`knowledge.source.presenter_set`."""
+        return cast(
+            "_ops.KnowledgeSourcePresenterSetOutput",
+            await self._agent.call("knowledge.source.presenter_set", body, **options),
         )
 
     async def source_push_configure(
@@ -2224,6 +2780,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.set_retention", body, **options),
         )
 
+    async def source_set_rules(
+        self, body: _ops.KnowledgeSourceSetRulesBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceSetRulesOutput:
+        """`knowledge.source.set_rules`."""
+        return cast(
+            "_ops.KnowledgeSourceSetRulesOutput",
+            await self._agent.call("knowledge.source.set_rules", body, **options),
+        )
+
     async def source_sync_now(
         self, body: _ops.KnowledgeSourceSyncNowBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceSyncNowOutput:
@@ -2267,6 +2832,33 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeSourceWorkerPutOutput",
             await self._agent.call("knowledge.source.worker.put", body, **options),
+        )
+
+    async def source_worker_put_batch(
+        self, body: _ops.KnowledgeSourceWorkerPutBatchBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerPutBatchOutput:
+        """`knowledge.source.worker.put_batch`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerPutBatchOutput",
+            await self._agent.call("knowledge.source.worker.put_batch", body, **options),
+        )
+
+    async def source_worker_put_identities(
+        self, body: _ops.KnowledgeSourceWorkerPutIdentitiesBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerPutIdentitiesOutput:
+        """`knowledge.source.worker.put_identities`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerPutIdentitiesOutput",
+            await self._agent.call("knowledge.source.worker.put_identities", body, **options),
+        )
+
+    async def source_worker_renew(
+        self, body: _ops.KnowledgeSourceWorkerRenewBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerRenewOutput:
+        """`knowledge.source.worker.renew`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerRenewOutput",
+            await self._agent.call("knowledge.source.worker.renew", body, **options),
         )
 
     async def source_worker_stored(
@@ -2404,6 +2996,24 @@ class KnowledgeOps:
             await self._agent.call("knowledge.suites.add_draft", body, **options),
         )
 
+    async def suites_decision_label(
+        self, body: _ops.KnowledgeSuitesDecisionLabelBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSuitesDecisionLabelOutput:
+        """`knowledge.suites.decision_label`."""
+        return cast(
+            "_ops.KnowledgeSuitesDecisionLabelOutput",
+            await self._agent.call("knowledge.suites.decision_label", body, **options),
+        )
+
+    async def suites_decision_sample(
+        self, body: _ops.KnowledgeSuitesDecisionSampleBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSuitesDecisionSampleOutput:
+        """`knowledge.suites.decision_sample`."""
+        return cast(
+            "_ops.KnowledgeSuitesDecisionSampleOutput",
+            await self._agent.call("knowledge.suites.decision_sample", body, **options),
+        )
+
     async def suites_dismiss_drafts(
         self, body: _ops.KnowledgeSuitesDismissDraftsBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSuitesDismissDraftsOutput:
@@ -2485,6 +3095,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.upsert", body, **options),
         )
 
+    async def vector_search_report(
+        self, body: _ops.KnowledgeVectorSearchReportBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeVectorSearchReportOutput:
+        """`knowledge.vector_search_report`."""
+        return cast(
+            "_ops.KnowledgeVectorSearchReportOutput",
+            await self._agent.call("knowledge.vector_search_report", body, **options),
+        )
+
     async def vector_search_set(
         self, body: _ops.KnowledgeVectorSearchSetBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeVectorSearchSetOutput:
@@ -2537,6 +3156,89 @@ class LearningsOps:
         return cast(
             "_ops.LearningsReviewOutput",
             await self._agent.call("learnings.review", body, **options),
+        )
+
+
+class LiveOps:
+    """The `live.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def catalogue_confirm(
+        self, body: _ops.LiveCatalogueConfirmBody | None = None, /, **options: Any
+    ) -> _ops.LiveCatalogueConfirmOutput:
+        """`live.catalogue.confirm`."""
+        return cast(
+            "_ops.LiveCatalogueConfirmOutput",
+            await self._agent.call("live.catalogue.confirm", body, **options),
+        )
+
+    async def query(
+        self, body: _ops.LiveQueryBody | None = None, /, **options: Any
+    ) -> _ops.LiveQueryOutput:
+        """`live.query`."""
+        return cast("_ops.LiveQueryOutput", await self._agent.call("live.query", body, **options))
+
+    async def source_add(
+        self, body: _ops.LiveSourceAddBody | None = None, /, **options: Any
+    ) -> _ops.LiveSourceRow:
+        """`live.source.add`."""
+        return cast(
+            "_ops.LiveSourceRow", await self._agent.call("live.source.add", body, **options)
+        )
+
+    async def source_approve(
+        self, body: _ops.LiveSourceApproveBody | None = None, /, **options: Any
+    ) -> _ops.LiveSourceRow:
+        """`live.source.approve`."""
+        return cast(
+            "_ops.LiveSourceRow", await self._agent.call("live.source.approve", body, **options)
+        )
+
+    async def source_check(
+        self, body: _ops.LiveSourceCheckBody | None = None, /, **options: Any
+    ) -> _ops.LiveSourceRow:
+        """`live.source.check`."""
+        return cast(
+            "_ops.LiveSourceRow", await self._agent.call("live.source.check", body, **options)
+        )
+
+    async def source_list(
+        self, body: _ops.LiveSourceListBody | None = None, /, **options: Any
+    ) -> _ops.LiveSourceListOutput:
+        """`live.source.list`."""
+        return cast(
+            "_ops.LiveSourceListOutput", await self._agent.call("live.source.list", body, **options)
+        )
+
+    async def source_remove(
+        self, body: _ops.LiveSourceRemoveBody | None = None, /, **options: Any
+    ) -> _ops.LiveSourceRemoveOutput:
+        """`live.source.remove`."""
+        return cast(
+            "_ops.LiveSourceRemoveOutput",
+            await self._agent.call("live.source.remove", body, **options),
+        )
+
+    async def source_rotate(
+        self, body: _ops.LiveSourceRotateBody | None = None, /, **options: Any
+    ) -> _ops.LiveSourceRow:
+        """`live.source.rotate`."""
+        return cast(
+            "_ops.LiveSourceRow", await self._agent.call("live.source.rotate", body, **options)
+        )
+
+    async def source_set_spec(
+        self, body: _ops.LiveSourceSetSpecBody | None = None, /, **options: Any
+    ) -> _ops.LiveSourceSetSpecOutput:
+        """`live.source.set_spec`."""
+        return cast(
+            "_ops.LiveSourceSetSpecOutput",
+            await self._agent.call("live.source.set_spec", body, **options),
         )
 
 
@@ -2658,12 +3360,46 @@ class MemoryOps:
             "_ops.MemoryBulkSetOutput", await self._agent.call("memory.bulk_set", body, **options)
         )
 
+    async def chain(
+        self, body: _ops.MemoryChainBody | None = None, /, **options: Any
+    ) -> _ops.MemoryChainOutput:
+        """`memory.chain`."""
+        return cast(
+            "_ops.MemoryChainOutput", await self._agent.call("memory.chain", body, **options)
+        )
+
+    async def change_request_decide(
+        self, body: _ops.MemoryChangeRequestDecideBody | None = None, /, **options: Any
+    ) -> _ops.MemoryChangeRequestDecideOutput:
+        """`memory.change_request_decide`."""
+        return cast(
+            "_ops.MemoryChangeRequestDecideOutput",
+            await self._agent.call("memory.change_request_decide", body, **options),
+        )
+
+    async def change_requests(
+        self, body: _ops.MemoryChangeRequestsBody | None = None, /, **options: Any
+    ) -> _ops.MemoryChangeRequestsOutput:
+        """`memory.change_requests`."""
+        return cast(
+            "_ops.MemoryChangeRequestsOutput",
+            await self._agent.call("memory.change_requests", body, **options),
+        )
+
     async def changes(
         self, body: _ops.MemoryChangesBody | None = None, /, **options: Any
     ) -> _ops.MemoryChangesOutput:
         """`memory.changes`."""
         return cast(
             "_ops.MemoryChangesOutput", await self._agent.call("memory.changes", body, **options)
+        )
+
+    async def clean_up(
+        self, body: _ops.MemoryCleanUpBody | None = None, /, **options: Any
+    ) -> _ops.MemoryCleanUpOutput:
+        """`memory.clean_up`."""
+        return cast(
+            "_ops.MemoryCleanUpOutput", await self._agent.call("memory.clean_up", body, **options)
         )
 
     async def clear(
@@ -2796,6 +3532,15 @@ class MemoryOps:
         """`memory.delete`."""
         return cast(
             "_ops.MemoryDeleteOutput", await self._agent.call("memory.delete", body, **options)
+        )
+
+    async def delete_unreadable(
+        self, body: _ops.MemoryDeleteUnreadableBody | None = None, /, **options: Any
+    ) -> _ops.MemoryDeleteUnreadableOutput:
+        """`memory.delete_unreadable`."""
+        return cast(
+            "_ops.MemoryDeleteUnreadableOutput",
+            await self._agent.call("memory.delete_unreadable", body, **options),
         )
 
     async def delete_version(
@@ -3013,6 +3758,15 @@ class MemoryOps:
         """`memory.move`."""
         return cast("_ops.MemoryMoveOutput", await self._agent.call("memory.move", body, **options))
 
+    async def move_to_team(
+        self, body: _ops.MemoryMoveToTeamBody | None = None, /, **options: Any
+    ) -> _ops.MemoryMoveToTeamOutput:
+        """`memory.move_to_team`."""
+        return cast(
+            "_ops.MemoryMoveToTeamOutput",
+            await self._agent.call("memory.move_to_team", body, **options),
+        )
+
     async def outcome(
         self, body: _ops.MemoryOutcomeBody | None = None, /, **options: Any
     ) -> _ops.MemoryOutcomeOutput:
@@ -3086,6 +3840,24 @@ class MemoryOps:
         return cast(
             "_ops.MemoryProvenanceOutput",
             await self._agent.call("memory.provenance", body, **options),
+        )
+
+    async def publish_decline(
+        self, body: _ops.MemoryPublishDeclineBody | None = None, /, **options: Any
+    ) -> _ops.MemoryPublishDeclineOutput:
+        """`memory.publish_decline`."""
+        return cast(
+            "_ops.MemoryPublishDeclineOutput",
+            await self._agent.call("memory.publish_decline", body, **options),
+        )
+
+    async def publish_request(
+        self, body: _ops.MemoryPublishRequestBody | None = None, /, **options: Any
+    ) -> _ops.MemoryPublishRequestOutput:
+        """`memory.publish_request`."""
+        return cast(
+            "_ops.MemoryPublishRequestOutput",
+            await self._agent.call("memory.publish_request", body, **options),
         )
 
     async def recall(
@@ -3213,6 +3985,14 @@ class MemoryOps:
         """`memory.set`."""
         return cast("_ops.MemorySetOutput", await self._agent.call("memory.set", body, **options))
 
+    async def set_aside(
+        self, body: _ops.MemorySetAsideBody | None = None, /, **options: Any
+    ) -> _ops.MemorySetAsideOutput:
+        """`memory.set_aside`."""
+        return cast(
+            "_ops.MemorySetAsideOutput", await self._agent.call("memory.set_aside", body, **options)
+        )
+
     async def set_from_messages(
         self, body: _ops.MemorySetFromMessagesBody | None = None, /, **options: Any
     ) -> _ops.MemorySetFromMessagesOutput:
@@ -3236,6 +4016,33 @@ class MemoryOps:
         """`memory.statuses`."""
         return cast(
             "_ops.MemoryStatusesOutput", await self._agent.call("memory.statuses", body, **options)
+        )
+
+    async def suggest_change(
+        self, body: _ops.MemorySuggestChangeBody | None = None, /, **options: Any
+    ) -> _ops.MemorySuggestChangeOutput:
+        """`memory.suggest_change`."""
+        return cast(
+            "_ops.MemorySuggestChangeOutput",
+            await self._agent.call("memory.suggest_change", body, **options),
+        )
+
+    async def suggestion_decide(
+        self, body: _ops.MemorySuggestionDecideBody | None = None, /, **options: Any
+    ) -> _ops.MemorySuggestionDecideOutput:
+        """`memory.suggestion_decide`."""
+        return cast(
+            "_ops.MemorySuggestionDecideOutput",
+            await self._agent.call("memory.suggestion_decide", body, **options),
+        )
+
+    async def suggestions(
+        self, body: _ops.MemorySuggestionsBody | None = None, /, **options: Any
+    ) -> _ops.MemorySuggestionsOutput:
+        """`memory.suggestions`."""
+        return cast(
+            "_ops.MemorySuggestionsOutput",
+            await self._agent.call("memory.suggestions", body, **options),
         )
 
     async def sweep_expired(
@@ -3431,6 +4238,15 @@ class NamespaceOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def apply_ontology(
+        self, body: _ops.NamespaceApplyOntologyBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceApplyOntologyOutput:
+        """`namespace.apply_ontology`."""
+        return cast(
+            "_ops.NamespaceApplyOntologyOutput",
+            await self._agent.call("namespace.apply_ontology", body, **options),
+        )
+
     async def audit(
         self, body: _ops.NamespaceAuditBody | None = None, /, **options: Any
     ) -> _ops.NamespaceAuditOutput:
@@ -3457,6 +4273,15 @@ class NamespaceOps:
             await self._agent.call("namespace.cancel_request", body, **options),
         )
 
+    async def confirm_ontology(
+        self, body: _ops.NamespaceConfirmOntologyBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceConfirmOntologyOutput:
+        """`namespace.confirm_ontology`."""
+        return cast(
+            "_ops.NamespaceConfirmOntologyOutput",
+            await self._agent.call("namespace.confirm_ontology", body, **options),
+        )
+
     async def delete(
         self, body: _ops.NamespaceDeleteBody | None = None, /, **options: Any
     ) -> _ops.NamespaceDeleteOutput:
@@ -3464,6 +4289,15 @@ class NamespaceOps:
         return cast(
             "_ops.NamespaceDeleteOutput",
             await self._agent.call("namespace.delete", body, **options),
+        )
+
+    async def export_ontology(
+        self, body: _ops.NamespaceExportOntologyBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceExportOntologyOutput:
+        """`namespace.export_ontology`."""
+        return cast(
+            "_ops.NamespaceExportOntologyOutput",
+            await self._agent.call("namespace.export_ontology", body, **options),
         )
 
     async def findings_history(
@@ -3552,6 +4386,15 @@ class NamespaceOps:
             "_ops.NamespaceListOutput", await self._agent.call("namespace.list", body, **options)
         )
 
+    async def list_accessible(
+        self, body: _ops.NamespaceListAccessibleBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceListAccessibleOutput:
+        """`namespace.list_accessible`."""
+        return cast(
+            "_ops.NamespaceListAccessibleOutput",
+            await self._agent.call("namespace.list_accessible", body, **options),
+        )
+
     async def list_categories(
         self, body: _ops.NamespaceListCategoriesBody | None = None, /, **options: Any
     ) -> _ops.NamespaceListCategoriesOutput:
@@ -3579,6 +4422,15 @@ class NamespaceOps:
             await self._agent.call("namespace.list_ontology", body, **options),
         )
 
+    async def list_ontology_starters(
+        self, body: _ops.NamespaceListOntologyStartersBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceListOntologyStartersOutput:
+        """`namespace.list_ontology_starters`."""
+        return cast(
+            "_ops.NamespaceListOntologyStartersOutput",
+            await self._agent.call("namespace.list_ontology_starters", body, **options),
+        )
+
     async def mark_seen(
         self, body: _ops.NamespaceMarkSeenBody | None = None, /, **options: Any
     ) -> _ops.NamespaceMarkSeenOutput:
@@ -3586,6 +4438,24 @@ class NamespaceOps:
         return cast(
             "_ops.NamespaceMarkSeenOutput",
             await self._agent.call("namespace.mark_seen", body, **options),
+        )
+
+    async def ontology_verbs(
+        self, body: _ops.NamespaceOntologyVerbsBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceOntologyVerbsOutput:
+        """`namespace.ontology_verbs`."""
+        return cast(
+            "_ops.NamespaceOntologyVerbsOutput",
+            await self._agent.call("namespace.ontology_verbs", body, **options),
+        )
+
+    async def plan_ontology(
+        self, body: _ops.NamespacePlanOntologyBody | None = None, /, **options: Any
+    ) -> _ops.NamespacePlanOntologyOutput:
+        """`namespace.plan_ontology`."""
+        return cast(
+            "_ops.NamespacePlanOntologyOutput",
+            await self._agent.call("namespace.plan_ontology", body, **options),
         )
 
     async def register(
@@ -3615,6 +4485,15 @@ class NamespaceOps:
             await self._agent.call("namespace.register_ontology", body, **options),
         )
 
+    async def remove_category(
+        self, body: _ops.NamespaceRemoveCategoryBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceRemoveCategoryOutput:
+        """`namespace.remove_category`."""
+        return cast(
+            "_ops.NamespaceRemoveCategoryOutput",
+            await self._agent.call("namespace.remove_category", body, **options),
+        )
+
     async def restore(
         self, body: _ops.NamespaceRestoreBody | None = None, /, **options: Any
     ) -> _ops.NamespaceRestoreOutput:
@@ -3642,6 +4521,15 @@ class NamespaceOps:
             await self._agent.call("namespace.search_categories", body, **options),
         )
 
+    async def set_inherited_ontology(
+        self, body: _ops.NamespaceSetInheritedOntologyBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceSetInheritedOntologyOutput:
+        """`namespace.set_inherited_ontology`."""
+        return cast(
+            "_ops.NamespaceSetInheritedOntologyOutput",
+            await self._agent.call("namespace.set_inherited_ontology", body, **options),
+        )
+
     async def snapshot(
         self, body: _ops.NamespaceSnapshotBody | None = None, /, **options: Any
     ) -> _ops.NamespaceSnapshotOutput:
@@ -3667,6 +4555,15 @@ class NamespaceOps:
         return cast(
             "_ops.NamespaceTaxonomyOutput",
             await self._agent.call("namespace.taxonomy", body, **options),
+        )
+
+    async def try_ontology(
+        self, body: _ops.NamespaceTryOntologyBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceTryOntologyOutput:
+        """`namespace.try_ontology`."""
+        return cast(
+            "_ops.NamespaceTryOntologyOutput",
+            await self._agent.call("namespace.try_ontology", body, **options),
         )
 
     async def tune(
@@ -3801,15 +4698,42 @@ class OrgOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def admin_add(
+        self, body: _ops.OrgAdminChangeBody | None = None, /, **options: Any
+    ) -> _ops.OrgAdminChangeOutput:
+        """`org.admin.add`."""
+        return cast(
+            "_ops.OrgAdminChangeOutput", await self._agent.call("org.admin.add", body, **options)
+        )
+
+    async def admin_remove(
+        self, body: _ops.OrgAdminChangeBody | None = None, /, **options: Any
+    ) -> _ops.OrgAdminChangeOutput:
+        """`org.admin.remove`."""
+        return cast(
+            "_ops.OrgAdminChangeOutput", await self._agent.call("org.admin.remove", body, **options)
+        )
+
+    async def apply_ontology(
+        self, body: _ops.OrgApplyOntologyBody | None = None, /, **options: Any
+    ) -> _ops.OrgApplyOntologyOutput:
+        """`org.apply_ontology`."""
+        return cast(
+            "_ops.OrgApplyOntologyOutput",
+            await self._agent.call("org.apply_ontology", body, **options),
+        )
+
     async def create(
         self, body: _ops.OrgCreateBody | None = None, /, **options: Any
     ) -> _ops.OrgClaimed:
         """`org.create`."""
         return cast("_ops.OrgClaimed", await self._agent.call("org.create", body, **options))
 
-    async def delete(self, body: _ops.OrgDeleteBody | None = None, /, **options: Any) -> _ops.Org:
+    async def delete(
+        self, body: _ops.OrgDeleteBody | None = None, /, **options: Any
+    ) -> _ops.OrgDeleteOutput:
         """`org.delete`."""
-        return cast("_ops.Org", await self._agent.call("org.delete", body, **options))
+        return cast("_ops.OrgDeleteOutput", await self._agent.call("org.delete", body, **options))
 
     async def domain_add(
         self, body: _ops.OrgDomainAddBody | None = None, /, **options: Any
@@ -3845,9 +4769,38 @@ class OrgOps:
             await self._agent.call("org.domain.verify", body, **options),
         )
 
-    async def get(self, body: _ops.OrgGetBody | None = None, /, **options: Any) -> _ops.Org:
+    async def embedding_endpoint(
+        self, body: _ops.OrgEmbeddingEndpointBody | None = None, /, **options: Any
+    ) -> _ops.OrgEmbeddingEndpointOutput:
+        """`org.embedding_endpoint`."""
+        return cast(
+            "_ops.OrgEmbeddingEndpointOutput",
+            await self._agent.call("org.embedding_endpoint", body, **options),
+        )
+
+    async def export_ontology(
+        self, body: _ops.OrgExportOntologyBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceExportOntologyOutput:
+        """`org.export_ontology`."""
+        return cast(
+            "_ops.NamespaceExportOntologyOutput",
+            await self._agent.call("org.export_ontology", body, **options),
+        )
+
+    async def get(
+        self, body: _ops.OrgGetBody | None = None, /, **options: Any
+    ) -> _ops.OrgGetOutput:
         """`org.get`."""
-        return cast("_ops.Org", await self._agent.call("org.get", body, **options))
+        return cast("_ops.OrgGetOutput", await self._agent.call("org.get", body, **options))
+
+    async def identity_source(
+        self, body: _ops.OrgIdentitySourceBody | None = None, /, **options: Any
+    ) -> _ops.OrgIdentitySourceOutput:
+        """`org.identity_source`."""
+        return cast(
+            "_ops.OrgIdentitySourceOutput",
+            await self._agent.call("org.identity_source", body, **options),
+        )
 
     async def issuers_delete(
         self, body: _ops.OrgIssuersDeleteBody | None = None, /, **options: Any
@@ -3880,12 +4833,73 @@ class OrgOps:
         """`org.list`."""
         return cast("_ops.OrgListOutput", await self._agent.call("org.list", body, **options))
 
+    async def list_ontology(
+        self, body: _ops.OrgListOntologyBody | None = None, /, **options: Any
+    ) -> _ops.OrgListOntologyOutput:
+        """`org.list_ontology`."""
+        return cast(
+            "_ops.OrgListOntologyOutput",
+            await self._agent.call("org.list_ontology", body, **options),
+        )
+
     async def model_calls(
         self, body: _ops.OrgModelCallsBody | None = None, /, **options: Any
     ) -> _ops.OrgModelCallsOutput:
         """`org.model_calls`."""
         return cast(
             "_ops.OrgModelCallsOutput", await self._agent.call("org.model_calls", body, **options)
+        )
+
+    async def owner_get(
+        self, body: _ops.OrgOwnerGetBody | None = None, /, **options: Any
+    ) -> _ops.OrgOwnerGetOutput:
+        """`org.owner.get`."""
+        return cast(
+            "_ops.OrgOwnerGetOutput", await self._agent.call("org.owner.get", body, **options)
+        )
+
+    async def owner_set(
+        self, body: _ops.OrgOwnerSetBody | None = None, /, **options: Any
+    ) -> _ops.OrgOwnerSetOutput:
+        """`org.owner.set`."""
+        return cast(
+            "_ops.OrgOwnerSetOutput", await self._agent.call("org.owner.set", body, **options)
+        )
+
+    async def plan_ontology(
+        self, body: _ops.OrgPlanOntologyBody | None = None, /, **options: Any
+    ) -> _ops.OrgPlanOntologyOutput:
+        """`org.plan_ontology`."""
+        return cast(
+            "_ops.OrgPlanOntologyOutput",
+            await self._agent.call("org.plan_ontology", body, **options),
+        )
+
+    async def platform_grants(
+        self, body: _ops.OrgPlatformGrantsBody | None = None, /, **options: Any
+    ) -> _ops.OrgPlatformGrantsOutput:
+        """`org.platform_grants`."""
+        return cast(
+            "_ops.OrgPlatformGrantsOutput",
+            await self._agent.call("org.platform_grants", body, **options),
+        )
+
+    async def public_grants(
+        self, body: _ops.OrgPublicGrantsBody | None = None, /, **options: Any
+    ) -> _ops.OrgPublicGrantsOutput:
+        """`org.public_grants`."""
+        return cast(
+            "_ops.OrgPublicGrantsOutput",
+            await self._agent.call("org.public_grants", body, **options),
+        )
+
+    async def register_ontology(
+        self, body: _ops.OrgRegisterOntologyBody | None = None, /, **options: Any
+    ) -> _ops.OrgRegisterOntologyOutput:
+        """`org.register_ontology`."""
+        return cast(
+            "_ops.OrgRegisterOntologyOutput",
+            await self._agent.call("org.register_ontology", body, **options),
         )
 
     async def retention(
@@ -3896,6 +4910,49 @@ class OrgOps:
             "_ops.OrgRetentionOutput", await self._agent.call("org.retention", body, **options)
         )
 
+    async def scim_issue(
+        self, body: _ops.OrgScimIssueBody | None = None, /, **options: Any
+    ) -> _ops.OrgScimIssueOutput:
+        """`org.scim.issue`."""
+        return cast(
+            "_ops.OrgScimIssueOutput", await self._agent.call("org.scim.issue", body, **options)
+        )
+
+    async def scim_revoke(
+        self, body: _ops.OrgScimRevokeBody | None = None, /, **options: Any
+    ) -> _ops.OrgScimRevokeOutput:
+        """`org.scim.revoke`."""
+        return cast(
+            "_ops.OrgScimRevokeOutput", await self._agent.call("org.scim.revoke", body, **options)
+        )
+
+    async def set_embedding_endpoint(
+        self, body: _ops.OrgSetEmbeddingEndpointBody | None = None, /, **options: Any
+    ) -> _ops.OrgEmbeddingEndpointOutput:
+        """`org.set_embedding_endpoint`."""
+        return cast(
+            "_ops.OrgEmbeddingEndpointOutput",
+            await self._agent.call("org.set_embedding_endpoint", body, **options),
+        )
+
+    async def set_identity_source(
+        self, body: _ops.OrgSetIdentitySourceBody | None = None, /, **options: Any
+    ) -> _ops.OrgIdentitySourceOutput:
+        """`org.set_identity_source`."""
+        return cast(
+            "_ops.OrgIdentitySourceOutput",
+            await self._agent.call("org.set_identity_source", body, **options),
+        )
+
+    async def set_inherited_ontology(
+        self, body: _ops.OrgSetInheritedOntologyBody | None = None, /, **options: Any
+    ) -> _ops.OrgSetInheritedOntologyOutput:
+        """`org.set_inherited_ontology`."""
+        return cast(
+            "_ops.OrgSetInheritedOntologyOutput",
+            await self._agent.call("org.set_inherited_ontology", body, **options),
+        )
+
     async def set_model_calls(
         self, body: _ops.OrgSetModelCallsBody | None = None, /, **options: Any
     ) -> _ops.OrgModelCallsOutput:
@@ -3903,6 +4960,15 @@ class OrgOps:
         return cast(
             "_ops.OrgModelCallsOutput",
             await self._agent.call("org.set_model_calls", body, **options),
+        )
+
+    async def set_public_grants(
+        self, body: _ops.OrgSetPublicGrantsBody | None = None, /, **options: Any
+    ) -> _ops.OrgPublicGrantsOutput:
+        """`org.set_public_grants`."""
+        return cast(
+            "_ops.OrgPublicGrantsOutput",
+            await self._agent.call("org.set_public_grants", body, **options),
         )
 
     async def set_retention(
@@ -3938,6 +5004,50 @@ class OrgOps:
     ) -> _ops.OrgClaimed:
         """`org.update`."""
         return cast("_ops.OrgClaimed", await self._agent.call("org.update", body, **options))
+
+
+class PersonOps:
+    """The `person.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def alias_add(
+        self, body: _ops.PersonAliasAddBody | None = None, /, **options: Any
+    ) -> _ops.PersonAliasAddOutput:
+        """`person.alias_add`."""
+        return cast(
+            "_ops.PersonAliasAddOutput", await self._agent.call("person.alias_add", body, **options)
+        )
+
+    async def alias_confirm(
+        self, body: _ops.PersonAliasConfirmBody | None = None, /, **options: Any
+    ) -> _ops.PersonAliasConfirmOutput:
+        """`person.alias_confirm`."""
+        return cast(
+            "_ops.PersonAliasConfirmOutput",
+            await self._agent.call("person.alias_confirm", body, **options),
+        )
+
+    async def alias_remove(
+        self, body: _ops.PersonAliasRemoveBody | None = None, /, **options: Any
+    ) -> _ops.PersonAliasRemoveOutput:
+        """`person.alias_remove`."""
+        return cast(
+            "_ops.PersonAliasRemoveOutput",
+            await self._agent.call("person.alias_remove", body, **options),
+        )
+
+    async def remove(
+        self, body: _ops.PersonRemoveBody | None = None, /, **options: Any
+    ) -> _ops.PersonRemoveOutput:
+        """`person.remove`."""
+        return cast(
+            "_ops.PersonRemoveOutput", await self._agent.call("person.remove", body, **options)
+        )
 
 
 class PolicyOps:
@@ -4135,7 +5245,7 @@ class ProfileSchemaOps:
         self._agent = agent
 
     async def clear(
-        self, body: _ops.ProfileSchemaBody | None = None, /, **options: Any
+        self, body: _ops.ProfileSchemaClearBody | None = None, /, **options: Any
     ) -> _ops.ProfileSchemaOutput:
         """`profile_schema.clear`."""
         return cast(
@@ -4144,7 +5254,7 @@ class ProfileSchemaOps:
         )
 
     async def get(
-        self, body: _ops.ProfileSchemaBody | None = None, /, **options: Any
+        self, body: _ops.ProfileSchemaGetBody | None = None, /, **options: Any
     ) -> _ops.ProfileSchemaOutput:
         """`profile_schema.get`."""
         return cast(
@@ -4185,6 +5295,25 @@ class QuestionOps:
         """`question.ask`."""
         return cast(
             "_ops.QuestionAskOutput", await self._agent.call("question.ask", body, **options)
+        )
+
+
+class RequirementOps:
+    """The `requirement.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def record(
+        self, body: _ops.RequirementRecordBody | None = None, /, **options: Any
+    ) -> _ops.RequirementRecordOutput:
+        """`requirement.record`."""
+        return cast(
+            "_ops.RequirementRecordOutput",
+            await self._agent.call("requirement.record", body, **options),
         )
 
 
@@ -4312,6 +5441,15 @@ class SessionOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def brief_close(
+        self, body: _ops.SessionBriefCloseBody | None = None, /, **options: Any
+    ) -> _ops.SessionBriefCloseOutput:
+        """`session.brief_close`."""
+        return cast(
+            "_ops.SessionBriefCloseOutput",
+            await self._agent.call("session.brief_close", body, **options),
+        )
+
     async def brief_delete(
         self, body: _ops.SessionBriefDeleteBody | None = None, /, **options: Any
     ) -> _ops.SessionBriefDeleteOutput:
@@ -4346,6 +5484,22 @@ class SessionOps:
         return cast(
             "_ops.SessionBriefSaveOutput",
             await self._agent.call("session.brief_save", body, **options),
+        )
+
+    async def list(
+        self, body: _ops.SessionListBody | None = None, /, **options: Any
+    ) -> _ops.SessionListOutput:
+        """`session.list`."""
+        return cast(
+            "_ops.SessionListOutput", await self._agent.call("session.list", body, **options)
+        )
+
+    async def receipt(
+        self, body: _ops.SessionReceiptBody | None = None, /, **options: Any
+    ) -> _ops.SessionReceiptOutput:
+        """`session.receipt`."""
+        return cast(
+            "_ops.SessionReceiptOutput", await self._agent.call("session.receipt", body, **options)
         )
 
 
@@ -4397,6 +5551,14 @@ class SkillOps:
     ) -> _ops.SkillListOutput:
         """`skill.list`."""
         return cast("_ops.SkillListOutput", await self._agent.call("skill.list", body, **options))
+
+    async def review(
+        self, body: _ops.SkillReviewBody | None = None, /, **options: Any
+    ) -> _ops.SkillReviewOutput:
+        """`skill.review`."""
+        return cast(
+            "_ops.SkillReviewOutput", await self._agent.call("skill.review", body, **options)
+        )
 
     async def save(
         self, body: _ops.SkillSaveBody | None = None, /, **options: Any
@@ -4598,7 +5760,7 @@ class TaskOps:
         )
 
     async def wont_do(
-        self, body: _ops.TaskReasonBody | None = None, /, **options: Any
+        self, body: _ops.TaskWontDoBody | None = None, /, **options: Any
     ) -> _ops.TaskOutput:
         """`task.wont_do`."""
         return cast("_ops.TaskOutput", await self._agent.call("task.wont_do", body, **options))
@@ -4750,6 +5912,15 @@ class TrackerOps:
             await self._agent.call("tracker.source.rotate", body, **options),
         )
 
+    async def source_set_audience(
+        self, body: _ops.TrackerSourceSetAudienceBody | None = None, /, **options: Any
+    ) -> _ops.TrackerSourceSetAudienceOutput:
+        """`tracker.source.set_audience`."""
+        return cast(
+            "_ops.TrackerSourceSetAudienceOutput",
+            await self._agent.call("tracker.source.set_audience", body, **options),
+        )
+
     async def source_set_mapping(
         self, body: _ops.TrackerSourceSetMappingBody | None = None, /, **options: Any
     ) -> _ops.TrackerSourceSetMappingOutput:
@@ -4856,11 +6027,20 @@ class WorkingMemoryOps:
 
     async def append(
         self, body: _ops.WorkingMemoryAppendBody | None = None, /, **options: Any
-    ) -> _ops.WorkingMemoryMutationOutput:
+    ) -> _ops.WorkingMemoryAppendOutput:
         """`working_memory.append`."""
         return cast(
-            "_ops.WorkingMemoryMutationOutput",
+            "_ops.WorkingMemoryAppendOutput",
             await self._agent.call("working_memory.append", body, **options),
+        )
+
+    async def compact(
+        self, body: _ops.WorkingMemoryCompactBody | None = None, /, **options: Any
+    ) -> _ops.WorkingMemoryCompactOutput:
+        """`working_memory.compact`."""
+        return cast(
+            "_ops.WorkingMemoryCompactOutput",
+            await self._agent.call("working_memory.compact", body, **options),
         )
 
     async def delete(
@@ -4909,57 +6089,138 @@ class WorkingMemoryOps:
         )
 
 
+_GROUPS: dict[str, Any] = {
+    "admin": AdminOps,
+    "agents": AgentsOps,
+    "assistant": AssistantOps,
+    "audit": AuditOps,
+    "blacklist": BlacklistOps,
+    "calibration": CalibrationOps,
+    "code": CodeOps,
+    "collection": CollectionOps,
+    "compliance": ComplianceOps,
+    "conflicts": ConflictsOps,
+    "connection": ConnectionOps,
+    "consolidations": ConsolidationsOps,
+    "content": ContentOps,
+    "context": ContextOps,
+    "conversation": ConversationOps,
+    "cost": CostOps,
+    "credentials": CredentialsOps,
+    "curator": CuratorOps,
+    "decision": DecisionOps,
+    "delegation": DelegationOps,
+    "deployment": DeploymentOps,
+    "entity": EntityOps,
+    "erasure": ErasureOps,
+    "experiment": ExperimentOps,
+    "extraction_policy": ExtractionPolicyOps,
+    "facts": FactsOps,
+    "governance": GovernanceOps,
+    "grants": GrantsOps,
+    "help": HelpOps,
+    "hypothesis": HypothesisOps,
+    "identity": IdentityOps,
+    "inbox": InboxOps,
+    "insights": InsightsOps,
+    "instance": InstanceOps,
+    "knowledge": KnowledgeOps,
+    "learnings": LearningsOps,
+    "live": LiveOps,
+    "memory": MemoryOps,
+    "memory_schema": MemorySchemaOps,
+    "mentor": MentorOps,
+    "namespace": NamespaceOps,
+    "observe": ObserveOps,
+    "ops": OpsOps,
+    "org": OrgOps,
+    "person": PersonOps,
+    "policy": PolicyOps,
+    "procedure": ProcedureOps,
+    "profile": ProfileOps,
+    "profile_schema": ProfileSchemaOps,
+    "question": QuestionOps,
+    "requirement": RequirementOps,
+    "run": RunOps,
+    "search": SearchOps,
+    "session": SessionOps,
+    "skill": SkillOps,
+    "stewardship": StewardshipOps,
+    "task": TaskOps,
+    "tracker": TrackerOps,
+    "ui": UiOps,
+    "usage": UsageOps,
+    "webhook": WebhookOps,
+    "working_memory": WorkingMemoryOps,
+}
+
+
 class OpsClient:
     """Every served operation as a method: `agent.client.<group>.<method>(...)`."""
 
+    admin: AdminOps
+    agents: AgentsOps
+    assistant: AssistantOps
+    audit: AuditOps
+    blacklist: BlacklistOps
+    calibration: CalibrationOps
+    code: CodeOps
+    collection: CollectionOps
+    compliance: ComplianceOps
+    conflicts: ConflictsOps
+    connection: ConnectionOps
+    consolidations: ConsolidationsOps
+    content: ContentOps
+    context: ContextOps
+    conversation: ConversationOps
+    cost: CostOps
+    credentials: CredentialsOps
+    curator: CuratorOps
+    decision: DecisionOps
+    delegation: DelegationOps
+    deployment: DeploymentOps
+    entity: EntityOps
+    erasure: ErasureOps
+    experiment: ExperimentOps
+    extraction_policy: ExtractionPolicyOps
+    facts: FactsOps
+    governance: GovernanceOps
+    grants: GrantsOps
+    help: HelpOps
+    hypothesis: HypothesisOps
+    identity: IdentityOps
+    inbox: InboxOps
+    insights: InsightsOps
+    instance: InstanceOps
+    knowledge: KnowledgeOps
+    learnings: LearningsOps
+    live: LiveOps
+    memory: MemoryOps
+    memory_schema: MemorySchemaOps
+    mentor: MentorOps
+    namespace: NamespaceOps
+    observe: ObserveOps
+    ops: OpsOps
+    org: OrgOps
+    person: PersonOps
+    policy: PolicyOps
+    procedure: ProcedureOps
+    profile: ProfileOps
+    profile_schema: ProfileSchemaOps
+    question: QuestionOps
+    requirement: RequirementOps
+    run: RunOps
+    search: SearchOps
+    session: SessionOps
+    skill: SkillOps
+    stewardship: StewardshipOps
+    task: TaskOps
+    tracker: TrackerOps
+    ui: UiOps
+    usage: UsageOps
+    webhook: WebhookOps
+    working_memory: WorkingMemoryOps
+
     def __init__(self, agent: Agent) -> None:
-        self.admin: AdminOps = AdminOps(agent)
-        self.agents: AgentsOps = AgentsOps(agent)
-        self.assistant: AssistantOps = AssistantOps(agent)
-        self.audit: AuditOps = AuditOps(agent)
-        self.blacklist: BlacklistOps = BlacklistOps(agent)
-        self.calibration: CalibrationOps = CalibrationOps(agent)
-        self.code: CodeOps = CodeOps(agent)
-        self.collection: CollectionOps = CollectionOps(agent)
-        self.conflicts: ConflictsOps = ConflictsOps(agent)
-        self.connection: ConnectionOps = ConnectionOps(agent)
-        self.consolidations: ConsolidationsOps = ConsolidationsOps(agent)
-        self.context: ContextOps = ContextOps(agent)
-        self.conversation: ConversationOps = ConversationOps(agent)
-        self.cost: CostOps = CostOps(agent)
-        self.curator: CuratorOps = CuratorOps(agent)
-        self.decision: DecisionOps = DecisionOps(agent)
-        self.entity: EntityOps = EntityOps(agent)
-        self.erasure: ErasureOps = ErasureOps(agent)
-        self.extraction_policy: ExtractionPolicyOps = ExtractionPolicyOps(agent)
-        self.facts: FactsOps = FactsOps(agent)
-        self.grants: GrantsOps = GrantsOps(agent)
-        self.help: HelpOps = HelpOps(agent)
-        self.inbox: InboxOps = InboxOps(agent)
-        self.insights: InsightsOps = InsightsOps(agent)
-        self.instance: InstanceOps = InstanceOps(agent)
-        self.knowledge: KnowledgeOps = KnowledgeOps(agent)
-        self.learnings: LearningsOps = LearningsOps(agent)
-        self.memory: MemoryOps = MemoryOps(agent)
-        self.memory_schema: MemorySchemaOps = MemorySchemaOps(agent)
-        self.mentor: MentorOps = MentorOps(agent)
-        self.namespace: NamespaceOps = NamespaceOps(agent)
-        self.observe: ObserveOps = ObserveOps(agent)
-        self.ops: OpsOps = OpsOps(agent)
-        self.org: OrgOps = OrgOps(agent)
-        self.policy: PolicyOps = PolicyOps(agent)
-        self.procedure: ProcedureOps = ProcedureOps(agent)
-        self.profile: ProfileOps = ProfileOps(agent)
-        self.profile_schema: ProfileSchemaOps = ProfileSchemaOps(agent)
-        self.question: QuestionOps = QuestionOps(agent)
-        self.run: RunOps = RunOps(agent)
-        self.search: SearchOps = SearchOps(agent)
-        self.session: SessionOps = SessionOps(agent)
-        self.skill: SkillOps = SkillOps(agent)
-        self.stewardship: StewardshipOps = StewardshipOps(agent)
-        self.task: TaskOps = TaskOps(agent)
-        self.tracker: TrackerOps = TrackerOps(agent)
-        self.ui: UiOps = UiOps(agent)
-        self.usage: UsageOps = UsageOps(agent)
-        self.webhook: WebhookOps = WebhookOps(agent)
-        self.working_memory: WorkingMemoryOps = WorkingMemoryOps(agent)
+        for name, group in _GROUPS.items():
+            setattr(self, name, group(agent))

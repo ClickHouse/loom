@@ -1,14 +1,18 @@
 """The ops plane's statements: the deployment self-checks' reads of
-`system.parts` / `system.part_log`, the parts an out-of-band build has not
-reached yet, the pending embedding stubs, the op mix over `agent_events`, and
-ops.incidents' ClickHouse ping."""
+`system.parts` / `system.part_log`, the deployment's size against its capacity
+class, the parts an out-of-band build has not reached yet, the pending embedding
+stubs, the op mix over `agent_events`, and ops.incidents' ClickHouse ping."""
 
 from __future__ import annotations
 
 from typing import Any
 
+from server.core import capacity_class, pg_registry
+from server.core.ch_names import database
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema import build_check
+from server.core.vectors.index.classes import sized_tables
+from server.observability.consumer import INSPECTOR_CONSUMERS
 from server.observability.store.event_reads import MASKED_EVENTS
 
 # not a setting: the op whose own polls a request share must not count, since a client
@@ -38,6 +42,22 @@ async def active_parts_by_table(*, ch: _CHClient | None = None) -> list[dict[str
             """
         )
     )
+
+
+async def capacity_class_reading(*, ch: _CHClient | None = None) -> capacity_class.Observed:
+    """The deployment's vector rows, document rows and namespaces, from part metadata and
+    the namespaces table (`capacity_class.READING_SQL`): no tenant row's content is read.
+    Under the Postgres authority the active namespaces of an org owing the registry a
+    delivery come from the head."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"loom_db": database(), "vector_tables": list(sized_tables())}
+    # An org owing a delivery is counted from the head: read as an undeclared mirror read,
+    # the count would wait on every org's deliveries and fail the check when one stays owed.
+    with pg_registry.patching(("active",), "active") as registry:
+        source = await registry.source(params)
+        sql = capacity_class.READING_SQL.replace("loom.namespaces FINAL", source)
+        row = await ch.query_one(f"SELECT {sql}", params=params)
+    return capacity_class.parse_reading(row or {})
 
 
 async def failed_merges_15m(*, ch: _CHClient | None = None) -> list[dict[str, Any]]:
@@ -89,9 +109,15 @@ async def memory_op_counts(
     org: str, namespace: str | None, window_days: int, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """Successful memory-plane operations per name over the window (at most 200),
-    each with up to 50 of the agents that called it."""
+    each with up to 50 of the agents that called it. The inspectors' calls
+    (`INSPECTOR_CONSUMERS`: the dashboard, Ask AI, the command line's inspection commands)
+    look at memory on a person's behalf and are not an agent's use of it."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "days": int(window_days)}
+    params: dict[str, Any] = {
+        "org": org,
+        "days": int(window_days),
+        "inspectors": list(INSPECTOR_CONSUMERS),
+    }
     ns_filter = ""
     if namespace:
         ns_filter = "AND namespace = {ns:String}"
@@ -105,6 +131,7 @@ async def memory_op_counts(
           {ns_filter}
           AND ts > now() - INTERVAL {{days:UInt16}} DAY
           AND success
+          AND consumer NOT IN {{inspectors:Array(String)}}
           AND (operation LIKE 'memory.%' OR operation LIKE 'working_memory.%'
                OR operation LIKE 'context.%' OR operation LIKE 'facts.%')
         GROUP BY operation

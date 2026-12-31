@@ -1,13 +1,22 @@
-"""MCP keeps index status brief and shares code search's deployment defaults."""
+"""MCP keeps index status brief, shares code search's deployment defaults and answers a save
+with its verdict."""
 
 from __future__ import annotations
 
+import asyncio
+import json
 from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
+from pydantic import BaseModel
 
 from server.code.api.models_status import CodeIndexStatusInput
+from server.operations.toolsets import MCP_TOOLSETS
 from server.transport.mcp_defaults import mcp_default_arguments
+from server.transport.mcp_schemas import SCHEMA_PROFILES
+from tests.unit.mcp_listing import listed_tools
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -110,3 +119,57 @@ def test_coding_symbol_metadata_omits_example_source_unless_requested() -> None:
 def test_the_mcp_validator_applies_the_defaults() -> None:
     src = (ROOT / "server/transport/mcp_call.py").read_text()
     assert "mcp_default_arguments(op.name, arguments, toolset=toolset)" in src
+
+
+@pytest.mark.parametrize(("sent", "waits"), [({}, True), ({"wait_for_verdict": False}, False)])
+def test_a_save_over_mcp_waits_for_its_verdict_unless_the_call_declines(
+    sent: dict[str, bool], waits: bool
+) -> None:
+    """A model reads the reply of its save and not the row it lands on later. HTTP keeps the
+    answer that does not wait."""
+    from server.memory.api.models_crud import MemorySetInput
+    from server.operations.registry import ALL_OPERATIONS
+    from server.transport.mcp_call import _validated_input
+
+    op = next(op for op in ALL_OPERATIONS if op.name == "memory.set")
+    body = {"memory_key": "k", "value": "v", "agent": "a", "org": "o", "namespace": "n"}
+    result = _validated_input(1, op, body | sent, "")
+    assert isinstance(result, MemorySetInput) and result.wait_for_verdict is waits
+    assert MemorySetInput(**body).wait_for_verdict is False
+
+
+@pytest.mark.parametrize("toolset", MCP_TOOLSETS)
+def test_no_listing_spends_tokens_on_the_wait_of_a_save(toolset: str) -> None:
+    for profile in SCHEMA_PROFILES:
+        assert "wait_for_verdict" not in json.dumps(listed_tools(toolset, profile, code=True))
+
+
+def test_the_wait_of_a_save_is_not_part_of_what_its_idempotency_key_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A retry of one call is one request over either transport, and on a build that has no
+    such field; a call that asks for the wait is another."""
+    from server.core.idempotency import request_hash
+    from server.transport import gates, mcp_call
+
+    class Before(BaseModel):
+        memory_key: str = "k"
+
+    class Now(Before):
+        wait_for_verdict: bool = False
+
+    seen: list[tuple[str, ...]] = []
+
+    async def check(*_: Any, unset: tuple[str, ...], **__: Any) -> gates.Replay:
+        seen.append(unset)
+        return gates.Replay()
+
+    monkeypatch.setattr(gates, "idempotency_check", check)
+    for arguments in ({}, {"wait_for_verdict": True}):
+        call = MagicMock(arguments=arguments, toolset="core", stamped_run="")
+        call.op.name = "memory.set"
+        asyncio.run(mcp_call._idempotency_gate(call, "memory_set", "key"))
+    filled, asked = seen
+    before, waits = request_hash(Before()), Now(wait_for_verdict=True)
+    assert request_hash(Now()) == request_hash(waits, unset=filled) == before
+    assert request_hash(waits, unset=asked) != before

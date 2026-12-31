@@ -18,10 +18,28 @@ from server.code.app.index import ingest, ingest_chunks, ingest_edges, ingest_pa
 
 
 class _StubRepo:
+    """A repository with no live row: it answers every read `ingest_file` and
+    `tombstone_file` make with nothing and records the inserts."""
+
     def __init__(self) -> None:
         self.inserts: list[tuple[str, list[dict[str, Any]]]] = []
 
-    async def live_chunks_for_path(self, *_: Any) -> list[dict[str, Any]]:
+    async def live_chunks_for_path(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def live_call_guards_for_path(self, *_: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def live_call_misses_for_path(self, *_: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def live_facets_for_path(self, *_: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def live_contracts_for_path(self, *_: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def live_files_for_path(self, *_: Any) -> list[dict[str, Any]]:
         return []
 
     async def live_chunk_index_for_path(self, *_: Any) -> list[dict[str, Any]]:
@@ -38,6 +56,12 @@ class _StubRepo:
 
     async def name_candidates(self, *_: Any) -> dict[str, Any]:
         return {}
+
+    async def file_rows_for_paths(self, *_: Any, **__: Any) -> dict[str, Any]:
+        return {}
+
+    async def live_registrations_for_path(self, *_: Any) -> list[dict[str, Any]]:
+        return []
 
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         self.inserts.append((table, rows))
@@ -162,12 +186,11 @@ async def test_success_leaves_index_error_empty() -> None:
     assert file_row["index_error"] == ""
 
 
-def test_clip_for_embedding_bounds_and_marks() -> None:
+async def test_clip_for_embedding_bounds_and_marks() -> None:
     from server.code.app.index.embed_text import EMBED_MAX_CHARS, clip_for_embedding
 
-    assert clip_for_embedding("short") == "short"
-    big = "x" * (EMBED_MAX_CHARS * 3)
-    out = clip_for_embedding(big)
+    short, out = await clip_for_embedding(["short", "x" * (EMBED_MAX_CHARS * 3)], None)
+    assert short == "short"
     assert len(out) == EMBED_MAX_CHARS and out.endswith("[truncated for embedding]")
 
 
@@ -175,7 +198,7 @@ def test_clip_for_embedding_bounds_and_marks() -> None:
 async def test_oversize_file_is_recorded_not_chunked(monkeypatch: pytest.MonkeyPatch) -> None:
     """A 14 MB JSON fixture produced one chunk with a 14 MB embedding input, a
     provider 400 and eight recovery retries. Above the cap the file row records
-    why and nothing else is written."""
+    why and nothing else is written (a file never indexed has no row to retire)."""
     from server.settings import settings
 
     monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 100)
@@ -191,7 +214,7 @@ async def test_oversize_file_is_recorded_not_chunked(monkeypatch: pytest.MonkeyP
         embedder=None,
     )
     assert stats.error.startswith("skipped: 502 bytes > code_ingest_max_file_bytes")
-    assert [t for t, _ in repo.inserts] == ["code_files"]
+    assert [t for t, rows in repo.inserts if rows] == ["code_files"]
     (row,) = repo.file_rows()
     assert row["index_error"] == stats.error and row["chunk_count"] == 0
 
@@ -245,20 +268,27 @@ async def test_embedding_input_is_clipped(monkeypatch: pytest.MonkeyPatch) -> No
     assert seen and max(seen) <= EMBED_MAX_CHARS
 
 
-def test_clip_for_embedding_uses_the_token_counter() -> None:
+async def test_clip_for_embedding_uses_the_embedders_token_count() -> None:
     from server.code.app.index.embed_text import clip_for_embedding
 
-    dense = "1234567890," * 1_500  # 16.5k chars; pretend 1.5 chars/token
-    out = clip_for_embedding(dense, count_tokens=lambda t: int(len(t) / 1.5), max_tokens=8_000)
+    class _Dense:
+        """Counts 1.5 characters a token, as number-dense SQL and JSON do."""
+
+        model_name, dim, max_input_tokens = "dense", 1, 8_000
+
+        def count_tokens(self, text: str) -> int:
+            return int(len(text) / 1.5)
+
+    dense = "1234567890," * 1_500  # 16.5k chars: past the limit, under the char cap
+    (out,) = await clip_for_embedding([dense], _Dense())  # type: ignore[arg-type]
     assert int(len(out) / 1.5) <= 8_000
     assert out.endswith("[truncated for embedding]")
-    # a counter that raises degrades to the char clip, never to an exception
-    assert clip_for_embedding("ok", count_tokens=lambda t: 1 // 0) == "ok"
 
 
 @pytest.mark.asyncio
 async def test_embed_shrinking_halves_on_provider_length_rejection() -> None:
     from server.embedding.documents import embed_shrinking
+    from server.llm.embedding_route import DEPLOYMENT_TEXT
 
     calls: list[int] = []
 
@@ -273,7 +303,7 @@ async def test_embed_shrinking_halves_on_provider_length_rejection() -> None:
                 )
             return [[1.0]]
 
-    assert await embed_shrinking(_E(), "z" * 20_000) == [1.0]
+    assert await embed_shrinking(_E(), "z" * 20_000, path="code", stored=DEPLOYMENT_TEXT) == [1.0]
     assert calls[0] == 20_000 and calls[-1] <= 3_000 and len(calls) <= 5
 
 
@@ -282,6 +312,7 @@ async def test_embed_shrinking_raises_a_rate_limit_that_names_tokens_without_shr
     import httpx
 
     from server.embedding.documents import embed_shrinking
+    from server.llm.embedding_route import DEPLOYMENT_TEXT
 
     calls: list[int] = []
     request = httpx.Request("POST", "https://api.openai.com/v1/embeddings")
@@ -298,20 +329,21 @@ async def test_embed_shrinking_raises_a_rate_limit_that_names_tokens_without_shr
             )
 
     with pytest.raises(httpx.HTTPStatusError):
-        await embed_shrinking(_E(), "z" * 20_000)
+        await embed_shrinking(_E(), "z" * 20_000, path="code", stored=DEPLOYMENT_TEXT)
     assert calls == [20_000]
 
 
 @pytest.mark.asyncio
 async def test_embed_shrinking_propagates_other_errors() -> None:
     from server.embedding.documents import embed_shrinking
+    from server.llm.embedding_route import DEPLOYMENT_TEXT
 
     class _E:
         async def embed_many(self, texts: list[str]) -> list[list[float]]:
             raise RuntimeError("401 Unauthorized")
 
     with pytest.raises(RuntimeError, match="401"):
-        await embed_shrinking(_E(), "z" * 20_000)
+        await embed_shrinking(_E(), "z" * 20_000, path="code", stored=DEPLOYMENT_TEXT)
 
 
 @pytest.mark.asyncio
@@ -341,3 +373,32 @@ async def test_deep_recursion_retries_once_under_a_deeper_limit_and_restores_it(
 
     with pytest.raises(ValueError):
         await ingest_edges._with_deep_recursion(_boom)
+
+
+@pytest.mark.asyncio
+async def test_the_chunk_seam_runs_chunks_and_facets_off_the_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    real = ingest.chunks_and_facets
+    loop_thread = threading.get_ident()
+    seen: list[bool] = []
+
+    def spy(
+        pf: Any,
+        path: str,
+        source: bytes,
+        max_chunk_chars: int,
+        py_layout: Any = None,
+        parse_error: str = "",
+    ) -> Any:
+        seen.append(threading.get_ident() == loop_thread)
+        return real(pf, path, source, max_chunk_chars, py_layout, parse_error)
+
+    monkeypatch.setattr(ingest, "chunks_and_facets", spy)
+    repo = _StubRepo()
+    stats = await _ingest(repo)
+    assert seen == [False]
+    assert not stats.error
+    assert any(t == "code_chunks" and rows for t, rows in repo.inserts)

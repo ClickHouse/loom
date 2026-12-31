@@ -29,13 +29,11 @@ from typing import Any
 CODEC_SETTING = "enable_quantized_codec"
 # Lets a general codec follow Quantized in one CODEC(...) (`entity_vectors`' LZ4).
 CHAIN_SETTING = "allow_suspicious_codecs"
-# Gated the codec on 26.7; only the provider rebuild still accepts it.
-EXPERIMENTAL_CODEC_SETTING = "allow_experimental_codecs"
 
 # Read before a coded statement is sent: a setting goes only where this user may turn it on.
 CODEC_SETTINGS_SQL = (
     "SELECT name, value, readonly, min, max, disallowed_values FROM system.settings "
-    f"WHERE name IN ('{CODEC_SETTING}', '{CHAIN_SETTING}', '{EXPERIMENTAL_CODEC_SETTING}')"
+    f"WHERE name IN ('{CODEC_SETTING}', '{CHAIN_SETTING}')"
 )
 _COLUMNS = ("name", "value", "readonly", "min", "max", "disallowed_values")
 _ON = ("1", "true")
@@ -133,13 +131,25 @@ CODED_TABLES: dict[str, tuple[tuple[str, ...], str | None]] = {
     "entity_vectors": (("entity_embedding",), "LZ4"),
     "session_summaries": (("summary_embedding",), None),
     "conversation_embeddings": (("embedding",), None),
-    "chunks": (("embedding",), None),
+    # the narrow copy of each chunk vector, which a codes-first scan reads
+    "chunk_ivf": (("embedding",), None),
+    # the narrow copies of the vectors of memory's `ivf` scopes
+    "memory_ivf": (("embedding",), None),
+    "memory_chunk_ivf": (("embedding",), None),
     "entity_summaries": (("summary_embedding",), None),
     "code_answers": (("question_embedding",), None),
     "categories": (("embedding",), None),
     "code_summaries": (("embedding",), None),
     "qa_item_embeddings": (("embedding",), None),
 }
+
+# Tables a fresh install creates plain that an install made before may hold coded: the
+# served model's writes meet the codec's width there until the table is rebuilt plain
+# (`scripts/ops/vector_codec_rebuild.py --plain`). Once every live replica runs migration
+# 441, a write to `chunks` stores the vector of an access mirror's and a derived shadow's
+# chunks alone, every other one being in `chunk_ivf`, and a coded column would store a
+# placeholder as large as a vector in its place.
+CODED_BEFORE: frozenset[str] = frozenset({"chunks"})
 
 _CREATE_RE = re.compile(r"CREATE TABLE(?: IF NOT EXISTS)?\s+(?:loom\.)?`?(\w+)`?", re.I)
 _ALTER_RE = re.compile(r"ALTER TABLE\s+(?:loom\.)?`?(\w+)`?", re.I)

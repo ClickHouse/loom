@@ -92,11 +92,15 @@ except that the overlap read takes a key's `summary` from its row seen last (`ar
 `last_seen`): the rows of two days or two principals never merge, and rows not yet merged
 come in no fixed order.
 
-`repo_id` is the 10-hex id a remote names (`repo_id_of` and `repo_tag` in
-`server/code/domain/index/remote.py`), the id the coding plugins compute from the
-`origin` remote. It exists whether or not the repository is in the code index; a run
-that names only `owner/name` or a code namespace gets the id the code registry holds for
-it (`server/tasks/app/repo_ref.py`, `resolve`), and a known id gets the registry's
+`repo_id` is the 10-hex id a remote names (`repo_id_of` and `reference_tag` in
+`server/code/domain/index/remote.py`): the id the coding plugins compute from the same
+remote, which they read when it has at most 1,024 characters.
+For a reference with a
+[repository identity](../features/code-index/repositories.md#how-loom-reads-a-repository-reference)
+it exists whether or not the repository is in the code index; a run that names only
+`owner/name` or a code namespace, or whose reference has no identity, gets the id the
+code registry holds for it (`server/tasks/app/repo_ref.py`, `resolve`), and a known id
+gets the registry's
 `owner/name`. Both come only from a repository whose trunk code namespace the writer may
 read (`readable_repo_namespace` in `server/code/app/repo_scope.py`): any other answers as
 one the registry does not hold, so a reference never confirms that a restricted
@@ -119,7 +123,12 @@ row an older build inserts carries them too. A bloom index on `q_run_id` serves 
 of one run's questions. A question's `kind`, `inbox`, `namespace` and brief are the same
 in every version of its row, since no op edits or moves a question, so the question reads
 filter them in `PREWHERE` under `FINAL` and filter `status` and `is_deleted`, which
-change, after it.
+change, after it. Under the Postgres authority a question is a row of Postgres
+`loom.tasks`, whose insert writes the same three columns from the brief as ClickHouse
+computes them (`question_columns` in `server/tasks/domain/questions.py`, Postgres
+migration `089_task_questions.sql`); partial indexes serve a run's questions, a
+namespace's open ones, and the open questions addressed to a person that `task.counts`
+counts apart from the caller's.
 
 ## Live state
 
@@ -150,8 +159,9 @@ Three writers write the row, each a whole row with every column:
   run's own person on an active run, writes the stored row with only `last_activity_at`
   moved, one version up (`touched`): a check is activity, not a live signal. From any
   other writer, a CI job's token among them, it writes no state row.
-- The close (`write_close_state`), called by `run.complete` and by the idle close of
-  `server/tasks/app/run.py` (`_complete`): the closed status, no open turn and no wait.
+- The close (`write_close_state`), called by a `run.complete` that closes the run and by
+  the idle close of `server/tasks/app/run.py` (`_complete`): the closed status, no open
+  turn and no wait. An agent's report on a run it does not end writes no state row.
   The idle close leaves a row written inside the idle window it judged the run in: a
   begin or a report that landed after the sweep read the run row keeps the run's state
   open. A failed write is noted (`run_state: close_unwritten`) and the close stands: by
@@ -680,7 +690,9 @@ left out and counted in `hidden`.
 any link read: a run's goal and decisions are not filtered by user, so a narrowed token
 reads no link and lists no run. It then requires the repository registry to have been
 read, takes the namespace's repository id and calls `linked_runs`; a failure, an unread
-registry included, is noted `<op>: runs_unread` and the answer serves without runs.
+registry included, is noted `<op>: runs_unread` and the answer serves without runs. A
+`code.review_brief` call does not reach it with the registry unread: it answers the
+registry's 503 before it holds a brief to list runs for.
 `code.history` (`server/code/app/symbol/history.py`) reads the runs of a page's pull
 requests once, at most five a pull request, with no checks or decisions: beside the
 review read for a path or symbol lookup, and after the number reads for `numbers`.
@@ -853,7 +865,7 @@ The record plane refuses a field its schema does not declare
 (`server/memory/domain/record_values.py`), and `record_fields` writes every
 `SCHEMA_FIELDS` name. `_write_decision` in `server/memory/app/decision.py`, the one
 record writer behind `decision.record` and `decision.outcome`, therefore calls
-`ensure_schema` first. A namespace with no `decision` schema registers it whole; an
+`ensure_kind_schema` (`server/memory/app/kind_records.py`) first. A namespace with no `decision` schema registers it whole; an
 active schema gains the fields it lacks through `add_schema_fields`
 (`server/memory/app/records.py`), which inserts optional field rows under the same
 `schema_id` and refuses a required or identity field, since a build that predates a
@@ -911,11 +923,15 @@ closes the task. The handlers are in `server/tasks/app/questions.py`, the pure r
   (`question.answer/<task id>`), reads the row again, records the decision (with
   `DecisionProvenance`: `answered_via` from `answer_via`, `addressed_to` from the brief,
   `question_id`) and only then writes the `done` version, so an acknowledged answer is
-  durable. The task's `outcome` keeps `ANSWER_OUTCOME_KEYS` alone: the choice and the
-  decision's key, namespace and record id, never the answer's text, note or answerer,
-  and the `done` version is written as `ANSWER_ACTOR`, so the answerer is named in the
-  decision alone. A replay of an ask's key found under the create claim is waited on
-  after the claim is released, so a concurrent ask of the key replays it too.
+  durable. A decision whose row's publication is pending under Postgres is committed with
+  its record, so the question closes on it and then answers `PUBLICATION_PENDING`. Under
+  Postgres a decision whose row was deleted while it was recorded answers 409
+  `PRECONDITION_FAILED`, pending or not, and leaves the question open. The task's `outcome`
+  keeps `ANSWER_OUTCOME_KEYS` alone: the choice and the decision's key, namespace and record
+  id, never the answer's text, note or answerer, and the `done` version is written as
+  `ANSWER_ACTOR`, so the answerer is named in the decision alone. A replay of an ask's key
+  found under the create claim is waited on after the claim is released, so a concurrent ask
+  of the key replays it too.
 - **Serving an answer.** Every answer to one question text in one namespace writes the
   same decision key, so a later answer supersedes the key's active record. `answer_view`
   therefore reads the record version the outcome names (`decision_versions`, active or
@@ -1304,7 +1320,8 @@ WHERE client IN ('claude-code', 'codex')
 
 The pull requests merged in the last 30 days that have a linked run, per repository; of
 those, the ones a link by branch name alone resolved, and the ones whose linked runs
-reported a check. `repo_name` is the repository's `owner/name`, as its runs reported it:
+reported a check. `repo_name` is the `owner/name` of the repository, as the links of its
+runs copied it:
 
 ```sql
 SELECT repo_id,
@@ -1412,17 +1429,20 @@ the four tables in each scope:
 - **Namespace:** every row of the namespace.
 - **User:** `CODE_CALLER` (`server/erasure/store/predicates.py`): the rows filed under the
   user id or whose `actor` is one of the user's spellings. A coding plugin's run carries
-  `user_id` `-`, so the `actor` arm is what finds a person's runs. The census predicates
-  bound it in time, so a person who keeps running agents still passes the residue
-  census: `RUN_STATE_CALLER_UP_TO` by `updated_at`, `RUN_ROW_CALLER_UP_TO` by the
-  `recorded_at` of a check or a link, and `RUN_INTENT_CALLER_UP_TO` by the `first_seen`
-  of an intent, since an intent row first seen after the step was written after it. A
-  link copies the run's person whoever reported it, so the person's user erasure reaches
-  every link but a trailer marker, which carries no person and is reached only when the
-  run is filed under their user id. A check a CI job reported on a person's run carries
-  the job's principal, so the person's user erasure reaches it only when the run is
-  filed under their user id. A coding plugin's run is filed under none: the erasure of
-  its session and of its namespace find such a check.
+  `user_id` `-`, so the `actor` arm is what finds a person's runs. The step then blanks
+  the texts of each line kept for the user on another run's live state, check or intent,
+  and clears the line (`KEPT_LINE`, [labels](labels.md#tasks-and-the-run-board)); the row
+  stays. The census predicates count both and bound them in time, so a person who keeps
+  running agents still passes the residue census: `RUN_STATE_CALLER_UP_TO` by
+  `updated_at`, `RUN_CHECK_CALLER_UP_TO` by the `recorded_at` of a check,
+  `RUN_ROW_CALLER_UP_TO` by that of a link, and `RUN_INTENT_CALLER_UP_TO` by the
+  `first_seen` of an intent, since an intent row first seen after the step was written
+  after it. A link copies the run's person whoever reported it, so the person's user
+  erasure reaches every link but a trailer marker, which carries no person and is reached
+  only when the run is filed under their user id. A check a CI job reported on a person's
+  run carries the job's principal, so the person's user erasure reaches it only when the
+  run is filed under their user id. A coding plugin's run is filed under none: the erasure
+  of its session and of its namespace find such a check.
 - **Session:** the rows of the session (`SESSION_TABLES` in
   `server/erasure/domain/scopes.py`).
 
@@ -1432,13 +1452,17 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
 A question is a task, which a namespace erasure deletes with its inbox. A user erasure's
 step `tasks.person_delete` (`delete_person_tasks_by_user`) deletes the tasks
 `PERSON_TASKS` matches: the reminders that name the user, and the questions addressed to
-one of the user's label spellings (`q_addressed_to`) or posted by one of the user's
-subjects (`from_subject`). A question's events carry no question text, and its outcome
-no answer text and no answerer, so the answerer needs no task predicate. The answer
-lives in the decision it recorded, a row of the namespace with `user_id` `-`: a
-namespace erasure removes it, and the answerer's user erasure does not, so the decision
-keeps the answer's text, its note and `decision_maker` naming the answerer. Erasing it
-by answerer would need a user predicate over decision records that no step has yet.
+one of the user's label spellings (`q_addressed_to`), posted by one of the user's
+subjects (`from_subject`) or kept for them (`readers`). An answer kept for the user on
+another's question (`QUESTION_KEPT_FOR`, the outcome's `kept_for`) is blanked in place:
+the outcome becomes `{"answered_privately": true}`, so the question stays answered and
+its asker keeps it. A question's events carry no question text. An answer
+recorded as a decision leaves no answer text and no answerer in the outcome, so that
+answerer needs no task predicate. The answer lives in the decision it recorded, a row of
+the namespace with `user_id` `-`: a namespace erasure removes it, and the answerer's user
+erasure does not, so the decision keeps the answer's text, its note and
+`decision_maker` naming the answerer. Erasing it by answerer would need a user predicate
+over decision records that no step has yet.
 
 ## Rolling upgrades
 
@@ -1585,8 +1609,9 @@ by answerer would need a user predicate over decision records that no step has y
 - `server/memory/domain/decision_provenance.py` — `ANSWERED_VIA`, `PERSON_ANSWERED`,
   `DecisionProvenance`.
 - `server/memory/app/answer_provenance.py` — `transport_override`, `record_provenance`.
-- `server/memory/app/decision.py` — `ensure_schema`, `handle_decision_record`,
-  `handle_decision_precedents`; `server/memory/app/records.py` — `add_schema_fields`.
+- `server/memory/app/decision.py` — `handle_decision_record`,
+  `handle_decision_precedents`; `server/memory/app/kind_records.py` —
+  `ensure_kind_schema`; `server/memory/app/records.py` — `add_schema_fields`.
 - `server/tasks/app/run_intent.py` — `handle_run_intent`.
 - `server/tasks/domain/intents.py` — `excluded`, `classify`, `rank`, `shared_pairs`,
   `their_paths`.
@@ -1608,7 +1633,8 @@ by answerer would need a user predicate over decision records that no step has y
 - `server/tasks/app/questions.py` — `handle_question_ask`, `handle_question_answer`,
   `answer_view`, `open_questions_for`, `questions_for_run`.
 - `server/tasks/store/questions.py` — `open_for_run`, `for_run`, `open_counts_by_run`,
-  `open_for_namespace`, `question_counts`; `server/tasks/store/repo.py` — `task_waits`.
+  `open_for_namespace`, `question_line_sets`, `question_counts`; `server/tasks/store/repo.py`
+  — `task_waits`.
 - `server/memory/app/decision.py` — `decision_versions`;
   `server/memory/store/records.py` — `decision_record_versions`.
 

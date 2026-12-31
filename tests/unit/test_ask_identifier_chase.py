@@ -55,6 +55,7 @@ def test_chase_walks_hops_until_the_value_is_not_a_key(monkeypatch: Any) -> None
             ranked=injected,
             hops=4,
             cap=8,
+            keep=list,
         )
     )
     assert [h.memory_key for h in added] == ["kv_1", "kv_2"]
@@ -63,6 +64,39 @@ def test_chase_walks_hops_until_the_value_is_not_a_key(monkeypatch: Any) -> None
     assert all(
         h.rank_score == 0.9 and h.explanation.startswith("identifier chase hop") for h in added
     )
+
+
+def test_a_row_the_chase_drops_names_no_identifier_to_the_next_hop(monkeypatch: Any) -> None:
+    """A hop's rows pass `keep` before they become the next hop's frontier: a row memory.ask's
+    probation holds is neither returned nor chased from, so the walk stops there. Fails when
+    the chase follows a row it was told to drop."""
+    store = {
+        K0: _hit("kv_0", f"Key: {K0}, Value: {K1}"),
+        K1: _hit("kv_1_web", f"Key: {K1}, Value: {K2}"),
+        K2: _hit("kv_2", f"Key: {K2}, Value: {FINAL}"),
+    }
+    calls: list[list[str]] = []
+
+    async def fake_inject(search_input: Any, idents: list[str], ranked: list[Any]) -> list[Any]:
+        calls.append(list(idents))
+        return [store[i] for i in idents if i in store]
+
+    def _drop_web(rows: list[Any]) -> list[Any]:
+        return [r for r in rows if not r.memory_key.endswith("_web")]
+
+    monkeypatch.setattr(identifiers, "_inject_identifier_memories", fake_inject)
+    added, hops = asyncio.run(
+        identifiers._chase_identifiers(
+            SimpleNamespace(query=f"value for key {K0}"),
+            seen=[f"value for key {K0}", K0],
+            frontier=[store[K0]],
+            ranked=[store[K0]],
+            hops=4,
+            cap=8,
+            keep=_drop_web,
+        )
+    )
+    assert added == [] and calls == [[K1]] and hops == 1
 
 
 def test_chase_respects_the_hop_and_row_caps(monkeypatch: Any) -> None:
@@ -80,6 +114,7 @@ def test_chase_respects_the_hop_and_row_caps(monkeypatch: Any) -> None:
             ranked=frontier,
             hops=2,
             cap=8,
+            keep=list,
         )
     )
     assert hops == 2 and 2 <= len(added) <= 8  # two hops walked, rows bounded by the cap
@@ -91,9 +126,41 @@ def test_chase_respects_the_hop_and_row_caps(monkeypatch: Any) -> None:
             ranked=frontier,
             hops=10,
             cap=1,
+            keep=list,
         )
     )
     assert hops == 1 and len(added) == 1
+
+
+def test_the_chase_counts_as_injected_only_the_rows_its_caps_keep(monkeypatch: Any) -> None:
+    """A hop that reads more fact and chunk rows than the caps hold adds, and counts in the
+    injected-row counters, only the rows the caps keep. Fails when the rows the caps cut
+    are counted too."""
+    from server.core import request_work as rw
+    from server.settings import settings
+
+    async def fake_inject(search_input: Any, idents: list[str], ranked: list[Any]) -> list[Any]:
+        facts = [_hit(f"fact_{n}", "no identifier") for n in range(5)]
+        return [*facts, *(_hit(f"chunk:{n}", "no identifier") for n in range(3))]
+
+    monkeypatch.setattr(identifiers, "_inject_identifier_memories", fake_inject)
+    monkeypatch.setattr(settings, "memory_ask_identifier_chase_chunk_cap", 1)
+    bag = rw.RequestWork()
+    frontier = [_hit("kv_0", f"Key: {K0}, Value: {K1}")]
+    with rw.bind(bag):
+        added, hops = asyncio.run(
+            identifiers._chase_identifiers(
+                SimpleNamespace(query=K0),
+                seen=[K0],
+                frontier=frontier,
+                ranked=frontier,
+                hops=1,
+                cap=2,
+                keep=list,
+            )
+        )
+    assert [h.memory_key for h in added] == ["fact_0", "fact_1", "chunk:0"] and hops == 1
+    assert (bag.injected_facts, bag.injected_chunks) == (2, 1)
 
 
 def test_chase_fails_open_on_a_read_error(monkeypatch: Any) -> None:
@@ -110,6 +177,7 @@ def test_chase_fails_open_on_a_read_error(monkeypatch: Any) -> None:
             ranked=frontier,
             hops=3,
             cap=8,
+            keep=list,
         )
     )
     assert added == [] and hops == 0

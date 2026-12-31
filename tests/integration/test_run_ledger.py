@@ -18,9 +18,13 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration._eventually import eventually
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
+
+ORG = "run-test"  # the seeded token is of this org
 
 
 async def _usage_kinds(ch_client: Any, namespace: str, timeout_s: float = 6.0) -> set[str]:
@@ -45,7 +49,7 @@ async def test_run_ledger_roundtrip(control_plane_url: str, ch_client) -> None:
     from loom import Agent
 
     ns = f"run-ledger-{uuid.uuid4().hex[:6]}"
-    async with Agent(org="run-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         begun = await a.run.begin(
             goal="Pin the CI runner image",
             user_request="CI is red again",
@@ -89,10 +93,30 @@ async def test_run_ledger_roundtrip(control_plane_url: str, ch_client) -> None:
         assert run["memories_used"] == ["ci:flaky-runner"]
         assert run["memories_written"] == ["ci:fix:pin-image"]
         assert run["session_id"] == "sess-1" and run["completed_at"]
-        assert got["memories_written"] == ["ci:fix:pin-image"]
+        assert "memories_written" not in got
 
         listed = await a.run.list(status="completed")
         assert [r["run_id"] for r in listed["runs"]] == [run_id]
+
+        # A second close credits no memory the first reported and keeps how it said the run
+        # ended: the record stays as the first close wrote it, but for the run's end and
+        # the count of its closes.
+        again = await a.run.complete(
+            run_id, status="failed", memories_used=["ci:flaky-runner"], final_response=""
+        )
+        assert again["already_closed"] is True
+        assert (again["status"], again["used_applied"], again["harm_applied"]) == (
+            "completed",
+            0,
+            0,
+        )
+        ended = ("completed_at", "duration_ms")
+        after = (await a.run.get(run_id))["run"]
+        kept = {**run, "metadata": {**run["metadata"], "closes": 2}}
+        assert {k: v for k, v in after.items() if k not in ended} == {
+            k: v for k, v in kept.items() if k not in ended
+        }
+        assert [after[k] >= run[k] for k in ended] == [True, True]
 
         # The reflection is a memory (readable by key) that plain recall never
         # returns; memory_type="reflection" reaches it.
@@ -104,13 +128,19 @@ async def test_run_ledger_roundtrip(control_plane_url: str, ch_client) -> None:
             "pin runner images retries hide drift", top_k=10, namespace_scope="this"
         )
         assert all(h.memory_key != f"reflection:{run_id}" for h in plain)
-        only_ref = await a.memory.search(
-            "pin runner images retries hide drift",
-            top_k=10,
-            namespace_scope="this",
-            memory_type="reflection",
-        )
-        assert [h.memory_key for h in only_ref] == [f"reflection:{run_id}"]
+
+        async def reflections() -> list[str]:
+            hits = await a.memory.search(
+                "pin runner images retries hide drift",
+                top_k=10,
+                namespace_scope="this",
+                memory_type="reflection",
+            )
+            return [h.memory_key for h in hits]
+
+        # the run's close answers before the reflection's search document is in
+        found = await eventually(reflections, description="the reflection to be searchable")
+        assert found == [f"reflection:{run_id}"]
 
         # exactly one row survives FINAL for the run
         rows = ch_client.query(
@@ -121,7 +151,127 @@ async def test_run_ledger_roundtrip(control_plane_url: str, ch_client) -> None:
         assert rows[0][0] == 1 and rows[0][1] == "completed"
 
         kinds = await _usage_kinds(ch_client, ns)
-        assert {"used", "evidence"} <= kinds, kinds
+        assert {"used", "evidence"} <= kinds and "harm" not in kinds, kinds
+
+
+@pytest.mark.asyncio
+async def test_a_run_keeps_what_misled_and_what_was_likely_used_apart(
+    control_plane_url: str, ch_client
+) -> None:
+    """A failed run charges what it used and calls none of it misleading; a later close adds
+    the key that misled, once, and a retraction takes every label back."""
+    from loom import Agent
+
+    ns = f"run-ledger-{uuid.uuid4().hex[:6]}"
+    keys = ("ci:flaky-runner", "ci:cache", "ci:old-image")
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        for key in keys:
+            await a.memory.set(key, {"v": f"a fact about {key}"}, memory_type="semantic")
+        run_id = (await a.run.begin(goal="Pin the CI runner image"))["run_id"]
+        done = await a.run.complete(
+            run_id, status="failed", memories_used=[keys[0]], memories_likely_used=[keys[1]]
+        )
+        assert (done["used_applied"], done["harm_applied"]) == (1, 1)
+        assert (done["misled_applied"], done["likely_used_applied"]) == (0, 1)
+        for applied in (1, 0):
+            later = await a.run.complete(run_id, memories_misled=[keys[2]])
+            assert (later["misled_applied"], later["harm_applied"]) == (applied, applied)
+
+        run = (await a.run.get(run_id))["run"]
+        assert (run["memories_used"], run["likely_used"], run["misled"]) == (
+            [keys[0]],
+            [keys[1]],
+            [keys[2]],
+        )
+        assert not {"memories_misled", "memories_likely_used"} & set(run["metadata"])
+        listed = (await a.run.list(status="failed"))["runs"]
+        assert [(r["misled"], r["likely_used"]) for r in listed] == [([keys[2]], [keys[1]])]
+
+        # The retraction lands this process's buffered labels before it reads them.
+        back = await a.run.retract_credit(run_id)
+        assert (back["used_retracted"], back["harm_retracted"]) == (1, 2)
+        assert (back["misled_retracted"], back["likely_used_retracted"]) == (1, 1)
+        left = ch_client.query(
+            "SELECT event_type, sum(event_count) AS n FROM loom.memory_usage_events "
+            "WHERE namespace = {ns:String} AND run_id = {rid:String} "
+            "GROUP BY event_type HAVING n != 0",
+            parameters={"ns": ns, "rid": run_id},
+        ).result_rows
+        assert left == []
+
+
+@pytest.mark.asyncio
+async def test_an_active_run_is_listed_with_memory_activity_until_its_close(
+    control_plane_url: str,
+) -> None:
+    """run.get reads an active run's writes live; run.list lists an active run with the
+    runs that have memory activity, since its close writes its lists, and folds it by
+    those lists once it closes."""
+    from loom import Agent
+
+    ns = f"run-ledger-{uuid.uuid4().hex[:6]}"
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        run_id = (await a.run.begin(goal="Find why the dashboard is slow"))["run_id"]
+        quiet = (await a.run.begin(goal="Nothing written"))["run_id"]
+        await a.memory.set(
+            "dash.slow.cause", {"v": "an unindexed sort"}, memory_type="semantic", run_id=run_id
+        )
+
+        got = await a.run.get(run_id)
+        assert got["run"]["status"] == "active"
+        assert got["run"]["memories_written"] == ["dash.slow.cause"]
+        listed = await a.run.list(memory_activity="with")
+        assert {r["run_id"] for r in listed["runs"]} == {run_id, quiet} and listed["total"] == 2
+        hollow = await a.run.list(memory_activity="without")
+        assert hollow["runs"] == [] and hollow["total"] == 0
+
+        await a.run.complete(run_id)
+        await a.run.complete(quiet)
+        listed = await a.run.list(memory_activity="with")
+        assert [(r["run_id"], r["memories_written"]) for r in listed["runs"]] == [
+            (run_id, ["dash.slow.cause"])
+        ]
+        assert listed["total"] == 1
+        hollow = await a.run.list(memory_activity="without")
+        assert [r["run_id"] for r in hollow["runs"]] == [quiet] and hollow["total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_close_after_the_agents_adds_what_the_session_end_sends(
+    control_plane_url: str,
+) -> None:
+    """A coding plugin closes its session's run at the session's end, after the agent's own
+    close: the agent's status and credit stand, the run ends at the session's close, a
+    memory it did not report is credited, and the session's response and off-the-record
+    mark are recorded."""
+    from loom import Agent
+
+    ns = f"run-ledger-{uuid.uuid4().hex[:6]}"
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        await a.memory.set("ci:flaky-runner", {"v": "pin the image"}, memory_type="semantic")
+        await a.memory.set("ci:cache", {"v": "keyed by lockfile"}, memory_type="semantic")
+        run_id = (await a.run.begin(goal="Pin the CI runner image"))["run_id"]
+        first = await a.run.complete(run_id, memories_used=["ci:flaky-runner"], confidence=0.8)
+        assert (first["already_closed"], first["used_applied"]) == (False, 1)
+        closed = (await a.run.get(run_id))["run"]
+
+        end = await a.run.complete(
+            run_id,
+            outcome="none",
+            final_response="Pinned the runner image.",
+            memories_used=["ci:flaky-runner", "ci:cache"],
+            recalled_keys=["ci:flaky-runner"],
+            metadata={"off_record": True, "off_record_spans": 1},
+        )
+        assert (end["already_closed"], end["used_applied"], end["status"]) == (True, 1, "completed")
+        run = (await a.run.get(run_id))["run"]
+        keep = ("status", "confidence")
+        assert [run[k] for k in keep] == [closed[k] for k in keep] and run["status"] == "completed"
+        assert run["completed_at"] >= closed["completed_at"]
+        assert run["duration_ms"] >= closed["duration_ms"]
+        assert run["memories_used"] == ["ci:flaky-runner", "ci:cache"]
+        assert run["final_response"] == "Pinned the runner image."
+        assert run["metadata"]["off_record"] is True
 
 
 @pytest.mark.asyncio
@@ -130,7 +280,7 @@ async def test_complete_unknown_run_is_404(control_plane_url: str) -> None:
     from loom.errors import NotFound
 
     ns = f"run-ledger-{uuid.uuid4().hex[:6]}"
-    async with Agent(org="run-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         with pytest.raises(NotFound):
             await a.run.complete("never-begun", status="failed")
 
@@ -169,7 +319,7 @@ async def test_each_run_in_a_session_counts_only_its_own_turns(
     from loom import Agent
 
     ns = f"run-ledger-{uuid.uuid4().hex[:6]}"
-    async with Agent(org="run-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         # Budgets in units of one turn's price, so the test outlives a price change:
         # the first run's budget holds one turn but not two, the second's not one.
         from server.observability.cost_accumulator import turn_cost_usd
@@ -209,7 +359,7 @@ async def test_a_replayed_turn_does_not_move_between_runs(
     from loom import Agent
 
     ns = f"run-ledger-{uuid.uuid4().hex[:6]}"
-    async with Agent(org="run-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         # A client clock an hour fast dates its turn ahead of every run window.
         ahead = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
         turn = {
@@ -245,7 +395,7 @@ async def test_a_replayed_turn_without_a_time_does_not_move_between_runs(
     from loom import Agent
 
     ns = f"run-ledger-{uuid.uuid4().hex[:6]}"
-    async with Agent(org="run-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         turn = {
             "org": a.org,
             "namespace": a.namespace,
@@ -288,7 +438,7 @@ async def test_an_undated_replay_keeps_the_time_a_later_send_gave_the_turn(
     from loom import Agent
 
     ns = f"run-ledger-{uuid.uuid4().hex[:6]}"
-    async with Agent(org="run-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
 
         async def send(*turns: dict[str, Any]) -> None:
             body = {
@@ -323,7 +473,7 @@ async def test_workers_in_their_own_sessions_count_only_their_own_turns(
     from loom import Agent
 
     ns = f"run-ledger-{uuid.uuid4().hex[:6]}"
-    async with Agent(org="run-test", namespace=ns, agent="a", base_url=control_plane_url) as a:
+    async with Agent(org=ORG, namespace=ns, agent="a", base_url=control_plane_url) as a:
         run_a = await a.run.begin(goal="worker a", session_id="worker-a", budget_usd=1.0)
         run_b = await a.run.begin(goal="worker b", session_id="worker-b", budget_usd=1.0)
         cost = await _record_turn(a, "worker-a", "m1", turn_at=_now_iso())
@@ -340,7 +490,7 @@ async def test_a_cost_budget_without_a_session_is_refused(control_plane_url: str
     from loom.errors import ValidationError
 
     ns = f"run-ledger-{uuid.uuid4().hex[:6]}"
-    async with Agent(org="run-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         with pytest.raises(ValidationError) as e:
             await a.run.begin(goal="no session", budget_usd=1.0)
         assert "session_id" in str(e.value.detail)
@@ -358,7 +508,7 @@ async def test_run_list_pages_every_run_once_and_totals_where_the_page_cannot(
     from loom import Agent
 
     ns = f"run-pages-{uuid.uuid4().hex[:6]}"
-    async with Agent(org="run-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         run_ids = []
         for i in range(5):
             begun = await a.run.begin(goal=f"task {i}")
@@ -384,10 +534,8 @@ async def test_run_list_q_matches_goal_run_id_or_agent_in_any_case(control_plane
 
     ns = f"run-q-{uuid.uuid4().hex[:6]}"
     async with (
-        Agent(org="run-test", namespace=ns, agent="w", base_url=control_plane_url) as a,
-        Agent(
-            org="run-test", namespace=ns, agent="Nightly-Grader", base_url=control_plane_url
-        ) as b,
+        Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a,
+        Agent(org=ORG, namespace=ns, agent="Nightly-Grader", base_url=control_plane_url) as b,
     ):
         migrate = (await a.run.begin(goal="Migrate the billing schema"))["run_id"]
         plain = (await a.run.begin(goal="rotate keys"))["run_id"]

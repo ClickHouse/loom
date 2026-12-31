@@ -53,9 +53,10 @@ bind user `example-user` and session `example-session`. Their memory searches
 explicitly select that agent and namespace; knowledge searches select the bound
 namespace.
 
-Writes use the server's configured embedding provider. Indexing may still be
-pending when a search runs. `operations.rs` and `blocking.rs` print search results
-without requiring an immediate hit; `memory.rs` requires its saved key to appear.
+Writes use the server's configured embedding provider. The memory save in each of
+the three basic examples sends `wait_for_verdict`, so it answers once a search finds
+the memory. `operations.rs` and `blocking.rs` print search results without requiring
+an immediate hit; `memory.rs` requires its saved key to appear.
 
 ## renew_login.rs
 
@@ -70,6 +71,17 @@ LOOM_NAMESPACE=my-namespace cargo run --manifest-path sdk/rust/Cargo.toml --exam
 The profile supplies the server and tokens. The profile argument defaults to
 `default`; `LOOM_NAMESPACE` has no default and must be nonblank. The example
 prints `found: true` or `found: false`.
+
+## File ingest, assistant streams and workload identity
+
+Run these from the repository root:
+
+| Example                                                      | Command                                                                                                 | Prerequisite                                                                                                                                                                                       |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [ingest_file.rs](ingest_file.rs)                             | `cargo run --manifest-path sdk/rust/Cargo.toml --example ingest_file -- ./notes.md`                     | Set `LOOM_ORG` and `LOOM_NAMESPACE`; set `LOOM_TOKEN` for bearer authentication. The example writes `ingestion-id.txt` in the working directory and waits for the job.                             |
+| [assistant_stream.rs](assistant_stream.rs)                   | `cargo run --manifest-path sdk/rust/Cargo.toml --example assistant_stream`                              | The server must support Assistant streaming and have a model provider configured.                                                                                                                  |
+| [assistant_stream_blocking.rs](assistant_stream_blocking.rs) | `cargo run --manifest-path sdk/rust/Cargo.toml --features blocking --example assistant_stream_blocking` | The same server support as the async stream.                                                                                                                                                       |
+| [workload_auth.rs](workload_auth.rs)                         | `cargo run --manifest-path sdk/rust/Cargo.toml --example workload_auth`                                 | Set `LOOM_ORG`, `LOOM_NAMESPACE`, `LOOM_BASE_URL`, `LOOM_CLIENT_ID` and a workload proof source for a registered worker. GitHub Actions also needs `LOOM_WORKLOAD_AUDIENCE` and `id-token: write`. |
 
 ## memory.rs
 
@@ -229,10 +241,16 @@ cargo run --manifest-path sdk/rust/Cargo.toml --example agent_memory -- --help
 
 Set `LOOM_BASE_URL` and an appropriate token as above. `agent_memory`,
 `document_search` and `support_agent_memory` use `LOOM_ORG` (default `dev`).
-When `LOOM_NAMESPACE` is unset, they register a unique bench namespace and retain
-it as history. When it is set, it must already be registered and authorized.
+When `LOOM_NAMESPACE` is unset, they register a unique bench namespace with no
+owner and retain it as history. When it is set, it must already be registered
+and authorized.
 Use a fresh namespace for semantic scenarios to avoid unrelated results.
 The other four require explicit existing namespaces.
+`agent_memory` and `support_agent_memory` declare what the user said as content
+from outside Loom (an empty `labels`). A bot token whose earlier run read another
+namespace, such as an earlier run's bench namespace, is refused that declaration,
+with the namespace named: run each new namespace on a newly minted token, or set
+`LOOM_NAMESPACE` to the namespace the refusal names.
 
 Semantic search uses the server's embedder. `agent_memory` also needs the
 server's answer provider; writes can use other configured providers.

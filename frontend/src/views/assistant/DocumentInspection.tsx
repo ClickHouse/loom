@@ -619,7 +619,9 @@ function Places({ finding: f }: { finding: DocumentFinding }) {
 
 function stageText(label: string, s: DecisionStage): string {
   if (s.total === 0) return `${label}: none`;
-  return `${label}: ${fmtInt(s.total)} (${fmtInt(s.confirmed)} confirmed, ${fmtInt(s.unconfirmed)} unconfirmed, ${fmtInt(
+  return `${label}: ${fmtInt(s.total)} (${fmtInt(s.confirmed)} confirmed, ${fmtInt(s.pinned ?? 0)} pinned, ${fmtInt(
+    s.unconfirmed,
+  )} unconfirmed, ${fmtInt(s.process_checked ?? 0)} checked by a process, ${fmtInt(
     s.source_changed,
   )} source changed, ${fmtInt(s.outcome_known)} with an outcome)`;
 }

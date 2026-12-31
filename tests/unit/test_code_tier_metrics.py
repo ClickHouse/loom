@@ -351,6 +351,8 @@ def test_the_gauges_register_with_annotation_units_and_read_the_snapshot(
         "loom.code.tier_orgs": "{org}",
         "loom.code.tiers_failing_orgs": "{org}",
         "loom.code.tier_sweep_seconds": "s",
+        "loom.code.paths_apply_pending": "{batch}",
+        "loom.code.paths_apply_lag_seconds": "s",
         "loom.code.mirror_bytes": "By",
         "loom.code.mirror_disk_bytes": "By",
         "loom.memory.code_link_repos_behind": "{repository}",

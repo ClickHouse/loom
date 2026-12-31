@@ -1,9 +1,9 @@
 """`loom skill diff | publish | reject | archive`, against the handlers.
 
-Without `--apply` a decision only reads. With it, the fields a publish sends are the
-flags given. These tests fail when a run without `--apply` decides, when `--apply`
-reads the skill or fills the hash from a read, when a plan the server would refuse
-exits 0, when the command a plan prints reads back as another note, when a diff ends
+Without `--apply` a decision only reads and asks the server to judge it (a dry run).
+With it, the fields a publish sends are the flags given. These tests fail when a run
+without `--apply` decides, when `--apply` reads the skill or fills the hash from a read,
+when a plan the server would refuse exits 0 or does not say why, when the command a plan prints reads back as another note, when a diff ends
 with a command for another revision or hash than the one it showed or says no file
 differs of files whose text differs, or when a read these commands make is not marked
 as an inspection.
@@ -12,6 +12,7 @@ as an inspection.
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -27,16 +28,18 @@ from server.identity.api.models_skills import (
     SkillDecideInput,
     SkillGetInput,
     SkillListInput,
+    SkillReviewInput,
     SkillSaveInput,
 )
-from server.identity.app.skill_decide import handle_skill_decide
+from server.identity.app import skill_decide
+from server.identity.app.skill_decide import handle_skill_decide, handle_skill_review
 from server.identity.app.skill_save import handle_skill_save
 from server.identity.app.skills import handle_skill_check, handle_skill_get, handle_skill_list
 from server.observability.consumer import CLI_INSPECT_CONSUMER
 from tests.unit import skill_store
 from tests.unit.cli_commands import parsed, session_of
 from tests.unit.cli_notes import NOTED, NOTES, noted
-from tests.unit.principals import acting_as, principal
+from tests.unit.principals import acting_as, over_http, principal
 from tests.unit.skill_store import Skills
 
 HANDLERS = {
@@ -45,6 +48,7 @@ HANDLERS = {
     "skill.get": (SkillGetInput, handle_skill_get),
     "skill.save": (SkillSaveInput, handle_skill_save),
     "skill.decide": (SkillDecideInput, handle_skill_decide),
+    "skill.review": (SkillReviewInput, handle_skill_review),
 }
 SCOPE = {"org": "dev", "namespaces": ("team",), "service_account": False}
 ALICE = principal("admin", subject="alice@example.com", **SCOPE)
@@ -61,23 +65,44 @@ class _Server:
         self.store = store
         self.caller: AuthInfo = BOB
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        # Request fields the capabilities leave out, as a server one release behind.
+        self.unserved_fields: set[str] = set()
+        # Request fields the ops ignore while the capabilities name them: a replica one
+        # release behind answered, as during a rolling upgrade.
+        self.ignored_fields: set[str] = set()
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         op = request.url.path.removeprefix("/v1/")
         if op == "ops.capabilities":
-            ops = [{"name": n, "required_role": "VIEWER"} for n in sorted(HANDLERS)]
+            ops = [
+                {
+                    "name": n,
+                    "required_role": "VIEWER",
+                    "request_fields": sorted(
+                        set(HANDLERS[n][0].model_fields) - self.unserved_fields
+                    ),
+                }
+                for n in sorted(HANDLERS)
+            ]
             return httpx.Response(
                 200, json={"build_commit": "abc1234", "schema_version": "1", "ops": ops}
             )
         self.calls.append((op, body))
         model, handler = HANDLERS[op]
+        ignored = sorted(self.ignored_fields & set(body))
         try:
-            with acting_as(self.caller):
-                answer = await handler(model(**body))
+            # Over the HTTP op transport, as the transport binds it.
+            with acting_as(self.caller), over_http():
+                answer = await handler(model(**{k: v for k, v in body.items() if k not in ignored}))
         except LoomServerError as refused:
             return httpx.Response(refused.status_code, json={"detail": refused.to_detail()})
-        return httpx.Response(200, content=answer.model_dump_json())
+        if not ignored:
+            return httpx.Response(200, content=answer.model_dump_json())
+        # The older build answers without the fields it does not know, and names them.
+        dumped = json.loads(answer.model_dump_json())
+        kept = {k: v for k, v in dumped.items() if k not in ignored}
+        return httpx.Response(200, json={**kept, "ignored_args": ignored})
 
     def ops(self) -> list[str]:
         return [op for op, _ in self.calls]
@@ -86,6 +111,23 @@ class _Server:
 @pytest.fixture
 def server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Server:
     wire = _Server(skill_store.install(monkeypatch))
+    rows: list[dict[str, Any]] = []
+
+    async def approvals(
+        org: str, namespace: str, name: str, revision: int, sha: str
+    ) -> list[dict[str, Any]]:
+        return [
+            row
+            for row in rows
+            if (row["org"], row["namespace"], row["name"], row["revision"], row["content_sha256"])
+            == (org, namespace, name, revision, sha)
+        ]
+
+    async def approve(row: dict[str, Any]) -> None:
+        rows.append(row)
+
+    monkeypatch.setattr(skill_decide.repo, "approvals", approvals)
+    monkeypatch.setattr(skill_decide.repo, "insert_approval", approve)
     for name in ("LOOM_PROFILE", "LOOM_MENTOR_BRIEF", "LOOM_AUTO_RUN"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("LOOM_BASE_URL", "http://example.invalid")
@@ -130,10 +172,16 @@ def _acts(server: _Server) -> list[tuple[str, int]]:
 def test_save_says_who_the_draft_waits_for(
     server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Fails when the save does not print the server's sentence of what happens next:
+    under the review rule, who else may publish the draft."""
+    server.store.review_rule = "independent"
     _saved(server, folder, "First.", 0)
     assert capsys.readouterr().out.endswith(
         "as a draft (content_sha256 " + server.store.rows[0]["content_sha256"] + ")\n"
-        "Waits for an administrator other than its author, signed in as a person.\n"
+        "Only writers can read this draft. second-admin@example.com can publish it from the "
+        "dashboard, the CLI or an SDK. Other writers may review it. Approval by an "
+        "administrator who did not contribute lets a contributor publish this revision. Agents "
+        "cannot approve or publish via MCP.\n"
     )
 
 
@@ -152,9 +200,11 @@ def test_publish_without_apply_reads_and_prints_the_plan(
         "nothing was decided. To publish:\n"
         f"  loom skill publish {SKILL} --revision 1 --sha256 {sha} --apply\n"
     )
-    # One read, marked as an inspection, and no decision.
-    ((op, sent),) = server.calls
+    # One read, marked as an inspection, the server's dry run of the publish, and no
+    # decision.
+    (op, sent), (judged, asked) = server.calls
     assert (op, sent["revision"], sent["consumer"]) == ("skill.get", 1, CLI_INSPECT_CONSUMER)
+    assert (judged, asked["dry_run"], asked["approved_sha256"]) == ("skill.decide", True, sha)
     assert _acts(server) == [("save", 1)]
 
 
@@ -198,9 +248,9 @@ def test_a_plan_the_server_would_refuse_exits_1(
 ) -> None:
     sha = _saved(server, folder, "First.", 0)
     capsys.readouterr()
-    # A hash that is not the revision's.
+    # A hash that is not the revision's: the server's own words.
     assert cli.main(["skill", "publish", SKILL, "--revision", "1", "--sha256", WRONG]) == 1
-    assert "the --sha256 given is not this revision's content_sha256" in capsys.readouterr().out
+    assert "`approved_sha256` is not the hash of this revision's files" in capsys.readouterr().out
     # A revision nobody saved, and a skill nobody saved.
     assert cli.main(["skill", "publish", SKILL, "--revision", "9", "--sha256", sha]) == 1
     assert cli.main(["skill", "archive", "team/no-such-skill"]) == 1
@@ -209,7 +259,9 @@ def test_a_plan_the_server_would_refuse_exits_1(
     assert cli.main(["skill", "archive", SKILL]) == 1
     out = capsys.readouterr().out
     assert "state now       unpublished" in out and "`archive` would be refused" in out
-    assert _acts(server) == [("save", 1)] and "skill.decide" not in server.ops()
+    assert "nothing to archive" in out
+    assert _acts(server) == [("save", 1)]
+    assert all(sent.get("dry_run") for op, sent in server.calls if op == "skill.decide")
     # Not named <namespace>/<name>.
     assert cli.main(["skill", "archive", "deploy-notes"]) == 2
     # A revision that is not the latest: the server publishes only the latest revision
@@ -267,7 +319,7 @@ def test_reject_and_archive_plan_then_decide(
     assert out.startswith(f"{SKILL} revision 1\n  content_sha256  {sha}\n")
     assert "state now       published\n  state after     archived\n" in out
     assert out.endswith(f"  loom skill archive {SKILL} --apply\n")
-    assert server.ops() == ["skill.get"]
+    assert server.ops() == ["skill.get", "skill.decide"]
     assert cli.main(["skill", "archive", SKILL, "--note", "Retired.", "--apply"]) == 0
     assert capsys.readouterr().out == (
         f"{SKILL} revision 1 is withdrawn; the skill is archived: no revision is served\n"
@@ -364,7 +416,9 @@ def test_diff_compares_the_published_revision_with_the_open_draft(
     assert "reference.md" not in out  # the file that did not change
     assert out.endswith(
         f"revision 2 (draft)  content_sha256 {second}\n"
-        "To publish the revision this diff showed:\n"
+        "To record your approval now and leave the draft unpublished:\n"
+        f"  loom call skill.review name=deploy-notes revision:=2 approved_sha256={second} action=approve --namespace team\n"
+        "To publish directly as an administrator without waiting for approval:\n"
         f"  loom skill publish {SKILL} --revision 2 --sha256 {second} --apply\n"
     )
     assert [(op, sent["revision"], sent["include_files"]) for op, sent in server.calls] == [
@@ -381,6 +435,77 @@ def test_diff_compares_the_published_revision_with_the_open_draft(
     assert "+Roll back with the last tag." in report["diff"]
 
 
+def test_diff_follows_the_review_of_the_files_it_showed(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A peer can review. Only an administrator's vote lets the writer publish."""
+    author = principal("writer", subject=ALICE.subject, **SCOPE)
+    peer = principal("writer", subject="peer@example.com", **SCOPE)
+    sha = _saved(server, folder, "Roll back with the last tag.", 0)
+    capsys.readouterr()
+
+    def choices(caller: AuthInfo) -> list[str]:
+        server.caller = caller
+        server.calls.clear()
+        assert (
+            cli.main(["skill", "diff", SKILL, "--org", "dev", "--server", "https://loom.example"])
+            == 0
+        )
+        out = capsys.readouterr().out
+        assert server.ops() == ["skill.get", "skill.get"]
+        assert not server.calls[0][1].get("include_reviews")
+        assert server.calls[1][1]["include_reviews"]
+        return out.split(f"content_sha256 {sha}\n")[1].splitlines()
+
+    def send(lines: list[str], action: str) -> None:
+        expected = (
+            f"  loom call skill.review name=deploy-notes revision:=1 approved_sha256={sha}"
+            f" action={action} --namespace team --org dev --server https://loom.example"
+        )
+        assert lines[1] == expected
+        assert cli.main(shlex.split(lines[1])[1:]) == 0
+        assert server.ops()[-1] == "skill.review"
+        capsys.readouterr()
+
+    service = principal(
+        "writer", subject="importer", org="dev", namespaces=("team",), service_account=True
+    )
+    automated = choices(service)
+    assert "personal account" in automated[0]
+    assert not any(" --apply" in line or "loom call" in line for line in automated)
+    pending = choices(author)
+    assert "after an administrator approves" in pending[0]
+    assert not any(" --apply" in line or "loom call" in line for line in pending)
+    vote = choices(peer)
+    assert "record your approval" in vote[0]
+    assert not any(" --apply" in line for line in vote)
+    send(vote, "approve")
+    assert choices(author) == pending
+    assert not any("action=approve" in line for line in choices(peer))
+    admin = choices(BOB)
+    assert admin[-1].startswith(f"  loom skill publish {SKILL} --revision 1 --sha256 {sha} --apply")
+    send(admin, "approve")
+    ready = choices(author)
+    assert len(ready) == 2 and "administrator approved" in ready[0]
+    send(ready, "publish")
+    assert _acts(server) == [("save", 1), ("publish", 1)]
+    assert cli.main(["skill", "diff", SKILL, "--to", "1"]) == 0
+    assert capsys.readouterr().out.endswith(f"revision 1 (published)  content_sha256 {sha}\n")
+
+
+def test_diff_omits_direct_publish_for_a_contributor_under_independent_review(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.store.review_rule = "independent"
+    _saved(server, folder, "Only this draft.", 0)
+    capsys.readouterr()
+    server.caller = ALICE
+    assert cli.main(["skill", "diff", SKILL]) == 0
+    out = capsys.readouterr().out
+    assert "after an administrator approves" in out
+    assert "--apply" not in out and "loom call" not in out
+
+
 def test_diff_compares_a_folder_with_the_revision_under_review(
     server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -391,7 +516,9 @@ def test_diff_compares_a_folder_with_the_revision_under_review(
     assert capsys.readouterr().out == (
         "no file differs\n\n"
         f"revision 1 (draft)  content_sha256 {sha}\n"
-        "To publish the revision this diff showed:\n"
+        "To record your approval now and leave the draft unpublished:\n"
+        f"  loom call skill.review name=deploy-notes revision:=1 approved_sha256={sha} action=approve --namespace team\n"
+        "To publish directly as an administrator without waiting for approval:\n"
         f"  loom skill publish {SKILL} --revision 1 --sha256 {sha} --apply\n"
     )
     # A folder that moved on, and one with a file the revision lacks.
@@ -424,7 +551,9 @@ def test_diff_names_a_file_whose_text_differs_with_no_line_to_show(
         f"--- {folder}/reference.md\n+++ {SKILL}@1/reference.md\n{endings}"
         "\n"
         f"revision 1 (draft)  content_sha256 {sha}\n"
-        "To publish the revision this diff showed:\n"
+        "To record your approval now and leave the draft unpublished:\n"
+        f"  loom call skill.review name=deploy-notes revision:=1 approved_sha256={sha} action=approve --namespace team\n"
+        "To publish directly as an administrator without waiting for approval:\n"
         f"  loom skill publish {SKILL} --revision 1 --sha256 {sha} --apply\n"
     )
 
@@ -572,7 +701,8 @@ def test_publish_plan_names_unknown_operations(
     assert json.loads(capsys.readouterr().out)["unknown_operations"] == []
     assert cli.main(reject) == 0
     assert "does not serve" not in capsys.readouterr().out
-    assert _acts(server) == [("save", 1)] and "skill.decide" not in server.ops()
+    assert _acts(server) == [("save", 1)]
+    assert all(sent["dry_run"] for op, sent in server.calls if op == "skill.decide")
 
 
 def test_publish_result_names_them(
@@ -670,3 +800,62 @@ def test_show_is_an_inspection(server: _Server, folder: Path) -> None:
     assert cli.main(["skill", "show", SKILL, "--revision", "1"]) == 0
     ((_, sent),) = server.calls
     assert sent["consumer"] == cli_skill.INSPECT_CONSUMER == CLI_INSPECT_CONSUMER
+
+
+def test_the_plan_of_an_authors_publish_says_what_the_server_will_do(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the plan tells a revision's author the publish would land while the
+    namespace requires independent review, exits 0 for it, or does not print the
+    server's refusal; or when, where the namespace does not require it, the plan does
+    not say the publish is the author's own."""
+    sha = _saved(server, folder, "First.", 0)
+    server.caller = ALICE
+    publish = ["skill", "publish", SKILL, "--revision", "1", "--sha256", sha]
+    server.store.review_rule = "independent"
+    capsys.readouterr()
+    assert cli.main(publish) == 1
+    out = capsys.readouterr().out
+    assert "  state after     unchanged: the server would refuse\n" in out
+    assert (
+        "`publish` would be refused:\n  You contributed to this revision (alice@example.com)" in out
+    )
+    assert "--apply" not in out
+    assert cli.main([*publish, "--apply"]) == 1
+    assert "[AUTH_INSUFFICIENT]" in capsys.readouterr().err
+    server.store.review_rule = ""
+    assert cli.main(publish) == 0
+    out = capsys.readouterr().out
+    assert "  state after     published\n" in out
+    assert "You contributed to this revision: the publish is recorded as yours.\n" in out
+    assert _acts(server) == [("save", 1)]
+    assert cli.main([*publish, "--apply"]) == 0
+    assert _acts(server) == [("save", 1), ("publish", 1)]
+    assert server.store.audit[-1]["subject"]["self_published"] is True
+
+
+def test_a_server_that_does_not_judge_a_decision_is_not_asked_to_make_it(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when, against a server whose `skill.decide` takes no `dry_run`, a plan sends
+    the decision, which that server would make, or exits other than 2."""
+    sha = _saved(server, folder, "First.", 0)
+    server.unserved_fields = {"dry_run"}
+    assert cli.main(["skill", "publish", SKILL, "--revision", "1", "--sha256", sha]) == 2
+    assert "does not judge a decision before it is made" in capsys.readouterr().err
+    assert "skill.decide" not in server.ops() and _acts(server) == [("save", 1)]
+
+
+def test_a_plan_a_replica_of_an_older_build_decided_says_so(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a plan whose dry run a replica one release behind made for real, as
+    during a rolling upgrade, says nothing was decided or exits 0."""
+    sha = _saved(server, folder, "First.", 0)
+    server.caller = BOB
+    server.ignored_fields = {"dry_run"}
+    assert cli.main(["skill", "publish", SKILL, "--revision", "1", "--sha256", sha]) == 2
+    captured = capsys.readouterr()
+    assert "made the decision instead of judging it" in captured.err
+    assert "nothing was decided" not in captured.out
+    assert _acts(server) == [("save", 1), ("publish", 1)]

@@ -50,7 +50,7 @@ from pathlib import Path
 
 from bench.design_rationale import run as runner
 from bench.design_rationale import score as scorer
-from bench.design_rationale.llm import Ledger, Model, ProviderComplete, Reply, price
+from bench.design_rationale.llm import Ledger, Model, ProviderComplete, Reply, listed
 from bench.design_rationale.taskset import EXTRACTED_ARMS, TaskSetError, load
 
 
@@ -92,7 +92,6 @@ def parser() -> argparse.ArgumentParser:
         help="Answer and judge with a free stub: plumbing only, no measurement",
     )
     r.add_argument("--base-url", default=os.environ.get("LOOM_BASE_URL", ""))
-    r.add_argument("--token", default=os.environ.get("LOOM_API_KEY", ""))
     r.add_argument(
         "--org",
         default="bench",
@@ -290,11 +289,11 @@ def cmd_run(a: argparse.Namespace) -> int:
         )
         if not cfg.reader or not cfg.judges:
             return _fail("--reader-model and --judge-model are required")
-        if missing := [m for m in models if not price(m)]:
+        if missing := [m for m in models if not listed(m)]:
             return _fail(f"no price for {missing}: the spend cap cannot hold")
         if a.max_usd <= 0:
             return _fail("--max-usd is required for a run that calls a provider")
-    from bench.design_rationale.loom import CodeIndex, Loom
+    from bench.design_rationale.loom import CodeIndex, Loom, auth_on
 
     a.out.mkdir(parents=True, exist_ok=True)
     ledger = Ledger(a.out / "ledger.jsonl", a.max_usd)
@@ -306,7 +305,7 @@ def cmd_run(a: argparse.Namespace) -> int:
     else:
         reader = Model(cfg.reader, ProviderComplete(cfg.reader, ledger), ledger)
         judges = [Model(m, ProviderComplete(m, ledger), ledger) for m in cfg.judges]
-    loom = Loom(a.base_url, a.token)
+    loom = Loom(a.base_url, mint=auth_on(a.base_url))
     code = (
         CodeIndex(a.code_index, a.code_index_org, a.code_index_namespace, a.code_index_token)
         if a.code_index

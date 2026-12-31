@@ -31,7 +31,13 @@ from server.auth.attempts import address_key, client_address
 from server.auth.oauth_store import PENDING_TTL, UPSTREAM_PURPOSE, token_id
 from server.core import cell
 from server.core.errors import LoomServerError
-from server.core.secrets_at_rest import open_sealed, seal, unseal
+from server.core.secrets_at_rest import (
+    SealingUnavailable,
+    open_sealed,
+    seal,
+    seal_handle,
+    unseal_or_lost,
+)
 from server.observability import metrics
 from server.settings import settings
 
@@ -47,6 +53,8 @@ router = APIRouter()
 # redeems.
 _HANDOFF_PURPOSE = "org host sign-in hand-off"
 _BINDER_HASH = re.compile(r"[0-9a-f]{64}")
+# The one prompt a hand-off carries to the cell host (`p`): ask for credentials.
+_LOGIN = "login"
 # Answers of an IdP asked with prompt=none that it needs the person: start once more.
 NEEDS_THE_PERSON = frozenset(
     {"login_required", "interaction_required", "account_selection_required", "consent_required"}
@@ -58,9 +66,10 @@ def _handoff_cookie(b: str) -> str:
     return f"loom_handoff_{b[:16]}"
 
 
-def start_hand_off(org: str, kind: str, data: dict[str, str]) -> Response:
+def start_hand_off(org: str, kind: str, data: dict[str, str], prompt: str = "") -> Response:
     """The org host's start: its sign-in sealed in a cookie here, then the cell host's
-    `/oauth/platform` with the binder's hash. It writes nothing on the server."""
+    `/oauth/platform` with the binder's hash, and `p=login` when `prompt` is `login`, the
+    one prompt it carries. It writes nothing on the server."""
     binder = secrets.token_urlsafe(32)
     b = token_id(binder)
     record = {
@@ -70,11 +79,12 @@ def start_hand_off(org: str, kind: str, data: dict[str, str]) -> Response:
         "binder": binder,
         "exp": int(time.time()) + PENDING_TTL,
     }
-    cookie = seal(_HANDOFF_PURPOSE, json.dumps(record))
+    cookie = seal_handle(_HANDOFF_PURPOSE, json.dumps(record))
     if len(cookie) > oauth.COOKIE_MAX:
         raise oauth.OAuthError("invalid_request", description="sign-in parameters too long")
     offline = "1" if oauth.refreshes(kind, data) else "0"
-    query = urlencode({"org": org, "b": b, "offline": offline})
+    asks = {"p": _LOGIN} if prompt == _LOGIN else {}
+    query = urlencode({"org": org, "b": b, "offline": offline, **asks})
     response = RedirectResponse(
         f"{settings.oauth_issuer.rstrip('/')}/oauth/platform?{query}", status_code=303
     )
@@ -94,7 +104,9 @@ def start_hand_off(org: str, kind: str, data: dict[str, str]) -> Response:
 async def platform_sign_in(request: Request) -> Response:
     """The cell host's half of an org host's hand-off: the IdP round trip for `org`, whose
     host holds the binder hashed as `b`. It asks the IdP not to show anything first
-    (prompt=none), since the person usually signed in there a moment ago."""
+    (prompt=none), since the person usually signed in there a moment ago, unless `p` is
+    `login`: then it asks for credentials (an alias proof's sign-in as the alias) and keeps
+    `p` for a restart. Any other `p` is ignored."""
     org = request.query_params.get("org", "")
     b = request.query_params.get("b", "")
     if (
@@ -105,6 +117,16 @@ async def platform_sign_in(request: Request) -> Response:
     ):
         raise oauth.OAuthError("invalid_request", 404, description="no such sign-in")
     offline = "1" if request.query_params.get("offline") == "1" else "0"
+    if request.query_params.get("p") == _LOGIN:
+        return await oauth.start_oidc_login(
+            "org_host",
+            client_address(request),
+            prompt=_LOGIN,
+            org=org,
+            b=b,
+            offline=offline,
+            p=_LOGIN,
+        )
     return await oauth.start_oidc_login(
         "org_host", client_address(request), prompt="none", org=org, b=b, offline=offline
     )
@@ -135,7 +157,7 @@ async def hand_to_org_host(
                 "upstream_refresh": seal(UPSTREAM_PURPOSE, upstream),
             },
         )
-    except claims.Busy:
+    except (claims.Busy, SealingUnavailable):
         await oidc.revoke(upstream)
         return oauth.sign_in_unavailable(oauth.restart_url(pending))
     query = urlencode({"ticket": ticket})
@@ -164,15 +186,21 @@ async def finish_hand_off(request: Request) -> Response:
         or not secrets.compare_digest(token_id(started["binder"]), held["b"])
     ):
         return oauth.expired_sign_in()
+    upstream, lost = unseal_or_lost(UPSTREAM_PURPOSE, held["upstream_refresh"])
+    if lost:  # nothing can ask the IdP about this sign-in again: it starts over
+        return oauth.expired_sign_in()
     if await oauth.store.take_pending(token_id(ticket)) is None:
         return oauth.expired_sign_in()  # the other load of the ticket carries on
-    upstream = unseal(UPSTREAM_PURPOSE, held["upstream_refresh"])
     pending = {k: v for k, v in started.items() if k not in ("binder", "host_org")}
     pending["matched_admin_group"], pending["hd"] = held["matched_admin_group"], held["hd"]
     if pending["kind"] == "org_claim":
         from server.auth import org_claims
 
         response = await org_claims.finish_oidc(pending, held["email"], upstream)
+    elif pending["kind"] == "alias_confirm":
+        from server.auth import alias_proof
+
+        response = await alias_proof.finish_oidc(pending, held["email"], upstream)
     else:
         vouched = {"email": held["email"], "iss": held["iss"], "hd": held["hd"]}
         response = await oauth.finish_sign_in(
@@ -324,7 +352,10 @@ async def _signs_in_elsewhere(
         how = f"<p>Run <b>loom login --url {address}</b> instead.</p>"
     else:
         denied = oauth.back_to_client(
-            pending["redirect_uri"], {"error": "access_denied"}, pending["mcp_state"]
+            pending["redirect_uri"],
+            {"error": "access_denied"},
+            pending["mcp_state"],
+            iss=oauth.idp_return_issuer(),
         )
         how = (
             f"<p>Connect your client to <b>{address}/mcp</b> instead.</p>"
@@ -377,7 +408,7 @@ async def _offer_choice(
                 "upstream_refresh": seal(UPSTREAM_PURPOSE, upstream),
             },
         )
-    except claims.Busy:
+    except (claims.Busy, SealingUnavailable):
         await oidc.revoke(upstream)
         return oauth.sign_in_unavailable(oauth.restart_url(pending))
     response = _choice_page(ticket, choices, elsewhere, new=new)
@@ -437,13 +468,15 @@ async def choose_org(request: Request) -> Response:
         or not secrets.compare_digest(binding, held.get("binding", ""))
     ):
         return oauth.expired_sign_in()
+    upstream, lost = unseal_or_lost(UPSTREAM_PURPOSE, held["upstream_refresh"])
+    if lost:  # nothing can ask the IdP about this sign-in again: it starts over
+        return oauth.expired_sign_in()
     new = f.get("decision") == "new" and held["new"]
     row = next((r for r in held["orgs"] if r["org"] == f.get("org")), None)
     if row is None and not new:
         return oauth.html_page("Sign in to Loom", "<h2>That org was not offered</h2>", 400)
     if await oauth.store.take_pending(token_id(ticket)) is None:
         return oauth.expired_sign_in()  # the form sent twice: the other one carries on
-    upstream = unseal(UPSTREAM_PURPOSE, held["upstream_refresh"])
     sign_in, email, vouched = held["sign_in"], held["email"], held["vouched"]
     try:
         if row is None:

@@ -4,9 +4,9 @@ Offline and free: no provider call, the fake embedder's dimensions. `load-ch` wr
 shaped like a `memory.set` into ClickHouse `loom.memory` (whose materialized view fills
 `loom.memory_versions`) and `loom.memory_embeddings`, generated inside ClickHouse by
 `INSERT…SELECT` from `numbers()`, so a load of millions takes minutes and no client memory.
-`load-pg` copies those rows into the Postgres authority's `loom.memory_current` and
-`loom.memory_revisions`, streamed from ClickHouse in the shape
-`server.memory.store.pg_memory.encode_row` writes. `measure` then drives the real ops
+`load-pg` copies each key's head into the Postgres authority's `loom.memory_current`,
+streamed from ClickHouse in the shape a commit stores, with each namespace's journal floor
+above them, as the authority mover leaves a namespace. `measure` then drives the real ops
 through a running server and reads what the stores report: parts, part-log rates, the vector
 read's bytes against its part count, table and index sizes. `erase` times a user erasure and
 an org erasure; `pg` times a vacuum and a `COPY` of one org's rows; `optimize` merges the
@@ -14,6 +14,8 @@ memory tables and reads the vector leg before and after; `fleet` sends `memory.s
 loop at a fixed rate over several servers; `parts` inserts a flush's rows into the memory
 tables from several loops at a flush's pace, with no server; `drain` times the
 publication lanes' passes over a staged backlog in this process (`bench/scale_drain.py`);
+`run-reads` writes days of a run's record of the namespaces it read and reports its size
+(`bench/scale_run_reads.py`);
 `authority` rewrites the recorded storage authority (`loom.storage_authority`,
 `loom.authority`), so it is only for stores of the harness's own.
 
@@ -54,13 +56,16 @@ import threading
 import time
 import uuid
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field, replace
 from datetime import UTC
 from pathlib import Path
 from typing import Any
 
 import httpx
+
+from bench._gate import Verdict
 
 WORDS = (
     "alpha amber anchor apple arch atlas audit autumn badge basil beacon berry birch "
@@ -83,9 +88,12 @@ EMBED_DIM = 3072
 BASE_TS = 1_790_000_000
 MONTH_S = 30 * 86400
 _MEMORY_TABLES = ("memory", "memory_embeddings", "memory_versions")
+ERROR_SHARE = 0.01  # a stream whose errors (`is_error`) pass this share of its calls fails
 
 
-def _env(path: str) -> dict[str, str]:
+def harness_env(path: str) -> dict[str, str]:
+    """The settings a harness connects with: the dotenv at `path` when it exists, each
+    `LOOM_` variable of the process over it."""
     from dotenv import dotenv_values
 
     out = (
@@ -97,17 +105,23 @@ def _env(path: str) -> dict[str, str]:
     return out
 
 
+def ch_kwargs(env: dict[str, str]) -> dict[str, Any]:
+    """The connection arguments of the harness's ClickHouse, for `get_client` and
+    `get_async_client` alike."""
+    return {
+        "host": env.get("LOOM_CH_HOST", "localhost"),
+        "port": int(env.get("LOOM_CH_PORT", "8123")),
+        "username": env.get("LOOM_CH_USER", "loom"),
+        "password": env.get("LOOM_CH_PASSWORD", "loomdev"),
+        "send_receive_timeout": 3600,
+    }
+
+
 def ch_client(env: dict[str, str]) -> Any:
     import clickhouse_connect
 
     return clickhouse_connect.get_client(
-        host=env.get("LOOM_CH_HOST", "localhost"),
-        port=int(env.get("LOOM_CH_PORT", "8123")),
-        username=env.get("LOOM_CH_USER", "loom"),
-        password=env.get("LOOM_CH_PASSWORD", "loomdev"),
-        database="loom",
-        send_receive_timeout=3600,
-        settings={"max_execution_time": 0},
+        **ch_kwargs(env), database="loom", settings={"max_execution_time": 0}
     )
 
 
@@ -141,9 +155,11 @@ def _key_cte(
     versions: int = 0,
     org_name: str = "",
     created_at: str = "",
+    namespace: str = "",
 ) -> str:
     """The keys' columns as a CTE. `created_at` is SQL for every key's creation time, in
-    place of the spread over `months` months."""
+    place of the spread over `months` months. `namespace` names the keys' namespace in place
+    of the shape's, and their memory ids then differ by namespace too."""
     org, ns = tenant_sql(shape, tenants, orgs)
     created = created_at or f"toDateTime({BASE_TS} - (n * 7919) % ({months} * {MONTH_S}))"
     id_of = "toString(n)"
@@ -151,6 +167,9 @@ def _key_cte(
         org = f"'{org_name}'"
         # no org holds a '/', so ids differ by org
         id_of = f"concat({org}, '/', toString(n))"
+    if namespace:
+        ns = f"'{namespace}'"
+        id_of = f"concat({org}, '/', {ns}, '/', toString(n))"
     user = f"concat('u', toString(cityHash64(n, 'user') % {users}))" if users else "'-'"
     words = _words_literal()
     nw = len(WORDS)
@@ -200,10 +219,35 @@ async def own_pg_stores(pg: Any) -> None:
         )
 
 
-def _insert_keys(ch: Any, keys: str) -> None:
+# A random unit-variance vector of each key, every element drawn on its own. `randNormal`'s
+# last argument is ignored, but what it names decides how often ClickHouse draws: naming
+# nothing draws one value a row, repeated in every element; naming the element alone draws
+# one vector for a whole block, as `range` is a constant array; naming the key's number `n`
+# and the element draws each element of each key. The key's number, not its name: the lambda
+# copies what it names once per element. Two columns drawn by the same expression are drawn
+# once, so a second random vector of the key names a salt of its own.
+def random_vector(salt: str = "") -> str:
+    """The SQL of a random vector of each key, drawn apart for each `salt`."""
+    named = f"n, j, '{salt}'" if salt else "n, j"
+    return f"arrayMap(j -> toBFloat16(randNormal(0, 1, ({named}))), range({EMBED_DIM}))"
+
+
+RANDOM_VECTOR = random_vector()
+# Rows per block of the vectors' insert: each block's vectors are drawn whole in memory.
+# With 8,192 rows, the insert of a 20,000-key batch with two random vectors a key (the
+# default of `search_speed.py load`) peaks under 1 GiB.
+_VECTOR_BLOCK_ROWS = 8192
+CONSTANT_KEY_VECTOR = f"arrayWithConstant({EMBED_DIM}, toBFloat16(0.01))"
+
+
+def _insert_keys(
+    ch: Any, keys: str, *, vectors: bool = True, key_vector: str = CONSTANT_KEY_VECTOR
+) -> None:
     """Insert the keys of `keys` (`_key_cte`): every version into `loom.memory`, which its
     views `memory_versions_mv` and `memory_code_link_queue_mv` copy (the table's own part
-    keeps each key's head alone), and the head's vectors into `loom.memory_embeddings`."""
+    keeps each key's head alone), and, with `vectors`, the head's vectors into
+    `loom.memory_embeddings`: a random content vector and `key_vector`, the SQL of the key
+    vector, such as `random_vector` of a salt (see there)."""
     ch.command(
         f"""
         INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,
@@ -218,6 +262,8 @@ def _insert_keys(ch: Any, keys: str) -> None:
         """,
         settings={"max_insert_threads": 8, "max_threads": 16},
     )
+    if not vectors:
+        return
     # The head's vectors; one row per key (the sort key holds no version).
     ch.command(
         f"""
@@ -227,23 +273,24 @@ def _insert_keys(ch: Any, keys: str) -> None:
             memory_key_embedding_dim, last_reinforced_at, source_class, content_sha256)
         SELECT org, namespace, agent, user_id, session_id, memory_key, 'semantic', 'private',
             concat('"', text, '" (#', memory_key, ')'), '{EMBED_MODEL}', {EMBED_DIM},
-            arrayMap(j -> toBFloat16(randNormal(0, 1)), range({EMBED_DIM})),
+            {RANDOM_VECTOR},
             created_at + nversions * 60,
             toUInt64(toUnixTimestamp(created_at)) * 1000000000 + nversions * 1000,
             'active',
-            arrayWithConstant({EMBED_DIM}, toBFloat16(0.01)), {EMBED_DIM},
+            {key_vector}, {EMBED_DIM},
             created_at + nversions * 60, 'asserted',
             lower(hex(SHA256(concat('"', text, '"'))))
         FROM ({keys})
         """,
-        settings={"max_insert_threads": 8, "max_threads": 16},
+        settings={"max_insert_threads": 8, "max_threads": 16, "max_block_size": _VECTOR_BLOCK_ROWS},
     )
 
 
-def load_ch(args: argparse.Namespace, ch: Any = None) -> None:
+def load_ch(args: argparse.Namespace, ch: Any = None, *, vectors: bool = True) -> None:
     """Load `args.rows` keys. `ch`: the client of a ClickHouse the caller started, in
-    place of the one the env file names."""
-    ch = ch or ch_client(_env(args.env))
+    place of the one the env file names. `vectors=False` loads the versions alone, for a
+    run that reads no memory vector."""
+    ch = ch or ch_client(harness_env(args.env))
     own_stores(ch)
     batch = args.batch
     t0 = time.monotonic()
@@ -260,7 +307,7 @@ def load_ch(args: argparse.Namespace, ch: Any = None) -> None:
             args.users,
             args.versions,
         )
-        _insert_keys(ch, keys)
+        _insert_keys(ch, keys, vectors=vectors)
         done = start + count - args.offset
         rate = done / (time.monotonic() - t0)
         print(f"loaded {done:,}/{args.rows:,} keys ({rate:,.0f}/s)", flush=True)
@@ -297,14 +344,16 @@ def load_pg(args: argparse.Namespace, ch: Any = None, dsn: str = "") -> None:
 
 
 async def _load_pg(args: argparse.Namespace, ch: Any = None, dsn: str = "") -> None:
-    """Every version (`loom.memory_versions`) into memory_revisions, per (org,
-    namespace), numbered by version as commits would have numbered them; each key's
-    newest revision into memory_current; then the scope generations."""
+    """Each key's newest version (`loom.memory_versions`) into memory_current, per (org,
+    namespace), numbered 1..n in the order the authority mover numbers the heads it copies
+    (`authority_mover.SEQ_ORDER`); then the namespace's journal floor at the highest of them
+    and its newest version's time, since Postgres keeps none of the older versions, and the
+    scope generations."""
     import asyncpg
 
-    from server.memory.store.pg_memory import encode_row
+    from server.memory.store.pg_memory import encode_row, slim_row
 
-    env = {} if ch is not None and dsn else _env(args.env)
+    env = {} if ch is not None and dsn else harness_env(args.env)
     ch = ch or ch_client(env)
     own_stores(ch)
     scopes = ch.query(
@@ -318,74 +367,70 @@ async def _load_pg(args: argparse.Namespace, ch: Any = None, dsn: str = "") -> N
     cols = (
         "org",
         "namespace",
-        "seq",
+        "agent",
         "user_id",
+        "session_id",
+        "memory_key",
         "memory_id",
         "version",
+        "seq",
         "content_sha256",
-        "actor",
-        "source_class",
-        "request_id",
-        "committed_at",
         "row",
-        "audit",
     )
     for org, namespace in scopes:
         seq = 0
+        newest = None
         batch: list[tuple[Any, ...]] = []
-        head_seq: dict[tuple[str, str, str, str], int] = {}
         async with pg.transaction():
             for r in _rows_from_ch(
                 ch,
-                "SELECT * EXCEPT (value_preview, value_len) FROM loom.memory_versions "
-                "WHERE org = {o:String} AND namespace = {n:String} ORDER BY version",
+                "SELECT * FROM (SELECT * EXCEPT (value_preview, value_len) "
+                "FROM loom.memory_versions WHERE org = {o:String} AND namespace = {n:String} "
+                "ORDER BY version DESC LIMIT 1 BY agent, user_id, session_id, memory_key) "
+                # The mover's `SEQ_ORDER`, with the id as text: ClickHouse sorts a UUID by
+                # its second half first, Postgres by its bytes.
+                "ORDER BY version, toString(memory_id), agent, user_id, session_id, memory_key",
                 {"o": org, "n": namespace},
             ):
                 seq += 1
                 stored = encode_row(_json_ready(r))
-                head_seq[
-                    (stored["agent"], stored["user_id"], stored["session_id"], stored["memory_key"])
-                ] = seq
+                at = r["updated_at"].replace(tzinfo=UTC)
+                newest = at if newest is None else max(newest, at)
                 batch.append(
                     (
                         org,
                         namespace,
-                        seq,
+                        stored["agent"],
                         stored["user_id"],
+                        stored["session_id"],
+                        stored["memory_key"],
                         uuid.UUID(stored["memory_id"]),
                         stored["version"],
+                        seq,
                         stored["content_sha256"],
-                        "",
-                        "asserted",
-                        "",
-                        r["updated_at"].replace(tzinfo=UTC),
-                        json.dumps(stored),
-                        json.dumps(_audit(stored)),
+                        json.dumps(slim_row(stored)),
                     )
                 )
                 if len(batch) >= 20_000:
                     await pg.copy_records_to_table(
-                        "memory_revisions", schema_name="loom", records=batch, columns=cols
+                        "memory_current", schema_name="loom", records=batch, columns=cols
                     )
                     done += len(batch)
                     batch = []
             if batch:
                 await pg.copy_records_to_table(
-                    "memory_revisions", schema_name="loom", records=batch, columns=cols
+                    "memory_current", schema_name="loom", records=batch, columns=cols
                 )
                 done += len(batch)
+            # A key's head is its newest version, so the newest head's time is the
+            # namespace's newest version's.
             await pg.execute(
-                """
-                INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id,
-                    memory_key, memory_id, version, seq, content_sha256, row)
-                SELECT org, namespace, row->>'agent', user_id, row->>'session_id',
-                    row->>'memory_key', memory_id, version, seq, content_sha256, row
-                FROM loom.memory_revisions
-                WHERE org = $1 AND namespace = $2 AND seq = ANY($3::bigint[])
-                """,
+                "INSERT INTO loom.memory_journal_floor (org, namespace, through_seq, "
+                "through_committed_at) VALUES ($1, $2, $3, $4)",
                 org,
                 namespace,
-                list(head_seq.values()),
+                seq,
+                newest,
             )
             await pg.execute(
                 "INSERT INTO loom.scope_generations (org, scope, generation) VALUES ($1, $2, $3) "
@@ -396,13 +441,11 @@ async def _load_pg(args: argparse.Namespace, ch: Any = None, dsn: str = "") -> N
             )
         if seq >= 100_000 or len(scopes) < 50:
             print(
-                f"{org}/{namespace}: {seq:,} revisions ({done / (time.monotonic() - t0):,.0f}/s)",
+                f"{org}/{namespace}: {seq:,} heads ({done / (time.monotonic() - t0):,.0f}/s)",
                 flush=True,
             )
     await pg.close()
-    print(
-        f"loaded {done:,} revisions of {len(scopes):,} namespaces in {time.monotonic() - t0:,.0f} s"
-    )
+    print(f"loaded {done:,} heads of {len(scopes):,} namespaces in {time.monotonic() - t0:,.0f} s")
 
 
 def _json_ready(r: dict[str, Any]) -> dict[str, Any]:
@@ -411,25 +454,6 @@ def _json_ready(r: dict[str, Any]) -> dict[str, Any]:
     if isinstance(out.get("content_sha256"), bytes):
         out["content_sha256"] = out["content_sha256"].decode()
     return out
-
-
-def _audit(stored: dict[str, Any]) -> dict[str, Any]:
-    """A hash-only audit row like a commit's (`memory.revision`)."""
-    return {
-        "event_id": str(uuid.uuid4()),
-        "ts": stored["updated_at"],
-        "org": stored["org"],
-        "namespace": stored["namespace"],
-        "agent": stored["agent"],
-        "actor": "",
-        "operation": "memory.set",
-        "memory_key": stored["memory_key"],
-        "memory_id": stored["memory_id"],
-        "content_sha256": stored["content_sha256"],
-        "version": stored["version"],
-        "user_id": stored["user_id"],
-        "session_id": stored["session_id"],
-    }
 
 
 # --- measure ---------------------------------------------------------------------------
@@ -509,14 +533,72 @@ def drive(
     return {**_summary(lat, dict(errors)), "outcomes": dict(outcomes)}
 
 
-def _error_code(r: httpx.Response) -> str:
-    """The Loom error code of a refused call (`{"detail": {"code": ...}}`), or ''."""
+def _detail(r: httpx.Response) -> dict[str, Any]:
+    """The `detail` object of a refused call's body, or {}."""
     try:
         body = r.json()
     except ValueError:
-        return ""
+        return {}
     detail = body.get("detail") if isinstance(body, dict) else None
-    return str(detail.get("code", "")) if isinstance(detail, dict) else ""
+    return detail if isinstance(detail, dict) else {}
+
+
+def _error_code(r: httpx.Response) -> str:
+    """The Loom error code of a refused call (`{"detail": {"code": ...}}`), or ''."""
+    return str(_detail(r).get("code", ""))
+
+
+def refused_429(tier: Any, code: Any) -> str:
+    """The outcome of a 429 on either transport: `429:<tier>`, the bucket that refused it;
+    `429:<code>` when it names no tier (an admission limit, `SERVER_BUSY` for the
+    process's or `RATE_LIMITED` for the org's, or a build that does not name the tier);
+    `429:unknown` when it names neither."""
+    return f"429:{tier or code or 'unknown'}"
+
+
+def call_outcome(r: httpx.Response) -> str:
+    """`ok` for a 2xx answer; a 429 as `refused_429` names it; else `<status>:<code>`."""
+    if r.is_success:
+        return "ok"
+    if r.status_code == 429:
+        detail = _detail(r)
+        return refused_429(detail.get("tier"), detail.get("code"))
+    return f"{r.status_code}:{_error_code(r)}"
+
+
+def is_error(outcome: str) -> bool:
+    """Whether a `call_outcome` counts as an error: anything but `ok` and a 429, which is a
+    bucket's refusal, not a failure."""
+    return outcome != "ok" and not outcome.startswith("429:")
+
+
+def answer_of(held: Any) -> dict[str, Any]:
+    """The JSON object an answer holds, or {}: `held` is the object already read, a
+    response, or None when no answer came."""
+    if isinstance(held, dict):
+        return held
+    try:
+        body = held.json() if held is not None else None
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def unbuilt(op: str, outcome: str, answer: Mapping[str, Any], needs: Iterable[str]) -> str:
+    """Why the build that gave `outcome` (`call_outcome`) and `answer` to a call of `op`
+    has not built what the call needs, else '': it has no such op, its 422 refuses a field
+    of `needs` as unknown, or it names one in `ignored_args`."""
+    if outcome.endswith(":UNKNOWN_OP"):
+        return f"the build has no {op}"
+    wanted = set(needs)
+    detail = answer.get("detail")
+    errors = detail.get("errors") if isinstance(detail, dict) else None
+    named = {str(part) for e in errors or [] if isinstance(e, dict) for part in e.get("loc") or []}
+    if outcome.startswith("422:") and (refused := sorted(named & wanted)):
+        return f"the build refuses {', '.join(refused)}"
+    if ignored := sorted(set(answer.get("ignored_args") or []) & wanted):
+        return f"the build ignores {', '.join(ignored)}"
+    return ""
 
 
 def _outcomes(path: str, body: dict[str, Any]) -> list[str]:
@@ -604,16 +686,17 @@ def active_parts(ch: Any) -> dict[str, Any]:
     return {r[0]: {"parts": r[1], "rows": r[2], "bytes": r[3], "uncompressed": r[4]} for r in rows}
 
 
-def flush_logs(ch: Any, attempts: int = 10, log: str = "") -> None:
+def flush_logs(ch: Any, attempts: int = 10, log: str = "", cluster: str = "") -> None:
     """`SYSTEM FLUSH LOGS`, waiting out a ClickHouse that is short of memory right after a
     load (code 241) for up to `attempts` tries, 5 s apart. `log` flushes that system log
     alone: after a heavy read load a flush of every log can outlast ClickHouse's 180 s
-    limit on the trace log."""
+    limit on the trace log. `cluster` flushes it on every replica of that cluster."""
     from clickhouse_connect.driver.exceptions import DatabaseError
 
+    on = f" ON CLUSTER '{cluster}'" if cluster else ""
     for attempt in range(attempts):
         try:
-            ch.command(f"SYSTEM FLUSH LOGS {log}".rstrip())
+            ch.command(f"SYSTEM FLUSH LOGS{on} {log}".rstrip())
             return
         except DatabaseError as e:
             if "Code: 241." not in str(e) or attempt == attempts - 1:
@@ -621,24 +704,38 @@ def flush_logs(ch: Any, attempts: int = 10, log: str = "") -> None:
             time.sleep(5)
 
 
+# A system log's rows from the epoch second `{s:UInt32}` on, and up to `{u:UInt32}`. They
+# bound the log's sort key `(event_date, event_time)`, so a read skips the parts and
+# granules outside them; a read that needs the exact time adds `event_time_microseconds`.
+LOGGED_SINCE = (
+    "event_date >= toDate(toDateTime({s:UInt32})) AND event_time >= toDateTime({s:UInt32})"
+)
+LOGGED_UNTIL = (
+    "event_date <= toDate(toDateTime({u:UInt32})) AND event_time <= toDateTime({u:UInt32})"
+)
+
+
 def op_reads(
     ch: Any, op: str, since: float, until: float, calls: int, *, flushes: bool = False
 ) -> dict[str, Any]:
     """What the op's ClickHouse statements read and the CPU they used in the window, per
     call sent (refused calls' statements included), and the largest statement's memory.
-    `flushes`: also the publication batch's statements in the window (under the Postgres
-    authority a write's inserts are sent by it, tagged `pg_batch.flush`, not by the op)."""
+    `flushes`: also the publication lanes' statements in the window (under the Postgres
+    authority a write's inserts are sent by them, tagged `pg_lanes`, not by the op)."""
     r = ch.query(
         "SELECT count(), sum(read_bytes), max(memory_usage), countIf(type != 'QueryFinish'), "
-        "sum(ProfileEvents['OSCPUVirtualTimeMicroseconds']) "
+        "sum(ProfileEvents['OSCPUVirtualTimeMicroseconds']), sum(read_rows) "
         "FROM system.query_log WHERE type != 'QueryStart' "
         "AND (startsWith(log_comment, {op:String}) "
-        "OR ({flushes:Bool} AND startsWith(log_comment, 'pg_batch.flush'))) "
+        "OR ({flushes:Bool} AND startsWith(log_comment, 'pg_lanes'))) "
+        f"AND {LOGGED_SINCE} AND {LOGGED_UNTIL} "
         "AND event_time_microseconds BETWEEN fromUnixTimestamp64Micro({a:Int64}) "
         "AND fromUnixTimestamp64Micro({b:Int64})",
         parameters={
             "op": op + " ",
             "flushes": flushes,
+            "s": int(since),
+            "u": math.ceil(until),
             "a": int(since * 1e6),
             "b": int(until * 1e6),
         },
@@ -650,6 +747,7 @@ def op_reads(
         "max_statement_memory_mib": round(int(r[2] or 0) / 2**20, 1),
         "failed_statements": int(r[3]),
         "clickhouse_cpu_ms_per_call": round(int(r[4] or 0) / n / 1000, 2),
+        "read_rows_per_call": round(int(r[5] or 0) / n),
     }
 
 
@@ -743,15 +841,20 @@ def _pg_run[T](env: dict[str, str], fn: Callable[[Any], Awaitable[T]]) -> T:
 def pg_sizes(env: dict[str, str]) -> dict[str, Any]:
     async def go(pg: Any) -> dict[str, Any]:
         out: dict[str, Any] = {}
-        for t in ("memory_current", "memory_revisions", "memory_deliveries"):
+        for t in ("memory_current", "memory_journal", "memory_deliveries"):
+            # The journal keeps its rows and indexes in its hourly partitions: the sizes
+            # are its partitions' (relkind 'r'), or the table's own when not partitioned.
             heap, toast, idx = await pg.fetchrow(
-                "SELECT pg_relation_size(c.oid), "
-                "coalesce(pg_total_relation_size(c.reltoastrelid), 0), pg_indexes_size(c.oid) "
-                "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-                "WHERE n.nspname = 'loom' AND c.relname = $1",
-                t,
+                "SELECT coalesce(sum(pg_relation_size(c.oid)), 0)::bigint, "
+                "coalesce(sum(pg_total_relation_size(c.reltoastrelid)), 0)::bigint, "
+                "coalesce(sum(pg_indexes_size(c.oid)), 0)::bigint "
+                "FROM pg_class c WHERE c.relkind = 'r' AND c.oid IN "
+                "(SELECT $1::regclass UNION SELECT relid FROM pg_partition_tree($1::regclass))",
+                f"loom.{t}",
             )
-            rows = await pg.fetchval(f"SELECT count(*) FROM loom.{t}")
+            # A partition drop's carry-forward copies a journal row under its seq: one each.
+            counted = "DISTINCT (org, namespace, seq)" if t == "memory_journal" else "*"
+            rows = await pg.fetchval(f"SELECT count({counted}) FROM loom.{t}")
             out[t] = {
                 "rows": rows,
                 "heap": heap,
@@ -777,7 +880,7 @@ def pg_dump_org_s(env: dict[str, str], org: str) -> dict[str, float]:
     """A `COPY (… WHERE org = $1) TO STDOUT` of the org's rows of every memory table,
     the dump of one tenant out of a shared schema, streamed and counted: seconds and
     bytes."""
-    tables = ("memory_current", "memory_revisions", "scope_generations")
+    tables = ("memory_current", "memory_journal", "scope_generations")
 
     async def go(pg: Any) -> dict[str, float]:
         total = 0
@@ -797,7 +900,7 @@ def pg_dump_org_s(env: dict[str, str], org: str) -> dict[str, float]:
 
 
 def measure(args: argparse.Namespace) -> None:
-    env = _env(args.env)
+    env = harness_env(args.env)
     ch = ch_client(env)
     rng = random.Random()  # fresh values each run: a repeated value is a duplicate, not a write
     health = httpx.get(f"{args.base_url}/v1/health", timeout=10).json()
@@ -930,15 +1033,82 @@ def backlog(
     return out
 
 
-async def open_loop(
-    total: int, rate: float, max_in_flight: int, send: Callable[[int], Awaitable[None]]
-) -> tuple[int, float]:
-    """Start `send(i)` for i < `total` at start + i / `rate`, whatever earlier sends are
+@dataclass(frozen=True)
+class LoopResult:
+    """What an open loop did. `skipped` sends were due while `max_in_flight` ran: not
+    started, and counted. `span_s` is the schedule's own length, `took_s` the time from
+    the start until the last send was started or skipped (in a `window`, until its last
+    start), and `lag_p99_ms` the p99 of each started send's dispatch time minus its due
+    time. `due` and `started_at` keep each arrival's due offset and dispatch offset
+    (None: skipped), so a part of the schedule reads as a loop of its own (`window`)."""
+
+    scheduled: int
+    started: int
+    skipped: int
+    span_s: float
+    took_s: float
+    lag_p99_ms: float
+    due: tuple[float, ...] = field(default=(), repr=False)
+    started_at: tuple[float | None, ...] = field(default=(), repr=False)
+
+    @property
+    def scheduled_rate(self) -> float:
+        return self.scheduled / self.span_s if self.span_s else 0.0
+
+    @property
+    def achieved_rate(self) -> float:
+        took = max(self.took_s, self.span_s)
+        return self.started / took if took else 0.0
+
+    def window(self, lo: float, hi: float) -> LoopResult:
+        """The arrivals due from `lo` up to `hi` seconds after the start, as a loop that
+        started at `lo` and was scheduled to last until `hi`."""
+        return _loop_result(self.due, self.started_at, lo, hi)
+
+
+def _loop_result(
+    due: Sequence[float], started_at: Sequence[float | None], lo: float, hi: float
+) -> LoopResult:
+    picked = [i for i, d in enumerate(due) if lo <= d < hi]
+    sent = [(due[i], t) for i in picked if (t := started_at[i]) is not None]
+    return LoopResult(
+        scheduled=len(picked),
+        started=len(sent),
+        skipped=len(picked) - len(sent),
+        span_s=hi - lo,
+        took_s=max((t - lo for _d, t in sent), default=0.0),
+        lag_p99_ms=_pct([(t - d) * 1000 for d, t in sent], 0.99),
+        due=tuple(due[i] for i in picked),
+        started_at=tuple(started_at[i] for i in picked),
+    )
+
+
+def schedule(segments: Sequence[tuple[float, float]]) -> list[float]:
+    """The due offsets of a schedule of (seconds, arrivals a second) pieces, from its
+    start: each piece's arrivals evenly spaced from the piece's own start."""
+    times: list[float] = []
+    start = 0.0
+    for seconds, rate in segments:
+        times += [start + k / rate for k in range(round(seconds * rate))] if rate > 0 else []
+        start += seconds
+    return times
+
+
+async def open_loop_at(
+    times: Sequence[float],
+    max_in_flight: int,
+    send: Callable[[int], Awaitable[None]],
+    *,
+    span_s: float,
+    stop: asyncio.Event | None = None,
+) -> LoopResult:
+    """Start `send(i)` at start + `times[i]` (ascending), whatever earlier sends are
     doing, with at most `max_in_flight` running; a send due while that many run is not
-    started and is counted. Returns (not started, seconds the schedule took), once every
-    started send has finished."""
+    started and is counted. Returns once every started send has finished. `span_s` is
+    the schedule's length, which its rates are over. Once `stop` is set no further send
+    starts, and those not started count as skipped."""
     gate = asyncio.Semaphore(max_in_flight)
-    skipped = 0
+    started_at: list[float | None] = [None] * len(times)
 
     async def run(i: int) -> None:
         try:
@@ -948,18 +1118,132 @@ async def open_loop(
 
     tasks = []
     start = time.monotonic()
-    for i in range(total):
-        delay = start + i / rate - time.monotonic()
+    for i, due in enumerate(times):
+        delay = start + due - time.monotonic()
         if delay > 0:
             await asyncio.sleep(delay)
+        if stop is not None and stop.is_set():
+            break
         if gate.locked():  # at the in-flight cap: this send is not started, and counted
-            skipped += 1
             continue
         await gate.acquire()
+        started_at[i] = time.monotonic() - start
         tasks.append(asyncio.create_task(run(i)))
     took = time.monotonic() - start
     await asyncio.gather(*tasks)
-    return skipped, took
+    return replace(_loop_result(times, started_at, 0.0, span_s), took_s=took)
+
+
+async def open_loop(
+    total: int, rate: float, max_in_flight: int, send: Callable[[int], Awaitable[None]]
+) -> tuple[int, float]:
+    """`open_loop_at` at `rate` sends a second for `total` sends: (not started, seconds
+    the schedule took)."""
+    times = [i / rate for i in range(total)]
+    r = await open_loop_at(times, max_in_flight, send, span_s=total / rate if total else 0.0)
+    return r.skipped, r.took_s
+
+
+async def saturated_qps(
+    send: Callable[[], Awaitable[None]],
+    rates: Sequence[float] = (1, 2, 4, 8, 16, 32),
+    seconds: float = 60.0,
+    max_in_flight: int = 128,
+    clock: Callable[[], float] = time.perf_counter,
+) -> dict[str, Any]:
+    """The highest of `rates` (ascending, sends a second), each sent open loop for
+    `seconds`, whose p95 stays within twice the first rate's with no send skipped or
+    failed: the rate (0 when the first misses), the first rate's p95, and each rate's p95,
+    skipped and failed sends up to the first that misses. `clock` times each send, in
+    seconds."""
+    steps: list[dict[str, Any]] = []
+    best = 0.0
+    base: float | None = None
+    for rate in rates:
+        took: list[float] = []
+        failed = 0
+
+        async def one(_i: int, took: list[float] = took) -> None:
+            nonlocal failed
+            t = clock()
+            try:
+                await send()
+            except Exception:  # noqa: BLE001 — a failed send is counted and ends the climb
+                failed += 1
+                return
+            took.append((clock() - t) * 1000)
+
+        loop = await open_loop_at(schedule([(seconds, rate)]), max_in_flight, one, span_s=seconds)
+        p95 = _pct(took, 0.95)
+        steps.append(
+            {"rate": rate, "p95_ms": round(p95, 1), "skipped": loop.skipped, "failed": failed}
+        )
+        base = p95 if base is None else base
+        if loop.skipped or failed or not took or p95 > 2 * base:
+            break
+        best = rate
+    return {"qps": best, "base_p95_ms": round(base or 0.0, 1), "rates": steps}
+
+
+def rate_shortfall(r: LoopResult, tolerance: float = 0.05) -> str:
+    """Why the loop is not open-loop evidence, or '': it started its sends more than
+    `tolerance` below the schedule's rate."""
+    if r.achieved_rate >= r.scheduled_rate * (1 - tolerance):
+        return ""
+    return (
+        f"achieved {r.achieved_rate:.2f}/s is more than {tolerance:.0%} below the scheduled "
+        f"{r.scheduled_rate:.2f}/s"
+    )
+
+
+def quantile_ci(samples: Sequence[float], q: float, z: float = 1.96) -> tuple[float, float, float]:
+    """(low, point, high) of the `q` quantile of `samples`, by order statistics over the
+    sorted samples `x`, indexed from 0: low is x[floor(nq - h)] and high x[ceil(nq + h)],
+    h = z·sqrt(nq(1 - q)), around the point x[ceil(nq) - 1]. An index before the first
+    sample or past the last leaves that end unbounded (-inf or inf): a sample too small
+    to bound the quantile on one side says nothing on that side."""
+    x = sorted(samples)
+    n = len(x)
+    if not n:
+        raise ValueError("no samples")
+    half = z * math.sqrt(n * q * (1 - q))
+    lo, hi = math.floor(n * q - half), math.ceil(n * q + half)
+    return (
+        x[lo] if lo >= 0 else -math.inf,
+        x[max(0, math.ceil(n * q) - 1)],
+        x[hi] if hi < n else math.inf,
+    )
+
+
+def bounded_samples(q: float, z: float = 1.96) -> int:
+    """The fewest samples whose `q` quantile's interval (`quantile_ci`) has a bounded high
+    end: below it `bar_verdict` passes no bar, whatever the samples. 110 at p95, 563 at
+    p99."""
+    if not 0 < q < 1:
+        raise ValueError(f"a quantile is between 0 and 1, not {q}")
+    n = 1
+    while math.ceil(n * q + z * math.sqrt(n * q * (1 - q))) >= n:
+        n += 1
+    return n
+
+
+def bar_verdict(samples: Sequence[float], q: float, bar: float) -> tuple[Verdict, str]:
+    """The verdict of the `q` quantile of `samples` (milliseconds) against `bar`: pass
+    when the interval's high end is within it, fail when its low end is past it,
+    unresolved when the bar is inside it (so too few samples to bound the high end never
+    pass), withheld with no samples."""
+    if not samples:
+        return "withheld", "no answered call to judge"
+    low, point, high = quantile_ci(samples, q)
+    said = (
+        f"p{q * 100:g} {point:,.0f} ms, 95% interval [{low:,.0f}, {high:,.0f}] ms, "
+        f"bar {bar:,.0f} ms"
+    )
+    if high <= bar:
+        return "pass", said
+    if low > bar:
+        return "fail", said
+    return "unresolved", said
 
 
 def _new_org(ch: Any, org: str, env: dict[str, str]) -> None:
@@ -1006,15 +1290,16 @@ def _sample_every_second(
         stop.wait(1.0)
 
 
-COMMIT_TOKEN = 1  # pg_memory.COMMIT_TOKEN
-
-# The deliveries of the run's orgs taken from their commit's lease by the delivery worker
-# or a waiting admission: writes their process's flush left to the worker. Each stays,
-# settled, at least the insert bound (over 60 s) after its lease ends, so a sample a second
-# sees each one.
+# The deliveries of the run's orgs taken from their first sender (a lane, or a writer with
+# follow-ups) by another lane or a waiting admission: sends their first holder did not
+# finish within its lease. Each stays, settled, at least the insert bound (over 60 s) after
+# its lease ends, so a sample a second sees each one. One claimed again after a holder that
+# left no insert out is not counted, nor is a first holder that sent a refused insert again
+# (`quiet_token` -1). A later holder that did so is counted, with no takeover: -1 replaces
+# the token of the hand-back before it.
 _TAKEN_OVER = (
     "SELECT org, namespace, seq FROM loom.memory_deliveries"
-    f" WHERE org = ANY($1) AND lease_token <> {COMMIT_TOKEN}"
+    " WHERE org = ANY($1) AND lease_token > greatest(quiet_token, 0) + 1"
 )
 
 
@@ -1117,7 +1402,7 @@ def publish_parts(args: argparse.Namespace) -> None:
     (docs/benchmarks/results.md#memory-at-scale has the edge cases); no `audit_log` insert
     is sent.
     """
-    env = _env(args.env)
+    env = harness_env(args.env)
     ch = ch_client(env)
     own_stores(ch)
     _new_org(ch, args.org, env)
@@ -1217,7 +1502,7 @@ def fleet(args: argparse.Namespace) -> None:
     writes = args.rate * args.seconds + 1e-9
     if not 1 <= writes < math.inf:
         raise SystemExit("--rate and --seconds send no write, or no finite count: change either")
-    env = _env(args.env)
+    env = harness_env(args.env)
     ch = ch_client(env)
     # Spread over orgs, not namespaces or users: every row takes its org's fence stripe.
     orgs = [args.org] if args.orgs == 1 else [f"{args.org}-{i}" for i in range(args.orgs)]
@@ -1315,7 +1600,7 @@ def fleet(args: argparse.Namespace) -> None:
 
 def optimize(args: argparse.Namespace) -> None:
     """Vector reads against part count: before, then after OPTIMIZE FINAL of the table."""
-    env = _env(args.env)
+    env = harness_env(args.env)
     ch = ch_client(env)
     own_stores(ch)
     rng = random.Random(11)
@@ -1342,7 +1627,7 @@ def optimize(args: argparse.Namespace) -> None:
 
 def erase(args: argparse.Namespace) -> None:
     """Time a user erasure and an org erasure through the server's own ops."""
-    env = _env(args.env)
+    env = harness_env(args.env)
     ch = ch_client(env)
     own_stores(ch)
     out: dict[str, Any] = {}
@@ -1412,8 +1697,8 @@ def erase(args: argparse.Namespace) -> None:
 
 
 def pg_dead_rows(env: dict[str, str], fraction: float) -> dict[str, dict[str, int]]:
-    """Rewrite about `fraction` of the harness's heads and revisions in place, leaving
-    that many dead tuples for a vacuum to reclaim; the dead and live counts after."""
+    """Rewrite about `fraction` of the harness's heads in place, leaving that many dead
+    tuples for a vacuum to reclaim; the dead and live counts after."""
 
     async def go(pg: Any) -> dict[str, dict[str, int]]:
         every = max(1, round(1 / fraction))
@@ -1422,15 +1707,10 @@ def pg_dead_rows(env: dict[str, str], fraction: float) -> dict[str, dict[str, in
             "WHERE starts_with(org, 'scale-') AND hashtext(memory_key) % $1 = 0",
             every,
         )
-        await pg.execute(
-            "UPDATE loom.memory_revisions SET request_id = request_id "
-            "WHERE starts_with(org, 'scale-') AND seq % $1 = 0",
-            every,
-        )
         await pg.execute("SELECT pg_stat_force_next_flush()")
         rows = await pg.fetch(
             "SELECT relname, n_dead_tup, n_live_tup FROM pg_stat_user_tables "
-            "WHERE schemaname = 'loom' AND relname IN ('memory_current', 'memory_revisions')"
+            "WHERE schemaname = 'loom' AND relname = 'memory_current'"
         )
         return {r["relname"]: {"dead": r["n_dead_tup"], "live": r["n_live_tup"]} for r in rows}
 
@@ -1438,12 +1718,12 @@ def pg_dead_rows(env: dict[str, str], fraction: float) -> dict[str, dict[str, in
 
 
 def pg_ops(args: argparse.Namespace) -> None:
-    env = _env(args.env)
+    env = harness_env(args.env)
     out: dict[str, Any] = {"sizes": pg_sizes(env)}
     if args.dead_fraction:
         out["dead_rows"] = pg_dead_rows(env, args.dead_fraction)
         out["sizes_with_dead_rows"] = pg_sizes(env)  # the heap the vacuum below scans
-    out["vacuum_s"] = {t: pg_vacuum_s(env, t) for t in ("memory_current", "memory_revisions")}
+    out["vacuum_s"] = {"memory_current": pg_vacuum_s(env, "memory_current")}
     if args.dump_org:
         out["dump_org"] = {"org": args.dump_org, **pg_dump_org_s(env, args.dump_org)}
     print(json.dumps(out, indent=2))
@@ -1455,7 +1735,7 @@ def set_authority(args: argparse.Namespace) -> None:
     Postgres under one deployment id, so a server of either authority boots on the rows
     loaded. Only for a ClickHouse and a Postgres of the harness's own: a deployment's
     authority is recorded once and never switched this way."""
-    env = _env(args.env)
+    env = harness_env(args.env)
     ch = ch_client(env)
     own_stores(ch)
     rows = ch.query("SELECT deployment_id FROM loom.storage_authority FINAL").result_rows
@@ -1589,9 +1869,10 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("--out", required=True)
     a = sub.add_parser("authority", help="switch this private deployment's recorded authority")
     a.add_argument("--to", choices=("clickhouse", "postgres"), required=True)
-    from bench import scale_drain
+    from bench import scale_drain, scale_run_reads
 
     scale_drain.add_parser(sub, _number)
+    scale_run_reads.add_parser(sub)
     args = p.parse_args(argv)
     {
         "load-ch": load_ch,
@@ -1604,6 +1885,7 @@ def main(argv: list[str] | None = None) -> int:
         "fleet": fleet,
         "parts": publish_parts,
         "drain": scale_drain.drain,
+        "run-reads": scale_run_reads.run,
     }[args.cmd](args)
     return 0
 

@@ -24,7 +24,9 @@ pub trait CredentialProvider: Send + Sync + 'static {
     fn token(&self) -> CredentialFuture<'_>;
 
     /// Record a rejected token without acquiring a replacement. Transports call
-    /// this for every HTTP 401, including when the request cannot be retried.
+    /// this for every HTTP 401, including when the request cannot be retried, except
+    /// one whose reason is `delegation_required`: that refusal is the person's consent,
+    /// not the token, so the token is kept and neither renewed nor resent.
     fn invalidate(&self, _rejected: &str) {}
 
     fn refresh<'a>(&'a self, _rejected: &'a str) -> CredentialFuture<'a> {
@@ -121,10 +123,11 @@ impl Auth {
         Ok((token != rejected).then_some(token))
     }
 
-    pub(crate) fn reject(&self, token: &str) {
-        if let Some(provider) = &self.provider {
-            provider.invalidate(token);
-        }
+    /// The rejection of `token`, armed for a 401 head (`refused`): it invalidates the
+    /// token when dropped, so a call dropped while it reads the 401's body still sets the
+    /// token aside, unless [`Rejection::keep`] disarmed it first.
+    pub(crate) fn rejection<'a>(&'a self, token: &'a str, refused: bool) -> Rejection<'a> {
+        Rejection(refused.then_some((self, token)))
     }
 
     pub(crate) fn header(token: &str) -> Result<Option<HeaderValue>, Error> {
@@ -135,6 +138,27 @@ impl Auth {
             .map_err(|_| Error::Configuration("invalid bearer token".into()))?;
         header.set_sensitive(true);
         Ok(Some(header))
+    }
+}
+
+/// A token refused with HTTP 401, invalidated when dropped armed ([`Auth::rejection`]).
+pub(crate) struct Rejection<'a>(Option<(&'a Auth, &'a str)>);
+
+impl Rejection<'_> {
+    /// Keeps the token: the 401 refused for a consent only the person can give
+    /// (`delegation_required`), which no other token passes.
+    pub(crate) fn keep(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Rejection<'_> {
+    fn drop(&mut self) {
+        if let Some((auth, token)) = self.0.take() {
+            if let Some(provider) = &auth.provider {
+                provider.invalidate(token);
+            }
+        }
     }
 }
 
@@ -158,6 +182,30 @@ mod tests {
                 Ok("live".into())
             })
         }
+    }
+
+    #[derive(Default)]
+    struct Recorded(std::sync::Mutex<Vec<String>>);
+    impl CredentialProvider for Recorded {
+        fn token(&self) -> CredentialFuture<'_> {
+            Box::pin(async { Ok("live".into()) })
+        }
+        fn invalidate(&self, rejected: &str) {
+            self.0.lock().unwrap().push(rejected.to_owned());
+        }
+    }
+
+    #[test]
+    fn a_rejection_invalidates_its_token_when_dropped_unless_kept() {
+        let provider = Arc::new(Recorded::default());
+        let auth = Auth::new(String::new(), Some(provider.clone())).unwrap();
+        // A call dropped while it reads a 401's body drops the armed rejection.
+        drop(auth.rejection("refused", true));
+        drop(auth.rejection("answered", false));
+        let mut kept = auth.rejection("consent", true);
+        kept.keep();
+        drop(kept);
+        assert_eq!(*provider.0.lock().unwrap(), ["refused"]);
     }
 
     #[tokio::test]

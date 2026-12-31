@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from server.observability import degradations
 from server.tracker.app import dup_judge as dj
 
 
@@ -60,8 +61,21 @@ def test_verdicts_parse_only_the_numbers_asked_and_known_labels() -> None:
     assert dj.parse_verdicts(
         '{"verdicts": [{"number": 1, "label": "duplicate", "reason": "  "}]}', [1]
     ) == ({1: "related"}, {1: ""})
-    assert dj.parse_verdicts("no json here", [1]) == ({}, {})
-    assert dj.parse_verdicts('{"verdicts": "nope"}', [1]) == ({}, {})
+    # a number no int holds skips its own entry alone
+    assert dj.parse_verdicts(
+        '{"verdicts": [{"number": 1e999, "label": "related"}, {"number": 1, "label": "related"}]}',
+        [1],
+    ) == ({1: "related"}, {1: ""})
+    assert dj.parse_verdicts('{"verdicts": []}', [1]) == ({}, {})
+    # a boolean or a number with a fraction names no issue; a float that is whole names its own
+    assert dj.parse_verdicts(
+        '{"verdicts": [{"number": true, "label": "related"}, {"number": 1.9, "label": "related"},'
+        ' {"number": 2.0, "label": "related"}]}',
+        [1, 2],
+    ) == ({2: "related"}, {2: ""})
+    # no answer, told from one that labels nothing
+    assert dj.parse_verdicts("no json here", [1]) is None
+    assert dj.parse_verdicts('{"verdicts": "nope"}', [1]) is None
 
 
 @pytest.mark.asyncio
@@ -80,11 +94,48 @@ async def test_judge_calls_once_with_json_format_and_fails_open() -> None:
     (call,) = llm.calls
     assert call["fmt"] == {"type": "json_object"} and call["system"] == dj.SYSTEM
     assert call["max_tokens"] == 80 + 60 * 2 and "[#7] a" in call["user"]
-    down = await dj.judge(_LLM(fail=True), "t", "b", [{"number": 7}])
+    with degradations.unit():
+        down = await dj.judge(_LLM(fail=True), "t", "b", [{"number": 7}])
+        assert degradations.current() == ["llm: dupcheck_judge_skipped (RuntimeError)"]
     # A viewer reads the error: the kind; the provider's text is in the log.
     assert not down.ran and down.labels == {} and down.error == "RuntimeError"
     assert not (await dj.judge(None, "t", "b", [{"number": 7}])).ran
     assert not (await dj.judge(llm, "", "", [{"number": 7}])).ran  # nothing to judge against
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param('{"verdicts": [{"number": 7, "label": "dupl', id="cut at the token cap"),
+        pytest.param("#7 is a duplicate.", id="prose"),
+        pytest.param('{"verdicts": 5}', id="verdicts is no list"),
+        pytest.param('{"verdicts": ["1", 2]}', id="verdicts are no objects"),
+        pytest.param(
+            '{"verdicts": [{"number": 7, "label": "duplicate", "reason": "same cause"}, null]}',
+            id="mixed verdicts",
+        ),
+    ],
+)
+async def test_an_unreadable_reply_is_not_a_judgement_and_leaves_the_fits_answer(text: str) -> None:
+    item = {"number": 7, "relation": "related", "relation_recorded": "none", "confidence": 0.1}
+    with degradations.unit():
+        j = await dj.judge(_LLM(text), "t", "b", [{"number": 7}])
+        assert degradations.current() == ["llm: dupcheck_judge_skipped (unreadable_reply)"]
+    out = dj.apply(_out([dict(item)]), j)
+    assert out.verdict == "related" and out.items == [item]
+    assert out.judge["ran"] is False and out.judge["error"] == "unreadable_reply"
+    # the call was billed, so the block still counts it
+    assert out.judge["model"] == "fake-judge"
+    assert (out.judge["tokens_in"], out.judge["tokens_out"]) == (321, 45)
+
+
+@pytest.mark.asyncio
+async def test_a_reply_that_labels_nothing_is_a_judgement() -> None:
+    with degradations.unit():
+        j = await dj.judge(_LLM('{"verdicts": []}'), "t", "b", [{"number": 7}])
+        assert degradations.current() == []
+    assert j.ran and j.labels == {} and j.error == ""
 
 
 def test_apply_promotes_a_related_band_duplicate_and_never_demotes_or_overrides_the_record() -> (
@@ -108,7 +159,7 @@ def test_apply_promotes_a_related_band_duplicate_and_never_demotes_or_overrides_
         {
             "number": 117441,
             "relation": "related",
-            "relation_recorded": "related_to",
+            "relation_recorded": "references",
             "confidence": 0.09,
             "evidence": [],
         },
@@ -131,7 +182,7 @@ def test_apply_promotes_a_related_band_duplicate_and_never_demotes_or_overrides_
     }
     assert top["evidence"][-1] == "judge: same defect — same lazy-load path hides MergeTreeData"
     assert top["confidence"] == 0.20  # the fit's number is kept; the verdict is the judge's
-    # `different` never demotes; a recorded related_to never promotes
+    # `different` never demotes; a recorded `references` link never promotes
     assert out.items[1]["relation"] == "related" and out.items[1]["judge"]["label"] == "different"
     assert out.items[2]["relation"] == "related" and out.items[2]["judge"]["label"] == "duplicate"
     assert out.judge["promoted"] == [117420] and out.judge["labels"] == {
@@ -265,7 +316,7 @@ def test_apply_serves_an_unserved_candidate_the_judge_confirms_and_keeps_top_k()
             "number": 117426,
             "kind": "issue",
             "relation": "none",
-            "relation_recorded": "related_to",
+            "relation_recorded": "references",
             "confidence": 0.03,
         },
         {
@@ -293,7 +344,8 @@ def test_apply_serves_an_unserved_candidate_the_judge_confirms_and_keeps_top_k()
     ]
     assert top["judge"] == {"label": "duplicate", "reason": "same lazy-load defect"}
     assert out.judge["promoted"] == [117420] and out.judge["inserted"] == [117420]
-    # a recorded related_to under the line is never served as a duplicate; `different` is never served
+    # a recorded `references` link under the line is never served as a duplicate; `different`
+    # is never served
     assert under[1].get("relation") == "none" and "judge" not in under[1]
     out2 = dj.apply(_out(list(served)), j, unserved=under, top_k=5)
     assert [it["number"] for it in out2.items] == [117420, 117440]

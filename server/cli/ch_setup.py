@@ -25,7 +25,16 @@ import re
 import sys
 from typing import Any, Literal, NamedTuple
 
-from server.cli._ch import OrgNotHeld, check_setup_stores, run_connected, writes
+from clickhouse_connect.driver.exceptions import DatabaseError
+
+from server.cli._ch import (
+    ClickHouseUnreachable,
+    OrgNotHeld,
+    check_setup_stores,
+    run_connected,
+    writes,
+)
+from server.core.cell_ch import WHOLE_SETTINGS
 from server.core.ch_errors import error_code, error_line
 from server.core.ch_names import DEFAULT_READER, database, quote, telemetry_database
 from server.core.retirement import unfinished
@@ -41,7 +50,7 @@ CAP_SETTINGS = {
 }
 RECREATE = "docker compose --project-directory <install dir> up -d --force-recreate loom"
 # Names go into the SQL between backticks; anything else is refused.
-_NAME = re.compile(r"^[A-Za-z0-9_.@-]+$")
+_NAME = re.compile(r"[A-Za-z0-9_.@-]+")
 
 
 def _quote(value: str) -> str:
@@ -133,7 +142,27 @@ def admin_sql(user: str, reader: str | None) -> list[str]:
         # on Cloud plain REMOTE also grants writes to any host through remote();
         # a self-managed server shows it as REMOTE but still refuses those writes.
         f"GRANT READ ON REMOTE TO `{user}`",
+        # The settings a server applies: read by `loom doctor`, the vector index budget and
+        # `loom backup`, and under the Postgres authority also by the SQL surface.
+        f"GRANT SELECT ON system.server_settings TO `{user}`",
+        *_sql_surface_grants(user),
         *reader_part,
+    ]
+
+
+def _sql_surface_grants(user: str) -> list[str]:
+    """Under the Postgres authority the SQL surface reads its grants from Postgres through
+    a named collection and PostgreSQL-engine tables the server makes
+    (server/insights/app/sql_surface_pg.py)."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return []
+    from server.insights.domain.sql_surface_pg import collection
+
+    return [
+        f"GRANT NAMED COLLECTION ADMIN ON `{collection(database())}` TO `{user}`",
+        f"GRANT TABLE ENGINE ON PostgreSQL TO `{user}`",
     ]
 
 
@@ -390,11 +419,15 @@ def _set_up(ch: Any, user: str, reader: str | None) -> int:
         if e.needs_admin:
             _print_admin_sql(user, reader)
         return 1
+    # Once the user holds Loom's grants: one without them may not read the record.
+    if moving := _moving(ch):
+        print(f"✗ {moving}", file=sys.stderr)
+        return 2
     print(f"✓ ClickHouse {server.version}; database {quote(database())} ready for {user!r}")
-    # Strict, so only the telemetry tables can be left: name the grant itself.
+    # Strict, so only the fail-soft tables can be left: name the grant itself.
     for table in server.unreadable:
         print(
-            f"· may not read system.{table}, so its telemetry stays empty; "
+            f"· may not read system.{table}, so what Loom reads from it fails; "
             f"an admin can run GRANT SELECT ON system.{table} TO `{user}`"
         )
 
@@ -427,26 +460,28 @@ def _write_analyst() -> None:
     """Write insights.query's analyst user under this deployment's key, for a
     deployment whose server user cannot (one with access management writes it
     at boot)."""
-    from server.insights.app.analysis import SetupRefused, rewrite, shown_cause
+    from server.insights.app.analysis import SetupRefused, quoted_line, rewrite, shown_cause
 
     try:
         run_connected(
             lambda _ch: rewrite(), org_free=writes("ClickHouse users and grants, no tenant rows")
         )
-    except OrgNotHeld as e:
+    except (OrgNotHeld, ClickHouseUnreachable) as e:
         # `check_setup_stores` checked these stores before the reader was written; a state
-        # read that fails now leaves this optional step unwritten, never the setup.
-        print(f"· loom_analyst (insights.query): not written ({e})")
+        # read or a connect that fails now leaves this optional step unwritten, never the
+        # setup. The connect refusal is an exit, which `except Exception` would not catch.
+        print(f"· loom_analyst (insights.query): not written ({str(e).strip().removeprefix('✗ ')})")
         return
     except Exception as e:  # insights.query is optional; the rest of setup stands
         if unfinished(e):
             raise  # `_dispatch` prints it
         if isinstance(e, SetupRefused):
-            # Loom's own refusal, whole (error_line's cut is for a driver's text); it
+            # Loom's own refusal, whole (quoted_line's cut is for a driver's text); it
             # names its own next step.
             line, advice = str(e), ""
         else:
-            line = error_line(e)
+            # A refused entity statement can quote a policy, key literals and all.
+            line = quoted_line(e)
             # Prefer a specific native fix before the guarded administrative command.
             _, fix = shown_cause(e)
             advice = (
@@ -458,6 +493,26 @@ def _write_analyst() -> None:
         print(f"· loom_analyst (insights.query): not written ({line}){advice}")
         return
     print("· loom_analyst (insights.query): written")
+
+
+def _moving(ch: Any) -> str | None:
+    """Why ch-setup must not run: while ClickHouse records `migrating`,
+    `loom authority migrate --apply` holds Loom's user fenced and locked, and a setup would
+    change users and grants under it. None before the record's table exists."""
+    try:
+        rows = ch.query(
+            f"SELECT authority, epoch FROM {quote(database())}.storage_authority FINAL "
+            f"SETTINGS select_sequential_consistency = 1, {WHOLE_SETTINGS}"
+        ).result_rows
+    except DatabaseError as e:
+        if error_code(e) in (60, 81):  # UNKNOWN_TABLE, UNKNOWN_DATABASE: a fresh service
+            return None
+        raise
+    if rows and rows[0][0] == "migrating":
+        from server.core.pg_profile import MIGRATING
+
+        return f"{MIGRATING.format(epoch=rows[0][1])}, before `loom ch-setup`"
+    return None
 
 
 def _cmd_ch_setup(args: argparse.Namespace) -> int:
@@ -490,10 +545,10 @@ def _cmd_ch_setup(args: argparse.Namespace) -> int:
         print("✓ loom_analyst (insights.query): written")
         return 0
     # The reader and admin SQL name these users.
-    if not _NAME.match(user):
+    if not _NAME.fullmatch(user):
         print(f"✗ cannot use user name {user!r} in SQL", file=sys.stderr)
         return 2
-    if reader is not None and not _NAME.match(reader):
+    if reader is not None and not _NAME.fullmatch(reader):
         print(f"✗ cannot use user name {reader!r} in SQL", file=sys.stderr)
         return 2
     if reader == user:
@@ -545,7 +600,7 @@ def register_ch_setup_cli(sub: Any) -> None:
         help=(
             "Apply only the analyst user, after live policy, writer and private-event checks. "
             "Run it in a server's environment, whose insights.query caps it writes and whose "
-            "LOOM_JWT_SECRET opens and seals the secrets, with LOOM_CH_USER and "
+            "LOOM_SEALING_SECRET opens and seals the secrets, with LOOM_CH_USER and "
             "LOOM_CH_PASSWORD set to a user with access management. Does not prepare the "
             "reader."
         ),

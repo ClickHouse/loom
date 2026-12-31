@@ -4,7 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 
 /**
- * A non-2xx answer from Loom, or a call that got no answer.
+ * A non-2xx answer from Loom, a call that got no answer, or a 2xx answer the client refuses, such
+ * as {@link LoomClient#PRIVATE_NOT_KEPT}, where the write was stored.
  *
  * <p>Match on {@link #code()} (for example {@code NOT_FOUND} or {@code RATE_LIMITED}), never on
  * the message. {@link #category()} says whose move it is ({@code input}, {@code auth}, {@code
@@ -46,9 +47,26 @@ public final class LoomException extends RuntimeException {
     this.detail = detail == null ? JsonNodeFactory.instance.objectNode() : detail;
   }
 
-  /** The error for a non-2xx answer: the envelope's fields, else the status's class. */
+  /**
+   * The message of the error for an answer with a redirect status. It holds no part of the
+   * answer's body or of its {@code Location} header.
+   */
+  private static final String REDIRECT_MESSAGE =
+      "the server answered a redirect, which the client does not follow: set baseUrl to the"
+          + " address it redirects to";
+
+  /**
+   * The error for a non-2xx answer: the envelope's fields, else the status's class. Nothing of a
+   * redirect's body is read: its error has {@link #REDIRECT_MESSAGE}, the status's class and no
+   * code.
+   */
   static LoomException fromResponse(
       String op, int status, JsonNode body, String requestId, Double retryAfterHeader) {
+    if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+      return new LoomException(
+          op, status, "", REDIRECT_MESSAGE, categoryOf(status), retryableOf(status),
+          retryAfterHeader, requestId, null, null);
+    }
     JsonNode detail = body == null ? null : body.get("detail");
     if (detail != null && detail.isTextual()) {
       detail = JsonNodeFactory.instance.objectNode().put("message", detail.asText());
@@ -101,7 +119,9 @@ public final class LoomException extends RuntimeException {
     return status;
   }
 
-  /** The server's {@code detail.code}; empty when the answer named none. */
+  /**
+   * The server's {@code detail.code}, or the client's own code; empty when the answer named none.
+   */
   public String code() {
     return code;
   }
@@ -124,7 +144,10 @@ public final class LoomException extends RuntimeException {
     return requestId;
   }
 
-  /** The whole {@code detail} object, for the fields a code adds (such as {@code current_sha256}). */
+  /**
+   * The whole {@code detail} object, for the fields a code adds (such as {@code current_sha256});
+   * for {@link LoomClient#PRIVATE_NOT_KEPT}, the answer of the save.
+   */
   public JsonNode detail() {
     return detail;
   }

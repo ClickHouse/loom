@@ -49,12 +49,19 @@ from server.code.domain.anchor import Definition, bare_name, names_symbol, resol
 from server.code.domain.anchor_globs import stored_name
 from server.code.domain.declaration import CONTAINER_KINDS
 from server.code.domain.index.remote import repo_id_of
-from server.code.domain.index.repo_documents import repo_path_of
-from server.core.ch import sequential_reads
+from server.code.domain.index.repo_documents import placed, repo_path_of
+from server.core import label_scope, naming
+from server.core.ch import sequential_reads, uncounted_in_request
 from server.core.datetimes import utc_now
 from server.core.tombstone_purge import TOMBSTONE_DAYS
 from server.knowledge.api.models_anchors import MarkRef
-from server.knowledge.app import client_channel, frontmatter_reads, mark_refs
+from server.knowledge.app import (
+    client_channel,
+    decision_gate,
+    frontmatter_reads,
+    link_effects,
+    mark_refs,
+)
 from server.knowledge.app.document_rules import (
     NamespaceAnchorRules,
     anchor_rules_of,
@@ -86,12 +93,19 @@ from server.knowledge.domain.anchor_plan import (
 )
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row, tombstones, version_after
 from server.knowledge.domain.decision_links import FM_KEY as DECISIONS_KEY
-from server.knowledge.domain.document_links import LinkWarning
+from server.knowledge.domain.decision_links import parse_ref
+from server.knowledge.domain.document_links import (
+    VERIFIED,
+    LinkWarning,
+    declared_refs,
+    decode_link_warnings,
+)
 from server.knowledge.domain.frontmatter import LINK_KEYS, Frontmatter
 from server.knowledge.domain.marks import (
     ClientChannel,
     Close,
     CloseHow,
+    EpisodeKey,
     Mark,
     actor_kind,
     carried_open,
@@ -106,13 +120,13 @@ from server.knowledge.domain.sections import DOCUMENT_KEY, DocSection, SectionLo
 from server.knowledge.domain.sections import to_record as sections_to_record
 from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR, SYNC_WORKER_ACTOR
 from server.knowledge.store import document_anchors, document_links, document_marks, document_parses
-from server.knowledge.store.document_links import RESTS_ON, LinkRow
+from server.knowledge.store.document_links import RESTS_ON
 from server.knowledge.store.document_marks import DocIdentity
 from server.knowledge.store.document_parses import ParseRow
 from server.knowledge.store.documents import DocumentRow
 
-# not a setting: above this many characters a parse runs off the event loop
-_PARSE_IN_THREAD_CHARS = 16_384
+# not a setting: above this many characters a pure text step runs off the event loop
+PARSE_IN_THREAD_CHARS = 16_384
 
 WriterReads = Callable[[str], Awaitable[bool]]
 Links = tuple[tuple[str, str], ...]  # a parse's frontmatter replaces: (key, entry)
@@ -127,8 +141,24 @@ class AnchorOutcome:
     marks_cleared: list[MarkRef] = field(default_factory=list)  # the parts this write closed
     marks_open: list[MarkRef] = field(default_factory=list)  # the marks open after it
     deferred: bool = False  # the effects did not run, so the lists say nothing
-    link_warnings: list[LinkWarning] = field(default_factory=list)  # frontmatter replaces
+    # frontmatter replaces and decisions stored but not linked
+    link_warnings: list[LinkWarning] = field(default_factory=list)
     links_changed: bool = False  # an edge or a source part changed
+    # a decisions entry as written -> the namespaces the writer reads that hold its bare key
+    decision_hints: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    decision_mark: Mark | None = None  # the open decision mark after the write
+
+    def without(self, mark_ids: Collection[str]) -> AnchorOutcome:
+        """The outcome with no mark of `mark_ids` in its lists or as its decision mark."""
+        if not mark_ids:
+            return self
+        d = self.decision_mark
+        return replace(
+            self,
+            marks_cleared=[r for r in self.marks_cleared if r.mark_id not in mark_ids],
+            marks_open=[r for r in self.marks_open if r.mark_id not in mark_ids],
+            decision_mark=None if d is not None and d.mark_id in mark_ids else d,
+        )
 
 
 @dataclass(frozen=True)
@@ -148,10 +178,14 @@ class RevisionPlan:
     # the previous record an older parse version wrote: its build may have left
     # frontmatter edges its text no longer names
     older_record: bool = False
-    # a frontmatter read without the `decisions` key after a record that named decisions or
-    # whose frontmatter was not read (`drops_decisions`): its rests_on edges end and its
-    # decision mark's parts close
-    drops_decisions: bool = False
+    # the text's `decisions:` entries; None: no parse read the frontmatter (a kept record,
+    # a delete, a frontmatter not read), which leaves the rests_on edges as they are
+    fm_decisions: tuple[str, ...] | None = None
+    # the previous record named decisions, or its frontmatter was not read
+    # (`previous_decisions`)
+    previous_decisions: bool = False
+    # the addresses the previous record holds as verified while links waited (`verified`)
+    verified: frozenset[str] = frozenset()
     # the current record a write keeps (`parse` None), as its next version: written only
     # when the write's link warnings differ from it
     kept: ParseRow | None = None
@@ -160,21 +194,20 @@ class RevisionPlan:
     cleared_parts: frozenset[tuple[str, str]] = frozenset()
 
     def with_link_warnings(self, warnings: Sequence[LinkWarning]) -> RevisionPlan:
-        """The plan with its parse record holding the frontmatter replaces not linked. A
-        kept record is written again when they changed: the writer's grants decide them.
-        A later build's kept record also holds its `decisions` warnings, which this build
-        cannot derive: they stay as stored."""
-        text = json.dumps([asdict(w) for w in warnings])
-        if self.parse is not None:
-            return replace(self, parse=cast(ParseRow, {**self.parse, "link_warnings": text}))
-        if self.kept is None:
+        """The plan with its parse record holding the frontmatter replaces and decisions
+        not linked. When no parse resolved its `decisions:` entries (`fm_decisions` None:
+        a kept record, or a frontmatter not read, whose record carries the previous one's
+        through `record_of`), the `decisions` warnings the record holds stay. A kept
+        record is written again only when its warnings changed: the writer's grants
+        decide its replaces."""
+        base = self.parse if self.parse is not None else self.kept
+        if base is None:
             return self
-        stored = json.loads(self.kept["link_warnings"] or "[]")
-        later = [w for w in stored if w.get("key") == DECISIONS_KEY]
-        text = json.dumps([*(asdict(w) for w in warnings), *later])
-        if self.kept["link_warnings"] == text:
+        held = _decision_warnings(base) if self.fm_decisions is None else []
+        text = json.dumps([*(asdict(w) for w in warnings), *held])
+        if self.parse is None and base["link_warnings"] == text:
             return self
-        return replace(self, parse=cast(ParseRow, {**self.kept, "link_warnings": text}))
+        return replace(self, parse=cast(ParseRow, {**base, "link_warnings": text}))
 
 
 @dataclass(frozen=True)
@@ -248,6 +281,7 @@ class _ScopeInputs:
                 frontmatter_repo_id=self.frontmatter_repo_id,
                 document_repo=self.rules.document_repo,
                 document_repo_ref=self.rules.document_repo_ref,
+                placed=placed(row.namespace, row.source_uri, row.tags, row.actor),
             )
         )
 
@@ -274,24 +308,32 @@ async def rules_now(org: str, namespace: str, repo_ids: Sequence[str]) -> Anchor
 
 @dataclass(frozen=True)
 class _Setting:
-    """What a revision is parsed in: its stored record, its frontmatter, what decides its
-    repository scope, the scope, the anchor rules it is parsed under, and the scope's
-    repositories, all and those the writer reads."""
+    """What a revision is parsed in: its stored record, its frontmatter, the ranges of its
+    hidden passages, what decides its repository scope, the scope, the anchor rules it is
+    parsed under, and the scope's repositories, all and those the writer reads. The
+    spans are verified once (`hidden_text.row_spans`): the sections are parsed with each
+    blanked, and the frontmatter is read with the ones a default read cuts blanked
+    (`hidden_text.cut_ranges`), so the record holds no property, link, decision, anchor,
+    switch or repository from text a read leaves out."""
 
     rec: ParseRow | None
     fm: Frontmatter
+    hidden: tuple[tuple[int, int], ...]
     inputs: _ScopeInputs
     scope: RepoScope
     targets: Mapping[str, AnchorTarget]
     rules: AnchorRules
     readable: dict[str, AnchorTarget]
+    floor: int = 0  # the version the record a parse writes goes past (`WaveReads.floor`)
 
     @classmethod
     async def read(
         cls, row: DocumentRow, wave: WaveReads, writer_reads: WriterReads | None
     ) -> _Setting:
         org, ns = row.org, row.namespace
-        fm = await frontmatter_reads.read(row.content)
+        spans = hidden_text.row_spans(row)
+        cut = hidden_text.cut_ranges(spans)
+        fm = await frontmatter_reads.read(hidden_text.frontmatter_text(row.content, cut))
         inputs = _ScopeInputs.of(org, ns, fm, await wave.rules(org, ns))
         scope = inputs.scope(row, fm)
         targets = await wave.targets(org, scope.repo_ids)
@@ -299,28 +341,60 @@ class _Setting:
         return cls(
             wave.record(org, ns, row.source_uri),
             fm,
+            tuple((s.start, s.end) for s in spans),
             inputs,
             scope,
             targets,
             rules_of(inputs.rules, targets),
             readable,
+            wave.floor(org, ns, row.source_uri),
         )
 
 
+def _default_unknown(w: AnchorWarning) -> bool:
+    """Whether `w` is the `repository_unknown` warning of a namespace's default repository."""
+    return w.code == "repository_unknown" and w.detail == "default"
+
+
 def decode_warnings(text: str) -> list[AnchorWarning]:
-    """The warnings a parse record stores."""
-    return [AnchorWarning(**w) for w in json.loads(text or "[]")]
+    """The warnings a parse record stores. The warning of a default repository is read
+    with no reference: a record can hold one, and its text names the default."""
+    stored = [AnchorWarning(**w) for w in json.loads(text or "[]")]
+    return [replace(w, declared="") if _default_unknown(w) else w for w in stored]
 
 
 def _unknown_now_readable(org: str, rec: ParseRow, readable: Collection[str]) -> bool:
     """Whether a repository a stored `repository_unknown` warning names is one the writer
     reads now (`readable`, repo ids): the record then holds refused rows this writer can
-    resolve."""
+    resolve. The warning of a default repository names the record's own repositories."""
     return any(
         w.code == "repository_unknown"
-        and bool(w.declared)
-        and frontmatter_repo_id(org, w.declared) in readable
+        and (
+            any(rid in readable for rid in rec["repo_ids"])
+            if _default_unknown(w)
+            else bool(w.declared) and frontmatter_repo_id(org, w.declared) in readable
+        )
         for w in decode_warnings(rec["anchor_warnings"])
+    )
+
+
+def names_decisions(rec: ParseRow) -> bool:
+    """Whether a record's frontmatter names decisions (`anchor_grammar.names_decisions`):
+    a `decisions` property or skipped one, or a `decisions` link warning."""
+    return grammar.names_decisions(
+        rec["properties"],
+        rec["properties_skipped"],
+        decision_warnings=any(
+            w.key == DECISIONS_KEY for w in decode_link_warnings(rec["link_warnings"])
+        ),
+    )
+
+
+def record_current(rec: ParseRow, *, links_open: bool) -> bool:
+    """Whether a record's parse version yields what a parse now would
+    (`anchor_grammar.parse_current`), with the decision links gate as read."""
+    return grammar.parse_current(
+        rec["parse_version"], names_decisions=names_decisions(rec), links_open=links_open
     )
 
 
@@ -332,16 +406,18 @@ def _current(
     scope: RepoScope,
     rules: AnchorRules,
     readable: Collection[str],
+    links_open: bool,
 ) -> ParseRow | None:
     """The stored record when it already says everything this revision would: the same
-    title and text (`content_sha256` hashes both), parse version, inputs, rules and
-    scope, and no refused repository the writer now reads; else None."""
+    title and text (`content_sha256` hashes both), a parse version that yields the same
+    (`record_current`), inputs, rules and scope, and no refused repository the writer now
+    reads; else None."""
     if rec is None or not document_parses.is_current(
         rec, content_sha256=row.content_sha256, version=row.version
     ):
         return None
     same = (
-        rec["parse_version"] >= grammar.PARSE_VERSION
+        record_current(rec, links_open=links_open)
         and rec["inputs_sha256"]
         == grammar.row_inputs(row.tags, row.auto_anchors_off, row.hidden_json)
         and rec["rules_digest"] == rules.digest()
@@ -351,38 +427,71 @@ def _current(
 
 
 def _links(rec: ParseRow | None) -> Links:
-    """A live record's frontmatter replaces; () for none. A later build's record also
-    holds `decisions` pairs (`_decision_pairs`), which name no document."""
+    """A live record's frontmatter replaces; () for none. Its `decisions` pairs
+    (`_decision_pairs`) name no document."""
     if rec is None or rec["tombstoned_at"] is not None:
         return ()
     return tuple((k, a) for k, a in rec["fm_links"] if k in LINK_KEYS)
 
 
 def _decision_pairs(rec: ParseRow | None) -> list[str]:
-    """The decision addresses a later build's live record holds as `decisions` pairs."""
+    """The decision addresses a live record holds as `decisions` pairs."""
     if rec is None or rec["tombstoned_at"] is not None:
         return []
     return [a for k, a in rec["fm_links"] if k == DECISIONS_KEY]
 
 
-def drops_decisions(fm: Frontmatter, rec: ParseRow | None) -> bool:
-    """Whether a revision whose frontmatter is `fm` removed the whole `decisions` key that
-    the previous record `rec` named, in any form: a later build's pairs, or this build's
-    property or skipped entry. A frontmatter that was not read (`fault`) removes nothing:
-    its edges and decision mark stay, so a record whose frontmatter was not read counts
-    as naming decisions. Only such records can sit beside live rests_on edges, which the
-    build that links them would never re-plan for a record naming none. A deleted
-    document's record names none: its delete ended the edges and closed the mark, and a
-    new document over it ends any its delete left (`LinkItem.drops_rests_on`)."""
+def _decision_warnings(rec: ParseRow | None) -> list[dict[str, str]]:
+    """The `decisions` link warnings a live record holds, as stored: a later build's codes
+    included."""
     if rec is None or rec["tombstoned_at"] is not None:
-        return False
-    if fm.fault or grammar.names_decisions(fm.properties, fm.skipped):
+        return []
+    stored: list[dict[str, str]] = json.loads(rec["link_warnings"] or "[]")
+    return [w for w in stored if w.get("key") == DECISIONS_KEY]
+
+
+def previous_decisions(rec: ParseRow | None) -> bool:
+    """Whether the previous record `rec` named decisions, in any form: pairs, a property
+    or skipped entry, or a `decisions` warning (`names_decisions`). A record whose
+    frontmatter was not read counts as naming them: its edges stayed as they were. A
+    deleted document's record names none: its delete ended the edges and closed the mark,
+    and a new document over it ends any its delete left (`LinkItem.plans_decisions`)."""
+    if rec is None or rec["tombstoned_at"] is not None:
         return False
     return (
         bool(_decision_pairs(rec))
-        or grammar.names_decisions(rec["properties"], rec["properties_skipped"])
+        or names_decisions(rec)
         or grammar.frontmatter_unread(decode_warnings(rec["anchor_warnings"]))
     )
+
+
+def verified(rec: ParseRow | None) -> frozenset[str]:
+    """The addresses of the entries a live record stored `not_linked_yet` with the
+    writer's grant verified (`decision_links.VERIFIED`): a worker's parse links them once
+    the gate opens."""
+    if rec is None or rec["tombstoned_at"] is not None:
+        return frozenset()
+    return frozenset(
+        ref.address
+        for w in decode_link_warnings(rec["link_warnings"])
+        if w.key == DECISIONS_KEY and w.code == "not_linked_yet" and w.detail == VERIFIED
+        if (ref := parse_ref(w.declared, rec["namespace"])) is not None
+    )
+
+
+def _decision_addresses(
+    fm: Frontmatter, rec: ParseRow | None, namespace: str, *, links_open: bool
+) -> list[str]:
+    """The `decisions` pairs a record holds: the addresses the text names while the gate
+    is open, none while it is closed. A frontmatter not read keeps the previous record's
+    whatever the gate reads, as it keeps its edges and warnings: a record written while
+    the gate was open held them, and a record that dropped them could read current once
+    the gate opens, with no parse to restore them."""
+    if fm.fault:
+        return _decision_pairs(rec)
+    if not links_open:
+        return []
+    return [ref.address for _, ref in declared_refs(fm.decisions, namespace).refs]
 
 
 def _unchanged(
@@ -416,26 +525,60 @@ class WaveReads:
     marks, read before the plans start with one statement per namespace and one per org,
     and each repository scope's anchor targets and each namespace's rules, read once for
     all the plans that name them. The marks are read whatever the record holds: a page
-    built from sources holds its source mark without any anchor."""
+    built from sources holds its source mark without any anchor. A record no parse
+    carries on from (`document_parses.left_behind`) is read as none. The plans read every
+    open mark; a wave that answers the request's caller also reads which of them that
+    caller is not served, which its reply leaves out (`unserved_of`), and a plan that
+    may raise a part at a derived shadow's address reads which of them its head does not
+    serve (`foreign`)."""
 
     def __init__(
         self,
         records: Mapping[tuple[str, str, str], ParseRow],
         marks: Mapping[tuple[str, str, str], list[Mark]],
+        *,
+        links_open: bool = False,
+        unserved: Collection[tuple[str, str, str, str]] = (),
     ) -> None:
         self._records = records  # (org, namespace, source_uri) -> its record
+        # (org, namespace, source_uri) -> the version of its record no parse carries on
+        # from (`document_parses.left_behind`), which reads as none
+        self._floors: dict[tuple[str, str, str], int] = {
+            key: rec["version"]
+            for key, rec in records.items()
+            if not document_parses.carried_on(rec)
+        }
         self._marks = marks  # (org, namespace, source_uri) -> its open marks
+        # (org, namespace, source_uri) -> the ids of its open marks the request is not served
+        self._unserved: defaultdict[tuple[str, str, str], set[str]] = defaultdict(set)
+        for org, ns, uri, mark_id in unserved:
+            self._unserved[org, ns, uri].add(mark_id)
+        # the decision links gate, read once for the wave: its parses and link plan agree
+        self.links_open = links_open
         self._targets: dict[tuple[str, tuple[str, ...]], dict[str, AnchorTarget]] = {}
         self._rules: dict[tuple[str, str], NamespaceAnchorRules] = {}
+        # org -> the episode labels of the open marks at its shadow addresses
+        self._labels: dict[str, Mapping[EpisodeKey, document_marks.EpisodeLabel]] = {}
+        self._labelling: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         # Concurrent plans of one scope or namespace wait for the first one's read.
         self._reading: defaultdict[tuple[str, str | tuple[str, ...]], asyncio.Lock] = defaultdict(
             asyncio.Lock
         )
 
     @classmethod
-    async def read(cls, documents: Iterable[tuple[str, str, str]]) -> WaveReads:
+    async def read(
+        cls,
+        documents: Iterable[tuple[str, str, str]],
+        *,
+        answers: bool,
+        links_open: bool | None = None,
+    ) -> WaveReads:
         """The records and open marks of `documents`, each an (org, namespace,
-        source_uri)."""
+        source_uri), with the decision links gate as the caller read it (`links_open`),
+        else as read here: a caller that found the documents behind passes the read it
+        found them with, so the plans agree with that finding. `answers`: whether the
+        wave's outcome answers the request's caller, whose unserved marks it then reads
+        (`_held_marks`)."""
         uris: defaultdict[tuple[str, str], list[str]] = defaultdict(list)
         keys: defaultdict[str, list[tuple[str, str]]] = defaultdict(list)
         for org, ns, uri in documents:
@@ -446,8 +589,10 @@ class WaveReads:
                 asyncio.gather(
                     *(document_parses.records(org, ns, u) for (org, ns), u in uris.items())
                 ),
-                asyncio.gather(*(document_marks.open_of_documents(o, k) for o, k in keys.items())),
+                asyncio.gather(*(_held_marks(o, k, answers=answers) for o, k in keys.items())),
             )
+        if links_open is None:
+            links_open = await decision_gate.links_open()
         return cls(
             {
                 (org, ns, uri): rec
@@ -456,13 +601,21 @@ class WaveReads:
             },
             {
                 (org, ns, uri): ms
-                for org, marks in zip(keys, held, strict=True)
-                for (ns, uri), ms in marks.items()
+                for org, h in zip(keys, held, strict=True)
+                for (ns, uri), ms in h.marks.items()
             },
+            links_open=links_open,
+            unserved=[(org, *k) for org, h in zip(keys, held, strict=True) for k in h.unserved],
         )
 
     def record(self, org: str, namespace: str, source_uri: str) -> ParseRow | None:
-        return self._records.get((org, namespace, source_uri))
+        key = (org, namespace, source_uri)
+        return None if key in self._floors else self._records.get(key)
+
+    def floor(self, org: str, namespace: str, source_uri: str) -> int:
+        """The version of the record no parse carries on from at the address, which the
+        record a parse writes there goes past, else 0."""
+        return self._floors.get((org, namespace, source_uri), 0)
 
     def open_marks(self, org: str, namespace: str, source_uri: str) -> list[Mark]:
         return self._marks.get((org, namespace, source_uri), [])
@@ -470,6 +623,34 @@ class WaveReads:
     def marks_of(self, org: str) -> dict[tuple[str, str], list[Mark]]:
         """The open marks of the wave's documents of `org`, by (namespace, source_uri)."""
         return {(ns, uri): ms for (o, ns, uri), ms in self._marks.items() if o == org}
+
+    def unserved_of(self, org: str, namespace: str, source_uri: str) -> frozenset[str]:
+        """The ids of the document's open marks the request is not served, which its
+        reply leaves out (`AnchorOutcome.without`)."""
+        return frozenset(self._unserved.get((org, namespace, source_uri), ()))
+
+    async def foreign(self, row: DocumentRow) -> frozenset[str]:
+        """The ids of the open marks of `row`'s document whose episode `row`, its head,
+        does not serve (`document_marks.foreign_marks`); none at a target's address. The
+        first call reads the labels of every open mark at the wave's shadow addresses of
+        `row`'s org (`document_marks.episode_labels`, one decision read), which the wave's
+        plans then share."""
+        org = row.org
+        held = self.open_marks(org, row.namespace, row.source_uri)
+        if not naming.is_shadow(row.namespace) or not held:
+            return frozenset()
+        async with self._labelling[org]:
+            if org not in self._labels:
+                shadows = [
+                    m
+                    for (o, ns, _), ms in sorted(self._marks.items())
+                    if o == org and naming.is_shadow(ns)
+                    for m in ms
+                ]
+                keys = document_marks.episode_keys(org, shadows)
+                self._labels[org] = await document_marks.episode_labels(keys)
+        head = (row.label_set_id, tuple(row.reach_removed))
+        return document_marks.foreign_marks(org, head, held, self._labels[org])
 
     async def targets(self, org: str, repo_ids: Sequence[str]) -> Mapping[str, AnchorTarget]:
         key = (org, tuple(repo_ids))
@@ -506,14 +687,21 @@ async def plan_revision(
     plan reads its own. A draft's publish passes the commit its dry run anchored each
     code namespace at (`anchor_at`) and the (mark, part) pairs it closed
     (`draft_clears`): re-anchored rows start at those commits, and a changed text closes
-    no other open part, which keeps its follow state."""
+    no other open part, which keeps its follow state. Without a wave the outcome answers
+    no caller (a draft's dry run)."""
     org, ns, uri = row.org, row.namespace, row.source_uri
-    wave = wave or await WaveReads.read([(org, ns, uri)])
+    wave = wave or await WaveReads.read([(org, ns, uri)], answers=False)
     setting = await _Setting.read(row, wave, writer_reads)
     readable = setting.readable
     reads_scope = not _unread(setting.scope, readable)
     current = _current(
-        org, row, setting.rec, scope=setting.scope, rules=setting.rules, readable=readable
+        org,
+        row,
+        setting.rec,
+        scope=setting.scope,
+        rules=setting.rules,
+        readable=readable,
+        links_open=wave.links_open,
     )
     held = wave.open_marks(org, ns, uri)
     if current is not None and reads_scope:
@@ -533,18 +721,43 @@ async def plan_revision(
         prior=prior,
         close=close,
         text=text,
+        links_open=wave.links_open,
+        foreign=await wave.foreign(row),
         anchor_at=anchor_at,
         draft_clears=draft_clears,
     )
 
 
+async def _held_marks(
+    org: str, docs: Sequence[tuple[str, str]], *, answers: bool
+) -> document_marks.HeldMarks:
+    """Every open mark of `docs`, and, for a wave that `answers` the request's caller,
+    those of a derived shadow among them the request is not served
+    (`document_marks.held_marks`, one statement as for the marks alone): one shadow
+    address holds in turn the documents of label sets a writer may not read, whose marks
+    its write plans over and its reply leaves out. A wave whose route answers none
+    (`WriteContext.answers`: a move's, a restore's, the one that ends what a document its
+    writer is not served left) reads them without their episodes."""
+    targets = sorted({naming.target_of(ns) for ns, _ in docs if naming.is_shadow(ns)})
+    if not targets or not answers:
+        marks = await document_marks.open_of_documents(org, docs)
+        return document_marks.HeldMarks(marks, frozenset())
+    scope = await label_scope.scope(org, targets)
+    return await document_marks.held_marks(org, docs, scope)
+
+
 async def marks_open(org: str, namespace: str, source_uri: str) -> list[MarkRef]:
-    """The document's open marks with their open anchors, in text order, read now: what a
-    write that changed no text answers."""
-    wave = await WaveReads.read([(org, namespace, source_uri)])
+    """The document's open marks the request is served, with their open anchors, in text
+    order, read now: what a write that changed no text answers. In a derived shadow the
+    read is uncounted in the request (`ch.uncounted_in_request`): it returns the marks the
+    request is not served too, flagged."""
+    with uncounted_in_request(naming.is_shadow(namespace)):
+        wave = await WaveReads.read([(org, namespace, source_uri)], answers=True)
     rec = wave.record(org, namespace, source_uri)
     sections = from_record(rec["sections"]) if rec is not None else []
-    return mark_refs.settled(wave.open_marks(org, namespace, source_uri), (), sections)[1]
+    unserved = wave.unserved_of(org, namespace, source_uri)
+    served = [m for m in wave.open_marks(org, namespace, source_uri) if m.mark_id not in unserved]
+    return mark_refs.settled(served, (), sections)[1]
 
 
 @dataclass(frozen=True)
@@ -597,7 +810,7 @@ async def _parsed_and_stored(
     follow (a tombstone of an earlier one may hold its key): a document without anchors
     costs no row read."""
     rec, scope = setting.rec, setting.scope
-    parse = _parse(row, setting.fm, setting.inputs, setting.rules, rec, prior)
+    parse = _parse(row, setting, rec, prior)
     if _holds_anchors(rec):
         (parsed, text), anchors = await asyncio.gather(parse, _stored(row, rec, scope))
         return parsed, text, _Stored(anchors, marks)
@@ -652,33 +865,29 @@ class TextFacts:
 
 
 async def _parse(
-    row: DocumentRow,
-    fm: Frontmatter,
-    inputs: _ScopeInputs,
-    rules: AnchorRules,
-    rec: ParseRow | None,
-    prior: DocumentRow | None,
+    row: DocumentRow, setting: _Setting, rec: ParseRow | None, prior: DocumentRow | None
 ) -> tuple[ParsedDocument, TextFacts]:
-    """The revision's parse, the links of its text the document check follows and its
-    sizes."""
+    """The revision's parse in `setting`, the links of its text the document check
+    follows and its sizes."""
     previous = from_record(rec["sections"]) if rec is not None else []
     same_text = (
         prior is not None and rec is not None and prior.content_sha256 == rec["content_sha256"]
     )
-    hidden = hidden_text.row_ranges(row)
+    hidden, inputs = setting.hidden, setting.inputs
     kwargs: dict[str, Any] = {
         "text": row.content,
-        "frontmatter": fm,
+        "frontmatter": setting.fm,
         "source_uri": row.source_uri,
         "tags": row.tags,
         "trunk_repo": inputs.trunk_repo,
         "frontmatter_repo_id": inputs.frontmatter_repo_id,
         "repo_path": repo_path_of(row.source_uri, row.tags),
-        "rules": rules,
+        "rules": setting.rules,
         "document_flag_off": bool(row.auto_anchors_off),
         "previous_sections": previous,
         "previous_text": prior.content if same_text and prior is not None else "",
         "hidden": hidden,
+        "placed": placed(row.namespace, row.source_uri, row.tags, row.actor),
     }
     owner = text_owner_of(row, uri=row.source_uri)
 
@@ -696,9 +905,16 @@ async def _parse(
         total, by_section = check_rules.sizes(row.content, parsed.sections)
         return parsed, TextFacts(found, total, by_section)
 
-    if len(row.content) > _PARSE_IN_THREAD_CHARS:
-        return await asyncio.to_thread(parse)
-    return parse()
+    return await off_loop(len(row.content), parse)
+
+
+async def off_loop[T](chars: int, fn: Callable[[], T]) -> T:
+    """`fn()`, a pure text step over `chars` characters: in one worker thread past
+    PARSE_IN_THREAD_CHARS, so it never holds the event loop, else inline. `fn` does no I/O
+    and reads no cache (`TtlCache` is not thread-safe): what it reads is read before."""
+    if chars > PARSE_IN_THREAD_CHARS:
+        return await asyncio.to_thread(fn)
+    return fn()
 
 
 def _code_namespaces(org: str, repo_ids: Sequence[str]) -> set[str]:
@@ -824,6 +1040,8 @@ async def _plan_parsed(
     prior: DocumentRow | None,
     close: Close,
     text: TextFacts,
+    links_open: bool,
+    foreign: frozenset[str] = frozenset(),
     anchor_at: Mapping[str, str] | None = None,
     draft_clears: frozenset[tuple[str, str]] | None = None,
 ) -> RevisionPlan:
@@ -847,13 +1065,16 @@ async def _plan_parsed(
         parsed.auto, setting.inputs.rules, setting.targets, close, switched=switched
     )
     mark_input = replace(
-        _mark_input(row, parsed, rec, merged, inp, stored.marks, close, auto_close), held=held
+        _mark_input(row, parsed, rec, merged, inp, stored.marks, close, auto_close),
+        held=held,
+        foreign=foreign,
     )
     marked = plan_marks(mark_input, at=at)
     if marked.opens and await _replaced(row):
         marked = plan_marks(replace(mark_input, replaced=True), at=at)
     identity = DocIdentity(row.agent, row.user_id, row.session_id)
     cleared, still = mark_refs.settled(stored.marks, marked.changes, parsed.sections)
+    fm = parsed.frontmatter
     return RevisionPlan(
         row.namespace,
         row.source_uri,
@@ -868,15 +1089,19 @@ async def _plan_parsed(
             rec=rec,
             auto_anchors=_auto_found(inp, anchored.heads),
             text=text,
+            links_open=links_open,
+            floor=setting.floor,
         ),
-        outcome=AnchorOutcome(anchored.answered, list(parsed.frontmatter.skipped), cleared, still),
+        outcome=AnchorOutcome(anchored.answered, list(fm.skipped), cleared, still),
         anchor_commit=inp.anchor_commit,
         read_index=anchored.read_index,
         marks=_mark_writes(row.org, identity, marked.changes, actor=writer),
-        fm_links=parsed.frontmatter.links,
+        fm_links=fm.links,
         previous_fm_links=_links(rec),
-        older_record=rec is not None and rec["parse_version"] < grammar.PARSE_VERSION,
-        drops_decisions=drops_decisions(parsed.frontmatter, rec),
+        older_record=rec is not None and not record_current(rec, links_open=links_open),
+        fm_decisions=None if fm.fault else fm.decisions,
+        previous_decisions=previous_decisions(rec),
+        verified=verified(rec),
         cleared_parts=_cleared_parts(marked.changes),
     )
 
@@ -1598,8 +1823,13 @@ def _unread(scope: RepoScope, readable: Collection[str]) -> list[str]:
 
 
 def _unknown_references(scope: RepoScope, refused: Sequence[str]) -> list[AnchorWarning]:
-    if scope.via in ("frontmatter", "default"):
-        return [AnchorWarning("repository_unknown", scope.ref, detail=scope.via)]
+    """One `repository_unknown` per reference of `scope` the writer could not resolve: a
+    `loom-repo:` value as the document writes it, each refused tag, and the namespace's
+    default with no reference, which its text names as the default."""
+    if scope.via == "default":
+        return [AnchorWarning("repository_unknown", detail="default")]
+    if scope.via == "frontmatter":
+        return [AnchorWarning("repository_unknown", scope.ref, detail="frontmatter")]
     if scope.via == "tag":
         return [AnchorWarning("repository_unknown", f"repo:{rid}", detail="tag") for rid in refused]
     return []
@@ -1707,12 +1937,20 @@ def record_of(
     rec: ParseRow | None,
     auto_anchors: bool,
     text: TextFacts,
+    links_open: bool = False,
+    floor: int = 0,
 ) -> ParseRow:
     """The parse record of `row`, with its links and sizes from `text`; `auto_anchors`:
-    whether its automatic anchors are found (`_auto_found`). A re-parse of the live
-    record's title and text (its `content_sha256`) keeps the revision it was first parsed
-    at; after a delete the text is parsed anew."""
+    whether its automatic anchors are found (`_auto_found`). A parse adds `decisions`
+    pairs (`_decision_addresses`) only with the decision links gate open
+    (`links_open`), whose state sets the parse version (`parse_version_for`); a
+    frontmatter not read keeps the previous record's pairs and `decisions` warnings,
+    which no parse resolved again. A re-parse of the live record's title and text (its
+    `content_sha256`) keeps the revision it was first parsed at; after a delete the text
+    is parsed anew. Its version goes past `rec`'s and `floor`, that of a record the
+    plan read as none (`WaveReads.floor`)."""
     fm = parsed.frontmatter
+    pairs = _decision_addresses(fm, rec, row.namespace, links_open=links_open)
     same_text = document_parses.is_current(
         rec, content_sha256=row.content_sha256, version=row.version
     )
@@ -1727,7 +1965,7 @@ def record_of(
         doc_version=row.version,
         revision=rec["revision"] if same_text and rec is not None else row.revision,
         content_sha256=row.content_sha256,
-        parse_version=grammar.PARSE_VERSION,
+        parse_version=grammar.parse_version_for(links_open),
         rules_digest=rules.digest(),
         inputs_sha256=grammar.row_inputs(row.tags, row.auto_anchors_off, row.hidden_json),
         repo_ids=list(parsed.scope.repo_ids),
@@ -1737,7 +1975,7 @@ def record_of(
         sections=sections_to_record(parsed.sections),
         properties=dict(fm.properties),
         properties_skipped=list(fm.skipped),
-        fm_links=list(fm.links),
+        fm_links=[*fm.links, *((DECISIONS_KEY, a) for a in pairs)],
         md_links=[link.as_column() for link in text.links.found],
         md_links_cut=int(text.links.cut),
         fm_auto_anchors=_tristate(fm.auto_anchors),
@@ -1745,11 +1983,11 @@ def record_of(
         content_bytes=text.content_bytes,
         section_bytes=list(text.section_bytes),
         anchor_warnings=json.dumps([w.as_json() for w in warnings]),
-        link_warnings="[]",
+        link_warnings=json.dumps(_decision_warnings(rec) if fm.fault else []),
         explicit_anchors=len(parsed.explicit),
         parsed_at=at,
         tombstoned_at=None,
-        version=version_after(rec["version"] if rec is not None else 0, at),
+        version=version_after(max(rec["version"] if rec is not None else 0, floor), at),
     )
 
 
@@ -1782,7 +2020,7 @@ async def delete_plan(
     written by `writer`, the deleter, and its open marks, a source mark too, closed
     `document_deleted` by `writer` through `channel`. A record that holds no anchors
     costs no anchor read, as on the write path. `wave`: as `plan_revision`'s."""
-    wave = wave or await WaveReads.read([(org, namespace, source_uri)])
+    wave = wave or await WaveReads.read([(org, namespace, source_uri)], answers=False)
     rec = wave.record(org, namespace, source_uri)
     stored = await _anchor_rows(rec, with_tombstones=False) if _holds_anchors(rec) else []
     open_marks = wave.open_marks(org, namespace, source_uri)
@@ -1844,25 +2082,40 @@ async def _anchor_rows(rec: ParseRow, *, with_tombstones: bool) -> list[AnchorRo
 
 
 async def _held_record(
-    org: str, namespace: str, source_uri: str, *, with_tombstones: bool
+    org: str, namespace: str, source_uri: str
 ) -> tuple[ParseRow | None, list[AnchorRow]]:
     """A document's parse record and, when the record holds anchors, its anchor rows,
-    read under its claim."""
+    tombstones included, read under its claim: what a restore revives (`revive`), which
+    reads a record no parse carries on from (`document_parses.left_behind`) as it is."""
     with sequential_reads():
         rec = (await document_parses.records(org, namespace, [source_uri])).get(source_uri)
-    rows = await _anchor_rows(rec, with_tombstones=with_tombstones) if _holds_anchors(rec) else []
+    rows = await _anchor_rows(rec, with_tombstones=True) if _holds_anchors(rec) else []
     return rec, rows
+
+
+async def _carried_record(
+    org: str, namespace: str, source_uri: str
+) -> tuple[ParseRow | None, list[AnchorRow]]:
+    """A document's parse record and, when the record holds anchors, its live anchor
+    rows, read under its claim. A record no parse carries on from
+    (`document_parses.left_behind`), a deleted document's that a writer it was not served
+    wrote over, reads as none, and no anchor row is read for it."""
+    with sequential_reads():
+        rec = (await document_parses.records(org, namespace, [source_uri])).get(source_uri)
+    if rec is None or not document_parses.carried_on(rec):
+        return None, []
+    return rec, await _anchor_rows(rec, with_tombstones=False) if _holds_anchors(rec) else []
 
 
 async def _held_state(
     org: str, namespace: str, source_uri: str
 ) -> tuple[ParseRow | None, list[AnchorRow], list[Mark]]:
-    """A document's parse record, its live anchor rows (`_held_record`) and its open
+    """A document's parse record and live anchor rows (`_carried_record`) and its open
     marks, read under its claim."""
     key = (namespace, source_uri)
     with sequential_reads():
         (rec, rows), held = await asyncio.gather(
-            _held_record(org, namespace, source_uri, with_tombstones=False),
+            _carried_record(org, namespace, source_uri),
             document_marks.open_of_documents(org, [key]),
         )
     return rec, rows, held.get(key, [])
@@ -1870,6 +2123,26 @@ async def _held_state(
 
 def _identity(row: DocumentRow) -> DocIdentity:
     return DocIdentity(row.agent, row.user_id, row.session_id)
+
+
+async def _carried(src: DocumentRow, held: Sequence[Mark], *, current: bool) -> list[Mark]:
+    """Those of `held`, `src`'s open marks, that a move carries. While the parse in force
+    was taken from `src`'s text (`current`), every one; else only its source mark, which
+    follows its derived_from edges, not its text, while its code and decision marks
+    describe a text before `src`'s, which no parse where it goes compares with. Out of a
+    derived shadow, only those its readers are served: each whose episode's newest stored
+    version is not withheld and carries `src`'s label (`document_marks.foreign_marks`,
+    one decision read). The others describe a version `src`'s readers may not read
+    (carried from the document it was written over, of a label an erasure took, or with
+    no stored version), and a copy's new episode would take the destination's label,
+    served. A namespace's episodes carry no label: it reads none."""
+    kept = [m for m in held if current or m.cause == "source"]
+    if not naming.is_shadow(src.namespace) or not kept:
+        return kept
+    labels = await document_marks.episode_labels(document_marks.episode_keys(src.org, kept))
+    head = (src.label_set_id, tuple(src.reach_removed))
+    foreign = document_marks.foreign_marks(src.org, head, kept, labels)
+    return [m for m in kept if m.mark_id not in foreign]
 
 
 def _moved_to(
@@ -1888,42 +2161,56 @@ def _moved_to(
     }
 
 
-async def carry_code_state(
-    src: DocumentRow,
-    dst: DocumentRow,
-    *,
-    actor: str,
-    at: datetime,
-    edges: Sequence[LinkRow] = (),
-    edge_ids: Mapping[str, str] | None = None,
-) -> None:
-    """A moved document's code state, carried to where it went (under both claims, after
-    the destination's publish and before its effects): its anchor rows with their follow
-    state and baselines, each open mark as a new episode there, and its parse record, which
-    the destination's parse then reads as its previous one, so nothing re-anchors. The
-    source's rows are tombstoned and its open marks close `moved`. `edges` are its links
-    copied to `dst` and the ends of those `dst` held (`link_effects.carry_on_move`); the
-    carried source mark's parts take the new ids (`edge_ids`, old -> new)."""
+async def carry_code_state(src: DocumentRow, dst: DocumentRow, *, actor: str, at: datetime) -> None:
+    """A moved document's code state and edges, carried to where it went (under both
+    claims, after the destination's publish and before its effects). Its derived_from
+    edges go under new ids, with the ends of those `dst` held (`link_effects.carry_on_move`),
+    and its source mark goes as a new episode there, its parts keyed by the new ids. While
+    its parse record was taken from its text (`document_parses.is_current`), its rests_on
+    edges, its code and decision marks, its anchor rows with their follow state and
+    baselines and the record go too, which the destination's parse then reads as its
+    previous one, so nothing re-anchors. A record taken from another text (the write of
+    this one failed its effects) and its anchor rows are tombstoned where the document
+    was, its rests_on edges end there, and the destination's parse starts afresh: what
+    came from the text before is in no record there, so no parse would end or close it.
+    The source's rows are tombstoned and its open marks close `moved`; out of a derived
+    shadow only the marks its readers are served go (`_carried`), and an anchor whose
+    mark was not carried names none there. Out of a derived shadow the carry is uncounted
+    in the request (`ch.uncounted_in_request`): the address holds the open marks of
+    documents the caller may not read, which it reads, labels and closes."""
+    with uncounted_in_request(naming.is_shadow(src.namespace)):
+        await _carried_state(src, dst, actor=actor, at=at)
+
+
+async def _carried_state(src: DocumentRow, dst: DocumentRow, *, actor: str, at: datetime) -> None:
     org = src.org
     rec, rows, open_marks = await _held_state(org, src.namespace, src.source_uri)
+    current = document_parses.is_current(
+        rec, content_sha256=src.content_sha256, version=src.version
+    )
+    edges, edge_ids = await link_effects.carry_on_move(
+        src, dst, actor=actor, at=at, rests_on=current
+    )
     if rec is None and not edges:
         return
+    served = {m.mark_id for m in await _carried(src, open_marks, current=current)}
     wave = WavePlan(links=list(edges))
     close = housekeeping_close(
         "moved", actor, at, channel=client_channel.resolve(None, actor=actor)
     )
     holder: dict[str, str] = {}
     for m in open_marks:
-        carried = replace(
-            carried_open(m, org=org, namespace=dst.namespace, source_uri=dst.source_uri, at=at),
-            version=0,
-        )
-        if m.cause == "source":
-            carried = rekeyed(carried, edge_ids or {})
-        wave.marks.add(org, _identity(dst), before=None, after=carried, actor=actor)
+        if m.mark_id in served:
+            carried = replace(
+                carried_open(m, org=org, namespace=dst.namespace, source_uri=dst.source_uri, at=at),
+                version=0,
+            )
+            if m.cause == "source":
+                carried = rekeyed(carried, edge_ids)
+            wave.marks.add(org, _identity(dst), before=None, after=carried, actor=actor)
+            holder |= {p["key"]: carried.mark_id for p in open_parts(carried)}
         if closed := close_parts(m, {p["key"] for p in open_parts(m)}, close):
             wave.marks.add(org, _identity(src), before=m, after=closed, actor=actor)
-        holder |= {p["key"]: carried.mark_id for p in open_parts(carried)}
     copies = [
         cast(
             AnchorRow,
@@ -1935,19 +2222,15 @@ async def carry_code_state(
                 mark_id=holder.get(r["anchor_key"], ""),
             ),
         )
-        for r in rows
+        for r in (rows if current else [])
     ]
     wave.anchors = copies + tombstones(rows, at, actor=actor)
     wave.touched = {(org, r["code_namespace"]) for r in copies if r["code_namespace"]}
-    if rec is not None and rec["tombstoned_at"] is None:
-        wave.parses = [
-            cast(
-                ParseRow,
-                _moved_to(
-                    rec, dst, actor, version_after(rec["version"], at), doc_version=dst.version
-                ),
-            )
-        ]
+    if current and rec is not None:
+        version = version_after(rec["version"], at)
+        wave.parses = [cast(ParseRow, _moved_to(rec, dst, actor, version, doc_version=dst.version))]
+    elif rec is not None and rec["tombstoned_at"] is None:
+        wave.parses = [document_parses.tombstone(rec, at, actor=actor)]
     await write_wave(wave, at=at)
 
 
@@ -1967,12 +2250,20 @@ async def revive(doc: DocumentRow, restored: DocumentRow, *, actor: str, at: dat
     The rests_on edges come back with the record that names them: every build reads it
     as current, and none links them again from it. A page's source mark and a decision
     mark open again in every case: the purge takes no episode, and the restore's effects
-    raise a part only on a change they observe."""
+    raise a part only on a change they observe. At a derived shadow's address the revive
+    is uncounted in the request (`ch.uncounted_in_request`): the delete closed, with the
+    document's own, the open marks of documents the caller may not read that the address
+    held, which it reads and opens again, still withheld."""
+    with uncounted_in_request(naming.is_shadow(doc.namespace)):
+        await _revived(doc, restored, actor=actor, at=at)
+
+
+async def _revived(doc: DocumentRow, restored: DocumentRow, *, actor: str, at: datetime) -> None:
     deleted_at = doc.superseded_at
     if deleted_at is None:
         return
     org, ns, uri = doc.org, doc.namespace, doc.source_uri
-    rec, rows = await _held_record(org, ns, uri, with_tombstones=True)
+    rec, rows = await _held_record(org, ns, uri)
     gone_at = _code_gone_at(rec, deleted_at, at)
     with sequential_reads():
         closed = await document_marks.closed_by_delete(org, ns, uri, gone_at or deleted_at)

@@ -1,6 +1,6 @@
 # Copy rules
 
-A copy rule is a namespace's saved criteria for copying memories into it from another namespace of the same org. It names the source namespace, typed conditions, the person who owns it and whether it is enabled. This page describes what a rule stores, who may save, list, delete, preview and run one, the schedule its owner consents to and the worker that runs it, how a rule is evaluated, what a run writes, who reads a run's record, the record of a rule's last unattended run, a statement that counts the copies a person removed, the tables, erasure and the rolling-upgrade gates.
+A copy rule is a namespace's saved criteria for copying memories into it from another namespace of the same org. It names the source namespace, typed conditions, the person who owns it and whether it is enabled. This page describes what a rule stores, who may save, list, delete, preview and run one, the schedule its owner consents to and the worker that runs it, how a rule is evaluated, what a run writes, who reads a run's record, the record of a rule's last run, a statement that counts the copies a person removed, the tables, erasure and the rolling-upgrade gates.
 
 A stored rule copies nothing: it is configuration. One operation evaluates a rule, `memory.copy_rule.run`. By default it answers what the rule would propose without writing a memory. With `dry_run: false` the rule's owner runs it, or a service account runs it once its owner consented to a schedule, and each new match becomes a proposal in the destination that another administrator decides. A worker makes that same run of each scheduled rule when it is due.
 
@@ -35,7 +35,7 @@ A rule states at least one of the first six, so it never selects a whole namespa
 - A reader is the user a read ran as, else the token's subject, in lower case. One reader who read ten times is one reader, and every receipt counts, whichever client made the read.
 - The memory's writer is left out. The writer is the subject of the memory's `actor`, compared in lower case and without its kind (`human:alice` wrote, `alice` read). A memory a pipeline wrote has no writer to leave out.
 - Only receipts of the memory's current content count: a receipt carries the content hash that was served, so a read of an earlier content of the key does not count, and neither does a receipt that recorded no hash.
-- The window ends at the evaluation and is measured to the second. Receipts are kept longer than the longest window.
+- The window ends at the evaluation and is measured to the second. Receipts are kept at least 90 days (`retention_read_receipts_days` accepts no less), so no window outlives the receipts it counts.
 
 Being served is a signal of use. It accepts nothing and verifies nothing: a run still only proposes. A user erasure that removes a reader's receipts lowers the count, so a memory may stop matching; a copy already accepted is then listed among the copies whose source stopped matching. `memory_type`, `key_prefix`, `tags_all` and `tags_any` have the meaning of the same fields of a `memory.apply` filter.
 
@@ -48,7 +48,7 @@ A rule whose stored conditions this build cannot parse, such as one that a later
 | Operation                 | Role   | Does                                                                                                                                                                                                                                                                                        |
 | ------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `memory.copy_rule.set`    | writer | Stores a rule, or replaces the caller's own. The whole rule is sent: `enabled` left out is false. `schedule_hours` left out keeps the rule's [schedule](#schedule).                                                                                                                         |
-| `memory.copy_rule.list`   | viewer | Lists the namespace's rules by `rule_id`, or the one named, each with its last unattended run and when it is next due ([run record](#run-record)), and whether the deployment makes unattended runs ([the switch](#the-switch)). An unknown id answers an empty list.                       |
+| `memory.copy_rule.list`   | viewer | Lists the namespace's rules by `rule_id`, or the one named, each with its last run and when it is next due ([run record](#run-record)), and whether the deployment makes unattended runs ([the switch](#the-switch)). An unknown id answers an empty list.                                  |
 | `memory.copy_rule.delete` | writer | Deletes a rule. No memory is deleted.                                                                                                                                                                                                                                                       |
 | `memory.copy_rule.run`    | writer | Previews what a rule would propose, memory by memory (see [evaluation](#evaluation)), and writes no memory. With `dry_run: false`, [runs](#run) the rule for its owner, or for a service account when its schedule is live and due ([runs with nobody present](#runs-with-nobody-present)). |
 
@@ -80,7 +80,7 @@ The owner is the token's subject, never a field of the body.
 
 ### Who may list
 
-Every viewer of the destination reads each rule's source name, conditions, owner and [schedule](#schedule). The owner, who reads both namespaces, chose to name the source in the destination. Each rule also carries `executed_as`, the `source_trace` every proposal of the rule at its revision carries: `copy_rule:<rule_id>@<revision>`. Each rule carries `last_run` and `next_due` too; the reason of a last run is read by fewer callers ([run record](#run-record)).
+Every viewer of the destination reads each rule's conditions, owner and [schedule](#schedule). The source's name is told only to a caller who reads the source, by the check a read of the source takes, made once for each distinct source in the list, and a restricted source then leaves the restricted-access audit row. Any other caller, and one whose check could not be made, gets `from_namespace: ""` and the rest of the rule: a blank name does not say why, so it does not tell that a source is restricted. Each rule also carries `executed_as`, the `source_trace` every proposal of the rule at its revision carries: `copy_rule:<rule_id>@<revision>`. Each rule carries `last_run` and `next_due` too; the reason of a last run is read by fewer callers ([run record](#run-record)).
 
 ### Who may delete
 
@@ -118,7 +118,7 @@ A delete clears the schedule, and a rule saved again over the deleted id starts 
 
 A rule lists its schedule as `schedule`: `every_hours`, `revision`, `consented_at` and `live`, or `null` when it has none. A schedule is live while the rule is enabled, not deleted and at the revision the schedule names, and the row holds the consent's time. A paused rule keeps its schedule and lists it with `live: false`; the schedule is live again once the rule is enabled. A consent may be stored on a paused rule.
 
-`loom copy-rule schedule <rule_id> --namespace <ns> --every <n>h|<n>d --revision <n>` stores a consent from a terminal, and `--off` in place of `--every` and `--revision` turns the schedule off. The command reads the rule and saves it back as stored with the schedule. The save replaces the rule: a pause or a resume made between the read and the save is overwritten, and `--off` also overwrites a change of the conditions or a delete made in that window, while a consent sent after either is refused. `loom copy-rule list --namespace <ns>` prints each rule with its schedule, its last unattended run and when it is next due.
+`loom copy-rule schedule <rule_id> --namespace <ns> --every <n>h|<n>d --revision <n>` stores a consent from a terminal, and `--off` in place of `--every` and `--revision` turns the schedule off. The command reads the rule and saves it back as stored with the schedule. The save replaces the rule: a pause or a resume made between the read and the save is overwritten, and `--off` also overwrites a change of the conditions or a delete made in that window, while a consent sent after either is refused. `loom copy-rule list --namespace <ns>` prints each rule with its schedule, its last run and when it is next due.
 
 ### The owner's standing
 
@@ -134,16 +134,16 @@ It answers the first of these that holds:
 | 4     | The owner's grants, read past every cache: viewer on the source and writer on the destination.                                                                                                                          | `owner_lost_access` |
 | 5     | Nothing more.                                                                                                                                                                                                           | `ok`                |
 
-Step 4 is the check every request goes through, made by `authz.claims_reach` on claims built for the owner: the owner's subject and org, no namespace and no role, issued at the consent. Nothing a token carries admits such claims: a grant does, under any spelling of the owner that the directory verifies, and so does the rule that opens an org-readable repository to the members of its org, as for any request. A read that fails in steps 2 to 4 answers `unverified`, never a refusal that names a cause: an outage is a retry.
+Step 4 is the caller's own check a request takes, made by `authz.claims_reach` on claims built for the owner: the owner's subject and org, no namespace and no role, issued at the consent. Nothing a token carries admits such claims: a grant does, under any spelling of the owner that the directory verifies, and so does the rule that opens an org-readable repository to the members of its org, as for any request. A read that fails in steps 2 to 4 answers `unverified`, never a refusal that names a cause: an outage is a retry. Step 3 reads the revocation list under the spellings the directory returns for the owner, and that read takes at most eight accounts that name a subject: one that returns eight may have left a spelling out, so it answers `unverified` too (`aliases.whole_ties`). No retry changes that answer: it stands until fewer than eight accounts name the owner.
 
 A save asks for the owner's standing when it stores a new consent time, whatever `enabled` says: a `schedule_hours` of 1 to 720 whose interval or revision differs from the stored schedule. The consent time is the time of the save, to the second, so a revocation cutoff before it does not refuse an owner who signed in again since. Any answer but `ok` stores nothing, the rest of the body included, and the refusal carries the answer as `reason` in its detail:
 
-| `reason`            | Refusal                                                                                                                                                                                                          |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `restricted`        | 422 `VALIDATION_FAILED`: a scheduled run never reads a restricted namespace.                                                                                                                                     |
-| `owner_lost_access` | 403 `AUTH_INSUFFICIENT`, naming the viewer grant on the source and the writer grant on the destination that the owner needs.                                                                                     |
-| `owner_revoked`     | 403 `AUTH_INSUFFICIENT`: the owner's sign-in is revoked or deactivated.                                                                                                                                          |
-| `unverified`        | 503 `BACKEND_UNAVAILABLE` with a retry time: the owner's access could not be checked. On a deployment with sign-in off, 409 `PRECONDITION_FAILED` with the same `reason` and no retry time: no retry changes it. |
+| `reason`            | Refusal                                                                                                                                                                                                                                                                                          |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `restricted`        | 422 `VALIDATION_FAILED`: a scheduled run never reads a restricted namespace.                                                                                                                                                                                                                     |
+| `owner_lost_access` | 403 `AUTH_INSUFFICIENT`, naming the viewer grant on the source and the writer grant on the destination that the owner needs.                                                                                                                                                                     |
+| `owner_revoked`     | 403 `AUTH_INSUFFICIENT`: the owner's sign-in is revoked or deactivated.                                                                                                                                                                                                                          |
+| `unverified`        | 503 `BACKEND_UNAVAILABLE` with a retry time: the owner's access could not be checked. The retry time is sent at the tie bound too, where no retry changes the answer. On a deployment with sign-in off, 409 `PRECONDITION_FAILED` with the same `reason` and no retry time: no retry changes it. |
 
 An owner whose access to either namespace comes from a token's claims or from a role is told so at the consent: `owner_lost_access`. A save that stores no new consent makes no check: a pause, a resume, `schedule_hours: 0` and the same consent sent again. So an owner whose access comes from a token can still pause, turn off and delete the rule.
 
@@ -155,14 +155,16 @@ The call checks, in this order:
 
 1. The rule exists and is not deleted. Otherwise 404 `RESOURCE_NOT_FOUND`.
 2. This build can parse the stored conditions. Otherwise 422 `VALIDATION_FAILED`, and no memory is read.
-3. The caller can read the source namespace. This is checked on every call: the grant that let the owner save the rule may be gone, and the caller need not be the owner. Otherwise 403 `AUTH_INSUFFICIENT`, with no count. A call admitted to a restricted source leaves the restricted-access audit row.
+3. The caller can read the source namespace. This is checked on every call: the grant that let the owner save the rule may be gone, and the caller need not be the owner. Otherwise 403 `AUTH_INSUFFICIENT`, saying that the caller cannot read the rule's source without naming it, and no count. A call admitted to a restricted source leaves the restricted-access audit row.
 4. Read receipts are on (`read_receipts_enabled`), for a rule that holds `served_to`. Otherwise 422 `VALIDATION_FAILED` with `reason: usage_unavailable`, and no memory is read: with no receipt recorded the rule would read as one nothing matches.
 
-Then it reads memory three times: the candidates, the destination's rows at their keys, and the copies the rule's runs wrote. Under the Postgres memory authority the reads start once ClickHouse holds every write committed in the two namespaces, or the call answers 503. A read that fails fails the call: no answer is built from a part of them.
+Then it reads memory three times: the candidates, the destination's rows at their keys, and the copies the rule's runs wrote. Under the Postgres memory authority the reads start once ClickHouse holds every write committed in the two namespaces and in the destination's derived shadow, where a labelled copy is stored, or the call answers 503. A read that fails fails the call: no answer is built from a part of them.
 
 ### Candidates
 
-One statement reads the source: the live memories of `from_namespace` that meet every condition, are filed under no user and lie inside the caller's read scope, ordered by key, agent and session. At most 1,000 are evaluated. When more match, the answer says `truncated: true` and covers the first 1,000. Under the Postgres memory authority each row read is replaced by the authority's head, and a head that no longer meets the conditions is dropped.
+The source query checks the team and rule of a project lesson before it counts candidates. A lesson for another team takes no slot, even when the topic matches. The copy checks the route again on the current source row.
+
+One statement reads the source: the live memories of `from_namespace` that meet every condition, are filed under no user and lie inside the caller's read scope and label scope, ordered by key, agent and session. A memory of the source whose removal lapsed for the caller is no candidate, as for a missing memory, so no answer names it. A memory of the source's derived shadow is never one: a rule never copies it, and the worker's scheduled run, which has no caller, reads none, so every run counts the same memories ([labels](labels.md#columns)). At most 1,000 are evaluated. When more match, the answer says `truncated: true` and covers the first 1,000. Under the Postgres memory authority each row read is replaced by the authority's head, and a head that no longer meets the conditions is dropped.
 
 A memory filed under a user (`user_id` other than `-`) is never a candidate: its copy would be filed under no user, outside that user's erasure.
 
@@ -192,7 +194,7 @@ A match selects a memory for a proposal. It approves nothing and grants nothing.
 
 ### Exclusions
 
-A candidate that a rule never copies is reported `refused`, with the first code that applies:
+A candidate that a rule never copies is reported `refused`, with the first code that applies. An excluded candidate is refused before the bound of undecided proposals counts the new matches, so it takes none of the rule's 25 slots:
 
 | Code              | The source memory                                                                                                                                            |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -205,9 +207,9 @@ A candidate that a rule never copies is reported `refused`, with the first code 
 
 ### Outcome
 
-Every other candidate is judged against the destination. One statement reads what the destination holds at the candidates' keys, deleted rows included, with no value. It answers at most two rows a key: the namespace's own row first, which is where a copy is filed, then rows of other identities, live ones before deleted ones. Those two rows decide every outcome below, so the answer does not grow with the agents, users and sessions that hold a key. It reads ClickHouse under both storage authorities.
+Every other candidate is judged against the destination. One statement reads what the destination holds at the candidates' keys, under its name and its derived shadow's, deleted rows included, with no value. It answers at most three rows a key: the namespace's own row under each name first, live ones before deleted ones, which is where a copy is filed, then one row of another identity, a live one when any exists. Those rows decide every outcome below, so the answer does not grow with the agents, users and sessions that hold a key. It reads ClickHouse under both storage authorities.
 
-A copy is filed under the identity `(org, namespace, '-', '-', '-', source key)`. This source's copy is the row at that identity whose `cross_promoted_from_memory_id` and `cross_promoted_from_namespace` name the source memory, whoever made it: a copy made with `memory.copy_to` counts.
+A copy is filed under the identity `(org, namespace, '-', '-', '-', source key)`, in the destination itself or, when its label names a namespace, in the destination's derived shadow ([the copy's label](#the-copys-label)). This source's copy is the row at that identity, under either name, whose `cross_promoted_from_memory_id` and `cross_promoted_from_namespace` name the source memory, whoever made it: a copy made with `memory.copy_to` counts. When both names hold one, the live one answers, never the tombstone a change of the copy's label left under the other name.
 
 | At the key in the destination                                 | Same `content_sha256` as the source | Another hash                                      |
 | ------------------------------------------------------------- | ----------------------------------- | ------------------------------------------------- |
@@ -222,36 +224,49 @@ A source memory stored without a content hash is not known to hold another text 
 
 When the destination holds this source's copy and another live row at the key, the copy answers first where a run would write nothing, and a run that would write is refused with `collision`. When two candidates share a key, the first in candidate order that a run would write keeps the key, and every later one is refused with `collision`.
 
+Every row at the key decides, whoever asks, and the same statement says which rows the caller's label scope of the destination admits. The copy that answers for a candidate is its live copy under either name, or else its latest tombstone. A copy the caller is not served, such as a labelled copy stored in the derived shadow under a set the caller does not read, tells the caller nothing in the answer: an outcome it decided is answered as a live row of another identity at the key is, `refused` with `collision` and no `target_memory_id`, and counted so in `refused` and `reasons`. A new match judged beside it, in a preview or deferred, names no `target_memory_id`. In a run, a proposal written over it is `applied` with the id of the copy the write landed on. A write outcome the copy decided, the key judged again at the write or a lock on the copy, is `refused` with `collision`, and so is one a copy written after the evaluation read the key decided, which the caller is not known to read. Any other write outcome keeps its status and reason and names no id: a source that changed, a label the copy cannot be stored under, the destination's blacklist and a write that failed come from the source, the caller's own labels or the write, and would be answered the same with no copy at the key. The audit row of a call counts each outcome as its caller was answered, and a scheduled run's row as the run made it ([answer](#answer)).
+
 A preview judges exclusions and outcomes from what the statements read, and probes no row again.
 
 ### The rule's copies
 
-One aggregate statement reads the copies the rule's runs wrote: the live rows of the destination at the copy identity whose `source_trace` starts with `copy_rule:<rule_id>@` and whose `cross_promoted_from_namespace` is the rule's source. It answers two counts and one bounded list:
+One aggregate statement reads the copies the rule's runs wrote: the live rows of the destination, under its name and its derived shadow's, at the copy identity whose `source_trace` starts with `copy_rule:<rule_id>@` and whose `cross_promoted_from_namespace` is the rule's source. It answers the count the bound is judged by, the count a run's record keeps, two counts the answer serves and one bounded list. The served counts and the list cover only the copies the caller's label scope of the destination admits: a labelled copy the caller is not served is in none of them. A scheduled run, which has no caller, reads the plain filter of the destination: the copies under the destination's own name.
 
-- `pending`: the copies still `proposed`. A rule holds at most 25 of them. An evaluation that finds `n` undecided reports the first `25 - n` new matches, in candidate order, as `would_apply` and every later one as `noop` with `deferred`. The bound is a constant, since a setting would let one namespace queue more than its reviewers read.
-- The accepted copies whose source memory is not among the candidates: the source was deleted, edited out of the conditions, or moved out of the caller's read scope. Each is counted in `noop` and in `reasons` as `stopped_matching`, and the first 100 are listed after the candidates. Such a row names the copy in `target_memory_id` and the source memory by id alone, with a blank agent, session and hash, since the source was not read. The copy is kept: a rule proposes copies and never deletes one. A truncated evaluation leaves these out, because a source past the first 1,000 is not known to have stopped matching.
+- The copies still `proposed`, under both names, whatever the caller reads: the bound. A rule holds at most 25 of them. An evaluation that finds `n` undecided reports the first `25 - n` new matches, in candidate order, as `would_apply` and every later one as `noop` with `deferred`; a run hands the place of a write it refuses to the next deferred one ([refusals and failures](#refusals-and-failures)). The bound is a constant, since a setting would let one namespace queue more than its reviewers read. It counts the copies the caller is not served too: a run that reads fewer of them, such as a scheduled run, which reads no shadow, or one whose caller's label scope leaves a copy's set out, would otherwise write past it. No count of the answer serves it, but the outcomes show it when the bound is full, as a write's draft limits do ([labels](labels.md#reading-labelled-rows)).
+- The copies still `proposed` that every reader of the destination reads, whoever asks: those under the destination's own name with no label set and no removal entry. The [run record](#run-record) keeps this count, with the proposals the run wrote, and every viewer of the destination reads it. The statement also answers the ids of those copies, as many as the bound: a run writes only while the rule holds fewer, so a proposal written over one of them is counted once.
+- `pending`: the copies still `proposed` that the caller is served.
+- The accepted copies the caller is served whose source memory is not among the candidates: the source was deleted, edited out of the conditions, or moved out of the caller's read scope. Each is counted in `noop` and in `reasons` as `stopped_matching`, and the first 100 are listed after the candidates. Such a row names the copy in `target_memory_id` and the source memory by id alone, with a blank agent, session and hash, since the source was not read. The copy is kept: a rule proposes copies and never deletes one. A truncated evaluation leaves these out, because a source past the first 1,000 is not known to have stopped matching.
 
 ### Answer
 
 The answer carries the rule's `revision`, `from_namespace` and `conditions_sha256` (the sha256 of the stored conditions), `dry_run`, the counts, `truncated`, `reasons` and `rows`:
 
 - `matched` is the number of candidates evaluated. `would_apply`, `applied`, `failed`, `noop`, `refused` and `already_copied` add up to `matched` plus `reasons.stopped_matching`.
-- `pending` is the number of the rule's undecided proposals before the call wrote.
+- `pending` is the number of the rule's undecided proposals the caller is served, before the call wrote.
 - `reasons` counts the `noop`, `refused` and `failed` rows by code.
 - `rows` lists the candidates that are not already copied, in candidate order, then the copies whose source stopped matching, at most `limit` (1 to 1,000, default 100). A run lists every `applied` row, past `limit` too. A row has the source memory's key, agent, session, id and content hash, its `status` and `reason`, and `target_memory_id` when the destination holds this source's copy, a deleted one included.
 
 No memory text is in the answer. The counts cover only memories the caller reads, and the keys, ids and hashes are of source memories the caller reads.
 
-The audit row records `rule_id`, `revision`, `conditions_sha256`, `from_namespace`, `dry_run`, the counts, `pending`, `reasons` and `truncated`. A preview's row holds no key, id or hash of a memory. A run's row lists each proposal written in `applied_rows`, by the source's key, the copy's id and the content hash copied.
+The audit row records `rule_id`, `revision`, `conditions_sha256`, `from_namespace`, `dry_run`, the counts, `pending`, `reasons` and `truncated`:
+
+- The row of a preview, of the owner's run and of a requested run counts the destination as its caller was answered. An outcome a copy the caller does not read decided is `refused` with `collision`, as in the answer, so the row names no such copy and no such copy withholds it from its caller's own `audit.list`. Its count of copies that stopped matching is the caller's, as the answer's is.
+- A scheduled run has no caller. Its row counts what every copy decided, and its count of copies that stopped matching covers the stopped copies under the destination's own name ([the rule's copies](#the-rules-copies)).
+- Either row's `pending` counts the undecided proposals every reader of the destination reads, not the caller's count the answer gives.
+- The row carries the label of each labelled copy whose state it counts, and of each proposal written. The copies whose state it counts are each copy that decided an outcome other than a collision (a collision says nothing of a copy), including the copy a write judged the key again beside or found locked, and each stopped copy the row counts. `audit.list` serves the row only to a reader whose label scope admits every label, as it serves any audit row of a labelled row ([labels](labels.md#audit-rows-of-labelled-rows)).
+
+A preview's row holds no key, id or hash of a memory. A run's row lists each proposal written in `applied_rows`, by the source's key, the copy's id and the content hash copied.
 
 ### Who reads a run's record
 
 The audit row is written in the destination and counts memories of the source. A count over a namespace is that namespace's data, so the row is answered in two forms:
 
-- A caller with the viewer role on the rule's source reads the subject as stored. The check is the one a read of the source takes, made once for each source among the rows of an answer, and a restricted source leaves the restricted-access audit row.
-- Every other reader of the destination reads `rule_id`, `revision`, `conditions_sha256`, `from_namespace`, `dry_run`, `applied`, `failed`, `pending` and `applied_rows`, and `source_counts: "withheld"` in place of `matched`, `would_apply`, `noop`, `refused`, `already_copied`, `truncated` and `reasons`. The kept fields record a write into the destination: each entry of `applied_rows` names a proposal that exists there. The row stays visible, and the source's name is the one the rule list already serves.
+- A caller with the viewer role on the rule's source reads the subject as stored. The check is the one a read of the source takes, made once for each source among the rows of one read, and a restricted source leaves the restricted-access audit row.
+- Every other reader of the destination reads `rule_id`, `revision`, `conditions_sha256`, `dry_run`, `applied`, `failed`, `pending`, `applied_rows`, `trigger`, `executed_as` and `authorized_by`, `from_namespace: ""`, and `source_counts: "withheld"` in place of `matched`, `would_apply`, `noop`, `refused`, `already_copied`, `truncated` and `reasons`. The kept fields record a write into the destination and who made the run: each entry of `applied_rows` names a proposal that exists there. The row stays visible, and the source's name is withheld as the rule list withholds it.
 
-`audit.list` and `erasure.export` answer by the caller. The audit tail of `namespace.snapshot` withholds the counts for every caller, a reader of the source included: the payload is kept as a file and read later by people no check saw. A subject that cannot be parsed is answered as the mark alone, a source whose check fails is treated as one the caller does not read, and a field the projection does not know is dropped. The stored row is not changed, and `row_hash` covers the stored subject.
+The audit rows of `memory.copy_rule.set`, `memory.copy_to` and `memory.cross_promote` name the source in `from_namespace` too, and are answered with it blank to the same callers, as is the source row's `from_memory_id` that a `memory.cross_promote` row holds; the rest of their subject is as stored. The ledger rows of those calls keep `from_namespace` among their arguments, and a run's ledger row keeps its answer's as `out_from_namespace`; `erasure.export` answers both blank to the same callers, and beside a blank `from_namespace` it answers the row's `_sha256` blank, since that digest of the call's arguments covers the name; no other answer serves a ledger row's arguments.
+
+`audit.list`, `erasure.export` and the audit tail of `namespace.snapshot` answer by the caller, as the snapshot's memory rows keep their lineage. A subject that cannot be parsed is answered as the mark alone, a source whose check fails is treated as one the caller does not read, and a field the projection does not know is dropped. The stored row is not changed, and `row_hash` covers the stored subject: `audit.list` answers it as `''` beside a subject that leaves the source's name, its counts or the source row's id out.
 
 ## Run
 
@@ -269,16 +284,28 @@ The evaluation is the preview's. A rule that selects more than 1,000 memories is
 
 Each `would_apply` candidate is written by itself, in candidate order, through the function `memory.copy_to` builds its row with. Before the write:
 
-1. The source memory is read again in the read scope of the run: the caller's for the owner's run, the whole namespace for a run with nobody present. A source that is gone, holds another text, is now excluded or no longer meets the conditions is `refused` with `changed`.
-2. The head at the copy's identity is read with sequential consistency and judged again by the outcome table. An outcome that writes nothing is the row's outcome.
-3. The destination's blacklist is applied to the value.
-4. A lock on a live row the copy would replace refuses the write.
+1. The source memory is read again in the read scope of the run: the caller's for the owner's run, the whole namespace for a run with nobody present. A source that is gone, or another row than the one evaluated (another id, or the same id in the source's shadow), is `refused` with `changed`, and so is one that holds another text, is now excluded or no longer meets the conditions.
+2. The copy's label is computed from the source row ([the copy's label](#the-copys-label)). A label that cannot be stored refuses the write, and so does one that would store a decision's or another kind's row in the destination's derived shadow (`kind_row_apart`).
+3. The heads at the copy's identity under both names are read with sequential consistency and judged again by the outcome table. An outcome that writes nothing is the row's outcome.
+4. The destination's blacklist is applied to the value.
+5. A lock on a live row the copy would replace, under either name, refuses the write.
 
-The copy is one row at `(org, namespace, '-', '-', '-', source key)` with `status = 'proposed'` and `requires_review = 1`. Its `actor` is the owner (`human:<subject>`), its `source_trace` is `copy_rule:<rule_id>@<revision>`, and `cross_promoted_from_memory_id` and `cross_promoted_from_namespace` name the source. It keeps the source's value, type, tags, sensitivity, validity anchors, grounding and attestation, except the grade and references of a `cited` source, and resets what `memory.copy_to` resets. A copy over this source's undecided or rejected copy keeps that copy's `memory_id`; a copy over a deleted one takes a new id.
+The copy is one row at `(org, namespace, '-', '-', '-', source key)`, under the name its label decides, with `status = 'proposed'` and `requires_review = 1`. Its `actor` is the owner (`human:<subject>`), its `source_trace` is `copy_rule:<rule_id>@<revision>`, and `cross_promoted_from_memory_id` and `cross_promoted_from_namespace` name the source. It keeps the source's value, type, tags, sensitivity, validity anchors, grounding and attestation, except the grade and references of a `cited` source, and resets what `memory.copy_to` resets. A copy over this source's undecided or rejected copy keeps that copy's `memory_id`; a copy over a deleted one takes a new id.
 
 Runs of one rule write one at a time. A run holds a claim on the rule from before the evaluation until its last write, so it counts the undecided proposals after every earlier run wrote, and the bound of 25 holds when two runs start together. A run that finds the claim held does not wait: it answers 503 `OVERLOADED` and writes nothing. The claim is not renewed. A run that has not ended 48 seconds after it took the claim is stopped with 503 `BACKEND_UNAVAILABLE`; the proposals it wrote stay and the next run counts them. The proposal being written when the run is stopped can be left without its `memory.copy_to` audit row.
 
-The insert holds the key to the head it read, under the fences every memory insert takes. Runs of two rules over one source at once write one copy of it: the second finds the head moved and its row is `failed`, or reads the first's proposal and answers `noop`, `pending`.
+The insert holds the key to the head it read under the name it stores the copy in, under the fences every memory insert takes, and a live version under the other name is superseded once the copy is in. Runs of two rules over one source at once write one copy of it: the second finds the head moved and its row is `failed`, or reads the first's proposal and answers `noop`, `pending`.
+
+### The copy's label
+
+A run's copy carries no label column of its source's as stored: it computes its own (`labels.label_for_copy`, [labels](labels.md#lapsed-removals)). The rule runs on its owner's standing, whoever asked for the run, so the copy is labelled as the owner's `memory.copy_to` of the source row would be: under the person rules, with the destination's facts as the owner's `memory.set` reads them. Its evidence is every entry of the source row's label, the namespace of every removal the row carries, lapsed or not, and the namespaces the source's default label names. The source namespace itself joins them only where the destination labels people's writes (`label_person_writes`); elsewhere the owner's own reach of the source stands in for it, as for any write of theirs. The removal rules of the destination decide what becomes a removal: a namespace its default label names, one granted to the public, or one granted to everyone in the org while the public does not reach the destination.
+
+- A copy whose label names no namespace is stored in the destination with the removals it computed. A copy of an unlabelled row of a namespace with no default label, into a destination that does not label people's writes, is such a copy: it is served to the destination's readers and reviewers as any proposal there.
+- A copy whose label names a namespace is stored in the destination's derived shadow with its label columns, after its label set and removal entries are written. A reader of the destination who cannot read every namespace of the label is not served the copy, in the proposals listing or by key.
+- A label that names an access mirror, or more namespaces than `write_label_max_namespaces`, cannot be stored: the row is `refused` with `derived_from_mirror` or `label_too_wide`. A source row whose label carries restricted items is refused with `derived_from_mirror` too: a copy does not carry items ([outcomes](./labels.md#outcomes)).
+- A copy keeps its source's type and tags. A decision's, requirement's, hypothesis's or experiment's row, or one tagged a decision, is stored in its namespace beside its typed record, which a redaction pairs with the namespace's versions, so a copy of one whose label names a namespace or a person is not written: the row is `refused` with `kind_row_apart` ([typed records](./labels.md#typed-records)). Such a row cannot be copied apart here, and the owner narrows the rule's type, key prefix or tags, or has the destination's default label cover the source. It is judged by the source row and the copy's label before the destination is read, so the reason says nothing of what the destination holds. A copy of such a row whose label names neither is written in the destination.
+
+`memory.copy_to` and `memory.cross_promote` compute their copy's label the same way, as the caller's write into the destination: under its writer rules and the destination's facts as its `memory.set` reads them. A person's copy leaves the source namespace itself out where the destination does not label people's writes; every other copy, a bot's among them, names it. What a reader of the row needs beside it always travels. They refuse a copy of a decision's or another kind's row whose label names a namespace or a person with 422 `label_too_wide`, `detail.cause` `record`, naming the label's namespaces, before anything is written.
 
 Each written copy leaves a `memory.copy_to` audit row with the source and copy ids, `proposed: true`, `copy_rule: <rule_id>@<revision>`, the run's `trigger`, `executed_as` (the copy's `source_trace`) and `authorized_by` (the owner). The run's own audit row lists the same copies.
 
@@ -287,6 +314,7 @@ Each written copy leaves a `memory.copy_to` audit row with the source and copy i
 A run's write is a copy, not a `memory.set`. It runs these checks of the write path:
 
 - The destination's blacklist.
+- The copy's label: one that cannot be stored is not written (`refused`, `label_too_wide` or `derived_from_mirror`), nor is a decision's or another kind's row whose label would store it in the destination's derived shadow (`refused`, `kind_row_apart`).
 - The refusal of a deleted value: a text deleted from the destination is not written again (`refused`, `removed`).
 - The hold of an unfinished erasure of the destination, and the review fence of the insert.
 - The lock on a row the write would replace (`refused`, `held`).
@@ -297,14 +325,19 @@ It does not run conflict surfacing, duplicate detection or the pinned-peer check
 
 One row's refusal never fails the run. The row's `status` and `reason` say what happened:
 
-| Error of the row's write                          | `status`  | `reason`                    |
-| ------------------------------------------------- | --------- | --------------------------- |
-| 403, 409, 422 or 423                              | `refused` | The error code, lower case. |
-| 422 with `reason: forgotten`                      | `refused` | `removed`                   |
-| 423                                               | `refused` | `held`                      |
-| Anything else, such as a 503 on a head that moved | `failed`  | The error code, lower case. |
+| Error of the row's write                           | `status`  | `reason`                    |
+| -------------------------------------------------- | --------- | --------------------------- |
+| 403, 409, 422 or 423                               | `refused` | The error code, lower case. |
+| 422 with `reason: forgotten`                       | `refused` | `removed`                   |
+| 422 with `reason: label_too_wide`                  | `refused` | `label_too_wide`            |
+| 422 with `reason: label_too_wide`, `cause: record` | `refused` | `kind_row_apart`            |
+| 422 with `reason: derived_from_mirror`             | `refused` | `derived_from_mirror`       |
+| 423                                                | `refused` | `held`                      |
+| Anything else, such as a 503 on a head that moved  | `failed`  | The error code, lower case. |
 
 A `failed` row wrote nothing, and the next run tries it again. The server log names the key, the code and the request id.
+
+A `refused` row stores no proposal, so a run hands its place to the next row the bound deferred, in candidate order, and writes that row, at most 25 times a run. Rows every run refuses, such as a kind's rows whose label stores them apart, then take no place a later candidate needs until a run has handed on 25, and a run attempts at most 50 writes inside its claim and stores no more proposals than the room the bound left. A `failed` row keeps its place, for the next run to try again. A preview writes nothing and reports the deferred rows as the bound left them.
 
 A rule that holds `served_to` cannot be evaluated without its receipts, and nothing then reads as "no match":
 
@@ -317,11 +350,16 @@ Neither reads a memory past the failure or proposes anything, and neither falls 
 
 ### Who decides
 
-A proposal a run wrote is decided with `memory.proposal_decide`, by the content hash the reviewer read. The independence check compares the reviewer with the row's stored `actor`, which is the rule's owner, so the owner cannot accept what their rule proposed, and neither can a service account. Another administrator of the destination accepts or rejects it. Until then the copy is a proposal like any other: search and recall do not serve it, a viewer of the destination reads it by key or in the proposals listing with `status: proposed`, and `memory.set`, `memory.update` and `memory.promote` at its key do not change it.
+An administrator can enable [publication of team copies](curator.md#publication-of-team-copies)
+for a topic and key prefix. The member must opt in on both the rule and the memory.
+Passing grades can then publish a copy without human verification. Independent
+review keeps the decision with a person.
+
+A proposal a run wrote is decided with `memory.proposal_decide`, by the content hash the reviewer read. The independence check compares the reviewer with the row's stored `actor`, which is the rule's owner. Where the destination requires independent review, the owner cannot accept what their rule proposed; where its review rule is off, the owner accepts it on their own call (their own token, from the dashboard, the CLI or an SDK), recorded `self_accepted` with no verifier. A service account accepts none. Any other administrator of the destination accepts or rejects it. Until then the copy is a proposal like any other: search and recall do not serve it, a viewer of the destination reads it by key or in the proposals listing with `status: proposed`, and `memory.set`, `memory.update` and `memory.promote` at its key do not change it.
 
 An accepted copy keeps its `source_trace`, so the copies of one revision are found by it: a `memory.apply` preview with the filter `source_trace: "copy_rule:<rule_id>@<revision>"` lists them, and a second call that names the previewed rows deletes them (`loom memory apply --source-trace copy_rule:<rule_id>@<revision> --action delete --out <file>` saves the preview, and `loom memory apply --from <file> --apply` sends the second call).
 
-The marker says that a rule's run wrote the row's text. A request cannot write it: a `source_trace` starting with `copy_rule:` is refused on every write that takes one, and `namespace.restore` drops it from a payload row. A row that holds another text than the run wrote does not keep it: `memory.update` and `memory.update_by_id` drop it when they store another text, `memory.set` stores its caller's trace in its place, and a copy of a rule-made copy into another namespace drops it. Such a row keeps its lineage columns, so the outcome table judges it as this source's copy, and it is not counted among the rule's undecided proposals. `memory.proposals` answers `copied_from` and `copy_rule` for a row that has both the marker and the lineage, and neither field for any other row.
+The marker says that a rule's run wrote the row's text. A request cannot write it: a `source_trace` starting with `copy_rule:` is refused on every write that takes one, and `namespace.restore` drops it from a payload row. A row that holds another text than the run wrote does not keep it: `memory.update` and `memory.update_by_id` drop it when they store another text, `memory.set` stores its caller's trace in its place, and a copy of a rule-made copy into another namespace drops it. A `memory.pin` that restates the copy's text and names no trace keeps the marker, with the copy's class and resource id where it names no other, so the rule's evaluation counts such a pinned copy among its copies; a pin that names a trace or stores another text stores its caller's trace. A row that lost the marker keeps its lineage columns, so the outcome table judges it as this source's copy, and it is not counted among the rule's undecided proposals. `memory.proposals` answers `copied_from` and `copy_rule` for a row that has both the marker and the lineage, and neither field for any other row. A caller who does not read the source gets `copy_rule` alone, as the rule list withholds the source's name and serves the rule.
 
 ### What a run does not propose again
 
@@ -334,6 +372,8 @@ The marker says that a rule's run wrote the row's text. A request cannot write i
 | A deleted or rejected copy, source edited | Proposes the new text, unless that text was deleted from the destination |
 | The accepted copy, source edited          | `noop`, `diverged`: the copy is kept                                     |
 
+The destination holds the copy under its own name or, for a labelled copy, its derived shadow's; a run reads both.
+
 One statement counts the copies people removed ([counting copies a person removed](#counting-copies-a-person-removed)).
 
 Removing a copy does not undo what was read while it was served. An erasure of the source namespace deletes the rule and does not reach the copies in the destination: a copy is the destination's row, and the destination's own erasure covers it.
@@ -344,7 +384,7 @@ A rule whose owner consented to a [schedule](#schedule) is run by [the worker](#
 
 ### Who may ask
 
-`memory.copy_rule.run` with `dry_run: false` admits a service account that holds writer on the destination, the operation's role. `revision` is optional for it and checked when sent. A preview is the same for every caller, and the owner's own run is the [run](#run) above: it names its revision, ignores the schedule and the due time, and writes no run row.
+`memory.copy_rule.run` with `dry_run: false` admits a service account that holds writer on the destination, the operation's role. `revision` is optional for it and checked when sent. A preview is the same for every caller, and the owner's own run is the [run](#run) above: it names its revision and ignores the schedule and the due time, and it is stored as the rule's [last run](#run-record), which the next scheduled run is due one interval after.
 
 ### The order of the checks
 
@@ -361,7 +401,7 @@ After the rule is found, and before any memory is read:
 
 A refusal records nothing and writes no audit row. The 403 of check 5 is given to a caller who already holds the operation's role on the destination and could list the rule.
 
-A rule is due when it never ran unattended, when its interval has passed since its last run's start, or one hour after the start of a run recorded `failed` ([what the list answers](#what-the-list-answers)). The rule and its run row are read under the claim, so of two requests at once one makes the run and the other is refused: with 503 while the claim is held, with 409 after it.
+A rule is due when it never ran, when its interval has passed since its last run's start, or one hour after the start of a run recorded `failed` ([what the list answers](#what-the-list-answers)). The rule and its run row are read under the claim, so of two requests at once one makes the run and the other is refused: with 503 while the claim is held, with 409 after it.
 
 ### What a run does
 
@@ -370,7 +410,7 @@ A run that passed the checks is made and recorded, whatever happens next, and th
 1. Stored conditions this build cannot evaluate end the run as `refused`, `conditions_unreadable`. A preview and the owner's run answer 422 for the same rule.
 2. [The owner's standing](#the-owners-standing) is read. `restricted`, `owner_revoked` and `owner_lost_access` end the run as `refused` with the verdict as the reason; `unverified` ends it as `failed`, `standing_unverified`. No memory is read and nothing is proposed.
 3. The rule is evaluated and its new matches are proposed, by the code of the owner's run, with the same bounds: 1,000 candidates, 25 undecided proposals, the rest deferred. The source is read as a member with the owner's grants reads it: the whole namespace, less the rows filed under a user. A rule that selects more than 1,000 memories ends the run as `refused`, `rule_too_wide`. Any other failure of the evaluation ends it as `failed`, `error`, and the server log holds it with the rule's id.
-4. An evaluation that proposed nothing and deferred at least one match is `waiting`, `deferred`. Every other evaluation that ended is `ran`, one that matched nothing new included.
+4. An evaluation of a rule that holds its 25 undecided proposals, which proposed nothing and deferred its new matches, is `waiting`, `deferred`. Every other evaluation that ended is `ran`, one that matched nothing new included, and one whose places all went to writes it refused or that failed, whose rows and `reasons` say why.
 
 One row a memory may not be copied is `refused` with its code, as in the owner's run, and the rest are proposed.
 
@@ -381,21 +421,21 @@ The [run row](#run-record) is inserted when the run ends, under the claim: the r
 A proposal a run writes carries `actor` `human:<owner>`: the person who authorized the rule, and not the token that asked for the run. Everywhere else the server sets a row's `actor` from the token. The exception is deliberate:
 
 - The owner decided what is copied, by saving the conditions, previewing the revision and consenting to it. The service account decided only when.
-- [The independence check](#who-decides) compares a reviewer with the stored `actor`. With the owner there, the owner cannot accept what their rule proposed, on every build, with no change to the check. With the account there, the owner could accept their own rule's copies.
+- [The independence check](#who-decides) compares a reviewer with the stored `actor`. With the owner there, the owner's acceptance of what their rule proposed follows the destination's review rule as their own proposal does: refused under `independent`, recorded `self_accepted` under `off`. With the account there, the owner could accept their own rule's copies under either rule.
 - The caller is not lost: the run's audit row and each proposal's `memory.copy_to` row are written under the account's subject, or under `process:copy-rule-runs` for the worker's run, with `trigger`, `executed_as` (the proposals' `source_trace`) and `authorized_by` (the owner). The row's `source_trace` names the rule and revision.
 
-`source_class` is set as the owner's run sets it. A run accepts, updates and deletes nothing, and nothing accepts a rule's proposals without a person: the second person's decision is the safety of a run nobody watched.
+`source_class` is set as the owner's run sets it. A copy run accepts, updates and deletes nothing. The destination's [review and publication rules](#who-decides) govern the resulting proposals.
 
 ### What a requester reads
 
 The run reads the source on the owner's standing. The requester's own reach of the source decides only what the answer shows, by the check a read of the source takes:
 
-- A requester with the viewer role on the source gets the answer whole, with `source_counts: "served"`, the `outcome` and the `reason`. A restricted source leaves the restricted-access audit row.
-- Any other requester, and one whose reach cannot be checked, gets `source_counts: "withheld"`. `matched`, `would_apply`, `noop`, `refused`, `already_copied`, `truncated` and `reasons` are `null`, and so is `reason`. `rows` holds the proposals written and no other row, each with the source's key, id and hash and the copy's id, which the proposal in the destination holds, and a blank `agent` and `session_id`. `outcome`, `applied`, `failed`, `pending`, `rule_id`, `revision`, `from_namespace` and `dry_run` are served: they describe the destination.
+- A requester with the viewer role on the source gets the answer whole, with `source_counts: "served"`, the `outcome` and the `reason`, its counts and rows of the destination as its label scope reads them ([outcome](#outcome), [the rule's copies](#the-rules-copies)), except the proposals the run wrote, which are named and counted whatever the requester reads. A restricted source leaves the restricted-access audit row.
+- Any other requester, and one whose reach cannot be checked, gets `source_counts: "withheld"`. `matched`, `would_apply`, `noop`, `refused`, `already_copied`, `truncated` and `reasons` are `null`, and so is `reason`. `rows` holds the proposals written and no other row, each with the source's key, id and hash and the copy's id, which the proposal in the destination holds, and a blank `agent` and `session_id`. `outcome`, `applied`, `failed`, `pending`, `rule_id`, `revision` and `dry_run` are served: they describe the destination, and `pending` counts the undecided proposals every reader of the destination reads. `from_namespace` is blank, as the rule list answers it to that requester.
 
 A run recorded `refused` or `failed` answers zeros and no rows; `truncated` is true only for `rule_too_wide`. A preview and the owner's run always answer `served`, with `outcome` and `reason` `null`: both require that the caller reads the source.
 
-The run's audit row is whole whoever asked: it holds the counts the answer withheld, and [the projection](#who-reads-a-runs-record) decides who reads them. Its subject gains `trigger` (`manual` for the owner's run, `request` for a service account's, `schedule` for the worker's), `executed_as` and `authorized_by`; a preview's subject gains nothing. `outcome`, `reason` and `source_counts` are not in the subject.
+The run's audit row holds the source's counts whoever asked, the counts the answer withheld included, and [the projection](#who-reads-a-runs-record) decides who reads them; of the destination it counts what the requester was answered, `pending` aside ([answer](#answer)). Its subject gains `trigger` (`manual` for the owner's run, `request` for a service account's), `executed_as` and `authorized_by`; a preview's subject gains nothing. A scheduled run's row has the same fields with `trigger: "schedule"`, and counts what each copy decided ([answer](#answer)). `outcome`, `reason` and `source_counts` are not in the subject.
 
 ### The switch
 
@@ -441,11 +481,11 @@ The outcome of a pass, on its `loom.worker_status` row and at `GET /v1/admin/wor
 
 A pass that made no run is idle.
 
-A scheduled run is ended by no request, so `run_unattended` writes its `memory.copy_rule.run` audit row itself, after the run row, for every recorded outcome. The row's actor is `process:copy-rule-runs`, a pipeline actor that names no principal and can review nothing. Its subject is the one a requested run stores, with `trigger: "schedule"`. Each `memory.copy_to` row of the run carries the same actor, trigger, `executed_as` and `authorized_by`.
+A scheduled run is ended by no request, so `run_unattended` writes its `memory.copy_rule.run` audit row itself, after the run row, for every recorded outcome. The row's actor is `process:copy-rule-runs`, a pipeline actor that names no principal and can review nothing. Its subject has the fields a requested run's has, with `trigger: "schedule"`, and counts what every copy decided, with the label of each labelled copy it counts ([answer](#answer)). Each `memory.copy_to` row of the run carries the same actor, trigger, `executed_as` and `authorized_by`.
 
 ## Run record
 
-An unattended run is a run made on the owner's stored consent, with the owner not present. `loom.memory_copy_rule_runs` holds one row a rule: its newest unattended run. The row is inserted once, when the run ends, and the rule's next run replaces it. Whatever makes the run writes the row and never writes the rule's own row, so a run cannot undo a pause. [The worker](#the-worker) and a service account's `memory.copy_rule.run` write the table ([runs with nobody present](#runs-with-nobody-present)); storing a schedule runs nothing, and the owner's own run writes no row. `memory.copy_rule.list` reads it.
+`loom.memory_copy_rule_runs` holds one row a rule: its newest run, of any kind. The row is inserted once, when the run ends, and the rule's next run replaces it. Whatever makes the run writes the row and never writes the rule's own row, so a run cannot undo a pause. [The worker](#the-worker) and a service account's `memory.copy_rule.run` write the table ([runs with nobody present](#runs-with-nobody-present)), and so does the owner's own run, under the rule's claim, with the trigger `manual` and the outcome `ran`, or `waiting` with `deferred` when the rule's bound deferred every match. An owner's run that fails answers its error and records nothing, and one whose row cannot be stored logs a warning and answers as made: its proposals are written. Storing a schedule runs nothing, and a preview writes no row. `memory.copy_rule.list` reads it.
 
 The audit log is not this record: it is read by time and outlives the rule, and it holds one row for each run where this table holds the newest.
 
@@ -453,16 +493,16 @@ The audit log is not this record: it is read by time and outlives the rule, and 
 
 A row holds what the run did in the destination:
 
-| Column                      | Holds                                                                       |
-| --------------------------- | --------------------------------------------------------------------------- |
-| `revision`                  | The rule's revision the run evaluated.                                      |
-| `trigger`                   | `schedule`, or `request` for one run asked for.                             |
-| `started_at`, `finished_at` | When the run started and ended.                                             |
-| `outcome`, `reason`         | How the run ended and why, from the closed set below.                       |
-| `applied`                   | Proposals the run wrote.                                                    |
-| `failed`                    | Memories whose write failed.                                                |
-| `pending`                   | The rule's undecided proposals the destination held when the run ended.     |
-| `from_namespace`            | The rule's source, so that the erasure of a source namespace finds the row. |
+| Column                      | Holds                                                                             |
+| --------------------------- | --------------------------------------------------------------------------------- |
+| `revision`                  | The rule's revision the run evaluated.                                            |
+| `trigger`                   | `schedule`, `request` for one run asked for, or `manual` for the owner's own run. |
+| `started_at`, `finished_at` | When the run started and ended.                                                   |
+| `outcome`, `reason`         | How the run ended and why, from the closed set below.                             |
+| `applied`                   | Proposals the run wrote that every reader here reads.                             |
+| `failed`                    | Memories whose write failed.                                                      |
+| `pending`                   | Undecided proposals every reader here reads, as the run found them, plus its own. |
+| `from_namespace`            | The rule's source, so that the erasure of a source namespace finds the row.       |
 
 It holds no memory value, key or id, no person or service account, and no count over the source. Who asked for a run is on its audit row.
 
@@ -488,7 +528,7 @@ The set is closed in the store: a row with another trigger, or with a reason its
 
 `memory.copy_rule.list` answers two fields on each rule:
 
-- `last_run`: `revision`, `trigger`, `started_at`, `finished_at`, `outcome`, `reason`, `applied`, `failed` and `pending`, or `null` for a rule that never ran unattended.
+- `last_run`: `revision`, `trigger`, `started_at`, `finished_at`, `outcome`, `reason`, `applied`, `failed` and `pending`, or `null` for a rule that never ran.
 - `next_due`: when the rule is next due to run unattended. A time in the past means the rule is due.
 
 | The rule                               | `next_due`                              |
@@ -504,13 +544,13 @@ The list makes one read of the table for a call, by the ids of the rules it list
 
 ### Who reads the reason
 
-The outcome, the times, the revision, the trigger and the three counts describe the destination, and every viewer of the destination reads them. A reason can say that the source is restricted or what the owner can no longer reach, so `last_run.reason` is answered to:
+The outcome, the times, the revision, the trigger and the three counts describe the destination, and every viewer of the destination reads them. So `applied` and `pending` count only proposals every reader of the destination reads, those under its own name with no label set and no removal entry: `applied` the ones the run wrote, and `pending` the undecided ones the run found and the ones it wrote, a proposal written over one it found once. Neither depends on who ran the rule or who reads it, and a labelled proposal, which a viewer outside its set does not read, is in neither. `waiting` follows the bound, which counts every undecided proposal, labelled or not, while `applied` and `pending` count only the proposals every reader reads, so a viewer can read `waiting` beside a `pending` of 0. `failed` counts every write that failed, labelled or not. A run that wrote only labelled proposals is recorded `ran` with `applied` 0, as a run that matched nothing new is. A reason can say that the source is restricted or what the owner can no longer reach, so `last_run.reason` is answered to:
 
 - the rule's owner;
 - a caller with the viewer role on the rule's source;
 - every caller of a deployment with sign-in off.
 
-Every other caller reads `reason: null`. There is no stand-in code, so a code a later build adds is withheld the same way. The check is the one a read of the source takes, made once for each distinct source among the listed rules that ran and that the caller does not own. A check that cannot be made withholds the reason and does not fail the list.
+Every other caller reads `reason: null`. There is no stand-in code, so a code a later build adds is withheld the same way. The check is the one that decides whether the list names the source, made once for each distinct source in the list. A check that cannot be made withholds the reason and does not fail the list.
 
 ### A run older than its rule
 
@@ -521,7 +561,7 @@ A rule deleted and saved again under the same id gets a new `created_at`. A run 
 A run [does not propose again](#what-a-run-does-not-propose-again) a text a person deleted from the destination. How often that rule applies on a deployment depends on how often people remove copies. No operation, command or dashboard figure answers that: a list hides deleted rows, and a deleted copy no longer says which rule proposed it. An operator reads it from the database with one statement, for one organization:
 
 ```sql
-SELECT namespace,
+SELECT replaceRegexpOne(namespace, '~derived$', '') AS namespace,
        countIf(NOT tombstoned) AS live_copies,
        countIf(deleted) AS removed_copies,
        countIf(deleted AND startsWith(last_live_trace, 'copy_rule:')) AS removed_rule_copies
@@ -530,9 +570,11 @@ FROM
     SELECT toString(namespace) AS namespace,
            argMax(tombstoned_at IS NOT NULL, version) AS tombstoned,
            argMax(updated_at, version) AS head_updated_at,
+           argMax(source_trace, version) AS head_trace,
            argMaxIf(updated_at, version, tombstoned_at IS NULL) AS last_live_updated_at,
            argMaxIf(source_trace, version, tombstoned_at IS NULL) AS last_live_trace,
-           tombstoned AND head_updated_at > last_live_updated_at AS deleted
+           tombstoned AND head_updated_at > last_live_updated_at
+               AND head_trace != 'superseded:label' AS deleted
     FROM loom.memory_versions
     WHERE org = {org:String} AND cross_promoted_from_memory_id IS NOT NULL
     GROUP BY namespace, agent, user_id, session_id, memory_key
@@ -550,12 +592,12 @@ $ clickhouse-client --param_org=<org> --queries-file removed-copies.sql
 
 The statement is outside Loom's API, so no token scopes it: the `org` parameter is its tenant bound. It reads keys, versions, times, the lineage column and `source_trace`, and nothing of a memory's value. It writes nothing. It carries its own `SETTINGS` clause, which a session at `readonly = 2` allows and a session at `readonly = 1` refuses. It reads one organization's range of the history, since `org` leads the table's sort key, and ends after 60 seconds at most.
 
-| Column                | Counts                                                                                         |
-| --------------------- | ---------------------------------------------------------------------------------------------- |
-| `namespace`           | The namespace that holds the copies. The totals row (`WITH TOTALS`) is the organization's.     |
-| `live_copies`         | Copies whose newest version is not a tombstone.                                                |
-| `removed_copies`      | Copies a person removed.                                                                       |
-| `removed_rule_copies` | Removed copies whose last live version carries a rule's origin, `copy_rule:<rule>@<revision>`. |
+| Column                | Counts                                                                                                                           |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `namespace`           | The namespace that holds the copies, its derived shadow's counted with it. The totals row (`WITH TOTALS`) is the organization's. |
+| `live_copies`         | Copies whose newest version is not a tombstone.                                                                                  |
+| `removed_copies`      | Copies a person removed.                                                                                                         |
+| `removed_rule_copies` | Removed copies whose last live version carries a rule's origin, `copy_rule:<rule>@<revision>`.                                   |
 
 An organization with no copy answers no namespace row and a totals row of zeros.
 
@@ -565,21 +607,23 @@ How the statement reads:
 - **It reads the version history**, `loom.memory_versions`, not the current rows. A delete blanks the tombstone's `source_trace`, so which rule proposed a deleted copy is only on its last live version. An erasure deletes the history of the namespace it erases, so an erased namespace is in no column.
 - **No `FINAL`**: `version` is in the table's sort key and each aggregate takes the newest version of a key, so a version stored twice counts once.
 - **`tombstoned_at IS NOT NULL` is what is aggregated**, never the nullable column: an aggregate skips a `NULL` argument, so `argMax(tombstoned_at, version)` would answer the time of an earlier delete for a key that is live again.
-- **Removed by a person** (`deleted`): the key's newest version is a tombstone whose `updated_at` is later than that of its last live version. A version a caller meant to write stamps `updated_at`, and maintenance carries it forward (`written_now`, `server/memory/store/rows.py`).
+- **Removed by a person** (`deleted`): the key's newest version is a tombstone whose `updated_at` is later than that of its last live version, and whose own trace is not `superseded:label`. A version a caller meant to write stamps `updated_at`, and maintenance carries it forward (`written_now`, `server/memory/store/rows.py`).
+- **Both names of a destination**: a copy whose label names a namespace is stored in the destination's derived shadow (`<namespace>~derived`, [the copy's label](#the-copys-label)). A key is read under each name apart, and the outer query counts both under the destination's name. A labelled write or copy that stores a key under one name tombstones its live version under the other with the trace `superseded:label`, which keeps the lineage: that tombstone is the key's move, not a removal.
 
-| A copy that                                                                                                                             | Counts as                                                                                   |
-| --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| is served, waits as a proposal, or was rejected as one                                                                                  | `live_copies`                                                                               |
-| was deleted with `memory.delete`, from the dashboard, or by `memory.apply` with the `delete` action                                     | `removed_copies`, and `removed_rule_copies` when its last live version's trace names a rule |
-| was removed by `memory.delete_version` of its current version, or by `memory.move` with `keep_redirect: false`                          | `removed_copies`, likewise                                                                  |
-| was removed by a namespace rollback                                                                                                     | `removed_copies`, likewise                                                                  |
-| was removed and is live again: a run proposed its edited source after a delete, or `memory.restore` brought back a copy a sweep removed | `live_copies`                                                                               |
-| expired and was swept                                                                                                                   | None                                                                                        |
-| was merged into another row by `memory.consolidate`                                                                                     | None                                                                                        |
-| was removed by `memory.clear`, or as the losing row of a duplicate's resolution                                                         | None                                                                                        |
-| was erased with its namespace                                                                                                           | None: its history is gone                                                                   |
+| A copy that                                                                                                                             | Counts as                                                                                                           |
+| --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| is served, waits as a proposal, or was rejected as one                                                                                  | `live_copies`                                                                                                       |
+| was deleted with `memory.delete`, from the dashboard, or by `memory.apply` with the `delete` action                                     | `removed_copies`, and `removed_rule_copies` when its last live version's trace names a rule                         |
+| was removed by `memory.delete_version` of its current version, or by `memory.move` with `keep_redirect: false`                          | `removed_copies`, likewise                                                                                          |
+| was removed by a namespace rollback                                                                                                     | `removed_copies`, likewise                                                                                          |
+| was removed and is live again: a run proposed its edited source after a delete, or `memory.restore` brought back a copy a sweep removed | `live_copies`                                                                                                       |
+| expired and was swept                                                                                                                   | None                                                                                                                |
+| was merged into another row by `memory.consolidate`                                                                                     | None                                                                                                                |
+| was removed by `memory.clear`, or as the losing row of a duplicate's resolution                                                         | None                                                                                                                |
+| was superseded under one name of the destination by a labelled write or copy of its key under the other                                 | None: the version the write or copy stored under the other name counts there, as a copy when it carries the lineage |
+| was erased with its namespace                                                                                                           | None: its history is gone                                                                                           |
 
-Any other removal is classified by the same test: a tombstone that stamps `updated_at` counts, and one that carries it does not.
+Any other removal is classified by the same test: a tombstone that stamps `updated_at` counts, unless its trace is `superseded:label`, and one that carries it does not.
 
 What the figure says and leaves out:
 
@@ -595,7 +639,7 @@ What the figure says and leaves out:
 
 `loom.memory_copy_rules` is a `ReplacingMergeTree(version)` keyed by `(org, namespace, rule_id)`, with no partition and no TTL. It is in ClickHouse today under both storage authorities; the [storage layout](storage-layout.md#the-clickhouse-tables) names the store it is planned for. A row holds the revision, the owner, `enabled`, the source namespace, the conditions, when the rule was saved first and when it last changed, and a tombstone time for a deleted rule. Three columns hold the [schedule](#schedule): `schedule_hours` (0 for none), `schedule_revision` and `schedule_consented_at`. Every save writes a whole row, so a row written without them stores no schedule.
 
-Every read is a `FINAL` read on the full sort-key prefix with sequential consistency, and no read is cached, so a pause or a delete holds at the next call on every replica. A namespace holds at most 100 live rules. A save is three reads and one insert, four reads for a new rule, which also counts the namespace's live rules. A list is one read of the rules and, for a namespace that holds one, one read of their run rows. A preview is one read of the rule and three reads of `loom.memory`, and no insert. A run adds a claim on the rule and, for each proposal it writes, two point reads, one insert and one audit row, for at most 25 proposals a call. The capacity reading of `loom doctor --capacity` counts the operation's requests with the bulk writes, since one request writes many rows. The candidate read and the read of the rule's copies each cover the whole `(org, namespace)` range of their namespace, less what a sort-key column or a skip index on a condition leaves out, so their cost follows the size of that namespace. With lazy materialization, which ClickHouse applies by default on local disks and, from 26.8, on object storage, the source read takes the sort and filter columns of every row in the range and whole rows only for the 1,001 candidates it returns. Without it, the source read takes whole rows for the range.
+Every read is a `FINAL` read on the full sort-key prefix with sequential consistency, and no read is cached, so a pause or a delete holds at the next call on every replica. A namespace holds at most 100 live rules. A save is three reads and one insert, four reads for a new rule, which also counts the namespace's live rules. A list is one read of the rules and, for a namespace that holds one, one read of their run rows and one viewer check for each distinct source. A preview is one read of the rule and three reads of `loom.memory`, and no insert. A run adds a claim on the rule and, for each proposal it writes, two point reads, one insert and one audit row, for at most 25 proposals a call, and up to 25 refused writes a run, each with the read of its source and the reads made before its refusal: the label state for a label refusal, the heads at the copy's identity for a refusal that reads them, and the blacklist and the insert's fences for one refused there. It ends with its run row: a read of the live replicas' schema versions, a read of the rule's next run version and one insert. The capacity reading of `loom doctor --capacity` counts the operation's requests with the bulk writes, since one request writes many rows. The candidate read and the read of the rule's copies each cover the whole `(org, namespace)` range of their namespace, less what a sort-key column or a skip index on a condition leaves out, so their cost follows the size of that namespace. With lazy materialization, which ClickHouse applies by default on local disks and, from 26.8, on object storage, the source read takes the sort and filter columns of every row in the range and whole rows only for the 1,001 candidates it returns. Without it, the source read takes whole rows for the range.
 
 `loom.memory_copy_rule_runs` has the same engine and key, with no partition and no TTL: one row a rule id, replaced by the rule's next run and deleted with either namespace ([run record](#run-record)). It is in ClickHouse under both storage authorities. Its two reads by key are `FINAL` with sequential consistency: one rule on the full key, and the rules of one list on the `(org, namespace)` range bounded by their ids.
 
@@ -623,7 +667,7 @@ A service account's run is that writer: it answers 503 `OVERLOADED` with `retry_
 
 `served_to` is one more key of the stored conditions, with no schema change. The conditions model refuses unknown keys, so a replica of a build that does not know the condition refuses a save that names it (422) and reads a stored rule that holds it as unreadable: `list` serves it with `readable: false`, its preview and its owner's run answer 422, and that build's worker records `refused`, `conditions_unreadable` and proposes nothing. The next run by a build that knows the condition replaces that record. Nothing is gated: no build evaluates such a rule as the conditions that remain. A rule stored without the condition keeps its text, its hash and its revision.
 
-A rollback leaves the stored rules and the proposals in place, and the schedule columns and the run rows unread. A run row holds counts and codes only, and stays until its namespace is erased on the newer build. A proposal is an ordinary `proposed` row, which the previous build's `memory.proposal_decide` decides. See the copy rules rule, the copy rule schedule rule and the copy rule run record rule in [rolling upgrades](rolling-upgrades.md#the-rules).
+A rollback leaves the stored rules and the proposals in place, and the schedule columns and the run rows unread. A run row holds counts and codes only, and stays until its namespace is erased on the newer build. A proposal is an ordinary `proposed` row, which the previous build's `memory.proposal_decide` decides. See the copy rules rule, the copy rule schedule rule, the copy rule run record rule and the rule on an owner's run in [rolling upgrades](rolling-upgrades.md#the-rules).
 
 ## Source entry points
 
@@ -633,8 +677,8 @@ A rollback leaves the stored rules and the proposals in place, and the schedule 
 - `server/memory/workers/copy_rule_runs.py`: the worker's pass and its bounds.
 - `server/memory/app/copy_rule_standing.py`, `server/auth/authz.py` (`claims_reach`): the owner's standing.
 - `server/memory/app/copy_ops.py`: `copy_one`, the write of one proposal.
-- `server/memory/domain/copy_rules.py`: the conditions, the stored form, the bounds, when a schedule is live, the outcomes and reason codes of an unattended run, when a rule is next due, and the fields of a run's audit subject that every reader of the destination reads.
-- `server/memory/app/copy_rule_audit.py`, `server/erasure/domain/failure_reason.py`: which sources the reader of a run's audit rows reads, and the subject as that reader gets it.
+- `server/memory/domain/copy_rules.py`: the conditions, the stored form, the bounds, when a schedule is live, the outcomes and reason codes of a run, when a rule is next due, and the fields of a run's audit subject that every reader of the destination reads, and those that name a copy's source.
+- `server/memory/app/copy_rule_audit.py`, `server/erasure/domain/failure_reason.py`: which sources the reader of a copy's audit and ledger rows reads, and the subject and arguments as that reader gets them.
 - `server/memory/domain/copy_outcome.py`: the exclusions and the outcome of one memory.
 - `server/memory/domain/delete_marks.py`: the `copy_rule:` trace and the refusal of it on a request.
 - `server/memory/store/copy_rules.py`: every statement on the rule table, the read of the due rules, the candidate read and the read of a rule's copies.

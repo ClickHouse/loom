@@ -24,13 +24,19 @@ session's turns lands after the `run.complete` its session end sent.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
+from server.core import pg
 from server.core.datetimes import naive_utc_now
+from server.core.shielded import finish_cleanup
+from server.identity.domain.read_scope import ReadFilters, row_in_read_scope
 from server.memory.app import webhooks
+from server.memory.domain.proposal_review import row_field
 from server.memory.domain.webhook_events import memory_change
+from server.memory.store import protection_gate
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +59,11 @@ class Counts:
         return {"retained": self.retained, "demoted": self.demoted, "expiring": self.expiring}
 
 
+def _stood_behind(row: Any) -> bool:
+    """Whether the row, as read for the retention or for its write, is pinned or verified."""
+    return bool(row_field(row, "pinned")) or row_field(row, "verified_at") is not None
+
+
 def select(
     rows: list[dict[str, Any]], *, promoted_keys: set[str]
 ) -> tuple[list[dict[str, Any]], int]:
@@ -64,8 +75,7 @@ def select(
     retained = 0
     for r in rows:
         if (
-            bool(r.get("pinned"))
-            or r.get("verified_at") is not None
+            _stood_behind(r)
             or str(r.get("memory_key") or "") in promoted_keys
             or str(r.get("memory_type") or "") in _NOT_FACTS
             or str(r.get("status") or "active") not in ("active", "conflicted")
@@ -95,6 +105,9 @@ async def load_run_rows(
     refuses the value / expiry write) and counts as retained by the caller."""
 
     from server.identity.app.request_scope import request_scope
+
+    if memory_ids is not None and pg.enabled():
+        return await _written_rows(org, namespace, run_id, memory_ids, request_scope())
     from server.identity.domain.read_scope import scope_and
     from server.memory.domain.lock import locked_predicate
 
@@ -122,9 +135,39 @@ async def load_run_rows(
     return rows
 
 
+async def _written_rows(
+    org: str, namespace: str, run_id: str, memory_ids: list[str], scope: ReadFilters
+) -> list[dict[str, Any]]:
+    """`load_run_rows` of rows written a moment ago, from the Postgres authority: ClickHouse
+    may not hold them yet."""
+    import server.memory.store as memory_repo
+    from server.memory.domain.lock import effective_mode
+
+    heads = await memory_repo.heads_by_ids_for_write(org, namespace, memory_ids)
+    return [
+        {
+            "memory_id": str(head.memory_id),
+            "memory_key": head.memory_key,
+            "memory_type": head.memory_type,
+            "pinned": head.pinned,
+            "verified_at": head.verified_at,
+            "status": head.status,
+            "locked": bool(effective_mode(head)),
+        }
+        for head in heads.values()
+        if head.run_id == run_id and row_in_read_scope(scope, head.user_id, head.session_id)
+    ]
+
+
 async def promoted_keys_of(ch: Any, *, org: str, namespace: str, keys: list[str]) -> set[str]:
+    """Those of `keys` the namespace holds a live shared copy of: under the Postgres
+    authority, a live shared head."""
     if not keys:
         return set()
+    if pg.enabled():
+        from server.memory.store import pg_shared
+
+        return await pg_shared.live_keys(org, namespace, keys)
     rows = await ch.query_all(
         """
         SELECT DISTINCT memory_key FROM loom.shared FINAL
@@ -149,10 +192,12 @@ async def apply(
     expire_days: int,
     limit: int = 1000,
     memory_ids: list[str] | None = None,
+    source_operation: str,
 ) -> Counts:
     """Apply the retention to the run's rows, or to those of `memory_ids` alone
     (the rows one write added after the close). Fail-open per run: an error
-    logs and returns what was counted so far; run.complete never fails on it."""
+    logs and returns what was counted so far; run.complete never fails on it.
+    `source_operation` names the write in the record of a failed search mirror."""
 
     counts = Counts()
     if mode not in ACTING_MODES or not run_id or run_id == "-":
@@ -160,7 +205,8 @@ async def apply(
     if memory_ids is not None and not memory_ids:
         return counts
     import server.memory.store as memory_repo
-    from server.memory.app.apply import _mirror
+    from server.memory.app.apply import mirror
+    from server.memory.app.expiry import FailedMirrors
 
     now = now or naive_utc_now()
     try:
@@ -189,7 +235,7 @@ async def apply(
             # Drawn after the row is read, and above it under a clock behind its
             # writer's, so the revision is the head as a label's or a demotion's is.
             version = memory_repo.version_over(existing)
-            revised.append(memory_change(existing, version))
+            revised.append(memory_change(existing, version) | {"tags": existing.tags})
             if mode == "demote":
                 lowered = demoted_confidence(
                     float(getattr(existing, "confidence", 0.0) or 0.0),
@@ -206,23 +252,37 @@ async def apply(
                 "version": version,
             }
 
-        n = await memory_repo.write_versions_by_ids(
-            org,
-            [str(r["memory_id"]) for r in act],
-            _update,
-            namespace=namespace,
-            ch=ch,
-        )
-        # The count is the memory rows revised, whatever becomes of their mirror.
+        async def _write(held: Callable[[Any], bool]) -> int:
+            revised.clear()  # what a refused write would have revised
+            mirrors.clear()
+            return await memory_repo.write_versions_by_ids(
+                org,
+                [str(r["memory_id"]) for r in act],
+                _update,
+                namespace=namespace,
+                ch=ch,
+                skip=lambda row: _stood_behind(row) or held(row),
+                strong=True,  # a pass after a refused one reads what its commit judged
+            )
+
+        n = await protection_gate.rejudged_apart(_write, "expire", ch=ch)
+        # The counts are of the memory rows, whatever becomes of their mirror.
+        counts.retained += len(act) - n
         if mode == "demote":
             counts.demoted = n
         else:
             counts.expiring = n
         await webhooks.announce([("memory.revised", change) for change in revised])
         # The embeddings row is what search reads: mirror the same change, from the head
-        # the write revised (`_mirror` skips a 'high' one, which keeps no vector).
-        for head, change in mirrors:
-            await _mirror(head, **change)
+        # the write revised (`mirror` skips a 'high' one, which keeps no vector).
+        failed = FailedMirrors(source_operation)
+        late = memory_ids is not None and pg.enabled()
+        try:
+            for head, change in mirrors:
+                await mirror(head, failed=failed, unpublished=late, **change)
+        finally:
+            # Once for the run's rows, to its end through a cancellation.
+            await finish_cleanup(failed.record(), name="run_retention.mirror_failures")
         log.info(
             "run retention (%s): %d rows acted on, %d retained for run %s in %s/%s",
             mode,

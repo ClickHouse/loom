@@ -2,13 +2,18 @@
 // in that view's chunk and the shell evaluates only the functions it calls. Importers
 // still import from `api.ts`.
 import { post } from "../api";
+import { requireApplied } from "../lib/notApplied";
 import type {
   SourceMapping,
+  TrackerAudience,
+  TrackerAudienceResult,
   TrackerContractCatalogue,
   TrackerInspectResult,
   TrackerSourceAddResult,
   TrackerSourceCheckResult,
   TrackerSourceListResponse,
+  TrackerStore,
+  TrackerStoreSwitchResult,
 } from "../lib/trackerSources";
 import type { RequestOpts } from "../api";
 
@@ -35,7 +40,7 @@ export interface TrackerSection {
   access?: string;
   params: Record<string, unknown>;
   why?: string;
-  /** served | empty | restricted_required | tracker_unavailable | planned */
+  /** served | empty | restricted_required | not_provided | tracker_unavailable | planned */
   status: string;
   cites?: string;
   rows: Record<string, unknown>[];
@@ -94,6 +99,8 @@ export interface TrackerItem {
   tracker: TrackerFact;
   /** The one-line `[qa]` rendering of the fact. */
   line: string;
+  /** On a tracker over Loom's store, the item's document; absent when it was not read. */
+  evidence?: { synced_from?: { name: string } | null };
 }
 
 export interface TrackerItemResponse {
@@ -143,7 +150,8 @@ export async function trackerItem(
  *  — the `code.repos` of the tracker plane. `tracker.source.list` is org-level, viewer
  *  role, experimental; this literal is its dashboard reach in the manifest
  *  (`server/operations/reach_manifest.py`, `dashboard`). A deployment that does not
- *  serve it answers 404, which the section renders as a stated result. */
+ *  serve it answers as `isOpAbsent` reads, which the section renders as a stated
+ *  result. */
 export async function listTrackerSources(
   org: string,
   opts: RequestOpts & { fresh?: boolean } = {},
@@ -240,4 +248,52 @@ export async function setTrackerMapping(
   dryRun = false,
 ): Promise<{ name: string; contract: TrackerSourceCheckResult["contract"]; dry_run: boolean; written: boolean }> {
   return post("/v1/tracker.source.set_mapping", { org, name, mapping, dry_run: dryRun });
+}
+
+/** Switch the store a registered tracker reads, or change its store spec: `store_spec` for
+ *  Loom's store; a switch to its external database keeps the stored mapping.
+ *  `allow_address_ids` accepts items whose ids follow their address. A dry run
+ *  checks and writes nothing. A server of a release before store switching names `store`
+ *  in `ignored_args` and serves the call as a mapping change with no mapping, which a real
+ *  switch stores: that answer is a refusal (`NotAppliedError`), never a switch. */
+export async function setTrackerStore(
+  org: string,
+  name: string,
+  change: {
+    store: TrackerStore;
+    store_spec?: Record<string, unknown>;
+    allow_address_ids?: boolean;
+  },
+  dryRun = false,
+): Promise<TrackerStoreSwitchResult> {
+  const answer = await post<TrackerStoreSwitchResult & { ignored_args?: string[] }>("/v1/tracker.source.set_mapping", {
+    org,
+    name,
+    ...change,
+    dry_run: dryRun,
+  });
+  return requireApplied("tracker.source.set_mapping", answer, ["store"], {
+    labels: { store: "the store switch" },
+    then: dryRun
+      ? "It checked the call as a mapping change and wrote nothing. Send it again once every Loom server runs this release."
+      : "It served the call as a mapping change, which returns a mapped tracker to Loom's views. Set its mapping again, then send the switch once every Loom server runs this release.",
+  });
+}
+
+/** Declare which private rows one private namespace of a registered tracker reads (null
+ *  removes it, and the namespace then serves nothing). A dry run checks and writes nothing. */
+export async function setTrackerAudience(
+  org: string,
+  name: string,
+  namespace: string,
+  audience: TrackerAudience | null,
+  dryRun = false,
+): Promise<TrackerAudienceResult> {
+  return post<TrackerAudienceResult>("/v1/tracker.source.set_audience", {
+    org,
+    name,
+    namespace,
+    audience,
+    dry_run: dryRun,
+  });
 }

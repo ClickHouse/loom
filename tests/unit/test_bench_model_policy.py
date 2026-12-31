@@ -22,6 +22,7 @@ from bench.models_used import (
     pinned_settings,
     policy_violations,
 )
+from server.llm.job_models import JOBS
 from server.settings import catalog
 
 M = "claude-sonnet-5-5"
@@ -98,6 +99,23 @@ def test_exempt_prefixes_override() -> None:
     assert policy_violations(snap, M, exempt=("assistant_",)) == [
         ("code_bisect_llm_rerank_model", "gpt-6-luna", M)
     ]
+
+
+def test_an_empty_answer_judge_model_is_off_and_never_pinned() -> None:
+    """No online answer judge is a judge switched off, never one that runs on llm_model."""
+    assert "answer_judge_model" in models_used.OFF_WHEN_EMPTY
+    assert "answer_judge_model" in llm_roles()
+    assert "answer_judge_model" not in pinned_settings(M)
+    assert policy_violations(_snap(answer_judge_model="(off)"), M) == []
+    assert policy_violations(_snap(answer_judge_model="gpt-6.1-sol"), M) == [
+        ("answer_judge_model", "gpt-6.1-sol", M)
+    ]
+
+
+def test_every_job_an_empty_model_turns_off_records_as_off() -> None:
+    """A job whose empty model setting is off (`server.llm.job_models`) is never recorded
+    as running on llm_model."""
+    assert {job.setting for job in JOBS if job.empty == "off"} <= models_used.OFF_WHEN_EMPTY
 
 
 def test_llm_model_inherit_is_allowed() -> None:

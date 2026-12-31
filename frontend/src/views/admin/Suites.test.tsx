@@ -2,6 +2,7 @@ import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type CollectionEntry, listCollections, type MyNamespaceEntry, type WhoAmI } from "../../api";
+import { decisionLabel, decisionSample } from "../../api/decisionStrata";
 import { getSuiteAt } from "../../api/suiteResults";
 import {
   dismissDrafts,
@@ -44,6 +45,13 @@ vi.mock("../../api/suites", async (importOriginal) => ({
   retireSuite: vi.fn(),
   publishSuite: vi.fn(),
   dismissDrafts: vi.fn(),
+}));
+
+// The Decision labelling tab's reads: a writer arriving below admin opens on it.
+vi.mock("../../api/decisionStrata", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/decisionStrata")>()),
+  decisionSample: vi.fn(),
+  decisionLabel: vi.fn(),
 }));
 
 vi.mock("../../api/suiteResults", async (importOriginal) => ({
@@ -175,7 +183,7 @@ const MISSING: SuiteDetail = {
   written_at: null,
 };
 
-const absent = () => new ApiError({ status: 404, code: "NOT_FOUND", message: "no such operation" });
+const absent = () => new ApiError({ status: 404, code: "UNKNOWN_OP", message: "no such operation" });
 
 /** A shared collection the signed-in person administers, as `collection.list` lists it. */
 const HANDBOOK: CollectionEntry = {
@@ -300,6 +308,15 @@ describe("Suites", () => {
     vi.mocked(publishSuite).mockResolvedValue({ written: true, conflict: false, revision: 4 });
     vi.mocked(dismissDrafts).mockResolvedValue({ dismissed: 1 });
     vi.mocked(listCollections).mockResolvedValue({ collections: [HANDBOOK], next_cursor: null });
+    vi.mocked(decisionLabel).mockReset();
+    vi.mocked(decisionLabel).mockResolvedValue({
+      task_id: "",
+      task_state: "none",
+      items: [],
+      none_left: false,
+      next_cursor: "",
+    });
+    vi.mocked(decisionSample).mockReset();
     at(HOME);
   });
   afterEach(() => {
@@ -497,14 +514,28 @@ describe("Suites", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
-  // Fails if a writer or a viewer who opens the address triggers a refused request, sees
-  // rows, or sees an error in place of the role the page needs.
+  // Fails if a writer or a viewer who opens the address sends a refused request (a suite
+  // read, or the admin's sample read), sees rows or an error, loses the reason the Suites
+  // tab and a suite's address give, or is left on a tab it cannot use: the page opens on
+  // Decision labelling, where a writer labels and a viewer reads the writer role it needs.
   it("a role below admin sees the reason and sends nothing", async () => {
     for (const role of ["writer", "viewer"] as const) {
       seed(role);
       const { container } = page();
-      expect(await screen.findByText("Needs admin on team. An admin of it can grant that.")).toBeVisible();
+      const suites = await screen.findByRole("tab", { name: "Suites" });
+      expect(suites).toHaveAttribute("aria-disabled", "true");
+      expect(suites).toHaveAccessibleDescription("Needs admin on team. An admin of it can grant that.");
+      const labelling = screen.getByRole("tab", { name: "Decision labelling" });
+      expect(labelling).toHaveAttribute("aria-selected", "true");
+      expect(document.title).toBe("Decision labelling · Regression suites · Loom");
       expect(screen.getByRole("heading", { level: 1, name: "Regression suites" })).toBeInTheDocument();
+      if (role === "viewer") {
+        expect(labelling).toHaveAccessibleDescription("Needs writer on team. An admin of it can grant that.");
+        expect(screen.getByRole("tabpanel")).toHaveTextContent("Needs writer on team.");
+      } else expect(await screen.findByText("No sample is open. An admin of team draws one.")).toBeInTheDocument();
+      // A pick of the unavailable tab is refused.
+      await userEvent.click(suites);
+      expect(labelling).toHaveAttribute("aria-selected", "true");
       expect(screen.queryByRole("table")).toBeNull();
       expect(screen.queryByRole("alert")).toBeNull();
       expect(await axeViolations(container)).toEqual([]);
@@ -519,6 +550,20 @@ describe("Suites", () => {
     expect(vi.mocked(listSuites)).not.toHaveBeenCalled();
     expect(vi.mocked(getSuite)).not.toHaveBeenCalled();
     expect(vi.mocked(retireSuite)).not.toHaveBeenCalled();
+    // The writer read its own part, once a visit; the admin's read is never sent below admin.
+    expect(vi.mocked(decisionLabel).mock.calls.map((c) => c[1])).toEqual(["list"]);
+    expect(vi.mocked(decisionSample)).not.toHaveBeenCalled();
+  });
+
+  // Fails if a `suites_tab` that names no tab stays in the address or opens anything but
+  // Suites.
+  it("a suites_tab that names no tab leaves the address, and the page opens on Suites", async () => {
+    at(`${HOME}?suites_tab=reports`);
+    page();
+    await rowOf("finance");
+    expect(screen.getByRole("tab", { name: "Suites" })).toHaveAttribute("aria-selected", "true");
+    expect(document.title).toBe("Suites · Regression suites · Loom");
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get("suites_tab")).toBeNull());
   });
 
   // Fails if a server of the build before this one, which serves no suite operation, draws
@@ -3064,5 +3109,138 @@ describe("Suites", () => {
     );
     await waitFor(() => expect(vi.mocked(dismissDrafts)).toHaveBeenCalledTimes(1));
     expect(scopes(vi.mocked(dismissDrafts).mock.calls)).toEqual(["col-handbook"]);
+  });
+
+  // The evidence a case pins: a document at the revision and digest its publish stored.
+  const PIN = {
+    kind: "document_revision" as const,
+    namespace: "",
+    key: "docs/refunds.md",
+    path: "",
+    revision: "4",
+    digest: "c".repeat(64),
+  };
+  const PINNED: SuiteDetail = {
+    ...DETAIL,
+    cases: DETAIL.cases.map((c) => (c.case_id === "refund-window" ? { ...c, pins: [PIN] } : c)),
+    drifted: ["refund-window"],
+  };
+
+  // Fails if a drifted case is not marked or counted, if Pin current evidence is offered
+  // on a case that did not drift, or if the publish it stages sends the stored revision
+  // and digest instead of empty ones.
+  it("marks a drifted case, and Pin current evidence publishes its pins at the current evidence", async () => {
+    vi.mocked(getSuite).mockResolvedValue(PINNED);
+    const user = userEvent.setup();
+    at(`${HOME}?suite=finance`);
+    page();
+    await screen.findByRole("heading", { level: 1, name: "finance" });
+    expect(within(caseRow("refund-window") as HTMLElement).getByText("Drifted")).toBeInTheDocument();
+    expect(within(caseRow("plan-secrets") as HTMLElement).queryByText("Drifted")).toBeNull();
+    expect(screen.getByText("1 drifted")).toBeInTheDocument();
+    await chooseRemove(user, "plan-secrets");
+    await user.click(screen.getByRole("button", { name: "Actions for plan-secrets" }));
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Restore"]);
+    await user.click(screen.getByRole("menuitem", { name: "Restore" }));
+
+    await user.click(screen.getByRole("button", { name: "Actions for refund-window" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Pin current evidence" }));
+    const dialog = await screen.findByRole("dialog", { name: "Publish finance?" });
+    expect(
+      within(within(dialog).getByRole("list", { name: "Evidence re-pinned" })).getByText("refund-window"),
+    ).toBeInTheDocument();
+    expect(await axeViolations(dialog)).toEqual([]);
+    await user.click(within(dialog).getByRole("button", { name: "Publish" }));
+    await waitFor(() => expect(vi.mocked(publishSuite)).toHaveBeenCalledTimes(1));
+    const sent = vi.mocked(publishSuite).mock.calls[0][3];
+    expect(sent.cases.find((c) => c.case_id === "refund-window")?.pins).toEqual([{ ...PIN, revision: "", digest: "" }]);
+    // the other cases go back as they were served
+    expect(sent.cases.filter((c) => c.case_id !== "refund-window")).toEqual(
+      DETAIL.cases.filter((c) => c.case_id !== "refund-window"),
+    );
+  });
+
+  // Fails if a re-pin of an item that is gone shows only the server's words, which name
+  // the pin but not what clears the drift, or if the remedy is offered for another refusal.
+  it("a re-pin refused because the pinned item is gone says to remove the case or its pin", async () => {
+    vi.mocked(getSuite).mockResolvedValue(PINNED);
+    const user = userEvent.setup();
+    at(`${HOME}?suite=finance`);
+    page();
+    await screen.findByRole("heading", { level: 1, name: "finance" });
+    vi.mocked(publishSuite).mockRejectedValueOnce(
+      new ApiError({
+        status: 422,
+        code: "VALIDATION_FAILED",
+        message: "case 'refund-window': `pins[0].key` names no document of this namespace",
+        detail: { reason: "pin_not_found", field: "pins[0].key", case_id: "refund-window" },
+      }),
+    );
+    await user.click(screen.getByRole("button", { name: "Actions for refund-window" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Pin current evidence" }));
+    const dialog = await screen.findByRole("dialog", { name: "Publish finance?" });
+    await user.click(within(dialog).getByRole("button", { name: "Publish" }));
+    const refused = await screen.findByRole("alert");
+    expect(refused).toHaveTextContent(
+      "case 'refund-window': `pins[0].key` names no document of this namespace. A pinned item that is gone cannot be pinned again: remove the case, or remove its pin in the suite file and publish it with `loom suites publish`.",
+    );
+
+    vi.mocked(publishSuite).mockRejectedValueOnce(
+      new ApiError({
+        status: 422,
+        code: "VALIDATION_FAILED",
+        message: "case 'refund-window': `pins[0].revision` '4' is not the current revision '5'",
+        detail: { reason: "pin_not_current", field: "pins[0].revision", case_id: "refund-window" },
+      }),
+    );
+    await publishNow(user, "Publish (1)");
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("is not the current revision"));
+    expect(screen.getByRole("alert")).not.toHaveTextContent("cannot be pinned again");
+  });
+
+  // Fails if a published case's dialog hides the evidence it pins, or a case with none
+  // does not say how to pin some.
+  it("the case dialog lists a published case's evidence, and says how to add some", async () => {
+    vi.mocked(getSuite).mockResolvedValue(PINNED);
+    const user = userEvent.setup();
+    at(`${HOME}?suite=finance`);
+    page();
+    await user.click(await screen.findByRole("button", { name: "refund-window" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit case refund-window" });
+    const evidence = within(dialog).getByRole("list", { name: "Evidence" });
+    expect(evidence).toHaveTextContent("Document");
+    expect(evidence).toHaveTextContent("docs/refunds.md");
+    expect(evidence).toHaveTextContent("4 cccccccccccc");
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await user.click(screen.getByRole("button", { name: "plan-secrets" }));
+    const plain = await screen.findByRole("dialog", { name: "Edit case plan-secrets" });
+    expect(
+      within(plain).getByText(/^No evidence pinned\. Add `pins` to this case in the suite file/),
+    ).toHaveTextContent(
+      /^No evidence pinned\. Add `pins` to this case in the suite file and publish it with `loom suites publish`; see Regression suites, What a suite holds/,
+    );
+    expect(within(plain).getByRole("link", { name: /Regression suites, What a suite holds/ })).toHaveAttribute(
+      "href",
+      expect.stringMatching(/\/features\/regression-suites#what-a-suite-holds$/),
+    );
+    expect(await axeViolations(plain)).toEqual([]);
+  });
+
+  // Fails if a past revision does not mark a drifted case, or offers to pin it.
+  it("a past revision marks a drifted case and offers no action", async () => {
+    vi.mocked(getSuiteAt).mockResolvedValue({
+      ...PAST,
+      cases: PAST.cases.map((c) => (c.case_id === "refund-window" ? { ...c, pins: [PIN] } : c)),
+      drifted: ["refund-window"],
+    });
+    const user = userEvent.setup();
+    at(past(2));
+    page();
+    expect(await screen.findByText(READ_ONLY)).toBeVisible();
+    expect(within(caseRow("refund-window") as HTMLElement).getByText("Drifted")).toBeInTheDocument();
+    expect(screen.getByText("1 drifted")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Actions for/ })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "refund-window" }));
+    expect(screen.getByRole("list", { name: "Evidence" })).toHaveTextContent("docs/refunds.md");
   });
 });

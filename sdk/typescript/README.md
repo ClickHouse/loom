@@ -2,6 +2,8 @@
 
 Typed client for [ClickHouse Loom](https://loom.clickhouse.com/docs/), memory for coding agents, linked to your code. The server is self-hosted and stores shared memory, a code index, document search, decision records, and run history. Every wire operation the server declares is a typed method here; the types are generated from the server's operation registry, so what the deployment serves is what the SDK types.
 
+> **This is not an officially supported ClickHouse product.** [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
+
 ```bash
 npm install @clickhouse/loom
 ```
@@ -33,10 +35,13 @@ const pack = new Datapack("dev", "local", {
 });
 const bot = pack.agent("assistant");
 
-// write: dedup, conflict detection and bitemporal validity are the server's job
+// write: dedup, conflict detection and validity dates are the server's job; `labels: []`
+// says the value was not read through Loom, which a bot's write that read nothing declares
 await bot.remember("seat_pref", "Prefers an aisle seat on long flights.", {
   userId: "u-42",
   tags: ["travel"],
+  labels: [],
+  wait_for_verdict: true, // so the search below finds it
 });
 
 // read: semantic search over every agent's memories in the namespace
@@ -88,7 +93,7 @@ const status = await loom.knowledge.ingestFile({
 
 `loom.knowledge.upload`, `loom.knowledge.ingest` and `loom.knowledge.waitForIngest` are its steps on their own.
 
-`OpMap` binds every operation name (`GENERATED_OP_COUNT` of them) to its input and output interface; `OPS` is the table of specs (group, method, required role, idempotency, maturity, latency budget, audit, read-only, client timeout, and the time and coverage fields of an op that answers for another time). An op the SDK does not know yet (a newer server) is reachable through `loom.callRaw(name, body)`.
+`OpMap` binds every operation name (`GENERATED_OP_COUNT` of them) to its input and output interface; `OPS` is the table of specs (group, method, required role, idempotency, maturity, latency budget, audit, read-only, client timeout, `everyAgent` for a read whose `agent` defaults to every agent's rows, and the time and coverage fields of an op that answers for another time). An op the SDK does not know yet (a newer server) is reachable through `loom.callRaw(name, body)`. An op name is two or more parts joined by a dot, each an ASCII letter followed by ASCII letters, digits and underscores: `call`, `callWithResponse` and `callRaw` reject any other name with a `LoomError` of category `input` and send nothing, and the message repeats the name only when it is 1 to 64 characters of printable ASCII. A route under `/v1/` that is no op goes through `loom.transport.get(path)` or `loom.transport.post(path, body)`, where `path` is the part after `/v1/`.
 
 ## Application-owned session protection
 
@@ -192,7 +197,7 @@ try {
 
 ## Retries, pacing, idempotency
 
-The transport does what the Python SDK's does: a failed connection is retried with exponential backoff (3 attempts, 250 ms base; the fetch named a connect-phase error, so the server did not process the request), and so are 5xx for registry-idempotent ops — any other op only on a 408 or a 503 `AUTH_UNAVAILABLE`, which the server answers before running it — except an answer the server classes `configuration`; a 429 is retried after the server's `Retry-After` (seconds or an HTTP-date, honoured up to 60 s) for up to `ratelimitMaxWaitS` (15 s) per call; `X-RateLimit-*` headers are read so a client at the floor waits for the refill before the next request instead of taking a 429. Idempotent operations (the registry says which) get an `Idempotency-Key` automatically, so a retry after a dropped response cannot double-write; pass your own key to make two deliberate calls one. Every request carries `X-Request-Id` (the server echoes it; a `requestId` that is not 1 to 64 letters, digits, `.`, `_` or `-` is replaced by a generated one before sending, with a warning; every error has `requestId`), `User-Agent` / `X-Loom-SDK` (`loom-ts/<version>`), `X-Loom-Runtime` and `X-Loom-Retry-Count`.
+The transport does what the Python SDK's does: a failed connection is retried with exponential backoff (3 attempts, 250 ms base; the fetch named a connect-phase error, so the server did not process the request), and so are 5xx for registry-idempotent ops — any other op only on a 408 or a 503 `AUTH_UNAVAILABLE`, which the server answers before running it — except an answer the server classes `configuration`; a 429 is retried after the server's `Retry-After` (seconds or an HTTP-date, honoured up to 60 s) for up to `ratelimitMaxWaitS` (15 s) per call; `X-RateLimit-*` headers are read so a client at the floor waits for the refill before the next request instead of taking a 429. Idempotent operations that are not read-only (the registry says which) get an `Idempotency-Key` automatically, so a retry after a dropped response cannot double-write; pass your own key to make two deliberate calls one. A read-only operation gets a key only when you pass one. Every request carries `X-Request-Id` (the server echoes it; a `requestId` that is not 1 to 64 letters, digits, `.`, `_` or `-` is replaced by a generated one before sending, with a warning that does not repeat the id; every error has `requestId`), `User-Agent` / `X-Loom-SDK` (`loom-ts/<version>`), `X-Loom-Runtime` and `X-Loom-Retry-Count`.
 
 A response cut off mid-body, a socket dropped after the request went out, and an op request whose fetch failure names no connect error (a browser's bare `TypeError`, and Bun, Deno or Workers) are resent as a timeout is (`retryTimeouts`), since the server may have run the call; a token the sign-in could not fetch is asked for again either way.
 
@@ -231,7 +236,7 @@ await loom.memory.setFromMessages(input, { retry: { retryTimeouts: "always" } })
 | -------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `maxAttempts`                                | 3              | total attempts including the first                                                                                                                                         |
 | `backoffMs`, `backoffMaxMs`, `backoffJitter` | 250, 5000, 0.5 | exponential backoff between attempts, ±25 % jitter                                                                                                                         |
-| `statuses`                                   | 408 + 5xx      | statuses retried (a 429 is paced, not retried)                                                                                                                             |
+| `statuses`                                   | 408 + 5xx      | statuses retried (a 429 is paced, not retried; a redirect status is never retried)                                                                                         |
 | `retryConnectionErrors`                      | true           | the connection failed, so the server never saw the request                                                                                                                 |
 | `retryTimeouts`                              | `"idempotent"` | retry a timeout, a cut-off response or a socket dropped after sending: never, only for idempotent non-read-only ops (the server dedups their `Idempotency-Key`), or always |
 | `respectRetryAfter`, `maxRetryAfterS`        | true, 60       | honour a `Retry-After` on a retried status (a 503 OVERLOADED sends one) up to the cap                                                                                      |
@@ -239,7 +244,7 @@ await loom.memory.setFromMessages(input, { retry: { retryTimeouts: "always" } })
 
 ## Logging
 
-Pass a `logger` (four methods: debug/info/warn/error) and a `logLevel` (`debug | info | warn | error | off`; default `LOOM_LOG_LEVEL`, which also takes Python's names such as `warning` and `critical` and warns on a value it cannot read, or `warn`). The SDK writes one line per completed call at info (`memory.get 200 12 ms attempts=2 rid=…`), retries and rate-limit waits at warn, the final failure at error, and the request line with headers at debug. A credential header (`Authorization`, `Proxy-Authorization`, `X-Api-Key`, `Cookie`, `Set-Cookie`) is logged as `…` followed by the last four characters of the last word of its value, and by none when that word is eight characters or fewer; `Authorization` and `Proxy-Authorization` keep their scheme word when it is `Bearer`, `Basic` or `Token` in any letter case (`Bearer …1234`), a `Basic` credential shows no character, and a value of one word is all secret. Credential headers are redacted before they reach the sink: the key never appears at any level.
+Pass a `logger` (four methods: debug/info/warn/error) and a `logLevel` (`debug | info | warn | error | off`; default `LOOM_LOG_LEVEL`, which also takes Python's names such as `warning` and `critical` and warns on a value it cannot read, or `warn`). The SDK writes one line per completed call at info (`memory.get 200 12 ms attempts=2 rid=…`), retries and rate-limit waits at warn, the final failure at error, and the request line with headers at debug. A credential header is one whose name ends in `Authorization`, `Cookie`, `Key`, `Secret` or `Token` in any letter case (`X-Api-Key`, `Proxy-Authorization`, `X-Auth-Token`), `Idempotency-Key` excepted; a header whose name is not an HTTP token (ASCII letters, digits and ``!#$%&'*+-.^_`|~``), such as a name that holds a space, a colon or a character outside ASCII, is a credential header too; a name is read as given, its ends not trimmed. A credential header is logged as `…` followed by the last four characters of the last word of its value, and by none when that word is eight characters or fewer; a name that ends in `Authorization` keeps its scheme word when it is `Bearer`, `Basic` or `Token` in any letter case (`Bearer …1234`), and a `Basic` credential shows no character under any credential header; a credential header's value that is not text is logged as `…` alone; any other header is logged as given, so a credential under another name belongs at a level above debug. Credential headers are redacted before they reach the sink: the key never appears at any level.
 
 ```ts
 const loom = new LoomClient({ baseUrl, apiKey, logger: myPinoAdapter, logLevel: "info" });
@@ -282,14 +287,17 @@ The Loom assistant answers a question about a namespace as your token: it reads
 only what you may read, and each answer spends from the namespace's daily model
 cost cap. `loom.assistant.stream` yields the text as it is written, then the answer
 with the citations the server checked against Loom; `loom.assistant.ask`, the op,
-returns one whole:
+returns one whole. With `citationRetry: true`, a `textRetry` event says the text so far
+is void: a citation failed its check and the answer writes its text again.
 
 ```ts
 for await (const event of loom.assistant.stream({
   namespace: "support",
   question: "When are deploys frozen?",
+  citationRetry: true,
 })) {
   if (event.type === "text") process.stdout.write(event.text);
+  else if (event.type === "textRetry") process.stdout.write("\n(rewriting)\n");
   else if (!event.answer.citations.some((c) => c.verified)) console.log("\n(no verified citation)");
 }
 ```
@@ -336,15 +344,15 @@ await logout();
 
 `login(server?, { profile, openBrowser, echo })` runs the OAuth device authorization grant (RFC 8628): it prints a URL and a short code, opens the page when stdout is a terminal, and resolves once you approve with your password or single sign-on. The access and refresh tokens go to `~/.loom/credentials` (mode 0600), the file `loom login` and the Python SDK's `loom.login()` use, so a session made by any of them serves all three. A client refreshes the hour-long access token a minute before it expires and once more on a 401, and sends a session only to the server it signed in to. `profile: "staging"` (or `LOOM_PROFILE=staging`) keeps a second server's session beside the first, and `new LoomClient({ profile: "staging" })` uses it (the constructor reads the profile's server synchronously). `logout(profile?)` revokes the session on the server and forgets it here; `accessToken(profile?)` returns a live token for requests of your own.
 
-`login()` takes the server's address alone, an `@` in its path written `%40`, and refuses any other before it sends a request: one that holds a `user:password@`, a query or a fragment. A client refuses such a `baseUrl` when it is built.
+`login()` takes the server's address alone, an `@` in its path written `%40`, and refuses any other before it sends a request: one that holds a `user:password@`, a query or a fragment, or one that holds `%40` and that `URL`, the parser a request is sent with, does not read as an http(s) address, as it reads none with `%40` in its host part, where it would read as an `@`. A client refuses such a `baseUrl` when it is built. A session stored under an address that holds an `@`, or one that holds `%40` and that `URL` does not read, is sent nothing: reading its token, renewing it, `whoami()` and `new LoomClient({ profile })` throw an `AuthError` that names the `loom login` to run, a client built on the address alone does not use it, and `logout()` forgets it here and returns `false`.
 
 A refresh holds the lock directory `~/.loom/.credentials.lock.d`, which the Python SDK takes too, and re-reads the file first, so two processes never spend the same refresh token. A process takes the lock by renaming a private directory that holds an owner file (its pid and host) onto that path, so a lock always names its holder, and touches it every 10 s by its own clock while it holds it. A waiter breaks a lock untouched for 60 s, or one untouched for 20 s whose holder on this machine is no longer running; a Python waiter on Windows does not check the pid and waits the 60 s. Breaking a lock and releasing one both rename it away under the claim directory `~/.loom/.credentials.lock.d.breaking`, so a break never renames a lock taken after a release. Signing in is Node-only.
 
 ### The key
 
-`apiKey` (or `LOOM_API_KEY`) is held in a private field: `JSON.stringify(loom)` and `util.inspect(loom)` show `apiKey: "…1234"`, never the token. A blank or whitespace value is no key, so an exported-but-empty variable does not turn into `Authorization: Bearer ` and a puzzling 401: the client goes on down the list above, and with nothing found the request carries no `Authorization` header.
+`headers` is an object of header names and values or is left out (`undefined` or `null`): an array of pairs, a `Headers` object, a `Map`, another iterable or a value that is not an object is refused when the client is built. A header named as one the connection keeps for itself (`Host`, `Connection`, `Content-Length` and six more, which the [reference](https://loom.clickhouse.com/docs/reference/typescript-sdk#errors) lists) is refused before the request is sent. `apiKey` (or `LOOM_API_KEY`) and the headers of the `headers` option are held in private fields: `JSON.stringify(loom)` shows `apiKey: "…1234"` and no header, and `util.inspect(loom)` shows neither. A blank or whitespace value is no key, so an exported-but-empty variable does not turn into `Authorization: Bearer ` and a puzzling 401: the client goes on down the list above, and with nothing found the request carries no `Authorization` header.
 
-An error message, `JSON.stringify` and `util.inspect` of a client, its transport or a login, a log line, the lines `login()` prints and the `server` of `whoami()` name a server without any `user:password@`, query or fragment.
+An error message, `JSON.stringify` and `util.inspect` of a client, its transport or a login, a log line, the lines `login()` prints and the `server` of `whoami()` name a server without any `user:password@`, query or fragment. A client follows no redirect: every request asks `fetch` for `redirect: "manual"`, and a function given as `fetch` must honour it. An op's answer with status 301, 302, 303, 307 or 308 throws a `LoomError` that is not retryable, holds nothing of the answer's `Location` header or body and says that the server answered a redirect, which the client does not follow, and to set `baseUrl` to the address the server redirects to. A sign-in request answered a redirect is not followed either: `login()`, the renewal of a stored session and `whoami()` throw that sign-in's `LoomError` with the same sentence about the redirect, and a bot login throws an `AuthError` that says the server answered one. A client bound to a session protection store withholds a redirect whose body is empty or no JSON object and raises `SessionProtectionUnavailable`.
 
 ### Bots and CI jobs
 
@@ -353,11 +361,13 @@ A bot registered with `loom bot create` needs no long-lived secret. With `LOOM_C
 - a key, set by exactly one of `LOOM_CLIENT_KEY_FILE` (a PEM file), `LOOM_CLIENT_KEY` (the PEM itself) or `LOOM_CLIENT_KEY_SECRET` (an AWS Secrets Manager id or ARN; install `@aws-sdk/client-secrets-manager`). The key is read again for each token, so rotation is picked up. P-256, Ed25519 and RSA keys sign as ES256, EdDSA and RS256.
 - a workload token: `LOOM_WORKLOAD_TOKEN`, or the file `LOOM_WORKLOAD_TOKEN_FILE` (re-read for each token), or, in GitHub Actions (`permissions: id-token: write`), one asked for `LOOM_WORKLOAD_AUDIENCE`.
 
+With `LOOM_DPOP=1` (or `dpop: true`) the bot also proves a key of its own, made for the process and never exported; a server that binds bot tokens to proof keys answers a DPoP token, and every request then goes as `Authorization: DPoP <token>` with a fresh proof ([tokens bound to the bot's key](https://github.com/ClickHouse/loom/blob/main/docs/operations/sso.md#tokens-bound-to-the-bots-key-dpop)).
+
 Bot sign-in is Node-only. `transport.apiKeyHint` reads `bot:<client id>`; pass `tokenProvider: new MachineLogin({...})`, or any `{ token(refused?) }`, to choose it in code.
 
 ### Your tokens
 
-`loom.account` (and `bot.account` on an `Agent`) makes, lists and revokes your own tokens, as the dashboard's Settings → Tokens does. A new token is never wider than your own grants. `namespaces` is `"*"` by default: every namespace you belong to, now and later. A list without `"*"` reads exactly those, in read order, each a bare name or `{ namespace, role }`. `ttlDays` defaults to 90, `0` never expires. The token is in the answer once, with `saves_to` and each MCP client's setup in `clients`.
+`loom.account` (and `bot.account` on an `Agent`) makes, lists and revokes your own tokens, as the dashboard's Settings → Tokens does. A new token is never wider than your own grants. `namespaces` is `"*"` by default: every namespace you belong to, now and later. A list without `"*"` reads exactly those, in read order, each a bare name or `{ namespace, role }`. `ttlDays` defaults to 90, `0` never expires. The token is in the answer once, with `saves_to` and each MCP client's setup in `clients`. `toolset` names the MCP listing those setups mount, such as `"context"` or `"coding+context"`; it is a setup, never a grant, and an answer that does not echo it throws `NotAppliedError` whose `answer` holds the token. `personal: true` makes a "My coding agent" token, which acts as you, from a sign-in session, and searches your connected accounts live unless `liveAccounts: false`, which only a personal token takes; a personal token's answer that does not echo `live_accounts: true` throws `NotAppliedError` the same way, unless `liveAccounts: false` was given.
 
 ```ts
 const loom = new LoomClient({ baseUrl, apiKey });
@@ -367,7 +377,8 @@ const ci = await loom.account.createToken(["support", { namespace: "docs", role:
   role: "writer",
   ttlDays: 30,
 });
-console.log(ci.token, ci.saves_to, ci.expires_at);
+const reader = await loom.account.createToken(["docs"], { name: "reader", toolset: "context" });
+console.log(ci.token, ci.saves_to, ci.expires_at, reader.clients["claude-code"].command);
 for (const t of await loom.account.tokens()) console.log(t.name, t.namespaces, t.revoked_at);
 await loom.account.revokeToken("ci");
 ```
@@ -401,7 +412,7 @@ await session.close(); // flush → extraction
 
 If the namespace has conversation logging off (the default; an admin of the namespace, or a writer in a namespace of their own, turns it on with `conversation.set_logging`), the session warns once, sets `transcriptStored = false` and keeps extracting.
 
-`bot.tools(scope)` gives a model six loom verbs — `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_fetch`, `loom_note` — as tool definitions in the shape each provider expects, and one dispatcher:
+`bot.tools(scope)` gives a model six loom verbs — `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_read_parked`, `loom_note` — as tool definitions in the shape each provider expects, and one dispatcher:
 
 ```ts
 const tools = bot.tools({ userId: "u1", sessionId: "thread-42" });
@@ -425,7 +436,13 @@ for (const call of completion.choices[0].message.tool_calls ?? []) {
 can correct. `loom_remember` preserves the server receipt, including no-op merges,
 canonical keys and conflict peers; `stored` confirms a persisted row. `loom_recall`
 preserves abstention, code freshness, row status, provenance and verification metadata
-when supplied. `retrieval_risk` and `retrieval_confidence` score non-governed hits;
+when supplied. A memory says how far it holds in `code_changed_since`, `upstream_changed`,
+`names_replaced`, `contradicted_by_user`, `protected`, `fact_scope_label`, `fact_branch`
+and `fact_scope_ended`, each present only when set. The caller's own
+[private notes](https://github.com/ClickHouse/loom/blob/main/docs/features/namespaces-and-sharing.md#private-notes)
+are placed among the memories by similarity, each with `private: true`; `abstain` judges
+the team's memories alone. `searched` says where a search that found nothing looked.
+`retrieval_risk` and `retrieval_confidence` score non-governed hits;
 `governed` identifies authoritative definitions and `term_leg` reports the definition
 lookup status. Memory results remain valid JSON under `maxResultChars`: whole omitted
 memories are counted in `omitted`, and metadata that cannot fit returns `insufficient`
@@ -501,6 +518,51 @@ if (await bot.canCall("cost.budget_status")) …        // the Agent's own names
 caps.callable(namespace);                             // every served op this token may call there
 ```
 
+## Push documents from your own service
+
+A push source is a document source your own service sends to Loom; a namespace admin
+assigns it to the service account your service runs as, with reader `push`,
+`PUSH_PROFILE_DIGEST` and a `max_documents` that holds the whole set: past it, 2,000 by
+default, a new document is counted `over_cap` and not stored. `PushSession.run` runs one
+turn: it skips each document already stored at its revision, sends the rest in batches
+and records the progress. A full session (`full: true`) replaces the source's set:
+`finish()` retires every copy it did not name. A turn lasts the server's
+`knowledge_source_sync_max_pass_seconds`, so load a large set with incremental sessions,
+then run one full session that names the unchanged documents with `keep()`. On a source
+assigned `mirrored`, `keep()` returns the ids whose stored access list is older than half
+the source's `permission_lag_bound_s`: send those again with `put()`, with their current
+`access`.
+
+```ts
+import { type Agent, PushSession } from "@clickhouse/loom";
+
+type Page = { id: string; title: string; text: string; etag: string; changed: boolean };
+const doc = (p: Page) => ({ id: p.id, title: p.title, text: p.text, revision: p.etag });
+
+async function pushPages(bot: Agent, pages: Page[]) {
+  for (let i = 0; i < pages.length; i += 20_000) {
+    // the first load, a turn each
+    await PushSession.run(bot, { namespace: "handbook", source: "pages" }, async (push) => {
+      for (const page of pages.slice(i, i + 20_000)) await push.put(doc(page));
+      return push.finish();
+    });
+  }
+  return PushSession.run(
+    bot,
+    { namespace: "handbook", source: "pages", full: true },
+    async (push) => {
+      const due = new Set(await push.keep(pages.filter((p) => !p.changed).map((p) => p.id)));
+      for (const page of pages.filter((p) => p.changed || due.has(p.id))) await push.put(doc(page));
+      return push.finish(); // status "ok", or "held" when the share guard holds a loss
+    },
+  );
+}
+```
+
+A dependency the server reports down throws `PushError` with its `retryAfterS`: run the
+session again after it. See
+[documents an owner's service pushes](https://github.com/ClickHouse/loom/blob/main/docs/guides/document-worker-as-a-service.md#documents-an-owners-service-pushes).
+
 ## Pagination
 
 ```ts
@@ -532,7 +594,7 @@ import { loomMemoryTool } from "@clickhouse/loom/integrations/claude-memory";
 const memory = loomMemoryTool(bot, { store: "u-42" }); // client.beta.messages.toolRunner({ tools: [memory], ... })
 ```
 
-The Claude API memory tool's commands (`view`, `create`, `str_replace`, `insert`, `delete`, `rename`) over Loom documents: each file under `/memories` is the document `loom-memory://<store>/memories/<path>`, the same documents the Python `loom.integrations.claude_memory` tools read. Built with `betaMemoryTool` from `@anthropic-ai/sdk`, an optional peer dependency (1.8.x or 1.11.x). `loomMemoryHandlers(bot, { store })` returns the command handlers alone, for a loop that dispatches the calls itself.
+The Claude API memory tool's commands (`view`, `create`, `str_replace`, `insert`, `delete`, `rename`) over Loom documents: each file under `/memories` is the document `loom-memory://<store>/memories/<path>`, the same documents the Python `loom.integrations.claude_memory` tools read. Built with `betaMemoryTool` from `@anthropic-ai/sdk`, an optional peer dependency (1.8.x, 1.11.x or 1.25.x). `loomMemoryHandlers(bot, { store })` returns the command handlers alone, for a loop that dispatches the calls itself.
 
 ## LangChain.js
 
@@ -590,7 +652,7 @@ import { loomTools } from "@clickhouse/loom/integrations/mastra";
 const tools = loomTools(bot, { userId: "u-42" }); // new Agent({ id, name, model, instructions, tools }) from @mastra/core/agent
 ```
 
-Loom's agent verbs (`AgentTools`) as Mastra tools keyed by name, built with `createTool` from `@mastra/core`, an optional peer dependency (1.83.x, whose dependencies need Node 22.22 or later).
+Loom's agent verbs (`AgentTools`) as Mastra tools keyed by name, built with `createTool` from `@mastra/core`, an optional peer dependency (1.83.x or 1.91.x, whose dependencies need Node 22.22 or later).
 
 `LoomMemoryStorage` implements Mastra's native memory storage domain for one resource:
 
@@ -630,7 +692,7 @@ import { loomTools } from "@clickhouse/loom/integrations/openai-agents";
 const tools = loomTools(bot, { userId: "u-42" }); // new Agent({ name: "assistant", tools }) from @openai/agents
 ```
 
-Loom's agent verbs (`AgentTools`: `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_fetch`, `loom_note`) as function tools built with `tool()` from `@openai/agents`, an optional peer dependency, bound to one user, session or run.
+Loom's agent verbs (`AgentTools`: `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_read_parked`, `loom_note`) as function tools built with `tool()` from `@openai/agents`, an optional peer dependency, bound to one user, session or run.
 
 ```ts
 import { LoomSession } from "@clickhouse/loom/integrations/openai-agents";

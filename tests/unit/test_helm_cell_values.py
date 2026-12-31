@@ -14,9 +14,10 @@ from scripts.gates.helm_metadata_egress import render, sets
 from server.core import pg, retirement
 from server.settings import Settings, settings
 from server.settings._file import read_settings_file
+from tests.unit.pg_pool_fake import opened_max_size
 
 pytestmark = pytest.mark.skipif(
-    not shutil.which("helm"), reason="needs helm (the CI helm job runs it)"
+    not shutil.which("helm"), reason="needs helm (CI's unit runners carry it)"
 )
 
 
@@ -24,13 +25,15 @@ def test_the_cell_values_gate_passes() -> None:
     helm_cell_values.main()
 
 
-def test_a_postgres_cell_web_process_opens_the_7_connections_the_chart_counts(
+async def test_a_postgres_cell_web_process_opens_the_10_connections_the_chart_counts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The Postgres cell's sizes, loaded as its web pods load them, give a serving process
-    the caps server/core/pg.py keeps: its pool with the tenant reserve's connections, and
-    its short, long and proof sessions. They add up to 7, the chart's figure a process. The
-    election's session is counted once for the release: the lease holder alone opens it."""
+    the caps server/core/pg.py keeps: the pool it opens, with the tenant reserve's
+    connections, the latch proof connection and the heartbeat connection, and its short,
+    long, retirement proof and listen sessions. They add up to 10, the chart's figure a
+    process. The election's session
+    is counted once for the release: the lease holder alone opens it."""
     overlays = helm_cell_values.POSTGRES_CELL
     cell = helm_cell_values.postgres_cell(render(*overlays, *sets(helm_cell_values.bucket_set())))
     path = tmp_path / "loom.yaml"
@@ -51,10 +54,10 @@ def test_a_postgres_cell_web_process_opens_the_7_connections_the_chart_counts(
     ):
         monkeypatch.setattr(settings, field, getattr(loaded, field))
     monkeypatch.setattr(retirement.get_gate(), "role", "server")
-    reading = pg.pool_reading()
-    election = reading["dedicated"].pop("election")
-    connections = reading["max"] + sum(c["max"] for c in reading["dedicated"].values())
-    assert connections == helm_cell_values.PROCESS_CONNECTIONS == 7
+    dedicated = pg.pool_reading()["dedicated"]
+    election = dedicated.pop("election")
+    connections = await opened_max_size(monkeypatch) + sum(c["max"] for c in dedicated.values())
+    assert connections == helm_cell_values.PROCESS_CONNECTIONS == 10
     assert election["max"] == helm_cell_values.ELECTION == 1
     assert cell.pod_figure == connections * int(cell.env["LOOM_WEB_WORKERS"])
 
@@ -105,16 +108,15 @@ def test_a_cell_requires_codes_and_holds_codes_first_off_in_both_modes(
     [helm_cell_values.CELL, helm_cell_values.CLICKHOUSE_ONLY_CELL],
     ids=["postgres cell", "clickhouse-only cell"],
 )
-def test_the_overlay_sets_the_clearing_switch_a_daily_backup_and_the_derived_horizon(
+def test_the_overlay_sets_a_daily_backup_and_the_derived_horizon(
     tmp_path: Path, overlays: tuple[str, ...]
 ) -> None:
-    """The Postgres cell clears with these; on the ClickHouse-only deployment the switch
-    is inert, as the clearing worker runs only under Postgres
+    """The Postgres cell's journal keeps its horizon from these; on the ClickHouse-only
+    deployment they are inert, as only the Postgres authority keeps a journal
     (docs/operations/clickhouse-cloud.md)."""
     path = tmp_path / "loom.yaml"
     path.write_text(helm_cell_values.cell_settings_file(overlays))
     loaded = Settings.model_validate(read_settings_file(str(path), set(Settings.model_fields)))
-    assert loaded.pg_payload_clear_enabled is True
     assert loaded.ch_backup_interval_minutes == 1440
     assert loaded.pg_payload_restore_horizon_minutes == 0
 

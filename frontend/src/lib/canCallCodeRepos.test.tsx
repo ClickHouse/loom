@@ -29,7 +29,6 @@ vi.mock("../api", async (importOriginal) => {
       throw new Error("offline");
     }),
     listTokens: vi.fn(async (): Promise<TokenEntry[]> => []),
-    countMemories: vi.fn(async () => 12),
     listBlacklist: vi.fn(async () => ({ rows: [] })),
   };
 });

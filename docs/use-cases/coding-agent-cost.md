@@ -1,6 +1,6 @@
 ---
 title: "ClickHouse Loom: coding-agent model cost"
-description: On Loom's own runs, Claude Code's session model bill was 6% to 21% lower with the plugin and code index. That bill excludes Loom's model calls.
+description: Compare session bills, answer quality and elapsed time on code questions. One set records sub-agent requests in only one arm.
 seo:
   title: "ClickHouse Loom: coding-agent model cost"
 ---
@@ -11,7 +11,9 @@ ClickHouse Loom is worth measuring when coding agents keep paying to rediscover 
 
 ## Short answer
 
-On Loom's own runs, Claude Code answered three sets of ClickHouse code questions at 6% to 21% lower session model cost with the plugin and the code index, and judged quality was not lower. The cost is the Claude Code session's whole model bill. It excludes Loom's server-side model calls, hosting and indexing, so the result does not establish lower total cost. A question also takes longer on the clock. [With and without Loom](../benchmarks/results.md#with-and-without-loom).
+Loom measured lower session bills on three sets of code questions. The conceptual set
+records sub-agent requests only in the sessions without Loom, so its 21% difference
+cannot establish savings with delegation disabled. The cost is the Claude Code session's whole model bill. It excludes Loom's server-side model calls, hosting and indexing, so the result does not establish lower total cost. A question also takes longer on the clock. [With and without Loom](../benchmarks/results.md#with-and-without-loom).
 
 ## What was measured
 
@@ -19,6 +21,11 @@ The savings were 20% on 24 answer-graded questions (judged score 0.84 with Loom 
 0.78 without), 21% on 36 conceptual questions (right file 96.4% against 91.4%) and 6% on 24
 multi-hop questions (judged score 0.76 against 0.72), where tracing a bug to its fix on a
 release branch cost the same both ways.
+
+The conceptual set records 37 `Agent` requests in 32 of 360 sessions without Loom and
+none with Loom. The logs do not show whether those requests ran or how they were billed.
+Those pairs account for $6.49 of the $7.31 difference. The [sensitivity check](../benchmarks/results.md#with-and-without-loom)
+keeps the full result and explains why removing those pairs can bias the estimate.
 
 Both arms ran Claude Code (`claude-sonnet-5`) on the same checkout: one plain session, one
 with the Loom plugin and the `coding` toolset. The comparison measures the plugin as a
@@ -39,6 +46,17 @@ For memory read by a model instead of a whole chat history, see
   return the lines that answer a structure question. [Code index](code-intelligence.md)
 - **Saved context instead of rediscovery.** Decisions and findings a session saves are
   loaded at the next session's start. [Shared memory](agent-memory.md)
+
+## Why does Claude Code keep re-reading the same files?
+
+Inside an indexed checkout, the Claude Code plugin's code shunt answers a whole-file
+read from the code index when the file is unchanged since the indexed commit, longer
+than `LOOM_SHUNT_MAX_LINES` (800), and outlined in full. The denial is that answer.
+Repeating the identical call runs the original read. Targeted reads still pass.
+[The code shunt](../features/integrations/claude-code.md#the-code-shunt). Cursor,
+GitHub Copilot CLI, Gemini CLI and OpenCode use the
+[code hook](../guides/code-hook-in-other-clients.md), which answers the same whole-file
+read when the file is unchanged since the indexed commit.
 
 ## Decide whether retrieval pays for your workload
 

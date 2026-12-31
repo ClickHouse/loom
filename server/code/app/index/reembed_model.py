@@ -28,6 +28,7 @@ from server.code.app.index.embed_text import clip_for_embedding
 from server.code.domain.extract.lang_reference import unembedded_by_design
 from server.code.store.index import CodeRepo, build_row
 from server.embedding.documents import document_vectors
+from server.llm.embedding_route import Stored
 
 logger = logging.getLogger(__name__)
 
@@ -175,8 +176,13 @@ async def reembed_namespace(
             for r in todo:
                 (keep if unembedded_by_design(r["embed_last_error"]) else embed).append(r)
             t0 = time.perf_counter()
-            texts = [clip_for_embedding(str(r["context_text"]) or str(r["content"])) for r in embed]
-            vecs = await document_vectors(embedder, texts) if texts else []
+            texts = await clip_for_embedding(
+                [str(r["context_text"]) or str(r["content"]) for r in embed], embedder
+            )
+            stored = Stored(org, ns)
+            vecs = (
+                await document_vectors(embedder, texts, path="code", stored=stored) if texts else []
+            )
             stats.embed_seconds += time.perf_counter() - t0
             out = [
                 _target_row(r, vec, org=org, ns=ns, target=target)

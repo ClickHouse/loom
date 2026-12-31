@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from server.core import pg
-from server.knowledge.store.pg_documents import ERASED, keep_text, restore_text
+from server.knowledge.store.pg_documents import ERASED
 from server.settings import settings
 
 # The catalog's times, kept to the millisecond as DateTime64(3) stores them
@@ -47,7 +47,8 @@ _APPROVE = (
     f"{_INSERT} VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)"
     f"{_ON_CONFLICT} WHERE knowledge_datasets.version <= $10 RETURNING 1"
 )
-# The publishing job, held against an erasure's delete for the publish's transaction.
+# The publishing job, held against a delete (an erasure's or a purge's) for the
+# publish's transaction.
 _JOB = (
     "SELECT 1 FROM loom.knowledge_jobs WHERE org = $1 AND namespace = $2"
     " AND ingestion_id = $3 FOR SHARE"
@@ -59,13 +60,14 @@ _HEAD = (
 )
 
 
-def _encode(row: dict[str, Any]) -> dict[str, Any]:
+def encode_row(row: dict[str, Any]) -> dict[str, Any]:
+    """A catalog row as `upsert` stores it in `knowledge_datasets.row`."""
     out: dict[str, Any] = {}
     for k, v in row.items():
         if k in TIME_COLUMNS:
             out[k] = v.isoformat() if isinstance(v, datetime) else None
         else:
-            out[k] = keep_text(v)
+            out[k] = pg.keep_text(v)
     return out
 
 
@@ -73,7 +75,7 @@ def _decode(raw: dict[str, Any]) -> dict[str, Any]:
     return {
         k: (datetime.fromisoformat(v) if v is not None else None)
         if k in TIME_COLUMNS
-        else restore_text(v)
+        else pg.restore_text(v)
         for k, v in raw.items()
     }
 
@@ -88,7 +90,7 @@ def _args(row: dict[str, Any]) -> list[Any]:
         int(row["snapshot_id"]),
         int(row["version"]),
         row["user_id"],
-        _encode(row),
+        encode_row(row),
     ]
 
 
@@ -110,7 +112,8 @@ class _Moved(Exception):
 
 
 class JobErased(Exception):
-    """The ingest job a publish writes for is gone: an erasure deleted it."""
+    """The ingest job a publish writes for is gone: an erasure or a privacy purge of
+    every version of its address deleted it."""
 
 
 async def upsert(
@@ -120,10 +123,13 @@ async def upsert(
     return the rows written, the only ones to project. Every row is `storable`, and no
     two share a key (one statement writes a row once). `job` is the (org, namespace,
     ingestion_id) of the ingest publishing them, held in `loom.knowledge_jobs`: its row
-    is read in the same transaction, and JobErased raised with nothing written when an
-    erasure deleted it. An erasure deletes jobs before catalog rows, so one committed
-    first leaves no job, and one that comes after waits for this transaction and then
-    deletes what it wrote."""
+    is read in the same transaction, and JobErased raised with nothing written when the
+    job was deleted. An erasure deletes jobs before catalog rows, so one committed first
+    leaves no job, and one that comes after waits for this transaction and then deletes
+    what it wrote. A privacy purge of every version of the job's address deletes jobs
+    before catalog rows too, so one committed first leaves no job, and one that comes
+    after waits for this transaction and deletes the catalog rows below its version floor
+    (`pg_documents.delete_pg_knowledge_by_uris`)."""
     if not rows:
         return []
     args = [_args(r) for r in rows]

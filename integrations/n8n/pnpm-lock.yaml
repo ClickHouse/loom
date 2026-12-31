@@ -5,9 +5,11 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
+  axios@1.20.0: 1.23.0
   glob@>=9 <14.0.6: 14.0.6
-  minimatch@>=7 <11.0.10: 11.0.10
+  minimatch@>=7 <11.0.31: 11.0.31
   qs@>=6.7.0 <6.16.1: 6.16.1
+  semver@7.7.3: 7.8.6
   stream-json@<3.9.0: 3.9.0
   uuid@10.0.0: 11.1.1
 
@@ -408,9 +410,9 @@ packages:
       { integrity: sha512-ebmYry7sXLbxN1igjmqLEzr5sG0W5y0bXXqyVpbOaAyCA9+rcCAiC+l1xwcS/csY/d0JmLOwIPLiJe4SKx5UxA== }
     engines: { node: ">=20.0.0" }
 
-  "@isaacs/nonrecursive-glob-match@1.1.0":
+  "@isaacs/nonrecursive-glob-match@1.1.14":
     resolution:
-      { integrity: sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw== }
+      { integrity: sha512-eqjzNmPw1AyLqUOgS+CPLPCYk05vmZ1yXZeUg+Mv0Fg2YTCtPWVT87/Mf9Ybmhdvp4MSpUQofsme45w6pj+p9Q== }
 
   "@jitl/quickjs-ffi-types@0.32.0":
     resolution:
@@ -1489,9 +1491,9 @@ packages:
       { integrity: sha512-wvUjBtSGN7+7SjNpq/9M2Tg350UZD3q62IFZLbRAR1bSMlCo1ZaeW+BJ+D090e4hIIZLBcTDWe4Mh4jvUDajzQ== }
     engines: { node: ">= 0.4" }
 
-  axios@1.20.0:
+  axios@1.23.0:
     resolution:
-      { integrity: sha512-r8aOh8j9cGKpgQAqpzrUHnSIc6a59Y3Xf/cv8sy1DrHCkZHzQGEuoq1tARk6qSyDdtQGSDgpb9kFlruzPvrgwg== }
+      { integrity: sha512-S/cGPf+AbgUwF3JU0/oGMEcYCKIcO7srHhHN+Y72g1cP/3pk/S0a7jF8plEXjc+d4QxmTshmK3m7tvSYnEYuCQ== }
 
   balanced-match@1.0.2:
     resolution:
@@ -1519,9 +1521,9 @@ packages:
     resolution:
       { integrity: sha512-CKLDTuSsN0+r1ThM0WkzzBI7dnPI6xEGfa/JnVYIK9JNBA1N1NyPwXVHor//NKD/y3sDxp764sZdLhFK7pH8XQ== }
 
-  brace-expansion@5.0.13:
+  brace-expansion@5.1.6:
     resolution:
-      { integrity: sha512-Vh3dmFbc4wZeox7M9I/0L9GfFd83Su4+yCck/OF9Gi/P/dAHn0RT7X4K9R7gMNMhDck3DvhR6QXsnQdjjgwNvQ== }
+      { integrity: sha512-5lEFQ+l0ycwynRkc7f9Cny32Pe2tmBvE2G7qtlXR+bFo270j9N0v5pUDuJQDzbzFPwVjEEijs70FMeAnv4bsSw== }
     engines: { node: 20 || >=22 }
 
   braces@3.0.3:
@@ -2501,9 +2503,9 @@ packages:
       { integrity: sha512-ZDY+bPm5zTTF+YpCrAU9nK0UgICYPT0QtT1NZWFv4s++TNkcgVaT0g6+4R2uI4MjQjzysHB1zxuWL50hzaeXiw== }
     engines: { node: ">= 0.6" }
 
-  minimatch@11.0.10:
+  minimatch@11.0.31:
     resolution:
-      { integrity: sha512-L3/cjhQ5E6lft0VCp/2mO3Ic74RnutKy3rz7iGwp/6w1hKcO262g2rbfacFyw6eBig5OdI0nu5PpuA0/WQs9Tw== }
+      { integrity: sha512-0VVQGntbs5RFfnaw6ANgBB/l2Vxwxah4TK+yhXnTkpSpnQiBksd+msHqiZj3qhn3iTwZpFWTXZPfnOQCMTtcfA== }
     engines: { node: 20 || >=22 }
 
   minimatch@3.1.5:
@@ -2786,11 +2788,6 @@ packages:
     resolution:
       { integrity: sha512-D+zkORCbA9f1tdWRK0RaCR3GPv50cMxcrz4X8k5LTSUD1Dkw47mKJEZQNunItRTkWwgtaUSo1RVFRIG9ZXiFYg== }
 
-  proxy-from-env@2.1.0:
-    resolution:
-      { integrity: sha512-cJ+oHTW1VAEa8cJslgmUZrc+sjRKgAKl3Zyse6+PV38hZe/V6Z14TbCuXcan9F9ghlz4QrFr2c92TNF82UkYHA== }
-    engines: { node: ">=10" }
-
   punycode@2.3.1:
     resolution:
       { integrity: sha512-vYt7UD1U9Wg6138shLtLOvdAu+8DsC/ilFtEVHcH+wydcSpNE20AfSOduf6MkRFahL5FY7X1oU7nKVZFtfq8Fg== }
@@ -2847,7 +2844,7 @@ packages:
       { integrity: sha512-pOLi+Gdll3JekwuFjXO3fTq+L9lzMQGcSq7M5gIjExcl3Gu1hd4XXuf5o3+LuSBsaULQH7DiNbsqPd1chVpQGQ== }
     engines: { node: ">=10.7.0" }
     peerDependencies:
-      axios: "*"
+      axios: 1.23.0
 
   reusify@1.1.0:
     resolution:
@@ -2886,12 +2883,6 @@ packages:
     resolution:
       { integrity: sha512-42tBVwLWnaQvW5zc4HbZrTuWccECCZfBi92FDuwtqxasH+JbPB3/FOKb1m222K42R4WxuxzzMsTswfzgtSu64Q== }
     engines: { node: ">=11.0.0" }
-
-  semver@7.7.3:
-    resolution:
-      { integrity: sha512-SdsKMrI9TdgjdweUSR9MweHA4EJ8YxHn8DFaDisvhVlUOe4BF1tLD7GAj0lIqWVl+dPb/rExr0Btby5loQm20Q== }
-    engines: { node: ">=10" }
-    hasBin: true
 
   semver@7.8.6:
     resolution:
@@ -3561,7 +3552,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  "@isaacs/nonrecursive-glob-match@1.1.0": {}
+  "@isaacs/nonrecursive-glob-match@1.1.14": {}
 
   "@jitl/quickjs-ffi-types@0.32.0": {}
 
@@ -4104,7 +4095,7 @@ snapshots:
       "@n8n/constants": 0.45.0
       "@n8n/di": 0.17.0
       "@n8n/utils": 1.54.0
-      axios: 1.20.0(debug@4.4.3)
+      axios: 1.23.0(debug@4.4.3)
       cache-manager: 5.2.3
       form-data: 4.0.6
       http-proxy-agent: 7.0.2
@@ -4362,7 +4353,7 @@ snapshots:
       "@n8n/constants": 0.45.0
       jssha: 3.3.1
       nanoid: 3.3.18
-      semver: 7.7.3
+      semver: 7.8.6
 
   "@n8n_io/ai-assistant-sdk@1.27.0": {}
 
@@ -4432,7 +4423,7 @@ snapshots:
       get-package-type: 0.1.0
       indent-string: 4.0.0
       lilconfig: 3.1.5
-      minimatch: 11.0.10
+      minimatch: 11.0.31
       semver: 7.8.6
       string-width: 4.2.3
       supports-color: 8.1.1
@@ -4466,7 +4457,7 @@ snapshots:
 
   "@ts-morph/common@0.28.1":
     dependencies:
-      minimatch: 11.0.10
+      minimatch: 11.0.31
       path-browserify: 1.0.1
       tinyglobby: 0.2.17
 
@@ -4582,7 +4573,7 @@ snapshots:
       "@typescript-eslint/types": 8.70.0
       "@typescript-eslint/visitor-keys": 8.70.0
       debug: 4.4.3(supports-color@8.1.1)
-      minimatch: 11.0.10
+      minimatch: 11.0.31
       semver: 7.8.6
       tinyglobby: 0.2.17
       ts-api-utils: 2.5.0(typescript@5.9.3)
@@ -4597,7 +4588,7 @@ snapshots:
       "@typescript-eslint/types": 8.73.0
       "@typescript-eslint/visitor-keys": 8.73.0
       debug: 4.4.3(supports-color@8.1.1)
-      minimatch: 11.0.10
+      minimatch: 11.0.31
       semver: 7.8.6
       tinyglobby: 0.2.17
       ts-api-utils: 2.5.0(typescript@5.9.3)
@@ -4772,12 +4763,11 @@ snapshots:
     dependencies:
       possible-typed-array-names: 1.1.0
 
-  axios@1.20.0(debug@4.4.3):
+  axios@1.23.0(debug@4.4.3):
     dependencies:
       follow-redirects: 1.16.3(debug@4.4.3)
       form-data: 4.0.6
       https-proxy-agent: 5.0.1
-      proxy-from-env: 2.1.0
     transitivePeerDependencies:
       - debug
       - supports-color
@@ -4799,7 +4789,7 @@ snapshots:
       balanced-match: 1.0.2
       concat-map: 0.0.1
 
-  brace-expansion@5.0.13:
+  brace-expansion@5.1.6:
     dependencies:
       balanced-match: 4.0.4
 
@@ -5041,7 +5031,7 @@ snapshots:
       eslint: 9.29.0
       eslint-import-context: 0.1.9(unrs-resolver@1.13.0)
       is-glob: 4.0.3
-      minimatch: 11.0.10
+      minimatch: 11.0.31
       semver: 7.8.6
       stable-hash-x: 0.2.0
       unrs-resolver: 1.13.0
@@ -5278,7 +5268,7 @@ snapshots:
 
   glob@14.0.6:
     dependencies:
-      minimatch: 11.0.10
+      minimatch: 11.0.31
       minipass: 7.1.3
       path-scurry: 3.0.0
 
@@ -5340,7 +5330,7 @@ snapshots:
     dependencies:
       "@types/debug": 4.1.13
       "@types/node": 18.19.130
-      axios: 1.20.0(debug@4.4.3)
+      axios: 1.23.0(debug@4.4.3)
       camelcase: 6.3.0
       debug: 4.4.3(supports-color@8.1.1)
       dotenv: 16.6.1
@@ -5351,7 +5341,7 @@ snapshots:
       jsonwebtoken: 9.0.3
       load-esm: 1.0.3
       mime-types: 2.1.35
-      retry-axios: 2.6.0(axios@1.20.0)
+      retry-axios: 2.6.0(axios@1.23.0)
       tough-cookie: 6.0.2
     transitivePeerDependencies:
       - supports-color
@@ -5612,10 +5602,10 @@ snapshots:
     dependencies:
       mime-db: 1.52.0
 
-  minimatch@11.0.10:
+  minimatch@11.0.31:
     dependencies:
-      "@isaacs/nonrecursive-glob-match": 1.1.0
-      brace-expansion: 5.0.13
+      "@isaacs/nonrecursive-glob-match": 1.1.14
+      brace-expansion: 5.1.6
 
   minimatch@3.1.5:
     dependencies:
@@ -5638,7 +5628,7 @@ snapshots:
       "@n8n/tournament": 1.16.0
       "@n8n/utils": 1.54.0
       ast-types: 0.16.1
-      axios: 1.20.0(debug@4.4.3)
+      axios: 1.23.0(debug@4.4.3)
       esprima-next: 5.8.4
       form-data: 4.0.6
       generate-schema: 2.6.0
@@ -5819,8 +5809,6 @@ snapshots:
 
   proxy-from-env@1.1.0: {}
 
-  proxy-from-env@2.1.0: {}
-
   punycode@2.3.1: {}
 
   qs@6.16.1:
@@ -5864,9 +5852,9 @@ snapshots:
 
   resolve-pkg-maps@1.0.0: {}
 
-  retry-axios@2.6.0(axios@1.20.0):
+  retry-axios@2.6.0(axios@1.23.0):
     dependencies:
-      axios: 1.20.0(debug@4.4.3)
+      axios: 1.23.0(debug@4.4.3)
 
   reusify@1.1.0: {}
 
@@ -5892,8 +5880,6 @@ snapshots:
   safer-buffer@2.1.2: {}
 
   sax@1.6.1: {}
-
-  semver@7.7.3: {}
 
   semver@7.8.6: {}
 

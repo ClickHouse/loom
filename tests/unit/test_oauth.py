@@ -15,6 +15,8 @@ import json
 import secrets
 import time
 from typing import Any
+from unittest.mock import AsyncMock
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import jwt
@@ -22,6 +24,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from server.auth import issuer_keys, login, oauth
+from server.auth.oauth_store import UPSTREAM_PURPOSE, token_id
+from server.core.secrets_at_rest import seal
 from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
 
 pytestmark = pytest.mark.usefixtures("subjects_not_revoked", "auth_attempts")
@@ -32,7 +36,7 @@ def _revoke_subject(monkeypatch: pytest.MonkeyPatch, cutoff: int | None) -> None
     every token, or those issued before `cutoff`."""
     from server.auth import revocation
 
-    async def _revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def _revoked(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         return cutoff is None or issued_at < cutoff
 
     monkeypatch.setattr(revocation, "subjects_revoked", _revoked)
@@ -80,6 +84,17 @@ def test_sign_in_metadata_without_mcp_connect(monkeypatch) -> None:
     assert "authorization_endpoint" not in md
     assert "registration_endpoint" not in md
     assert "authorization_code" not in md["grant_types_supported"]
+    assert "authorization_response_iss_parameter_supported" not in md  # no authorize endpoint
+
+
+def test_delegation_lists_the_code_grant_its_bots_redeem_with_mcp_connect_off(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(oauth.settings, "oauth_enabled", False)
+    monkeypatch.setattr(oauth.settings, "auth_delegation_enabled", True)
+    md = oauth.authorization_server_metadata("https://loom.example")
+    assert md["grant_types_supported"].count("authorization_code") == 1
+    assert "authorization_endpoint" not in md and md["response_types_supported"] == []
 
 
 def test_discovery_metadata_shape(monkeypatch) -> None:
@@ -89,6 +104,7 @@ def test_discovery_metadata_shape(monkeypatch) -> None:
     assert md["authorization_endpoint"].endswith("/oauth/authorize")
     assert md["token_endpoint"].endswith("/oauth/token")
     assert md["code_challenge_methods_supported"] == ["S256"]  # S256-only
+    assert md["authorization_response_iss_parameter_supported"] is True
     assert "authorization_code" in md["grant_types_supported"]
     assert "refresh_token" in md["grant_types_supported"]
     prm = oauth.protected_resource_metadata("https://loom.example", "https://loom.example/mcp")
@@ -310,7 +326,7 @@ def test_a_failed_revocation_read_leaves_the_credential_for_the_retry(
     the store is back; the exchange that succeeds uses it up."""
     from server.auth import revocation
 
-    async def _down(subjects: list[str], *, issued_at: int) -> bool:
+    async def _down(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         raise RuntimeError("replica away")
 
     c = _client()
@@ -397,6 +413,90 @@ def test_consent_page_names_where_the_code_goes() -> None:
     assert "Claude&lt;b&gt;" in page  # control chars dropped, markup escaped
 
 
+def _issuer(c: TestClient) -> str:
+    return c.get("/.well-known/oauth-authorization-server").json()["issuer"]
+
+
+def _back_at_client(r: httpx.Response, redirect_uri: str) -> dict[str, list[str]]:
+    """The query a redirect sends the client back with, `redirect_uri`'s own included."""
+    assert r.status_code == 302, r.text
+    location = r.headers["location"]
+    assert location.startswith(redirect_uri)
+    return parse_qs(urlsplit(location).query)
+
+
+def test_the_code_redirect_names_its_issuer(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def alice(*_a: Any, **_k: Any) -> login.Identity:
+        return ("alice@example.com", "test-org", ["alice-ns"], ["writer"])
+
+    monkeypatch.setattr(oauth.settings, "oauth_enabled", True)
+    monkeypatch.setattr(login, "resolve_user_credentials", alice)
+    monkeypatch.setattr(login, "sso_only_refusal", AsyncMock(return_value=""))
+    monkeypatch.setattr(oauth.scim, "refuses_subject", AsyncMock(return_value=False))
+    c = _client()
+    redirect = "http://127.0.0.1:9999/cb?x=1"  # a query of its own, kept
+    reg = c.post("/oauth/register", json={"redirect_uris": [redirect], "client_name": "T"})
+    r = c.post(
+        "/oauth/authorize",
+        data={
+            "client_id": reg.json()["client_id"],
+            "redirect_uri": redirect,
+            "code_challenge": _challenge("v" * 43),
+            "code_challenge_method": "S256",
+            "state": "st",
+            "identifier": "alice@example.com",
+            "password": "pw",
+        },
+        follow_redirects=False,
+    )
+    q = _back_at_client(r, f"{redirect}&")
+    assert sorted(q) == ["code", "iss", "state", "x"]
+    assert q["iss"] == [_issuer(c)] and q["state"] == ["st"] and q["x"] == ["1"]
+
+
+def _consent_waiting(monkeypatch: pytest.MonkeyPatch, redirect_uri: str, org: str) -> str:
+    """The ticket of a consent page alice, signed in to `org` through the deployment's
+    IdP, has yet to answer, with no IdP, audit or provisioning call behind it."""
+    monkeypatch.setattr(oauth, "revoke_at", AsyncMock())
+    monkeypatch.setattr(oauth.audit, "emit", AsyncMock())
+    monkeypatch.setattr(oauth.scim, "refuses_subject", AsyncMock(return_value=False))
+    ticket = secrets.token_urlsafe(32)
+    pending = {
+        "kind": "connect",
+        "client_id": "loom-test",
+        "redirect_uri": redirect_uri,
+        "code_challenge": _challenge("v" * 43),
+        "mcp_state": "st",
+        "identity": ["alice@example.com", org, ["alice-ns"], ["writer"]],
+        "verified_email": "alice@example.com",
+        "since": int(time.time()),
+        "upstream_refresh": seal(UPSTREAM_PURPOSE, ""),
+    }
+    asyncio.run(oauth.store.save_pending(token_id(ticket), pending))
+    return ticket
+
+
+@pytest.mark.parametrize(
+    ("decision", "answer"), [("approve", "code"), ("deny", "error")], ids=["code", "error"]
+)
+def test_the_consent_answer_names_its_issuer_on_a_code_and_an_error(
+    monkeypatch: pytest.MonkeyPatch, decision: str, answer: str
+) -> None:
+    redirect = "http://127.0.0.1:9999/cb"
+    ticket = _consent_waiting(monkeypatch, redirect, "test-org")
+    c = _client()
+    r = c.post(
+        "/oauth/authorize/approve",
+        data={"ticket": ticket, "decision": decision},
+        follow_redirects=False,
+    )
+    q = _back_at_client(r, f"{redirect}?")
+    assert sorted(q) == sorted([answer, "iss", "state"])
+    assert q["iss"] == [_issuer(c)] and q["state"] == ["st"]
+    if decision == "deny":
+        assert q["error"] == ["access_denied"]
+
+
 def _refresh_token(c: TestClient, roles: list[str] | None = None, **fields: Any) -> str:
     code, verifier = _seed_code()
     if roles is not None:
@@ -443,13 +543,15 @@ def test_refresh_carries_the_re_derived_roles(monkeypatch: pytest.MonkeyPatch) -
         return ["writer"]
 
     c = _client()
-    rt = _refresh_token(c, roles=["platform_admin"])
+    rt = _refresh_token(c, roles=["writer", "platform_admin"])
     monkeypatch.setattr(login, "refreshed_roles", demoted)
     tok = _refresh(c, rt).json()
     assert [r.name for r in verify_token(tok["access_token"]).roles] == ["WRITER"]
 
 
-@pytest.mark.parametrize(("in_group", "want"), [(True, ["PLATFORM_ADMIN"]), (False, ["WRITER"])])
+@pytest.mark.parametrize(
+    ("in_group", "want"), [(True, ["WRITER", "PLATFORM_ADMIN"]), (False, ["WRITER"])]
+)
 def test_a_platform_admin_keeps_the_role_while_the_refreshed_id_token_lists_the_group(
     monkeypatch: pytest.MonkeyPatch, in_group: bool, want: list[str]
 ) -> None:
@@ -468,7 +570,7 @@ def test_a_platform_admin_keeps_the_role_while_the_refreshed_id_token_lists_the_
         return in_group
 
     c = _client()
-    rt = _refresh_token(c, roles=["platform_admin"])
+    rt = _refresh_token(c, roles=["writer", "platform_admin"])
     monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
     monkeypatch.setattr(login, "refreshed_roles", demoted)
     monkeypatch.setattr(oauth, "_ask_identity_provider", upstream)
@@ -516,7 +618,7 @@ def test_while_the_providers_keys_are_away_a_listed_admin_refreshes_and_a_group_
     from server.settings import settings
 
     async def re_derived(subject: str, org: str, roles: list[str]) -> list[str]:
-        return ["platform_admin"] if listed else ["writer"]
+        return ["writer", "platform_admin"] if listed else ["writer"]
 
     async def upstream(grant: dict[str, Any], refresh_token: str, provider: Any) -> oidc.Refreshed:
         return oidc.Refreshed("idp-next", "idp-id-token", "")
@@ -525,7 +627,7 @@ def test_while_the_providers_keys_are_away_a_listed_admin_refreshes_and_a_group_
         raise issuer_keys.KeysUnavailable("keys")
 
     c = _client()
-    rt = _refresh_token(c, roles=["platform_admin"], verified_email="alice@example.com")
+    rt = _refresh_token(c, roles=["writer", "platform_admin"], verified_email="alice@example.com")
     monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
     monkeypatch.setattr(settings, "oidc_platform_admin_group", "admins")
     monkeypatch.setattr(login, "refreshed_roles", re_derived)
@@ -535,7 +637,7 @@ def test_while_the_providers_keys_are_away_a_listed_admin_refreshes_and_a_group_
     assert r.status_code == status, r.text
     if listed:
         roles = verify_token(r.json()["access_token"]).roles
-        assert [x.name for x in roles] == ["PLATFORM_ADMIN"]
+        assert [x.name for x in roles] == ["WRITER", "PLATFORM_ADMIN"]
 
 
 def test_a_key_outage_at_the_group_check_answers_503_and_keeps_the_token(
@@ -561,7 +663,7 @@ def test_a_key_outage_at_the_group_check_answers_503_and_keeps_the_token(
         return True
 
     c = _client()
-    rt = _refresh_token(c, roles=["platform_admin"])
+    rt = _refresh_token(c, roles=["writer", "platform_admin"])
     monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
     monkeypatch.setattr(login, "refreshed_roles", demoted)
     monkeypatch.setattr(oauth, "_ask_identity_provider", upstream)
@@ -571,7 +673,117 @@ def test_a_key_outage_at_the_group_check_answers_503_and_keeps_the_token(
     assert again.status_code == 200, again.text
     assert sent[1] == "idp-1"  # with the IdP token the first refresh rotated
     roles = verify_token(again.json()["access_token"]).roles
-    assert [r.name for r in roles] == ["PLATFORM_ADMIN"]
+    assert [r.name for r in roles] == ["WRITER", "PLATFORM_ADMIN"]
+
+
+def test_an_sso_refresh_that_cannot_seal_the_idps_next_token_spends_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the IdP rotates a session's token while the key manager has not unwrapped
+    the sealing root: neither the next grant nor a put-back could keep the IdP's next
+    token, and a later take-over would send the IdP the spent one."""
+    from server.auth import oidc
+    from server.core import secrets_at_rest
+    from server.settings import settings
+
+    asked: list[str] = []
+
+    async def upstream(grant: dict[str, Any], refresh_token: str, provider: Any) -> oidc.Refreshed:
+        asked.append(grant["upstream_refresh"])
+        return oidc.Refreshed("idp-2", "", "")
+
+    c = _client()
+    rt = _refresh_token(c, upstream_refresh=seal(UPSTREAM_PURPOSE, "idp-1"))
+    monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
+    monkeypatch.setattr(oauth, "_ask_identity_provider", upstream)
+    # The session's token opens under the root it was sealed with, now the previous one.
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
+    monkeypatch.setattr(settings, "sealing_secret", "")
+    monkeypatch.setattr(settings, "sealing_kms_key", "wrapped-root")
+    monkeypatch.setattr(secrets_at_rest, "_unwrapped", "")
+    held = dict(oauth.store.keeper)
+    r = _refresh(c, rt)
+    assert (r.status_code, r.json()["error"]) == (503, "temporarily_unavailable")
+    assert asked == [] and oauth.store.keeper == held  # the token is still unspent
+    monkeypatch.setattr(secrets_at_rest, "_unwrapped", "r" * 40)  # the key manager answers
+    assert _refresh(c, rt).status_code == 200
+    assert asked == ["idp-1"]
+
+
+class _SsoCallback:
+    """The identity provider's redirect back to the browser that started an MCP client's
+    sign-in, its round trip's cookie set."""
+
+    client = None  # no peer address
+
+    def __init__(self) -> None:
+        pending = {
+            "kind": "mcp",
+            "client_id": "loom-test",
+            "redirect_uri": "http://127.0.0.1:9999/cb",
+            "code_challenge": _challenge("v" * 43),
+            "mcp_state": "st",
+            "nonce": "n",
+            "code_verifier": "v",
+            "state": "s",
+            "exp": int(time.time()) + 600,
+        }
+        self.query_params = {"code": "idp-code", "state": "s"}
+        self.cookies = {oauth._state_cookie("s"): oauth.seal_pending(pending)}
+
+
+async def test_an_sso_callback_that_could_not_keep_the_idps_token_leaves_its_code_unspent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a sign-in that keeps an IdP refresh token exchanges its code while the
+    key manager has not unwrapped the sealing root: the IdP's token would have nowhere to
+    be kept, and would stay live at the IdP."""
+    from server.core import secrets_at_rest
+    from server.settings import settings
+
+    exchanged = AsyncMock()
+    monkeypatch.setattr(oauth, "_exchange_at_idp", exchanged)
+    monkeypatch.setattr(settings, "sealing_secret", "")
+    monkeypatch.setattr(settings, "sealing_kms_key", "wrapped-root")
+    monkeypatch.setattr(secrets_at_rest, "_unwrapped", "")
+    page = await oauth.oidc_callback(_SsoCallback())  # type: ignore[arg-type]
+    assert page.status_code == 503 and b"Start again" in page.body
+    exchanged.assert_not_awaited()
+
+
+async def test_an_sso_sign_in_that_cannot_keep_the_idps_token_revokes_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a sign-in whose IdP token cannot be sealed leaves that token live at the
+    IdP with nobody holding it: here the key manager's root is lost while the code is
+    exchanged (its next unwrap failed)."""
+    from server.core import secrets_at_rest
+    from server.settings import settings
+
+    async def exchange(*_a: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        monkeypatch.setattr(secrets_at_rest, "_unwrapped", "")
+        return {"refresh_token": "idp-refresh"}, {
+            "email": "alice@example.com",
+            "email_verified": True,
+        }
+
+    async def account(email: str, *_a: Any) -> login.Identity:
+        return ("alice@example.com", "test-org", ["alice-ns"], ["writer"])
+
+    revoked = AsyncMock()
+    monkeypatch.setattr(oauth, "_exchange_at_idp", exchange)
+    monkeypatch.setattr(oauth, "_account_for", account)
+    monkeypatch.setattr(oauth, "revoke_at", revoked)
+    monkeypatch.setattr(oauth.scim, "refuses_subject", AsyncMock(return_value=False))
+    monkeypatch.setattr(oauth.sso_links, "attest_domain", AsyncMock())
+    monkeypatch.setattr(settings, "sealing_secret", "")
+    monkeypatch.setattr(settings, "sealing_kms_key", "wrapped-root")
+    monkeypatch.setattr(secrets_at_rest, "_unwrapped", "r" * 40)
+    await oauth.store.save_client("loom-test", ["http://127.0.0.1:9999/cb"], "Test client")
+    page = await oauth.oidc_callback(_SsoCallback())  # type: ignore[arg-type]
+    assert page.status_code == 503 and b"Start again" in page.body
+    assert [call.args[1] for call in revoked.await_args_list] == ["idp-refresh"]
+    assert oauth.store.records("pending") == {}
 
 
 def _org_connection(**kw: Any) -> Any:
@@ -750,7 +962,7 @@ def test_with_clickhouse_alone_a_refresh_reads_no_connection(
 
 
 def _admin_grant(email: str = "ada@example.com") -> dict[str, Any]:
-    return {"roles": ["platform_admin"], "verified_email": email}
+    return {"roles": ["writer", "platform_admin"], "verified_email": email}
 
 
 @pytest.mark.parametrize(
@@ -871,14 +1083,18 @@ class _RowCH:
         ({"accounts": 1, "verified_email": "a@example.com"}, ["writer"], ["writer"]),
         (
             {"accounts": 1, "verified_email": "host@example.com"},
-            ["platform_admin"],
-            ["platform_admin"],
+            ["writer", "platform_admin"],
+            ["writer", "platform_admin"],
         ),
-        ({"accounts": 1, "verified_email": "gone@example.com"}, ["platform_admin"], ["writer"]),
+        (
+            {"accounts": 1, "verified_email": "gone@example.com"},
+            ["writer", "platform_admin"],
+            ["writer"],
+        ),
         # never promotes
         ({"accounts": 1, "verified_email": "host@example.com"}, ["writer"], ["writer"]),
         # an unverified email (none read back) keeps no role
-        ({"accounts": 1, "verified_email": ""}, ["platform_admin"], ["writer"]),
+        ({"accounts": 1, "verified_email": ""}, ["writer", "platform_admin"], ["writer"]),
     ],
 )
 async def test_refreshed_roles(
@@ -949,7 +1165,7 @@ def test_a_code_exchange_is_refused_for_a_subject_revoked_since(
 ) -> None:
     from server.auth import revocation
 
-    async def _revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def _revoked(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         return True
 
     monkeypatch.setattr(revocation, "subjects_revoked", _revoked)
@@ -965,7 +1181,7 @@ def test_an_unreadable_revocation_store_mints_nothing_and_keeps_the_code(
 
     real = revocation.subjects_revoked
 
-    async def _down(subjects: list[str], *, issued_at: int) -> bool:
+    async def _down(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         raise RuntimeError("replica away")
 
     c = _client()
@@ -997,7 +1213,7 @@ def test_an_exchange_issues_its_tokens_at_the_time_before_its_revocation_read(
     now = {"t": float(before)}
     monkeypatch.setattr(time, "time", lambda: now["t"])
 
-    async def _slow(subjects: list[str], *, issued_at: int) -> bool:
+    async def _slow(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         now["t"] += 100  # the read takes 100 s on the fake clock
         return False
 
@@ -1206,3 +1422,77 @@ def test_every_token_answer_says_this_build_keeps_sessions() -> None:
     ]
     assert [r.status_code for r in answers] == [200, 400, 400, 503]
     assert all(r.headers.get(oauth.SESSIONS_HEADER) == "1" for r in answers)
+
+
+@pytest.mark.parametrize("agent", ["", "a1"])
+def test_a_bots_tokens_carry_its_narrowing_flags_and_an_unflagged_bots_none(
+    monkeypatch: pytest.MonkeyPatch, agent: str
+) -> None:
+    """Fails when a flagged bot's token, an agent's of its trust too, leaves its flags out
+    and is served wider, when a row-only attribute enters the claim, or when an unflagged
+    bot's token gains a claim a build before the flags would not read."""
+    from server.auth import agents, bot_flags, machines, revocation
+    from server.auth.jwt import verify_token
+
+    async def _roles(_bot: Any) -> list[tuple[str, str]]:
+        return [("n", "writer")]
+
+    async def _granted(_bot: Any, _agent: str, roles: list[tuple[str, str]]) -> Any:
+        return roles
+
+    monkeypatch.setattr(revocation, "subjects_revoked", AsyncMock(return_value=False))
+    monkeypatch.setattr(machines, "live_roles", _roles)
+    monkeypatch.setattr(agents, "with_grants", _granted)
+    monkeypatch.setattr(oauth.audit, "emit", AsyncMock(return_value=""))
+    now = int(time.time())
+
+    def claims_of(bot: dict[str, Any]) -> dict[str, Any]:
+        issued = asyncio.run(oauth._machine_tokens(bot, now, now + 3600, {"by": "key"}, agent))
+        return dict(jwt.decode(issued["access_token"], options={"verify_signature": False}))
+
+    plain = {"name": "triage", "org": "o"}
+    assert "bot_flags" not in claims_of(plain)
+    assert "bot_flags" not in claims_of(
+        {**plain, "reads_as": ["support"], "delegation": "consented"}
+    )
+    flagged = {
+        **plain,
+        "grants_only": 1,
+        "reads_as": ["support"],
+        "redirect_uris": ["https://bot.example.com/back"],
+    }
+    claims = claims_of(flagged)
+    assert claims["bot_flags"] == {"grants_only": True, "grants_only_max_role": "viewer"}
+    issued = asyncio.run(oauth._machine_tokens(flagged, now, now + 3600, {"by": "key"}, agent))
+    assert verify_token(issued["access_token"]).bot_flags == bot_flags.BotFlags(grants_only=True)
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+def test_a_read_only_bots_token_is_read_with_every_namespace_at_viewer(
+    monkeypatch: pytest.MonkeyPatch, read_only: bool
+) -> None:
+    """Fails when a read-only bot's token, or one of its agent's, is read with a role above
+    viewer anywhere, its agent's own namespace included, or another bot's token is capped."""
+    from server.auth import agents, machines, revocation
+    from server.auth.jwt import verify_token
+
+    async def _roles(_bot: Any) -> list[tuple[str, str]]:
+        return [("team", "admin"), ("docs", "writer")]
+
+    async def _granted(_bot: Any, _agent: str, roles: list[tuple[str, str]]) -> Any:
+        return [*roles, ("lent", "writer")]
+
+    monkeypatch.setattr(revocation, "subjects_revoked", AsyncMock(return_value=False))
+    monkeypatch.setattr(machines, "live_roles", _roles)
+    monkeypatch.setattr(agents, "with_grants", _granted)
+    monkeypatch.setattr(oauth.audit, "emit", AsyncMock(return_value=""))
+    now = int(time.time())
+    bot = {"name": "fleet", "org": "o", "read_only": int(read_only)}
+    issued = asyncio.run(
+        oauth._machine_tokens(bot, now, now + 3600, {"by": "key"}, "a1", own="fleet-a1")
+    )
+    claims = jwt.decode(issued["access_token"], options={"verify_signature": False})
+    roles = {"fleet-a1": "writer", "team": "admin", "docs": "writer", "lent": "writer"}
+    assert claims.get("bot_flags") == ({"read_only": True} if read_only else None)
+    read = dict(verify_token(issued["access_token"]).ns_roles)
+    assert read == (dict.fromkeys(roles, "viewer") if read_only else roles)

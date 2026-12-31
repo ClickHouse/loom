@@ -22,16 +22,16 @@ import pytest
 
 from server.core import pg
 from server.core.ch import get_client
+from server.core.principals import actor_for
 from server.memory.api.models_bulk import MemorySetFromMessagesInput, MemorySetFromMessagesOutput
 from server.memory.app import extraction_queue
 from server.memory.app.extract.handler import handle_memory_set_from_messages
 from server.memory.domain.provenance import pipeline_actor
-from server.memory.domain.trust import actor_for
 from server.memory.store import usage
 from tests.integration._eventually import wait_until
+from tests.integration._extraction_claims import claim_org
 from tests.integration.test_proposals_own import _Space, needs_own, needs_sign_in
 
-NOTE = re.compile(r"Note (\w+) reads ([^.]+)\.")
 KEPT, DROPPED = "deploy_day", "standup_time"
 SAID = (
     "Note deploy_day reads deploys run on Tuesdays. Note standup_time reads standup moves to ten."
@@ -44,24 +44,6 @@ WRITER = actor_for("sa:agent", is_service_account=True)
 @pytest.fixture()
 def space(control_plane_url: str, mint_test_token: Callable[..., str]) -> _Space:
     return _Space(control_plane_url, mint_test_token)
-
-
-@pytest.fixture
-def notes(require_fake_llm: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The fake model of this process answers one fact for each `Note <key> reads
-    <text>.` of the messages, under that key, so a test can name the keys it captures."""
-    from server.llm import fake
-
-    def _facts(user: str, *, agent_rules: bool = False) -> dict[str, Any]:
-        current = user.rpartition("current_messages (extract from these):")[2]
-        return {
-            "facts": [
-                {"key": m[1], "value": m[2], "source_message_indices": [0]}
-                for m in NOTE.finditer(current)
-            ]
-        }
-
-    monkeypatch.setattr(fake, "_extract_facts_from_user_prompt", _facts)
 
 
 @pytest.fixture
@@ -96,13 +78,7 @@ async def _capture(
 
 async def _replay(space: _Space) -> int:
     """Run the namespace's one queued capture as the worker does; the rows it wrote."""
-    [row] = await extraction_queue.claim_batch(
-        limit=10,
-        lease_seconds=300,
-        org_filter=space.org,
-        namespace_filter=space.scope["namespace"],
-        exclude_orgs=(),
-    )
+    [row] = await claim_org(space.org, space.scope["namespace"], limit=10, lease_seconds=300)
     written = await extraction_queue.replay_row(row)
     await extraction_queue.mark_done(row, written=written)
     return written
@@ -180,7 +156,7 @@ def test_a_namespace_not_the_writers_own_serves_the_capture(space: _Space) -> No
 @needs_sign_in
 def test_a_capture_waits_unseen_by_all_but_its_writer(space: _Space) -> None:
     """Fails when, in a namespace that is not the caller's own, the listing, its count or
-    the Review queue badge shows a writer's capture to another caller, or hides it from
+    the Review queue's count shows a writer's capture to another caller, or hides it from
     its writer. A proposal for the whole namespace stays seen by all."""
     space.propose("held", "Deploys run on Tuesdays", space.agent)
     space.propose("plain", "The release is frozen", space.other, capture=False)

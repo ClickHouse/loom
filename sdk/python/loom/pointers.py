@@ -230,6 +230,67 @@ _LOCAL = _js(
     re.I,
 )
 _CHAT = _js(r"^(?:thanks(?:,? that(?:'s| is) all)?|thank you|hello|hi|good morning)[.!\s]*$", re.I)
+_CONTINUATION = _js(
+    r"^(?:(?:yes|ok(?:ay)?),? )?(?:please )?(?:continue|proceed|resume|go ahead|keep going)"
+    r"(?: (?:where you left off|(?:with )?the (?:same|current) task))?"
+    r"(?:,? (?:please|and let me know when done))?[.!]?$",
+    re.I,
+)
+# Match whole instructions. A second clause can name the bug or the change.
+_WORKFLOW_START = _js(
+    r"^(?:(?:ok(?:ay)?|yes|yeah|yep|thanks|thank you|sounds good|all right)[.,?!]?"
+    r" )?(?:(?:could|would|can|will) you |let's )?(?:please )?(?:just )?",
+)
+_WORKFLOW_END = _js(
+    r"(?: (?:now|again|once more|when you're done))?(?:,? (?:please|thanks|for me))?[.?!]?$"
+)
+_WORKFLOW_ONLY = tuple(
+    _js(pattern)
+    for pattern in (
+        r"^(?:what(?:'s| is) (?:the (?:current )?(?:status|progress)|(?:still )?(?:left(?: to do)?"
+        r"|pending))|what remains)$",
+        r"^(?:is (?:it|this|everything)|are we) (?:now )?(?:done|complete|finished)(?: yet)?$",
+        r"^(?:which|how many) (?:prs|pull requests) (?:are )?(?:still )?(?:open|left|pending|merged"
+        r"|closed|done)$",
+        r"^(?:any (?:updates?|progress)(?: on (?:this|that|it))?(?: yet)?|have you finished(?:"
+        r" yet)?|are you (?:done|still working on it))$",
+        r"^(?:how (?:did (?:the )?(?:tests|checks|test run) go|far along are we)|how's it going)$",
+        r"^show (?:me )?the (?:pr|pull request) (?:link|url)$",
+        r"^check (?:the )?ci status(?: of (?:this|the) (?:pr|pull request))?$",
+        r"^(?:is ci|are (?:all |the )?(?:checks|tests)) (?:passing|green)$",
+        r"^(?:did (?:the )?(?:tests|checks) pass|have (?:the )?(?:tests|checks) passed)$",
+        r"^check (?:whether|if) (?:the )?(?:tests|checks)(?: on (?:this|the current) (?:pr|pull"
+        r" request))? (?:passed|have passed)$",
+        r"^(?:check|show(?: me)?) (?:the )?git status$",
+        r"^(?:commit|push|commit and push) (?:the|my|these|all) changes$",
+        r"^commit(?: (?:the|my|these|all) changes)? and push$",
+        r"^push (?:this|the current) branch$",
+        r"^(?:(?:commit and )?push(?: and|,? then) )?"
+        r"(?:open|create) a (?:draft )?(?:pr|pull request)$",
+        r"^(?:squash and )?merge (?:(?:this|the) (?:pr|pull request)|(?:pr|pull request) #\d+)$",
+        r"^(?:run|rerun|re-run) (?:all )?(?:the )?(?:(?:full|whole|relevant) )?(?:tests|checks|test"
+        r" suite|suite)$",
+        r"^(?:continue|resume|proceed|carry on|keep going|go ahead|pick up)(?: (?:from )?where"
+        r" (?:we|you) (?:stopped|left off)| as planned| (?:with )?(?:it|that|the (?:rest|next step"
+        r"|remaining (?:work|tasks|items|steps))))?$",
+        r"^(?:go ahead and )?(?:finish|complete|do) (?:(?:it|this|that)(?: up| off)?|everything|the"
+        r" rest|the (?:current |remaining )?(?:task|work)|(?:all )?(?:the )?remaining (?:tasks"
+        r"|items|steps))$",
+        r"^(?:fix|resolve|investigate|diagnose|look into|test|retest|reproduce) (?:it|this|that"
+        r"|(?:this|that|the) (?:bug|issue|problem)|what went wrong)(?: there)?$",
+        r"^(?:find|identify|diagnose|investigate|analyze|analyse|look into) (?:(?:this|that|the)"
+        r" (?:bug|problem|issue|root cause)|what went wrong)(?: and fix (?:it|this|that|the (?:bug"
+        r"|problem|issue)))?$",
+        r"^(?:investigate|analyze|analyse|evaluate|figure out|find out)(?: deeply)? why(?: (?:it"
+        r"|this|that) (?:failed|happened|broke))? and fix(?: it| this| that)?$",
+        r"^(?:(?:any idea |explain |tell me )?what went wrong|why did(?:n't)? (?:it|this|that)"
+        r" (?:work|fail|happen))$",
+        r"^(?:that|it|this) (?:didn't work|is still broken|still fails|still doesn't work)$",
+        r"^(?:have you (?:tested|finished)|did you (?:test|finish)) (?:it|this|that)(?: yet)?$",
+        r"^(?:what do we have left|how far did you get|is (?:it|this) ready for review|still"
+        r" working on (?:it|this|that))$",
+    )
+)
 # "Which change made X …", "when did X start …": answered from history, not from code.
 _HISTORY = _js(
     r"\b(which|what)\s+(change|commit|pr|pull request|release|version)\b|\bwhen did\b"
@@ -276,13 +337,25 @@ _MEMORY = (
 )
 
 
+def _workflow_only(text: str) -> bool:
+    if len(text) > 128 or _units(text) > 128:
+        return False
+    line = _WORKFLOW_START.sub("", text.lower().replace("’", "'"), count=1)
+    line = _WORKFLOW_END.sub("", line, count=1)
+    return any(pattern.search(line) for pattern in _WORKFLOW_ONLY)
+
+
 def _is_searched(prompt: str) -> bool:
     """Whether the hook answers `prompt` with a pointer search. Not a short prompt, a
-    slash command, a host's notice that a background task ended, thanks, a task over
-    supplied text only, a literal search, a task about uncommitted work, a question
-    about history or saved memory, or a question about one named definition."""
+    slash command, a host's notice, thanks, a bare continuation, a workflow instruction,
+    a task over supplied text only, a literal search, a task about uncommitted work,
+    or a question about history, saved memory or one named definition."""
     trimmed = prompt.strip(_WS_CHARS)
     if _units(trimmed) < MIN_PROMPT_CHARS or trimmed.startswith(("/", _HOST_NOTICE)):
+        return False
+    # search_query can strip a second sentence that names the next task.
+    whole = _SPACES.sub(" ", trimmed)
+    if _CONTINUATION.search(whole) or _workflow_only(whole):
         return False
     asked = search_query(trimmed)
     if any(p.search(asked) for p in (_SELF_CONTAINED, _LITERAL, _LOCAL, _CHAT, _HISTORY)):
@@ -300,15 +373,16 @@ def _is_searched(prompt: str) -> bool:
 
 # ---------------------------------------------------------------- what is sent
 
-# Best effort, not a guarantee: common credential shapes only. Every open-ended run is
-# bounded, so a long text is scanned in linear time.
+# Best effort, not a guarantee: common credential shapes only. A long text is scanned in
+# linear time: every open-ended run is bounded, or ends its pattern, where once entered it
+# reads to its end and the next search starts past it.
 _PRIVATE_KEY = re.compile(
     r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----(?s:.)*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"
 )
 _TOKEN_SHAPES = _js(
     r"\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}"
-    r"|github_pat_\w{20,}|xox[abeprs]-[A-Za-z0-9-]{10,}|sk-(?:ant|proj)-[\w-]{20,}"
-    r"|glpat-[\w-]{20,})\b"
+    r"|github_pat_\w{20,}|(?:xox[abeoprs]-|xapp-|xoxe\.xox[bp]-)[A-Za-z0-9-]{10,}"
+    r"|sk-(?:ant|proj)-[\w-]{20,}|glpat-[\w-]{20,})\b"
 )
 # `password=…`, `"api_key": "…"`, `AWS_SECRET_ACCESS_KEY=…`: the name stays, the value goes.
 _SECRET_ASSIGNMENT = _js(
@@ -317,11 +391,50 @@ _SECRET_ASSIGNMENT = _js(
     r"(\"[^\"]*\"|'[^']*'|[^\s\"'\\,;}]+)",
     re.I,
 )
+# A database client's password on its command line (`mysql -p…`, `mongosh -p …`,
+# `redis-cli -a …`) or in its environment (`PGPASSWORD=…`): the flag or name and a quote
+# stay, the value goes, to its end.
+_PASSWORD_ARGUMENT = _js(
+    r"((?:\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n]{0,256}?[ \t](?:-p|--pass(?:word)?=)"
+    r"|\b(?:clickhouse-client|mongosh)\b[^\n]{0,256}?[ \t]--password(?:=|[ \t]{1,8})"
+    r"|\bmongosh\b[^\n]{0,256}?[ \t]-p[ \t]{0,8}"
+    r"|\bredis-cli\b[^\n]{0,256}?[ \t](?:-a|--pass)[ \t]{1,8}"
+    r"|\b[A-Z][A-Z0-9_]{0,63}(?:PASSWORD|PASSWD|_PWD)=)[\"']?)(?![$<{%\[-])[^\s\"']{6,}"
+)
+# A link's signature (`&sig=…`, `?X-…-Signature=…`) or the token that grants access by
+# itself (`?token=…`, `&key=…`), a value with a digit and a letter, to its end: the
+# parameter stays, the value goes.
+_SIGNED_LINK = _js(
+    r"([?&](?:(?:[a-z0-9]{1,16}-){0,3}signature|sig)=)"
+    r"(?=[A-Za-z0-9%/+=_.-]{0,511}?\d)(?=[A-Za-z0-9%/+=_.-]{0,511}?[A-Za-z])"
+    r"[A-Za-z0-9%/+=_.-]{16,}",
+    re.I,
+)
+_CAPABILITY_URL = _js(
+    r"([?&](?:access_token|private_token|token|api_key|apikey|key|auth)=)"
+    r"(?=[A-Za-z0-9%_.~-]{0,255}?\d)(?=[A-Za-z0-9%_.~-]{0,255}?[A-Za-z])"
+    r"[A-Za-z0-9%_.~-]{20,}",
+    re.I,
+)
+# A webhook URL (a `hooks.` or `webhook(s).` host, or a `/hooks/` or `/webhook(s)/` path) up
+# to a segment that is a token of 16 or more characters with a digit and a letter, to its
+# end: the scheme and host stay, the path goes. A name that a `.`, `~` or `@` goes on from
+# (`check-v2.sh`, a file in a `hooks/` directory) is not a token.
+_WEBHOOK_TOKEN = r"(?![\w-]{0,128}[.~@])(?=[\w-]{0,127}\d)(?=[\w-]{0,127}[A-Za-z])[\w-]{16,}"
+_WEBHOOK_URL = _js(
+    r"(https://(?:[A-Za-z0-9-]{1,63}\.){0,3}(?:hooks|webhooks?)\.[A-Za-z0-9.-]{1,200}/)"
+    r"(?:[\w.~@-]{1,64}/){0,4}" + _WEBHOOK_TOKEN + r"|(https://[A-Za-z0-9.-]{1,253}/)"
+    r"(?:[\w.~-]{1,64}/){0,4}(?:webhooks?|hooks)/(?:[\w.~@-]{1,64}/){0,4}" + _WEBHOOK_TOKEN,
+    re.I,
+)
 _JWT = _js(r"\beyJ[\w-]{0,512}\.[\w-]{1,8192}\.[\w-]{0,1024}")
 _BEARER = _js(r"\b(Bearer)\s+[^\s\"'\\]+", re.I)
 _BASIC_AUTH = _js(r"(\bAuthorization[\"']?\s*[:=]\s*[\"']?Basic)\s+[^\s\"'\\]+", re.I)
-# `https://user:pass@host`: the scheme and host stay, the credentials go.
-_URL_CREDENTIALS = _js(r"\b([a-z][a-z0-9+.-]{0,31}://)[^\s/@\"']{1,256}:[^\s/@\"']{0,256}@", re.I)
+# `https://user:pass@host` or `redis://:pass@host`, its slashes escaped or not
+# (`https:\/\/` in JSON text): the scheme and host stay, the credentials go.
+_URL_CREDENTIALS = _js(
+    r"\b([a-z][a-z0-9+.-]{0,31}:(?:\\?/){2})[^\s/@\"':]{0,256}:[^\s/@\"']{0,256}@", re.I
+)
 # Room past a cut for the longest bounded pattern, so a credential that straddles the
 # cut is still matched whole.
 _REDACT_MARGIN = 16 * 1024
@@ -335,12 +448,19 @@ def _quoted(found: re.Match[str]) -> str:
 
 
 def redact_secrets(text: str) -> str:
-    """`text` with private keys, cloud, code-host and chat tokens, secret assignments,
-    signed tokens, bearer and basic credentials and URL passwords replaced."""
+    """`text` with private keys, cloud, code-host, chat and model-provider tokens, secret
+    assignments, database client passwords, signed, capability and webhook links, signed
+    tokens, bearer and basic credentials and URL passwords replaced, as the coding-agent
+    plugins' `redactSecrets` does. sdk/testdata/secret_vectors.json holds the cases."""
     text = _PRIVATE_KEY.sub("[redacted private key]", text)
     text = _TOKEN_SHAPES.sub("[redacted]", text)
     text = _SECRET_ASSIGNMENT.sub(_quoted, text)
+    # before the link rules, so a JWT in a link's query goes whole
     text = _JWT.sub("[redacted]", text)
+    text = _PASSWORD_ARGUMENT.sub(r"\1[redacted]", text)
+    text = _SIGNED_LINK.sub(r"\1[redacted]", text)
+    text = _CAPABILITY_URL.sub(r"\1[redacted]", text)
+    text = _WEBHOOK_URL.sub(lambda m: f"{m[1] or m[2]}[redacted]", text)
     text = _BEARER.sub(lambda m: f"{m[1]} [redacted]", text)
     text = _BASIC_AUTH.sub(lambda m: f"{m[1]} [redacted]", text)
     return _URL_CREDENTIALS.sub(lambda m: f"{m[1]}[redacted]@", text)
@@ -416,16 +536,18 @@ _DEFINITION_SOURCE = _js(
 # lines between members (a class's head, its fields, constants and properties) are
 # `other`, as top-level code is. A file indexed as text is line windows, all `other`.
 _LANE_SOURCE = _js(r"\.(?:cs|php|kt|kts|swift|scala|sc)$", re.I)
-# A test path: a test, tests, __tests__, spec, specs or test data directory, or a
-# test-named file.
+# Only TypeScript files count by their test-d/ directory. Check the
+# directory and extension once each, even with repeated components.
 _TEST_PATH = _js(
     r"(?:^|/)(?:tests?|__tests__|specs?|test[-_]?data)/"
     r"|(?:^|/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$"
+    r"|[.](?:(?:test|spec)-d[.][cm]?[jt]sx?|test-prop[.]ts)$"
+    r"|^(?=(?:.*/)?test-d/).*[.](?:[cm]?ts|tsx)$"
 )
-# A document: the index's document suffixes, a change log, release notes or a README by
-# its name, and a text file of a documentation directory that is not a build file.
+# HTML outside a published documentation tree can be a template or an application page.
 _DOCUMENTS = (
     _js(r"\.(?:md|mdx|markdown|rst|adoc)$", re.I),
+    _js(r"(?:^|/)(?:_site|_build/(?:dir)?html)/.+\.html?$", re.I),
     _js(r"(?:^|/)(?:CHANGES|HISTORY|NEWS)(?:\.txt)?$"),
     _js(r"(?:^|/)(?:changelog|release[-_]?notes|readme)(?:\.txt)?$", re.I),
     _js(
@@ -494,11 +616,22 @@ _LETTERS_OR_DIGITS = re.compile(r"[A-Za-z]+|[0-9]+")
 _WORD = "A-Za-z0-9_"
 
 
-def _intent_lexemes(query: str) -> list[str]:
-    """The index's lexemes of a query that can say what it asks for: each identifier,
-    then its snake_case, camelCase and letter-digit parts when it has several,
-    lowercased, two characters or more, in first-seen order; of a long query, the
-    opening ones."""
+_CI_REPORT = re.compile(
+    r"^(?:\[ci(?= (?:crash|error|failure)\][ \t]+\S)"
+    r"|(?=[^.!?\r\n]*\blocally,? (?:but|yet) )"
+    r"[^.!?\r\n]*\b(?:in|on) ci(?=[.!][ \t]+(?:how|what|when|where|which|why)\b))",
+    re.IGNORECASE | re.ASCII,
+)
+_CI_TOPIC = re.compile(
+    r"^_*(?:(?:re|unit|doc|py|g|conf|server|client)?test|"
+    r"(?:ci|jobs?|builds?|stages?|steps?|actions?|checks?|logs?|runners?|pipelines?|"
+    r"suites?|harness(?:es)?|workflows?|specs?|assertions?|mocks?|coverage|"
+    r"jest|vitest|mocha|junit|rspec|cypress|playwright|e2e)_*$)"
+)
+
+
+def _lexemes(query: str) -> list[str]:
+    """The index's lexemes in first-seen order, including identifier parts."""
     seen: dict[str, None] = {}
     for ident in _IDENTIFIER.findall(query):
         parts = [
@@ -510,8 +643,25 @@ def _intent_lexemes(query: str) -> list[str]:
         for token in (ident, *(parts if len(parts) > 1 else ())):
             if len(token) >= 2:
                 seen.setdefault(token.lower())
-    found = list(seen)
+    return list(seen)
+
+
+def _intent_lexemes(query: str) -> list[str]:
+    """Keep all test words in the opening when deciding whether to spend another search."""
+    found = _lexemes(query)
     return found[:INTENT_HEAD_LEXEMES] if len(found) > LONG_QUERY_LEXEMES else found
+
+
+def _pointer_lexemes(query: str) -> list[str]:
+    found = _lexemes(query)
+    if len(found) > LONG_QUERY_LEXEMES:
+        return found[:INTENT_HEAD_LEXEMES]
+    if "ci" in found and (report := _CI_REPORT.match(query)):
+        end = report.end()
+        rest = _lexemes(query[: end - 2] + query[end:])
+        if not any(_CI_TOPIC.match(word) for word in rest):
+            found.remove("ci")
+    return found
 
 
 def _names_definition(text: str, unit: Mapping[str, Any]) -> bool:
@@ -538,6 +688,15 @@ def _names_file(text: str, path: str) -> bool:
     base = segments[-1]
     lone = f"{_WORD}./-"
     return has(lone, r"\./" + re.escape(base)) or ("." in base and has(lone, re.escape(base)))
+
+
+def implementation_path(path: str) -> bool:
+    """Source candidates for a question that names no test or document."""
+    if path.lower().endswith((".pyi", ".d.ts", ".d.mts", ".d.cts")):
+        return False
+    return not _TEST_PATH.search(path) and not any(
+        pattern.search(path) for pattern in (*_DOCUMENTS, *_NOT_SOURCE)
+    )
 
 
 def _is_place(unit: Mapping[str, Any], *, tests: bool, docs: bool, text: str) -> bool:
@@ -615,7 +774,7 @@ def _places(
     `text` names it; else what ranks first of the range and the ranges inside it. What
     that chose, when it is over `LONG_RANGE_LINES` and the answer holds a range inside
     it, gives way to the first-ranked of those, and that one in turn."""
-    lexemes = _intent_lexemes(query)
+    lexemes = _pointer_lexemes(query)
     tests = any(word in TEST_WORDS for word in lexemes)
     docs = any(word in DOC_WORDS for word in lexemes)
     seen: set[str] = set()

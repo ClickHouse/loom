@@ -1,10 +1,17 @@
 """The emails Loom sends over SMTP when `smtp_url`, `mail_from` and `public_base_url` are
 set: `grants.invite`'s invitation link and its notice to a person granted at once,
 `namespace.join`'s email telling a namespace's admins of a new request, the link that
-verifies a self-service org sign-up, and the list of a person's orgs that `/org/find` sends.
+verifies a self-service org sign-up, the owner claim of an org created or reissued with an
+`owner_email`, the list of a person's orgs that `/org/find` sends, and the receipt of an
+org's deletion to whoever asked for it.
 A failed send is logged and reported as not sent: the invitation stands, and whoever made
-it copies the link instead, the grant stands untold, or the request waits in the
-dashboard."""
+it copies the link instead, the grant stands untold, the request waits in the dashboard,
+the created org's resent create mails its claim again, or the reissued claim reaches no
+one. A removal of documents for good tells the namespace's admins which source lost how
+many documents and why, never a title, an address or who asked: the removal is recorded
+first, and a failed send leaves it standing. An erasure that reached the copies of a table
+or push source tells the account that assigned the source how many, and the erasure's id,
+so the owner erases its own raw records; the receipt records whether the mail went."""
 
 from __future__ import annotations
 
@@ -17,11 +24,12 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid, parseaddr
-from urllib.parse import unquote, urlsplit
+from typing import NamedTuple
+from urllib.parse import quote, unquote, urlsplit
 
 import idna
 
-from server.core.naming import validate_namespace_name
+from server.core.naming import fits_namespace
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -30,6 +38,13 @@ log = logging.getLogger(__name__)
 def link_base() -> str:
     """The configured URL every emailed link starts with; "" when the setting names none."""
     return settings.public_base_url.strip().rstrip("/")
+
+
+def sources_panel_url(namespace: str) -> str:
+    """The namespace's Documents page with its Sources panel open, under `link_base()`; a
+    relative address when the setting names none. Every build serves /library, which the
+    page moves to /documents."""
+    return f"{link_base()}/library?namespace={quote(namespace, safe='')}&sources=open"
 
 
 def can_send() -> bool:
@@ -57,23 +72,34 @@ def _headers(to: str, *, lead: str, namespace: str) -> tuple[EmailMessage, str]:
     """The message's headers, and how its text names the namespace."""
     # The email goes out as the operator's address, and any viewer can register a namespace
     # under free text, so it names one only in the shape the server gives names.
-    try:
-        named = validate_namespace_name(namespace) == namespace
-    except ValueError:
-        named = False
+    named = fits_namespace(namespace)
     msg = _addressed(to, f"{lead} to {namespace if named else 'a namespace'} on Loom")
     return msg, f"the Loom namespace {namespace}" if named else "a Loom namespace"
 
 
 def _message(
-    to: str, *, inviter: str, namespace: str, role: str, url: str, expires_at: int
+    to: str,
+    *,
+    inviter: str,
+    namespace: str,
+    role: str,
+    url: str,
+    expires_at: int,
+    signs_up: bool,
 ) -> EmailMessage:
     until = datetime.fromtimestamp(expires_at, UTC).strftime("%d %B %Y, %H:%M UTC")
     lead = f"{inviter} invited you" if inviter else "You are invited"
     msg, where = _headers(to, lead=lead, namespace=namespace)
+    # A link that signs a person up mostly reaches someone with no account yet, and a
+    # sign-up through it takes the role with nothing left to accept.
+    steps = (
+        "Open this link and sign up, or sign in and accept if you already have an account"
+        if signs_up
+        else "Open this link, sign in, and accept"
+    )
     msg.set_content(
         f"{lead} to {where}, with the role {role}.\n\n"
-        f"Open this link, sign in, and accept:\n{url}\n\n"
+        f"{steps}:\n{url}\n\n"
         f"The link works once, until {until}. If you did not expect it, ignore this email.\n"
     )
     return msg
@@ -86,13 +112,27 @@ def _notice(to: str, *, inviter: str, namespace: str, role: str, url: str) -> Em
     return msg
 
 
-def _request(to: str, *, requester: str, namespace: str, role: str, url: str) -> EmailMessage:
+def _request(
+    to: str,
+    *,
+    requester: str,
+    namespace: str,
+    role: str,
+    url: str,
+    restricted_admin: str | None,
+) -> EmailMessage:
     lead = f"{requester} asks for access" if requester else "Someone asks for access"
     msg, where = _headers(to, lead=lead, namespace=namespace)
-    msg.set_content(
-        f"{lead} to {where}, with the role {role}.\n\n"
-        f"You can approve or decline it in Loom:\n{url}\n"
+    # The restricted gate admits an admin there only on a token whose own role is admin
+    # (`authz._check_restricted`), which the sign-in of an admin who is no org admin is not.
+    decide = (
+        "The namespace is restricted, so the request is approved or declined only from a "
+        f"token whose own role there is {restricted_admin}: the sign-in of an org admin or "
+        f"platform admin, or a token an operator mints in your name. Open it in Loom:\n{url}\n"
+        if restricted_admin is not None
+        else f"You can approve or decline it in Loom:\n{url}\n"
     )
+    msg.set_content(f"{lead} to {where}, with the role {role}.\n\n{decide}")
     return msg
 
 
@@ -103,6 +143,31 @@ def _org_signup(to: str, *, org: str, url: str) -> EmailMessage:
         f"Someone signed up for the Loom org {org} with this address.\n\n"
         f"To create it, open this link and confirm:\n{url}\n\n"
         "The link works for 24 hours. If you did not sign up, ignore this email.\n"
+    )
+    return msg
+
+
+def _owner_claim(to: str, *, org: str, claim: str, url: str, expires_at: datetime) -> EmailMessage:
+    # The org's name only: a display name is text the operator chose, and this mail goes out
+    # from the operator's address. The claim is in the text, never in the link.
+    until = expires_at.astimezone(UTC).strftime("%d %B %Y, %H:%M UTC")
+    msg = _addressed(to, f"Claim the Loom org {org}")
+    msg.set_content(
+        f"An owner claim for the Loom org {org} was issued to this address. To become its "
+        f"admin, open\n{url}\n"
+        f"and enter the org {org}, this address and this owner claim:\n\n{claim}\n\n"
+        f"The claim works once, until {until}. If you did not expect it, ignore this email.\n"
+    )
+    return msg
+
+
+def _deletion_receipt(to: str, *, org: str, receipt: str, url: str) -> EmailMessage:
+    # As the owner claim's: the receipt is in the text, never in the link.
+    msg = _addressed(to, f"The deletion of the Loom org {org}")
+    msg.set_content(
+        f"The deletion of the Loom org {org} was asked with this address. To see where it "
+        f"is, open\n{url}\nand enter the org {org} and this receipt:\n\n{receipt}\n\n"
+        "It answers from the schedule to the count that found nothing of the org left.\n"
     )
     return msg
 
@@ -118,6 +183,73 @@ def _org_list(to: str, orgs: list[tuple[str, str]]) -> EmailMessage:
         "If you did not ask, ignore this email.\n"
     )
     return msg
+
+
+class RemovalCounts(NamedTuple):
+    """What a removal for good found of one source: every copy, those a legal hold keeps
+    until it is released, and those still being removed."""
+
+    documents: int
+    held: int = 0
+    pending: int = 0
+
+
+def _privacy_removal(
+    to: str, *, source: str, namespace: str, counts: RemovalCounts | None, reason: str, url: str
+) -> EmailMessage:
+    """Which source of which namespace lost how many documents for good, and why: the
+    counts when given, else "the documents" and what a legal hold does to them; never a
+    title, an address or the requester, since a title can itself be the private fact."""
+    named = fits_namespace(namespace)
+    msg = _addressed(
+        to, f"Documents removed for good in {namespace if named else 'a namespace'} on Loom"
+    )
+    where = f"the Loom namespace {namespace}" if named else "a Loom namespace"
+    if counts is None:
+        said = [
+            f"The documents of the source {source} in {where} are removed for good ({reason}) "
+            "and cannot be restored.",
+            "A copy under a legal hold is deleted when the hold is released.",
+        ]
+    else:
+        said = [
+            f"{_documents(counts.documents)} of the source {source} in {where} "
+            f"{_are(counts.documents)} removed for good ({reason}) and cannot be restored."
+        ]
+        if counts.held:
+            said.append(
+                f"{counts.held} {_are(counts.held)} under a legal hold and deleted when the "
+                "hold is released."
+            )
+        if counts.pending:
+            said.append(f"{counts.pending} {_are(counts.pending)} still being deleted.")
+    msg.set_content(" ".join(said) + f"\n\nThe source's documents in Loom:\n{url}\n")
+    return msg
+
+
+def _owner_notice(
+    to: str, *, source: str, namespace: str, documents: int, erasure_id: str, url: str
+) -> EmailMessage:
+    """That an erasure reached `documents` copies of `source`, the erasure's id and that the
+    owner's raw records are the owner's to erase; never a title, an address or a person."""
+    named = fits_namespace(namespace)
+    msg = _addressed(to, f"Erasure notice for the source {source} on Loom")
+    where = f"the Loom namespace {namespace}" if named else "a Loom namespace"
+    said = (
+        f"An erasure in Loom reached {_documents(documents)} copied from the source {source} "
+        f"in {where}. Loom erases only what it stores: the raw records the source copied "
+        "remain in your system, and are yours to erase."
+    )
+    msg.set_content(f"{said}\n\nThe erasure's id: {erasure_id}\n\nThe namespace in Loom:\n{url}\n")
+    return msg
+
+
+def _documents(n: int) -> str:
+    return f"{n} document" + ("" if n == 1 else "s")
+
+
+def _are(n: int) -> str:
+    return "is" if n == 1 else "are"
 
 
 def _send(msg: EmailMessage) -> None:
@@ -153,13 +285,26 @@ _EXECUTOR = ThreadPoolExecutor(max_workers=THREADS, thread_name_prefix="loom-mai
 
 
 async def send_invite(
-    to: str, *, inviter: str, namespace: str, role: str, url: str, expires_at: int
+    to: str,
+    *,
+    inviter: str,
+    namespace: str,
+    role: str,
+    url: str,
+    expires_at: int,
+    signs_up: bool,
 ) -> bool:
-    """Email the link to `to`, which the caller has checked may be mailed; True when the
-    mail server took it."""
+    """Email the link to `to`, which the caller has checked may be mailed, saying whether
+    someone with no account signs up through it; True when the mail server took it."""
     return await _deliver(
         lambda: _message(
-            to, inviter=inviter, namespace=namespace, role=role, url=url, expires_at=expires_at
+            to,
+            inviter=inviter,
+            namespace=namespace,
+            role=role,
+            url=url,
+            expires_at=expires_at,
+            signs_up=signs_up,
         )
     )
 
@@ -172,11 +317,28 @@ async def send_notice(to: str, *, inviter: str, namespace: str, role: str, url: 
     )
 
 
-async def send_request(to: str, *, requester: str, namespace: str, role: str, url: str) -> bool:
+async def send_request(
+    to: str,
+    *,
+    requester: str,
+    namespace: str,
+    role: str,
+    url: str,
+    restricted_admin: str | None,
+) -> bool:
     """Tell `to`, an admin of `namespace` checked by the caller as mailable, that
-    `requester` asks for `role` there; True when the mail server took it."""
+    `requester` asks for `role` there, and, on a restricted namespace, which token decides
+    it: `restricted_admin` is the admin role as that namespace names it, None on a
+    standard one. True when the mail server took it."""
     return await _deliver(
-        lambda: _request(to, requester=requester, namespace=namespace, role=role, url=url)
+        lambda: _request(
+            to,
+            requester=requester,
+            namespace=namespace,
+            role=role,
+            url=url,
+            restricted_admin=restricted_admin,
+        )
     )
 
 
@@ -186,10 +348,62 @@ async def send_org_signup(to: str, *, org: str, url: str) -> bool:
     return await _deliver(lambda: _org_signup(to, org=org, url=url))
 
 
+async def send_owner_claim(
+    to: str, *, org: str, claim: str, url: str, expires_at: datetime
+) -> bool:
+    """Mail `to`, the address `claim` is bound to, the owner claim of `org` and where to
+    post it; True when the mail server took it."""
+    return await _deliver(
+        lambda: _owner_claim(to, org=org, claim=claim, url=url, expires_at=expires_at)
+    )
+
+
+async def send_deletion_receipt(to: str, *, org: str, receipt: str, url: str) -> bool:
+    """Mail `to`, the sign-in address of whoever asked for the deletion of `org`, its
+    receipt and where to post it; True when the mail server took it."""
+    return await _deliver(lambda: _deletion_receipt(to, org=org, receipt=receipt, url=url))
+
+
 async def send_org_list(to: str, orgs: list[tuple[str, str]]) -> bool:
     """Mail `to` the sign-in link of each of its orgs, as (org, link) pairs; True when the
     mail server took it."""
     return await _deliver(lambda: _org_list(to, orgs))
+
+
+async def send_privacy_removal(
+    to: str,
+    *,
+    source: str,
+    namespace: str,
+    counts: RemovalCounts | None,
+    reason: str,
+    url: str,
+) -> bool:
+    """Tell `to`, an admin of `namespace` checked by the caller as mailable, that documents
+    of `source` were removed for good (`counts`, None when withheld); True when the mail
+    server took it."""
+    return await _deliver(
+        lambda: _privacy_removal(
+            to, source=source, namespace=namespace, counts=counts, reason=reason, url=url
+        )
+    )
+
+
+async def send_owner_notice(
+    to: str, *, source: str, namespace: str, documents: int, erasure_id: str, url: str
+) -> bool:
+    """Tell `to`, the verified address of the account that assigned `source`, that an
+    erasure reached `documents` of its copies; True when the mail server took it."""
+    return await _deliver(
+        lambda: _owner_notice(
+            to,
+            source=source,
+            namespace=namespace,
+            documents=documents,
+            erasure_id=erasure_id,
+            url=url,
+        )
+    )
 
 
 async def _deliver(build: Callable[[], EmailMessage]) -> bool:

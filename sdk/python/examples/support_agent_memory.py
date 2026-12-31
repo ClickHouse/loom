@@ -4,10 +4,11 @@ and one customer erased on request and checked gone.
     LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… LOOM_ORG=acme python support_agent_memory.py
 
 Erasing a `user_id` takes an org admin, so LOOM_API_KEY must be a token that may
-erase (see the examples README). Registers a throwaway namespace (`py-example-*`),
-as agent_memory.py does. Both customer ids are new on every run: an erasure by
-`user_id` reaches every namespace in the org, so the erased id must exist only here.
-Exits 1 when a check fails.
+erase (see the examples README). Registers a throwaway namespace (`py-example-*`)
+unless `LOOM_NAMESPACE` names one, as agent_memory.py does, and declares what the
+customers said as content from outside Loom, as it does. Both customer ids are new
+on every run: an erasure by `user_id` reaches every namespace in the org, so the erased
+id must exist only here. Exits 1 when a check fails.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ import sys
 import time
 from typing import Any
 
-from loom import Agent, LoomError
+from loom import Agent
 
 # What each customer told support. The keys repeat across customers: `user_id` is the scope.
 FACTS = {
@@ -39,18 +40,16 @@ ERASURE_WAIT_S = 120
 
 async def main() -> int:
     org = os.environ.get("LOOM_ORG", "dev")
-    namespace = os.environ.get("LOOM_NAMESPACE") or f"py-example-{secrets.token_hex(3)}"
+    named = os.environ.get("LOOM_NAMESPACE")
+    namespace = named or f"py-example-{secrets.token_hex(3)}"
     run = secrets.token_hex(4)
     users = {"keep": f"customer-keep-{run}", "erase": f"customer-erase-{run}"}
     async with Agent(org, namespace, "support-agent") as bot:
-        # A throwaway namespace for the example. Registering one that already exists
-        # takes its admin, so a refusal here means "it is there already".
-        try:
-            await bot.call(
-                "namespace.register", {"owner_email": "example@loom.test", "kind": "bench"}
-            )
-        except LoomError:
-            pass
+        # Register the example's new namespace. A namespace LOOM_NAMESPACE names
+        # exists already: registering it would write "" over its owner. "" registers no
+        # owner, which a server that requires a token accepts.
+        if not named:
+            await bot.call("namespace.register", {"owner_email": "", "kind": "bench"})
 
         try:
             failures = await remember_revise_erase(bot, users)
@@ -80,12 +79,14 @@ def _mentions(excerpts: list[str], facts: dict[str, str]) -> bool:
 async def remember_revise_erase(bot: Agent, users: dict[str, str]) -> list[str]:
     failures: list[str] = []
 
-    # 1. Remember what each customer said.
+    # 1. Remember what each customer said: content from outside Loom (`labels=[]`), which
+    # a bot's write that read nothing must declare. `wait_for_verdict` answers once a
+    # search finds the memory.
     written: dict[str, dict[str, Any]] = {}
     for who, facts in FACTS.items():
         for key, text in facts.items():
             written[f"{who}/{key}"] = await bot.memory.set(
-                key, text, user_id=users[who], tags=["support"]
+                key, text, user_id=users[who], tags=["support"], labels=[], wait_for_verdict=True
             )
     print(f"wrote {len(written)} facts for {users['keep']} and {users['erase']}")
 

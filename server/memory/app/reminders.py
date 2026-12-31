@@ -5,11 +5,13 @@ nothing does.
 Naming the inbox is the opt-in, so the pass runs whatever the curator's switch and a
 namespace's curator mode are: it reads the two only to tell whether the namespace's
 finding counts are meant to be stored. It calls no model. It holds, reading nothing,
-until every live replica has the migration that adds the setting and this process holds
-the revocation list. The namespaces are read in key order from the cursor the worker
+until every live replica has the migration that adds the setting and, where it starts,
+while this process's revocation list is unread or older than
+`jwt_revocation_max_stale_seconds`, the age past which a token is refused; the next
+pass tries again. The namespaces are read in key order from the cursor the worker
 supervisor stores, so a pass that was cut continues where it stopped and no replica
-keeps state. One namespace's turn runs under its lease: the two reads of the worker's own
-reminder tasks come first, and the namespace's content is read only when one of them
+keeps state. One namespace's turn runs under its lease: the two reads of the worker's
+own reminder tasks come first, and the namespace's content is read only when one of them
 leaves something to decide, only when the deployment's workers may read it, and for a
 restricted namespace only after the worker-access audit row is written.
 
@@ -34,7 +36,7 @@ from datetime import datetime
 
 from server.auth import revocation
 from server.auth.machines import fleet_at
-from server.core import org_registry
+from server.core import org_registry, pg
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.leases import LeaseBusy, cluster_lease
@@ -46,7 +48,7 @@ from server.memory.app import curator_gates, finding_counts, stewardship
 from server.memory.domain import reminders as rules
 from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
 from server.memory.store import curator as curator_store
-from server.memory.store import learnings
+from server.memory.store import learnings, pg_learnings
 from server.memory.store import reminders as store
 from server.settings import settings
 from server.tasks.app import reminders as tasks
@@ -77,6 +79,11 @@ _DRAFTS = (
 )
 
 
+async def reminder_inbox(org: str, namespace: str) -> str:
+    """The reminder inbox the namespace names; "" when it names none."""
+    return await store.reminder_inbox(org, namespace)
+
+
 async def waiting(org: str, namespace: str, now: datetime) -> dict[str, int]:
     """The counts, beyond stewardship, of what waits in the namespace, by key: the one
     place a count joins the reminder. The pending proposals and the whole days the
@@ -97,18 +104,23 @@ async def waiting(org: str, namespace: str, now: datetime) -> dict[str, int]:
     `stale_sections_oldest_days` the whole days the oldest that alarms has (one whose
     open parts are all back to the text does not), zero included.
     `document_drafts_pending` is the number of agents' document drafts waiting for a
-    person, as the worklist counts them (none at a withheld copy), zero included, and
+    person, as the worklist counts them (none at a withheld document), zero included, and
     `document_drafts_oldest_days` the whole days the oldest has waited, present when it
     has waited at least a day. The eight are read side by side. A count that cannot be
     read raises, and nothing is posted from a partial read."""
+    drafts_read = (
+        pg_learnings.quality_counts(org, [namespace], private_drafts=True)
+        if pg.enabled()
+        else learnings.quality_by_namespace(
+            _DRAFTS, {"org": org, "ns": namespace, "kinds": list(PRIVATE_CANDIDATE_KINDS)}, None
+        )
+    )
     # Nested: one gather keeps the types of at most six reads.
     (queue, reports, drafts, alert, checks, sources), stale, held = await asyncio.gather(
         asyncio.gather(
             curator_store.proposal_queue(org, namespace),
             open_report_counts(org, namespace),
-            learnings.quality_by_namespace(
-                _DRAFTS, {"org": org, "ns": namespace, "kinds": list(PRIVATE_CANDIDATE_KINDS)}, None
-            ),
+            drafts_read,
             finding_counts.alert(org, namespace, now),
             schema_checks.failing_count(org, namespace),
             copy_freshness.waiting_counts(org, namespace, now),
@@ -121,7 +133,8 @@ async def waiting(org: str, namespace: str, now: datetime) -> dict[str, int]:
         "proposals_pending": queue["pending"],
         "proposals_oldest_days": queue["oldest_days"],
         "reports_open": reports.total,
-        # One row a namespace, so at most one; none for a namespace with no draft.
+        # At most one row a namespace (and private group); none for a namespace with no
+        # draft.
         "drafts_pending": sum(int(row["pending"]) for row in drafts),
         "stale_sections": stale[0],
         "stale_sections_oldest_days": stale[1],
@@ -159,7 +172,9 @@ async def run(now: datetime | None = None) -> dict[str, int]:
     `namespaces` are the turns it took, `skipped` those it may not read or could not
     post for, `busy` those another replica's pass held, `failed` those that raised."""
     done = {"namespaces": 0, "posted": 0, "cancelled": 0, "skipped": 0, "busy": 0, "failed": 0}
-    if not revocation.loaded() or not await fleet_at(get_client(), REMINDER_MIGRATION):
+    # Unread, or older than a token check trusts: who can act cannot be told from it.
+    fresh = revocation.token_state_fresh(revocation.loaded(), revocation.snapshot_age_seconds())
+    if not fresh or not await fleet_at(get_client(), REMINDER_MIGRATION):
         return done
     refused = await org_registry.work_refused()
     if refused is None:  # a shut cell gate: nothing may be taken

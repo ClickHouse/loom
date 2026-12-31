@@ -5,7 +5,10 @@ state with no account is passed over for the same reason. An org's own sign-in
 connection provisions in its own org, for the domains it lists, and tags the account
 `sso_links.ORG_SSO_TAG`; the deployment's IdP provisions in no org with a serving
 connection. A sign-in on an org host names its org (`platform_org`): under
-`oidc_jit_org_mode=fixed` JIT provisions there only when that org is oidc_jit_org.
+`oidc_jit_org_mode=fixed` JIT provisions there only when that org is oidc_jit_org. An
+email a person of the org holds as a verified alias (`server.auth.alias_rows`) gets no
+account: an address has one holder, so a mailbox the identity provider gave someone else
+does not make a second principal at it.
 
 Under `oidc_jit_org_mode=personal` the deployment's IdP provisions only in the org a sign-in
 names (`platform_org`), never in oidc_jit_org, and only on an admission: the email owns the
@@ -28,8 +31,9 @@ from typing import TYPE_CHECKING, Any
 
 from server.auth import login
 from server.auth.directory import directory
-from server.core import leases, write_deadline
+from server.core import leases, pg, pg_grants, pg_registry, write_deadline
 from server.core.ch import get_client
+from server.core.errors import OrgNotFoundError, OrgSuspendedError
 from server.core.naming import SSO_NAMESPACE_PREFIX
 
 if TYPE_CHECKING:
@@ -40,10 +44,20 @@ log = logging.getLogger(__name__)
 
 async def registry_row(org: str, namespace: str) -> dict[str, Any] | None:
     """The registry row of `namespace`, active or not, read as of every write
-    that landed (a concurrent first sign-in may have just written it)."""
-    from server.core.ch import own_write_reads
+    that landed (a concurrent first sign-in may have just written it). A decision
+    statement: `free_name` takes a name it answers None for."""
+    from server.core.ch import decision_reads, own_write_reads
 
-    with own_write_reads():
+    if pg.enabled():
+        head = await pg_registry.row(org, namespace, ("active", "contact_email", "password_hash"))
+        if head is None:
+            return None
+        return {
+            "active": head["active"],
+            "contact_email": head["contact_email"],
+            "sso": not head["password_hash"],
+        }
+    with own_write_reads(), decision_reads():
         row = await get_client().query_one(
             """
             SELECT active, toString(contact_email) AS contact_email, password_hash = '' AS sso
@@ -59,10 +73,28 @@ async def registry_row(org: str, namespace: str) -> dict[str, Any] | None:
 async def accounts_naming(org: str, ident: str) -> list[dict[str, Any]]:
     """Every registry row in `org` whose contact is `ident`, active or not
     (deleted ones keep it; a released one has it cleared), read as of every
-    write that landed."""
-    from server.core.ch import own_write_reads
+    write that landed. A decision statement: a sign-in admits, finishes or provisions an
+    account by what it answers."""
+    from server.core.ch import decision_reads, own_write_reads
 
-    with own_write_reads():
+    if pg.enabled():
+        rows = await pg_registry.select(
+            ("namespace", "owner_email", "active", "tags", "password_hash"),
+            f"org = $1 AND {pg_registry.exactly('contact_email', '$2')}",
+            org,
+            ident,
+        )
+        return [
+            {
+                "namespace": r["namespace"],
+                "owner": r["owner_email"],
+                "active": r["active"],
+                "tags": r["tags"],
+                "sso": not r["password_hash"],
+            }
+            for r in rows
+        ]
+    with own_write_reads(), decision_reads():
         rows = await get_client().query_all(
             """
             SELECT namespace, toString(owner_email) AS owner, active, tags,
@@ -83,20 +115,33 @@ JIT_TAG = "oidc-jit"
 async def _finish_provisioning(org: str, accounts: list[dict[str, Any]]) -> None:
     """Write the owner grant of an active JIT account that never got one: its
     provisioning wrote the namespace row and failed before the grant. A grant
-    revoked or lowered since leaves a row, so it is never given back here."""
+    revoked or lowered since leaves a row, so it is never given back here. The org is
+    checked first, as for a new account (`_provision_jit`)."""
+    from server.auth import tenancy
     from server.auth.self_signup import insert_owner_grant
 
     for a in accounts:
         if a["active"] and JIT_TAG in a["tags"] and not await _ever_granted(org, a):
+            write_deadline.start()  # before the check that admits the org
+            await tenancy.ensure_held(org, None)
             log.info("oidc jit: finishing %s/%s, whose owner grant never landed", org, a["owner"])
             await insert_owner_grant(org, a["namespace"], a["owner"])
 
 
 async def _ever_granted(org: str, account: dict[str, Any]) -> bool:
-    """Whether any grant row, live, revoked or pending, names the owner."""
-    from server.core.ch import own_write_reads
+    """Whether any grant row, live, revoked or pending, names the owner. A decision
+    statement: the owner grant is written when it answers False."""
+    from server.core.ch import decision_reads, own_write_reads
 
-    with own_write_reads():
+    if pg.enabled():
+        return await pg_grants.exists(
+            "org = $1 AND namespace = $2 AND subject = $3",
+            org,
+            account["namespace"],
+            account["owner"],
+        )
+
+    with own_write_reads(), decision_reads():
         row = await get_client().query_one(
             """
             SELECT 1 AS x FROM loom.namespace_grants
@@ -142,11 +187,14 @@ async def jit_provision_for_email(
     rejects the login) when JIT is off or the email's domain isn't allowed,
     when the deployment's IdP would provision in an org with a serving connection,
     when an account of the person's there is revoked outright, when their
-    active account there does not resolve (the cross-org guard), or when no
+    active account there does not resolve (the cross-org guard), when a person
+    there holds the email as a verified alias, or when no
     free name is found, or when an org host's sign-in names an org (`platform_org`) other
     than oidc_jit_org. Under `oidc_jit_org_mode=personal`: in `platform_org` alone, and
     only on an admission (the module docstring; `hd` is the verified ID token's claim),
     except an org's own connection, which provisions in its org for anyone it admits.
+    Raises `OrgSuspendedError` or `OrgNotFoundError` for an org a call is refused in, and
+    `SignInUnavailable` for a failure a retry may fix.
     """
     from server.auth import identity_index, org_connections
     from server.auth.self_signup import CLAIM_TTL_S, email_claim
@@ -198,9 +246,14 @@ async def jit_provision_for_email(
                 platform_org=platform_org,
                 hd=hd,
             )
-    except login.SignInUnavailable:
+    except (login.SignInUnavailable, OrgSuspendedError, OrgNotFoundError):
         raise
-    except Exception as e:  # a read or write that failed or ran out of time: retryable
+    except pg.STORE_NOT_NOW as e:  # retryable, an expected outage: one line, no traceback
+        log.warning(
+            "oidc jit: sign-up of %r in %s unavailable: %s: %s", ident, org, type(e).__name__, e
+        )
+        raise login.SignInUnavailable from e
+    except Exception as e:  # anything else is unexpected: keep the traceback
         log.error("oidc jit: sign-up of %r in %s failed: %s", ident, org, e, exc_info=True)
         raise login.SignInUnavailable from e
 
@@ -211,7 +264,8 @@ async def finish_unfinished_account(email: str, *, org: str = "", platform_org: 
     of the sign-in's own connection; '' for the deployment's IdP, a no-op when its JIT is
     off, its org has a serving connection or an org host's sign-in names another org
     (`platform_org`). Under `oidc_jit_org_mode=personal` the org the sign-in names, and a
-    no-op with none. Raises `SignInUnavailable` when it cannot read."""
+    no-op with none. Raises `SignInUnavailable` when it cannot read, and `OrgSuspendedError`
+    or `OrgNotFoundError` for an org a call is refused in."""
     from server.auth import identity_index, org_connections
     from server.settings import settings as _settings
 
@@ -228,11 +282,19 @@ async def finish_unfinished_account(email: str, *, org: str = "", platform_org: 
             return
     try:
         await _finish_provisioning(org, await accounts_naming(org, ident))
-    except Exception as e:  # a read or write that failed or ran out of time: retryable
+    except (OrgSuspendedError, OrgNotFoundError):
+        raise
+    except pg.STORE_NOT_NOW as e:
+        log.warning(
+            "oidc jit: finishing %r in %s unavailable: %s: %s", ident, org, type(e).__name__, e
+        )
+        raise login.SignInUnavailable from e
+    except Exception as e:  # anything else is unexpected: keep the traceback
         log.error("oidc jit: finishing %r in %s failed: %s", ident, org, e, exc_info=True)
         raise login.SignInUnavailable from e
 
 
+@pg_registry.landing()
 async def _provision_jit(
     org: str,
     ident: str,
@@ -257,6 +319,10 @@ async def _provision_jit(
     if await refuses_new_account(org, ident, accounts):
         return None
     from server.auth import identity_index
+
+    if await held_as_alias(org, ident):
+        log.info("oidc jit: %r is a person's verified alias in %s; no new account", ident, org)
+        return None
 
     # An org's own connection already admitted the email. Personal-mode admission is for
     # the deployment IdP, whose index only routes: it must not refuse that connection.
@@ -310,6 +376,15 @@ async def _provision_jit(
     return await _resolve_as_written(ident, connection_org, platform_org)
 
 
+async def held_as_alias(org: str, ident: str) -> bool:
+    """Whether a person of `org` holds `ident` as the address of a verified alias that ties
+    them (`aliases.alias_holder`): an address with a holder gets no new account. Raises when
+    it cannot be read."""
+    from server.auth import aliases
+
+    return await aliases.alias_holder(org, ident) is not None
+
+
 async def _admission(org: str, ident: str, hd: str) -> str:
     """What lets `ident` have a new account in `org` under `personal`: `owner` (it owns the
     org, a personal org whose loom.namespaces holds no row, so a released or deleted account
@@ -332,12 +407,20 @@ async def _admission(org: str, ident: str, hd: str) -> str:
                 return "owner"
             if by_domain and "domain" in known:
                 return "domain"
-        granted = await get_client().query_one(
-            "SELECT 1 AS x FROM loom.namespace_grants FINAL WHERE org = {org:String} "
-            f"AND lower(subject) = {{ident:String}} AND {LIVE_GRANT} LIMIT 1",
-            params={"org": org, "ident": ident},
-        )
-    return "grant" if granted is not None else ""
+        if pg.enabled():
+            granted = await pg_grants.exists(
+                f"org = $1 AND lower(subject) = $2 AND {LIVE_GRANT}", org, ident
+            )
+        else:
+            granted = (
+                await get_client().query_one(
+                    "SELECT 1 AS x FROM loom.namespace_grants FINAL WHERE org = {org:String} "
+                    f"AND lower(subject) = {{ident:String}} AND {LIVE_GRANT} LIMIT 1",
+                    params={"org": org, "ident": ident},
+                )
+                is not None
+            )
+    return "grant" if granted else ""
 
 
 async def refuses_new_account(org: str, ident: str, accounts: list[dict[str, Any]]) -> bool:
@@ -353,7 +436,7 @@ async def refuses_new_account(org: str, ident: str, accounts: list[dict[str, Any
     # Any account naming the email counts, a password one too: its owner may
     # be the person offboarded. A squatter's is released (`loom claim-release`
     # clears its email), not revoked, to free the address.
-    if await _any_revoked(accounts):
+    if await _any_revoked(org, accounts):
         # Offboarded: a fresh name would be a new subject past the revoke.
         log.info("an account of %r in %s is revoked; no new SSO account", ident, org)
         return True
@@ -405,12 +488,13 @@ async def admin_row_live(org: str, namespace: str) -> bool:
         return await org_admins.is_admin(org, namespace)
 
 
-async def _any_revoked(accounts: list[dict[str, Any]]) -> bool:
-    """Whether the subject of any of `accounts` is revoked outright."""
+async def _any_revoked(org: str, accounts: list[dict[str, Any]]) -> bool:
+    """Whether the subject of any of `accounts`, `org`'s registry rows, is revoked
+    outright."""
     from server.auth.revocation import subjects_revoked
 
     subjects = {a["namespace"] for a in accounts} | {a["owner"] for a in accounts}
-    return await subjects_revoked(sorted(subjects - {""}), issued_at=int(time.time()))
+    return await subjects_revoked(sorted(subjects - {""}), issued_at=int(time.time()), org=org)
 
 
 async def _resolve_as_written(

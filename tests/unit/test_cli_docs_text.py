@@ -18,12 +18,17 @@ from tests.unit.docs_cli import ScriptedServer, Wire, docs, wiring
 KEYS = {
     "cli.refused",
     "cli.refused_field",
+    "cli.refused_row",
+    "cli.refused_row_user",
+    "cli.refused_row_session",
+    "cli.refused_more",
     "cli.usage",
     "cli.not_supported",
     "cli.no_terminal",
     "cli.declined",
     "cli.no_such_document",
     "cli.repo_unknown",
+    "cli.repo_not_named",
     "cli.repo_ambiguous",
     "cli.repo_needed",
     "cli.repo_no_address",
@@ -36,6 +41,8 @@ KEYS = {
     "cli.location",
     "cli.location_document",
     "cli.scope_usage",
+    "cli.namespace_one",
+    "cli.namespace_none",
     "cli.stale_ahead",
     "cli.stale_refresh_hint",
     "cli.stale_refresh_refused",
@@ -45,6 +52,8 @@ KEYS = {
     "cli.label.back",
     "cli.label.back_source",
     "cli.stale_by",
+    "cli.stale_by_decision",
+    "cli.stale_by_decision_undated",
     "cli.stale_confirm",
     "cli.stale_confirm_source",
     "cli.stale_confirm_decision",
@@ -90,16 +99,43 @@ KEYS = {
     "cli.confirm_commit_what.moved",
     "cli.confirm_commit_what.body",
     "cli.confirm_commit_what.returned",
+    "cli.collections.columns",
+    "cli.collections.personal",
+    "cli.collections.empty",
+    "cli.collections.next",
+    "cli.collections.hint",
+    "cli.sources.columns",
+    "cli.sources.paused",
+    "cli.sources.live",
+    "cli.sources.off",
+    "cli.sources.empty",
+    "cli.sources.hint",
     "cli.files.ls_stopped",
     "cli.files.grep_stopped",
     "cli.files.replaced",
     "cli.files.replaced_unreadable",
     "cli.files.turns_alone",
+    "cli.files.turns_one_address",
+    "cli.files.cat_orgs",
+    "cli.files.pages_alone",
+    "cli.files.stopped",
+    "cli.files.stopped_at",
+    "cli.files.cut_short",
+    "cli.files.changed",
+    "cli.files.unsupported",
+    "cli.files.fresh",
+    "cli.files.fresh_rows",
+    "cli.files.fresh_rows_cut",
+    "cli.files.fresh_unavailable",
     "cli.files.no_turns",
     "cli.files.not_discussion",
     "cli.search.live_sources",
+    "cli.search.whole_alone",
     "cli.search.where_revision",
+    "cli.search.where_created",
     "cli.search.where_from",
+    "cli.search.where_from_kind",
+    "cli.search.where_authority",
     "cli.search.where_recorded",
     "cli.search.where_key",
     "cli.search.where_page",
@@ -126,16 +162,39 @@ KEYS = {
     "cli.search.skip.building",
     "cli.search.skip.merging",
     "cli.search.skip.filtered",
+    "cli.search.skip.permission",
     "cli.search.skip.page_size",
+    "cli.search.skip.version_resolved",
     "cli.search.skip.requested",
     "cli.search.skip.unverified",
     "cli.search.skip.failed",
+    "cli.search.skip.cold",
+    "cli.search.skip.below_min_size",
     "cli.search.lexical",
     "cli.search.reranked",
     "cli.search.tie",
     "cli.search.not_searched",
     "cli.search.not_searched_more",
     "cli.search.more",
+    "cli.search.more_page",
+    "cli.search.speakers_more",
+    "cli.deleted.person",
+    "cli.deleted.moved",
+    "cli.deleted.source_retired",
+    "cli.deleted.store_retired",
+    "cli.deleted.copy_expired",
+    "cli.deleted.excluded",
+    "cli.deleted.decisions",
+    "cli.deleted.decisions_one",
+    "cli.deleted.decisions_gone",
+    "cli.deleted.note_store",
+    "cli.deleted.note_copy",
+    "cli.deleted.restore",
+    "cli.deleted.past_retention",
+    "cli.deleted.not_restorable",
+    "cli.deleted.let_in",
+    "cli.deleted.move_back",
+    "cli.deleted.more",
     "cli.hidden.counts",
     "cli.hidden.effect",
     "cli.hidden.skipped",
@@ -254,6 +313,36 @@ KEYS = {
     "cli.review.policy_apply",
     "cli.review.policy_prompt",
     "cli.review.policy_done",
+    # Drafting a document from the code index.
+    "cli.from_code.one",
+    "cli.from_code.held",
+    "cli.from_code.review",
+    "cli.from_code.publish",
+    "cli.from_code.row",
+    "cli.from_code.label.draft",
+    "cli.from_code.label.unchanged",
+    "cli.from_code.label.skipped",
+    "cli.from_code.label.edited_since_draft",
+    "cli.from_code.detail.draft",
+    "cli.from_code.detail.cost",
+    "cli.from_code.detail.index",
+    "cli.from_code.detail.skipped",
+    "cli.from_code.detail.edited",
+    "cli.from_code.stopped.author_drafts_max",
+    "cli.from_code.stopped.namespace_drafts_max",
+    "cli.from_code.stopped_then",
+    "cli.from_code.left",
+    "cli.from_code.index_left",
+    "cli.from_code.degraded.purpose_model_skipped",
+    "cli.from_code.degraded.files_truncated",
+    "cli.from_code.degraded.called_by_unread",
+    "cli.from_code.degraded.calls_into_unread",
+    "cli.from_code.degraded.tests_unread",
+    "cli.from_code.degraded.decisions_truncated",
+    "cli.from_code.degraded.protected_skipped",
+    "cli.from_code.degraded.paths_refused_skipped",
+    "cli.from_code.degraded.other",
+    "cli.from_code.not_served",
 }
 
 
@@ -279,6 +368,8 @@ REFUSED = (403, {"detail": {"code": "FORBIDDEN", "message": "needs reader on tea
 @pytest.mark.parametrize(
     ("args", "op"),
     [
+        (["collections"], "collection_list"),
+        (["sources", "--namespace", "team"], "knowledge_source_list"),
         (["ls", "--namespace", "team"], "knowledge_list"),
         (["cat", "a.md", "--namespace", "team"], "knowledge_get"),
         (["grep", "x", "--namespace", "team"], "knowledge_grep"),
@@ -303,3 +394,31 @@ def test_every_command_answers_a_refusal_through_fail(
         "",
         f"loom docs {args[0]}: needs reader on team (FORBIDDEN)\n",
     )
+
+
+def test_search_skip_words_name_every_reason_the_server_sends() -> None:
+    from server.core.vectors.index.domain import SKIP_REASONS
+
+    prefix = "cli.search.skip."
+    assert {key.removeprefix(prefix) for key in CLI_TEXT if key.startswith(prefix)} == set(
+        SKIP_REASONS
+    )
+
+
+def test_from_code_purpose_words_are_the_servers() -> None:
+    from loom.cli_docs_from_code import PURPOSE_WORDS
+
+    from server.code.domain.draft_doc import PURPOSE_WORDS as SERVER_WORDS
+
+    assert dict(PURPOSE_WORDS) == dict(SERVER_WORDS)
+
+
+def test_from_code_drafts_caps_are_the_servers() -> None:
+    from loom.cli_docs_from_code import DRAFTS_MAX
+
+    from server.knowledge.domain.drafts import AUTHOR_DRAFTS_MAX, NAMESPACE_DRAFTS_MAX
+
+    assert dict(DRAFTS_MAX) == {
+        "author_drafts_max": AUTHOR_DRAFTS_MAX,
+        "namespace_drafts_max": NAMESPACE_DRAFTS_MAX,
+    }

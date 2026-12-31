@@ -167,6 +167,93 @@ def test_a_401_makes_the_next_call_read_the_file_again(
         assert wire.bearers == ["Bearer sa-token-1", "Bearer sa-token-1", "Bearer sa-token-2"]
 
 
+def test_a_rotated_tokens_401_is_not_a_configuration_refusal(
+    token_file, monkeypatch, request, clock_epoch
+) -> None:
+    """The cached bearer's 401 after a rotation clears on the next call, so it must not be
+    answered as PROVIDER_REFUSED, which tells the caller not to resend."""
+    from server.clients._http_errors import ConfigurationRefused
+    from tests.unit.switch_state import switch_off
+
+    process_clock = ManualClock(t=0.0)
+    monkeypatch.setattr("time.monotonic", process_clock.monotonic)
+    switch_off()
+    request.getfixturevalue("clock")
+    wire = request.getfixturevalue("wire")
+    with customer.for_org("gateway-bearer-test"):
+        _chat()
+        token_file.write_text("sa-token-2")
+        wire.refused.add("Bearer sa-token-1")
+        with pytest.raises(httpx.HTTPStatusError, match="401") as raised:
+            _chat()
+        assert not isinstance(raised.value, ConfigurationRefused)
+        _chat()  # the identical call succeeds with the rotated token
+        assert wire.bearers[-1] == "Bearer sa-token-2"
+
+
+def test_a_static_keys_401_is_a_configuration_refusal(wire, monkeypatch) -> None:
+    """Outside the bearer mode the deployment holds the key: its 401 repeats until an
+    operator replaces it."""
+    from server.clients._http_errors import ConfigurationRefused, provider_refusal
+    from server.llm.openai import OpenAILLMClient
+    from tests.unit.switch_state import switch_off
+
+    switch_off()
+    monkeypatch.setattr(settings, "inference_workload_token_mode", "")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-static")
+    wire.refused.add("Bearer sk-static")
+    with customer.for_org("gateway-bearer-test"):
+        for _ in range(2):  # the next identical call is refused too
+            with pytest.raises(ConfigurationRefused) as raised:
+                asyncio.run(OpenAILLMClient(model="gpt-4o-mini").complete("s", "u"))
+    refusal = provider_refusal(raised.value)
+    assert refusal.code == "PROVIDER_REFUSED"
+    assert refusal.to_detail()["provider_status"] == 401
+    assert wire.bearers == ["Bearer sk-static"] * 2
+
+
+def test_a_clients_own_keys_401_in_the_bearer_mode_is_a_configuration_refusal(
+    token_file, wire
+) -> None:
+    """The embedder sends its own key, not the workload token: no read of the token file
+    changes what the next call presents, so the 401 is permanent."""
+    from server.clients._http_errors import ConfigurationRefused
+    from server.embedding.compatible import CompatibleEmbedder
+
+    keyed = CompatibleEmbedder(
+        model="m", dim=8, base_url="https://gateway.example/v1", api_key="static-key"
+    )
+    wire.refused.add("Bearer static-key")
+    with customer.for_org("gateway-bearer-test"):
+        for _ in range(2):
+            with pytest.raises(ConfigurationRefused, match="401"):
+                asyncio.run(keyed.embed_many(["text"]))
+    assert wire.bearers == ["Bearer static-key"] * 2
+
+
+def test_a_401_for_the_token_a_rotation_replaced_is_not_a_configuration_refusal(
+    token_file,
+) -> None:
+    """A call sent before the rotation is answered after another call read the new file:
+    its 401 is still the workload token's."""
+    from server.clients._http_errors import permanent_refusal
+
+    def refused(bearer: str) -> httpx.HTTPStatusError:
+        request = httpx.Request(
+            "POST", "https://gateway.example/v1/x", headers={"Authorization": bearer}
+        )
+        response = httpx.Response(401, request=request)
+        return httpx.HTTPStatusError("401", request=request, response=response)
+
+    assert asyncio.run(gateway.bearer("", "https://gateway.example/v1")) == "sa-token-1"
+    token_file.write_text("sa-token-2")
+    asyncio.run(gateway.answered(refused("Bearer sa-token-1").response))
+    assert asyncio.run(gateway.bearer("", "https://gateway.example/v1")) == "sa-token-2"
+    assert not permanent_refusal(refused("Bearer sa-token-1"))
+    assert not permanent_refusal(refused("Bearer sa-token-2"))
+    assert permanent_refusal(refused("Bearer static-key"))
+
+
 def test_an_unreadable_file_serves_the_token_in_hand_and_with_none_is_an_outage(
     token_file, clock
 ) -> None:
@@ -188,11 +275,12 @@ def test_a_bearer_deployment_builds_real_providers_with_no_key(token_file, monke
     from server.llm.client import provider_key_missing
     from server.observability.problems import HealthState, collect_problems
 
+    monkeypatch.setattr(settings, "embedding_model", "gemini-embedding-2")
     monkeypatch.setattr(settings, "embedding_provider", "compatible")
     monkeypatch.setattr(settings, "embedding_base_url", "https://gateway.example/v1")
     monkeypatch.setattr(settings, "embedding_dim", 8)
     monkeypatch.setattr(settings, "llm_provider", "openai")
-    assert isinstance(embedder._served("gemini-embedding-2"), CompatibleEmbedder)
+    assert isinstance(embedder._served(), CompatibleEmbedder)
     assert not provider_key_missing("openai") and not provider_key_missing("anthropic")
     codes = {p.code for p in collect_problems(settings, HealthState(env={}))}
     assert "llm_key_missing" not in codes and "embedder_key_missing" not in codes
@@ -248,3 +336,23 @@ def test_the_bearer_mode_loads_and_requires_the_gateway(monkeypatch: pytest.Monk
         monkeypatch.setenv(name, value)
     s = Settings(_env_file=None)  # type: ignore[call-arg]
     assert s.inference_workload_token_mode == "bearer" and s.gateway_required()
+
+
+def test_a_suppressed_file_warning_retries_once_on_the_next_public_read(
+    token_file, monkeypatch
+) -> None:
+    from server.core.diagnostics import private_work
+
+    process_clock = ManualClock(t=0.0)
+    monkeypatch.setattr("time.monotonic", process_clock.monotonic)
+    assert asyncio.run(gateway.bearer("", "https://gateway.example/v1")) == "sa-token-1"
+    token_file.unlink()
+    process_clock.advance(gateway._REREAD_S)
+    with private_work():
+        assert asyncio.run(gateway.bearer("", "https://gateway.example/v1")) == "sa-token-1"
+    assert gateway._file_warn_hidden
+    assert asyncio.run(gateway.bearer("", "https://gateway.example/v1")) == "sa-token-1"
+    assert not gateway._file_warn_hidden
+    gateway._file_read_at = process_clock.monotonic()
+    token_file.write_text("sa-token-2")
+    assert asyncio.run(gateway.bearer("", "https://gateway.example/v1")) == "sa-token-1"

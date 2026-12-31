@@ -7,7 +7,7 @@ import { ChoiceGroup } from "./ChoiceGroup";
 
 type Size = "s" | "m" | "l";
 
-function Harness({ onChange }: { onChange?: (v: Size) => void }) {
+function Harness({ onChange, unavailable }: { onChange?: (v: Size) => void; unavailable?: string }) {
   const [size, setSize] = useState<Size>("s");
   return (
     <ChoiceGroup
@@ -20,7 +20,7 @@ function Harness({ onChange }: { onChange?: (v: Size) => void }) {
       options={[
         { value: "s", label: "Small", hint: "Fits a laptop." },
         { value: "m", label: "Medium" },
-        { value: "l", label: "Large", hint: "Needs a desk." },
+        { value: "l", label: "Large", hint: "Needs a desk.", unavailable },
       ]}
     />
   );
@@ -58,8 +58,65 @@ describe("ChoiceGroup", () => {
     expect(onChange).toHaveBeenLastCalledWith("l");
   });
 
-  it("passes axe", async () => {
+  // Fails when an option that cannot be picked leaves the tab order, loses its reason, or
+  // can still be picked by a click. styles.css draws Click UI's disabled radio from
+  // `aria-disabled` on a radio Radix has not disabled (no `data-disabled`).
+  it("keeps an unavailable option focusable, described by its reason, and never picks it", async () => {
+    const onChange = vi.fn();
+    render(<Harness onChange={onChange} unavailable="Out of stock." />);
+    const large = screen.getByRole("radio", { name: "Large" });
+    expect(large).toHaveAttribute("aria-disabled", "true");
+    expect(large).not.toHaveAttribute("data-disabled");
+    expect(large).not.toBeDisabled();
+    expect(large).toHaveAccessibleDescription("Out of stock.");
+    expect(screen.queryByText("Needs a desk.")).toBeNull();
+    await userEvent.setup().click(large);
+    expect(large).not.toBeChecked();
+    expect(screen.getByRole("radio", { name: "Small" })).toBeChecked();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  // Fails when a description that comes with a pick (the org scope's help) remounts the
+  // radios, which drops the focus from the radio just picked.
+  it("keeps the focus on the picked radio when the pick brings a description", async () => {
+    function Described() {
+      const [size, setSize] = useState<Size>("s");
+      return (
+        <ChoiceGroup
+          label="Size"
+          value={size}
+          onChange={setSize}
+          options={[
+            { value: "s", label: "Small" },
+            { value: "l", label: "Large" },
+          ]}
+          description={size === "l" ? "Needs a desk." : undefined}
+        />
+      );
+    }
+    render(<Described />);
+    const large = screen.getByRole("radio", { name: "Large" });
+    await userEvent.setup().click(large);
+    expect(large).toHaveFocus();
+    expect(screen.getByRole("radiogroup", { name: "Size" })).toHaveAccessibleDescription("Needs a desk.");
+  });
+
+  // Fails when the group with no description draws no full-width box of its own: a parent's
+  // `space-y-*` margin then does not apply to it, and the group sits flush against what
+  // follows it.
+  it("draws the full-width box the group's own root draws when it has no description", () => {
     const { container } = render(<Harness />);
+    const box = container.firstElementChild;
+    expect(box).toContainElement(screen.getByRole("radiogroup", { name: "Size" }));
+    expect(box).toHaveClass("w-full");
+    expect(box).not.toHaveClass("contents");
+  });
+
+  it("passes axe, with an unavailable option too", async () => {
+    const { container, unmount } = render(<Harness />);
     expect(await axeViolations(container)).toEqual([]);
+    unmount();
+    const unavailable = render(<Harness unavailable="Out of stock." />);
+    expect(await axeViolations(unavailable.container)).toEqual([]);
   });
 });

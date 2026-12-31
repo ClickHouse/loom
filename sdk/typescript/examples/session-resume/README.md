@@ -11,13 +11,15 @@ LOOM_BASE_URL=… LOOM_API_KEY=… LOOM_ORG=dev LOOM_NAMESPACE=demo node index.m
 
 With `OPENAI_API_KEY` set, `ask` runs a real tool-use turn against `gpt-4o-mini` (`tools.definitions("openai")`); without it the script calls the tools itself.
 
+Without `LOOM_NAMESPACE`, the script uses `ts-session-resume` and registers it on every run, with no owner and kind `bench`. The first registration makes its caller the namespace's admin, so that caller's later runs register it again. Another caller's registration of the name is refused with `AUTH_INSUFFICIENT`, and the script goes on; any other error ends it. A namespace `LOOM_NAMESPACE` names is used as it is.
+
 ## What it shows
 
 1. `bot.session(id, { userId })` — one (user, session) scope for every op.
 2. `session.append(user, assistant)` — the turns go to the transcript (when the namespace logs conversations) and, on `close()`, to `memory.set_from_messages`, where the server extracts what is worth keeping.
 3. `session.offload(printout, { summary, blobKey })` — 4,280 bytes parked once; the one-line `pointer` goes into working memory with `session.note()` so the next turn's pack carries it.
 4. `session.resume({ query })` in a new process — `context.pack` for the scope as `system`, the transcript tail as `messages`.
-5. `bot.tools(scope).definitions("openai")` + `execute()` — the model calls `loom_ask`; the script calls `loom_fetch(pattern="FAILED")` on the parked printout.
+5. `bot.tools(scope).definitions("openai")` + `execute()` — the model calls `loom_ask`; the script calls `loom_read_parked(pattern="FAILED")` on the parked printout.
 
 ## Actual output
 
@@ -36,7 +38,7 @@ system prompt (703 chars) starts: <working_memory> ⏎ <working-memory block="sc
 gpt-4o-mini called loom_ask({"query": "What car am I driving?"}) → {"answer":"You are driving a blue Nissan Micra with plate M-AB 1234, a rental car picked up at Frankfurt airport [user_rental_car] [summary:session-resume-demo-2].","abstain":false,"cited":["summary:s
 gpt-4o-mini called loom_ask({"query": "Was there a payment problem at the rental desk?"}) → {"answer":"The memories do not record any payment problem at the rental desk. The only rental record is that the user's rental car is a blue Nissan Micra, plate M-AB 1234, picked up at Frankfurt airpo
 gpt-4o-mini → You are driving a blue Nissan Micra with the plate M-AB 1234, which you picked up at Frankfurt airport. There is no record of any payment problem at the rental desk.
-loom_fetch(pattern=FAILED) → {"content":"3: line 3: FAILED payment retry, card declined once\n6: line 3: FAILED payment retry, card declined once\n9: line 3: FAILED payment retry, card declined once","next_offset":3,"matched_line
+loom_read_parked(pattern=FAILED) → {"content":"3: line 3: FAILED payment retry, card declined once\n6: line 3: FAILED payment retry, card declined once\n9: line 3: FAILED payment retry, card declined once","next_offset":3,"matched_line
 ```
 
-Two things the run shows honestly: the model answered the second question from `loom_ask` alone ("the memories do not record a payment problem") even though the pointer to the parked printout was in its system prompt — a model decides which tool to call, and the printout's `FAILED payment retry` line was there for `loom_fetch`, as the script's own call shows. And `loom_ask` cited a session digest (`summary:session-resume-demo-2`) beside the extracted memory: the server had already summarised the flushed turns.
+Two things the run shows honestly: the model answered the second question from `loom_ask` alone ("the memories do not record a payment problem") even though the pointer to the parked printout was in its system prompt — a model decides which tool to call, and the printout's `FAILED payment retry` line was there for `loom_read_parked`, as the script's own call shows. And `loom_ask` cited a session digest (`summary:session-resume-demo-2`) beside the extracted memory: the server had already summarised the flushed turns.

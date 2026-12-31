@@ -7,7 +7,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../lib/errors";
-import type { CodeCoverage, CodeRepoSummary, CodeTextLanguage, MyNamespaceEntry } from "../api";
+import type { CodeCoverage, CodeRepoSummary, CodeTextLanguage, MyNamespaceEntry, WhoAmI } from "../api";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { invalidateShared } from "../lib/sharedReads";
@@ -38,7 +38,7 @@ const codeRecentCommits = vi.fn(async () => ({ rows: [] }));
 const listMine = vi.fn(async (..._a: unknown[]): Promise<MyNamespaceEntry[]> => []);
 const codeRefresh = vi.fn(async (..._a: unknown[]) => ({ already_running: false }));
 const listCostRollup = vi.fn(async (..._a: unknown[]) => ({ rows: [] as { ops: number; cost_usd: number }[] }));
-const sharedIndexStatus = vi.fn(async (): Promise<typeof ST> => ST);
+const codeIndexStatus = vi.fn(async (): Promise<typeof ST> => ST);
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return {
@@ -49,14 +49,15 @@ vi.mock("../api", async (importOriginal) => {
     listCostRollup: (...a: unknown[]) => listCostRollup(...a),
     listMine: (...a: unknown[]) => listMine(...a),
     codeRefresh: (...a: unknown[]) => codeRefresh(...a),
+    codeIndexStatus: () => codeIndexStatus(),
   };
 });
-vi.mock("../lib/sharedReads", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../lib/sharedReads")>();
-  return { ...actual, sharedIndexStatus: () => sharedIndexStatus() };
-});
 
-afterEach(() => cleanup());
+// The index status is shared for a minute: each test reads its own.
+afterEach(() => {
+  cleanup();
+  invalidateShared();
+});
 
 const REPO = { repo: "acme/app", branch: "main", namespace: "code-app" } as CodeRepoSummary;
 
@@ -220,7 +221,7 @@ describe("HealthTab: spend", () => {
 describe("HealthTab: compiler-tier cards", () => {
   it("dates the JVM tier by when the fast tier reached its commit, another tier by its advance", async () => {
     const tier = { commit: "abc123def456", lag: 0, updated_at: "2026-09-18 20:54:08", note: "", workers: [] };
-    sharedIndexStatus.mockResolvedValueOnce({
+    codeIndexStatus.mockResolvedValueOnce({
       ...ST,
       compiler_tiers: [
         { ...tier, producer: "clang", tool: "scip-clang", label: "C++", watermark_key: "scip_commit", primary: true },
@@ -228,7 +229,7 @@ describe("HealthTab: compiler-tier cards", () => {
           ...tier,
           producer: "jvm",
           tool: "scip-java",
-          label: "Java / Scala",
+          label: "Java / Kotlin / Scala",
           watermark_key: "scip_commit_jvm",
           primary: false,
         },
@@ -240,7 +241,9 @@ describe("HealthTab: compiler-tier cards", () => {
     render(<HealthTab id={{ org: "dev", namespace: "code-app" }} repo={REPO} />);
     const card = async (title: string) =>
       within((await screen.findByText(title)).closest(".rounded-xl") as HTMLElement);
-    expect((await card("Compiler tier · Java / Scala (scip-java) · also indexed")).getByText(/· as of /)).toBeVisible();
+    expect(
+      (await card("Compiler tier · Java / Kotlin / Scala (scip-java) · also indexed")).getByText(/· as of /),
+    ).toBeVisible();
     expect((await card("Compiler tier · C++ (scip-clang)")).getByText(/· advanced /)).toBeVisible();
   });
 });
@@ -254,7 +257,7 @@ describe("HealthTab: a failed poll", () => {
       codeRecentCommits.mockResolvedValue({ rows: [] });
       render(<HealthTab id={{ org: "dev", namespace: "code-app" }} repo={REPO} />);
       expect(await screen.findByText(/generic profile/)).toBeInTheDocument();
-      sharedIndexStatus.mockRejectedValueOnce(new Error("boom"));
+      codeIndexStatus.mockRejectedValueOnce(new Error("boom"));
       codeIndexErrors.mockRejectedValueOnce(new Error("boom"));
       codeRecentCommits.mockRejectedValueOnce(new Error("boom"));
       await act(async () => {
@@ -331,7 +334,14 @@ describe("HealthTab: Refresh now by role", () => {
   it("keeps Refresh now unavailable for an admin claim's `*` token on a restricted repository", async () => {
     seed("admin");
     useStore.setState({
-      whoami: { authenticated: true, subject: "a@example.com", org: "dev", roles: ["ADMIN"], namespaces: ["*"] },
+      whoami: {
+        authenticated: true,
+        subject: "a@example.com",
+        org: "dev",
+        roles: ["ADMIN"],
+        namespaces: ["*"],
+        reads_org: true,
+      },
       myNamespaces: [],
     });
     const restricted = { ...REPO, classification: "restricted" } as CodeRepoSummary;
@@ -351,7 +361,16 @@ describe("HealthTab: Refresh now by role", () => {
     let answer: (rows: MyNamespaceEntry[]) => void = () => undefined;
     listMine.mockReturnValueOnce(new Promise((r) => (answer = r)));
     useStore.setState({
-      whoami: { authenticated: true, subject: "a@example.com", org: "dev", roles: ["ADMIN"], namespaces: ["code-app"] },
+      // An org admin's own token that names the repository: its claim reads as admin on every
+      // namespace, so only the restricted gate asks for list_mine.
+      whoami: {
+        authenticated: true,
+        subject: "a@example.com",
+        org: "dev",
+        roles: ["ORG_ADMIN"],
+        namespaces: ["code-app"],
+        reads_org: true,
+      },
       myNamespaces: null,
     });
     const restricted = { ...REPO, classification: "restricted" } as CodeRepoSummary;
@@ -360,6 +379,63 @@ describe("HealthTab: Refresh now by role", () => {
     expect(refresh).toHaveAccessibleDescription("Your role on acme/app @ main is still loading.");
     await act(async () => answer([grant("admin")]));
     await waitFor(() => expect(refresh).not.toHaveAttribute("aria-disabled"));
+    refresh.click();
+    await waitFor(() => expect(codeRefresh).toHaveBeenCalled());
+  });
+
+  // An org or platform admin's token that names no `*`: its reach is its own, which covers
+  // no repository at the gate, and code.refresh is no op that administers access.
+  const reach = (role: string): WhoAmI => ({
+    authenticated: true,
+    subject: "a@example.com",
+    org: "dev",
+    roles: [role],
+    namespaces: [],
+    reads_org: true,
+  });
+
+  // Fails if Refresh now goes by the admin claim: it would be offered to a caller the
+  // server refuses.
+  it.each([
+    ["an org admin's own token", "ORG_ADMIN"],
+    ["a platform admin", "PLATFORM_ADMIN"],
+  ])("keeps Refresh now unavailable for %s with no grant on the repository, and sends nothing", async (_, role) => {
+    seed("admin");
+    useStore.setState({ whoami: reach(role), myNamespaces: Object.assign([], { token_roles_read: true }) });
+    render(<HealthTab id={{ org: "dev", namespace: "code-app" }} repo={REPO} />);
+    const refresh = await screen.findByRole("button", { name: "Refresh now" });
+    expect(refresh).toHaveAttribute("aria-disabled", "true");
+    expect(refresh).toHaveAccessibleDescription(
+      "Needs maintainer on acme/app @ main. A maintainer of it can grant that.",
+    );
+    refresh.click();
+    expect(codeRefresh).not.toHaveBeenCalled();
+  });
+
+  it("keeps Refresh now unavailable under that reach on a row the tab added, which answers no role", async () => {
+    seed("admin");
+    const added = { ...grant("jwt"), kind: "code" as const, added: true as const };
+    useStore.setState({ whoami: reach("ORG_ADMIN"), myNamespaces: Object.assign([added], { token_roles_read: true }) });
+    render(<HealthTab id={{ org: "dev", namespace: "code-app" }} repo={REPO} />);
+    const refresh = await screen.findByRole("button", { name: "Refresh now" });
+    expect(refresh).toHaveAccessibleDescription(
+      "Needs maintainer on acme/app @ main. A maintainer of it can grant that.",
+    );
+    refresh.click();
+    expect(codeRefresh).not.toHaveBeenCalled();
+  });
+
+  // Pins the other side: the same caller as a maintainer by grant refreshes; passes before
+  // this change.
+  it("refreshes for an org admin who is a maintainer of the repository by grant", async () => {
+    seed("admin");
+    useStore.setState({
+      whoami: reach("ORG_ADMIN"),
+      myNamespaces: Object.assign([grant("admin")], { token_roles_read: true }),
+    });
+    render(<HealthTab id={{ org: "dev", namespace: "code-app" }} repo={REPO} />);
+    const refresh = await screen.findByRole("button", { name: "Refresh now" });
+    expect(refresh).not.toHaveAttribute("aria-disabled");
     refresh.click();
     await waitFor(() => expect(codeRefresh).toHaveBeenCalled());
   });

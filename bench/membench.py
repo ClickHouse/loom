@@ -702,6 +702,7 @@ def compare_command(a: argparse.Namespace) -> int:
         a,
         _labels(rows_a),
         _labels(rows_b),
+        judge=None,
         broken_a=_broken(rows_a),
         broken_b=_broken(rows_b),
         clusters={str(r["qid"]): str(r.get("qtype", "")) for r in rows_b},

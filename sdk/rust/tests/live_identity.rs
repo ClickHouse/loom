@@ -5,6 +5,9 @@ use clickhouse_loom::{
 };
 use serde_json::{json, Value};
 
+#[path = "live_protection/mod.rs"]
+mod live_protection;
+
 #[path = "live_targets/mod.rs"]
 mod live_targets;
 
@@ -19,6 +22,8 @@ fn client(namespace: &str, agent: &str, user: &str, session: &str) -> Client {
     .user_id(user)
     .session_id(session)
     .run_id(format!("run-{agent}"))
+    .session_protection(live_protection::LiveStore::default())
+    .declare_session_protection(true)
     .build()
     .unwrap()
 }
@@ -48,7 +53,8 @@ async fn seed(namespace: &str) -> (Client, Client) {
                         .agent("forged")
                         .user_id("forged")
                         .session_id("forged")
-                        .run_id("forged"),
+                        .run_id("forged")
+                        .wait_for_verdict(true), // the search below reads it
                 )
                 .await
                 .unwrap();
@@ -188,10 +194,11 @@ async fn memory_targets_and_filters_select_stored_rows() {
 #[ignore = "requires the authenticated integration server and disposable tenant tokens"]
 async fn namespace_targets_and_org_rollups_reach_both_namespaces() {
     let bound = client("scope-bound", "bound", "bound-user", "bound-session");
+    let admin_subject = std::env::var("LOOM_RUST_LIVE_ADMIN_SUBJECT").unwrap();
     for namespace in ["scope-bound", "scope-target"] {
         bound
             .namespace_register(
-                NamespaceRegisterInput::new("sdk@example.test")
+                NamespaceRegisterInput::new(admin_subject.as_str())
                     .namespace(namespace)
                     .description(format!("description-{namespace}")),
             )
@@ -204,6 +211,10 @@ async fn namespace_targets_and_org_rollups_reach_both_namespaces() {
         .await
         .unwrap();
     assert_eq!(result.data.namespace, "scope-target");
+    assert_eq!(
+        result.data.owner_email.as_deref(),
+        Some(admin_subject.as_str())
+    );
     assert_eq!(
         result.data.description.as_deref(),
         Some("description-scope-target")
@@ -414,6 +425,8 @@ fn blocking_targets_read_and_delete_the_selected_row() {
     .api_key(std::env::var("LOOM_RUST_LIVE_ADMIN_TOKEN").unwrap())
     .user_id("bound-user")
     .session_id("bound-session")
+    .session_protection(live_protection::LiveStore::default())
+    .declare_session_protection(true)
     .build()
     .unwrap();
     let result = client
@@ -440,5 +453,17 @@ fn blocking_targets_read_and_delete_the_selected_row() {
     assert_eq!(
         runtime.block_on(call(&bound, "memory.get", json!({"memory_key": "delete"})))["value"],
         "bound delete orchid evidence"
+    );
+    // A write is a session-content call: a deployment that holds a mirror admits it only
+    // from a client that declares session protection.
+    client
+        .memory_set(MemorySetInput::new(
+            "written",
+            json!("bound written orchid evidence"),
+        ))
+        .unwrap();
+    assert_eq!(
+        runtime.block_on(call(&bound, "memory.get", json!({"memory_key": "written"})))["value"],
+        "bound written orchid evidence"
     );
 }

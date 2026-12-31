@@ -13,7 +13,7 @@ import pytest
 
 from server.knowledge.app.search import HybridSearchQuery, _common_where
 from server.knowledge.store import lexical, source_candidates
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, COPIED_CHUNKS, KeptCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -26,6 +26,10 @@ MODEL = "embed-a"
 ALPHABET: dict[str, tuple[str, str]] = {
     "tilde": ("", "git reset head~1 now"),
     "control-byte": ("", "one\x01two three"),
+    "unit-separator": ("", "left\x1fright"),
+    "del": ("", "x\x7fy z"),
+    # A word made only of bytes the text indexes split at: no index token stands for it.
+    "tildes": ("", "see ~~~ here"),
     "underscore": ("snake_case", "__init__ name_"),
     "digits": ("v2", "k8s 2024 a1b2"),
     "non-ascii": ("Über", "naïve café 東京"),
@@ -43,6 +47,11 @@ CASES: list[tuple[list[str], set[str]]] = [
     (["head~1"], {"tilde"}),
     (["one"], set()),
     (["one\x01two"], {"control-byte"}),
+    (["left"], set()),
+    (["left\x1fright"], {"unit-separator"}),
+    (["x\x7fy"], {"del"}),
+    (["~~~"], {"tildes"}),
+    (["~~~", "window"], {"tildes", "context-only", "mixed-case"}),
     (["init"], {"underscore"}),
     (["snake"], {"underscore"}),
     (["snake_case"], set()),
@@ -75,9 +84,13 @@ def _insert() -> str:
 
 
 class _Kept(KeptCH):
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, *, settings: Any = None
+    ) -> list[Any]:
         # The client names the output format itself.
-        return await super().query_all(sql.replace("FORMAT JSONEachRow", ""), params)
+        return await super().query_all(
+            sql.replace("FORMAT JSONEachRow", ""), params, settings=settings
+        )
 
 
 @pytest.fixture(scope="module")
@@ -87,8 +100,10 @@ def chunks(tmp_path_factory: pytest.TempPathFactory) -> _Kept:
         "SET enable_quantized_codec = 1",
         ddl("chunks"),
         ddl("chunk_supersessions"),
+        ddl("chunk_ivf"),
     )
     asyncio.run(kept.execute(_insert()))
+    asyncio.run(kept.execute(COPIED_CHUNKS))
     return kept
 
 
@@ -96,7 +111,7 @@ def _scope(tokens: list[str]) -> tuple[list[str], dict[str, Any]]:
     query = HybridSearchQuery(
         org="o", namespaces=("ns",), embedding_model=MODEL, query_vec=[0.1] * 3072, top_k=20
     )
-    where, params = _common_where(query)
+    where, params = asyncio.run(_common_where(query))
     return where, {**params, "toks": tokens, "idfs": [1.0] * len(tokens), "avgdl": 4.0}
 
 
@@ -108,7 +123,9 @@ def _ranked(chunks: _Kept, tokens: list[str]) -> dict[str, float]:
 def test_a_candidate_has_a_positive_count_of_a_query_token(chunks: _Kept) -> None:
     """Fails when the candidate test and the score split a chunk differently: a chunk
     whose only match is inside a word with `~` or a control byte would be a hit that
-    scores 0, and a query token that holds such a byte would find nothing."""
+    scores 0, and a query token that holds such a byte would find nothing. Fails too
+    when the ranking's token guard, on the query's tokens as the text indexes split
+    them, drops a candidate."""
     counts_sql = (
         f"WITH {lexical.WORDS} AS words SELECT source_uri, "
         "arraySum(arrayMap(tok -> countEqual(words, tok), {toks:Array(String)})) AS n "

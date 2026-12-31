@@ -20,11 +20,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from server.core import ch as core_ch
-from server.core import org_registry
+from server.core import org_registry, pg_registry
 from server.core.ch_params import fitting
+from server.core.errors import LLMDisabledError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.llm import client as llm_client
 from server.llm import customer
+from server.memory.app import labels as derivations
 from server.memory.app import profile as profile_app
 from server.memory.app.model_attribution import newest_subject
 from server.memory.domain.profile_facts import render_fold_input
@@ -40,6 +42,8 @@ from server.workers.holds import Held, hold_seconds
 from server.workers.status import record_pass
 
 log = logging.getLogger(__name__)
+
+WORKER = "profile_consolidation"
 
 # Identities (org, namespace, user_id) whose fold was held (`customer.GROUP_HOLDS`), each
 # until its hold ends: the selection leaves them out meanwhile, so the pass's slots go to
@@ -111,42 +115,45 @@ async def run_pass(
             if held
             else ""
         )
-        identities = await ch.query_all(
-            """
-            SELECT m.org AS org, m.namespace AS namespace, m.user_id AS user_id,
-                   count() AS n
-            FROM loom.memory AS m FINAL
-            INNER JOIN loom.namespaces AS n FINAL
-                    ON m.org = n.org AND m.namespace = n.namespace
-            WHERE n.active = true AND n.consolidation_enabled = true
-              AND m.tombstoned_at IS NULL
-              AND m.user_id != '-'
-              AND m.memory_type IN {types:Array(String)}
-              -- an org whose model calls are switched off waits, and takes no slot;
-              -- so does an identity whose fold is held (`held`)
-              /*off*/ /*held*/
-              AND (m.org, m.namespace, m.user_id) NOT IN (
-                  SELECT org, namespace, user_id
-                  FROM loom.memory FINAL
-                  WHERE memory_type = 'profile' AND memory_key = {label:String}
-                    AND tombstoned_at IS NULL
-                    AND updated_at > now() - toIntervalSecond({cool:UInt32})
-              )
-            GROUP BY m.org, m.namespace, m.user_id
-            HAVING n >= {minm:UInt32}
-            ORDER BY n DESC
-            LIMIT {lim:UInt32}
-            """.replace("/*off*/", waiting).replace("/*held*/", held_sql),
-            params={
-                **params,
-                "minm": int(cfg.min_memories),
-                "lim": int(max(1, cfg.max_identities_per_pass)) * _OVERFETCH,
-                "types": ["preference", "decision"],
-                "label": cfg.label,
-                "cool": int(max(0, cfg.cooldown_seconds)),
-                **({"held": held} if held else {}),
-            },
-        )
+        # An org owing a registry delivery waits for a later pass.
+        with pg_registry.skipping("m.org") as registry:
+            waiting += await registry.term(params)
+            identities = await ch.query_all(
+                """
+                SELECT m.org AS org, m.namespace AS namespace, m.user_id AS user_id,
+                       count() AS n
+                FROM loom.memory AS m FINAL
+                INNER JOIN loom.namespaces AS n FINAL
+                        ON m.org = n.org AND m.namespace = n.namespace
+                WHERE n.active = true AND n.consolidation_enabled = true
+                  AND m.tombstoned_at IS NULL
+                  AND m.user_id != '-'
+                  AND m.memory_type IN {types:Array(String)}
+                  -- an org whose model calls are switched off waits, and takes no slot;
+                  -- so does an identity whose fold is held (`held`)
+                  /*off*/ /*held*/
+                  AND (m.org, m.namespace, m.user_id) NOT IN (
+                      SELECT org, namespace, user_id
+                      FROM loom.memory FINAL
+                      WHERE memory_type = 'profile' AND memory_key = {label:String}
+                        AND tombstoned_at IS NULL
+                        AND updated_at > now() - toIntervalSecond({cool:UInt32})
+                  )
+                GROUP BY m.org, m.namespace, m.user_id
+                HAVING n >= {minm:UInt32}
+                ORDER BY n DESC
+                LIMIT {lim:UInt32}
+                """.replace("/*off*/", waiting).replace("/*held*/", held_sql),
+                params={
+                    **params,
+                    "minm": int(cfg.min_memories),
+                    "lim": int(max(1, cfg.max_identities_per_pass)) * _OVERFETCH,
+                    "types": ["preference", "decision"],
+                    "label": cfg.label,
+                    "cool": int(max(0, cfg.cooldown_seconds)),
+                    **({"held": held} if held else {}),
+                },
+            )
         await _fold(ch, identities, cfg, result, refused)
         rec.outcome = {
             "identities_scanned": result.identities_scanned,
@@ -168,7 +175,9 @@ async def _fold(
     selections until its hold ends, and the next identity read takes its place."""
     slots = max(1, cfg.max_identities_per_pass)
     for row in identities:
-        if slots <= 0:
+        # LOOM_LLM_PROVIDER=none reached mid-pass: no identity is taken for a fold no
+        # model will write.
+        if slots <= 0 or settings.llm_disabled():
             break
         if not org_registry.takes_work(str(row["org"]), refused):
             continue
@@ -182,6 +191,8 @@ async def _fold(
             _HELD.hold([key], hold_seconds(e))
         except customer.HOLDS:
             return  # a switch gone unread holds every identity: the next pass tries
+        except LLMDisabledError:
+            return  # none took effect during the fold: no failure, the next pass tries
         except Exception as e:
             slots -= 1
             result.errors += 1
@@ -206,8 +217,10 @@ async def _consolidate_identity(
         ch=ch,
     )
     # A row whose value reads as high, whatever its label, is never sent to the fold model,
-    # whose output becomes a plain profile section.
+    # whose output becomes a plain profile section. Nor is one that carries removals: the
+    # section is stored through profile.set, which stores none of them.
     rows = [r for r in rows if not value_reads_high(r.get("value"))]
+    rows = derivations.derive_from(WORKER, rows, gated=False)
     facts = render_fold_input(rows)
     if not facts:
         return False

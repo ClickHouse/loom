@@ -264,9 +264,9 @@ async def test_a_worker_that_did_not_drain_is_not_started_twice(
 
 @pytest.mark.parametrize("ttl", [24, 30, 60, 120, 600])
 def test_the_lease_timings_fit_inside_the_ttl(monkeypatch: pytest.MonkeyPatch, ttl: int) -> None:
-    """renew T/6, retried every T/12, lose T/2, drain T/6, expiry T: the
-    workers are stopped before anyone can take over, and a renewal that hangs
-    for its whole timeout still leaves a retry before the holder gives up."""
+    """renew T/6, retried every T/12, lose T/2, drain T/6, expiry T: the drain ends before
+    anyone can take over, and a renewal that hangs for its whole timeout still leaves a
+    retry before the holder gives up."""
     from server.settings import settings
 
     monkeypatch.setattr(settings, "supervisor_lease_ttl_s", ttl)
@@ -484,7 +484,7 @@ async def test_a_holder_whose_lease_is_stale_starts_no_pass(
     monkeypatch.setattr(leader, "_CURRENT", lease)
     monkeypatch.setattr(sup, "_STALE_LEASE_RECHECK_SECONDS", 0.01)
     monkeypatch.setattr(status_store, "drain", _drained)
-    monkeypatch.setattr(sup, "_begin_loop", _no_stagger)
+    monkeypatch.setattr(sup, "_begin_loop", _no_boot_wait)
     s = sup.WorkerSupervisor()
     monkeypatch.setattr(sup, "enabled_workers", lambda: [WorkerSpec("w", 3600, _pass)])
     s.start_all()
@@ -495,7 +495,7 @@ async def test_a_holder_whose_lease_is_stale_starts_no_pass(
     await s.stop_all(drain_timeout_s=1)
 
 
-async def _no_stagger(_spec: Any) -> Any:
+async def _no_boot_wait(_spec: Any) -> Any:
     from types import SimpleNamespace
 
     return 0.0, SimpleNamespace(cursor=None)
@@ -504,6 +504,26 @@ async def _no_stagger(_spec: Any) -> Any:
 def test_modes_other_than_auto_are_always_fresh() -> None:
     assert SupervisorLease("on").fresh()
     assert SupervisorLease("auto").fresh() is False  # nothing acquired yet
+
+
+def test_a_lease_not_held_is_lost_in_every_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when an `on` process whose cell gate shut, fresh whatever `held` says, counts
+    as still running the passes, or a holder whose renewals lapsed does."""
+    monkeypatch.setattr(leader, "_CURRENT", None)
+    assert not leader.lost_workers_lease()
+    for mode in ("on", "off"):
+        lease = SupervisorLease(mode)
+        monkeypatch.setattr(leader, "_CURRENT", lease)
+        assert lease.fresh() and leader.lost_workers_lease()
+        lease.held = True
+        assert not leader.lost_workers_lease()
+    lock = _Lock([True], cfg=LeaseConfig(ttl_s=30, lose_after_s=15))
+    holder = _auto(lock)
+    holder.step()
+    monkeypatch.setattr(leader, "_CURRENT", holder)
+    assert holder.held and not leader.lost_workers_lease()
+    lock.last_renew = time.monotonic() - 60
+    assert holder.held and leader.lost_workers_lease()
 
 
 async def test_a_process_that_becomes_the_leader_applies_the_retention_overrides(
@@ -546,8 +566,8 @@ async def test_a_process_that_becomes_the_leader_applies_the_retention_overrides
 
 
 async def test_shutdown_stops_the_supervisor_whatever_the_lease_says() -> None:
-    """Workers that did not drain after a lost lease still run at shutdown:
-    they are stopped first, and only then is the lease given up."""
+    """A workers pod's sharded workers still run at shutdown after a lost lease: they are
+    stopped first, and only then is the lease given up."""
     calls: list[str] = []
 
     class _Sup:
@@ -555,7 +575,7 @@ async def test_shutdown_stops_the_supervisor_whatever_the_lease_says() -> None:
             calls.append("stop")
 
     lease = _auto(_Lock([True]))
-    lease.held = False  # the lease was lost; a worker may still run
+    lease.held = False  # the lease was lost; a workers pod's sharded workers run on
     lease.release = lambda: calls.append("release")  # type: ignore[method-assign]
     await leader.shutdown(lease, _Sup())
     assert calls == ["stop", "release"]
@@ -1035,9 +1055,120 @@ def test_a_lease_read_older_than_a_live_instance_row_answers_nothing(
     assert leader.holder_live() is None
 
 
+async def test_a_loop_that_stalls_past_the_deadline_does_not_stop_the_workers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Live on image 13.1 a step of some worker held the workers' event loop for 25 s with
+    the lease healthy in Keeper: no step of the lease loop ran to renew it, `lose_after`
+    (15 s) passed, and the deadline stopped all 54 workers with the pass in flight. The
+    renewals run on a thread of their own, so a stalled loop is not an unrenewed lease."""
+    monkeypatch.setattr(leader.asyncio, "sleep", _fast_sleep)
+    lock = _Lock([True], cfg=LeaseConfig(ttl_s=30, renew_after_s=0.05, lose_after_s=0.3))
+    lease = _auto(lock)
+    lease.step()
+    events: list[str] = []
+
+    async def lost() -> None:
+        events.append("stop")
+
+    task = asyncio.create_task(keep_lease(lease, lambda: events.append("start"), lost))
+    await _real_sleep(0.05)
+    time.sleep(1.0)  # noqa: ASYNC251 — the loop is held three times longer than the lease may go unrenewed
+    await _real_sleep(0.1)  # the loop's own turn: the overdue check runs now
+    assert "stop" not in events
+    assert lease.fresh()
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_a_renewal_that_fails_still_stops_the_workers_at_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(leader.asyncio, "sleep", _fast_sleep)
+    lock = _Lock([True], cfg=LeaseConfig(ttl_s=30, renew_after_s=0.05, lose_after_s=0.3))
+    lease = _auto(lock)
+    lease.step()
+
+    def broken() -> None:
+        raise OSError("ClickHouse unreachable")
+
+    lock.renew_if_due = broken  # type: ignore[method-assign]
+    events: list[str] = []
+
+    async def lost() -> None:
+        events.append("stop")
+
+    task = asyncio.create_task(keep_lease(lease, lambda: events.append("start"), lost))
+    await _until(lambda: "stop" in events)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
 # -- under the Postgres authority: the election is a loom.leases row --------------------
 
 TTL = 30
+
+
+def test_a_keeper_supervisor_lock_renews_from_its_thread() -> None:
+    lease = _auto(_Lock([True]))
+    assert lease.renews_on_thread()
+
+
+def test_a_keeper_renewal_that_loses_the_key_clears_held_at_once() -> None:
+    lock = _Lock([True])
+    lease = _auto(lock)
+    lease.step()
+    lock.lost = True
+    lease.renew()  # the thread's call
+    assert not lease.held and lease.reason == "workers_supervisor: its key was lost"
+    # The loss is latched: a round takes no new term until the workers stopped.
+    lock.lost = False
+    lock.free[0] = True  # the key is free again
+    lease.step()
+    assert not lease.held and "the workers stop first" in lease.reason
+    lease.loss_stopped()  # the round that stops the workers has run
+    lease.step()
+    assert lease.held
+
+
+async def test_a_keeper_loss_reacquired_at_once_stops_the_workers_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The renewal thread can clear `held` between the lease loop's steps while the key
+    is already free again: the next step would take a new term and the old pass continue
+    into it with `on_lost` never called. The loss is latched until the workers stopped."""
+    lock = _Lock([True])
+    lease = _auto(lock)
+    lease.step()  # held: the lifespan started the supervisor
+    assert lease.held
+    events: list[str] = []
+    real_sleep = asyncio.sleep
+    first = True
+
+    async def sleeping(_s: float) -> None:
+        nonlocal first
+        if first:
+            first = False
+            lock.lost = True  # the key is lost during the first sleep
+            lease.renew()  # the thread's renewal clears `held`
+            lock.lost = False
+            lock.free[0] = True  # the key is free again before the sleep ends
+        await real_sleep(0.001)
+
+    monkeypatch.setattr(leader.asyncio, "sleep", sleeping)
+
+    async def lost() -> None:
+        events.append("stop")
+
+    task = asyncio.create_task(keep_lease(lease, lambda: events.append("start"), lost))
+    try:
+        # The workers stop before any new term: no start precedes the stop.
+        await _until(lambda: events[:1] == ["stop"])
+        await _until(lambda: events == ["stop", "start"])  # the next round takes the term
+        assert lease.held
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 class _Session:
@@ -1228,6 +1359,27 @@ async def test_a_second_contender_takes_the_row_only_after_expiry_with_a_larger_
     await postgres.step(second, TTL + 1)  # the first stopped renewing
     assert second.held and second.token is not None and first.token is not None
     assert second.token > first.token
+
+
+async def test_under_postgres_a_renewal_call_leaves_the_row_election_to_the_steps(
+    postgres: _Postgres,
+) -> None:
+    """The thread's `renew` does nothing for a row election: its renewal finds the row
+    gone on the loop's own step, which ends the term before any new one is taken."""
+    lease = postgres.lease()
+    await postgres.step(lease)
+    first = lease.token
+    postgres.rows.rows.clear()  # loom reconcile --restored postgres
+    await asyncio.to_thread(lease.renew)  # what the supervisor renewal thread would call
+    assert postgres.sessions == [] and postgres.pooled == ["take"]
+    assert lease.held and lease.token == first
+    assert _election(lease).held and _election(lease)._term is not None
+    assert not lease.renews_on_thread()
+    await postgres.step(lease, TTL / 6)
+    assert not lease.held and lease.token is None
+    assert lease.reason == "workers_supervisor: its row is gone; a later round takes a new term"
+    assert postgres.pooled == ["take"] and len(postgres.sessions) == 1
+    assert postgres.sessions[0].ended == "closed"
 
 
 async def test_a_renewal_that_finds_no_row_ends_the_term_and_takes_none_that_round(

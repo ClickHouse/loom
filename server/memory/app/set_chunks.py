@@ -1,9 +1,9 @@
-"""Verbatim chunks for a long `memory.set` value.
+"""Verbatim chunks for a long `memory.set` value, and a long `memory.import` item.
 
-`memory.set` embeds the first `EXCERPT_LIMIT` characters of a value's stored JSON, so the
-rest of a long value (an investigation note, an evidence dump, a report stored as one
-memory) would be findable only through that head. A searchable value whose stored JSON runs
-past the excerpt's room after its key is therefore also written to `loom.memory_chunks`
+`memory.set` embeds the first `EXCERPT_LIMIT` characters of a value's JSON, so the rest of
+a long value (an investigation note, an evidence dump, a report stored as one memory) would
+be findable only through that head. A searchable value whose stored JSON runs past the
+excerpt's room after its key is therefore also written to `loom.memory_chunks`
 in the 800/100 geometry `memory.set_from_messages` uses, with `parent_memory_key` set to
 the memory key so the search's chunk plane lifts the parent fact.
 
@@ -13,8 +13,8 @@ content_sha256)`; a key's chunks share the deterministic session id
 unchanged chunks collapse under ReplacingMergeTree, chunks that no longer
 exist are tombstoned (a replacing row with `tombstoned_at` set), new ones are
 inserted. A re-set too short to chunk, or filed `duplicate`, writes none and
-leaves the earlier chunks; search under private scope serves a chunk only for a
-row whose current value cuts it, and shared scope folds a chunk by its key.
+leaves the earlier chunks. Search serves a chunk only when the current value
+contains it. A shared search checks the promoted copy under that key.
 `memory.delete` tombstones the key's whole set.
 
 Imports only the chunker and leaf services; `server.memory.app.handlers` imports
@@ -27,14 +27,21 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
+from server.core import label_scope
 from server.core.datetimes import naive_utc_now
 from server.embedding.documents import document_vector, document_vectors
+from server.llm.embedding_route import Stored
 from server.memory.app.chunk_projection import chunk_text_with_ranges, chunk_text_with_truncation
 from server.memory.app.sensitive_passages import embed_chunks_of
-from server.memory.domain.set_chunk_session import SESSION_PREFIX, set_chunk_session_id
+from server.memory.domain.set_chunk_session import (
+    SESSION_PREFIX,
+    SetChunks,
+    set_chunk_session_id,
+)
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +54,7 @@ _MAX_CHUNKS_FALLBACK = 48
 _CHUNK_COLUMNS = (
     "agent",
     "user_id",
+    "import_user_id",
     "session_id",
     "run_id",
     "chunk_index",
@@ -62,6 +70,10 @@ _CHUNK_COLUMNS = (
     "caption",
     "source_url",
     "source_local_path",
+    # The class the row's write stored (`write_set_chunks`).
+    "source_class",
+    # The memory row's label set and removals (`label_scope.DEPENDENT_COLUMNS`).
+    *label_scope.DEPENDENT_COLUMNS,
 )
 
 
@@ -207,8 +219,11 @@ def _chunk_state_row(
             "line_end": int(r.get("line_end") or 0),
             "run_id": str(r.get("run_id") or "-"),
             "user_id": str(r.get("user_id") or "-"),
+            "import_user_id": str(r.get("import_user_id") or ""),
+            "source_class": str(r.get("source_class") or ""),
             "created_at": r.get("created_at") or stamp,
             "tombstoned_at": None if live else stamp,
+            **label_scope.carried(r, label_scope.DEPENDENT_COLUMNS),
         }
     )
     return row
@@ -267,6 +282,46 @@ async def tombstone_row_chunks_fail_open(
     )
 
 
+async def relabel_row_chunks(
+    row: Any, *, label_set_id: int, reach_removed: Sequence[str], ch: Any = None
+) -> int:
+    """Store the live chunks of the memory row `row` again with the label columns of its
+    declassified version, each over itself as `_chunk_state_row` puts one back: a chunk
+    keeps no wider label than its row. Every writer of the key shares its chunk session,
+    so only `row`'s own chunks are relabelled: its agent's, under its label before the
+    declassify, holding a passage of its value; another writer's chunk keeps its own
+    label. A failure is logged, never raised: a chunk left with the old label is served
+    to fewer readers, never more. Returns the chunks stored."""
+    from server.core.ch import get_client
+
+    client = ch or get_client()
+    try:
+        rows = await _key_chunks(
+            client,
+            org=row.org,
+            namespace=row.namespace,
+            memory_key=row.memory_key,
+            user_id=str(row.user_id or "-"),
+            strong=True,
+        )
+        own_label = label_scope.carried(row, label_scope.DEPENDENT_COLUMNS)
+        passages = passage_identities(row.value, row.memory_type)
+        relabelled = [
+            _chunk_state_row(r, org=row.org, namespace=row.namespace, live=True)
+            | {"label_set_id": label_set_id, "reach_removed": list(reach_removed)}
+            for r in rows
+            if r.get("agent") == row.agent
+            and label_scope.carried(r, label_scope.DEPENDENT_COLUMNS) == own_label
+            and (int(r.get("chunk_index") or 0), _sha_text(r.get("content_sha256"))) in passages
+        ]
+        if relabelled:
+            await _insert_chunk_states(client, relabelled)
+        return len(relabelled)
+    except Exception as e:  # noqa: BLE001 — the row's own declassified version stands
+        log.warning("chunk relabel failed for %s (non-fatal): %s", row.memory_key, e)
+        return 0
+
+
 def set_chunk_identities(
     value: Any, memory_type: str, memory_key: str, *, at_least: int = 0
 ) -> frozenset[tuple[int, str]]:
@@ -280,7 +335,7 @@ def set_chunk_identities(
 def passage_identities(value: Any, memory_type: str) -> frozenset[tuple[int, str]]:
     """The identities of every chunk row `value`'s passages can hold, whether or not the
     excerpt rule chunks it now: a delete of the value retires the chunks a build with
-    another rule wrote for it, which shared-scope search would otherwise still serve."""
+    another rule wrote for it, even if that rule no longer applies."""
     from server.memory.domain.memory_types import is_searchable_type
 
     if not is_searchable_type(memory_type):
@@ -325,23 +380,46 @@ async def restore_set_chunks(
     return len(live)
 
 
-async def _embed_chunks(embedder: Any, chunks: list[str]) -> list[list[float]]:
+async def _embed_chunks(embedder: Any, chunks: list[str], stored: Stored) -> list[list[float]]:
     """A document batch, then single-document requests if the batch fails.
 
     A chunk whose embedding fails stays unembedded, without losing the value.
     """
     try:
-        return await document_vectors(embedder, chunks)
+        return await document_vectors(embedder, chunks, path="memory", stored=stored)
     except Exception as e:  # noqa: BLE001 — recover the remaining documents independently
         log.warning("memory.set chunks: batch embed failed; falling back serial: %s", e)
     serial: list[list[float]] = []
     for i, chunk in enumerate(chunks):
         try:
-            serial.append([float(x) for x in await document_vector(embedder, chunk)])
+            vec = await document_vector(embedder, chunk, path="memory", stored=stored)
+            serial.append([float(x) for x in vec])
         except Exception as e:  # noqa: BLE001 — that chunk stays unembedded
             log.warning("memory.set chunks: embed failed for chunk %d: %s", i, e)
             serial.append([])
     return serial
+
+
+def cuts_into_chunks(value: Any, memory_type: str, memory_key: str) -> bool:
+    """Whether `write_set_chunks` writes chunks for `value`: a value of a searchable type
+    that the row's own excerpt does not hold whole."""
+    return bool(_chunked_text(value, memory_type, memory_key, None))
+
+
+def planned(row: Mapping[str, Any], value: Any) -> SetChunks:
+    """What `write_set_chunks` does with `value`, the value of the memory row `row` a write
+    stores or would store: cut into chunks unless the row is not embedded (`high`, or a
+    type search leaves out), stores a duplicate (its canonical answers for it) or the
+    excerpt holds the value whole; clipped when the chunk cap leaves out its tail."""
+    from server.memory.domain.memory_types import is_embedded
+
+    memory_type = str(row.get("memory_type") or "")
+    if row.get("status") == "duplicate" or not is_embedded(
+        memory_type, str(row.get("sensitivity") or "")
+    ):
+        return SetChunks()
+    chunks, truncated = plan_set_chunks(value, memory_type, str(row.get("memory_key") or ""))
+    return SetChunks(chunked=bool(chunks), clipped=truncated > 0)
 
 
 def plan_set_chunks(
@@ -376,9 +454,11 @@ def _chunked_text(value: Any, memory_type: str, memory_key: str, limit: int | No
         limit = EXCERPT_LIMIT
     if not is_searchable_type(memory_type):
         return ""
-    # The excerpt is cut from the stored JSON, where a non-ASCII character takes six (a
-    # short Cyrillic or CJK text already runs past it), and keeps room for the key suffix
-    # `build_excerpt` adds.
+    # Measured on the stored JSON, where a non-ASCII character takes six: never shorter
+    # than the text the excerpt is cut from (`build_excerpt` reads those escapes back), so
+    # every value the excerpt clips is chunked, and a value's chunk identities, which
+    # search checks a chunk against, do not depend on its excerpt. The excerpt keeps room
+    # for the key suffix `build_excerpt` adds.
     if memory_key and not is_import_key(memory_key):
         limit -= len(f" (#{memory_key})")
     embedded = procedural_text_source(memory_type, value) or json.dumps(value)
@@ -392,6 +472,7 @@ def _chunk_sha(chunk: str) -> str:
 async def write_set_chunks(
     input: Any,
     *,
+    head: Mapping[str, Any],
     memory_type: str | None = None,
     limit: int | None = None,
     ch: Any = None,
@@ -399,10 +480,12 @@ async def write_set_chunks(
 ) -> int:
     """Write the verbatim chunks of a long memory.set value; the number of
     chunk rows written (0 when the value is short, the type is not
-    searchable, or the setting is off).
+    searchable, or the setting is off). Each chunk carries the label set,
+    removals and source class of `head`, the memory row the write committed (the
+    defaults for a row without them).
 
     Called AFTER the fact row and its embedding are committed (on ClickHouse, inserted;
-    under Postgres a write answering at its commit may still be in its flush): the chunks
+    under Postgres a write answering at its commit may not be published yet): the chunks
     are a second way to find the row, never a condition of writing it. The text
     chunked is the human text of the value (`human_text`), not the JSON the
     row stores, so a chunk reads like the passage it came from.
@@ -444,13 +527,19 @@ async def write_set_chunks(
         embedder = get_embedder()
 
     # A chunk that reads as high is held whatever its row's label: the chunk read path and the
-    # provider rebuild decide by the text too.
+    # provider rebuild decide by the text too. The chunks are stored where `input` names,
+    # under the removals of `head`'s label.
+    stored = Stored(input.org, input.namespace, head.get("reach_removed") or ())
     embedded = await embed_chunks_of(
-        text, ranges, [c for c, _, _ in chunks], lambda texts: _embed_chunks(embedder, texts)
+        text,
+        ranges,
+        [c for c, _, _ in chunks],
+        lambda texts: _embed_chunks(embedder, texts, stored),
     )
     session_id = set_chunk_session_id(input.memory_key)
     run_id = str(getattr(input, "run_id", "") or "-")
     now = naive_utc_now()
+    label = label_scope.carried(head, label_scope.DEPENDENT_COLUMNS)
     rows: list[dict[str, Any]] = []
     for i, ((chunk, line_start, line_end), e) in enumerate(zip(chunks, embedded, strict=True)):
         if not e.written:
@@ -473,8 +562,10 @@ async def write_set_chunks(
                 "line_start": int(line_start),
                 "line_end": int(line_end),
                 "source_url": session_id,
+                "source_class": str(head.get("source_class") or ""),
                 "created_at": now,
                 "tombstoned_at": None,
+                **label,
             }
         )
     # The previous value's chunks that this value does not re-assert go
@@ -526,12 +617,14 @@ def _sequential() -> str:
 
 
 async def _head_still_embedded(input: Any, *, ch: Any) -> bool:
-    """The key's live head, read strongly, is a row search may serve."""
+    """The key's live head, read strongly, is a row search may serve: read whatever the
+    caller's label scope leaves out, since the write may have gone above a head its caller
+    cannot read."""
     import server.memory.store as memory_repo
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.domain.memory_types import is_embedded
 
-    head = await memory_repo.get_by_key(
+    head = await memory_repo.get_by_key_for_write(
         memory_repo.Identity(
             org=input.org,
             namespace=input.namespace,
@@ -551,6 +644,7 @@ async def _head_still_embedded(input: Any, *, ch: Any) -> bool:
 async def write_set_chunks_fail_open(
     input: Any,
     *,
+    head: Mapping[str, Any],
     memory_type: str | None = None,
     limit: int | None = None,
     ch: Any = None,
@@ -561,7 +655,7 @@ async def write_set_chunks_fail_open(
     `chunks_written=0`, never an error."""
     try:
         return await write_set_chunks(
-            input, memory_type=memory_type, limit=limit, ch=ch, embedder=embedder
+            input, head=head, memory_type=memory_type, limit=limit, ch=ch, embedder=embedder
         )
     except Exception as e:  # noqa: BLE001 — the fact row is written
         log.warning(

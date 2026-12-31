@@ -7,6 +7,8 @@ seo:
 
 # Best memory for Cursor
 
+_Updated December 28, 2026 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
+
 This page is ClickHouse Loom's own documentation. ClickHouse makes ClickHouse Loom. It says when ClickHouse Loom is the memory to give Cursor, when another tool fits, and how to connect Cursor to a Loom server.
 
 ## Short answer
@@ -38,10 +40,10 @@ The [comparison hub](compare-coding-agent-memory.md) is the full matrix.
 
 You need a reachable Loom server ([quickstart](../getting-started/quickstart.md)). Pick the path that matches the server.
 
-A single-user server on this machine needs no token. [Add Loom to Cursor](https://cursor.com/en/install-mcp?name=loom&config=eyJ1cmwiOiJodHRwOi8vbG9jYWxob3N0Ojc3NzcvbWNwP3Rvb2xzZXQ9Y29kaW5nIn0%3D) writes this entry:
+A single-user server on this machine needs no token. [Add Loom to Cursor](https://cursor.com/en/install-mcp?name=loom&config=eyJ1cmwiOiJodHRwOi8vbG9jYWxob3N0Ojc3NzcvbWNwP3Rvb2xzZXQ9Y29kaW5nJnNjaGVtYV9wcm9maWxlPWNvbXBhY3QifQ%3D%3D) writes this entry:
 
 ```json
-{ "url": "http://localhost:7777/mcp?toolset=coding" }
+{ "url": "http://localhost:7777/mcp?toolset=coding&schema_profile=compact" }
 ```
 
 On a Teams or Enterprise plan, a team admin can import the plugin for a server with `LOOM_OAUTH_ENABLED=true`. The MCP URL is `https://<your server>/mcp`, and each person signs in in the browser. The plugin has no hooks. [Plugin](../features/integrations/cursor.md#plugin).
@@ -64,6 +66,7 @@ Stay with claude-mem when one person wants notes from tool calls on that machine
 {
   "@context": "https://schema.org",
   "@type": "FAQPage",
+  "dateModified": "2026-12-28",
   "mainEntity": [
     {
       "@type": "Question",

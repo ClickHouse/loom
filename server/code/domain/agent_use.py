@@ -14,7 +14,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
@@ -28,6 +28,7 @@ from server.code.domain.clients import (
 )
 from server.code.domain.hook_events import FOLLOWS
 from server.code.domain.units import TOKENIZER_NOTE
+from server.core.content_tag import CONTENT
 
 NOTE_CODES: tuple[str, ...] = (
     "no_hook_events",
@@ -148,7 +149,7 @@ class TopPath(BaseModel):
     """An answered path agents re-ran or worked around; never a restricted namespace's."""
 
     namespace: str
-    path: str
+    path: Annotated[str, CONTENT]
     answers: int
     re_ran: int
     worked_around: int
@@ -262,6 +263,31 @@ class SessionActivity:
     re_ran: int  # follow-up events: an answer's call run again
     worked_around: int  # follow-up events: an answer's path read another way
     mcp_calls: int
+
+
+# A place in the session list's order: the last activity, then the session id.
+type Position = tuple[datetime, str]
+
+
+def position(session: SessionActivity) -> Position:
+    return session.last_ts, session.session_id
+
+
+def merge_sessions(
+    code: Sequence[SessionActivity],
+    memory: Sequence[SessionActivity],
+    read_to: Position | None,
+    limit: int,
+) -> tuple[list[SessionActivity], Position | None]:
+    """One page of the sessions with code rows and those with none, latest activity first,
+    and the position the next page goes on from; None at the end. `read_to` is where the
+    reading of `memory` stopped short: the sessions of `code` past it wait for the next page,
+    which may find one that comes before them."""
+    rows = sorted((*code, *memory), key=position, reverse=True)
+    if read_to is not None:
+        rows = [row for row in rows if position(row) >= read_to]
+    page = rows[:limit]
+    return page, position(page[-1]) if len(rows) > limit else read_to
 
 
 def is_checked(decision: str, reason: str) -> bool:

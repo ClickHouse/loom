@@ -8,19 +8,22 @@ from __future__ import annotations
 
 import logging
 
+from server.core.errors import AuthInsufficientError, BackendUnavailableError
+
 log = logging.getLogger(__name__)
 
 # Service accounts a creator chain may climb before it is treated as unresolved.
 _MAX_CREATOR_HOPS = 8  # not a setting: a bound on a registry walk, not a deployment's capacity
 
 
-def token_person() -> tuple[str, str]:
-    """(person, end user): the person the token stands for. The end user of an end-user
-    token; else the token's `creator` claim, the person at the root of a delegated token
-    or service account, so the tokens a person mints for themselves count once; else the
-    token's subject. ('', '') without a token."""
+def token_person(org: str) -> tuple[str, str]:
+    """(person, end user): the person the token stands for in `org`. The end user of an
+    end-user token; else the token's `creator` claim, the person at the root of a delegated
+    token or service account, so the tokens a person mints for themselves count once; else
+    the token's subject as it is in `org` (`subject_in`: an operator in another org is
+    `platform:<subject>` there). ('', '') without a token."""
     from server.auth.context import current_auth
-    from server.core.principals import USER, principal_id
+    from server.core.principals import USER, principal_id, subject_in
 
     auth = current_auth()
     if auth is None:
@@ -28,8 +31,7 @@ def token_person() -> tuple[str, str]:
     end_user = principal_id(auth.subject, USER)
     if end_user:
         return end_user, end_user
-    root = auth.creator or auth.subject
-    return root or "", ""
+    return auth.creator or subject_in(auth, org), ""
 
 
 class PersonUnresolved(Exception):
@@ -38,6 +40,17 @@ class PersonUnresolved(Exception):
     def __init__(self, message: str, *, tied: bool = False) -> None:
         super().__init__(message)
         self.tied = tied
+
+    def refusal(self, needs: str) -> AuthInsufficientError | BackendUnavailableError:
+        """The refusal of a write that `needs` one person (a knowledge report, a
+        correction, an answer's label): 403 with no reason when the directory ties the
+        token to two accounts, which names none of an access check's causes, and a
+        retryable 503 when it could not be read."""
+        if self.tied:
+            return AuthInsufficientError(
+                f"the directory ties the token to two accounts; {needs} needs one person"
+            )
+        return BackendUnavailableError("the directory could not be read; retry")
 
 
 async def one_person(org: str, subject: str) -> str:
@@ -54,9 +67,13 @@ async def one_person(org: str, subject: str) -> str:
 async def folded_person(org: str, subject: str) -> str:
     """`one_person`, raising `PersonUnresolved` where the service-account registry or the
     directory fails, or the directory ties the subject to two accounts. '' only when no
-    person stands behind the subject."""
+    person stands behind the subject. An operator's `platform:` spelling is read from no
+    directory: no account takes it, so it is one person's as it is."""
     from server.auth.aliases import login_handle
+    from server.core.principals import is_platform
 
+    if is_platform(subject):
+        return subject.lower()
     subject = await _registered_creator(org, subject)
     if not subject:
         return ""

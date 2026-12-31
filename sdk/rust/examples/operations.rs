@@ -46,11 +46,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut memory_created = false;
     let mut knowledge_attempted = false;
     let outcome: Result<(), Box<dyn Error>> = async {
+        // An empty `labels` declares content from outside Loom, which a bot's write that
+        // read nothing must do.
         let saved = client
             .set_with_options(
                 SetRequest::new(&key, value.as_str())
                     .memory_type("semantic")
-                    .ttl_seconds(300),
+                    .ttl_seconds(300)
+                    .labels(Vec::<String>::new())
+                    .wait_for_verdict(true), // answers once a search finds the memory
                 CallOptions::default().request_id("example-save"),
             )
             .await?;
@@ -93,7 +97,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
             "knowledge add: doc={} chunks={}",
             doc.doc_id, doc.chunks_created
         );
-        let fetched = client.knowledge_get(KnowledgeGetInput::new(&uri)).await?;
+        let fetched = client
+            .knowledge_get(KnowledgeGetInput::new().source_uri(&uri))
+            .await?;
         if !fetched.found || fetched.content.as_deref() != Some(value.as_str()) {
             return Err("knowledge read did not match the write".into());
         }

@@ -9,7 +9,6 @@ import pytest
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX
 from server.auth.jwt import AuthInfo
 from server.core.errors import (
-    AuthInsufficientError,
     BackendUnavailableError,
     SessionProtectionRequiredError,
     ValidationError,
@@ -215,7 +214,7 @@ async def test_no_routes_is_unavailable_only_after_the_administrator_check(monke
     "error",
     [
         SessionProtectionRequiredError(),
-        AuthInsufficientError("a personal signed-in identity is required"),
+        approval.connected_accounts.no_own_session(),
         approval.connected_accounts.unavailable(),
         approval.connected_accounts.OwnerUnavailable(),
     ],

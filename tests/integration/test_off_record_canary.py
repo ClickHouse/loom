@@ -30,6 +30,10 @@ import pytest
 from tests.integration._eventually import eventually, wait_until
 from tests.integration._resources import ch_client_from_env, ch_target, unique_org
 
+# Its clients declare no session protection: it needs a deployment without the mirror
+# latch, and runs before any mirror is made (`_session_protection`).
+pytestmark = pytest.mark.undeclared
+
 ROOT = Path(__file__).resolve().parents[2]
 DRIVER = ROOT / "integrations/claude-code-plugin/tests/e2e/off-record-canary.mjs"
 OFF_GOAL = "(off the record)"

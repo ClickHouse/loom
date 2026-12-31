@@ -8,6 +8,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.core.seal import SEALED
+from server.knowledge.domain.sealed_documents import LISTED
+from server.knowledge.store import document_text
 from server.knowledge.store import source_documents as store
 from tests.unit.ch_fake import RecordingCH
 
@@ -68,26 +71,43 @@ async def test_missing_clickhouse_projection_never_fetches_full_content(world, m
     assert len(ch.calls) == 1
 
 
-@pytest.mark.parametrize("preview", [b"Preview", "é".encode() * 109 + b"a\xc3", b"a\x00b"])
-async def test_postgres_projects_only_bounded_preview_and_preserves_other_fields(
-    world, monkeypatch, preview
+@pytest.mark.parametrize("owed", [True, False])
+async def test_postgres_lists_the_heads_fields_and_the_text_of_its_version(
+    world, monkeypatch, owed
 ):
+    """The head's list fields, which hold no text, then the description, the preview and the
+    hidden spans of the admitted version from `document_text.text_at`, with whether its
+    delivery is owed."""
     row, ch = world
     monkeypatch.setattr(store.pg, "enabled", lambda: True)
-    saved = {k: v for k, v in row.items() if k != "content_preview"}
+    saved = {k: v for k, v in row.items() if k not in ("content_preview", "description")}
     saved["ingested_at"] = row["ingested_at"].isoformat()
     saved["title"] = {"$loom_base64": base64.b64encode(b"a\x00b").decode()}
-    fetch = AsyncMock(return_value={"row": saved, "preview": base64.b64encode(preview).decode()})
+    fetch = AsyncMock(return_value={"row": saved, "owed": owed})
     monkeypatch.setattr(store.pg, "fetchrow", fetch)
+    asked = []
+
+    async def text_at(org, namespace, at, *, columns, ch=None):
+        asked.append((at, set(columns)))
+        text = {"description": "Description", "content_preview": "Preview", "hidden_json": ""}
+        text |= {"hidden_visible": [], "hidden_reviewed": []}
+        return {row["source_uri"]: text}
+
+    monkeypatch.setattr(document_text, "text_at", text_at)
     result = await store.list_projection("acme", row["namespace"], row["source_uri"], 11, 0)
-    assert result["content_preview"] == preview.decode("utf-8", "replace")
+    assert result["content_preview"] == "Preview" and result["description"] == "Description"
     assert result["title"] == "a\x00b" and result["ingested_at"] == row["ingested_at"]
+    assert "content" not in result
+    texts = {"description", "content_preview", "hidden_json", "hidden_visible", "hidden_reviewed"}
+    assert asked == [({row["source_uri"]: (11, owed)}, texts)]
     sql, *args = fetch.await_args.args
     assert args == ["acme", row["namespace"], row["source_uri"], "11", 0, "0"]
     assert "NOT h.deleted" in sql and "h.row ->> 'version' = $4" in sql
     assert "h.revision = $5" in sql and "h.row ->> 'revision' = $6" in sql
     assert "h.row FROM" not in sql and "SELECT h.row," not in sql
-    assert "for 220" in sql and "$loom_base64" in sql
+    # A head holds no text: the statement names none of its keys.
+    for key in ("content", "description", LISTED, SEALED):
+        assert f"'{key}'" not in sql
     assert not ch.calls
 
 

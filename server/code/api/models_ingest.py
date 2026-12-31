@@ -11,6 +11,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 from server.code.api.models_common import _CodeIdentity, _git_sha
+from server.operations.reply_shape import ReplyResume
 
 # ============================================================
 # code.refresh (CI merge trigger)
@@ -31,9 +32,9 @@ class CodeRefreshInput(_CodeIdentity):
     # memories linked to the namespace's code unless another pass is checking them or the
     # recheck fails; default fire-and-forget returns immediately.
     wait: bool = False
-    # With `wait`: seconds to wait for the pass (10..900), and in Postgres mode first for a pass
-    # that holds the namespace's lease; the call fails when they outlast it, and a link recheck
-    # that outlasts it is left to the link worker.
+    # With `wait`: seconds to wait for the pass (10..900), and first for the namespace's
+    # lease, whoever holds it; the call fails when they outlast it, and a link recheck that
+    # outlasts it is left to the link worker.
     wait_timeout_seconds: int = Field(default=300, ge=10, le=900)
 
 
@@ -102,7 +103,7 @@ class CodeScipIngestOutput(BaseModel):
     complete: bool
 
 
-class CodeScipStatusInput(_CodeIdentity):
+class CodeScipStatusInput(_CodeIdentity, ReplyResume):
     # The UUID the parts were uploaded under.
     batch_id: str
 

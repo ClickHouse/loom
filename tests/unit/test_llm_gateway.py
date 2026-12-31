@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -90,6 +91,27 @@ def test_it_is_renewed_before_its_end_and_the_old_one_serves_while_the_gateway_i
     gw.down = True
     with pytest.raises(gateway.GatewayUnavailable):
         asyncio.run(gateway.bearer("", _GW))
+
+
+def test_a_suppressed_exchange_warning_retries_once_on_the_next_public_read(
+    gw: _Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core.diagnostics import private_work
+
+    now = [1000.0]
+    monkeypatch.setattr(gateway.time, "time", lambda: now[0])
+    assert asyncio.run(gateway.bearer("", _GW)) == "gw-1"
+    now[0] += 601
+    gw.down = True
+    with private_work():
+        assert asyncio.run(gateway.bearer("", _GW)) == "gw-1"
+    assert gateway._token_warn_hidden
+    assert len(gw.sent) == 2
+    assert asyncio.run(gateway.bearer("", _GW)) == "gw-1"
+    assert not gateway._token_warn_hidden
+    assert len(gw.sent) == 3
+    assert asyncio.run(gateway.bearer("", _GW)) == "gw-1"
+    assert len(gw.sent) == 3
 
 
 def test_an_unreadable_workload_token_is_an_outage_not_a_crash(
@@ -218,6 +240,38 @@ def test_a_gateway_that_refuses_is_asked_again_only_after_a_pause(
     now[0] += 31
     gw.down = False
     assert asyncio.run(gateway.bearer("", _GW)) == "gw-2"
+
+
+@pytest.mark.parametrize(
+    ("header", "seconds"),
+    [
+        (b"7", 7.0),
+        (b"\xb2", gateway._WAIT_S),  # a digit `float` refuses
+        (b"9" * 5000, gateway._WAIT_MAX_S),
+        (b"soon", gateway._WAIT_S),
+    ],
+    ids=["seconds", "superscript", "long", "words"],
+)
+def test_a_refusals_wait_is_read_from_ascii_digits(header: bytes, seconds: float) -> None:
+    """Fails when a Retry-After in digits outside ASCII raises out of the exchange: it is
+    no usable wait, so the common default stands; one of any length is the longest wait."""
+    response = httpx.Response(429, headers=[(b"retry-after", header)])
+    assert gateway._retry_after(response) == seconds
+
+
+@pytest.mark.parametrize(
+    "date",
+    [
+        "Mon, 01 Jan 2024 00:00:00 +99999999999999999999",
+        "Mon, 01 Jan 999999999999999999999 00:00:00 GMT",
+    ],
+    ids=["zone offset", "year"],
+)
+def test_a_refusals_date_too_large_for_a_datetime_is_no_usable_wait(date: str) -> None:
+    """Fails when a Retry-After date whose zone offset or year no datetime holds raises
+    out of the exchange: the common default stands."""
+    response = httpx.Response(429, headers={"retry-after": date})
+    assert gateway._retry_after(response) == gateway._WAIT_S
 
 
 def test_a_token_that_is_already_spent_counts_as_no_token(gw: _Gateway) -> None:
@@ -413,6 +467,22 @@ def test_a_log_once_logs_each_key_once_up_to_its_cap() -> None:
     assert not full.first(("acme", "ns-0"))
 
 
+def test_a_log_once_given_a_day_keeps_its_room_for_that_day() -> None:
+    """Fails when a key is logged twice on one day or not again on the next, when the keys
+    of earlier days count against a later day's room (a warning logged once a day then
+    stops once a process has logged a thousand keys), or when a day before the latest one
+    drops the latest day's keys."""
+    one, next_day = date(2026, 3, 1), date(2026, 3, 2)
+    once = LogOnce()
+    assert once.first("a", one) and not once.first("a", one)
+    assert once.first("a", next_day) and not once.first("a", next_day)
+    assert not once.first("a", one)  # an earlier day is read as the latest: nothing dropped
+    full = LogOnce()
+    assert all(full.first(("acme", f"ns-{i}"), one) for i in range(1000))
+    assert not full.first("new", one)  # that day's room is used
+    assert full.first("new", next_day) and not full.first("new", next_day)
+
+
 _AT_GATEWAY = {
     "LOOM_OPENAI_BASE_URL": "https://gateway.example/v1",
     "LOOM_ANTHROPIC_BASE_URL": "https://gateway.example",
@@ -477,12 +547,13 @@ def wire(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
 def test_with_the_gateway_required_no_redirect_takes_a_call_off_its_hosts(
     required: None, wire: list[str]
 ) -> None:
-    async def follow() -> None:
-        await _http.get_model_client().post("https://gateway.example/v1/moved", json={})
+    async def send() -> httpx.Response:
+        return await _http.get_model_client().post("https://gateway.example/v1/moved", json={})
 
-    with pytest.raises(GatewayRequiredError):
-        asyncio.run(follow())
-    assert wire == ["https://gateway.example/v1/moved"]  # the other host's hop never left
+    answer = asyncio.run(send())
+    # The redirect to a host the gateway does not list is the answer: no request left for it.
+    assert answer.status_code == 307 and answer.next_request is None
+    assert wire == ["https://gateway.example/v1/moved"]
 
 
 def test_only_the_model_client_refuses_a_host_off_the_gateway(
@@ -580,7 +651,9 @@ def test_no_rerank_or_classify_endpoint_posts_off_the_gateways_hosts(
     candidates = [RerankCandidate("k", "ns", "text", "observation", 0.5)]
     for endpoint in ("direct", "builtin:cohere"):
         out = asyncio.run(
-            rerank.rerank(endpoint=endpoint, prompt_template="", query="q", candidates=candidates)
+            rerank.rerank(
+                endpoint=endpoint, prompt_template="", query="q", candidates=candidates, org="o"
+            )
         )
         assert out == candidates  # fails open, in input order
     for url in _OFF:
@@ -860,6 +933,7 @@ _HOST_LISTS = (
     "LOOM_INFERENCE_GATEWAY_HOSTS",
     "LOOM_MEMORY_CLASSIFY_PRIVATE_HOSTS",
     "LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS",
+    "LOOM_CODE_EGRESS_PRIVATE_HOSTS",
 )
 
 
@@ -883,8 +957,10 @@ def test_a_private_host_list_loads_names_and_address_literals(
     listed = "Box.Local., bücher.local, my_classifier, 127.0.0.1, ::1"
     monkeypatch.setenv("LOOM_MEMORY_CLASSIFY_PRIVATE_HOSTS", listed)
     monkeypatch.setenv("LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS", listed)
+    monkeypatch.setenv("LOOM_CODE_EGRESS_PRIVATE_HOSTS", listed)
     loaded = Settings(_env_file=None)  # type: ignore[call-arg]
     spelled = {"box.local", "xn--bcher-kva.local", "my_classifier", "127.0.0.1", "::1"}
+    assert loaded.code_egress_private_host_set() == spelled
     assert loaded.memory_classify_private_host_set() == spelled
     assert loaded.memory_webhook_private_host_set() == spelled
 
@@ -921,6 +997,26 @@ def test_an_exchange_needs_its_token_endpoint_at_the_gateways_hosts(
         ValueError, match="does not list idp.example, the host of LOOM_INFERENCE_TOKEN_URL"
     ):
         Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+def test_a_refusal_without_hosts_names_the_setting_and_not_the_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`/v1/health` words a refused saved configuration for a caller who is not a platform
+    admin as `gateway_refusal(hosts=False)` does: the setting, and not the host found."""
+    for name, value in {**_AT_GATEWAY, "LOOM_INFERENCE_GATEWAY_REQUIRED": "true"}.items():
+        monkeypatch.setenv(name, value)
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+    saved = {"embedding_provider": "compatible", "embedding_base_url": "https://mirror.example/v1"}
+    named = s.gateway_refusal(saved)
+    assert named.endswith("at a host in LOOM_INFERENCE_GATEWAY_HOSTS, not mirror.example")
+    assert s.gateway_refusal(saved, hosts=False) == named.removesuffix(", not mirror.example")
+    s.inference_token_url = "https://idp.example/oauth/token"
+    assert "does not list idp.example, the host of" in s.gateway_refusal()
+    assert s.gateway_refusal(hosts=False) == (
+        "LOOM_INFERENCE_GATEWAY_HOSTS does not list the host of LOOM_INFERENCE_TOKEN_URL: "
+        "the token exchange goes to the gateway too"
+    )
 
 
 def test_an_exchange_requires_the_gateway_and_refuses_the_gemini_embedder(

@@ -88,6 +88,7 @@ def _held_entry(key: str, value: Any, *, state: str = "missing", revision: int =
         "passed": passed,
         "failed": 0,
         "unavailable": 0,
+        "drifted": 0,
         "content_sha256": sha256_value(value),
     }
 
@@ -448,8 +449,9 @@ async def test_the_promotion_budgets_hold_with_and_without_a_required_suite(
     control_plane_url: str, connected: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the suite check takes a promotion past the budget of memory.promote,
-    reads the suites more than once, reads result sets for a target key no required
-    suite covers, or reads the shared row for a promotion the suites pass."""
+    reads the suites more than once, or more than twice for a covered target key,
+    reads result sets for a target key no required suite covers, or reads the shared
+    row for a promotion the suites pass."""
     rounds = 5
     budget = OP_BUDGETS_P99_MS["memory.promote"] * settings.latency_budget_multiplier
     tag = f"suite-shared-{uuid.uuid4().hex}"
@@ -498,11 +500,12 @@ async def test_the_promotion_budgets_hold_with_and_without_a_required_suite(
         f"passing results (budget {budget:.0f} ms); statements a promotion adds: "
         f"{none_read}, {free_read}, {held_read}"
     )
-    # One selections statement; result sets only for a covered target key; the shared
-    # row of the target key is not read for a promotion the suites pass.
+    # One selections statement, and one more for the covering revision's pins; result
+    # sets only for a covered target key; the shared row of the target key is not read
+    # for a promotion the suites pass.
     assert (none_read["suites"], none_read["results"]) == (1, 0)
     assert (free_read["suites"], free_read["results"]) == (1, 0)
-    assert (held_read["suites"], held_read["results"]) == (1, 1)
+    assert (held_read["suites"], held_read["results"]) == (2, 1)
     assert (stub_read["suites"], stub_read["results"]) == (0, 0)
     assert [r["shared"] for r in (stub_read, none_read, free_read, held_read)] == [0, 0, 0, 0]
     stub = statistics.median(stub_ms)
@@ -566,13 +569,23 @@ async def test_an_approval_retried_after_results_writes_once(queue: _Queue, conn
     assert await _shared(connected, queue, DEFINITION_KEY) == DEFINITION
     assert await _shared_vectors(connected, queue) == [DEFINITION_KEY]
     scope = {"org": queue.org, "ns": NS, "cid": candidate}
-    decided = await connected.query_all(
-        "SELECT status FROM loom.learnings_queue "
-        "WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND toString(candidate_id) = {cid:String} AND status != 'pending' "
-        "SETTINGS select_sequential_consistency = 1",
-        params=scope,
-    )
+    if pg.enabled():
+        # The Postgres authority's queue keeps one row a candidate.
+        decided = await pg.fetch(
+            "SELECT status FROM loom.learning_candidates WHERE org = $1 AND namespace = $2 "
+            "AND candidate_id = $3 AND status <> 'pending'",
+            queue.org,
+            NS,
+            uuid.UUID(candidate),
+        )
+    else:
+        decided = await connected.query_all(
+            "SELECT status FROM loom.learnings_queue "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND toString(candidate_id) = {cid:String} AND status != 'pending' "
+            "SETTINGS select_sequential_consistency = 1",
+            params=scope,
+        )
     assert [str(r["status"]) for r in decided] == ["promoted"]
 
     def _promotions() -> list[dict[str, Any]] | None:

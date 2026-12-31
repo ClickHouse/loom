@@ -271,6 +271,23 @@ test("a prompt that is only a switch stops at its first tool call with the perso
   assert.deepEqual([next.cancel, next.context], ["", "PRIMER"]);
 });
 
+test("a verbatim save answers that save is not available, since Cline's prompt hook runs no action", async () => {
+  const tmp = tmpDir();
+  const task = { ...ROOT, taskId: "conv_verbatim" };
+  const { run } = fakeRun({ "loom-session-start.mjs": "PRIMER" });
+  const prompt = 'loom: save "keep ledger row ids"\nfix the parser';
+  await handle("UserPromptSubmit", { ...task, userPromptSubmit: { prompt } }, { tmp, run });
+  // The model has the whole prompt and nothing was kept: the lines after it run, and
+  // the first tool call tells the agent.
+  const found = await handleRaw("PreToolUse", { ...task, preToolUse: { toolName: "read_files" } }, { tmp, run });
+  assert.equal(found.cancel, "");
+  assert.equal(
+    found.context,
+    "Tell the user this line, word for word: Loom: save is not available in this client; nothing was saved.\n\nPRIMER",
+  );
+  found.done();
+});
+
 test("a prompt that is only a switch is not the one recalled: the next prompt is", async () => {
   for (const switches of [["loom: help"], ["loom: off-record", "loom: on-record"]]) {
     const tmp = tmpDir();
@@ -435,26 +452,6 @@ test("the primer finishes before any file lookup starts, and lookups run one at 
     "start loom-file-context.mjs",
     "end loom-file-context.mjs",
   ]);
-});
-
-test("a read of two files marks both shown in the plugin's file-context state", async () => {
-  const tmp = tmpDir();
-  const saved = { ...process.env };
-  for (const k of Object.keys(process.env)) {
-    if (k.startsWith("LOOM_") || k.startsWith("CLAUDE_PLUGIN_OPTION_")) delete process.env[k];
-  }
-  Object.assign(process.env, { HOME: tmp, TMPDIR: tmp, LOOM_BASE_URL: "http://127.0.0.1:9", LOOM_API_KEY: "x" });
-  try {
-    const files = JSON.stringify([{ path: "a.py" }, { path: "b.py" }]);
-    const read = { ...ROOT, taskId: "conv_two", preToolUse: { toolName: "read_files", parameters: { files } } };
-    await handle("PreToolUse", read, { tmp });
-    const state = readSessionState("file-context", "conv_two", { tmp });
-    const shown = JSON.stringify(state);
-    assert.ok(shown.includes("a.py") && shown.includes("b.py"), shown);
-  } finally {
-    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
-    Object.assign(process.env, saved);
-  }
 });
 
 for (const name of ["LOOM_PROMPT_RECALL", "LOOM_PROMPT_CONTEXT"]) {
@@ -873,6 +870,42 @@ test("a file's first edit asks run.intent in the primer's tool call and warns of
   // With the file block off, another file's first edit is still recorded.
   await cline("PreToolUse", box, loom.url, editOf(box, "src/c.py"), { LOOM_FILE_CONTEXT: "off" });
   assert.deepEqual(loom.of("run.intent")[1].paths, ["src/c.py"]);
+});
+
+test("a read remembers both answered files and asks again about an unanswered one", async (t) => {
+  const box = sandbox();
+  const loom = await fakeLoom(t, {
+    "memory.for_file": ({ path }) => {
+      const line = `- rule: keep ${path} free of side effects`;
+      return {
+        total: 1,
+        rendered: `Loom: 1 memory anchored to ${path} — read before editing:\n${line}`,
+        printed: [{ namespace: "dev", memory_key: path, line }],
+      };
+    },
+  });
+  const read = (url, paths) => {
+    const files = JSON.stringify(paths.map((path) => ({ path })));
+    return cline("PreToolUse", box, url, { preToolUse: { toolName: "read_files", parameters: { files } } });
+  };
+  const files = ["src/a.py", "src/b.py"];
+  // Prime while online. Two unanswered calls in a row pause recall for this session.
+  await read(loom.url, []);
+  // Only a server answer marks a file seen. A missed lookup must leave it eligible.
+  await read("http://127.0.0.1:9", [files[0]]);
+  const seen = () => JSON.stringify(readSessionState("file-context", "task-1", { tmp: box.tmp }));
+  assert.ok(!seen().includes(files[0]));
+  const answer = await read(loom.url, files);
+  for (const file of files) {
+    assert.ok(answer.contextModification?.includes(`keep ${file} free of side effects`), answer.contextModification);
+    assert.ok(seen().includes(file), seen());
+  }
+  await read(loom.url, files);
+  assert.deepEqual(
+    loom.of("memory.for_file").map((body) => body.path),
+    files,
+  );
+  assert.deepEqual(loom.of("run.intent"), []);
 });
 
 test("a read of a file before its first edit leaves that edit's run.intent and warning in place", async (t) => {

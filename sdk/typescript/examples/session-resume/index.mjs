@@ -10,7 +10,7 @@
 //
 // With OPENAI_API_KEY set, `ask` runs a real tool-use turn against gpt-4o-mini;
 // without it, the script calls the tools itself so the flow still shows.
-import { Datapack } from "@clickhouse/loom";
+import { AuthError, Datapack } from "@clickhouse/loom";
 
 const [verb, ...rest] = process.argv.slice(2);
 const text = rest.join(" ");
@@ -19,9 +19,22 @@ if (!["tell", "ask"].includes(verb) || !text) {
   process.exit(2);
 }
 const org = process.env.LOOM_ORG ?? "dev";
-const namespace = process.env.LOOM_NAMESPACE ?? "ts-session-resume";
+const named = process.env.LOOM_NAMESPACE || undefined;
+const namespace = named ?? "ts-session-resume";
 const pack = new Datapack(org, namespace, { consumer: "ts-example" }); // LOOM_BASE_URL / LOOM_API_KEY from env
-await pack.client.callRaw("namespace.register", { org, namespace, owner_email: "example@loom.test", kind: "bench" }).catch(() => {});
+// Register the example's own namespace on every run: the first run makes its caller the
+// admin, so that caller's later runs register it again. The default name is fixed, so
+// another caller's registration of it is refused with AUTH_INSUFFICIENT, and the script
+// goes on; any other error ends it. A namespace LOOM_NAMESPACE names exists already:
+// registering it would write "" over its owner. "" registers no owner, which a server
+// that requires a token accepts.
+if (named === undefined) {
+  await pack.client
+    .callRaw("namespace.register", { org, namespace, owner_email: "", kind: "bench" })
+    .catch((e) => {
+      if (!(e instanceof AuthError && e.code === "AUTH_INSUFFICIENT")) throw e;
+    });
+}
 
 const bot = pack.agent("assistant");
 const SESSION_ID = process.env.SESSION_ID ?? "session-resume-demo";
@@ -52,11 +65,11 @@ console.log(`resumed: ${resumed.pack.section_count} pack sections, ${resumed.mes
 console.log(`transcript tail: ${resumed.messages.map((m) => `${m.role}: ${m.content}`).join(" | ")}`);
 console.log(`system prompt (${resumed.system.length} chars) starts: ${resumed.system.slice(0, 160).replace(/\n/g, " ⏎ ")}`);
 
-const tools = bot.tools(session.scope(), { only: ["loom_recall", "loom_ask", "loom_fetch"] });
+const tools = bot.tools(session.scope(), { only: ["loom_recall", "loom_ask", "loom_read_parked"] });
 const messages = [
   {
     role: "system",
-    content: `${resumed.system}\n\nUse loom_ask to check what the traveller told you before answering. A line starting "[offloaded" is a parked document: read it with loom_fetch (blob_key from the pointer, a pattern for what you look for) before saying something is not recorded.`,
+    content: `${resumed.system}\n\nUse loom_ask to check what the traveller told you before answering. A line starting "[offloaded" is a parked document: read it with loom_read_parked (blob_key from the pointer, a pattern for what you look for) before saying something is not recorded.`,
   },
   ...resumed.messages.map((m) => ({ role: m.role, content: m.content })),
   { role: "user", content: text },
@@ -88,5 +101,5 @@ if (process.env.OPENAI_API_KEY) {
 } else {
   console.log(`(no OPENAI_API_KEY) loom_ask → ${await tools.execute("loom_ask", { query: text })}`);
 }
-console.log(`loom_fetch(pattern=FAILED) → ${(await tools.execute("loom_fetch", { blob_key: `rental/${SESSION_ID}`, pattern: "FAILED", limit: 200 })).slice(0, 200)}`);
+console.log(`loom_read_parked(pattern=FAILED) → ${(await tools.execute("loom_read_parked", { blob_key: `rental/${SESSION_ID}`, pattern: "FAILED", limit: 200 })).slice(0, 200)}`);
 process.exit(0);

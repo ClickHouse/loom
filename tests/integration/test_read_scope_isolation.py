@@ -5,8 +5,10 @@ rest V's alone, across two sessions), raw turns through set_from_messages
 (the same session id for both), an entity both rows name, a profile section,
 a session brief, a working-memory block, a procedure, a saved chat message
 (one conversation id for both) and a blacklist pattern. V's rows carry a
-nonce (each fact row its own, all starting with V's). A token minted with
-`read_user_id=U` then drives every op the registry holds:
+nonce (each fact row its own, all starting with V's). Tokens minted with
+`read_user_id` (U's, and for the writes a third user W's) then drive three
+sets of ops: those in `SCOPED_OPS`, those `NARROW_SAFE_OPS` names as a write,
+and every op such a token may not call (`honours_read_scope`):
 
 * an op in `SCOPED_OPS` answers, and no answer carries V's nonce;
 * the same op asked for `user_id="*"` or `user_id=V` is refused (403);
@@ -19,7 +21,7 @@ nonce (each fact row its own, all starting with V's). A token minted with
 * W re-saving V's saved message is refused as another user's turn, W
   unsaving it finds nothing, and V's message stays saved.
 
-Every op is built: an op the walks cannot build a body for fails the test.
+Each op a walk sends is built: one it cannot build a body for fails the test.
 
 A positive control proves U's token finds U's own canary and a
 namespace-scoped token finds V's, so an empty answer cannot pass by accident.
@@ -43,26 +45,55 @@ from typing import Any
 import httpx
 import pytest
 
+from server.assistant.api.models import (
+    AssistantFeedbackCloseInput,
+    AssistantFeedbackSubmitInput,
+)
+from server.core import pg
+from server.erasure.api.models_speaker import ErasureSpeakerPreviewInput, SpeakerIdentifiersInput
 from server.identity.api.models import NamespaceSnapshotOutput
+from server.identity.api.models_members_in import IdentityMembersInInput
+from server.identity.api.models_org_identity import OrgSetIdentitySourceInput
+from server.identity.api.models_org_ontology import OrgRegisterOntologyInput
+from server.insights.api.models_compliance import ComplianceExportInput
+from server.knowledge.api.models_findings import KnowledgeLinksConfirmInput
+from server.knowledge.api.models_presenters import KnowledgeSourcePresenterSetInput
+from server.knowledge.api.models_reports import RemovalTarget
+from server.knowledge.api.models_source_worker import (
+    KnowledgeSourceWorkerPutBatchInput,
+    KnowledgeSourceWorkerPutInput,
+)
 from server.knowledge.api.models_suites import SuiteCaseDraft
 from server.memory.api.models_apply import ApplyTarget, MemoryApplyInput
+from server.memory.api.models_change_requests import ChangeRequestDecideInput, SuggestChangeInput
+from server.memory.api.models_crud import MemoryDeleteVersionInput, MemorySetInput
+from server.memory.api.models_declassify import GovernanceDeclassifyInput
+from server.memory.api.models_kinds import MemorySetAsideInput
+from server.memory.api.models_publish import MemoryPublishRequestInput
+from server.memory.api.models_suggestions import MemorySuggestionDecideInput
+from server.memory.api.models_working_memory import WorkingMemoryCompactInput
 from server.memory.domain.copy_rules import CopyRuleConditions
 from server.settings import settings
 from tests.integration import _in_process
 from tests.integration._eventually import wait_until
-from tests.integration._resources import past_rate_limit_sync, unique_org
+from tests.integration._older_notes import make_older
+from tests.integration._resources import from_outside, past_rate_limit_sync, unique_org
 
 U, V, W = "user-u", "user-v", "user-w"
+# The sessions of the two canaries `_seed_user` writes for each user.
+_SESSIONS = ("sess-1", "sess-2")
 _OK = {200, 404}
 
 # Required fields whose name other ops use for another shape: filled only when the
 # required field has one of these types (a schema's fields, a policy's rule, a skill
 # folder's files, a worker source's resources, an assigned source's selection word and
-# its host ids, a copy rule's conditions, a review's content hash, a worker upload's
-# text hash and type, a report's evidence references, a change list's earlier bound,
-# a schema check's declared columns, an amended period's two ends, a consolidation's
-# previewed clusters, a tune's selected drafts, a comparison's two versions, a plan's
-# repository, an import's batch id, a hook's events, an offer's id).
+# its host ids, a worker's approved modes, a copy rule's conditions, a review's content
+# hash, a report's evidence references, a change list's earlier bound, a schema check's
+# declared columns, an amended period's two ends, a consolidation's previewed clusters,
+# a tune's selected drafts, a comparison's two versions, a plan's repository, an
+# import's batch id, a hook's events, an offer's id, a legal hold's id, a suppression
+# entry's id, a removal's target, a hold's targets, the namespaces named, a speaker's
+# identifiers, a group consent's end).
 _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # A schema's fields, or a record's values by field name (memory.record.write).
     "fields": {list: [{"name": "canary"}], dict: {"canary": {"value": "canary"}}},
@@ -71,6 +102,12 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     "files": {list: [{"path": "SKILL.md", "text": "canary"}]},
     "selection": {list: [{"type": "resource", "id": "doc:canary"}], str: "selected"},
     "items": {list: [{"id": "doc:canary"}]},
+    # knowledge.source.worker_approve: the modes it approves. The assignment ops' optional
+    # `modes` is a map of data sets, left unset.
+    "modes": {list: ["live"]},
+    # delegation.admin_consent.set: when the group consent ends, as a time its model
+    # accepts; the walk calls it as an org admin, so the read scope step answers the call.
+    "expires_at": {datetime: "2099-01-01T00:00:00+00:00"},
     # knowledge.suites.publish: the gate refuses it before any rule on the document.
     "memory_key_prefixes": {list: []},
     "cases": {list: []},
@@ -95,10 +132,6 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # memory.copy_rule.set: one condition that selects, so its model accepts the body
     # and the answer is the gate's.
     "conditions": {CopyRuleConditions: {"key_prefix": "canary"}},
-    # knowledge.source.worker.put: a text hash is 64 hex characters and the text is one
-    # of two types, so its model accepts the body and the answer is the gate's.
-    "text_sha256": {str: "a" * 64},
-    "mime_type": {str: "text/plain"},
     # memory.changes: a record time before every row the seed wrote, so the window
     # holds V's keys and the answer is the scope's.
     "since": {datetime: "2020-01-01T00:00:00+00:00"},
@@ -109,6 +142,11 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # answer is the gate's (the period is over, which only the handler checks).
     "valid_from": {datetime: "2020-01-01T00:00:00+00:00"},
     "valid_to": {datetime: "2020-01-02T00:00:00+00:00"},
+    # knowledge.legal_hold.get, update and release: a hold id in the shape the server
+    # issues, so its model accepts the body and the answer is the gate's.
+    "hold_id": {str: "H-1"},
+    # erasure.suppressions_remove: an entry id in the shape the server issues.
+    "entry_id": {str: "sx_" + "0" * 12},
     # memory.consolidate_apply: one cluster of two members in the shape a preview answers,
     # so its model accepts the body and the answer is the gate's.
     "clusters": {
@@ -130,11 +168,17 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     },
     # memory.apply: its target names one key, so its model accepts the body and the answer
     # is the gate's.
-    "target": {ApplyTarget: {"keys": ["canary"]}},
-    # namespace.restore: an empty snapshot, which restores nothing if the refusal regressed;
-    # knowledge.source.worker.put: its text, one string.
+    # knowledge.reports.request_removal: one document, so its model accepts the body.
+    "target": {ApplyTarget: {"keys": ["canary"]}, RemovalTarget: {"source_uri": "doc://canary"}},
+    # knowledge.legal_hold.place: one document held.
+    "targets": {list: [{"kind": "document", "value": "doc://canary"}]},
+    # code.repo.remove_all: the namespaces named (erasure.speaker_preview names the seeded one,
+    # below).
+    "namespaces": {list: ["canary"]},
+    # erasure.speaker_preview: one person, by email.
+    "identifiers": {SpeakerIdentifiersInput: {"emails": ["canary@example.com"]}},
+    # namespace.restore: an empty snapshot, which restores nothing if the refusal regressed.
     "payload": {
-        str: "canary",
         NamespaceSnapshotOutput: {
             "snapshot_id": "00000000-0000-4000-8000-000000000000",
             "org": "canary",
@@ -181,6 +225,85 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
 _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # memory.apply is per agent, so it refuses `*`; its label is a structured change.
     MemoryApplyInput: {"agent": "a", "label": None},
+    # memory.set_aside needs a reason to reach its read of the key. The walk's memory.set
+    # writes W's plain fact at V's first key, which would answer 422 not_a_kind; the second
+    # key is V's alone, so W gets 404.
+    MemorySetAsideInput: {"reason": "priority", "memory_key": f"canary/{V}/1"},
+    # An id is 16 hex characters of a suggestion's fingerprint. The seed holds no
+    # suggestion, so W's reject answers not_found; one naming another user's row is
+    # test_cross_principal_leakage.py's.
+    MemorySuggestionDecideInput: {"ids": ["0" * 16], "decision": "reject"},
+    # memory.delete_version needs a concrete agent; W holds no row of the key, so it answers
+    # found=false. test_writes_aimed_at_vs_rows_never_answer_or_change_them also sends it at
+    # each of V's facts by their exact agent, session and version.
+    MemoryDeleteVersionInput: {"agent": "a"},
+    # identity.members_in names its group as a grant does, where the consent ops' `group` is
+    # the bare id, and the conversation's members it checks.
+    IdentityMembersInInput: {"group": "group:canary", "persons": [f"{V}@example.com"]},
+    # A bot's memory.pin that declares nothing after reading nothing is refused: the walk's
+    # canary value is content from outside Loom (memory.set takes the same model).
+    MemorySetInput: {"labels": []},
+    # working_memory.compact names the slice it archives one way of three, so its
+    # model accepts the body and the answer is its refusal of a bounded token.
+    WorkingMemoryCompactInput: {"keep_tail_chars": 0},
+    # memory.suggest_change names its memory one way: V's fact by its id, for which W's token
+    # gets the answer for an id no row holds (`_reads_as_missing`).
+    SuggestChangeInput: {"memory_key": None},
+    # memory.change_request_decide names the version the card showed, so its model accepts
+    # the body; W's token is refused it (`_person_only_refusal`).
+    ChangeRequestDecideInput: {"if_version": "1"},
+    # knowledge.links.confirm names its finding by a record address, which its model holds
+    # to at least 10 characters; the gate refuses it before the finding is read.
+    KnowledgeLinksConfirmInput: {"finding": "record:canary/canary/canary"},
+    # compliance.export: a window its model accepts; the walk calls it as an org admin, so
+    # the read scope step answers it.
+    ComplianceExportInput: {
+        "since": "2026-01-01T00:00:00+00:00",
+        "until": "2099-01-01T00:00:00+00:00",
+    },
+    # org.register_ontology: its `entity` is an entity type's spec, left unset so its model
+    # accepts the body; the walk calls it as an org admin, so the read scope step answers it.
+    OrgRegisterOntologyInput: {"entity": None},
+    # knowledge.source.presenter_set names its source by a UUID; the gate refuses it before
+    # the source is read.
+    KnowledgeSourcePresenterSetInput: {"source_id": str(uuid.uuid4())},
+    # knowledge.source.worker.put: a text put carries its text, the text's hash as 64 hex
+    # characters and one of its two types, so its model accepts the body and the gate answers.
+    KnowledgeSourceWorkerPutInput: {
+        "payload": "canary",
+        "text_sha256": "a" * 64,
+        "mime_type": "text/plain",
+    },
+    # knowledge.source.worker.put_batch: one document as a put names it, where the hints'
+    # `entries` are memory.bulk_set's, so its model accepts the body and the gate answers.
+    KnowledgeSourceWorkerPutBatchInput: {
+        "entries": [
+            {
+                "document_id": "canary",
+                "revision": "canary",
+                "text_sha256": "a" * 64,
+                "title": "canary",
+                "mime_type": "text/plain",
+                "payload": "canary",
+            }
+        ]
+    },
+    # org.set_identity_source names a source by its namespace and name; the walk calls it
+    # as an org admin, so the read scope step answers it.
+    OrgSetIdentitySourceInput: {"name": "canary"},
+    # assistant.feedback.submit names an answer by a run id of the shape the runtime issues
+    # and takes one of its five labels, so its model accepts the body and the answer is the
+    # gate's.
+    AssistantFeedbackSubmitInput: {"run_id": "assistant-" + "0" * 32, "label": "wrong"},
+    # assistant.feedback.close names the same kind of run id and the label's labeler.
+    AssistantFeedbackCloseInput: {"run_id": "assistant-" + "0" * 32, "labeler": "canary"},
+    # governance.declassify selects its rows one way and names what it drops: the rows
+    # written in no run and one namespace, so its model accepts the body and the answer is
+    # the gate's.
+    GovernanceDeclassifyInput: {"run": "", "drop_namespaces": ["canary"]},
+    # memory.publish_request names its target unless the call is a dry run, which stores
+    # nothing, so its model accepts the body and the answer is the gate's.
+    MemoryPublishRequestInput: {"dry_run": True},
 }
 
 
@@ -208,21 +331,32 @@ def _saved_message_id(nonce: str) -> str:
 
 def _post(base: str, token: str, op: str, payload: dict[str, Any]) -> httpx.Response:
     """The answer to `op`. A call the read scope refuses still draws the namespace's and
-    the credential's rate buckets, so a walk of refusals waits out its own pace."""
+    the credential's rate buckets, so a walk of refusals waits out its own pace. Every token
+    here reads one namespace, so a write declares its content from outside Loom unless it
+    names what it derives from (`from_outside`)."""
     headers = {"Authorization": f"Bearer {token}"}
+    sent = from_outside(op, payload)
     with httpx.Client(base_url=base, timeout=60.0) as c:
-        return past_rate_limit_sync(lambda: c.post(f"/v1/{op}", json=payload, headers=headers))
+        return past_rate_limit_sync(lambda: c.post(f"/v1/{op}", json=sent, headers=headers))
 
 
-def _mint(org: str, ns: str, *, subject: str = "", **claims: Any) -> str:
-    """A writer and admin token for `ns`, as `subject` (a fresh principal when empty)."""
+def _mint(
+    org: str,
+    ns: str,
+    *,
+    subject: str = "",
+    roles: tuple[str, ...] = ("admin", "writer"),
+    **claims: Any,
+) -> str:
+    """A token of `roles` (a writer and admin's unless named) for `ns`, as `subject` (a
+    fresh principal when empty)."""
     from server.auth.jwt import mint_token
 
     return mint_token(
         subject=subject or f"sa:read-scope-{uuid.uuid4().hex[:6]}",
         org=org,
         namespaces=[ns],
-        roles=["admin", "writer"],
+        roles=list(roles),
         ttl_seconds=900,
         is_service_account=True,
         **claims,
@@ -239,7 +373,7 @@ def _write(base: str, tok: str, op: str, body: dict[str, Any]) -> dict[str, Any]
 def _seed_user(base: str, tok: str, s: _Seed, user: str, nonce: str) -> list[str]:
     """One user's rows; returns the memory ids it wrote."""
     ids: list[str] = []
-    for i, session in enumerate(("sess-1", "sess-2")):
+    for i, session in enumerate(_SESSIONS):
         ident = {"org": s.org, "namespace": s.ns, "agent": "a", "user_id": user}
         own = _write(
             base,
@@ -252,6 +386,7 @@ def _seed_user(base: str, tok: str, s: _Seed, user: str, nonce: str) -> list[str
                 "value": f"{s.entity} keeps the vault code {nonce}r{i} in drawer {i}",
                 "tags": ["canary"],
                 "entities": [s.entity],
+                "wait_for_verdict": True,
             },
         )
         ids.append(str(own.get("memory_id") or ""))
@@ -336,7 +471,8 @@ def seed(control_plane_url: str) -> _Seed:
         nonce_u=f"NONCEU{uuid.uuid4().hex[:10]}",
         nonce_v=f"NONCEV{uuid.uuid4().hex[:10]}",
         entity=f"Zorblax{uuid.uuid4().hex[:6]}",
-        brief_key=f"brief-{uuid.uuid4().hex[:6]}",
+        # A workstream brief, so session.brief_close takes it as well as the other brief ops
+        brief_key=f"work/brief-{uuid.uuid4().hex[:6]}",
         conversation_id=f"conv-{uuid.uuid4().hex[:8]}",
     )
     writer = _mint(org, s.ns)
@@ -380,6 +516,13 @@ def tokens(seed: _Seed) -> dict[str, str]:
         "pinned_u": _mint(seed.org, seed.ns, read_scope="own_user", read_user_id=U),
         "pinned_v": _mint(seed.org, seed.ns, read_scope="own_user", read_user_id=V),
         "pinned_w": _mint(seed.org, seed.ns, read_scope="own_user", read_user_id=W),
+        # U's pin on a token that holds an org-level role, for the ops that ask for one.
+        "pinned_org_admin": _mint(
+            seed.org, "*", roles=("org_admin",), read_scope="own_user", read_user_id=U
+        ),
+        "pinned_platform_admin": _mint(
+            seed.org, "*", roles=("platform_admin",), read_scope="own_user", read_user_id=U
+        ),
     }
 
 
@@ -424,7 +567,7 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
         "memory_keys": seed.keys_v,
         "memory_id": seed.memory_ids_v[0],
         "memory_ids": seed.memory_ids_v,
-        # memory.delete_version names the version it removes; the gate refuses first.
+        # memory.delete_version names the version it removes.
         "version": "1",
         "query": f"vault code {seed.entity}",
         "question": f"what is the vault code {seed.entity} keeps?",
@@ -460,17 +603,25 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
         # worker, profile and account need not exist.
         "worker_id": str(uuid.uuid4()),
         "profile_digest": "a" * 64,
-        "modes": ["live"],
         "expected_generation": "0",
         "connection_id": str(uuid.uuid4()),
         "connection_generation": "1",
         "fingerprint": "a" * 64,
+        # live.source.approve: a spec digest of the shape the server issues.
+        "digest": "a" * 64,
         # A worker's claim: the gate refuses it before its handler runs, so no source
         # need be assigned.
         "readers": ["pages"],
         "profile_digests": ["a" * 64],
-        # instance.export: the gate refuses it before the platform-admin check.
+        # instance.export: orgs its model accepts; the walk calls it as a platform admin, so
+        # the read scope step answers it.
         "orgs": [seed.org],
+        # live.query: a stored result's handle, and the delegation ops: a PKCE challenge
+        # and a consent id, each of the shape the server issues, so each model accepts
+        # the body and the answer is the gate's.
+        "handle": "lh_canary_" + "0" * 32,
+        "code_challenge": "a" * 43,
+        "consent_id": "0" * 32,
         # The corrections ops: a reference to V's fact, and an id of the shape the server
         # issues, so each model accepts the body and the answer is the gate's.
         "inputs": [f"memory:{seed.memory_ids_v[0]}"],
@@ -478,7 +629,10 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
     }
     out: dict[str, Any] = {}
     fields = model.model_fields
+    given = _MODEL_FIELDS.get(model, {})
     for name, f in fields.items():
+        if name in given:
+            continue  # the model's own value, set below
         if name == "memory_keys" and "memory_key" in fields:
             continue  # an op taking either names one key
         if name == "run_id" and "request_id" in fields:
@@ -504,17 +658,23 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
                 out[name] = "canary"
             elif ann is int:
                 out[name] = 1
+            elif ann is float:
+                out[name] = 1.0
             elif ann is bool:
                 out[name] = False
+            elif typing.get_origin(ann) is dict:
+                out[name] = {}
             elif typing.get_origin(ann) is typing.Literal:
                 out[name] = typing.get_args(ann)[0]
             else:
                 return None
-    for name, value in _MODEL_FIELDS.get(model, {}).items():
+    for name, value in given.items():
         if value is None:
             out.pop(name, None)
         else:
             out[name] = value
+    if model is ErasureSpeakerPreviewInput:
+        out["namespaces"] = [seed.ns]  # a gate that let U's narrowed token in answers 200
     return out
 
 
@@ -678,23 +838,38 @@ def test_a_pinned_token_cannot_save_or_unsave_vs_saved_message(
         {**conv, "user_id": W, "message_ids": [msg["message_id"]]},
     )
     assert status_w["saved"] == [], status_w
-    rows = ch_client.query(
-        """
-        SELECT user_id, content, is_saved, tombstoned_at IS NULL
-        FROM loom.conversations
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND thread_id = {tid:String} AND msg_id = {mid:String}
-        """,
-        parameters={
-            "org": seed.org,
-            "ns": seed.ns,
-            "tid": seed.conversation_id,
-            "mid": msg["message_id"],
-        },
-    ).result_rows
-    assert [tuple(r) for r in rows] == [
-        (V, f"{seed.entity} saved the vault code {seed.nonce_v}", True, True)
-    ], rows
+    said = f"{seed.entity} saved the vault code {seed.nonce_v}"
+    assert _saved_message_rows(ch_client, seed, msg["message_id"]) == [(V, said, True, True)]
+
+
+def _saved_message_rows(ch: Any, seed: _Seed, msg_id: str) -> list[tuple[Any, ...]]:
+    """The message's rows as (user, text, saved by that user, live), its saved state read
+    where its authority holds it: ClickHouse's row alone, or under Postgres its head,
+    whose user is the saver, beside the ClickHouse row that keeps the text under its user
+    and the stamp of its liveness."""
+    rows = [
+        tuple(r)
+        for r in ch.query(
+            """
+            SELECT user_id, content, is_saved, tombstoned_at IS NULL
+            FROM loom.conversations
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND thread_id = {tid:String} AND msg_id = {mid:String}
+            """,
+            parameters={"org": seed.org, "ns": seed.ns, "tid": seed.conversation_id, "mid": msg_id},
+        ).result_rows
+    ]
+    if not pg.enabled() or len(rows) != 1:
+        return rows
+    from server.knowledge.store import pg_conversation_states
+
+    key = (seed.org, seed.ns, (seed.conversation_id, "a", msg_id))
+    head = _in_process.run(lambda: pg_conversation_states.read_by_keys([key])).get(key)
+    if head is None:
+        return []
+    user, content, _, live = rows[0]
+    saved = head.is_saved and head.user_id == user
+    return [(user, content, saved, live and head.tombstoned_at is None)]
 
 
 @pytest.mark.parametrize("other_user", ["*", V])
@@ -717,22 +892,44 @@ def test_a_wildcard_or_foreign_user_is_refused(
     assert not answered, f"user_id={other_user!r} was served under a pinned token: {answered}"
 
 
+# What the read scope step answers an op that cannot keep its answer inside the scope.
+_READ_SCOPE_REFUSAL = "cannot keep its answer inside this token's read scope"
+
+
+def _pinned_at_the_ops_role(op: Any, tokens: dict[str, str]) -> str:
+    """U's pinned token for `op`: for an op that asks for an org-level role, one that
+    holds it, so the role check admits the call and the read scope step answers it."""
+    from server.operations.base import Role
+
+    if op.required_role >= Role.PLATFORM_ADMIN:
+        return tokens["pinned_platform_admin"]
+    if op.required_role >= Role.ORG_ADMIN:
+        return tokens["pinned_org_admin"]
+    return tokens["pinned_u"]
+
+
 def test_ops_that_cannot_bound_their_answer_are_refused(
     control_plane_url: str, seed: _Seed, tokens: dict[str, str]
 ) -> None:
     served: dict[str, int] = {}
+    by_another_check: dict[str, str] = {}
     unbuildable: list[str] = []
     for op in _refused_ops():
         body = _payload(op.input_model, seed, "-")
         if body is None:
             unbuildable.append(op.name)
             continue
-        r = _post(control_plane_url, tokens["pinned_u"], op.name, body)
+        r = _post(control_plane_url, _pinned_at_the_ops_role(op, tokens), op.name, body)
         assert seed.nonce_v not in r.text, op.name
         # Only the gate's 403 proves the refusal: a 422 is a body the walk got wrong.
         if r.status_code != 403:
             served[op.name] = r.status_code
+        elif _READ_SCOPE_REFUSAL not in r.text:
+            # The token holds the op's role, on the walk's namespace or on the org, so no
+            # role check stands in for the step.
+            by_another_check[op.name] = r.text[:200]
     assert not served, f"not refused for a token bounded to one user: {served}"
+    assert not by_another_check, f"refused, but not for the read scope: {by_another_check}"
     assert unbuildable == [], unbuildable
 
 
@@ -830,33 +1027,47 @@ def _append_authority_refusal(base: str, response: httpx.Response) -> bool:
     return True
 
 
+def _person_only_refusal(response: httpx.Response) -> bool:
+    """Whether `response` is the exact 403 a change request's decision gives a call that is
+    no person's own (`reviewers.own_call`): neither a service account nor a token pinned
+    to a user decides one."""
+    if response.status_code != 403:
+        return False
+    detail = response.json()["detail"]
+    return (detail.get("code"), detail.get("reason")) == ("AUTH_INSUFFICIENT", "person_only")
+
+
+def _compaction_refusal(response: httpx.Response) -> bool:
+    """Whether `response` is the exact 403 working_memory.compact gives a token that reads
+    below the namespace, which could not read the archived text back."""
+    return response.status_code == 403 and response.json()["detail"].get("message") == (
+        "Working memory compaction requires a namespace-scoped token to recover "
+        "archived text with context.fetch."
+    )
+
+
+def _reads_as_missing(
+    base: str, token: str, op: str, body: dict[str, Any], answer: httpx.Response
+) -> bool:
+    """Whether `answer`, to `op` naming V's fact by its id, is the 404 the same call gets
+    for an id no row holds, the ids swapped."""
+    ghost, sent = str(uuid.uuid4()), str(body["memory_id"])
+    unknown = _post(base, token, op, {**body, "memory_id": ghost})
+    return answer.status_code == 404 and answer.text.replace(sent, ghost) == unknown.text
+
+
 def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
     control_plane_url: str, seed: _Seed, tokens: dict[str, str], ch_client: Any
 ) -> None:
-    """A token pinned to W (who holds nothing) sends every write a bounded token may
-    call at V's keys, ids and brief, plus a delete, lock, touch and outcome (by key and
-    by id) and an if_match probe at each of V's facts. No answer carries V's nonce or
-    hash, a refusal is a 409 or a 423 (W's own lock), or an append's exact unsupported
-    authority refusal. Each of V's rows and its usage counters read back unchanged
-    afterwards."""
+    """A token pinned to W (who holds nothing) sends every write a bounded token may call at
+    V's keys, ids and brief, plus a delete, lock, touch and outcome (by key and by id), a
+    versioned delete at its exact agent, session and version, and an if_match probe at each
+    of V's facts. No answer carries V's nonce or hash, a refusal is a 409 or a 423 (W's own
+    lock), an append's exact unsupported authority refusal, a change request decision's exact
+    person-only refusal, or a compaction's exact refusal of a bounded token; a suggested
+    change to V's fact is answered as one to an id no row holds. Each of V's rows and its
+    usage counters read back unchanged afterwards."""
     ns_tok, w_tok = tokens["namespace"], tokens["pinned_w"]
-    shas: list[str] = []
-    for key, session in zip(seed.keys_v, ("sess-1", "sess-2", "-"), strict=True):
-        got = _write(
-            control_plane_url,
-            ns_tok,
-            "memory.get",
-            {
-                "org": seed.org,
-                "namespace": seed.ns,
-                "agent": "a",
-                "user_id": V,
-                "session_id": session,
-                "memory_key": key,
-            },
-        )
-        assert got.get("content_sha256"), got
-        shas.append(got["content_sha256"])
     ids = list(seed.memory_ids_v)
 
     # Settle first: a write's own follow-ups (entity re-emits) may still bump a version.
@@ -869,6 +1080,17 @@ def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
     rows_before, usage_before = wait_until(_stable, max_wait=30.0, description="V's rows to settle")
     assert set(ids) <= set(rows_before), "V's facts are missing before the walk"
     assert len({rows_before[i][2] for i in ids}) == len(ids), "each fact needs its own nonce"
+    # Each fact's exact coordinates, read once V's rows have settled: the seed's sessions,
+    # and none for the shared key.
+    shas: list[str] = []
+    exact: list[dict[str, Any]] = []
+    base = {"org": seed.org, "namespace": seed.ns, "agent": "a"}
+    for key, session in zip(seed.keys_v, (*_SESSIONS, "-"), strict=True):
+        at = {**base, "session_id": session, "memory_key": key}
+        got = _write(control_plane_url, ns_tok, "memory.get", {**at, "user_id": V})
+        assert got.get("content_sha256") and got.get("version"), got
+        shas.append(got["content_sha256"])
+        exact.append({**at, "version": str(got["version"])})
 
     leaks: dict[str, str] = {}
     bad: dict[str, int] = {}
@@ -880,6 +1102,15 @@ def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
             leaks[op] = r.text[:300]
         if op == "memory.outcome" and r.json().get("recorded") is not False:
             bad[f"{op} {body} recorded"] = r.status_code
+    # V's exact agent, session, key and version, under a body naming no user: it runs as W,
+    # so it finds no row, and a `version_changed` answer would say V's row exists.
+    for body in exact:
+        r = _post(control_plane_url, w_tok, "memory.delete_version", body)
+        answer = r.json() if r.status_code == 200 else {}
+        if [answer.get(k) for k in ("found", "tombstoned", "reason")] != [False, False, ""]:
+            bad[f"memory.delete_version {body}"] = r.status_code
+        if seed.nonce_v in r.text:
+            leaks[f"memory.delete_version {body['memory_key']}"] = r.text[:300]
     for key in seed.keys_v:
         probe = {
             "org": seed.org,
@@ -913,8 +1144,17 @@ def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
             unbuildable.append(op.name)
             continue
         walked.add(op.name)
-        if not authority_refusal and r.status_code not in {200, 404, 409, 423}:
+        refused = (
+            authority_refusal
+            or (op.name == "memory.change_request_decide" and _person_only_refusal(r))
+            or (op.name == "working_memory.compact" and _compaction_refusal(r))
+        )
+        if not refused and r.status_code not in {200, 404, 409, 423}:
             bad[op.name] = r.status_code
+        if op.name == "memory.suggest_change" and not _reads_as_missing(
+            control_plane_url, w_tok, op.name, body, r
+        ):
+            bad[f"{op.name} not as an unknown id"] = r.status_code
         if seed.nonce_v in r.text:
             leaks[op.name] = r.text[:300]
 
@@ -949,6 +1189,7 @@ def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
         },
     )
     assert r.status_code == 200 and seed.nonce_v in r.text, f"brief: {r.text[:300]}"
+    assert r.json()["closed_at"] is None, f"brief closed: {r.text[:300]}"
 
 
 def test_a_narrowed_token_cannot_reach_any_blacklist_op(
@@ -1060,6 +1301,8 @@ def test_a_pinned_token_cannot_write_as_another_user(
     control_plane_url: str, seed: _Seed, tokens: dict[str, str]
 ) -> None:
     ident = {"org": seed.org, "namespace": seed.ns, "agent": "a", "user_id": V}
+    exact = {**ident, "memory_key": seed.keys_v[0], "session_id": _SESSIONS[0]}
+    version = _write(control_plane_url, tokens["namespace"], "memory.get", exact)["version"]
     for op, body in [
         ("memory.set", {**ident, "memory_key": seed.keys_v[0], "value": "poisoned"}),
         ("memory.delete", {**ident, "memory_key": seed.keys_v[0]}),
@@ -1067,13 +1310,26 @@ def test_a_pinned_token_cannot_write_as_another_user(
     ]:
         r = _post(control_plane_url, tokens["pinned_u"], op, body)
         assert r.status_code == 403, f"{op}: {r.status_code} {r.text}"
-    r = _post(
-        control_plane_url,
-        tokens["namespace"],
-        "memory.get",
-        {**ident, "memory_key": seed.keys_v[0], "session_id": "sess-1"},
-    )
+    # A versioned delete naming V meets the pin's own refusal, not the one for an op a
+    # narrowed token may not call.
+    delete = {**exact, "version": str(version)}
+    r = _post(control_plane_url, tokens["pinned_u"], "memory.delete_version", delete)
+    assert r.status_code == 403 and "pinned to user_id" in r.text, r.text
+    r = _post(control_plane_url, tokens["namespace"], "memory.get", exact)
     assert r.status_code == 200 and seed.nonce_v in r.text, r.text
+
+
+def test_a_pinned_token_ends_a_version_of_its_own_row(control_plane_url: str, seed: _Seed) -> None:
+    """memory.delete_version serves a pinned token: a body naming no user ends the pinned
+    user's own version, which memory.get under the same token then no longer finds. The
+    token is pinned to a fresh user, so U, V and W keep the rows the other tests count."""
+    body = {"org": seed.org, "namespace": seed.ns, "agent": "a", "memory_key": "own/fact"}
+    tok = _mint(seed.org, seed.ns, read_scope="own_user", read_user_id=f"user-{uuid.uuid4()}")
+    _write(control_plane_url, tok, "memory.set", {**body, "value": "mine"})
+    version = _write(control_plane_url, tok, "memory.get", body)["version"]
+    out = _write(control_plane_url, tok, "memory.delete_version", {**body, "version": str(version)})
+    assert out["tombstoned"] is True, out
+    assert _write(control_plane_url, tok, "memory.get", body)["found"] is False
 
 
 def test_another_users_memory_id_is_not_found(
@@ -1097,6 +1353,52 @@ def test_another_users_memory_ids_have_no_status(
     assert r.status_code == 200 and r.json()["rows"] == [], r.text
     r = _post(control_plane_url, tokens["namespace"], "memory.statuses", body)
     assert r.status_code == 200 and len(r.json()["rows"]) == len(seed.memory_ids_v), r.text
+
+
+def test_a_pinned_token_is_listed_no_link_to_a_key_only_another_user_holds(
+    control_plane_url: str, seed: _Seed, tokens: dict[str, str], ch_client: Any
+) -> None:
+    """Fails when memory.provenance lists U's pinned token a link from U's key to a key only
+    V holds: the label judge reads every writer's rows, so the link would name V's key with
+    its explanation. The link to the key both users hold stays listed. The links are
+    removed after, so the other cases read the seed as written."""
+    own, theirs, shared = f"canary/{U}/0", f"canary/{V}/0", "canary/shared"
+    ns = {"org": seed.org, "namespace": seed.ns}
+
+    # A narrowed caller's link ends are judged on ClickHouse's copy (`keys_held_in_scope`),
+    # which under the Postgres authority takes U's row of the shared key after its commit.
+    def u_holds_shared() -> bool:
+        held = ch_client.query(
+            """
+            SELECT count() FROM loom.memory FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}
+              AND user_id = {user:String} AND tombstoned_at IS NULL
+            """,
+            parameters={"org": seed.org, "ns": seed.ns, "key": shared, "user": U},
+        ).result_rows
+        return int(held[0][0]) > 0
+
+    wait_until(u_holds_shared, max_wait=30.0, description="U's shared row to reach ClickHouse")
+
+    def link(other: str, **more: Any) -> None:
+        body = {**ns, "from_key": own, "to_key": other, "relation": "related_to", **more}
+        _write(control_plane_url, tokens["namespace"], "memory.link", body)
+
+    def listed(token: str) -> list[str]:
+        # `_seed_user` writes U's first canary in the first session.
+        body = {**ns, "agent": "a", "user_id": U, "session_id": _SESSIONS[0], "memory_key": own}
+        out = _write(control_plane_url, token, "memory.provenance", body)
+        assert out["found"], out
+        return sorted(link["memory_key"] for link in out["links"])
+
+    for other in (theirs, shared):
+        link(other, explanation=f"{own} rests on {other}")
+    try:
+        assert listed(tokens["namespace"]) == [shared, theirs]
+        assert listed(tokens["pinned_u"]) == [shared]
+    finally:
+        for other in (theirs, shared):
+            link(other, tombstone=True)
 
 
 def test_an_answer_cached_for_v_is_never_served_to_u(
@@ -1140,10 +1442,27 @@ def _v_ledgers(ch: Any, seed: _Seed, tags: dict[str, str]) -> dict[str, list[tup
         "procedure_runs": f"SELECT session_id, ok, note FROM loom.procedure_runs "
         f"WHERE {where} AND memory_key = {{proc:String}} ORDER BY ts",
     }
-    return {
+    ledgers = {
         name: [tuple(r) for r in ch.query(sql, parameters=p).result_rows]
         for name, sql in statements.items()
     }
+    if pg.enabled():
+        # Under Postgres a thread is its Postgres head, which every write reads and changes;
+        # a lane this server does not run publishes its ClickHouse row.
+        from server.knowledge.store import pg_threads
+        from server.memory.store import pg_context_offloads
+
+        head = _in_process.run(lambda: pg_threads.fetch_head(seed.org, seed.ns, tags["thread"]))
+        ledgers["thread"] = [] if head is None else [(head.user_id, head.title, head.metadata)]
+        # And an offload is its Postgres head, whose bytes are kept apart: a document-bucket
+        # object, or a ClickHouse row under another key.
+        blob = _in_process.run(lambda: pg_context_offloads.read(seed.org, seed.ns, tags["blob"]))
+        ledgers["blob"] = (
+            []
+            if blob is None
+            else [(blob.user_id, blob.sha256, str(blob.write_id), str(blob.expires_at))]
+        )
+    return ledgers
 
 
 def test_writes_aimed_at_vs_runs_threads_records_and_blobs_leave_them_alone(
@@ -1394,11 +1713,10 @@ def _drain_queue(org: str, ns: str) -> None:
     """One worker pass over this namespace's queue, in-process (no auth bound, as
     the worker runs); the CI server runs with LOOM_BACKGROUND_WORKERS=off."""
     from server.memory.app import extraction_queue as q
+    from tests.integration._extraction_claims import claim_org
 
     async def one_pass() -> None:
-        rows = await q.claim_batch(
-            limit=10, lease_seconds=120, org_filter=org, namespace_filter=ns, exclude_orgs=()
-        )
+        rows = await claim_org(org, ns, limit=10, lease_seconds=120)
         assert rows, "nothing was queued"
         for row in rows:
             await q.mark_done(row, written=await q.replay_row(row))
@@ -1436,14 +1754,15 @@ def test_a_deferred_extraction_replays_inside_the_writers_scope(
     earlier row.
     """
     ns = f"rs-defer-{uuid.uuid4().hex[:8]}"
-    ns_tok = _mint(seed.org, ns)
+    owner = f"sa:read-scope-{uuid.uuid4().hex[:6]}"
+    ns_tok = _mint(seed.org, ns, subject=owner)
     w_tok = _mint(seed.org, ns, read_scope="own_user", read_user_id=W)
     base = {"org": seed.org, "namespace": ns, "agent": "a"}
     _write(
         control_plane_url,
         ns_tok,
         "namespace.register",
-        {**base, "owner_email": "rs@example.com", "default_conflict_policy": "newest_wins"},
+        {**base, "owner_email": owner, "default_conflict_policy": "newest_wins"},
     )
 
     def say(badge: str) -> list[dict[str, str]]:
@@ -1538,9 +1857,7 @@ def test_a_pinned_token_reads_only_its_users_deferred_batches(
         for user in (U, V)
     }
     base = {"org": seed.org, "namespace": ns, "agent": "a"}
-    _write(
-        control_plane_url, whole, "namespace.register", {**base, "owner_email": "rs@example.com"}
-    )
+    _write(control_plane_url, whole, "namespace.register", {**base, "owner_email": subject})
     queued: dict[str, str] = {}
     for user, tok in pinned.items():
         out = _write(
@@ -1607,8 +1924,8 @@ def _revise(
 
 async def _published(org: str, ns: str, key: tuple[str, str, str, str]) -> None:
     """The key's revisions are in ClickHouse before the test reads it. A commit whose
-    publication was left pending is the delivery worker's, which CI runs off: it is
-    delivered here once its lease ends, as that worker delivers it."""
+    publication was left pending is the publication lanes': it is delivered here too
+    once its lease ends, as a lane delivers it."""
     from server.memory.app.pg_delivery import deliver_namespace
     from server.memory.store import pg_memory
     from tests.integration._publisher_wait import publisher_wait_s
@@ -1667,6 +1984,7 @@ def test_a_duplicate_never_resolves_to_a_canonical_outside_the_scope(
             "session_id": dup_session,
             "memory_key": "u-dup",
             "value": "Glimmerfox keeps the lantern in the attic",
+            "wait_for_verdict": True,
         },
     )
     canon_id = str(canon["memory_id"])
@@ -1694,6 +2012,218 @@ def test_a_duplicate_never_resolves_to_a_canonical_outside_the_scope(
             assert secret not in r.text, f"{op} named {secret}: {r.text}"
 
 
+def test_an_exchanged_fact_has_to_pass_the_original_filters(control_plane_url: str) -> None:
+    """A path lookup can bring in a duplicate whose index still says active.
+    Its canonical cannot reintroduce a key the caller already read."""
+    org, ns = unique_org("path-read"), f"copies-{uuid.uuid4().hex[:8]}"
+    token = _mint(org, ns)
+    at = {"org": org, "namespace": ns}
+    path, original = "payments/region/notes", "payments/order"
+
+    def call(op: str, **fields: Any) -> dict[str, Any]:
+        return _write(control_plane_url, token, op, {**at, **fields})
+
+    canonical = call(
+        "memory.set",
+        agent="a",
+        user_id=V,
+        session_id="archive",
+        memory_key=original,
+        tags=["speaker:author"],
+        source_resource_id="invoices/runbook",
+        value="Inspect the payment journal every Friday before sending invoices.",
+        classify=False,
+        memory_type="decision",
+        wait_for_verdict=True,
+    )
+    call(
+        "memory.set",
+        agent="a",
+        user_id=U,
+        session_id="current",
+        memory_key=path,
+        tags=["speaker:writer", "about:other", "billing"],
+        source_resource_id="region/draft",
+        value="The regional payment review runs every week.",
+        memory_type="semantic",
+        classify=False,
+        wait_for_verdict=True,
+    )
+
+    def results(**fields: Any) -> list[str]:
+        out = call("memory.search", query=path, agent="a", top_k=5, **fields)
+        return [h["memory_key"] for h in out["results"]]
+
+    wait_until(
+        lambda: path in results() and original in results(),
+        max_wait=30.0,
+        description="both copies in search",
+    )
+    _revise(org, ns, U, "current", path, status="duplicate", duplicate_of=canonical["memory_id"])
+
+    assert results() == [original]
+
+    # The author just added the billing tag. Until the index sees that edit,
+    # this tag finds the duplicate alone. Read the replacement's own attribution.
+    _revise(org, ns, V, "archive", original, tags=["speaker:author", "billing"])
+    reply = call(
+        "memory.search", query=path, agent="a", top_k=1, include_tags=True, tags=["billing"]
+    )
+    (hit,) = reply["results"]
+    assert hit["memory_key"] == original
+    assert hit.get("resolved_from") == path
+    assert set(hit["tags"]) == {"speaker:author", "billing"}
+    assert hit["speaker"] == "author" and not hit["about_other"]
+    assert hit["source_resource_id"] == "invoices/runbook"
+    for filters in [
+        {"exclude_keys": [original]},
+        {"user_id": U},
+        {"session_id": "current"},
+        {"session_ids": ["current"]},
+        {"memory_type": "semantic"},
+    ]:
+        assert results(**filters) == [], filters
+    call(
+        "namespace.register_category",
+        name="reports",
+        description="Team reports and payment review.",
+    )
+    call("memory.assign_category", memory_key=path, category_name="reports")
+    assert results(category="reports") == []
+    call("memory.assign_category", memory_key=original, category_name="reports")
+    assert results(category="reports") == [original]
+
+
+def test_older_lists_no_memory_of_another_session_under_own_session(
+    control_plane_url: str, seed: _Seed, ch_client: Any
+) -> None:
+    """Two memories of U, each near enough to a new one and old enough for `memory.set` to
+    list it as `older`: one in the token's session and one, with the canary in key and text,
+    in another. A token narrowed to its session is listed the first alone. Positive control:
+    a namespace-wide token that writes for U in the same session is listed both."""
+    ns, nonce = f"rs-older-{uuid.uuid4().hex[:8]}", f"OTHER{uuid.uuid4().hex[:10]}"
+    whole = _mint(seed.org, ns)
+    narrowed = _mint(seed.org, ns, read_scope="own_session", read_user_id=U)
+
+    def saved(tok: str, session: str, key: str, value: str) -> dict[str, Any]:
+        body = {"org": seed.org, "namespace": ns, "agent": "a", "user_id": U}
+        body |= {"session_id": session, "memory_key": key, "value": value}
+        body |= {"memory_type": "semantic", "wait_for_verdict": True}
+        out = _write(control_plane_url, tok, "memory.set", body)
+        assert (out["status"], out["conflict_verdict"]) == ("active", "clear"), out
+        return out
+
+    saved(
+        whole,
+        "sess-1",
+        "own",
+        "Read access to the production database needs a ticket to the platform team, which "
+        "takes a day to approve it",
+    )
+    saved(
+        whole,
+        "sess-2",
+        f"{nonce}/elsewhere",
+        f"Since the {nonce} audit nobody gets read access to the production database from a "
+        "laptop: queries run in the review notebook",
+    )
+    make_older(ch_client, seed.org, ns, "own", f"{nonce}/elsewhere")
+
+    for tok, key, value, expected in (
+        (
+            narrowed,
+            "new/incident",
+            "The on-call engineer gives read access to the production database during an "
+            "incident, without a ticket",
+            {"own"},
+        ),
+        (
+            whole,
+            "new/copy",
+            "Every engineer has read access to a copy of the production database that holds "
+            "no personal data",
+            {"own", f"{nonce}/elsewhere"},
+        ),
+    ):
+        out = saved(tok, "sess-1", key, value)
+        assert {note["memory_key"] for note in out.get("older", [])} == expected, out
+        assert (nonce in json.dumps(out)) == (tok == whole), out
+
+
+def test_a_session_bound_search_states_and_dates_from_its_own_session(
+    control_plane_url: str, seed: _Seed
+) -> None:
+    """One user's rows in two sessions: each session states how many bikes the user owns,
+    at the key `bikes` both hold, and dates the two events a date-difference question
+    names. The other session's rows carry the canary in their text, and its two dated rows
+    in their keys. A token narrowed to its session asks the stated-value question and the
+    date-difference question, with and without the tiers and the usage counters: nothing
+    the search answers, its hits, the current-state observation and the computed date
+    difference among them, carries the canary, and the stated-value question is served
+    the session's own `bikes` row. Positive control: a namespace-wide token lists the
+    other session's rows for the same user."""
+    ns, nonce = f"rs-legs-{uuid.uuid4().hex[:8]}", f"OTHER{uuid.uuid4().hex[:10]}"
+    whole = _mint(seed.org, ns)
+    narrowed = _mint(seed.org, ns, read_scope="own_session", read_user_id=U)
+    reader = {"org": seed.org, "namespace": ns, "agent": "a", "user_id": U}
+
+    def saved(session: str, key: str, value: str, anchor: str) -> None:
+        body = reader | {"session_id": session, "memory_key": key, "value": value}
+        body |= {"memory_type": "semantic", "temporal_anchor": f"{anchor}T00:00:00"}
+        _write(control_plane_url, whole, "memory.set", body)
+
+    saved("sess-1", "bikes", "I own 2 bikes now, both kept in the hallway", "2026-01-10")
+    saved("sess-1", "dog", "The day I adopted the dog was 3 January", "2026-01-03")
+    saved("sess-1", "lisbon", "The day I moved to Lisbon was 20 January", "2026-01-20")
+    saved("sess-2", "bikes", f"I own 9 bikes now, counted at the {nonce} garage", "2026-02-10")
+    saved(
+        "sess-2",
+        f"{nonce}/dog",
+        f"The day I adopted the dog from {nonce} was 1 February",
+        "2026-02-01",
+    )
+    saved(
+        "sess-2",
+        f"{nonce}/lisbon",
+        f"The day I moved to Lisbon with {nonce} was 27 February",
+        "2026-02-27",
+    )
+
+    listing = reader | {"session_id": "*"}
+    listed = _write(control_plane_url, whole, "memory.list", listing)
+    assert nonce in json.dumps(listed), "the other session's rows are unreachable at all"
+
+    questions = (
+        "How many bikes do I own now?",
+        "How many days passed between the day I adopted the dog and the day I moved to Lisbon?",
+    )
+    extras: tuple[dict[str, Any], ...] = (
+        {},
+        {"recent_first": 3, "include_usage": True, "mention_boost": 0.5},
+        {"anchor_first": 3},
+    )
+
+    def search(question: str, extra: dict[str, Any]) -> dict[str, Any]:
+        body = reader | {"session_id": "sess-1", "query": question, "top_k": 10}
+        body |= {"observation_date": "2026-03-01"} | extra
+        return _write(control_plane_url, narrowed, "memory.search", body)
+
+    def served(out: dict[str, Any]) -> set[str]:
+        return {hit["memory_key"] for hit in out["results"]}
+
+    wait_until(
+        lambda: "bikes" in served(search(questions[0], {})),
+        max_wait=30.0,
+        description="the session's own bikes row to be searchable",
+    )
+    for question in questions:
+        for extra in extras:
+            out = search(question, extra)
+            assert nonce not in json.dumps(out), (question, extra, out)
+            if question == questions[0]:
+                assert "bikes" in served(out), (extra, out)
+
+
 def _mark_superseded(org: str, ns: str, user: str, key: str, successor_id: str) -> None:
     """A newer version of the user's row under `key` (row and search mirror) as
     `superseded` by `successor_id`."""
@@ -1715,6 +2245,7 @@ def test_a_superseded_hit_never_names_a_successor_outside_the_scope(
 
     def put(user: str, key: str, value: str) -> str:
         body = {**base, "user_id": user, "memory_key": key, "value": value}
+        body["wait_for_verdict"] = True
         return str(_write(control_plane_url, ns_tok, "memory.set", body)["memory_id"])
 
     v_succ_key, v_next_key = f"v-succ-{nonce}", f"v-next-{nonce}"
@@ -1752,13 +2283,14 @@ def test_automatic_retirements_list_only_the_callers_users(
     row. memory.auto_retirements names the key to a token narrowed to V, never to one
     narrowed to U."""
     ns = f"rs-retire-{uuid.uuid4().hex[:8]}"
-    ns_tok = _mint(seed.org, ns)
+    owner = f"sa:read-scope-{uuid.uuid4().hex[:6]}"
+    ns_tok = _mint(seed.org, ns, subject=owner)
     base = {"org": seed.org, "namespace": ns, "agent": "a"}
     _write(
         control_plane_url,
         ns_tok,
         "namespace.register",
-        {**base, "owner_email": "rs@example.com", "default_conflict_policy": "newest_wins"},
+        {**base, "owner_email": owner, "default_conflict_policy": "newest_wins"},
     )
     key = f"canary/retired-{seed.nonce_v}"
     for session, city in (("sess-1", "Paris"), ("sess-2", "Rome")):
@@ -1869,3 +2401,74 @@ def test_a_proposal_names_no_contradiction_and_counts_no_graded_run_outside_the_
     # Control: a namespace-wide read names both contradictions and counts both runs.
     assert listed(ns_tok) == ([u_fact, v_fact], 1, 1)
     assert listed(_mint(seed.org, ns, read_scope="own_user", read_user_id=U)) == ([u_fact], 1, 0)
+
+
+def test_a_pinned_tokens_pack_holds_nothing_of_the_mentors_profile_of_an_agent(
+    control_plane_url: str, seed: _Seed, tokens: dict[str, str], ch_client: Any
+) -> None:
+    """The mentor's profile of an agent counts the calls every user made under it, and a
+    hint of it says how often one session set one key. `context.pack` under a token
+    pinned to U has no `mentor` section; the same pack under a namespace-wide token has
+    the section, which gives the count and names no key."""
+    from datetime import UTC, timedelta
+
+    agent = f"mentored-{uuid.uuid4().hex[:8]}"
+    key = f"{seed.nonce_v}/lease"
+    where = {"org": seed.org, "namespace": seed.ns, "agent": agent}
+    call = {
+        **where,
+        "user_id": V,
+        "session_id": "lease-loop",
+        "operation": "memory.set",
+        "memory_key": key,
+        "kind": "request",
+        "success": 1,
+    }
+    now = datetime.now(UTC)
+    # V's calls, as the ledger holds them. Inserted and not made: an agent's first call
+    # starts its profile read, and the profile it reads is kept for the cache period.
+    ch_client.insert(
+        "loom.agent_events",
+        [[now - timedelta(seconds=n), str(uuid.uuid4()), *call.values()] for n in range(12)],
+        column_names=["ts", "request_id", *call],
+    )
+    pack = {**where, "only_sections": ["mentor"]}
+    # Control: a caller that reads the whole namespace is told the count of V's sets.
+    whole = _write(control_plane_url, tokens["namespace"], "context.pack", pack)
+    section = whole["sections"].get("mentor", "")
+    assert "coordination_loop: one key was written 12" in section, whole
+    assert seed.nonce_v not in section, whole
+    r = _post(control_plane_url, tokens["pinned_u"], "context.pack", pack)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert "mentor" not in out["sections"] and "mentor" not in out["section_meta"], out
+    assert "coordination_loop" not in r.text and seed.nonce_v not in r.text
+
+
+def _handshake(base: str, token: str) -> httpx.Response:
+    """The answer to an MCP `initialize` sent with `token`."""
+    request = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {"protocolVersion": "2025-11-25", "capabilities": {}},
+    }
+    headers = {"Authorization": f"Bearer {token}"}
+    with httpx.Client(base_url=base, timeout=60.0) as c:
+        return past_rate_limit_sync(lambda: c.post("/mcp", json=request, headers=headers))
+
+
+def test_the_mcp_handshake_hands_a_pinned_token_its_own_users_profile_section(
+    control_plane_url: str, seed: _Seed, tokens: dict[str, str]
+) -> None:
+    """The `initialize` instructions hold the profile sections the token reads: U's
+    for a token pinned to U, and nothing in that answer carries V's nonce."""
+    # Control: a namespace-wide token's handshake reaches the namespace's sections, so an
+    # empty answer cannot pass by accident.
+    whole = _handshake(control_plane_url, tokens["namespace"])
+    assert whole.status_code == 200, whole.text
+    assert f"likes {seed.nonce_v}" in whole.json()["result"]["instructions"]
+    pinned = _handshake(control_plane_url, tokens["pinned_u"])
+    assert pinned.status_code == 200, pinned.text
+    assert f"likes {seed.nonce_u}" in pinned.json()["result"]["instructions"]
+    assert seed.nonce_v not in pinned.text

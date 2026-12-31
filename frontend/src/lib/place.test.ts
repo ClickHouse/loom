@@ -39,12 +39,19 @@ describe("rememberPlace / readPlace", () => {
       key: "a",
       agent: "bot",
       owner: { user_id: "ada", session_id: "-" },
-      scope: { namespace: "shared", exact: true },
+      scope: { namespace: "shared", exact: true, memoryId: "original" },
+      from: "session",
     });
     expect(readPlace(history.state)?.inspectedOwner).toEqual({ user_id: "ada", session_id: "-" });
-    expect(readPlace(history.state)?.inspectedScope).toEqual({ namespace: "shared", exact: true });
+    expect(readPlace(history.state)?.inspectedScope).toEqual({
+      namespace: "shared",
+      exact: true,
+      memoryId: "original",
+    });
+    expect(readPlace(history.state)?.inspectedFrom).toBe("session");
     rememberPlace({ key: "a", agent: "bot" });
     expect(readPlace(history.state)?.inspectedOwner).toBeNull();
+    expect(readPlace(history.state)?.inspectedFrom).toBeUndefined();
   });
 
   it("an explicit focus key wins over the focused element", () => {
@@ -164,7 +171,7 @@ describe("restorePlace and arriveAt", () => {
   it("finds a row keyed by its place and address, whose key holds a line break", () => {
     // The Library keys a row of a list of several places as "<namespace>\n<address>".
     const key = "doc:col-eng\nrunbooks/drain.md";
-    const main = page('<h1>Library</h1><div class="list-row"><button data-row-open="">drain</button></div>');
+    const main = page('<h1>Documents</h1><div class="list-row"><button data-row-open="">drain</button></div>');
     main.querySelector(".list-row")!.setAttribute("data-focus-key", key);
     tall(main, 2000);
     restorePlace({ scrollTop: 0, focusKey: key, inspected: null, inspectedAgent: "", inspectedOwner: null }, true);
@@ -172,8 +179,21 @@ describe("restorePlace and arriveAt", () => {
     expect(document.activeElement).toBe(main.querySelector("[data-row-open]"));
   });
 
+  it("keeps focus inside Sources when the user moves there before the arrival frame", () => {
+    const main = page(
+      '<h1>Documents</h1><button data-focus-key="sources-toggle">Sources</button><button>Add a source</button>',
+    );
+    const [toggle, add] = main.querySelectorAll("button");
+    toggle.focus();
+    arriveAt("Document sources", "sources-toggle");
+    add.focus();
+    vi.advanceTimersByTime(100);
+    expect(document.activeElement).toBe(add);
+    expect(document.getElementById("loom-nav-status")!.textContent).toBe("Document sources");
+  });
+
   it("without a focus key, a changed view focuses its h1", () => {
-    const main = page("<h1>Library</h1>");
+    const main = page("<h1>Documents</h1>");
     tall(main, 2000);
     restorePlace({ scrollTop: 0, focusKey: null, inspected: null, inspectedAgent: "", inspectedOwner: null }, true);
     vi.advanceTimersByTime(20);

@@ -15,6 +15,7 @@ pass (a request awaiting `run_pass`, a test) the call is a debug line.
 
 from __future__ import annotations
 
+import bisect
 import contextvars
 import json
 import logging
@@ -27,13 +28,16 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from server.core import election_fence, org_registry
+from server.core.ch import decision_reads_var
 
 log = logging.getLogger(__name__)
 
 # A pass keeps this many noted failures verbatim; the count is unbounded.
 MAX_KEPT = 8
-# A resume cursor is a key or a timestamp, not a payload.
-MAX_CURSOR = 512
+# A resume cursor is keys and timestamps, not a payload. The widest is a retention
+# worker's place in each of its sweeps, about 75 characters a sweep (`pg_sweep.encode`),
+# and the memory worker gains a sweep for each publish kind.
+MAX_CURSOR = 4096
 # A namespace label (LowCardinality(String) on the row).
 MAX_NAMESPACE = 256
 
@@ -123,11 +127,14 @@ def begin(worker: str, *, resume_cursor: str = "", sharded: bool = False) -> Pas
     election's term as it stands now: the pass's leader-only Postgres writes carry it to
     the end (`server.core.election_fence`), its threads included, never a later term's.
     With no lease set (a CLI or bench process) it binds nothing: such a process runs no
-    term, and a fenced write there matches nothing."""
+    term, and a fenced write there matches nothing. A statement term that marked the
+    task's statements as decision statements in an earlier pass
+    (`copy_freshness.Withheld.sql`) marks none of this one's."""
     ctx = PassContext(
         worker=worker, resume_cursor=str(resume_cursor or "")[:MAX_CURSOR], sharded=sharded
     )
     _current.set(ctx)
+    decision_reads_var.set(False)
     org_registry.begin_pass(worker)
     from server.workers import leader
 
@@ -235,6 +242,34 @@ def resume_pair() -> tuple[str, str] | None:
     return str(cursor[0]), str(cursor[1])
 
 
+def walk_from(pairs: list[tuple[str, str]], after: tuple[str, str] | None) -> list[tuple[str, str]]:
+    """Sorted `pairs` past `after` to the end, or all of them when none is past it: a new
+    walk. A namespace no longer selected still places the start: the next one in order."""
+    if after is not None:
+        rest = pairs[bisect.bisect_right(pairs, after) :]
+        if rest:
+            return rest
+    return pairs
+
+
+def resume_key(key: str) -> Any:
+    """The value under `key` of the JSON object the last pass left as its cursor; None when
+    it left no such key, or a cursor that is not such an object."""
+    try:
+        cursor = json.loads(resume_cursor() or "{}")
+    except ValueError:
+        return None
+    return cursor.get(key) if isinstance(cursor, dict) else None
+
+
+def current_cursor() -> str:
+    """The cursor this pass has left so far (`set_cursor`), else the one it resumed from."""
+    ctx = _current.get()
+    if ctx is None:
+        return ""
+    return ctx.cursor or ctx.resume_cursor
+
+
 def set_cursor(value: str) -> None:
     """Leave `value` for the next pass to read via `resume_cursor()`. The
     supervisor writes it on this pass's `loom.worker_status` row. Never
@@ -247,6 +282,20 @@ def set_cursor(value: str) -> None:
         ctx.cursor = str(value or "")[:MAX_CURSOR]
     except Exception:  # noqa: BLE001 — a pass hook never raises into the pass
         pass
+
+
+def set_cursor_key(key: str, value: Any) -> None:
+    """Leave `value` under `key` of this pass's cursor, a JSON object, keeping its other
+    keys: the places of the worker's other steps. A cursor that is not such an object is
+    replaced."""
+    try:
+        cursor = json.loads(current_cursor() or "{}")
+    except ValueError:
+        cursor = {}
+    if not isinstance(cursor, dict):
+        cursor = {}
+    cursor[key] = value
+    set_cursor(json.dumps(cursor, separators=(",", ":")))
 
 
 def mark_idle() -> None:

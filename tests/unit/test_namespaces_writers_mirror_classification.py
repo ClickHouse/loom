@@ -8,6 +8,9 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+from pydantic import ValidationError
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -49,8 +52,15 @@ def test_registry_row_carries_classification_forward() -> None:
         ]
         == "closed"
     )
-    # the form has no field that could set it
-    assert not hasattr(inp, "classification")
+    # The form's field only narrows: unset keeps the stored value, "restricted" sets it,
+    # and the model refuses any other value, so no form returns a row to standard.
+    assert inp.classification is None
+    form = {"org": inp.org, "namespace": inp.namespace, "owner_email": inp.owner_email}
+    with pytest.raises(ValidationError):
+        NamespaceRegisterInput.model_validate({**form, "classification": "standard"})
+    narrowing = NamespaceRegisterInput.model_validate({**form, "classification": "restricted"})
+    standard = {"classification": "standard", "conversation_logging_enabled": False}
+    assert registry_row(narrowing, standard, now)["classification"] == "restricted"
     assert set(fresh) <= _schema_columns()
 
 
@@ -67,7 +77,8 @@ def test_register_handler_reads_the_whole_existing_row() -> None:
 
 def test_self_signup_row_names_the_column() -> None:
     src = (ROOT / "server" / "auth" / "self_signup.py").read_text()
-    block = src.split('"loom.namespaces",', 1)[1].split("await ", 1)[0]
+    provision = src.split("async def provision_account", 1)[1]
+    block = provision.split("row = {", 1)[1].split("}", 1)[0]
     assert '"classification"' in block
     assert '"join_policy"' in block
 
@@ -87,6 +98,7 @@ def test_every_literal_namespaces_insert_is_a_known_writer() -> None:
         "server/code/app/repo_admin.py",  # SELECT * new version: set_access
         "server/identity/app/conversation_logging.py",  # SELECT * new version: set_logging
         "server/identity/app/claim_release.py",  # SELECT * new version: release
+        "server/identity/app/agent_claim.py",  # SELECT * new version: claimed_row
         "server/identity/app/registration.py",  # put_back: SELECT * via namespace_row
         "server/identity/app/collections.py",  # registry_row + full-row copy (title)
         "server/identity/app/collection_budgets.py",  # SELECT * via namespaces_repo.fetch_row

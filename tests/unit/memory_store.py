@@ -23,8 +23,12 @@ from typing import Any
 
 import pytest
 
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.core import label_scope
+from server.core.datetimes import to_naive_utc
+from server.core.naming import is_shadow, named, shadow_of, target_of
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory import store as mr
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 from tests.unit.schema_ddl import ddl
 
 SortKey = tuple[str, str, str, str, str, str]
@@ -58,6 +62,19 @@ def _default_value(expr: str) -> Any:
     if expr.startswith("'"):
         return expr.strip("'")
     return float(expr) if "." in expr else int(expr)
+
+
+def _in_scope(row: dict[str, Any], scope: ReadFilters) -> bool:
+    """`scope_where`: a narrowed read keeps its user's rows, and its session's."""
+    return (not scope.narrowed or row["user_id"] == scope.user_id) and (
+        scope.scope != "own_session" or row["session_id"] == scope.session_id
+    )
+
+
+def _wildcard_order(row: dict[str, Any]) -> tuple[bool, int]:
+    """`reads.WILDCARD_KEY_ORDER` as a `max` key: a live served row first, then the newest."""
+    served = row.get("tombstoned_at") is None and (row["status"] or "active") in SERVED_STATUSES
+    return served, int(row["version"])
 
 
 def sort_key(row: dict[str, Any]) -> SortKey:
@@ -139,6 +156,19 @@ class MemoryStore:
             key=lambda r: int(r["version"]),
         )
 
+    def status_before(self, p: dict[str, Any]) -> dict[str, Any] | None:
+        """`history.status_before`'s read of memory_versions: the newest version of the
+        key and memory id below `version` whose status is not one of those skipped."""
+        key = (p["org"], p["ns"], p["a"], p["u"], p["s"], p["k"])
+        rows = [
+            r
+            for r in self.history(str(p["id"]))
+            if sort_key(r) == key
+            and int(r["version"]) < int(p["version"])
+            and r["status"] not in p["skipping"]
+        ]
+        return {"version": rows[-1]["version"], "was": rows[-1]["status"]} if rows else None
+
     def _hydrate(self, row: dict[str, Any]) -> mr.MemoryRow:
         return mr._hydrate({**row, "value_text": row["value"]})
 
@@ -147,6 +177,7 @@ class MemoryStore:
         identity: mr.Identity,
         memory_key: str,
         *,
+        scope: ReadFilters,
         include_tombstoned: bool = False,
         **_: Any,
     ) -> mr.MemoryRow | None:
@@ -157,26 +188,142 @@ class MemoryStore:
             and r["namespace"] == identity.namespace
             and r["memory_key"] == memory_key
             and (
-                identity.agent == "*"
-                or (r["agent"], r["user_id"], r["session_id"])
+                # The `*` agent keeps a named user and session; '-' and '*' open the axis.
+                all(
+                    named(v, wildcard=True) in (None, r[f])
+                    for f, v in (("user_id", identity.user_id), ("session_id", identity.session_id))
+                )
+                if identity.agent == "*"
+                else (r["agent"], r["user_id"], r["session_id"])
                 == (identity.agent, identity.user_id, identity.session_id)
             )
+            and _in_scope(r, scope)
             and (include_tombstoned or r["tombstoned_at"] is None)
         ]
         if not rows:
             return None
-        return self._hydrate(max(rows, key=lambda r: int(r["version"])))
+        return self._hydrate(max(rows, key=_wildcard_order))
+
+    async def get_by_key_for_write(
+        self,
+        identity: mr.Identity,
+        memory_key: str,
+        *,
+        scope: ReadFilters = WHOLE_NAMESPACE,
+        **kw: Any,
+    ) -> mr.MemoryRow | None:
+        return await self.get_by_key(identity, memory_key, scope=scope, **kw)
+
+    async def live_heads_of_key(
+        self,
+        identity: mr.Identity,
+        memory_key: str,
+        *,
+        scope: ReadFilters,
+        include_tombstoned: bool = False,
+        **_: Any,
+    ) -> list[mr.MemoryRow]:
+        """The key's live head under its target and under the target's derived shadow; with
+        `include_tombstoned`, the deleted one of a name that holds no live one."""
+        target = target_of(identity.namespace)
+        heads = []
+        for name in (target, shadow_of(target)):
+            named_as = identity.model_copy(update={"namespace": name})
+            head = await self.get_by_key(named_as, memory_key, scope=scope)
+            if head is None and include_tombstoned:
+                head = await self.get_by_key(
+                    named_as, memory_key, scope=scope, include_tombstoned=True
+                )
+            if head is not None:
+                heads.append(head)
+        return heads
+
+    async def get_many_by_keys(
+        self,
+        identity: mr.Identity,
+        memory_keys: list[str],
+        *,
+        scope: ReadFilters,
+        ch: Any = None,
+        strong: bool = False,
+        exclude_high_sensitivity: bool = False,
+        max_value_chars: int | None = None,
+    ) -> list[mr.MemoryRow]:
+        """The live row of each key the ClickHouse read picks (`_wildcard_order`). `*` opens an
+        axis; under the `*` agent so does a user or session left at '-'.
+        `exclude_high_sensitivity` leaves 'high' rows out, a read that is not `strong`
+        leaves out a 'high' row past its retention window, and a body total past
+        `max_value_chars` raises TimeoutError."""
+        wild = identity.agent == "*"
+        now = datetime.now(UTC).replace(tzinfo=None)
+
+        def held(field: str, value: str) -> Callable[[dict[str, Any]], bool]:
+            return lambda r: value == "*" or (wild and value == "-") or r[field] == value
+
+        def kept(r: dict[str, Any]) -> bool:
+            high = r["sensitivity"] == "high"
+            lapsed = high and r["expires_at"] is not None and to_naive_utc(r["expires_at"]) <= now
+            return not (exclude_high_sensitivity and high) and (strong or not lapsed)
+
+        match = [held("agent", identity.agent), held("user_id", identity.user_id)]
+        match.append(held("session_id", identity.session_id))
+        heads = []
+        for key in dict.fromkeys(memory_keys):
+            rows = [
+                r
+                for r in self.final().values()
+                if (r["org"], r["namespace"], r["memory_key"])
+                == (identity.org, identity.namespace, key)
+                and r["tombstoned_at"] is None
+                and all(m(r) for m in match)
+                and _in_scope(r, scope)
+                and kept(r)
+            ]
+            if rows:
+                heads.append(max(rows, key=_wildcard_order))
+        if max_value_chars is not None and sum(len(r["value"]) for r in heads) > max_value_chars:
+            raise TimeoutError
+        return [self._hydrate(r) for r in heads]
 
     async def get_by_id(
-        self, memory_id: str, *, org: str, namespace: str, **_: Any
+        self, memory_id: str, *, org: str, namespace: str, own_actor: str = "", **_: Any
     ) -> mr.MemoryRow | None:
+        """The id's row under `namespace`, or under its derived shadow when the request's
+        label scope admits it (`label_scope.key_sql`)."""
+        names = {namespace} if is_shadow(namespace) else {namespace, shadow_of(namespace)}
+        scope = await label_scope.scope(org, [namespace])
         for r in self.final().values():
-            if str(r["memory_id"]) == str(memory_id) and (r["org"], r["namespace"]) == (
-                org,
-                namespace,
+            if (
+                str(r["memory_id"]) == str(memory_id)
+                and r["org"] == org
+                and r["namespace"] in names
+                and label_scope.admits(r, scope, own_actor=own_actor, table="loom.memory")
             ):
                 return self._hydrate(r) if r["tombstoned_at"] is None else None
         return None
+
+    async def served_heads_by_ids(
+        self, org: str, namespace: str, memory_ids: Sequence[str], label: Any, **_: Any
+    ) -> tuple[dict[str, mr.MemoryRow], set[str]]:
+        """`reads.served_heads_by_ids`: each id's live head under `namespace` or its derived
+        shadow that `label` admits, and the IDs held by multiple live keys."""
+        names = {namespace, shadow_of(namespace)}
+        heads = [
+            self._hydrate(r)
+            for r in self.final().values()
+            if str(r["memory_id"]) in memory_ids
+            and r["org"] == org
+            and r["namespace"] in names
+            and r["tombstoned_at"] is None
+            and label_scope.admits(r, label, table="loom.memory")
+        ]
+        served = {}
+        repeated = set()
+        for head in sorted(heads, key=lambda row: row.version):
+            if head.memory_id in served:
+                repeated.add(head.memory_id)
+            served[head.memory_id] = head
+        return served, repeated
 
     async def namespaces_of_id(self, org: str, memory_id: str, **_: Any) -> list[str]:
         return sorted(
@@ -209,8 +356,9 @@ class MemoryStore:
 
 class StoreClient:
     """The ClickHouse client the handlers get: inserts land in the store. It
-    answers the blacklist cache's two reads (patterns, version watermark); any
-    other read returns no rows."""
+    answers the blacklist cache's reads (every org's patterns or some orgs', the version
+    watermark) and the status-before read of the version history; any other read returns
+    no rows."""
 
     def __init__(self, store: MemoryStore) -> None:
         self.store = store
@@ -219,11 +367,13 @@ class StoreClient:
     async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
         self.store.insert(table, rows)
 
-    async def query_one(self, sql: str, *_: Any, **__: Any) -> dict[str, Any] | None:
+    async def query_one(self, sql: str, params: Any = None, **__: Any) -> dict[str, Any] | None:
         self.queries.append(sql)
         if "FROM loom.blacklist_version" in sql:
             v = self.store.blacklist_versions
             return {"n": len(v), "s": sum(v)}
+        if "status AS was FROM loom.memory_versions" in sql:
+            return self.store.status_before(params)
         return None
 
     async def query_all(self, sql: str, params: Any = None, **__: Any) -> list[dict[str, Any]]:
@@ -232,7 +382,12 @@ class StoreClient:
             keys = {tuple(k) for k in params["keys"]}
             return [r for k, r in self.store.final().items() if k in keys]
         if "FROM loom.blacklist FINAL" in sql:
-            return [r for r in self.store.blacklist if r["tombstoned_at"] is None]
+            orgs = (params or {}).get("orgs")  # a read of some orgs' patterns
+            return [
+                r
+                for r in self.store.blacklist
+                if r["tombstoned_at"] is None and (orgs is None or r["org"] in orgs)
+            ]
         return []
 
     async def execute(self, sql: str, *_: Any, **__: Any) -> None:
@@ -266,7 +421,9 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
 
     The conflict check answers `clear` (a lifecycle test is about versions and
     status, not similarity), and the entity projection, same-key supersession,
-    usage events and audit rows become no-ops or recorders.
+    usage events and audit rows become no-ops or recorders. The fleet runs this build:
+    a write stores the evidence class it states and a pin or an attestation records who
+    made it, with no heartbeat read.
     """
     from server.memory.app import conflicts as cf
     from server.memory.app import handlers as mem
@@ -292,12 +449,16 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
         monkeypatch.setattr(target, lambda: client, raising=False)
     for target in (
         "server.memory.app.handlers.get_embedder",
-        "server.memory.app.set_commit.get_embedder",
+        "server.memory.app.write.get_embedder",
         "server.memory.app.update.get_embedder",
     ):
         monkeypatch.setattr(target, lambda: FixedEmbedder(), raising=False)
     monkeypatch.setattr(mr, "get_by_key", store.get_by_key)
+    monkeypatch.setattr(mr, "get_by_key_for_write", store.get_by_key_for_write)
+    monkeypatch.setattr(mr, "live_heads_of_key", store.live_heads_of_key)
+    monkeypatch.setattr(mr, "get_many_by_keys", store.get_many_by_keys)
     monkeypatch.setattr(mr, "get_by_id", store.get_by_id)
+    monkeypatch.setattr(mr, "served_heads_by_ids", store.served_heads_by_ids)
     monkeypatch.setattr(mr, "namespaces_of_id", store.namespaces_of_id)
     monkeypatch.setattr(update_mod, "live_rows_for_key", store.live_rows_for_key)
 
@@ -311,12 +472,16 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
     async def _zero(*_: Any, **__: Any) -> int:
         return 0
 
+    async def _at_this_build(migration: int) -> bool:
+        return True
+
     async def _audit(event_type: str, **kw: Any) -> str:
         recorded.audit.append({"event_type": event_type, **kw})
         return "hash"
 
     monkeypatch.setattr(cf, "check_on_commit", _check)
     monkeypatch.setattr(cf, "mark_peers_conflicted", _none)
+    monkeypatch.setattr("server.memory.app.provenance.fleet_at_cached", _at_this_build)
     monkeypatch.setattr("server.observability.audit.emit", _audit)
     monkeypatch.setattr("server.observability.audit.emit_strict", _audit)
     monkeypatch.setattr(mr, "record_usage_event", _none)
@@ -328,7 +493,7 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
     # The blacklist cache is process state: start it dirty and put it back after.
     import server.memory.app.blacklist_guard as bl
 
-    for name, value in (("_cache", []), ("_dirty", True), ("_cached_version", -1)):
+    for name, value in (("_cache", {}), ("_dirty", True), ("_cached_version", (-1, -1))):
         monkeypatch.setattr(bl, name, value)
     monkeypatch.setattr(bl, "_pending_hits", {})
     return recorded
@@ -362,6 +527,33 @@ def heads_from(
     return heads_by_ids
 
 
+def pair_read_from(
+    monkeypatch: pytest.MonkeyPatch, get_by_key: Callable[..., Awaitable[Any]]
+) -> None:
+    """The keyed writes' pair read (`live_heads_of_key`) answered by a `get_by_key` fake:
+    the key's live head under the one name the fake holds, read as a write reads it, a
+    deleted one too with `include_tombstoned`."""
+
+    async def live_heads_of_key(
+        identity: mr.Identity,
+        memory_key: str,
+        *,
+        scope: ReadFilters,
+        include_tombstoned: bool = False,
+        **_: Any,
+    ) -> list[Any]:
+        # Asked for only when wanted: a fake of the live read need not take the flag.
+        deleted = {"include_tombstoned": True} if include_tombstoned else {}
+        head = await get_by_key(
+            identity, memory_key, scope=scope, fresh=True, strong=True, **deleted
+        )
+        if head is None or (getattr(head, "tombstoned_at", None) and not include_tombstoned):
+            return []
+        return [head]
+
+    monkeypatch.setattr(mr, "live_heads_of_key", live_heads_of_key)
+
+
 async def one_holder(*_: Any, **__: Any) -> list[str]:
     """`namespaces_of_id` for a test whose stubbed `get_by_id` answers from one namespace."""
     return ["ns"]
@@ -372,11 +564,26 @@ def stub_status_before(monkeypatch: pytest.MonkeyPatch, status: str = "") -> lis
     answered `status`."""
     asked: list[mr.MemoryRow] = []
 
-    async def before(row: mr.MemoryRow, *, ch: Any = None) -> str:
+    async def before(row: mr.MemoryRow, *, skipping: tuple[str, ...], ch: Any = None) -> str:
         asked.append(row)
         return status
 
     monkeypatch.setattr(mr, "status_before", before)
+    return asked
+
+
+def stub_key_heads(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """Replaces the read of a key's live heads under both of its names that a restore
+    makes to supersede the other name's (`live_heads_of_key`): each (namespace, key) it
+    asks about is recorded, and the key holds no live version under either name, so the
+    restore tombstones nothing."""
+    asked: list[tuple[str, str]] = []
+
+    async def heads(identity: mr.Identity, memory_key: str, **_: Any) -> list[mr.MemoryRow]:
+        asked.append((identity.namespace, memory_key))
+        return []
+
+    monkeypatch.setattr(mr, "live_heads_of_key", heads)
     return asked
 
 

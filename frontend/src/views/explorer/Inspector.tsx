@@ -3,7 +3,15 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
-import { listFacts, searchMemory, type FactRow, type Identity, type SearchHit, type TaxonomyResponse } from "../../api";
+import {
+  listFacts,
+  rowIdentity,
+  searchMemory,
+  type FactRow,
+  type Identity,
+  type SearchHit,
+  type TaxonomyResponse,
+} from "../../api";
 import type { Decided } from "../../components/entityDecisions";
 import { IconButton } from "../../components/IconButton";
 import { Chip, Loading, MetaList, MetaRow, Panel, SectionHeading, TextClamp, Tip } from "../../components/ui";
@@ -11,11 +19,15 @@ import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
 import { NOT_CURRENT } from "../../lib/entityIdentity";
 import { useAbortableEffect } from "../../lib/hooks";
+import { hasWriterTuple } from "../../lib/memoriesSearch";
 import { colorFor, HOP_COLORS, HOP_EMPHASIS } from "./Canvas";
 import { IdentitySection } from "./IdentitySection";
 import {
   asOfInstant,
+  chainFacts,
   edgeSource,
+  mergeFacts,
+  readFromText,
   relationLabel,
   shorten,
   type Provenance,
@@ -25,6 +37,7 @@ import {
 } from "./model";
 import { DirectionIcon } from "./Direction";
 import type { ExpandNotice } from "./notices";
+import { OtherEndType } from "./OtherEndType";
 
 /**
  * Inspector — the right pane (300 px, its own scroll). Empty: the legend,
@@ -35,7 +48,9 @@ import type { ExpandNotice } from "./notices";
  * each: excerpt, type, namespace chip when foreign), "why it is here" (the chain from the
  * seed), its Identity section (`./IdentitySection`: the other names of its cluster and the
  * decisions people made about them), and the actions: walk from here, path to here, open in
- * Memories, copy, pin, expand, collapse. A fact the identity makes no longer current (another
+ * Memories, copy, pin, expand, collapse. Its "Other end's type" select keeps the facts whose
+ * other end has that entity type or a subtype: one read with the node as subject, one with
+ * it as object, merged. A fact the identity makes no longer current (another
  * name of its subject's cluster states a newer value) is marked "not current" with why. An edge: relation, direction, co-mentions, validity,
  * provenance, and the rows behind it (`facts.list` with `subject` + `object`, both
  * directions), each with its stale flag and both ends' accepted types.
@@ -79,7 +94,7 @@ export interface InspectorProps {
   onExpand: (entity: string) => void;
   onPin: (entity: string) => void;
   onCollapse: (entity: string, collapsed: boolean) => void;
-  onOpenMemory: (key: string) => void;
+  onOpenMemory: (key: string, target?: { identity: Identity }) => void;
   /** Moves after each identity decision, so the Identity section reads its node again. */
   identityVersion?: number;
   /** The decision whose row the Identity section focuses once listed. */
@@ -177,6 +192,30 @@ function isSearchMemoryType(t: string): t is "semantic" | "procedural" | "prefer
   return t === "semantic" || t === "procedural" || t === "preference";
 }
 
+// A search can return a passage, summary or calculation with a display key.
+// Reading it as a memory can open an unrelated row with that key.
+function previewLabel(hit: SearchHit): string {
+  if (!hit.memory_key) return "No key to open";
+  if (hit.memory_key.startsWith("chunk:")) return "Passage preview";
+  switch (hit.source) {
+    case "summary":
+      return "Session summary";
+    case "entity_summary":
+      return "Entity summary";
+    case "record":
+      return "Record preview";
+    case "observation":
+      return "Observation preview";
+    case "computed":
+    case "derived":
+      return "Calculated result";
+    default:
+      // A promoted copy belongs to the shared store. A namespace's own -/-/- is an exact memory.
+      if (hit.agent === "_shared") return "Shared memory preview";
+      return hasWriterTuple(hit) ? "" : "Preview only. Couldn’t verify the writer.";
+  }
+}
+
 /** What a fact list's bracketed word after an entity is, said by both panes' hints. */
 const BRACKETED_TYPE = "An entity with an accepted entity type has it after its name, in brackets.";
 
@@ -260,6 +299,7 @@ function FactList({
               </div>
               <div className="mt-0.5 flex items-center gap-1.5 text-xs text-text-muted min-w-0 flex-wrap">
                 {f.provenance && <Badge text={f.provenance} state="neutral" size="sm" />}
+                {f.via_inverse && f.read_from && <span>{readFromText(f.read_from)}</span>}
                 {f.last_seen && <ListTime time={f.last_seen} quiet />}
                 {f.stale ? (
                   <span className="inline-flex items-center gap-1 text-warn">
@@ -272,15 +312,21 @@ function FactList({
                   <span className="flex items-center gap-1 min-w-0">
                     {f.sources.slice(0, 2).map((sref) => (
                       <Fragment key={sref.memory_key}>
-                        <Chip
-                          label={sref.memory_key}
-                          mono
-                          outline
-                          tip={`${sref.memory_key} · ${sref.status || "status unknown"}`}
-                          ariaLabel={`Open ${sref.memory_key} (${sref.status || "status unknown"})`}
-                          onClick={() => onOpenMemory(sref.memory_key)}
-                          className={`max-w-[110px] ${sref.status === "active" || sref.status === "conflicted" ? "" : "line-through"}`}
-                        />
+                        {sref.memory_key?.startsWith("chunk:") ? (
+                          <span className="min-w-0 [overflow-wrap:anywhere]">Passage {sref.memory_key}</span>
+                        ) : sref.memory_key ? (
+                          <Chip
+                            label={sref.memory_key}
+                            mono
+                            outline
+                            tip={`${sref.memory_key} · ${sref.status || "status unknown"}`}
+                            ariaLabel={`Open ${sref.memory_key} (${sref.status || "status unknown"})`}
+                            onClick={() => onOpenMemory(sref.memory_key)}
+                            className={`max-w-[110px] ${sref.status === "active" || sref.status === "conflicted" ? "" : "line-through"}`}
+                          />
+                        ) : (
+                          <span>No key to open</span>
+                        )}
                         {/* The struck key alone does not say why: a deleted memory is named. */}
                         {sref.status === "deleted" && <span className="shrink-0">deleted</span>}
                       </Fragment>
@@ -344,6 +390,10 @@ export function Inspector({
   const retry = () => setRetries((n) => n + 1);
   const [copied, setCopied] = useState(false);
   const [showWhy, setShowWhy] = useState(true);
+  // The "Other end's type" pick, kept with its namespace: types are accepted per namespace.
+  const scope = `${identity.org}/${identity.namespace}`;
+  const [typePick, setTypePick] = useState({ scope, name: "" });
+  const otherType = typePick.scope === scope ? typePick.name : "";
   const keyRef = useRef<string>("");
 
   const node: XNode | null = useMemo(() => {
@@ -372,7 +422,7 @@ export function Inspector({
         keyRef.current = "";
         return;
       }
-      const key = `${identity.org}/${identity.namespace}|${model.seed}|${sel}|${asOf}|${provKey}|${typesKey}|${tagsKey}|${retries}`;
+      const key = `${identity.org}/${identity.namespace}|${model.seed}|${sel}|${asOf}|${provKey}|${typesKey}|${tagsKey}|${otherType}|${retries}`;
       // The same selection under a new model (an Expand, a re-walk) keeps what it read,
       // its failures included.
       if (keyRef.current === key) return;
@@ -392,9 +442,18 @@ export function Inspector({
         keyRef.current = key;
         unsettled = node ? 2 : 1;
         if (node) {
-          listFacts(id, { entity: node.entity, limit: 12, as_of: asOfInstant(asOf), provenance: prov, signal })
-            .then((r) => {
-              if (live()) setFacts(r.rows || []);
+          const page = { limit: 12, as_of: asOfInstant(asOf), provenance: prov, signal };
+          // A type filters the end that is not the node, so the node is anchored on each side
+          // in turn; each read serves its rows with the node on the side it asked.
+          const read = otherType
+            ? Promise.all([
+                listFacts(id, { ...page, subject: node.entity, object_type: otherType }),
+                listFacts(id, { ...page, object: node.entity, subject_type: otherType }),
+              ]).then(([out, into]) => mergeFacts([...(out.rows || []), ...(into.rows || [])]))
+            : listFacts(id, { ...page, entity: node.entity }).then((r) => r.rows || []);
+          read
+            .then((rows) => {
+              if (live()) setFacts(rows);
             })
             .catch((e) => {
               if (live()) setFactsError(e);
@@ -428,7 +487,9 @@ export function Inspector({
             listFacts(id, { subject: b, object: a, limit: 12, as_of: asOfInstant(asOf), provenance: prov, signal }),
           ])
             .then(([ab, ba]) => {
-              if (live()) setFacts([...(ab.rows || []), ...(ba.rows || [])]);
+              // Each read finds the facts stored with its subject first; a fact stored both
+              // ways, or read from its relation's inverse, comes from both reads as one row.
+              if (live()) setFacts(mergeFacts([...(ab.rows || []), ...(ba.rows || [])]));
             })
             .catch((e) => {
               if (live()) setFactsError(e);
@@ -441,7 +502,7 @@ export function Inspector({
         if (unsettled > 0 && keyRef.current === key) keyRef.current = "";
       });
     },
-    [model, node, edge, asOf, provKey, typesKey, tagsKey, identity.org, identity.namespace, retries],
+    [model, node, edge, asOf, provKey, typesKey, tagsKey, otherType, identity.org, identity.namespace, retries],
   );
 
   const degree = (entity: string, fallback: number): { n: number; what: string } => {
@@ -490,7 +551,12 @@ export function Inspector({
         <MetaList className="mt-2" aria-label="Edge detail">
           <MetaRow label="relation" mono={Boolean(c.via_relation)}>
             {c.via_relation ? (
-              relationLabel(c.via_relation)
+              <>
+                {relationLabel(c.via_relation)}
+                {c.via_inverse && c.read_from && (
+                  <span className="text-text-muted font-sans"> ({readFromText(c.read_from)})</span>
+                )}
+              </>
             ) : (
               <span className="text-text-muted font-sans">co-mention (no typed relation)</span>
             )}
@@ -617,11 +683,18 @@ export function Inspector({
   const isPinned = pinned.has(n.entity);
   const isCollapsed = collapsed.has(n.entity);
   const firstHit = hits && hits.length ? hits[0] : null;
+  const firstPreview = firstHit && previewLabel(firstHit);
+  const openHit = (hit: SearchHit) => {
+    if (previewLabel(hit)) return;
+    const scope = { ...identity, namespace: hit.namespace || identity.namespace };
+    onOpenMemory(hit.memory_key, { identity: rowIdentity(scope, hit) });
+  };
   const reachedBy =
-    typed && n.via_relation ? (
+    (typed || model.closure) && n.via_relation ? (
       <>
         <DirectionIcon direction={n.via_direction} />
-        {relationLabel(n.via_relation)} with {edgeSource(n)}
+        {relationLabel(n.via_relation)}
+        {n.via_inverse && n.read_from && ` (${readFromText(n.read_from)})`} with {edgeSource(n)}
       </>
     ) : (
       `co-mentioned ${n.via_co_occur}× with ${edgeSource(n)}`
@@ -683,6 +756,19 @@ export function Inspector({
         )}
       </MetaList>
 
+      {model.closure && n.chain && (
+        <div className="mt-3">
+          <SectionHeading label="Chain of facts" />
+          <ol aria-label={`Chain of facts to ${n.entity}`} className="text-xs font-mono list-decimal pl-5 space-y-0.5">
+            {chainFacts(n.chain, model.closure.relation).map((fact, i) => (
+              <li key={`${i}-${fact}`} className="break-words">
+                {fact}
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+
       <div className="mt-3 flex items-center gap-0.5 -mx-1 flex-wrap">
         {!isSeed && <IconButton label="Walk from here" onClick={() => onWalk(n.entity)} icon="arrow-right" size="sm" />}
         {!isSeed && (
@@ -718,10 +804,18 @@ export function Inspector({
         )}
         <IconButton
           label={
-            firstHit ? `Open in Memories: ${firstHit.memory_key}` : "Open in Memories (no memory row names it yet)"
+            !firstHit
+              ? "Open in Memories (no memory row names it yet)"
+              : !firstHit.memory_key
+                ? "Open in Memories (no memory key)"
+                : firstPreview
+                  ? firstHit.memory_key.startsWith("chunk:")
+                    ? "Open in Memories (passage preview only)"
+                    : "Open in Memories (preview only)"
+                  : `Open in Memories: ${firstHit.memory_key}`
           }
-          disabled={!firstHit}
-          onClick={() => firstHit && onOpenMemory(firstHit.memory_key)}
+          disabled={!firstHit || !!firstPreview}
+          onClick={() => firstHit && openHit(firstHit)}
           icon="book"
           size="sm"
         />
@@ -800,6 +894,7 @@ export function Inspector({
           caption={provenance.size ? [...provenance].join(", ") : undefined}
           hint={`Typed facts with ${n.entity} as subject or object, with how each was found (extracted, inferred or from a facet), when it was last seen and the source rows behind it. ${BRACKETED_TYPE}`}
         />
+        <OtherEndType identity={identity} value={otherType} onChange={(name) => setTypePick({ scope, name })} />
         <FactList
           key={`n:${n.entity}`}
           facts={facts}
@@ -809,9 +904,11 @@ export function Inspector({
           onWalk={onWalk}
           onOpenMemory={onOpenMemory}
           emptyText={
-            provenance.size
-              ? "No typed fact with the chosen provenance names this entity."
-              : "No typed fact names this entity; the walk is co-mention only."
+            otherType
+              ? `No typed fact links this entity to an entity of type ${otherType}.`
+              : provenance.size
+                ? "No typed fact with the chosen provenance names this entity."
+                : "No typed fact names this entity; the walk is co-mention only."
           }
         />
       </div>
@@ -823,8 +920,8 @@ export function Inspector({
           caption={memoryTypes.size || tags.size ? "filtered" : undefined}
           hint={
             isSeed
-              ? "Memories that best match the seed, ranked higher when they name it; click one to open it."
-              : "Memories that best match the seed and this entity, ranked higher when they name either; click one to open it."
+              ? "Results that match the seed, ranked higher when they name it. Open a saved memory or read a preview here."
+              : "Results that match the seed and this entity, ranked higher when they name either. Open a saved memory or read a preview here."
           }
         />
         {hitsError !== null && <ListState kind="error" things="the memories" error={hitsError} onRetry={retry} />}
@@ -837,21 +934,28 @@ export function Inspector({
           </div>
         )}
         <ul className="space-y-1">
-          {(hits || []).map((h) => {
+          {(hits || []).map((h, i) => {
+            const preview = previewLabel(h);
+            if (preview) {
+              return (
+                <li key={`preview-${i}`} className="pane-card text-xs [overflow-wrap:anywhere]">
+                  <div className="text-text-muted">{preview}</div>
+                  {h.content_excerpt && <div>{h.content_excerpt}</div>}
+                  {h.memory_key && <div className="mt-1 font-mono text-text-muted">{h.memory_key}</div>}
+                  {h.namespace && h.namespace !== identity.namespace && <Chip label={h.namespace} mono />}
+                </li>
+              );
+            }
             const excerpt = h.content_excerpt || h.memory_key;
             return (
-              <li key={h.memory_key}>
+              <li key={JSON.stringify([h.namespace, h.agent, h.user_id, h.session_id, h.memory_key])}>
                 <Tip
                   content={
                     excerpt.length > 200 ? `${excerpt.slice(0, 600)}${excerpt.length > 600 ? "…" : ""}` : excerpt
                   }
                   side="left"
                 >
-                  <button
-                    type="button"
-                    onClick={() => onOpenMemory(h.memory_key)}
-                    className="pane-card w-full text-left text-xs"
-                  >
+                  <button type="button" onClick={() => openHit(h)} className="pane-card w-full text-left text-xs">
                     <TextClamp text={excerpt} lines={1} max={200} reach="parent" className="leading-snug" />
                     <div className="mt-0.5 flex items-center gap-1.5 min-w-0 text-xs text-text-muted">
                       <Badge text={h.memory_type} state="neutral" size="sm" className="shrink-0" />

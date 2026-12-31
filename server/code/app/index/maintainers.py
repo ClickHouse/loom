@@ -56,12 +56,14 @@ from contextlib import (
     nullcontext,
 )
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 
+from server.core import governance_journal, pg, pg_grants
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import GrantBusyError
-from server.core.grant_sql import LIVE_GRANT
+from server.core.grant_sql import LIVE_GRANT, refuse_undecided, unended
+from server.core.principals import is_public
 from server.operations.base import grant_rank
 
 log = logging.getLogger(__name__)
@@ -211,11 +213,15 @@ def _row(
     *,
     granted_by: str,
     now: datetime,
+    expires_at: datetime | None,
+    reason: str = "",
     revoked: bool = False,
     granted_at: datetime | None = None,
     role: str = "admin",
     version: int | None = None,
 ) -> dict[str, Any]:
+    """A grant row: a copy ends when its source does (`expires_at`), and keeps no reason,
+    which stays on the grant given; a rewrite of a row carries the row's."""
     return {
         "org": org,
         "namespace": ns,
@@ -227,6 +233,8 @@ def _row(
         "granted_at": granted_at or now,
         "granted_by": granted_by,
         "revoked_at": now if revoked else None,
+        "expires_at": expires_at,
+        "reason": reason,
         "version": version or time.time_ns(),
     }
 
@@ -234,10 +242,17 @@ def _row(
 async def _grant_rows(client: Any, org: str, branches: list[str]) -> list[dict[str, Any]]:
     """Every subject's grant row on `branches`, of any role: a branch where a
     maintainer was lowered holds a non-admin row for them."""
+    if pg.enabled():
+        return await pg.fetch_rows(
+            f"SELECT {_PG_COLUMNS} FROM loom.namespace_grants "
+            "WHERE org = $1 AND namespace = ANY($2::text[])",
+            org,
+            list(branches),
+        )
     rows: list[dict[str, Any]] = await client.query_all(
         """
         SELECT namespace, subject, role, ifNull(toString(status), 'active') AS status,
-               revoked_at, granted_at, granted_by, version
+               revoked_at, expires_at, reason, granted_at, granted_by, version
         FROM loom.namespace_grants FINAL
         WHERE org = {org:String} AND namespace IN {ns:Array(String)}
         """,
@@ -260,10 +275,32 @@ async def _read_grants(
 
 _GRANT_ROW_SQL = """
     SELECT namespace, subject, role, ifNull(toString(status), 'active') AS status,
-           revoked_at, granted_at, granted_by, version
+           revoked_at, expires_at, reason, granted_at, granted_by, version
     FROM loom.namespace_grants FINAL
     WHERE org = {org:String} AND namespace = {ns:String} AND subject = {sub:String}
 """
+# The same columns of the Postgres head.
+_PG_COLUMNS = (
+    "namespace, subject, role, status, revoked_at, expires_at, reason, granted_at, granted_by,"
+    " version"
+)
+
+
+async def _grant_row(client: Any, org: str, ns: str, subject: str) -> dict[str, Any] | None:
+    """One grant row, read now."""
+    if pg.enabled():
+        found = await pg.fetch_rows(
+            f"SELECT {_PG_COLUMNS} FROM loom.namespace_grants "
+            "WHERE org = $1 AND namespace = $2 AND subject = $3",
+            org,
+            ns,
+            subject,
+        )
+        return found[0] if found else None
+    row: dict[str, Any] | None = await client.query_one(
+        _GRANT_ROW_SQL, params={"org": org, "ns": ns, "sub": subject}
+    )
+    return row
 
 
 # A branch's live admins: the code plane reads grants itself, not through the identity store.
@@ -278,6 +315,15 @@ async def _holds_operator_admin(client: Any, org: str, subject: str, config: lis
     entries in `config`, read now."""
     if not config:
         return False
+    if pg.enabled():
+        return await pg_grants.exists(
+            "org = $1 AND namespace = ANY($2::text[]) AND subject = $3"
+            f" AND NOT starts_with(granted_by, $4) AND role = 'admin' AND {LIVE_GRANT}",
+            org,
+            config,
+            subject,
+            GRANTED_BY_PREFIX,
+        )
     row = await client.query_one(
         "SELECT count() AS n FROM loom.namespace_grants FINAL WHERE org = {org:String}"
         " AND namespace IN {ns:Array(String)} AND subject = {sub:String}"
@@ -294,11 +340,8 @@ def _version(row: dict[str, Any] | None) -> int | None:
 
 
 def _live(row: dict[str, Any] | None) -> bool:
-    return (
-        row is not None
-        and row.get("revoked_at") is None
-        and str(row.get("status") or "active") in _ACTIVE
-    )
+    """`LIVE_GRANT` over a row read here: unrevoked, unexpired and active."""
+    return row is not None and unended(row) and str(row.get("status") or "active") in _ACTIVE
 
 
 def _live_admin(row: dict[str, Any] | None) -> bool:
@@ -322,10 +365,7 @@ async def _mirror_wanted(
 async def _source_row(client: Any, org: str, row: dict[str, Any]) -> dict[str, Any] | None:
     """The grant row a planned copy copies, read now."""
     source_ns = row["granted_by"].removeprefix(GRANTED_BY_PREFIX)
-    source: dict[str, Any] | None = await client.query_one(
-        _GRANT_ROW_SQL, params={"org": org, "ns": source_ns, "sub": row["subject"]}
-    )
-    return source
+    return await _grant_row(client, org, source_ns, row["subject"])
 
 
 async def _copy_wanted(
@@ -407,8 +447,16 @@ async def _still_admin(
     read = seen.get((row["namespace"], row["subject"]))
     if read is None or not _live_admin(now) or _version(now) != _version(read):
         return None
-    admins = await client.query_one(_ADMINS_SQL, params={"org": org, "ns": row["namespace"]})
-    return row if int((admins or {}).get("n") or 0) > 1 else None
+    if pg.enabled():
+        admins = await pg_grants.count(
+            f"org = $1 AND namespace = $2 AND role = 'admin' AND {LIVE_GRANT}",
+            org,
+            row["namespace"],
+        )
+    else:
+        found = await client.query_one(_ADMINS_SQL, params={"org": org, "ns": row["namespace"]})
+        admins = int((found or {}).get("n") or 0)
+    return row if admins > 1 else None
 
 
 # (client, org, planned row, current row, the plan's rows) -> the row to write, or None.
@@ -467,7 +515,6 @@ async def _write_subject(
     is never taken, and a copy so that a restriction, written under that claim,
     lands before its classification is read or after its write."""
     from server.auth.grant_claims import admins_change, grant_change
-    from server.core import grant_cache
 
     rows.sort(key=lambda r: r["namespace"])
     async with AsyncExitStack() as held:
@@ -480,22 +527,72 @@ async def _write_subject(
         wanted = []
         for row in rows:
             ns = row["namespace"]
-            now = await client.query_one(
-                _GRANT_ROW_SQL, params={"org": org, "ns": ns, "sub": subject}
-            )
+            now = await _grant_row(client, org, ns, subject)
             write = await still_wanted(client, org, row, now, seen)
             if write is not None:
                 wanted.append(write)
         if wanted:
-            try:
-                await client.insert(
-                    "loom.namespace_grants",
-                    wanted,
-                    settings={"async_insert": 0, "wait_for_async_insert": 1},
-                )
-            finally:
-                await grant_cache.changed(org, [subject])
+            # Before governed_write records a narrowing that never commits; Postgres's
+            # refusal covers an undecided row too.
+            if pg.enabled():
+                pg_grants.refuse(wanted, versioned=True)
+            else:
+                refuse_undecided(wanted)
+            await governance_journal.governed_write(
+                "loom.namespace_grants", wanted, lambda: _write_grants(client, org, subject, wanted)
+            )
     return len(wanted)
+
+
+async def _write_grants(client: Any, org: str, subject: str, wanted: list[dict[str, Any]]) -> None:
+    from server.core import grant_cache
+
+    if pg.enabled():
+        # At their own versions, as ClickHouse keeps them: a stray's revoke stays older
+        # than a grant made after the plan's read (`_revoke_row`).
+        await pg_grants.write_versioned(wanted)
+        return
+    try:
+        await client.insert(
+            "loom.namespace_grants",
+            wanted,
+            settings={"async_insert": 0, "wait_for_async_insert": 1},
+        )
+    finally:
+        await grant_cache.changed(org, [subject])
+
+
+class _Given(NamedTuple):
+    """An admin grant a copy is made from: the version that orders it against a removal,
+    and the time, branch and expiry the copy takes."""
+
+    version: int
+    granted_at: datetime
+    branch: str
+    expires_at: datetime | None
+
+
+def _lasting(held: _Given | None, given: _Given) -> _Given:
+    """Of two admin grants of one subject, the one that ends last (no expiry ends never;
+    the newer on a tie), at the newer one's version, so a removal on a target counts
+    against the subject's latest grant."""
+    if held is None:
+        return given
+    newer, older = (given, held) if given.version > held.version else (held, given)
+    ends = newer.expires_at
+    if ends is not None and (older.expires_at is None or older.expires_at > ends):
+        return older._replace(version=newer.version)
+    return newer
+
+
+def _expired_copy(row: dict[str, Any]) -> bool:
+    """An admin copy that ended at its expiry: the sync's own row, not a removal."""
+    return (
+        _is_copy(row)
+        and row.get("role") == "admin"
+        and row.get("revoked_at") is None
+        and not unended(row)
+    )
 
 
 def _plan_mirrors(
@@ -507,49 +604,63 @@ def _plan_mirrors(
 ) -> list[dict[str, Any]]:
     """The admin rows that bring `targets` to the union of the active admins on
     the `read` branches. A mirror stands in for its source only when that source
-    is none of the repository's `all_branches`, read or not."""
+    is none of the repository's `all_branches`, read or not. A copy ends when the last of
+    its subject's sources does: a live copy whose expiry is not that one's is written
+    again, and a copy past its expiry is no removal."""
     # Grant changes are ordered by row version: `granted_at` keeps whole seconds,
     # so a lowering and a promotion within one would compare equal.
-    active: dict[str, set[str]] = {ns: set() for ns in read}
-    # The newest admin grant per subject that is not itself a mirror, and its branch:
+    active: dict[str, dict[str, dict[str, Any]]] = {ns: {} for ns in read}
+    # Per subject, the admin grant that is not itself a mirror and ends last (`_lasting`):
     # a mirror's own version says when the sync wrote it, not when admin was given.
-    union: dict[str, tuple[int, datetime, str]] = {}
+    union: dict[str, _Given] = {}
     # The version of any other row per (branch, subject): a revoke, a lower role or a
     # request. A request after a revoke replaces its row, so it is respected the same.
     ended: dict[tuple[str, str], int] = {}
     # A subject whose admin grant was given on a branch no longer configured: a mirror
     # of it is its source, onto the branches it has no row on.
-    mirrored: dict[str, tuple[int, datetime, str]] = {}
+    mirrored: dict[str, _Given] = {}
     for r in rows:
         ns, subject, version = str(r["namespace"]), str(r["subject"]), int(r["version"])
         if ns not in active:
             continue
         if _live_admin(r):
-            active[ns].add(subject)
+            active[ns][subject] = r
             granted_by = str(r.get("granted_by") or "")
+            given = _Given(version, r["granted_at"], ns, r.get("expires_at"))
             if not _is_copy(r):
-                if subject not in union or version > union[subject][0]:
-                    union[subject] = (version, r["granted_at"], ns)
+                union[subject] = _lasting(union.get(subject), given)
             elif granted_by.removeprefix(GRANTED_BY_PREFIX) not in all_branches:
                 # Its source branch is gone: the mirror stands in for it.
-                if subject not in mirrored or version > mirrored[subject][0]:
-                    mirrored[subject] = (version, r["granted_at"], ns)
-        else:
+                mirrored[subject] = _lasting(mirrored.get(subject), given)
+        elif not _expired_copy(r):
             ended[(ns, subject)] = version
     for subject in union:
         mirrored.pop(subject, None)
+    # No grant is written under the reserved subject `public`: an admin row an older
+    # account of that handle holds stays on its own branch.
+    sources = {s: given for s, given in (union | mirrored).items() if not is_public(s)}
     now = naive_utc_now()
     inserts: list[dict[str, Any]] = []
     for ns in targets:
-        for subject, (version, at, src) in (union | mirrored).items():
-            if subject in active[ns] or ended.get((ns, subject), 0) > version:
-                continue  # admin there already, or removed, lowered or asked there since
+        for subject, (version, at, src, expires_at) in sources.items():
+            held = active[ns].get(subject)
+            if held is not None and not (_is_copy(held) and held.get("expires_at") != expires_at):
+                continue  # admin there already, or a copy that ends with its source
+            if ended.get((ns, subject), 0) > version:
+                continue  # removed, lowered or asked there since
             if subject in mirrored and (ns, subject) in ended:
                 continue  # a mirror's version is no time to compare a row there with
-            # A mirror keeps its source's time; its own version replaces any older row.
+            # A mirror keeps its source's time and expiry; its own version replaces any
+            # older row.
             inserts.append(
                 _row(
-                    org, ns, subject, granted_by=f"{GRANTED_BY_PREFIX}{src}", now=now, granted_at=at
+                    org,
+                    ns,
+                    subject,
+                    granted_by=f"{GRANTED_BY_PREFIX}{src}",
+                    now=now,
+                    granted_at=at,
+                    expires_at=expires_at,
                 )
             )
     return inserts
@@ -583,6 +694,7 @@ async def sync_repo_maintainers(org: str, namespace: str, *, ch: Any | None = No
     if not branches:
         return 0
     from server.core.ch import get_client
+    from server.knowledge.app import collection_wide_ack  # it reads the source registry
 
     client = ch or get_client()
     read_at, rows = await _read_grants(client, org, branches)
@@ -619,6 +731,9 @@ async def sync_repo_maintainers(org: str, namespace: str, *, ch: Any | None = No
     written, busy = 0, None
     rewrite = functools.partial(_rewrite_wanted, read_at=read_at, config=config)
     stages = ((revokes, _copy_unchanged), (rewrites, rewrite), (inserts, _mirror_wanted))
+    # Outside every claim the writes take, before them and once more after them: a source
+    # read by every reader of a branch that an admin copied there widens is stamped due.
+    widened = await collection_wide_ack.stamp_by_namespace(org, [*rewrites, *inserts])
     for planned_rows, still_wanted in stages:
         if not planned_rows:
             continue
@@ -628,6 +743,7 @@ async def sync_repo_maintainers(org: str, namespace: str, *, ch: Any | None = No
             )
         except GrantBusyError as e:  # the later stages are still written; a later sync retries
             busy = busy or e
+    await collection_wide_ack.stamp_written(org, *widened)
     if busy is not None:
         raise busy
     if written:
@@ -683,6 +799,8 @@ def _revoke_row(org: str, row: dict[str, Any], *, read_at: int) -> dict[str, Any
         str(row["subject"]),
         granted_by=str(row.get("granted_by") or ""),
         now=naive_utc_now(),
+        expires_at=row.get("expires_at"),
+        reason=str(row.get("reason") or ""),
         revoked=True,
         role=str(row.get("role") or "admin"),
         version=max(read_at, int(row["version"]) + 1),
@@ -815,6 +933,8 @@ async def revoke_repo_maintainer(
                 subject,
                 granted_by=str(mine.get("granted_by") or ""),
                 now=now,
+                expires_at=mine.get("expires_at"),
+                reason=str(mine.get("reason") or ""),
                 revoked=lowered_to is None,
                 role=lowered_to or "admin",
             )
@@ -887,13 +1007,23 @@ async def holds_own_admin(client: Any, org: str, namespace: str, subject: str) -
     `namespace` that is not a copy from outside the operator entries
     (`_not_from_config`). Read under the caller's claims: a copy revoked since the gate
     passed counts as none."""
-    from server.auth.aliases import lowered, subject_aliases
+    from server.auth.aliases import grant_spellings, lowered, subject_aliases
 
     repo = repo_of(org, namespace)
     sources = _branches(org, repo) if repo is not None else {}
     config = [b for b, source in sources.items() if source == "config"]
-    spellings = lowered(await subject_aliases(org, subject))
+    spellings = lowered(grant_spellings(subject, await subject_aliases(org, subject)))
     # The live admin rows, as the gate counts them.
+    if pg.enabled():
+        rows = await pg.fetch_rows(
+            "SELECT subject, granted_by FROM loom.namespace_grants WHERE org = $1"
+            " AND namespace = $2 AND lower(subject) = ANY($3::text[]) AND role = 'admin'"
+            f" AND {LIVE_GRANT}",
+            org,
+            namespace,
+            spellings,
+        )
+        return any(not _not_from_config(r, config) for r in rows)
     rows = await client.query_all(
         "SELECT subject, granted_by FROM loom.namespace_grants FINAL WHERE org = {org:String}"
         " AND namespace = {ns:String} AND lower(subject) IN {subs:Array(String)}"

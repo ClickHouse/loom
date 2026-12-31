@@ -1,23 +1,19 @@
-"""Password-based sign-in: verify email-or-namespace + password, mint a JWT
-with the user's full namespace set.
+"""Password-based sign-in: verify email-or-namespace + password, and start the
+dashboard's sign-in session for the user's namespace set (`oauth.password_session`).
 
-The namespace set is the namespaces the person owns (by
-contact email) plus every *restricted* namespace they hold an active direct
-grant on. A restricted namespace is read only by a token
-that names it, and the live grant is re-checked on every call, so naming
-it here removes the "sign in with a different token" dead end for the
-maintainers and approved readers of a restricted repository without
-widening anything a revoked grant would still have to close. Standard
-namespaces are not added: they authorize through the grant already, and a
-name on a 365-day token would outlive the grant.
+The session is the one an identity provider's sign-in to the dashboard starts: its access
+token lives `oauth_access_token_ttl_seconds`, names the session (`sid`), is first-party
+and carries the dashboard's mark, and the dashboard refreshes it with the session's refresh
+token as `loom login` does. Signing out, or a revocation of the subject, ends it. A person's
+connected accounts and their own coding agent's token hang off such a session
+(`sessions.is_primary_session`), never off a token that outlives its sign-in.
 
-A soft-deleted restricted namespace is named only to its admins (a live direct
-admin grant), who decide whether it comes back: every op that brings one back asks
-the gate at admin, which still needs the token's own role there. The name follows
-the grant alone, as for an active one: a token minted later with re-read roles
-(an OAuth refresh) keeps its names, as a role change alone never changes them. No
-fan-out, default or dashboard listing takes in a soft-deleted namespace
-(`namespace_kinds.deleted`), so the name serves only calls that address it."""
+The namespace set is the namespaces the person owns (by contact email). It names no
+grant: a sign-in reaches a standard namespace through the person's grant, and the
+restricted gate counts the person's own sign-in as naming each restricted namespace of
+its org (`AuthorizationClaims.own_sign_in`, `authz._check_restricted`), so the live
+grant decides on every call. A grant made after the sign-in reaches from it once the grant
+cache hears it, and a revoked one ends access."""
 
 from __future__ import annotations
 
@@ -28,22 +24,24 @@ import secrets
 import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from server.auth import attempts, org_host
+from server.auth import attempts, org_host, tenancy
 from server.auth.attempts import Attempts, address_key, client_address
-from server.auth.claim_codes import UNCLAIMED_SQL
-from server.auth.jwt import mint_token
+from server.auth.claim_codes import UNCLAIMED_SQL, is_unclaimed
 from server.auth.passwords import hash_password, verify_password_off_loop
+from server.core import pg, pg_registry, write_deadline
 from server.core.ch import get_client, own_write_reads
+from server.core.principals import subject_refusal
+
+if TYPE_CHECKING:
+    from server.auth.oauth import OAuthError
 
 log = logging.getLogger(__name__)
 router = APIRouter()
-
-_JWT_TTL_SECONDS = 365 * 86400
 
 
 # Credentials are `repr=False`: a model that reaches a log line or a
@@ -58,10 +56,14 @@ class LoginInput(BaseModel):
 
 
 class LoginOutput(BaseModel):
+    # The session's access token, and the refresh token that replaces it at
+    # `/oauth/token` (client `loom-dashboard`) and ends the session at `/oauth/revoke`.
     token: str = Field(repr=False)
+    refresh_token: str = Field(repr=False)
     subject: str
     org: str
     namespaces: list[str]
+    # When the access token ends (UTC); the refresh token outlives it.
     expires_at: datetime
 
 
@@ -75,6 +77,12 @@ BAD_CREDENTIALS = (
     "or on its org's host."
 )
 _BAD_CREDS = {"code": "AUTH_INVALID", "message": BAD_CREDENTIALS}
+# Why an account whose login handle no Loom token carries signs in to nothing
+# (`handle_refusal`).
+RESERVED_HANDLE = (
+    "no Loom token carries this account's login handle, so it signs in to nothing; ask "
+    "your Loom operator for an account under another handle"
+)
 # Why a password is refused for an org that signs in through its own identity provider.
 ORG_SSO_ONLY = "this org signs in through its identity provider; use its org host"
 
@@ -176,6 +184,20 @@ async def _release_quietly(admitted: attempts.Admission) -> None:
         log.warning("login: could not release a crashed attempt: %s", e)
 
 
+async def _head_credentials(ident: str, org: str) -> list[dict[str, Any]]:
+    """`_check_credentials`' rows from the Postgres head: the active password accounts of
+    `org` whose email is `ident`, else the one it names, but an unclaimed agent's."""
+    columns = ("namespace", "owner_email", "org", "password_hash", "contact_email", "tags")
+    for match in (pg_registry.exactly("contact_email", "$2"), "namespace = $2"):
+        rows = await pg_registry.select(
+            columns, f"org = $1 AND {match} AND active AND password_hash <> ''", org, ident
+        )
+        rows = [r for r in rows if not is_unclaimed(r)]
+        if rows:
+            return rows
+    return []
+
+
 async def _check_credentials(ident: str, password: str, org: str) -> Identity | None:
     if not ident:
         # Agent accounts name no email: a blank identifier would test the
@@ -189,25 +211,28 @@ async def _check_credentials(ident: str, password: str, org: str) -> Identity | 
     # Both reads name the org, so another org's row is never read, nor picked when the same
     # password verifies it; the name fallback is then a primary-key read.
     params = {"ident": ident, "org": org}
-    rows = await ch.query_all(
-        """
-        SELECT namespace, owner_email, org, password_hash, contact_email
-        FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND contact_email = {ident:String} AND active = 1
-          AND password_hash != '' AND NOT {unclaimed}
-        """.replace("{unclaimed}", UNCLAIMED_SQL),
-        params=params,
-    )
-    if not rows:  # fallback: identifier is a namespace name
+    if pg.enabled():
+        rows = await _head_credentials(ident, org)
+    else:
         rows = await ch.query_all(
             """
             SELECT namespace, owner_email, org, password_hash, contact_email
             FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND namespace = {ident:String} AND active = 1
+            WHERE org = {org:String} AND contact_email = {ident:String} AND active = 1
               AND password_hash != '' AND NOT {unclaimed}
             """.replace("{unclaimed}", UNCLAIMED_SQL),
             params=params,
         )
+        if not rows:  # fallback: identifier is a namespace name
+            rows = await ch.query_all(
+                """
+                SELECT namespace, owner_email, org, password_hash, contact_email
+                FROM loom.namespaces FINAL
+                WHERE org = {org:String} AND namespace = {ident:String} AND active = 1
+                  AND password_hash != '' AND NOT {unclaimed}
+                """.replace("{unclaimed}", UNCLAIMED_SQL),
+                params=params,
+            )
     if not rows:
         await verify_as_unknown(password)
         return None
@@ -229,20 +254,29 @@ async def _check_credentials(ident: str, password: str, org: str) -> Identity | 
         and r["org"] == primary["org"]
         and r["password_hash"] == primary["password_hash"]
     ]
-    return await _with_restricted_grants(_identity_from_rows([primary, *same_credential]))
+    return await _with_org_admin(_identity_from_rows([primary, *same_credential]))
 
 
-async def _with_restricted_grants(
-    identity: Identity,
-) -> Identity:
-    """Add the restricted namespaces the person holds a grant on to a resolved
-    identity (password and OIDC share it so the two never drift on the
-    namespace set)."""
+async def _with_org_admin(identity: Identity) -> Identity:
+    """A resolved identity with `org_admin` in place of `writer` for the holder of a live
+    org admin row, beside any `platform_admin` (password and OIDC share it so the two never
+    drift on the role)."""
     subject, org, namespaces, roles = identity
-    namespaces = await widen_with_restricted_grants(subject, org, namespaces)
-    if roles == ["writer"] and await _org_admin(subject, org):
-        roles = ["org_admin"]
+    if "writer" in roles and await _org_admin(subject, org):
+        roles = _with_member_role(roles, "org_admin")
     return subject, org, namespaces, roles
+
+
+def with_platform_admin(roles: list[str]) -> list[str]:
+    """`roles` with `platform_admin` beside the member role they carry."""
+    return roles if "platform_admin" in roles else [*roles, "platform_admin"]
+
+
+def _with_member_role(roles: list[str], member: str) -> list[str]:
+    """`roles` with the person's member role (`writer` or `org_admin`) set to `member`,
+    `platform_admin` kept beside it: the operations role reaches no namespace, so a sign-in
+    always carries the member role too (`AuthorizationClaims.has_role`)."""
+    return [member, *(["platform_admin"] if "platform_admin" in roles else [])]
 
 
 async def roles_at_issue(
@@ -263,13 +297,15 @@ async def roles_at_issue(
     issued_at = int(time.time())
     if "org_admin" in roles and not from_connection:
         read = _holds_org_admin if read_must_answer else _org_admin
-        roles = ["org_admin"] if await read(subject, org) else ["writer"]
+        member = "org_admin" if await read(subject, org) else "writer"
+        roles = _with_member_role(roles, member)
     return roles, issued_at
 
 
 async def _holds_org_admin(subject: str, org: str) -> bool:
     """Whether `subject` holds a live org admin row of `org` (an owner claim it redeemed,
-    docs/architecture/cells.md "Owner claims"), read as of every removal that returned.
+    docs/architecture/cells.md "Owner claims", or an org admin or platform admin made it
+    one), read as of every removal that returned.
     A failed read raises."""
     from server.core import org_admins
 
@@ -283,54 +319,8 @@ async def _org_admin(subject: str, org: str) -> bool:
     try:
         return await _holds_org_admin(subject, org)
     except Exception:  # noqa: BLE001 — a sign-in never fails on this read; writer is the lesser role
-        log.warning("login: org admin read failed for %r in %r; signing in as writer", subject, org)
+        log.warning("Org admin lookup failed. Signing in as writer.")
         return False
-
-
-async def widen_with_restricted_grants(subject: str, org: str, namespaces: list[str]) -> list[str]:
-    """`namespaces` (the person's own, first — their order is
-    the read priority) followed by every restricted namespace in `org` the
-    subject holds a live direct grant on: a live namespace at any role, a soft-deleted
-    one at admin; sorted, deduplicated.
-    Only restricted rows are added — see the module docstring. A failed read
-    leaves the set as it was: a login must never fail on this lookup, and
-    the owned namespaces alone are the safe fallback."""
-    ch = get_client()
-    try:
-        from server.auth.aliases import subject_aliases
-        from server.core.grant_sql import LIVE_GRANT
-
-        subjects = [s.lower() for s in await subject_aliases(org, subject, ch=ch)]
-        # LIVE_GRANT's columns are the grant row's: the namespaces side
-        # selects none of them.
-        rows = await ch.query_all(
-            """
-            SELECT g.namespace AS namespace
-            FROM (SELECT * FROM loom.namespace_grants FINAL) AS g
-            INNER JOIN (SELECT org, namespace, classification, active
-                        FROM loom.namespaces FINAL) AS n
-                ON n.org = g.org AND n.namespace = g.namespace
-            WHERE g.org = {org:String}
-              AND lower(g.subject) IN {subs:Array(String)}
-              AND {live}
-              AND toString(n.classification) = 'restricted'
-              AND (ifNull(n.active, true) = true OR g.role = 'admin')
-            ORDER BY g.namespace
-            """.replace("{live}", LIVE_GRANT),
-            params={"org": org, "subs": subjects},
-        )
-    except Exception:
-        log.warning(
-            "login: restricted-grant lookup failed for %r in %r; token names owned namespaces only",
-            subject,
-            org,
-            exc_info=True,
-        )
-        return list(namespaces)
-    own = list(namespaces)
-    seen = set(own)
-    extra = sorted({str(r.get("namespace") or "") for r in rows if r.get("namespace")} - seen)
-    return own + extra
 
 
 def _identity_from_rows(rows: list[dict[str, Any]], *, verified_email: str = "") -> Identity:
@@ -352,8 +342,9 @@ def _identity_from_rows(rows: list[dict[str, Any]], *, verified_email: str = "")
 
 
 def platform_roles(subject: str, *, verified_email: str = "") -> list[str]:
-    """`["platform_admin"]` when LOOM_PLATFORM_ADMINS names this principal,
-    else `["writer"]`.
+    """`["writer", "platform_admin"]` when LOOM_PLATFORM_ADMINS names this principal, else
+    `["writer"]`: the operations role sits beside the person's member role, which is what
+    reaches their namespaces (`AuthorizationClaims.has_role`).
 
     An email entry matches only an email an identity provider verified:
     self-signup never verifies `contact_email`, so matching it would let anyone
@@ -367,36 +358,55 @@ def platform_roles(subject: str, *, verified_email: str = "") -> list[str]:
     handle = subject.strip().lower()
     email = verified_email.strip().lower()
     if ("@" not in handle and handle in admins) or (email and email in admins):
-        return ["platform_admin"]
+        return ["writer", "platform_admin"]
     return ["writer"]
 
 
 async def refreshed_roles(subject: str, org: str, roles: list[str]) -> list[str] | None:
-    """The roles an OAuth refresh may carry now, or None when the subject has
-    no active account left in `org` (deactivated, claim-released) — the refresh
-    chain ends there. Re-derived from LOOM_PLATFORM_ADMINS, so removing a host demotes
-    their next refresh; org_admin is kept as the grant carried it, and the mint reads
-    its row (`roles_at_issue`). A refresh never promotes. An account's stored
-    email counts only when it is verified (`VERIFIED_EMAIL_SQL`), as at sign-in
+    """The roles an OAuth refresh may carry now, or None when the subject has no active
+    account left in `org` (deactivated, claim-released) — the refresh chain ends there. Both
+    roles are worked out again: platform_admin from LOOM_PLATFORM_ADMINS, so removing a host
+    demotes their next refresh, and org_admin is kept as the grant carried it, and the mint
+    reads its row (`roles_at_issue`). A refresh never promotes. An account's stored email
+    counts only when it is verified (`VERIFIED_EMAIL_SQL`), as at sign-in
     (`platform_roles`)."""
-    from server.core.grant_sql import VERIFIED_EMAIL_SQL
+    if pg.enabled():
+        row = await _refreshed_account(org, subject)
+    else:
+        from server.core.grant_sql import VERIFIED_EMAIL_SQL
 
-    row = await get_client().query_one(
-        """
-        SELECT count() AS accounts,
-               -- an owner's other rows (a personal namespace) name no email
-               anyIf(contact_email, contact_email != '' AND {verified}) AS verified_email
-        FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND owner_email = {sub:String} AND active = 1
-        """.replace("{verified}", VERIFIED_EMAIL_SQL),
-        params={"org": org, "sub": subject},
-    )
+        row = await get_client().query_one(
+            """
+            SELECT count() AS accounts,
+                   -- an owner's other rows (a personal namespace) name no email
+                   anyIf(contact_email, contact_email != '' AND {verified}) AS verified_email
+            FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND owner_email = {sub:String} AND active = 1
+            """.replace("{verified}", VERIFIED_EMAIL_SQL),
+            params={"org": org, "sub": subject},
+        )
     row = row or {}  # typed optional; the aggregate answers one row, a count of 0 for none
     if not int(row.get("accounts") or 0):
         return None
-    if "platform_admin" not in roles:
-        return ["org_admin"] if "org_admin" in roles else ["writer"]
-    return platform_roles(subject, verified_email=str(row.get("verified_email") or ""))
+    member = "org_admin" if "org_admin" in roles else "writer"
+    if "platform_admin" in roles:
+        roles = platform_roles(subject, verified_email=str(row.get("verified_email") or ""))
+    return _with_member_role(roles, member)
+
+
+async def _refreshed_account(org: str, subject: str) -> dict[str, Any] | None:
+    """`refreshed_roles`' read on the registry's and the links' heads: how many active
+    accounts of `org` `subject` owns, and the verified email of one."""
+    from server.core import pg_grants
+
+    rows = await pg.fetch_rows(
+        "SELECT count(*) AS accounts, min(n.contact_email) FILTER (WHERE n.contact_email <> ''"
+        f" AND {pg_grants.VERIFIED_EMAIL}) AS verified_email FROM loom.namespaces AS n"
+        f" WHERE n.org = $1 AND {pg_registry.exactly('n.owner_email', '$2')} AND n.active",
+        org,
+        subject,
+    )
+    return rows[0] if rows else None
 
 
 async def resolve_identity_for_email(
@@ -410,30 +420,33 @@ async def resolve_identity_for_email(
     matching it would hand a stranger's namespace to whoever owns the address
     at the IdP. None when nothing matches. With `org`, for that org's own sign-in
     connection: only `org`'s accounts, and no platform role; else the deployment
-    IdP's view (`sso_links.env_scope`), within `platform_org` alone when a sign-in under
+    IdP's view (`sso_links.reach`), within `platform_org` alone when a sign-in under
     `oidc_jit_org_mode=personal` names the org it signs in to, so an email with accounts
     in several orgs signs in to the one named.
     """
-    from server.auth import sso_links
+    from server.auth import pg_sso_links, sso_links
 
     ident = email.strip().lower()
     if not ident:  # rows with no email (agents', bots') are nobody's to sign in as
         return None
-    ch = get_client()
-    seen = await sso_links.scope(org, platform_org=platform_org)
-    rows = await ch.query_all(
-        f"""
-        SELECT namespace, owner_email, org, password_hash, contact_email
-        FROM loom.namespaces FINAL
-        WHERE contact_email = {{ident:String}} AND active = 1{seen.rows}
-          AND (password_hash = '' OR (org, namespace) IN (
-              SELECT org, namespace FROM loom.sso_links FINAL
-              WHERE email = {{ident:String}} AND linked = 1{seen.links}
-          ))
-        ORDER BY org, namespace
-        """,
-        params={"ident": ident, **seen.params},
-    )
+    if pg.enabled():
+        reach = await sso_links.reach(org, platform_org=platform_org)
+        rows = await pg_sso_links.reaching(ident, reach)
+    else:
+        seen = sso_links.scope(org, platform_org=platform_org)
+        rows = await get_client().query_all(
+            f"""
+            SELECT namespace, owner_email, org, password_hash, contact_email
+            FROM loom.namespaces FINAL
+            WHERE contact_email = {{ident:String}} AND active = 1{seen.rows}
+              AND (password_hash = '' OR (org, namespace) IN (
+                  SELECT org, namespace FROM loom.sso_links FINAL
+                  WHERE email = {{ident:String}} AND linked = 1{seen.links}
+              ))
+            ORDER BY org, namespace
+            """,
+            params={"ident": ident, **seen.params},
+        )
     if not rows:
         return None
     # Fail closed on cross-org ambiguity: an externally-verified email must map
@@ -447,9 +460,7 @@ async def resolve_identity_for_email(
     if len({r["owner_email"] for r in rows}) > 1:
         return None
     # An org's IdP vouches within its org only: no platform role from its email.
-    return await _with_restricted_grants(
-        _identity_from_rows(rows, verified_email="" if org else ident)
-    )
+    return await _with_org_admin(_identity_from_rows(rows, verified_email="" if org else ident))
 
 
 @router.post("/v1/auth/login", response_model=LoginOutput)
@@ -462,12 +473,13 @@ async def login(input: LoginInput, request: Request) -> LoginOutput:
         raise HTTPException(
             status_code=404, detail={"code": "PASSWORD_LOGIN_SSO", "message": refusal}
         )
-    # Before the role read in `resolve_user_credentials`: a removal of the org admin row
-    # that read misses postdates the token, so its cutoff ends it.
-    issued_at = int(time.time())
+    # Taken before the password check: the session's issue (`oauth.issue_session`) refuses a
+    # revocation of the subject after this time, and reads the org admin row again.
+    since = int(time.time())
+    address = client_address(request)
     try:
         resolved = await resolve_user_credentials(
-            input.identifier, input.password, address=client_address(request), org=org
+            input.identifier, input.password, address=address, org=org
         )
     except LoginThrottled as e:
         raise HTTPException(
@@ -480,24 +492,73 @@ async def login(input: LoginInput, request: Request) -> LoginOutput:
         ) from e
     if resolved is None:
         raise HTTPException(status_code=401, detail=_BAD_CREDS)
-    subject, org, namespaces, roles = resolved
-    token = mint_token(
-        subject=subject,
-        org=org,
-        namespaces=namespaces,
-        roles=roles,
-        ttl_seconds=_JWT_TTL_SECONDS,
-        is_service_account=False,
-        issued_at=issued_at,
-    )
-    expires_at = datetime.fromtimestamp(issued_at + _JWT_TTL_SECONDS, UTC).replace(tzinfo=None)
+    subject, org, namespaces, _roles = resolved
+    if refused := handle_refusal(subject):
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "AUTH_INSUFFICIENT", "message": refused, "reason": "public_reserved"},
+        )
+    await refuse_unadmitted_org(org)
+    from server.auth import oauth  # oauth imports this module through scim
+
+    try:
+        issued = await oauth.password_session(resolved, since, address=address)
+    except oauth.OAuthError as e:
+        raise session_refused(
+            e, unfinished="the sign-in did not finish; try again", resend=True
+        ) from None
     return LoginOutput(
-        token=token,
+        token=issued.body["access_token"],
+        refresh_token=issued.body["refresh_token"],
         subject=subject,
         org=org,
         namespaces=namespaces,
-        expires_at=expires_at,
+        expires_at=datetime.fromtimestamp(issued.expires_at, UTC).replace(tzinfo=None),
     )
+
+
+def session_refused(e: OAuthError, *, unfinished: str, resend: bool) -> HTTPException:
+    """The answer of a password sign-in or a sign-up whose session was not issued
+    (`oauth.password_session`): 429 `RATE_LIMITED` past a session limit, with its
+    `Retry-After` and, when sending the request again cannot work (`resend` false),
+    `unfinished`, what the person does next, and `retryable: false`; 503 `AUTH_UNAVAILABLE`
+    with `unfinished` when it could not be issued, with a `Retry-After` when `resend`; else
+    401 `AUTH_INVALID` saying why the account signs in to nothing now (its tokens revoked,
+    the provisioning policy, an org the registry stopped admitting)."""
+    if e.status_code == 429:
+        limited: dict[str, Any] = {"code": "RATE_LIMITED", "message": e.description}
+        if not resend:
+            limited = {"code": "RATE_LIMITED", "message": unfinished, "retryable": False}
+        return HTTPException(
+            status_code=429, detail=limited, headers={"Retry-After": e.headers["Retry-After"]}
+        )
+    if e.status_code == 503:
+        if not resend:
+            detail = {"code": "AUTH_UNAVAILABLE", "message": unfinished, "retryable": False}
+            return HTTPException(status_code=503, detail=detail)
+        return HTTPException(
+            status_code=503,
+            detail={"code": "AUTH_UNAVAILABLE", "message": unfinished},
+            headers={"Retry-After": e.headers.get("Retry-After", "5")},
+        )
+    said = e.description or "this account cannot sign in"
+    return HTTPException(status_code=401, detail={"code": "AUTH_INVALID", "message": said})
+
+
+def handle_refusal(subject: str) -> str:
+    """Why the account signed in as `subject` gets no token, '' when it may: no Loom token
+    carries its login handle (`subject_refusal`), as for `public`, which an older build let
+    an account take before it was reserved. Every sign-in checks it before its mint."""
+    return RESERVED_HANDLE if subject_refusal(subject) else ""
+
+
+async def refuse_unadmitted_org(org: str) -> None:
+    """Refuse a sign-in to `org` as a call in it is refused (`tenancy.check_registry`):
+    403 ORG_SUSPENDED for an org that is suspended or being deleted, 404 ORG_NOT_FOUND for
+    one the required registry has no row for, 503 when the registry cannot be read. A sign-in
+    that mints a person's token checks it first, so nobody gets one that every call refuses."""
+    write_deadline.start()  # before the check that admits the org
+    await tenancy.check_registry(org)
 
 
 async def sso_only_refusal(org: str) -> str:

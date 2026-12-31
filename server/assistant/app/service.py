@@ -5,13 +5,13 @@ from __future__ import annotations
 import importlib.util
 from dataclasses import dataclass
 
-from server.assistant.domain.instructions import INSTRUCTIONS, INSTRUCTIONS_WITHOUT_SQL
 from server.auth import keyring, revocation
 from server.core import readiness
 from server.core.provider_keys import provider_key
 from server.llm import gateway
+from server.llm.agent import EFFORT_PROVIDERS
 from server.llm.local import is_free_local_server
-from server.observability import cost_accumulator
+from server.observability import cost_accumulator, provider_health
 from server.observability.cost_accumulator import LOCAL_MODEL_PRICE
 from server.settings import settings
 
@@ -20,7 +20,6 @@ from server.settings import settings
 class Definition:
     provider: str
     model: str
-    instructions: str = INSTRUCTIONS
 
     @property
     def price_model(self) -> str:
@@ -62,9 +61,7 @@ class Definition:
 def current_definition() -> Definition:
     provider = settings.assistant_provider
     default_model = "fake-echo-1" if provider == "fake" else ""
-    # Without a ClickHouse user per statement the model has no SQL tool (`Tools`).
-    instructions = INSTRUCTIONS if settings.ch_users_per_statement() else INSTRUCTIONS_WITHOUT_SQL
-    return Definition(provider, settings.assistant_model or default_model, instructions)
+    return Definition(provider, settings.assistant_model or default_model)
 
 
 def configuration_error() -> str:
@@ -86,6 +83,9 @@ def configuration_error() -> str:
     if definition.provider in ("anthropic", "openai"):
         if not provider_key(definition.provider) and not gateway.keyless():
             return "provider_key_missing"
+    if settings.assistant_reasoning_effort and definition.provider not in EFFORT_PROVIDERS:
+        # A default the route cannot send refuses, rather than being dropped from every answer.
+        return "effort_unsupported"
     if definition.provider == "bedrock":
         if not settings.bedrock_region or importlib.util.find_spec("botocore") is None:
             return "bedrock_configuration_missing"
@@ -97,7 +97,8 @@ def configuration_error() -> str:
 
 
 # The reasons `_answer_token_error` gives: the first clears once this process next reads
-# loom.revoked_tokens from ClickHouse, the second once it reads loom.signing_keys.
+# loom.revoked_tokens, the second once it reads loom.signing_keys, each from ClickHouse or,
+# under the Postgres authority, from Postgres.
 TOKEN_STATE_REASONS = frozenset({"revocation_list_unready", "signing_keyring_unready"})
 
 
@@ -124,3 +125,15 @@ def assistant_state() -> tuple[bool | None, str]:
 def readiness_check() -> readiness.CheckResult:
     error = configuration_error()
     return readiness.result(not error, error)
+
+
+def provider_readiness_check() -> readiness.CheckResult:
+    """`provider_failing` while this process's last assistant model call failed: the
+    provider's error, or an answer cut at its output bound inside the call
+    (`provider_health`, the record of calls already made: readiness makes none). It
+    refuses no answer: the next call that succeeds clears it. A check apart from
+    `assistant`, whose every reason a dashboard reads as one that stops questions."""
+    record = provider_health.status()["providers"].get(
+        f"{current_definition().provider}:assistant", {}
+    )
+    return readiness.result(not record.get("failing"), "provider_failing")

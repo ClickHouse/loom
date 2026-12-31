@@ -1,7 +1,8 @@
 """Ambient-capture wire ops over `memory_type='episodic'`.
 
-`observe.record` is the per-tool-call hook endpoint: heuristic typing + a
-single episodic insert, no LLM or synchronous embedding (hot path).
+`observe.record` is the per-tool-call hook endpoint: heuristic typing and one
+durable write (a capture inbox entry under the ClickHouse authority, landed after
+the answer), no LLM or synchronous embedding (hot path).
 `observe.crystallize` is the session-end flush that enqueues observations
 for the `observe_extract` worker's deferred distillation. The crystallize
 lifecycle is tag-driven (`observation` → `crystallize:ready` →
@@ -10,15 +11,19 @@ lifecycle is tag-driven (`observation` → `crystallize:ready` →
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import IdentityName
+from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
 
 
-class ObserveRecordInput(BaseModel):
+class ObserveRecordInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     agent: str
@@ -29,13 +34,17 @@ class ObserveRecordInput(BaseModel):
     # Name of the tool that ran; it picks the observation `kind` by substring match.
     tool_name: str = Field(min_length=1, max_length=256)
     # Arbitrary JSON forwarded by the hook; stringified + truncated, never executed.
-    tool_input: dict[str, Any] | list[Any] | str | int | float | bool | None = None
+    tool_input: Annotated[
+        dict[str, Any] | list[Any] | str | int | float | bool | None, LEDGER_WITHHELD
+    ] = None
     # What the tool returned; stringified and cut to 800 characters in the narrative.
-    tool_output: dict[str, Any] | list[Any] | str | int | float | bool | None = None
+    tool_output: Annotated[
+        dict[str, Any] | list[Any] | str | int | float | bool | None, LEDGER_WITHHELD
+    ] = None
     # Merged with paths sniffed from the input/narrative.
     file_paths: list[str] = Field(default_factory=list, max_length=64)
     # Present iff the call failed; reclassifies the observation kind to `error`.
-    error: str | None = None
+    error: Annotated[str | None, LEDGER_WITHHELD] = None
     # Extra tags added after the server's own (`observation`, the kind, file basenames);
     # at most 32 tags are kept in all.
     tags: list[str] = Field(default_factory=list, max_length=16)
@@ -50,25 +59,37 @@ class ObserveRecordInput(BaseModel):
     # A key of the wrong kind or size is left out, and every other key is not stored.
     # A string a blacklist pattern of the namespace matches is refused as the narrative
     # is: the row keeps the step, with none of the call fields.
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata: Annotated[dict[str, Any], LEDGER_WITHHELD] = Field(default_factory=dict)
     # The moment the tool ran, so a capture posted later is dated when it
     # happened. Read only when `observation_date` is absent.
     observed_at: str = Field(default="", max_length=64)
+    demote_after_capture: bool = Field(
+        default=False,
+        description=(
+            "Lower the observation's confidence once after the run expiry interval from receipt, "
+            "even without a run. This leaves the deletion schedule unchanged."
+        ),
+    )
 
 
-class ObserveRecordOutput(BaseModel):
+class ObserveRecordOutput(AudienceEcho):
     # Key of the episodic row, `obs:<session_id>:<hash prefix>`; a re-fired hook for the
     # same call gets the same key.
     memory_key: str
-    # Always empty: the row's id is assigned by the table and not read back.
     memory_id: str = ""
+    capture_demote_days: int | None = Field(
+        default=None,
+        description=(
+            "Days from receipt to a single confidence reduction. Null when none is scheduled."
+        ),
+    )
     # file_edit / command_run / error / web_fetch / file_read / tool_use.
     kind: str = ""
     # The tags stored on the row (at most 32).
-    tags: list[str] = Field(default_factory=list)
+    tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # File paths stored on the row: the ones sent plus those found in the input and
     # narrative; empty for a self-referential call.
-    file_paths: list[str] = Field(default_factory=list)
+    file_paths: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Hash of the stored observation value (kind, tool, narrative, paths, error).
     content_sha256: str = ""
     # What the row holds, on the ledger as out_tool_name /
@@ -83,6 +104,10 @@ class ObserveRecordOutput(BaseModel):
     # loom itself or a harness meta tool), "blacklisted" (the content matched
     # a blacklist pattern); "" otherwise.
     skipped_reason: str = ""
+    # True when the row waits in the capture inbox and reads find it only once it lands,
+    # usually within a second, unless a refusal or a blacklist pattern added since drops it;
+    # false when it was written before the answer.
+    queued: bool = False
 
 
 class ObserveCrystallizeInput(BaseModel):
@@ -98,6 +123,8 @@ class ObserveCrystallizeInput(BaseModel):
 
 class ObserveCrystallizeOutput(BaseModel):
     # How many observations were marked `crystallize:ready` for the extraction worker;
-    # 0 when the session had none pending.
+    # 0 when the session had none pending, and under LOOM_LLM_PROVIDER=none, which marks
+    # none and leaves them for a crystallize once an LLM is in force. `degraded` then says
+    # why.
     enqueued: int = 0
     session_id: str = ""

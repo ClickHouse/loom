@@ -14,8 +14,9 @@ The timings, all from the TTL T (`supervisor_lease_ttl_s`, `lease_config`):
   renew   every T/6; a failed renewal is retried every T/12
   lose    T/2 after the last renewal that landed was sent: the workers stop,
           even while a renewal call is still blocked (`keep_lease`'s deadline)
-  drain   T/6: in-process workers get that long, and a workers child is
-          killed then (`child.py`), so the workers are stopped by 2T/3
+  drain   T/6: a workers child is killed then (`child.py`), so its workers are
+          stopped by 2T/3; in-process workers are cancelled again then and
+          awaited until they end, with a warning
   expiry  T after the server stamped that renewal; only then can another
           process take over, so T/3 is the margin
 
@@ -55,11 +56,15 @@ A process whose workers cannot start gives the lease up (`give_up`) and
 contends again GIVE_UP_COOLDOWN_S later.
 
 In Postgres mode a workers pod (`runs_shards`, set by its lifespan) also runs the sharded
-workers (`WorkerSpec.sharded`), the code workers whose work is per entry and reads the
-entry's mirror, whether or not it holds the lease: each runs over the code entries the pod
-owns (`server.code.app.index.shards`), under each entry's or repository's lease or with
-writes a second run repeats harmlessly, not under this one, and stops only while the pod
-stands aside (`stand_aside_reason`). Every other worker stays with the holder.
+workers (`WorkerSpec.sharded`), whether or not it holds the lease: the code workers whose
+work is per entry and reads the entry's mirror, each over the code entries the pod owns
+(`server.code.app.index.shards`), and the document source sync, each turn under its
+source's lease. They run under each entry's, repository's or source's lease or with writes
+a second run repeats harmlessly, not under this one, and stop only while the pod stands
+aside (`stand_aside_reason`). The shipment apply is sharded too: it claims the
+`code_paths` jobs of its shard group's namespaces, each under the job's own lease. Every
+other worker, and the deployment-wide part of a sharded one (`runs_deployment_part`), stays
+with the holder.
 
 Modes (`LOOM_BACKGROUND_WORKERS`, as `settings.workers_mode()` resolves it):
   auto  — contend for the lease (default); `off` outside the deployment
@@ -81,7 +86,7 @@ from typing import Any, Protocol
 from server.core import cell, deployment_config, election_fence, instances, pg, readiness
 from server.core.election_fence import Term
 from server.core.errors import error_kind
-from server.core.leases import RowLease, default_holder, has_live_holder
+from server.core.leases import RowLease, default_holder, has_live_holder, renew_on_thread
 from server.core.schema.migrate_lease import (
     KeeperLock,
     LeaseConfig,
@@ -181,6 +186,9 @@ class SupervisorLease:
         self.error = ""
         self.given_up = ""
         self._given_up_at = 0.0
+        # A Keeper key lost between the thread's renewal and the round that stops the
+        # workers: latched so no round takes a new term until this one's workers stopped.
+        self._loss_latched = False
 
     def step(self) -> None:
         """Acquire when free, renew when held. Blocking: run it in a thread."""
@@ -231,6 +239,13 @@ class SupervisorLease:
             self.reason = f"{self.name}: {aside}"
             return
         if not lock.held:
+            if self._loss_latched:
+                # The thread found the key lost and the workers of that term have not
+                # stopped yet: this round takes no new term, so the old pass cannot
+                # continue into a new term.
+                self.held, self.error = False, ""
+                self.reason = f"{self.name}: its key was lost; the workers stop first"
+                return
             lock.acquire()
         self.held = bool(lock.held)
         self.error = "" if self.held else lock.error
@@ -251,6 +266,42 @@ class SupervisorLease:
             log.warning("supervisor lease: %s; stopping the workers", self.reason)
             return
         lock.release()
+
+    def renews_on_thread(self) -> bool:
+        """Whether `keep_lease` runs `renew` on a thread: only a KeeperMap lock does. A
+        `RowElection` keeps its renewals on the serving loop's own steps, unchanged."""
+        if self.mode != "auto":
+            return False
+        lock = self._lock
+        return lock is None or lock.kind == "keeper"
+
+    def renew(self) -> None:
+        """Renew a held KeeperMap lease when it is due. Blocking, called from `keep_lease`'s
+        thread so that a loop that stalls (a long step of some worker) is not read as a
+        lease that went unrenewed. A renewal that finds the key lost clears `held` at once
+        and latches the loss, so no round takes a new term before the workers of the lost
+        one stopped; a `RowElection` is left to its own steps, which end the term before
+        any new one is taken."""
+        if self.mode != "auto":
+            return
+        with self._mutex:
+            lock = self._lock
+            if lock is None or lock.kind != "keeper" or not lock.held:
+                return
+            lost = lock.renew_if_due()
+            if lost or not lock.held:
+                self.held, self.error = False, ""
+                self._loss_latched = True
+                self.reason = f"{self.name}: its key was lost"
+
+    def loss_stopped(self) -> None:
+        """The workers of a latched loss have stopped: a later round may take a new term."""
+        self._loss_latched = False
+
+    def renew_period_s(self) -> float:
+        """How often `renew` looks: twice per renewal interval."""
+        lock = self._lock
+        return max(0.05, lock.cfg.renew_after / 2) if lock is not None else 1.0
 
     def advertised(self) -> str:
         """The lease this process's instance row names: '' unless it contends."""
@@ -311,6 +362,7 @@ def stand_aside_reason() -> str:
     """Why this process must not run the deployment's workers now ('' when it may)."""
     if readiness.draining():
         return "this process is draining"
+    # `?include=workers` shows the reason without a token: the lines name no host.
     if found := deployment_config.drift():
         return "configuration differs from the deployment's: " + "; ".join(found)
     if reason := cell.gate_reason():
@@ -337,10 +389,10 @@ def serve_shards() -> None:
 
 
 def runs_shards() -> bool:
-    """Whether this process runs the sharded workers (`WorkerSpec.sharded`) over the code
-    entries it owns whether or not it leads: a workers pod in Postgres mode whose lifespan
-    called `serve_shards`. Never ClickHouse-only, where the leader runs every entry, and
-    never in a CLI process."""
+    """Whether this process runs the sharded workers (`WorkerSpec.sharded`) whether or not
+    it leads: a workers pod in Postgres mode whose lifespan called `serve_shards`. Never
+    ClickHouse-only, where the leader runs every entry and every source, and never in a CLI
+    process."""
     return _SHARDS
 
 
@@ -569,7 +621,9 @@ async def decide_supervisor(mode: str) -> SupervisorLease:
 
 
 def drain_timeout_s() -> float:
-    """How long a holder that lost the lease waits for its workers (T/6)."""
+    """How long a holder that lost the lease gives its workers to stop (T/6, at most 10 s):
+    a workers child is killed then, and in-process workers are cancelled again and awaited
+    until they end."""
     return min(10.0, float(settings.supervisor_lease_ttl_s) / 6)
 
 
@@ -589,7 +643,31 @@ async def keep_lease(
     supervisor when that changes. While the workers run, every wait (the
     sleep, a blocked renewal) is cut at the lease's deadline, and the workers
     stop then. `auto` mode, and `on` mode under the Postgres authority, whose cell
-    gate is its only lease; cancelled on shutdown."""
+    gate is its only lease; cancelled on shutdown. Under ClickHouse-only a thread renews
+    a held KeeperMap lock beside the loop's own steps: a renewal that waits for the event
+    loop is overdue whenever a step of some worker holds the loop for `lose_after` (T/2),
+    and the deadline would then stop every worker with the pass in flight. Under Postgres
+    the `RowElection` renewals stay on the loop's steps, unchanged. A renewal that fails
+    still lets the deadline stop them."""
+    stop = threading.Event()
+    if lease.renews_on_thread():
+        stop = renew_on_thread(
+            lease.renew,
+            lease.renew_period_s,
+            name="supervisor-lease-renew",
+            on_error=lambda e: log.warning("supervisor lease: renewal: %s", describe_error(e)),
+        )
+    try:
+        await _keep_lease(lease, on_acquired, on_lost)
+    finally:
+        stop.set()
+
+
+async def _keep_lease(
+    lease: SupervisorLease,
+    on_acquired: Callable[[], None],
+    on_lost: Callable[[], Awaitable[None]],
+) -> None:
     running = lease.held  # the lifespan started the supervisor when held at boot
     while True:
         running = await _until_done(asyncio.sleep(_period_s(lease.held)), lease, running, on_lost)
@@ -605,6 +683,9 @@ async def keep_lease(
             log.warning("supervisor lease: lost — %s; stopping the workers", lease.reason)
             await _stop(on_lost)
             running = False
+        if not running:
+            # The workers of any lost term have stopped: a later round may take a new one.
+            lease.loss_stopped()
 
 
 async def _until_done(
@@ -657,9 +738,9 @@ async def _stop(on_lost: Callable[[], Awaitable[None]]) -> None:
 
 
 async def shutdown(lease: SupervisorLease, supervisor: Any) -> None:
-    """Stop the workers whatever `held` says (one that did not drain after a
-    lost lease still runs; a no-op when none do), then give the lease up, even
-    when the shutdown budget cuts the stop short (a workers child is killed then)."""
+    """Stop the workers whatever `held` says (a workers pod's sharded workers run on
+    after a lost lease; a no-op when none run), then give the lease up, even when the
+    shutdown budget cuts the stop short (a workers child is killed then)."""
     try:
         await supervisor.stop_all(drain_timeout_s=drain_timeout_s())
     finally:
@@ -697,6 +778,20 @@ def current() -> WorkersLease | None:
     return _CURRENT
 
 
+def lost_workers_lease() -> bool:
+    """Whether this process no longer runs the deployment's passes under the workers'
+    lease: its lease is not fresh (a holder whose renewals lapsed, a workers child past its
+    parent's deadline), or it is a `SupervisorLease` not held, whose `fresh` has no
+    deadline outside `auto` (`on` with the cell gate shut, `off`). A gauge reader then
+    drops this process's last readings: the holder's are the ones that count. A workers
+    child never holds the lease, and runs the passes while its parent's is fresh. False
+    with no lease set. No store call."""
+    lease = current()
+    if lease is None:
+        return False
+    return not lease.fresh() or (isinstance(lease, SupervisorLease) and not lease.held)
+
+
 def leads_deployment() -> bool:
     """This process runs the deployment's workers, so the leader's duties too:
     the retention ALTERs, the tracker namespace rows, the published
@@ -716,6 +811,15 @@ def leading_term() -> Term | None:
     if pg.enabled() and not lease.fresh():
         return None
     return lease.term()
+
+
+def runs_deployment_part() -> bool:
+    """Whether this process runs the deployment-wide part of a sharded worker, what one
+    process does for every pod (the history walk, the retirements of removed sources):
+    every process where the sharded workers run with the leader alone (`runs_shards`), and
+    among the workers pods the one leading on a fresh lease (`leading_term`). A holder
+    whose renewals lapsed, which another pod may have replaced, runs none. No store call."""
+    return not runs_shards() or leading_term() is not None
 
 
 def advertised_lease() -> str:
@@ -740,9 +844,11 @@ __all__ = [
     "lease_config",
     "leading_term",
     "leads_deployment",
+    "lost_workers_lease",
     "newer_build",
     "read_holder",
     "row_call_timeout_s",
+    "runs_deployment_part",
     "runs_shards",
     "serve_shards",
     "set_current",

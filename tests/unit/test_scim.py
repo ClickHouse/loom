@@ -4,6 +4,7 @@ the deactivate / reactivate state machine with its retries."""
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import random
 import time
@@ -21,6 +22,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from server.auth import (
+    account_lifecycle,
     grant_claims,
     login,
     oauth,
@@ -47,7 +49,7 @@ from tests.unit.revocation_fakes import revocation_read
 from tests.unit.schema_ddl import column_names
 
 # The real read; the suite's conftest stands a stub in for it.
-_DEACTIVATED = scim.deactivated
+_DEACTIVATED = functools.partial(scim.deactivated, org="")  # the cell's check
 _TOKEN = "scim-test-token-" + "x" * 32
 
 
@@ -340,6 +342,12 @@ class _World:
         self.leases: list[str] = []
         self.holding = 0  # SCIM leases held now
         self.waits: list[float] = []  # what the real `wait_out` sleeps
+        self.grants_revoked: list[tuple[str, str]] = []  # (org, subject), as a delete revokes
+
+        async def revoke_grants(org: str, subject: str, *, by: str) -> int:
+            assert by == "scim"
+            self.grants_revoked.append((org, subject))
+            return 1
 
         async def stale_snapshot(subject: str) -> bool:
             raise AssertionError("SCIM reads the store, not this process's snapshot")
@@ -391,6 +399,7 @@ class _World:
         monkeypatch.setattr(revocation, "revoked_outright", stale_snapshot)
         monkeypatch.setattr(revocation, "refresh", no_refresh)
         monkeypatch.setattr(audit, "emit", emit)
+        monkeypatch.setattr(account_lifecycle, "_grant_revoker", revoke_grants)
 
     def person(self, email: str, *subjects: str) -> None:
         self.accounts[email] = list(subjects)
@@ -416,7 +425,7 @@ class _World:
         """Whether a token of `subject` issued at `issued_at` (now) is dead, by
         the combined rule the token list and the token check read."""
         when = int(time.time()) if issued_at is None else issued_at
-        revoked = await revocation.cutoffs([subject])
+        revoked = await revocation.cutoffs([subject], org="")
         return subject in revoked and (revoked[subject] is None or when < revoked[subject])
 
 
@@ -471,6 +480,30 @@ async def test_a_subject_someone_else_has_elsewhere_is_revoked_and_flagged(world
     assert collateral["subject"]["orgs"] == ["other-org"]
     assert "alice" not in str(collateral["subject"]["subject"])
     assert revoked == {"alice": None}  # audited once the revocation landed
+
+
+# A root secret and the hash of `lee@example.com` under it that a SCIM audit row stores.
+_PINNED_SECRET = "pinned-root-secret-for-the-scim-audit-hash"
+_PINNED_LEE = "e096dfd1b062aa8a7f4c8bae01a137e16e40e767e29cea72a0c8e83398795138"
+
+
+async def test_an_audit_row_keeps_a_subject_as_the_hash_stored_rows_hold(monkeypatch) -> None:
+    """Fails when the keyed hash a SCIM audit row keeps a subject as changes: the root
+    secret, the label `scim-audit` and the subject in UTF-8 give this value, which the rows
+    already stored hold, so a change would part them from every new row."""
+    emitted: list[dict[str, Any]] = []
+
+    async def emit(event: str, **kw: Any) -> None:
+        emitted.append(kw)
+
+    monkeypatch.setattr(audit, "emit", emit)
+    monkeypatch.setattr(settings, "jwt_secret", _PINNED_SECRET)
+
+    await scim._audit(scim.DEACTIVATED, {"id": "u-1", "subjects": ["lee@example.com"]})
+
+    [row] = emitted
+    assert row["subject"] == {"id": "u-1", "subjects": [_PINNED_LEE]}
+    assert audit.keyed(scim.AUDIT_LABEL, "lee@example.com") == _PINNED_LEE
 
 
 async def test_a_username_other_than_the_email_is_logged_once(world, caplog) -> None:
@@ -1194,6 +1227,106 @@ async def test_a_deleted_user_is_gone_but_stays_deactivated(world) -> None:
     assert again["id"] == uid and again["active"] and world.ours["lee"] is not None
 
 
+_ENTRIES = [
+    {"value": "lee@example.com", "type": "work", "primary": True},
+    {"value": "lee.desk@example.com", "type": "work"},
+]
+
+
+async def _deletable_with_entries(world) -> str:
+    world.person("lee@example.com", "lee")
+    world.table.tokens.append(_saved_token("laptop", "lee"))
+    made = await scim.create("lee@example.com", "lee@example.com", active=True, emails=_ENTRIES)
+    return str(made["id"])
+
+
+async def test_a_delete_records_the_entries_once_the_user_is_out_then_clears_them(
+    world, monkeypatch
+) -> None:
+    """Fails when a SCIM DELETE keeps the user's entries in clear, or records them in the
+    address history before the deprovisioning ends, which a ClickHouse outage under the
+    Postgres authority would then stop."""
+    uid = await _deletable_with_entries(world)
+    recorded: list[tuple[str, list[str]]] = []
+
+    async def record(org: str, addresses: Any) -> None:
+        row = world.table.newest(uid)
+        assert row is not None and row["deleted"] and not row["active"]
+        assert world.table.live_tokens() == []
+        recorded.append((org, list(addresses)))
+
+    monkeypatch.setattr(scim, "_recorder", record)
+    assert await scim.delete(uid)
+    assert recorded == [("", ["lee.desk@example.com", "lee@example.com"])]
+    row = world.table.newest(uid)
+    assert row is not None and row["email"] == "lee@example.com"
+    assert scim.emails_of(row) == [] and row["addresses"] == []
+
+
+async def test_a_failed_record_keeps_the_entries_for_the_retried_delete(world, monkeypatch) -> None:
+    """Fails when a failed record of the address history clears the entries, which no
+    store then holds, or undoes the deprovisioning."""
+    uid = await _deletable_with_entries(world)
+
+    async def unreachable(org: str, addresses: Any) -> None:
+        raise RuntimeError("history unreachable")
+
+    monkeypatch.setattr(scim, "_recorder", unreachable)
+    with pytest.raises(RuntimeError, match="history unreachable"):
+        await scim.delete(uid)
+    row = world.table.newest(uid)
+    assert row is not None and row["deleted"] and scim.emails_of(row) == _ENTRIES
+    assert await scim.get(uid) is None and world.table.live_tokens() == []
+    recorded: list[list[str]] = []
+
+    async def record(org: str, addresses: Any) -> None:
+        recorded.append(list(addresses))
+
+    monkeypatch.setattr(scim, "_recorder", record)
+    assert not await scim.delete(uid)  # the provider retries: 404, and the entries go
+    assert recorded == [["lee.desk@example.com", "lee@example.com"]]
+    assert scim.emails_of(world.table.newest(uid) or {}) == []
+
+
+async def test_a_user_created_again_before_the_clearing_keeps_its_entries(world) -> None:
+    uid = await _deletable_with_entries(world)
+    await scim.delete(uid)
+    await scim.create("lee@example.com", "lee@example.com", active=True, emails=_ENTRIES)
+    await scim._clear_entries(uid, "")
+    assert scim.emails_of(world.table.newest(uid) or {}) == _ENTRIES
+
+
+async def test_a_delete_revokes_the_grants_a_deactivation_keeps(world, monkeypatch) -> None:
+    """A SCIM delete ends the person's access: their grants go too, in each org the email
+    reaches each account in, and a retry revokes them again. It erases nothing, releases no
+    account and leaves an org admin row, even the org's last one, as it is. Fails when a
+    deactivation alone revokes a grant, when a delete misses an account's org, or when the
+    delete touches an org admin row, a namespace erasure or a release."""
+    from server.core import org_admins
+    from server.erasure.app import handlers as erasure
+    from server.identity.app import claim_release
+
+    async def untouched(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a SCIM delete erases, releases and revokes no org admin")
+
+    monkeypatch.setattr(org_admins, "revoke", untouched)
+    monkeypatch.setattr(erasure, "handle_erasure_request", untouched)
+    monkeypatch.setattr(claim_release, "release_claim", untouched)
+    world.person("lee@example.com", "lee", "lee-globex")
+    world.reached_in["lee-globex"] = ["globex", "initech"]
+    uid = await _create("lee@example.com")
+    await scim.update(uid, active=False)
+    assert world.grants_revoked == []
+    assert await scim.delete(uid)
+    reached = [("acme", "lee"), ("globex", "lee-globex"), ("initech", "lee-globex")]
+    assert world.grants_revoked == reached
+    assert not await scim.delete(uid)  # the provider's retry finishes it again
+    assert world.grants_revoked == reached * 2
+    # Created again, the person is back, as a deactivation leaves them; grants are given anew.
+    again = await scim.create("lee@example.com", "lee@example.com", active=True, emails=[])
+    assert again["active"] and world.grants_revoked == reached * 2
+
+
 async def test_a_retried_delete_finishes_the_token_list_and_still_answers_404(world) -> None:
     world.person("lee@example.com", "lee")
     world.table.tokens.append(_saved_token("laptop", "lee"))
@@ -1230,7 +1363,7 @@ async def test_a_deactivated_email_is_refused_where_every_sso_sign_in_ends(monke
     async def no_account(email: str, *, org: str = "", platform_org: str = "") -> None:
         return None
 
-    async def deactivated(email: str) -> bool:
+    async def deactivated(email: str, *, org: str = "") -> bool:
         return email == "lee@example.com"
 
     async def emit(event: str, **kw: Any) -> str:
@@ -1283,6 +1416,18 @@ def test_every_route_wants_the_scim_token(client: TestClient, header: str | None
         assert r.status_code == 401, (method, path)
         assert r.headers["content-type"].startswith("application/scim+json")
         assert r.json()["schemas"] == ["urn:ietf:params:scim:api:messages:2.0:Error"]
+
+
+@pytest.mark.parametrize("path", ["/Users", "/Groups"])
+def test_an_audience_header_is_refused_once_the_token_passes(client: TestClient, path: str) -> None:
+    """Fails when a SCIM route serves a request whose `X-Loom-Audience` names an audience,
+    which no SCIM answer is kept to, or refuses one with a bad token 403 before its 401."""
+    audience = {"X-Loom-Audience": "everyone"}
+    refused = client.get(f"/scim/v2{path}", headers=audience)
+    assert refused.status_code == 403
+    assert "keep its answer to an audience" in refused.text
+    bad = client.get(f"/scim/v2{path}", headers={**audience, "Authorization": "Bearer wrong"})
+    assert bad.status_code == 401
 
 
 def test_either_listed_token_is_taken_while_one_is_rotated(client: TestClient, monkeypatch) -> None:
@@ -1391,7 +1536,7 @@ def test_a_delete_erases_the_users_worker_sources(
     async def own_spelling(_org: str, subject: str) -> list[str]:
         return [subject]
 
-    monkeypatch.setattr(connected_accounts, "_erase_worker_sources", erase_worker_sources)
+    monkeypatch.setattr(connected_accounts, "erase_worker_sources", erase_worker_sources)
     monkeypatch.setattr(connected_accounts.aliases, "verified_spellings", own_spelling)
     world.accounts["lee@example.com"] = ["lee"]
     world.table.worker_owners = [{"org": "acme", "owner_subject": "lee"}]
@@ -2177,13 +2322,6 @@ def test_a_null_emails_is_unassigned(client: TestClient, world) -> None:
     assert r.status_code == 200 and r.json()["emails"] == []
 
 
-async def test_a_delete_clears_the_other_addresses(world) -> None:
-    home = {"value": "lee@home.example", "type": "home", "primary": False}
-    row = await scim.create("lee@example.com", "lee@example.com", active=True, emails=[home])
-    await scim.delete(row["id"])
-    assert scim.emails_of(world.table.newest(row["id"]) or {}) == []
-
-
 _OFF = {"op": "replace", "path": "active", "value": False}
 _MIXED_CASE = [{"Value": "lee@example.com", "TYPE": "work", "Primary": True}]
 
@@ -2535,12 +2673,12 @@ async def test_the_transition_is_audited_even_when_the_re_read_fails(world, monk
     reads = scim._subjects
     calls = 0
 
-    async def second_read_fails(email: str) -> dict[str, str]:
+    async def second_read_fails(email: str, org: str = "") -> dict[str, str]:
         nonlocal calls
         calls += 1
         if calls == 2:  # the re-read after the row landed
             raise RuntimeError("ClickHouse is away")
-        return await reads(email)
+        return await reads(email, org)
 
     monkeypatch.setattr(scim, "_subjects", second_read_fails)
     with pytest.raises(RuntimeError):
@@ -3239,7 +3377,7 @@ async def test_a_held_owner_erasure_still_revokes_service_accounts(monkeypatch):
     async def refuse(*_args, **_kw):
         raise PreconditionFailedError("an owner has worker source history")
 
-    async def revoke_created_by(subjects, *, revoked_by):
+    async def revoke_created_by(subjects, *, revoked_by, org=""):
         revoked.append(list(subjects))
 
     monkeypatch.setattr(account_lifecycle, "stop_connections", refuse)
@@ -3264,7 +3402,7 @@ async def test_a_large_batch_reads_in_bounded_statements(monkeypatch: pytest.Mon
             return {"x": 1} if self.deactivated & set(params["ids"]) else None
 
     monkeypatch.setattr(scim, "get_client", lambda: _Reads(set()))
-    assert await scim.any_deactivated(emails) is False
+    assert await scim.any_deactivated(emails, org="") is False
     assert [len(batch) for batch in sent] == [scim._IDS_PER_READ, scim._IDS_PER_READ, 1]
     assert [i for batch in sent for i in batch] == ids, "every id once, in order"
 
@@ -3273,13 +3411,13 @@ async def test_a_large_batch_reads_in_bounded_statements(monkeypatch: pytest.Mon
     for index, reads in ((0, 1), (len(ids) - 1, 3)):
         sent.clear()
         monkeypatch.setattr(scim, "get_client", lambda index=index: _Reads({ids[index]}))
-        assert await scim.any_deactivated(emails) is True
+        assert await scim.any_deactivated(emails, org="") is True
         assert len(sent) == reads
 
 
 async def test_no_addresses_read_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(scim, "get_client", lambda: pytest.fail("no read for no addresses"))
-    assert await scim.any_deactivated([]) is False
+    assert await scim.any_deactivated([], org="") is False
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -3297,12 +3435,12 @@ async def test_the_deleted_subjects_read_names_only_a_deleted_users_subjects(
         await kept.insert("loom.scim_users", [row])
     monkeypatch.setattr(scim, "get_client", lambda: kept)
     asked = ["erased@example.test", "deactivated", "unknown"]
-    assert await scim.deleted_subjects(asked) == {"erased@example.test"}
+    assert await scim.deleted_subjects(asked, org="") == {"erased@example.test"}
 
 
 async def test_no_subjects_read_no_deleted_user(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(scim, "get_client", lambda: pytest.fail("no read for no subjects"))
-    assert await scim.deleted_subjects([]) == set()
+    assert await scim.deleted_subjects([], org="") == set()
 
 
 async def test_a_failed_worker_row_erasure_still_revokes_service_accounts(
@@ -3315,7 +3453,7 @@ async def test_a_failed_worker_row_erasure_still_revokes_service_accounts(
     async def fail(*_args: object, **_kw: object) -> None:
         raise RuntimeError("source_worker_owner_bound")
 
-    async def revoke_created_by(subjects: list[str], *, revoked_by: str) -> None:
+    async def revoke_created_by(subjects: list[str], *, revoked_by: str, org: str = "") -> None:
         revoked.append(list(subjects))
 
     monkeypatch.setattr(account_lifecycle, "stop_connections", fail)
@@ -3334,7 +3472,7 @@ async def test_a_repair_leaves_the_stop_and_owner_erasure_their_own_bounds(
 
     finished: list[list[str]] = []
 
-    async def subjects(email: str) -> dict[str, set[str]]:
+    async def subjects(email: str, org: str = "") -> dict[str, set[str]]:
         return {"alias": set()}
 
     async def stop(subjects: list[str], **kwargs: Any) -> None:
@@ -3355,7 +3493,7 @@ async def test_a_repair_whose_directory_lookup_hangs_ends_in_one_window(
 
     stopped: list[list[str]] = []
 
-    async def hanging(email: str) -> dict[str, set[str]]:
+    async def hanging(email: str, org: str = "") -> dict[str, set[str]]:
         await asyncio.Event().wait()
         return {}
 

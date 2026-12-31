@@ -6,9 +6,11 @@ from __future__ import annotations
 
 import hashlib
 import re
-import string
 from collections.abc import Iterable
 from typing import Literal
+
+from server.core.ascii_case import ascii_lower
+from server.core.listed_names import quoted_name
 
 _LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 # Host labels a deployment serves itself under: an org of one of these names would shadow
@@ -17,12 +19,12 @@ _LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 BUILT_IN_RESERVED = frozenset(
     {"www", "api", "app", "admin", "auth", "login", "oauth", "mail", "status", "docs", "mcp"}
 )
-_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 DISPLAY_NAME_MAX_BYTES = 200  # not a setting: a label shown in lists, not a document
 
 # What made a directory row: org.create, the backfill of an org placed before the
-# directory, the cell's configuration, a verified self-service sign-up, or a first platform
-# sign-in under `oidc_jit_org_mode=personal` (a personal org).
+# directory (with no router, the host's `loom org admin add` of an org in use with no row),
+# the configuration, a verified self-service sign-up, or a first platform sign-in under
+# `oidc_jit_org_mode=personal` (a personal org).
 OrgOrigin = Literal["admin", "backfill", "config", "self_service", "jit"]
 # The prefix of a personal org's generated name (`u-` and 12 base32 characters): no chosen
 # name takes it, so a generated name never collides with one. An org named so before the
@@ -51,12 +53,21 @@ def reserved(extra: Iterable[str] = ()) -> frozenset[str]:
     return BUILT_IN_RESERVED | {n for n in configured if n} | set(extra)
 
 
-def request_hash(name: str, display_name: str, origin: str, nonce: str = "") -> bytes:
+def request_hash(
+    name: str, display_name: str, origin: str, nonce: str = "", owner_email: str = ""
+) -> bytes:
     """A create request's SHA-256 over its length-prefixed fields, so the same request,
     however its fields were ordered on the wire, hashes the same. A sign-up's link nonce
-    is a fourth field; a platform admin's create has none."""
+    is a fourth field, which a platform admin's create sends empty, and the org's owner
+    address, trimmed and lowercased, a fifth; a create with neither hashes three fields."""
+    owner = owner_email.strip().lower()
+    fields = [name, display_name, origin]
+    if nonce or owner:
+        fields.append(nonce)
+    if owner:
+        fields.append(owner)
     digest = hashlib.sha256()
-    for field in (name, display_name, origin, *([nonce] if nonce else [])):
+    for field in fields:
         raw = field.encode()
         digest.update(len(raw).to_bytes(4, "big") + raw)
     return digest.digest()
@@ -65,18 +76,18 @@ def request_hash(name: str, display_name: str, origin: str, nonce: str = "") -> 
 def spelling_key(name: str) -> str:
     """`name` lowered as the placements' `lower(org)` lowers it under the "C" collation,
     ASCII letters only: two names with one key spell one org."""
-    return name.translate(_ASCII_LOWER)
+    return ascii_lower(name)
 
 
 def label_refusal(name: str) -> str:
     """Why `name` is not a DNS label a new org may take ('' when it is)."""
     if not _LABEL.fullmatch(name):
         return (
-            f"org name {name!r} is not a DNS label: 1 to 63 of a-z, 0-9 and '-', "
+            f"org name {quoted_name(name)} is not a DNS label: 1 to 63 of a-z, 0-9 and '-', "
             "starting and ending with a letter or digit"
         )
     if name.startswith("xn--"):
-        return f"org name {name!r} starts with 'xn--', the prefix of an encoded name"
+        return f"org name {quoted_name(name)} starts with 'xn--', the prefix of an encoded name"
     return ""
 
 
@@ -85,7 +96,7 @@ def refusal(name: str, taken: frozenset[str], *, reserved_ok: bool = False) -> s
     if reason := label_refusal(name):
         return reason
     if name in taken and not reserved_ok:
-        return f"org name {name!r} is reserved"
+        return f"org name {quoted_name(name)} is reserved"
     return ""
 
 
@@ -95,7 +106,10 @@ def chosen_refusal(name: str, taken: frozenset[str], *, reserved_ok: bool = Fals
     if reason := refusal(name, taken, reserved_ok=reserved_ok):
         return reason
     if name.startswith(PERSONAL_PREFIX):
-        return f"org name {name!r} starts with {PERSONAL_PREFIX!r}, the prefix of personal orgs"
+        return (
+            f"org name {quoted_name(name)} starts with {PERSONAL_PREFIX!r}, "
+            "the prefix of personal orgs"
+        )
     return ""
 
 

@@ -1,21 +1,29 @@
 #!/usr/bin/env python3
 """Run one JVM build command as a repository job.
 
-The JVM harness executes the repository's own Maven build plugins,
-so the build is a repository job: `run_job` puts it inside the sandbox when
+The JVM harness executes the repository's own Maven build plugins, Gradle builds and
+sbt builds, so the build is a repository job: `run_job` puts it inside the sandbox when
 the host has one, and refuses it when `LOOM_CODE_SANDBOX_REQUIRED` is set and
-the host does not. The tree the pass builds is mounted writable (a module build
-reads its parent pom and sibling modules); its `.git` and each `--readonly` path
+the host does not. The tree the pass builds is mounted writable (a root's build
+writes each module's target/); its `.git` and each `--readonly` path
 (the repository a worktree's `.git` names) are mounted read-only.
 
 The harness runs this helper from the Loom root in its own environment, so the
 settings `run_job` reads resolve as the server's do (the `.env` there,
 `LOOM_SETTINGS_FILE`). The build itself sees only `build_env`'s allowlist of that
 environment: no writer token, no deployment credential. In the sandbox the command
-runs behind `jvm_env.sh`, which gives the JVM tools the relay.
+runs behind `jvm_env.sh`, which gives the JVM tools the relay. The job's output, its
+last MiB (the sandbox's `_TAIL_BYTES`), is printed: on stdout when the command passes,
+on stderr when it does not. A job that runs past `--timeout` is stopped, and one line
+naming the limit is printed in place of its output.
+
+The Maven repository (`--m2`), the Gradle user home (`--gradle-home`), sbt's directories
+(`--sbt-dir`) and the coursier cache (`--coursier`) are shared by every build of the pass
+and writable to each.
 
     jvm_build.py --cwd DIR --checkout DIR [--readonly DIR] --writable DIR
-        --m2 DIR --timeout SECONDS -- <command> [args...]
+        --m2 DIR --gradle-home DIR --sbt-dir DIR --coursier DIR --timeout SECONDS
+        -- <command> [args...]
 """
 
 from __future__ import annotations
@@ -38,6 +46,15 @@ _PASSED = (
     "HOME",
     "JAVA_HOME",
     "MAVEN_OPTS",
+    # jvm_opts's per-build JVM options in a run given JVM_HEAP_MB: scip-java's own JVM
+    # options (SCIP_JAVA_OPTS), and the heap and temporary directory every JVM of the
+    # build gets (JVM_HEAP_MB, JVM_TMP)
+    "SCIP_JAVA_OPTS",
+    "JVM_TMP",
+    "JVM_HEAP_MB",
+    # the org.gradle.jvmargs of the root's own gradle.properties, which jvm_env.sh keeps
+    # in the Gradle user home's file
+    "JVM_GRADLE_JVMARGS",
     "LANG",
     "TMPDIR",
     "HTTP_PROXY",
@@ -83,6 +100,19 @@ def main() -> int:
         help="another writable path (the build's own temp dir)",
     )
     ap.add_argument("--m2", required=True, help="the Maven local repository, shared by every build")
+    ap.add_argument(
+        "--gradle-home",
+        required=True,
+        help="the Gradle user home, shared by every build: never an inherited GRADLE_USER_HOME",
+    )
+    ap.add_argument(
+        "--sbt-dir",
+        required=True,
+        help="sbt's boot, global and Ivy directories, shared by every build",
+    )
+    ap.add_argument(
+        "--coursier", required=True, help="the coursier cache sbt resolves into (COURSIER_CACHE)"
+    )
     ap.add_argument("--timeout", type=float, default=7200.0)
     ap.add_argument("command", nargs=argparse.REMAINDER)
     args = ap.parse_args()
@@ -111,12 +141,18 @@ def main() -> int:
     # the harness directory, where the job reads jvm_env.sh
     readonly = [checkout / ".git", *(Path(p) for p in args.readonly), _JVM_ENV.parent]
     env = build_env(os.environ)
+    # Gradle's caches, wrapper distributions and the gradle.properties jvm_env.sh writes
+    env["GRADLE_USER_HOME"] = args.gradle_home
+    writable.append(Path(args.gradle_home))
     if sandboxed:
         # the sandbox's scratch home is the job's own, so jvm_env.sh may write there
         env["JVM_OWN_HOME"] = "1"
-    # Every build in the pass shares one local repository: the root
-    # `mvn install` publishes sibling artifacts there for module builds to
-    # resolve. An operator's -Dmaven.repo.local in MAVEN_OPTS wins, and that
+    # sbt's directories, named on its command line, and coursier's cache, which coursier
+    # reads from COURSIER_CACHE, are the pass's, as the Maven repository is
+    env["COURSIER_CACHE"] = args.coursier
+    writable += [Path(args.sbt_dir), Path(args.coursier)]
+    # Every build in the pass resolves its dependencies into one local
+    # repository. An operator's -Dmaven.repo.local in MAVEN_OPTS wins, and that
     # path must be mounted too, or the sandbox hides it from Maven.
     opts = env.get("MAVEN_OPTS", "")
     if "maven.repo.local" not in opts:
@@ -132,25 +168,39 @@ def main() -> int:
             writable.append(cache)
     # The refusal above is the only one: `sandbox_available` keeps its answer, so
     # `run_job` starts the job and never raises SandboxRequiredError here.
-    result = asyncio.run(
-        run_job(
-            in_sandbox(argv) if sandboxed else argv,
-            env=env,
-            timeout_s=args.timeout,
-            writable=writable,
-            readonly=readonly,
-            cwd=cwd,
-            merge_stderr=True,
-            network=True,
+    try:
+        result = asyncio.run(
+            run_job(
+                in_sandbox(argv) if sandboxed else argv,
+                env=env,
+                timeout_s=args.timeout,
+                writable=writable,
+                readonly=readonly,
+                cwd=cwd,
+                merge_stderr=True,
+                network=True,
+            )
         )
-    )
-    if result.returncode != 0:
-        # merge_stderr=True puts the merged stream on stdout; report both so
-        # the compiler diagnostic reaches the harness's log either way.
-        out = (result.stdout + b"\n" + result.stderr).decode("utf-8", "replace")[-2000:]
-        print(f"jvm_build.py: {argv[0]} failed: {out}", file=sys.stderr)
-        return result.returncode
-    return 0
+    except TimeoutError:
+        # run_job killed the job and kept none of its output: this line is the log's
+        # last, which `failure` reads as the cause, so the record names the limit
+        print(
+            f"jvm_build.py: the build ran past JVM_BUILD_TIMEOUT ({args.timeout:g} s) "
+            "and was stopped",
+            file=sys.stderr,
+        )
+        return 1
+    # The job's output, its last MiB (the sandbox's `_TAIL_BYTES`), is the build's log,
+    # which the harness keeps per root and reads a failed build's cause from
+    # (`jvm_roots.py failure`), as in job mode: no line of this helper's own comes after
+    # it, where the cause is read. merge_stderr=True puts the merged stream on stdout;
+    # both are written, so the compiler diagnostic reaches the log either way.
+    out = sys.stdout if result.returncode == 0 else sys.stderr
+    out.flush()
+    out.buffer.write(result.stdout)
+    out.buffer.write(result.stderr)
+    out.flush()
+    return result.returncode
 
 
 if __name__ == "__main__":

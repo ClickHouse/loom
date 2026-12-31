@@ -13,7 +13,8 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.core.ch import own_write_reads
+from server.core import governance_journal
+from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.ch_params import chunks
 from server.core.ch_writes import encodable_row
 from server.core.datetimes import naive_utc_now
@@ -45,6 +46,8 @@ COLUMNS = (
     "created_at",
     "updated_at",
     "expires_at",
+    "source",
+    "sealed",
 )
 # An upload that took no part for this long was left: it is failed and its parts dropped. Not
 # a setting: far longer than any client waits between parts.
@@ -84,6 +87,8 @@ def new_row(
         "created_at": now,
         "updated_at": now,
         "expires_at": now + timedelta(hours=retention_hours),
+        "source": "",
+        "sealed": "",
     }
     if unknown := set(fields) - set(row):
         raise TypeError(f"not a transfer column: {sorted(unknown)}")
@@ -124,10 +129,11 @@ async def get(transfer_id: str, *, ch: _CHClient | None = None) -> dict[str, Any
 
 
 async def recent(limit: int, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
-    """The newest transfers first, deleted ones left out, each without its map and
-    result: a list never reads them."""
+    """The newest transfers first, deleted ones left out, each without its map, result
+    and credentials: a list never reads them."""
     ch = ch or _default_client()
-    listed = ", ".join("'' AS " + c if c in ("map_yaml", "result") else c for c in COLUMNS)
+    blank = ("map_yaml", "result", "sealed")
+    listed = ", ".join("'' AS " + c if c in blank else c for c in COLUMNS)
     with own_write_reads():  # the dashboard lists right after its own export or upload
         rows: list[dict[str, Any]] = await ch.query_all(
             f"SELECT {listed} FROM {LEDGER} FINAL WHERE status != 'deleted' "
@@ -154,10 +160,11 @@ async def page(after: str, limit: int, *, ch: _CHClient | None = None) -> list[d
 async def drop_transfers(transfer_ids: Sequence[str], *, ch: _CHClient | None = None) -> None:
     """Delete every version of each transfer: one carried into a job."""
     ch = ch or _default_client()
-    for some in chunks(sorted(transfer_ids)):
-        await ch.execute(
-            f"DELETE FROM {LEDGER} WHERE id IN {{ids:Array(String)}}", params={"ids": some}
-        )
+    with governance_journal.not_journalled("store.settled"):
+        for some in chunks(sorted(transfer_ids)):
+            await ch.execute(
+                f"DELETE FROM {LEDGER} WHERE id IN {{ids:Array(String)}}", params={"ids": some}
+            )
 
 
 async def open_transfers(
@@ -167,7 +174,8 @@ async def open_transfers(
     ones whose run may have stopped (its lease tells), and uploads that took no part since
     `idle_before`. The worker reads each again by id once it holds its lease. An export or
     import the org index names a `refused` org for (`org_registry.work_refused`) waits
-    and takes no slot; an upload writes no org's rows and never waits."""
+    and takes no slot; an upload writes no org's rows and never waits, nor does an absorb,
+    whose own check refuses an org held here in any state (`instance_jobs._checked_orgs`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"limit": limit, "idle": idle_before}
     waiting = ""
@@ -175,7 +183,7 @@ async def open_transfers(
         name = f"refused{n or ''}"
         params[name] = some
         waiting += (
-            f" AND (kind = 'upload' OR id NOT IN (SELECT transfer_id FROM {ORGS} "
+            f" AND (kind IN ('upload', 'absorb') OR id NOT IN (SELECT transfer_id FROM {ORGS} "
             f"WHERE org IN {{{name}:Array(String)}}))"
         )
     rows: list[dict[str, Any]] = await ch.query_all(
@@ -187,11 +195,27 @@ async def open_transfers(
     return rows
 
 
+async def open_absorbs(*, ch: _CHClient | None = None) -> list[dict[str, Any]]:
+    """The absorb transfers that apply, queued or running here, each with its id and
+    `source`: what keeps a second pass or abandon from being queued beside one
+    (`instance_transfers._refuse_beside`). It reads the rows a request just wrote, on
+    whichever replica they landed."""
+    ch = ch or _default_client()
+    with own_write_reads():
+        rows: list[dict[str, Any]] = await ch.query_all(
+            f"SELECT id, source FROM {LEDGER} FINAL "
+            "WHERE kind = 'absorb' AND apply AND status IN ('queued', 'running') "
+            "ORDER BY created_at"
+        )
+    return rows
+
+
 async def leftovers(limit: int, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
     """What a run cut off after its transfer ended left behind: the id, kind, status and
     version of each deleted or failed transfer that still holds parts, of each deleted one
-    that still has an older version, and of each import that ended with no map (an
-    erasure reached it) while an older version still holds one."""
+    that still has an older version, of each import that ended with no map (an erasure
+    reached it) while an older version still holds one, and of each absorb that ended while
+    an older version still holds its sealed credentials."""
     ch = ch or _default_client()
     with own_write_reads():
         rows: list[dict[str, Any]] = await ch.query_all(
@@ -201,6 +225,8 @@ async def leftovers(limit: int, *, ch: _CHClient | None = None) -> list[dict[str
             f"(SELECT id FROM {LEDGER} WHERE version < {{deleted:UInt64}})) "
             f"OR (status = 'failed' AND kind = 'import' AND map_yaml = '' AND id IN "
             f"(SELECT id FROM {LEDGER} WHERE map_yaml != '')) "
+            f"OR (kind = 'absorb' AND status IN ('done', 'failed') AND sealed = '' AND id IN "
+            f"(SELECT id FROM {LEDGER} WHERE sealed != '')) "
             "LIMIT {limit:UInt32}",
             params={"deleted": DELETED_VERSION, "limit": limit},
         )
@@ -276,13 +302,35 @@ async def index_orgs(
     )
 
 
+async def indexed_orgs(
+    transfer_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, set[str]]:
+    """The orgs the index names for each of the transfers; one it names no org for has no
+    entry. Sequential: a row was written, or deleted by an erasure, on any replica. A
+    decision read: a reconcile after a Postgres restore ends a transfer by what it
+    answers. The ids go in parts that each fit a form field."""
+    ch = ch or _default_client()
+    named: dict[str, set[str]] = {}
+    with sequential_reads(), decision_reads():
+        for some in chunks(sorted(transfer_ids)):
+            rows = await ch.query_all(
+                f"SELECT DISTINCT transfer_id, org FROM {ORGS} "
+                "WHERE transfer_id IN {ids:Array(String)}",
+                params={"ids": some},
+            )
+            for r in rows:
+                named.setdefault(str(r["transfer_id"]), set()).add(str(r["org"]))
+    return named
+
+
 async def drop_parts(transfer_id: str, *, ch: _CHClient | None = None) -> None:
     """Delete a transfer's stored bundle. The rows naming its orgs stay, a day past its
     ledger row, unless an erasure of one of them deletes them."""
     ch = ch or _default_client()
-    await ch.execute(
-        f"DELETE FROM {PARTS} WHERE transfer_id = {{id:String}}", params={"id": transfer_id}
-    )
+    with governance_journal.not_journalled("store.settled"):
+        await ch.execute(
+            f"DELETE FROM {PARTS} WHERE transfer_id = {{id:String}}", params={"id": transfer_id}
+        )
 
 
 async def drop_older_versions(
@@ -292,10 +340,11 @@ async def drop_older_versions(
     deleted one: an older version holds the map and the result until a merge would
     collapse them."""
     ch = ch or _default_client()
-    await ch.execute(
-        f"DELETE FROM {LEDGER} WHERE id = {{id:String}} AND version < {{below:UInt64}}",
-        params={"id": transfer_id, "below": below},
-    )
+    with governance_journal.not_journalled("store.superseded"):
+        await ch.execute(
+            f"DELETE FROM {LEDGER} WHERE id = {{id:String}} AND version < {{below:UInt64}}",
+            params={"id": transfer_id, "below": below},
+        )
 
 
 def _erasure_label(row: dict[str, Any]) -> str:

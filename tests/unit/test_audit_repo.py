@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 from datetime import UTC, datetime
 from typing import Any
 
@@ -12,6 +11,9 @@ from server.insights.store.audit import (
     AuditRow,
     list_by_request_id,
 )
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+
+needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 
 class StubCH:
@@ -44,13 +46,46 @@ def _row() -> dict[str, Any]:
 async def test_list_by_request_id_threads_param_and_hydrates() -> None:
     ch = StubCH()
     ch.query_all_returns.append([_row(), _row()])
-    out = await list_by_request_id("req-1", ch=ch, limit=50)
+    out = await list_by_request_id("clickhouse", "ns", "req-1", ch=ch, limit=50)
     sql, params = ch.query_all_calls[0]
-    assert "WHERE request_id = {rid:String}" in sql
-    assert params["rid"] == "req-1"
-    assert params["limit"] == 50
+    # The organization and the namespace lead: the sort key's prefix, ahead of the id.
+    assert "WHERE org = {org:String} AND namespace = {ns:String}" in sql
+    assert "AND request_id = {rid:String}" in sql
+    assert params == {"org": "clickhouse", "ns": "ns", "rid": "req-1", "limit": 50}
     assert len(out) == 2 and all(isinstance(r, AuditRow) for r in out)
     assert out[0].request_id == "req-1"
+
+
+def _stored_event(org: str, namespace: str, event_type: str, second: int) -> str:
+    """An audit row of request `req-1` in `org/namespace`, `second` seconds into a minute."""
+    return (
+        "INSERT INTO loom.audit_log (ts, event_type, org, namespace, actor, subject,"
+        f" request_id) VALUES ('2026-05-16 12:00:{second:02d}', '{event_type}', '{org}',"
+        f" '{namespace}', 'reviewer', '{{}}', 'req-1')"
+    )
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_request_id_lists_the_events_of_the_named_namespace_alone() -> None:
+    """A request id is the caller's to choose, so one id can stand on rows of several
+    organizations and namespaces. Fails when a row of another organization, or of
+    another namespace of the same one, is listed beside the namespace's own."""
+    ch = LocalCH(
+        ddl("audit_log"),
+        _stored_event("clickhouse", "ns", "memory.promote", 2),
+        _stored_event("clickhouse", "ns", "learnings.review", 1),
+        _stored_event("another-org", "ns", "memory.set", 3),
+        _stored_event("clickhouse", "another-ns", "memory.set", 4),
+    )
+
+    out = await list_by_request_id("clickhouse", "ns", "req-1", ch=ch)
+
+    assert [(r.org, r.namespace, r.event_type) for r in out] == [
+        ("clickhouse", "ns", "learnings.review"),
+        ("clickhouse", "ns", "memory.promote"),
+    ]
+    assert await list_by_request_id("clickhouse", "ns", "req-2", ch=ch) == []
 
 
 @pytest.mark.asyncio
@@ -61,8 +96,28 @@ async def test_fixed_string_row_hashes_read_back_as_hex_text() -> None:
     ch.query_all_returns.append(
         [{**_row(), "row_hash": b"c" * 64}, {**_row(), "row_hash": b"\x00" * 64}]
     )
-    out = await list_by_request_id("req-1", ch=ch)
+    out = await list_by_request_id("clickhouse", "ns", "req-1", ch=ch)
     assert [r.row_hash for r in out] == ["c" * 64, ""]
+
+
+@pytest.mark.asyncio
+async def test_resolver_filter_only_reads_judgements_of_the_requested_memories() -> None:
+    from server.insights.store.audit import list_page
+
+    ch = StubCH()
+    await list_page(
+        "org",
+        scope_where=" AND namespace = {ns:String}",
+        scope_params={"ns": "team"},
+        resolver_memory_ids=["a", "b"],
+        limit=2,
+        ch=ch,
+    )
+    ((sql, params),) = ch.query_all_calls
+    assert "namespace = {ns:String}" in sql
+    assert "event_type = 'memory.conflict_resolver'" in sql
+    assert "JSONExtractString(subject, 'memory_id') IN {resolver_ids:Array(String)}" in sql
+    assert params["resolver_ids"] == ["a", "b"]
 
 
 @pytest.mark.asyncio
@@ -77,7 +132,7 @@ async def test_list_page_scopes_filters_and_keysets_below_the_cursor() -> None:
         scope_params={"ns": "ns"},
         event_type="memory.set",
         since=datetime(2026, 5, 1),
-        before=(datetime(2026, 5, 16, 12, 0, 0, 250000, tzinfo=UTC), "req-9", None),
+        before=(datetime(2026, 5, 16, 12, 0, 0, 250000, tzinfo=UTC), "req-9"),
         limit=11,
         ch=ch,
     )
@@ -126,11 +181,13 @@ async def test_audit_list_sends_its_actor_filter_with_every_read_of_a_page(monke
     monkeypatch.setattr(ctx, "current_auth", lambda: None)
     tied = [{**_row(), "row_hash": b"\x00" * 64, "subject": n} for n in "123"]
     ch = StubCH()
-    ch.query_all_returns.extend([tied[:2], tied, []])
+    ch.query_all_returns.extend([tied, tied, []])
     monkeypatch.setattr(h, "get_client", lambda: ch)
     asked = AuditListInput(org="clickhouse", namespace="ns", limit=1, actor=["claude-desktop"])
     out = await h.handle_audit_list(asked)
     assert [r.subject for r in out.rows] == ["1", "2", "3"]
+    # The page's size, one more and the row it looks ahead to, all of one write.
+    assert ch.query_all_calls[0][1]["lim"] == 3
     assert len(ch.query_all_calls) == 3
     for sql, params in ch.query_all_calls:
         assert "AND actor IN {actors:Array(String)}" in sql
@@ -150,35 +207,11 @@ def test_an_actor_filter_is_one_to_twenty_exact_values(actors: list[str]) -> Non
 
 
 @pytest.mark.asyncio
-async def test_the_cursor_reads_the_same_on_the_previous_build(monkeypatch) -> None:
-    # During a rollout the next page may land on the previous build, whose decoder
-    # (origin/main server/insights/app/audit.py) takes everything after the first
-    # `|` as the request id. So this build still writes `ts|request_id`.
-    from server.auth import context as ctx
-    from server.core.cursors import decode_cursor
-    from server.insights.api.models_audit import AuditListInput
-    from server.insights.app import audit as h
-
-    monkeypatch.setattr(ctx, "current_auth", lambda: None)
-    ch = StubCH()
-    older = {**_row(), "ts": datetime(2026, 5, 16, 11, 0, 0, tzinfo=UTC), "request_id": "req-0"}
-    ch.query_all_returns.append([{**_row(), "row_hash": b"e" * 64}, older])
-    monkeypatch.setattr(h, "get_client", lambda: ch)
-    out = await h.handle_audit_list(AuditListInput(org="clickhouse", namespace="ns", limit=1))
-    assert [r.row_hash for r in out.rows] == ["e" * 64]
-    assert out.next_cursor is not None
-    assert decode_cursor(out.next_cursor) == (_row()["ts"], "req-1")
-    _, params = ch.query_all_calls[0]
-    assert params["lim"] == 2 and params["ns"] == "ns"
-
-
-@pytest.mark.asyncio
 async def test_a_page_never_ends_inside_one_writes_rows(monkeypatch) -> None:
     # Three records of one write share a millisecond and a request id, and (legacy
     # rows) no hash. A cursor of (ts, request_id) would skip the ones after it, so
     # the page takes them all, read again whole rather than after the last hash.
     from server.auth import context as ctx
-    from server.core.cursors import decode_cursor
     from server.insights.api.models_audit import AuditListInput
     from server.insights.app import audit as h
 
@@ -186,20 +219,28 @@ async def test_a_page_never_ends_inside_one_writes_rows(monkeypatch) -> None:
     tied = [{**_row(), "row_hash": b"\x00" * 64, "subject": n} for n in "123"]
     older = {**_row(), "ts": datetime(2026, 5, 16, 11, 0, 0, tzinfo=UTC), "request_id": "req-0"}
     ch = StubCH()
-    ch.query_all_returns.extend([tied[:2], tied, [older]])
+    # The first read (the page's size, one more and the row it looks ahead to, all of one
+    # write), the write read whole, then the next read of the page, which finds the row
+    # that follows it: three statements, with no read of whether anything is older between.
+    ch.query_all_returns.extend([tied, tied, [older]])
     monkeypatch.setattr(h, "get_client", lambda: ch)
-    out = await h.handle_audit_list(AuditListInput(org="clickhouse", namespace="ns", limit=1))
+    asked = AuditListInput(org="clickhouse", namespace="ns", limit=1)
+    out = await h.handle_audit_list(asked)
     assert [r.subject for r in out.rows] == ["1", "2", "3"]
     assert out.next_cursor is not None
-    assert decode_cursor(out.next_cursor) == (_row()["ts"], "req-1")
+    assert h.audit_pages.opened(h.list_scope(asked, "audit.list"), out.next_cursor) == (
+        _row()["ts"],
+        "req-1",
+    )
     # The write is read by its (ts, request_id), with no hash comparison.
     sql, params = ch.query_all_calls[1]
     assert "AND ts = toDateTime64('2026-05-16 12:00:00.000', 3, 'UTC')" in sql
     assert "AND request_id = {w_rid:String}" in sql and "row_hash) <" not in sql
     assert params["w_rid"] == "req-1" and "c_hash" not in params
-    # Then whether anything is older than the write.
+    # The next read starts after the write.
+    assert len(ch.query_all_calls) == 3
     sql, params = ch.query_all_calls[2]
-    assert "AND (ts, request_id) < (" in sql and params["lim"] == 1
+    assert "AND (ts, request_id) < (" in sql and params["c_rid"] == "req-1"
 
 
 @pytest.mark.asyncio
@@ -215,74 +256,9 @@ async def test_a_page_that_ends_with_a_whole_write_has_no_next_cursor(monkeypatc
     monkeypatch.setattr(h, "get_client", lambda: ch)
     out = await h.handle_audit_list(AuditListInput(org="clickhouse", namespace="ns", limit=1))
     assert [r.subject for r in out.rows] == ["1", "2"] and out.next_cursor is None
-
-
-def _v2_cursor(ts: datetime, request_id: str, row_hash: str) -> str:
-    """The second cursor format, which this build reads and does not write yet:
-    base64 of `v2|<ts>|<row_hash>|<request_id>`."""
-    raw = f"v2|{ts.isoformat()}|{row_hash}|{request_id}"
-    return base64.urlsafe_b64encode(raw.encode("utf-8")).decode("ascii")
-
-
-@pytest.mark.asyncio
-async def test_a_versioned_cursor_keysets_on_the_row_hash(monkeypatch) -> None:
-    from server.auth import context as ctx
-    from server.insights.api.models_audit import AuditListInput
-    from server.insights.app import audit as h
-
-    monkeypatch.setattr(ctx, "current_auth", lambda: None)
-    ch = StubCH()
-    monkeypatch.setattr(h, "get_client", lambda: ch)
-    cursor = _v2_cursor(_row()["ts"], "req-1", "f" * 64)
-    await h.handle_audit_list(AuditListInput(org="clickhouse", namespace="ns", cursor=cursor))
-    sql, params = ch.query_all_calls[0]
-    assert "(ts, request_id, row_hash) <" in sql and "{c_hash:FixedString(64)}" in sql
-    assert "ORDER BY ts DESC, request_id DESC, row_hash DESC" in sql
-    assert (params["c_rid"], params["c_hash"]) == ("req-1", "f" * 64)
-
-
-@pytest.mark.asyncio
-async def test_a_cursor_issued_before_the_row_hash_still_pages(monkeypatch) -> None:
-    from server.auth import context as ctx
-    from server.core.cursors import encode_cursor
-    from server.insights.api.models_audit import AuditListInput
-    from server.insights.app import audit as h
-
-    monkeypatch.setattr(ctx, "current_auth", lambda: None)
-    ch = StubCH()
-    monkeypatch.setattr(h, "get_client", lambda: ch)
-    old = encode_cursor(datetime(2026, 5, 16, 12, 0, 0, tzinfo=UTC), "req-1")
-    await h.handle_audit_list(AuditListInput(org="clickhouse", namespace="ns", cursor=old))
-    sql, params = ch.query_all_calls[0]
-    assert "AND (ts, request_id) < (" in sql and "c_hash" not in params
-    assert params["c_rid"] == "req-1"
-
-
-@pytest.mark.parametrize("request_id", ["req-1", "trace|1", "ends|", "|", ""])
-def test_both_cursor_formats_keep_any_request_id(request_id: str) -> None:
-    from server.core.cursors import encode_cursor
-    from server.insights.app.audit import _decode_page_cursor
-
-    ts = datetime(2026, 5, 16, 12, 0, tzinfo=UTC)
-    # The previous build's `ts|request_id`: everything after the first bar is the id.
-    assert _decode_page_cursor(encode_cursor(ts, request_id)) == (ts, request_id, None)
-    for row_hash in ("a" * 64, ""):
-        v2 = _v2_cursor(ts, request_id, row_hash)
-        assert _decode_page_cursor(v2) == (ts, request_id, row_hash)
-
-
-@pytest.mark.parametrize(
-    "row_hash", ["a" * 63, "a" * 65, "é" * 64], ids=["short", "long", "multibyte"]
-)
-def test_a_v2_cursor_with_a_malformed_hash_is_a_validation_error(row_hash: str) -> None:
-    # The hash binds as FixedString(64) bytes: a longer one would fail the query with a
-    # 500. A legacy row's empty hash stays valid.
-    from server.core.errors import ValidationError
-    from server.insights.app.audit import _decode_page_cursor
-
-    v2 = _v2_cursor(datetime(2026, 5, 16, 12, 0, tzinfo=UTC), "req-1", row_hash)
-    with pytest.raises(ValidationError):
-        _decode_page_cursor(v2)
+    # The first read asks for the page's size, one more and the row it looks ahead to, so
+    # it holds the whole write and finds nothing after it: one statement.
+    assert len(ch.query_all_calls) == 1
 
 
 @pytest.mark.asyncio

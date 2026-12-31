@@ -1,8 +1,8 @@
 """Which rows hold a value, an edge or a fact now: the reads every graph write and
 repair fences on. A fence on named values reads the authority's heads; the joins to
 triple links read `loom.memory` after the request's own publication
-(`pg_batch.own_write_published`). docs/architecture/storage-authority.md, "Publication",
-says what each sees between a commit and its flush."""
+(`pg_publish.own_write_published`). docs/architecture/storage-authority.md, "Publication",
+says what each sees between a commit and its publication."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from server.memory.domain.temporal_sql import (
     edge_holder_sql,
 )
 from server.memory.store import pg_memory
-from server.memory.store.pg_batch import own_write_published
+from server.memory.store.pg_publish import own_write_published
 from server.memory.store.sql import final_sql, heads_sql
 
 log = logging.getLogger(__name__)
@@ -42,6 +42,30 @@ def holds_edges(row: Mapping[str, Any]) -> bool:
 def holds_graph_facts(row: Mapping[str, Any]) -> bool:
     """`GRAPH_HOLDER_SQL` for a row in hand: `holds_edges`, and not 'high'."""
     return holds_edges(row) and row.get("sensitivity") != "high"
+
+
+def derives_graph(row: Mapping[str, Any]) -> bool:
+    """Whether the entity graph may take what `row` names: no label set names it and no
+    removal drops it. No graph read applies a row's label, so an entity, an edge or a fact
+    comes only from a row every reader of its namespace reads (docs/architecture/labels.md,
+    "Derived rows")."""
+    return not int(row.get("label_set_id") or 0) and not row.get("reach_removed")
+
+
+def states_graph_facts(row: Mapping[str, Any]) -> bool:
+    """Whether a point write states its `relations` into the fact graph: live, unexpired,
+    not deleted, not 'high', and with no label or removal (`derives_graph`). Unlike
+    `holds_graph_facts`, a `valid_to` in the past is kept so historical backfills match
+    `memory.bulk_set`."""
+    if (
+        row.get("status") not in LIVE_STATUSES
+        or row.get("tombstoned_at") is not None
+        or row.get("sensitivity") == "high"
+        or not derives_graph(row)
+    ):
+        return False
+    expires = parse_iso_dt(row.get("expires_at"))
+    return expires is None or expires > naive_utc_now()
 
 
 def edge_holds_value(row: Mapping[str, Any]) -> bool:
@@ -106,8 +130,11 @@ async def carried_by(
     `stated_now`: what the extractor stated for each row's current value; `hashes`:
     the hashes of the values each successor was written for. Those values are read
     from `loom.memory_versions`, the latest unredacted version with that hash;
-    a hash none still holds (erased or redacted) holds nothing."""
-    from server.identity.app.namespace_ontology import load_relation_cardinality
+    a hash none still holds (erased or redacted) holds nothing. A successor's relation
+    is read under each of its forms (`RelationMap.alias_forms`): the old value may state
+    it with an alias, stored under the verb's name."""
+    from server.identity.app.namespace_ontology import relation_map_or_identity
+    from server.identity.domain.relation_map import IDENTITY
 
     current = {str(h["id"]): str(h.get("content_sha256") or "") for h in heads}
     old = sorted(
@@ -135,7 +162,8 @@ async def carried_by(
             params={"org": org, "ns": namespace, "keys": old},
         )
         old_text = {(str(v["id"]), str(v["sha"])): as_text(v["value"]) for v in versions}
-    declared = await load_relation_cardinality(org, namespace) if old else {}
+    # Only an old value is read for its relation: without one, no map is needed.
+    rmap = await relation_map_or_identity(org, namespace) if old else IDENTITY
     return {
         mid: tfr.carried(
             as_text(h.get("value")),
@@ -145,7 +173,8 @@ async def carried_by(
                 t: {sha: old_text.get((mid, sha), "") for sha in shas}
                 for t, shas in hashes.get(mid, {}).items()
             },
-            declared,
+            rmap.cardinality(),
+            forms=rmap.alias_forms,
         )
         for h in heads
         if (mid := str(h["id"])) in hashes

@@ -1,9 +1,10 @@
 """The hard tag filter's belt, and the stored row a hit is judged on.
 
-Every fact-table leg of memory.search carries a request's hard `tags` in its
-SQL. The belt runs after fusion so a leg added later without that clause is
-caught and disclosed (`retrieval_work.tag_filter_dropped`) instead of served;
-memory.ask applies the same belt to its own pool.
+Every fact-table leg of memory.search carries a request's hard tag filter (its
+`tags`, and its `exclude_tags`) in its SQL. The belt runs after fusion so a leg
+added later without that clause is caught and disclosed
+(`retrieval_work.tag_filter_dropped`) instead of served; memory.ask applies the
+same belt to its own pool.
 """
 
 from __future__ import annotations
@@ -13,19 +14,16 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
+from server.core import label_scope
 from server.core.ch import get_client
 from server.core.datetimes import parse_iso_dt
+from server.core.tag_sql import tags_match
 from server.memory.api.models_crud import _MemoryListEntry
-from server.memory.domain.search_sql import hard_tag_filter
-from server.memory.domain.search_types import is_shared_row
+from server.memory.domain.search_sql import EMBEDDINGS, hard_tag_filter
+from server.memory.domain.search_types import hit_row, is_shared_row
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
-
-
-def request_hard_tags(input: Any) -> list[str]:
-    """The request's hard tag filter, [] under `tags_soft`."""
-    return hard_tag_filter(getattr(input, "tags", None), getattr(input, "tags_soft", False))
 
 
 # The hit sources that are rows of loom.memory_embeddings — the only rows that
@@ -85,16 +83,20 @@ RowTags = dict[tuple[str, str], dict[tuple[str, str, str], tuple[str, ...]]]
 
 
 async def read_row_tags(org: str, namespaces: list[str], keys: list[str]) -> RowTags:
-    """One keyed statement: the tags of each live row of `keys` across `namespaces`."""
+    """One keyed statement: the tags of each live row of `keys` across `namespaces` that
+    the request reads (`label_scope.where`), its own rows of a set that carries items
+    included, as the legs that found them read them."""
+    params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
+    names = await label_scope.where(params, org=org, targets=namespaces, table=EMBEDDINGS)
     rows = await get_client().query_all(
-        """
+        f"""
         SELECT namespace, agent, user_id, session_id, memory_key, any(tags) AS tags
         FROM loom.memory_embeddings FINAL
-        WHERE org = {org:String} AND namespace IN {nss:Array(String)}
-          AND memory_key IN {keys:Array(String)} AND tombstoned_at IS NULL
+        WHERE org = {{org:String}} AND {names}
+          AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL
         GROUP BY namespace, agent, user_id, session_id, memory_key
         """,
-        {"org": org, "nss": sorted(set(namespaces)), "keys": sorted(set(keys))},
+        params,
     )
     found: RowTags = {}
     for r in rows:
@@ -107,9 +109,11 @@ async def read_row_tags(org: str, namespaces: list[str], keys: list[str]) -> Row
 def tags_of_hit(hit: Any, found: RowTags, namespace: str) -> tuple[str, ...] | None:
     """The tags of the row `hit` serves, from a `read_row_tags` answer: its writer's row
     when the hit names its writer (`_row_identity`), else the tags every live row of its
-    key holds. None when the read found no such row, or the key's rows hold different
-    tags: another writer's tags would decide the row's scope."""
-    writers = found.get((str(getattr(hit, "namespace", "") or namespace), str(hit.memory_key)))
+    key holds. The row is looked up in the namespace it is stored in (`hit_row`), a
+    labelled row's shadow, where the hit names its target. None when the read found no
+    such row, or the key's rows hold different tags: another writer's tags would decide
+    the row's scope."""
+    writers = found.get((hit_row(hit, namespace)[0], str(hit.memory_key)))
     if not writers:
         return None
     identity = getattr(hit, "_row_identity", None)
@@ -122,8 +126,8 @@ def tags_of_hit(hit: Any, found: RowTags, namespace: str) -> tuple[str, ...] | N
 async def enforce_hard_tag_filter(
     hits: list[Any], input: Any, work: dict[str, Any], namespaces: list[str] | None = None
 ) -> list[Any]:
-    """The belt: after every leg has fused, no memory row that
-    lacks each of the request's hard `tags` survives into the served window.
+    """The belt: after every leg has fused, no memory row that fails the request's
+    hard tag filter (`hard_tag_filter`) survives into the served window.
     Every fact-table leg carries the predicate in SQL, so this drops
     nothing on a healthy path; it is here so a leg added later without the
     clause is caught and disclosed (`retrieval_work.tag_filter_dropped`)
@@ -132,10 +136,9 @@ async def enforce_hard_tag_filter(
     tell from another writer's (`tags_of_hit`) is dropped. Fail-open on that
     read (`tag_filter_unverified` counts the rows it could not check).
     A request with no hard filter returns the list untouched and adds no key."""
-    hard_tags = request_hard_tags(input)
-    if not hard_tags or not hits:
+    tag_filter = hard_tag_filter(input)
+    if tag_filter is None or not hits:
         return hits
-    wanted = set(hard_tags)
     unknown = [h for h in hits if tagged_row_hit(h) and getattr(h, "_row_tags", None) is None]
     by_key: RowTags = {}
     unverified = 0
@@ -168,7 +171,7 @@ async def enforce_hard_tag_filter(
             row_tags = tags_of_hit(h, by_key, input.namespace)
             if row_tags is not None:
                 stamp_row_tags(h, row_tags)
-        if row_tags is not None and wanted.intersection(row_tags):
+        if row_tags is not None and tags_match(tag_filter, row_tags):
             kept.append(h)
         else:
             dropped += 1
@@ -177,9 +180,9 @@ async def enforce_hard_tag_filter(
         work["tag_filter_unverified"] = int(work.get("tag_filter_unverified", 0)) + unverified
     if dropped:
         log.warning(
-            "memory.search: %d fused row(s) lacked the hard tag filter %s and were dropped "
+            "memory.search: %d fused row(s) failed the hard tag filter %s and were dropped "
             "(a leg served past its predicate)",
             dropped,
-            hard_tags,
+            tag_filter,
         )
     return kept

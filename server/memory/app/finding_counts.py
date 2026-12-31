@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Mapping
+from collections.abc import Awaitable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -118,7 +118,11 @@ def _fold_knowledge(found: Counts, checks: DocumentChecks | None) -> None:
 async def _waiting(org: str, namespace: str) -> Waiting:
     """The namespace's worklist as an admin reads it, with every kind counted and none
     listed. The op's handler would read as the caller of a request, and a pass has
-    none."""
+    none. Its proposals are those `memory.proposals` shows a caller with no token
+    (`capture_review.visible_to`): where the deployment requires a token, no session
+    memory a writer captured, which waits for its own writer, since the stored count is
+    shown to readers who are not shown another writer's capture; where it requires none,
+    every proposal, all of them the single user's to see."""
     defaults = NamespaceWorklistInput.model_fields
     async with pg_validation.published_reads(org, [namespace]):
         return await worklist.waiting(
@@ -146,22 +150,22 @@ async def _bounded[T](source: str, org: str, namespace: str, report: Awaitable[T
 
 async def _document_check(org: str, namespace: str) -> DocumentChecks:
     """The namespace's document check over every code, as knowledge.inspect runs it with
-    no principal: a source copy past the withhold bound is left out, and each
-    repository's mark namespaces are read once."""
+    no principal: a document a read withholds is left out, and each repository's mark
+    namespaces are read once."""
     withheld: copy_freshness.Withheld | None = None
 
-    async def hides(source_uri: str) -> bool:
+    async def named(source_uris: Sequence[str]) -> list[str]:
         nonlocal withheld
-        if withheld is None:  # read once, at the first address the check asks about
+        if withheld is None:  # read once, at the first list the check asks about
             withheld = await copy_freshness.withheld(org, [namespace])
-        return withheld.hides(namespace, source_uri)
+        return await copy_freshness.kept(withheld, org, namespace, source_uris)
 
     return await document_checks.run_checks(
         org,
         namespace,
         codes=check_rules.CODES,
         sample_limit=0,
-        hides=hides,
+        named=named,
         mark_namespaces=marks_read.MarkNamespaces(org, op="knowledge.inspect"),
         full=True,
     )
@@ -197,7 +201,9 @@ async def scheduled(org: str, namespace: str) -> bool:
     """Whether the namespace's counts are stored from now on: the curator worker is
     among the enabled workers and the namespace's curator mode is not `off`. It says
     nothing about the days already stored."""
-    return await curator_gates.deployment_on() and await curator_gates.mode_on(org, namespace)
+    return await curator_gates.deployment_on(org, namespace) and await curator_gates.mode_on(
+        org, namespace
+    )
 
 
 @dataclass(frozen=True)

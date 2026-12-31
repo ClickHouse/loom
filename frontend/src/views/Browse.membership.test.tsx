@@ -19,7 +19,15 @@ import { Browse } from "./Browse";
 // standing and the next reader asks the server again.
 
 const browse: BrowseEntry[] = [
-  { namespace: "alpha", description: "", kind: "memory", owner_email: "", member_count: 1, created_at: "" },
+  {
+    namespace: "alpha",
+    description: "",
+    kind: "memory",
+    owner_email: "",
+    member_count: 1,
+    created_at: "",
+    join_policy: "open",
+  },
 ];
 const entry = (status: "active" | "pending"): MyNamespaceEntry => ({
   namespace: "alpha",
@@ -59,7 +67,7 @@ const row = () => screen.getByRole("button", { name: "alpha" }).closest<HTMLElem
 
 beforeEach(() => {
   invalidateShared();
-  delete browse[0].requires_approval;
+  browse[0].join_policy = "open";
   vi.mocked(toast).mockClear();
   cancelNamespaceRequest.mockClear();
   listMine.mockReset();
@@ -94,7 +102,7 @@ describe("Namespaces in your org: a membership change reads list_mine again", ()
       listMine.mockResolvedValueOnce([entry("active"), repository]).mockRejectedValue(new Error("unavailable"));
       const user = userEvent.setup();
       render(<Browse />);
-      expect(await screen.findByText(/1 repository available/)).toBeInTheDocument();
+      expect(await screen.findByRole("button", { name: "Repositories page" })).toBeInTheDocument();
       await user.click(await screen.findByRole("button", { name: "Join" }));
       await user.click(await screen.findByRole("radio", { name: "Viewer" }));
       await user.click(screen.getByRole("button", { name: "Join as viewer" }));
@@ -103,8 +111,8 @@ describe("Namespaces in your org: a membership change reads list_mine again", ()
       await waitFor(() => expect(screen.getByTestId("browse-list")).not.toHaveAttribute("aria-busy"));
       expect(within(row()).getByRole("button", { name: "Actions for alpha" })).toBeInTheDocument();
       expect(within(row()).queryByRole("button", { name: "Join" })).toBeNull();
-      // The caller's own repository still counts.
-      expect(screen.getByText(/1 repository available/)).toBeInTheDocument();
+      // The caller's own repository still shows the hint.
+      expect(screen.getByRole("button", { name: "Repositories page" })).toBeInTheDocument();
     } finally {
       browse.pop();
     }
@@ -260,7 +268,10 @@ describe("Namespaces in your org: a join that waits says what the caller holds m
   });
 
   it.each([
-    ["a platform admin", { roles: ["platform_admin"] }],
+    [
+      "a service account, which may read through its creator's grant",
+      { subject: "sa:bot", roles: ["writer"], is_service_account: true },
+    ],
     ["a token whose `*` claim does not name the namespace", { roles: ["writer"], namespaces: ["*"] }],
   ])("tells %s who holds a grant that they keep their current access, which may exceed it", async (_, claims) => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", ...claims } });
@@ -288,6 +299,33 @@ describe("Namespaces in your org: a join that waits says what the caller holds m
   });
 });
 
+describe("Namespaces in your org: the join dialog follows the namespace's rule", () => {
+  it("starts a newcomer at viewer, which an open namespace grants at once", async () => {
+    listMine.mockResolvedValue([]);
+    const user = userEvent.setup();
+    render(<Browse />);
+    await user.click(await screen.findByRole("button", { name: "Join" }));
+    expect(screen.getByRole("radio", { name: "Viewer" })).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Join as viewer" }));
+    await waitFor(() => expect(joinNamespace).toHaveBeenCalledWith("acme", "alpha", { role: "viewer" }));
+  });
+
+  it("asks for approval of a viewer join where the rule is approval, whatever requires_approval says", async () => {
+    browse[0].join_policy = "approval";
+    browse[0].requires_approval = false;
+    try {
+      listMine.mockResolvedValue([]);
+      const user = userEvent.setup();
+      render(<Browse />);
+      await user.click(await screen.findByRole("button", { name: "Join" }));
+      expect(screen.getByRole("button", { name: "Request viewer" })).toBeInTheDocument();
+      expect(screen.getByRole("dialog")).toHaveTextContent("This namespace requires admin approval for every join");
+    } finally {
+      delete browse[0].requires_approval;
+    }
+  });
+});
+
 describe("Namespaces in your org: a token's claim and a request are no grant", () => {
   it.each([
     [false, "Join as viewer"],
@@ -295,7 +333,7 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
   ])(
     "tells a caller whose access is the token's claim alone that a grant caps it (approval: %s)",
     async (requires, viewerButton) => {
-      browse[0].requires_approval = requires;
+      browse[0].join_policy = requires ? "approval" : "open";
       // `namespace.list_mine` lists a `jwt` row only where the token's claim names the namespace.
       useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", namespaces: ["alpha"] } });
       listMine.mockResolvedValue([{ ...entry("active"), role: "jwt" }]);
@@ -326,24 +364,7 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
     },
   );
 
-  it("says nothing of a platform admin's access, which no grant caps, and shows no cap notice", async () => {
-    useStore.setState({
-      whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["platform_admin"], namespaces: ["alpha"] },
-    });
-    listMine.mockResolvedValue([{ ...entry("active"), role: "jwt" }]);
-    const user = userEvent.setup();
-    render(<Browse />);
-    await user.click(await screen.findByRole("button", { name: "Join" }));
-    const dialog = screen.getByRole("dialog");
-    await user.click(await screen.findByRole("radio", { name: "Writer" }));
-    expect(dialog).toHaveTextContent("Your writer request waits in the admin queue");
-    expect(dialog).not.toHaveTextContent("You keep your current access meanwhile.");
-    expect(dialog).not.toHaveTextContent("The request itself gives no access");
-    expect(dialog).not.toHaveTextContent("a grant here caps it");
-  });
-
   it.each([
-    ["a platform admin", { roles: ["platform_admin"] }],
     ["a token whose `*` claim no grant caps", { roles: ["writer"], namespaces: ["*"] }],
     [
       "a service account, which may read through its creator's grant",
@@ -460,7 +481,6 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
   it.each([
     ["a token whose claim names it, capped at an ended request", { namespaces: ["secret-ops"] }, true],
     ["a caller with no claim there", {}, true],
-    // A platform admin is offered no card: their reach admins every namespace.
     ["a token whose `*` claim no grant caps", { roles: ["writer"], namespaces: ["*"] }, false],
   ])("tells %s, with no row on a typed name, whether a request that waits gives access", async (_, claims, told) => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", ...claims } });
@@ -484,11 +504,11 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
       { whoami: { namespaces: ["alpha"] }, rows: [{ role: "jwt" }] },
       false,
     ],
-    ["a platform admin", { whoami: { roles: ["platform_admin"] }, rows: [] }, false],
+    ["a platform admin, whose role counts for nothing here", { whoami: { roles: ["platform_admin"] }, rows: [] }, true],
   ])(
     "tells %s asking for viewer where every join needs approval whether the request gives access",
     async (_, at, told) => {
-      browse[0].requires_approval = true;
+      browse[0].join_policy = "approval";
       useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", ...at.whoami } });
       listMine.mockResolvedValue(at.rows.map((r) => ({ ...entry("active"), ...r }) as MyNamespaceEntry));
       const user = userEvent.setup();
@@ -581,10 +601,10 @@ describe("Namespaces in your org: a row shows the standing a change leaves", () 
       "The admins stop seeing it. Your token's access here does not come back: the withdrawn request still caps it. You can ask again any time.",
     ],
     [
-      "a platform admin whose token names the namespace",
+      "a platform admin whose token names the namespace, capped as any token",
       [entry("pending")],
       ["alpha"],
-      "The admins stop seeing it. You can ask again any time.",
+      "The admins stop seeing it. Your token's access here does not come back: the withdrawn request still caps it. You can ask again any time.",
       ["platform_admin"],
     ],
   ])("tells %s what withdrawing leaves", async (_, rows, named, said, roles = []) => {
@@ -604,7 +624,7 @@ describe("Browse: delegated token directory actions", () => {
 
   it.each([false, true])("does not offer a delegated token a join (approval: %s)", async (approval) => {
     delegated();
-    browse[0].requires_approval = approval;
+    browse[0].join_policy = approval ? "approval" : "open";
     listMine.mockResolvedValue([]);
     const user = userEvent.setup();
     render(<Browse />);

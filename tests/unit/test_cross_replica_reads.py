@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from server.auth.jwt import AuthInfo
 from server.core import namespace_write_marks, request_tail
 from server.core.ch import sequential_reads_active
 from server.core.ch_writes import async_insert_settings
@@ -17,6 +18,7 @@ from server.identity.app import namespace_autoregister as autoreg
 from server.identity.app import policy_witness
 from server.identity.domain import policy_rules as R
 from server.observability.events import AgentEvent
+from server.operations.base import Role
 from server.settings import settings
 from tests.unit import clickhouse_local
 from tests.unit.cross_replica_fake import FakeCluster, in_request
@@ -40,6 +42,13 @@ class _Recorder:
 # ---- namespace auto-registration never overrides an explicit row ------------
 
 
+def _writer(subject: str) -> AuthInfo:
+    """A person's own token, which owns the name its first write registers."""
+    return AuthInfo(
+        subject=subject, org="o", namespaces=("*",), roles=(Role.WRITER,), is_service_account=False
+    )
+
+
 def test_an_explicit_row_written_on_another_replica_is_never_overridden() -> None:
     cluster = FakeCluster(lag_s=3.6)
     a, b = cluster.replica("a"), cluster.replica("b")
@@ -53,7 +62,7 @@ def test_an_explicit_row_written_on_another_replica_is_never_overridden() -> Non
             )
         with cluster.on(b):
             return await autoreg.ensure_registered(
-                "o", "secret", subject="writer", op_name="memory.set", ch=b
+                "o", "secret", auth=_writer("writer"), op_name="memory.set", ch=b
             )
 
     assert asyncio.run(run()) is False
@@ -63,7 +72,7 @@ def test_an_owned_auto_row_carries_the_auto_row_version() -> None:
     ch = _Recorder()
     autoreg.forget_all()
     assert asyncio.run(
-        autoreg.ensure_registered("o", "fresh", subject="w", op_name="memory.set", ch=ch)
+        autoreg.ensure_registered("o", "fresh", auth=_writer("w"), op_name="memory.set", ch=ch)
     )
     ((table, rows, _),) = ch.inserts
     assert table == "loom.namespaces" and rows[0]["updated_at"] == autoreg.AUTO_ROW_VERSION
@@ -288,6 +297,36 @@ def test_a_memory_write_lands_its_mark_before_the_answer(monkeypatch: pytest.Mon
     asyncio.run(run())
     namespace_write_marks._reset_for_tests()
     assert landed == [("o", "n")]
+
+
+def test_a_write_key_lands_under_the_writers_tenant_and_quota_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The key lands in a task with none of the request's context but its keys: its
+    statement counts in the pools' tenant reserve under the writer's org and against the
+    writer's quota. Fails when it counts under `-`: the keys of every org's writes would
+    then share the slots the tenant reserve leaves one key."""
+    from server.core import ch, tenant_pool
+
+    landed: list[tuple[str, str, str]] = []
+
+    async def _land(org: str, namespace: str, **k: Any) -> None:
+        landed.append((tenant_pool.current_key(), ch.quota_key_var.get(), ch.current_query_tag()))
+
+    monkeypatch.setattr(namespace_write_marks, "land_key", _land)
+    namespace_write_marks._reset_for_tests()
+
+    async def run() -> None:
+        tenant_pool.set_key("o")
+        ch.set_quota_key("o:alice")
+        ch.set_query_tag("memory.set req-1")
+        with in_request() as tail:
+            namespace_write_marks.observe_insert("loom.memory", [{"org": "o", "namespace": "n"}])
+            await request_tail.settle(tail)
+
+    asyncio.run(run())
+    namespace_write_marks._reset_for_tests()
+    assert landed == [("o", "o:alice", "")]
 
 
 @pytest.mark.parametrize(

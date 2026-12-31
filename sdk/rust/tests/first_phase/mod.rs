@@ -51,7 +51,7 @@ async fn facades_and_generated_sends_share_declared_identity_and_metadata() {
     let add = KnowledgeAddInput::new("urn:guide", "guide")
         .agent("other")
         .session_id("other");
-    let get = KnowledgeGetInput::new("urn:guide");
+    let get = KnowledgeGetInput::new().source_uri("urn:guide");
     let search = KnowledgeSearchInput::new("guide").session_ids(["filter"]);
     let health = OpsHealthInput::new().namespace_null();
     let capabilities = OpsCapabilitiesInput::new().consumer("rust");

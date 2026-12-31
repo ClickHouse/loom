@@ -138,6 +138,24 @@ async def test_the_topology_reads_the_configured_cluster(monkeypatch: pytest.Mon
     assert await cell_ch.read_topology(FakeCH()) == Topology("", 0)
 
 
+async def test_the_topology_read_carries_its_callers_tag(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the cluster read is filed under the scan's tag whoever reads it: a
+    `loom authority migrate --abort` would log one of its reads as `cell.scan`."""
+    from server.core.ch import current_query_tag
+
+    monkeypatch.setattr(cell_ch.settings, "ch_cluster", "main")
+    tags: list[str] = []
+
+    class _Tagged:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            tags.append(current_query_tag())
+            return [{"host_name": "ch-0", "port": 9000, "shard_num": 1}]
+
+    await cell_ch.read_topology(_Tagged())
+    await cell_ch.read_topology(_Tagged(), tag="authority.migrate.abort")
+    assert tags == [cell_ch.TAG, "authority.migrate.abort"]
+
+
 async def test_two_servers_under_one_host_name_are_two_and_refuse(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -194,6 +212,20 @@ async def test_a_user_without_read_on_remote_is_named_before_any_cluster_read() 
     with pytest.raises(Refused, match="attach's own user lacks READ ON REMOTE"):
         await cell_catalog.host_names(ch, TWO)
     assert not [s for s in ch.sql("query_all") if "clusterAllReplicas" in s]
+
+
+async def test_a_refused_cluster_read_names_the_grant_it_needs() -> None:
+    """A cluster read ClickHouse denies is refused with the user, the whole message and the
+    grants it needs; any other failure passes on."""
+    relayed = "Received from ch-1.example.internal:9000. DB::Exception: " * 3
+    lacks = "attach: Not enough privileges. It needs the grant SELECT ON system.clusters"
+    denied = _DatabaseError(f"Code: 497. DB::Exception: {relayed}{lacks}")
+    ch = _granted(FakeCH().on("clusterAllReplicas", denied))
+    with pytest.raises(Refused, match="user attach.*497.*ON system.clusters.*READ ON REMOTE"):
+        await cell_catalog.host_names(ch, TWO)
+    lost = _DatabaseError("Code: 279. DB::Exception: All connection tries failed")
+    with pytest.raises(_DatabaseError, match="279"):
+        await cell_catalog.host_names(_granted(FakeCH().on("clusterAllReplicas", lost)), TWO)
 
 
 @pytest.mark.parametrize(
@@ -510,7 +542,7 @@ async def test_a_listing_with_refusals_is_never_scanned() -> None:
 
 
 def test_the_postgres_skip_scan_quotes_its_table() -> None:
-    sql = cell_scan.pg_skip_scan_sql('loom.odd"name')
+    sql = pg.skip_scan_sql('loom.odd"name')
     assert 'FROM "loom"."odd""name" WHERE org IS NOT NULL ORDER BY org LIMIT 1' in sql
     assert "t.org > o.org ORDER BY t.org LIMIT 1" in sql
 
@@ -680,10 +712,10 @@ async def test_every_read_throws_past_a_limit_rather_than_stopping_short() -> No
     await cell_scan.scan(ch, tables, ONE, Budget(600))
     settings = [s for k, _, s in ch.calls if k == "raw_stream"][0]
     modes = [k for k in cell_ch.WHOLE if "overflow_mode" in k]
-    assert "group_by_overflow_mode" in modes and len(modes) == 8
+    assert "group_by_overflow_mode" in modes and len(modes) == 11
     for name in modes:
         assert settings[name] == "throw", name
-    # Nor does a setting cut, filter or sample the rows.
+    # Nor does a setting cut, filter or sample the rows, or bring back a deleted one.
     for name, value in (
         ("limit", "0"),
         ("offset", "0"),
@@ -694,6 +726,9 @@ async def test_every_read_throws_past_a_limit_rather_than_stopping_short() -> No
         ("parallel_replicas_count", "0"),
         ("parallel_replica_offset", "0"),
         ("use_query_cache", "0"),
+        ("apply_deleted_mask", "1"),
+        ("apply_patch_parts", "1"),
+        ("empty_result_for_aggregation_by_empty_set", "0"),
     ):
         assert settings[name] == value, name
     # The listing's reads carry the same, on one host and through clusterAllReplicas.

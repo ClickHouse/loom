@@ -7,7 +7,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { checkSkill, getLatestSkill, saveSkill, savedAt, type SkillCheckResponse, type SkillFile } from "../../api";
 import { toast } from "../../components/Toast";
 import { Alert, Loading, Unavailable } from "../../components/ui";
-import { BusyButton } from "../../components/ui/BusyButton";
+import { finishSave, SkillSaveButtons, useSkillSave } from "./publish";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { callReason } from "../../lib/callReason";
 import { humanizeError } from "../../lib/errorWords";
@@ -19,7 +19,7 @@ import { accepts, canPickFolder, CheckLists, LeftOut, readFolder, Stopped } from
 import { entriesCount } from "./EvidencePanel";
 import { checkNote, NoteField } from "./NoteField";
 import { NotServed } from "./NotServed";
-import { lowerFirst, reviewLine, revisionLine } from "./revision";
+import { lowerFirst, revisionLine } from "./revision";
 
 /** The latest revision of the skill the folder names: what a save replaces. A revision of
  *  0 is a skill the namespace does not hold. `cites` is how many runs and memories that
@@ -43,6 +43,7 @@ type Import =
 export function ImportFolder({ onSaved }: { onSaved: () => void }) {
   const identity = useIdentity();
   const whoami = useStore((s) => s.whoami);
+  const navigate = useStore((s) => s.navigate);
   const roleRead = useNamespaceRoleRead(identity.namespace);
   const reason =
     callReason("skill.save", roleRead, whoami, identity.namespace) ??
@@ -117,6 +118,7 @@ export function ImportFolder({ onSaved }: { onSaved: () => void }) {
   };
 
   const checked = flow?.phase === "checked" ? flow : null;
+  const choice = useSkillSave(id.namespace, !!checked);
   const replaces = checked?.replaces ?? null;
   const noted = checkNote(note);
   const saveReason = !checked
@@ -129,7 +131,7 @@ export function ImportFolder({ onSaved }: { onSaved: () => void }) {
           ? "Still reading what a save would replace."
           : noted.reason;
 
-  const save = async () => {
+  const save = async (publish = false) => {
     const mine = run.current;
     if (!checked || replaces?.phase !== "read" || saveReason || busy || !mine) return;
     setBusy(true);
@@ -138,7 +140,7 @@ export function ImportFolder({ onSaved }: { onSaved: () => void }) {
       const answer = noted.note
         ? await saveSkill(id, checked.files, replaces.revision, { note: noted.note })
         : await saveSkill(id, checked.files, replaces.revision);
-      if (run.current !== mine) return;
+      if (run.current !== mine || mine.signal.aborted) return;
       if (answer.conflict) {
         // Someone saved since the dialog read the skill: nothing was stored, and the
         // revision a save replaces now is read again before the button is live.
@@ -149,17 +151,15 @@ export function ImportFolder({ onSaved }: { onSaved: () => void }) {
         return;
       }
       if ((answer.refusals ?? []).length > 0) return setNotSaved(answer.refusals.map((r) => r.message).join(" "));
-      toast(
-        answer.written
-          ? `Saved revision ${answer.revision} of ${answer.name} as a draft`
-          : "No change to save: the latest revision already holds these files",
-        "ok",
-      );
-      run.current?.abort();
+      if (answer.written || publish)
+        await finishSave(id.org, id.namespace, answer, replaces.revision, checked.report, publish, navigate);
+      else toast("No change to save: the latest revision already holds these files", "ok");
+      if (run.current !== mine || mine.signal.aborted) return;
+      mine.abort();
       setFlow(null);
       setNote("");
       // An answer at a revision the dialog did not read is a skill the list has not read.
-      if (answer.written || answer.revision !== replaces.revision) onSaved();
+      if (publish || answer.written || answer.revision !== replaces.revision) onSaved();
     } catch (e) {
       if (run.current === mine) setNotSaved(humanizeError(e));
     } finally {
@@ -225,7 +225,7 @@ export function ImportFolder({ onSaved }: { onSaved: () => void }) {
               {accepts(checked.report) && (
                 <>
                   <NoteField id="skill-import-note" value={note} onChange={setNote} helper={NOTE_ON_SAVE} busy={busy} />
-                  <p className="m-0 text-xs text-text-muted wrap-anywhere">{reviewLine(whoami, id.namespace)}</p>
+                  <p className="m-0 text-xs text-text-muted wrap-anywhere">{choice.line}</p>
                 </>
               )}
             </>
@@ -248,11 +248,14 @@ export function ImportFolder({ onSaved }: { onSaved: () => void }) {
             {checked ? "Cancel" : "Close"}
           </Button>
           {checked && (
-            <Unavailable reason={saveReason}>
-              <BusyButton type="primary" htmlType="button" busy={busy} onClick={() => void save()}>
-                Send for review
-              </BusyButton>
-            </Unavailable>
+            <SkillSaveButtons
+              choice={choice}
+              namespace={id.namespace}
+              report={checked.report}
+              busy={busy}
+              reason={saveReason}
+              save={save}
+            />
           )}
         </ModalFooter>
       </Modal>

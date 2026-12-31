@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.core.read_envelope import rerank_leg
 from server.knowledge.api.models_knowledge import KnowledgeSearchOutput
 from server.knowledge.app import knowledge_search as app
 from server.knowledge.app.search import ChunkHit
@@ -77,11 +78,8 @@ async def test_initially_ordinary_reply_needs_no_additional_provider_or_query_wo
     renderer.render.assert_not_awaited()
 
 
-@pytest.mark.parametrize("many", [False, True])
 @pytest.mark.parametrize("lost", ["before", "during", "never"])
-async def test_each_span_embedding_is_guarded_and_proof_loss_is_not_swallowed(
-    monkeypatch, many, lost
-):
+async def test_each_span_embedding_is_guarded_and_proof_loss_is_not_swallowed(monkeypatch, lost):
     from server.memory.app import spans
 
     state = {"lost": lost == "before", "calls": 0}
@@ -89,12 +87,6 @@ async def test_each_span_embedding_is_guarded_and_proof_loss_is_not_swallowed(
     async def check():
         if state["lost"]:
             raise LostCorpus()
-
-    async def embed(_text):
-        state["calls"] += 1
-        if lost == "during":
-            state["lost"] = True
-        return [1.0]
 
     async def embed_many(_texts):
         state["calls"] += 1
@@ -107,9 +99,7 @@ async def test_each_span_embedding_is_guarded_and_proof_loss_is_not_swallowed(
         return [SimpleNamespace(text="Nearest span", start=0, end=12, similarity=1.0)]
 
     monkeypatch.setattr(spans, "best_spans", best_spans)
-    embedder = SimpleNamespace(embed=embed)
-    if many:
-        embedder.embed_many = embed_many
+    embedder = SimpleNamespace(embed_many=embed_many)
     proofs = SimpleNamespace(check=AsyncMock(side_effect=check))
     [hit] = app._as_search_hits(
         [
@@ -118,8 +108,8 @@ async def test_each_span_embedding_is_guarded_and_proof_loss_is_not_swallowed(
     )
     if lost == "never":
         await app._narrow_spans(embedder, [1.0], [hit], proofs=proofs)
-        assert hit.span == "Nearest span" and state["calls"] == (1 if many else 2)
-        assert proofs.check.await_count == (2 if many else 4)
+        assert hit.span == "Nearest span" and state["calls"] == 1
+        assert proofs.check.await_count == 2
     else:
         with pytest.raises(LostCorpus):
             await app._narrow_spans(embedder, [1.0], [hit], proofs=proofs)
@@ -133,9 +123,12 @@ def _rerank_fails_then(monkeypatch, *checks):
     from server.knowledge.app import source_access, source_search_passes
     from server.observability import degradations
 
-    async def rerank(_endpoint, _query, hits, _top):
+    async def rerank(endpoint, _query, hits, _top, *, org, reserve_s):
+        if len(hits) < 2:
+            # a head of one hit is sent to no reranker
+            return app.RerankStep(hits, [], rerank_leg(endpoint, "skipped", "too_few"), False)
         degradations.partial("rerank", "input_order_kept", TimeoutError())
-        return hits, False
+        return app.RerankStep(hits, [], rerank_leg(endpoint, "skipped", "timeout"), True)
 
     proofs = SimpleNamespace(mirrored=True, check=AsyncMock(side_effect=list(checks)))
     mirrored = [("team", [ChunkHit("team", f"gdrive:{n}", 0, n, [], 0.1, score=0.9) for n in "ab"])]
@@ -188,9 +181,12 @@ async def test_a_served_render_carries_its_unkeepable_mark_to_the_callers_unit(m
     unit out of its caches, though it names nothing."""
     from server.observability import degradations
 
-    async def marks(_endpoint, _query, hits, _top):
+    async def marks(endpoint, _query, hits, _top, *, org, reserve_s):
+        if len(hits) < 2:
+            # a head of one hit is sent to no reranker
+            return app.RerankStep(hits, [], rerank_leg(endpoint, "skipped", "too_few"), False)
         degradations.unkeepable()
-        return hits, True
+        return app.RerankStep(hits, list(hits), rerank_leg(endpoint, "applied", None), True)
 
     pending = _rerank_fails_then(monkeypatch, None, None, None, None)
     monkeypatch.setattr(app, "_rerank", marks)

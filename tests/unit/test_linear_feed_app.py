@@ -311,6 +311,25 @@ async def test_sync_publishes_private_issues_and_comments_and_saves_windows(env,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("state", "caught_up"),
+    [
+        ({"since": stamp(0)}, True),
+        ({"since": stamp(0), "until": stamp(5), "next": stamp(9)}, False),
+    ],
+    ids=["window", "backfill"],
+)
+async def test_a_scan_has_read_up_to_now_only_with_no_until(monkeypatch, state, caught_up):
+    """A complete scan of a backfill's window has not read what changed since the turn
+    that started it, so the run that makes it retires nothing."""
+    monkeypatch.setattr(linear_feed.client, "pages", AsyncMock(return_value=Batch([], True)))
+    row = {"repository": "acme/ENG", "max_pages": 2}
+    for stream in linear_feed.STREAMS:
+        scan = await linear_feed.fetch(row, stream, state, "key", TEAM)
+        assert scan.caught_up is caught_up
+
+
+@pytest.mark.asyncio
 async def test_sync_scans_the_saved_window(env, monkeypatch):
     await configure()
     saved = {"since": stamp(1), "until": stamp(5), "next": stamp(7)}
@@ -531,7 +550,10 @@ async def test_a_version_4_record_holds_a_linear_teams_issues_as_private_documen
     # The items stream composes both issues; the comments stream composes issue 2 again.
     assert [row["number"] for row in written] == [2, 3, 2]
     first, gone, live = written
-    assert first["body"] == "kept\nState: open.\n\nIssue body"
+    # A Linear issue is headed by its team key and its team.
+    head = "ENG-2 kept\nTeam: acme/ENG\nState: open\nAuthor: unknown\nOpened: 2025-01-02"
+    assert first["body"] == head + "\n\nIssue body"
+    assert first["labels"] == ["repository:acme/ENG"]
     assert live["body"] == first["body"] + "\n\nAda commented at 2025-01-02T00:00:01Z:\nreply"
     assert (live["item_id"], live["title"], live["deleted"]) == ("acme/ENG#2", "kept", 0)
     assert live["link"] == "https://linear.app/acme/issue/ENG-2"
@@ -540,7 +562,7 @@ async def test_a_version_4_record_holds_a_linear_teams_issues_as_private_documen
         "acme/ENG#3",
         "",
         "",
-        [],
+        ["repository:acme/ENG"],
         1,
     )
     for row in written:

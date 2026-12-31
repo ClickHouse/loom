@@ -17,6 +17,7 @@ from typing import Any, Literal, NamedTuple
 from fastapi import HTTPException
 
 from server.auth.authz import row_in_scope
+from server.core import label_scope
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import LoomServerError, wire_code
@@ -42,17 +43,19 @@ from server.memory.api.models_user_corrections import (
     UserCorrectionsUndeclineOutput,
 )
 from server.memory.app.get_output import set_input_from_row
+from server.memory.app.labels import is_kind_row
 from server.memory.app.provenance import session_owner, writer_actor
 from server.memory.app.search import pg_validation, user_contradicted
 from server.memory.app.user_corrections import blank_forgotten, counts_now
 from server.memory.domain import fact_scope
 from server.memory.domain import user_corrections as uc
+from server.memory.domain.provenance import copied_of
 from server.memory.domain.temporal_sql import served_statuses
 from server.memory.domain.trust import row_content_sha256
 from server.memory.store import reads
 from server.memory.store import user_corrections as store
-from server.memory.store.rows import MemoryRow, version_time
-from server.observability import audit, degradations
+from server.memory.store.rows import KeyInNamespace, MemoryRow, version_time
+from server.observability import degradations
 from server.operations.base import Role
 from server.tasks.app.run import run_goals
 
@@ -164,6 +167,7 @@ def _event(r: dict[str, Any]) -> UserCorrectionEvent:
         msg_id=str(r["msg_id"]),
         dismissed=bool(r["dismissed"]),
         offer_id=uc.offer_id(str(r["group_key"])),
+        source_class=copied_of(str(r["source_class"])),
     )
 
 
@@ -202,6 +206,7 @@ async def _open_offers(org: str, namespace: str, author: str, *, goals: bool) ->
                 stated_key=str(r["stated_key"]),
                 sessions=by_group[str(r["group_key"])],
                 reopened_at=version_time(r["reopened"]) if int(r["reopened"] or 0) else None,
+                source_class=copied_of(str(r["source_class"])),
             ),
             str(r["repo_tag"]),
         )
@@ -305,12 +310,13 @@ async def handle_user_corrections_undecline(
 
 def undecline_audit_subject(input: UserCorrectionsUndeclineInput, response: Any) -> dict[str, Any]:
     """What an undecline's audit row records: an offer id as sent, and a subject, model
-    output from the user's session text, only as its digest, because `loom.audit_log`
-    outlives an erasure of the events."""
+    output from the user's session text, only as its length, because `loom.audit_log`
+    outlives an erasure of the events and any viewer of the namespace tests a guess of a
+    text this short against its hash."""
     named = (
         {"offer_id": input.subject}
         if re.fullmatch(OFFER_ID_PATTERN, input.subject)
-        else {"subject": audit.digest(input.subject)}
+        else {"subject": {"chars": len(input.subject)}}
     )
     return {**named, "undeclined": response.get("undeclined", 0)}
 
@@ -384,9 +390,14 @@ async def _accept(
         if (pinned := await _pin_covered(input, row)) is not None:
             return pinned
         if input.apply_to == "me":
-            return await _write_me(input, offer, repo, owner, row.value, row.memory_type)
+            copied = copied_of(row.source_class)
+            return await _write_me(
+                input, offer, repo, owner, row.value, row.memory_type, copied=copied
+            )
     if input.apply_to == "me":
-        return await _write_me(input, offer, repo, owner, offer.instruction, "semantic")
+        return await _write_me(
+            input, offer, repo, owner, offer.instruction, "semantic", copied=offer.source_class
+        )
     return await _write_team(input, offer, repo, owner)
 
 
@@ -443,17 +454,28 @@ async def _settled(
 async def _stated_row(input: UserCorrectionsAcceptInput, key: str, owner: str) -> MemoryRow | None:
     """The one live row at the stated key the caller may read (`_readable_row`); None
     when the key is gone or live under several identities."""
-    from server.memory.app.update import live_rows_for_key
+    from server.memory.app.update import candidate_key, live_rows_for_key
 
     live = await live_rows_for_key(
         MemoryUpdateInput(org=input.org, namespace=input.namespace, memory_key=key),
         get_client(),
     )
-    return await _readable_row(input, str(live[0]["memory_id"]), owner) if len(live) == 1 else None
+    if len(live) != 1:
+        return None
+    return await _readable_row(
+        input,
+        str(live[0]["memory_id"]),
+        owner,
+        selected=(str(live[0]["namespace"]), candidate_key(live[0], key)),
+    )
 
 
 async def _readable_row(
-    input: UserCorrectionsAcceptInput, memory_id: str, owner: str
+    input: UserCorrectionsAcceptInput,
+    memory_id: str,
+    owner: str,
+    *,
+    selected: tuple[str, KeyInNamespace] | None = None,
 ) -> MemoryRow | None:
     """The live row `memory_id` the caller may read; None for any other id and for
     another person's person row, whose words are never copied or pinned."""
@@ -461,7 +483,8 @@ async def _readable_row(
         memory_id,
         scope=request_scope(),
         org=input.org,
-        namespace=input.namespace,
+        namespace=selected[0] if selected is not None else input.namespace,
+        at_key=selected[1] if selected is not None else None,
         fresh=True,
         strong=True,
     )
@@ -475,14 +498,16 @@ async def _pin(row: MemoryRow) -> MemorySetOutput:
     """Pin the row at its own identity, refused when it changed since it was read."""
     from server.memory.app.handlers import handle_memory_pin
 
-    return await handle_memory_pin(
-        set_input_from_row(row, pinned=True, if_match_sha256=row_content_sha256(row))
-    )
+    pin = set_input_from_row(row, pinned=True, if_match_sha256=row_content_sha256(row))
+    pin._kind_row = is_kind_row(pin.memory_type, pin.tags)
+    return await handle_memory_pin(pin)
 
 
-def _accepted_set(input: UserCorrectionsAcceptInput, **fields: Any) -> MemorySetInput:
-    """A pinned `memory.set` at the caller's identity, derived from the offer."""
-    return MemorySetInput(
+def _accepted_set(input: UserCorrectionsAcceptInput, copied: str, **fields: Any) -> MemorySetInput:
+    """A pinned `memory.set` at the caller's identity, derived from the offer: of the
+    class `copied` names when the words it writes were copied from outside Loom, else
+    `derived`. A kind's row is refused a label stored apart, as memory.set refuses it."""
+    accepted = MemorySetInput(
         org=input.org,
         namespace=input.namespace,
         agent=input.agent,
@@ -490,9 +515,11 @@ def _accepted_set(input: UserCorrectionsAcceptInput, **fields: Any) -> MemorySet
         session_id=input.session_id,
         run_id=input.run_id,
         pinned=True,
-        source_class="derived",
+        source_class=copied or "derived",
         **fields,
     )
+    accepted._kind_row = is_kind_row(accepted.memory_type, accepted.tags)
+    return accepted
 
 
 async def _write_me(
@@ -502,16 +529,24 @@ async def _write_me(
     owner: str,
     value: Any,
     memory_type: Any,
+    *,
+    copied: str,
 ) -> UserCorrectionsAcceptOutput:
-    """The caller's own pinned row at their `me` key; a repeat of the same value restates
-    it."""
+    """The caller's own pinned row at their `me` key, of the class `copied` names when
+    `value` was copied from outside Loom (`_accepted_set`); a repeat of the same value
+    restates it."""
     from server.memory.app.write import handle_memory_set
 
     key = uc.me_key(uc.offer_group(offer.offer_id), input.org, owner)
     tags = [uc.TAG, repo, "scope:person", fact_scope.person_tag(input.org, owner)]
     out = await handle_memory_set(
         _accepted_set(
-            input, memory_key=key, memory_type=memory_type, value=value, tags=[t for t in tags if t]
+            input,
+            copied,
+            memory_key=key,
+            memory_type=memory_type,
+            value=value,
+            tags=[t for t in tags if t],
         ),
         op=ACCEPT_OP,
     )
@@ -531,7 +566,9 @@ async def _write_team(
     dates = ", ".join(s.at.isoformat() for s in offer.sessions)
     value = f"{offer.instruction} (the user corrected this in {offer.n} sessions: {dates})"
     async with pg_validation.published_reads(input.org, [input.namespace]):
-        rows = await reads.rows_at_keys(input.org, input.namespace, [key])
+        rows = await reads.rows_at_keys(
+            input.org, input.namespace, [key], label=label_scope.every_row(input.namespace)
+        )
     held = [r for r in rows if r["tombstoned_at"] is None]
     if any(r["content_sha256"] != served_content_sha256(value) for r in held) or (
         held and held[0]["status"] not in _RETRIED
@@ -551,6 +588,7 @@ async def _write_team(
     out = await handle_memory_set(
         _accepted_set(
             input,
+            offer.source_class,
             memory_key=key,
             value=value,
             tags=[t for t in (uc.TAG, repo) if t],

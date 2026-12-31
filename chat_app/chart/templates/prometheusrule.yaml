@@ -1,0 +1,30 @@
+{{- if .Values.alerts.prometheusRule.enabled }}
+{{- /* Every group of rules/*.rules.yaml, read with .Files.Get so Prometheus's own
+{{ $labels }} templates pass through. __JOB__ becomes the job the app's metrics arrive
+under through Prometheus's OTLP receiver, loom/<telemetry.service_name>, which the
+config sets to the release's full name; __RUNBOOK_URL__ becomes
+alerts.prometheusRule.runbookUrl. rules/tests/ holds their promtool tests
+(chat_app/tools/rules_promtool.py). */}}
+{{- if not .Values.telemetry.otlpEndpoint }}
+{{- fail "alerts need telemetry.otlpEndpoint: the rules read the metrics the app exports" }}
+{{- end }}
+{{- $r := .Values.alerts.prometheusRule }}
+{{- $job := printf "loom/%s" (include "loom-chat-app.fullname" .) }}
+{{- $groups := list }}
+{{- range $path, $_ := .Files.Glob "rules/*.rules.yaml" }}
+{{- $text := $.Files.Get $path | replace "__JOB__" $job | replace "__RUNBOOK_URL__" $r.runbookUrl }}
+{{- $groups = concat $groups (fromYaml $text).groups }}
+{{- end }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "loom-chat-app.fullname" . }}-alerts
+  namespace: {{ .Release.Namespace | quote }}
+  {{- with $r.labels }}
+  labels:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  groups:
+    {{- toYaml $groups | nindent 4 }}
+{{- end }}

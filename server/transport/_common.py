@@ -5,27 +5,36 @@ from __future__ import annotations
 
 import logging
 import math
-import re
-import uuid
+from collections import defaultdict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
+
+from fastapi import HTTPException
 
 from server.auth.context import current_auth
 from server.auth.single_user import single_user_subject
 from server.core.errors import (
     AuthInsufficientError,
     IdentityIncompleteError,
+    LoomServerError,
     items_keeping_non_finite,
     listed_errors,
 )
+from server.core.leases import LeaseBusy
+from server.core.log_every import LogEvery
+from server.core.logging_config import log_value
+from server.core.naming import SENTINEL
+from server.core.principals import subject_in
 from server.core.ttl_cache import TtlCache
 from server.identity.domain.read_scope import ReadFilters, request_read_filters
+from server.memory.domain.decision_schema import names_item_key
 
 if TYPE_CHECKING:
     from collections.abc import Container
 
     from server.auth.jwt import AuthInfo
     from server.core.request_work import RequestWork
+    from server.operations.base import Operation
 
 log = logging.getLogger(__name__)
 
@@ -35,13 +44,13 @@ log = logging.getLogger(__name__)
 ANONYMOUS_ACTOR = "anonymous"
 
 
-def op_audit_actor(auth: AuthInfo | None) -> str:
-    """The actor of an op's own audit row: the token's subject; with no token, the one
-    user of a single-user server only this machine reaches (`you`,
-    `server.auth.single_user.single_user_subject`), as the audit rows of its decisions
-    and copies name it; else `ANONYMOUS_ACTOR`."""
+def op_audit_actor(auth: AuthInfo | None, org: str) -> str:
+    """The actor of an op's own audit row in `org`: who the token is there (`subject_in`),
+    its own subject on a row of no org (`-`); with no token, the one user of a single-user
+    server only this machine reaches (`you`, `server.auth.single_user.single_user_subject`),
+    as the audit rows of its decisions and copies name it; else `ANONYMOUS_ACTOR`."""
     if auth is not None:
-        return auth.subject
+        return auth.subject if org == SENTINEL else subject_in(auth, org)
     return single_user_subject() or ANONYMOUS_ACTOR
 
 
@@ -128,7 +137,7 @@ def _tenant(named: dict[str, str], admitted: tuple[str, str] | None) -> tuple[st
     absent after that is "-": the one place that decides a row is under no org."""
     from server.auth.authz import may_act_in_org
     from server.auth.context import caller_org
-    from server.core.naming import SENTINEL, present
+    from server.core.naming import present
 
     auth = current_auth()
     if admitted is not None:
@@ -147,15 +156,18 @@ def _tenant(named: dict[str, str], admitted: tuple[str, str] | None) -> tuple[st
 def _filed(named: dict[str, str], admitted: tuple[str, str] | None) -> dict[str, str]:
     """The identity a row is filed under, from the fields it takes (`_named`): the org and
     namespace `_tenant` gives, and the agent, user and session `named` holds, none of
-    them on a row under no org. Then the identity a narrowed token acts as: the user (and
-    session) its read scope pins, and always its `read_user_id` pin. Whatever stays
-    absent is "-"."""
-    from server.core.naming import SENTINEL
+    them on a row under no org. The agent of an MCP call that names none, or its
+    connection's, is the connection's (`request_work.connection_agent`), whatever `named`
+    holds once the transport has rewritten the call's arguments for its handler. Then the
+    identity a narrowed token acts as: the user (and session) its read scope pins, and
+    always its `read_user_id` pin. Whatever stays absent is "-"."""
+    from server.core import request_work
 
     out = dict.fromkeys(IDENTITY_FIELDS, SENTINEL)
     out["org"], out["namespace"] = _tenant(named, admitted)
     if out["org"] != SENTINEL:
         out.update({k: named[k] for k in _LABELS if k in named})
+        out["agent"] = request_work.connection_agent() or out["agent"]
     auth = current_auth()
     if auth is None:
         return out
@@ -174,14 +186,14 @@ def _filed(named: dict[str, str], admitted: tuple[str, str] | None) -> dict[str,
 def _held_namespace(op_name: str) -> str | None:
     """The namespace that holds the row the call acts on, once a handler's check admitted
     the caller on it (`request_work.row_namespace`) in the org the row is filed under
-    (`_tenant`). It names the row of a call the gate admitted under no namespace, and of a
-    call to an op that skips the gate's namespace check or is addressed by a row's id
-    (`row_scoped`), whose handler reads a `namespace` in the body only with a key. None
-    otherwise: the namespace the gate checked for any other op is not replaced, a row
-    under no org names no namespace, and neither does a noted name that is blank or
-    padded, which no gate admits as it is written."""
+    (`_tenant`). It names the row of a call the gate admitted under no namespace, which
+    every call to an op that skips the gate's namespace check is, and of a call to an op
+    addressed by a row's id (`row_scoped`), whose handler reads a `namespace` in the body
+    only with a key. None otherwise: the namespace the gate checked for any other op is
+    not replaced, a row under no org names no namespace, and neither does a noted name
+    that is blank or padded, which no gate admits as it is written."""
     from server.core import request_work
-    from server.core.naming import SENTINEL, present
+    from server.core.naming import present
     from server.operations.registry import OPERATIONS_BY_NAME
 
     admitted = request_work.admitted_scope()
@@ -192,7 +204,7 @@ def _held_namespace(op_name: str) -> str | None:
     if org == SENTINEL or held[0] != org:
         return None
     op = OPERATIONS_BY_NAME.get(op_name)
-    by_row = op is not None and (op.skip_namespace_authz or op.row_scoped)
+    by_row = op is not None and op.row_scoped
     return held[1] if by_row or admitted[1] == SENTINEL else None
 
 
@@ -205,34 +217,98 @@ def ledger_identity(op_name: str, args: dict[str, Any], *, failed: bool = False)
     read for them: a call served on a default is the tenant's row. Before admission the
     row takes an `org` or a `namespace` only where the op's input declares the field
     (a name no op has declares none), a padded name stripped, and never an org the token
-    may not act in, nor the namespace sent with it. An org that stays absent is the
-    token's own, unless the token is org-wide (`*`), and with no token the install's own
-    on a single-user server.
+    may not act in, nor the namespace sent with it; and no `namespace` of an op that
+    names one the gate does not check (`names_unchecked_namespace`), whose row names a
+    namespace only from a handler's check. An org that stays absent is the token's own,
+    unless the token is org-wide (`*`), and with no token the install's own on a
+    single-user server.
 
     Once a handler's check has admitted the caller on the namespace that holds the row
     the call acts on, the row is filed in that namespace (`_held_namespace`), unless the
     call then answers as for an id no namespace holds (`request_work.drop_row_namespace`).
-    The check never names the org of the row.
+    The check never names the org of the row. The gate admits a call to an op that skips
+    its namespace check under no namespace, so the row of such a call names the namespace
+    the call sent only once a handler's check has admitted the caller on it.
 
     An `agent`, `user_id` or `session_id` the op's input declares is what the call sent,
     in its string form. One the input does not declare was validated by no model and is
-    taken only as `row_takes` it, on every row. On the row of a call that `failed` (it
-    did not succeed: it was refused, it ran and failed, or it was interrupted), every
-    field the call sent is absent unless `row_takes` it: the row holds no text of a list,
-    an object or a number the call sent in its place, and no string past the field's
-    bound. A row whose org stays absent takes none of the three: no org's erasure of a
-    user selects it. `ledger_arguments` gives what else the row holds of the call.
+    taken only as `row_takes` it, on every row. Over MCP, on a connection that has
+    defaults, the agent of a call that names none, or names the connection's, is the
+    connection's for every op (`request_work.connection_agent`): the row of a read across
+    agents, of an update, of a code op and of an op whose input declares no agent names
+    the agent its connection resolved, not what the handler receives. On the row of a
+    call that `failed` (it did not succeed: it was refused, it ran and failed, or it was
+    interrupted), every field the call sent is absent unless `row_takes` it: the row
+    holds no text of a list, an object or a number the call sent in its place, and no
+    string past the field's bound. A row whose org stays absent takes none of the three:
+    no org's erasure of a user selects it. `ledger_arguments` gives what else the row
+    holds of the call.
 
     Then the identity a narrowed token acts as: the user (and session) its read scope
     pins, and always its `read_user_id` pin, so a refused call naming another user is
     logged as the caller, never as that user. A history rule keyed on the user counts
-    the caller's own calls, whatever its body names."""
+    the caller's own calls, whatever its body names.
+
+    Then a row under an org that still names no user is filed under the unmapped person
+    a trusted caller acting as itself named (`X-Loom-Unmapped-Person`, as
+    `unmapped:<id>`), as its read receipts are (`_with_unmapped_person`). That is
+    `sent_identity`. One that still names no session is filed under the conversation the
+    client declared (`with_declared_session`). Last, the row of a call about a private note
+    is filed in the person's own namespace, never in the team's (`_with_filed_namespace`)."""
+    named = with_declared_session(sent_identity(op_name, args, failed=failed))
+    return _with_filed_namespace(named)
+
+
+def _with_filed_namespace(out: dict[str, str]) -> dict[str, str]:
+    """`out` in the namespace the call's rows are filed in (`request_work.file_in`); in none
+    when that is another org's than the row's."""
     from server.core import request_work
 
+    filed = request_work.filed_in()
+    if filed is None:
+        return out
+    return {**out, "namespace": filed[1] if filed[0] == out["org"] else SENTINEL}
+
+
+def sent_identity(op_name: str, args: dict[str, Any], *, failed: bool = False) -> dict[str, str]:
+    """`ledger_identity` before the declared conversation: the session is the one the call
+    or its token names, which its exposure rows carry too."""
+    from server.core import request_work
+    from server.operations.registry import OPERATIONS_BY_NAME
+
     named = _named(args, _declared(op_name), failed=failed)
+    op = OPERATIONS_BY_NAME.get(op_name)
+    if op is not None and names_unchecked_namespace(op):
+        named.pop("namespace", None)
     admitted = request_work.admitted_scope()
     held = _held_namespace(op_name)
-    return _filed(named, admitted if admitted is None or held is None else (admitted[0], held))
+    out = _filed(named, admitted if admitted is None or held is None else (admitted[0], held))
+    return _with_unmapped_person(out)
+
+
+def _with_unmapped_person(out: dict[str, str]) -> dict[str, str]:
+    """`out` filed under the unmapped person a trusted caller acting as itself named
+    (`unmapped:<id>`), when the call names no user and the row is under an org: the row
+    a user erasure of that person finds, beside its read receipts."""
+    from server.auth import unmapped_person
+
+    person = unmapped_person.person()
+    if person and out["user_id"] == SENTINEL and out["org"] != SENTINEL:
+        return {**out, "user_id": person}
+    return out
+
+
+def with_declared_session(out: dict[str, str]) -> dict[str, str]:
+    """`out` filed under the conversation the client declared (`X-Loom-Conversation-Id`, or
+    `conversation_id` in an MCP call's `_meta.loom`), when the call names no session and
+    the row is under an org. A label: it scopes no read and earns no credit."""
+    from server.core.naming import named
+    from server.observability import invocation
+
+    conversation = invocation.declared("conversation_id")
+    if conversation and named(out["session_id"]) is None and out["org"] != SENTINEL:
+        return {**out, "session_id": conversation}
+    return out
 
 
 def connection_identity(defaults: dict[str, Any]) -> dict[str, str]:
@@ -243,20 +319,212 @@ def connection_identity(defaults: dict[str, Any]) -> dict[str, str]:
     return _filed(_named(defaults, IDENTITY_FIELDS, failed=True), None)
 
 
-def _unplaced_text(op_name: str, args: dict[str, Any]) -> list[str]:
-    """The text-class entries of `args` a row leaves out: those of a call to an op whose
-    handler finds the namespace of the row it acts on (`row_scoped`), on a row filed
-    before a handler's check named that namespace. Whether the namespace is restricted
-    is unknown there, and a restricted namespace's row holds no text-class entry
-    (`event_args.redact_args`). No row-scoped op whose namespace the gate checks takes
-    a text-class argument (a test holds that)."""
-    from server.observability.event_args import TEXT_KEYS
+# The input fields in which an op that skips the gate's namespace check names a namespace
+# its call reads or writes. The gate checks the caller's role on none of them.
+NAMESPACE_FIELDS: tuple[str, ...] = (
+    "namespace",
+    "from_namespace",
+    "to_namespace",
+    "target_namespace",
+    # code.repo.add's, the namespace of the entry it makes
+    "index_namespace",
+)
+
+
+def names_unchecked_namespace(op: Operation) -> bool:
+    """Whether a call of `op` acts in a namespace the gate resolves and does not check:
+    the op skips the gate's namespace check and names a namespace in one of its input
+    fields (`NAMESPACE_FIELDS`), or it is a code op that skips the check, for which the
+    gate resolves the deployment's code namespace when the call names none."""
+    fields = op.input_model.model_fields
+    named = op.name.startswith("code.") or any(field in fields for field in NAMESPACE_FIELDS)
+    return op.skip_namespace_authz and named
+
+
+def gate_resolves_no_checked_namespace(op: Operation) -> bool:
+    """Whether the gate resolves no checked namespace for the row a call of `op` acts on,
+    so only a handler's check can name the namespace of its ledger row: the op is
+    addressed by a row's id (`row_scoped`), or it names a namespace the gate does not
+    check (`names_unchecked_namespace`)."""
+    return op.row_scoped or names_unchecked_namespace(op)
+
+
+def _unplaced(op_name: str) -> bool:
+    """Whether the row of a call of the op named `op_name` is one no check placed in a
+    namespace: the gate resolves no checked namespace for the op
+    (`gate_resolves_no_checked_namespace`) and no handler's check has named the namespace
+    of the row (`_held_namespace`). Which namespace the call acts in, and whether a
+    reader of the row may read that namespace, is unknown there."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
     op = OPERATIONS_BY_NAME.get(op_name)
-    if op is None or not op.row_scoped or _held_namespace(op_name) is not None:
-        return []
-    return [k for k in args if k in TEXT_KEYS]
+    if op is None or not gate_resolves_no_checked_namespace(op):
+        return False
+    return _held_namespace(op_name) is None
+
+
+def http_exception_note(he: HTTPException) -> HTTPException:
+    """The ledger's copy of a handler's HTTPException, for either transport: same class
+    and status, a detail that is a dict reduced to its `code`, a string to its lines
+    joined, any other to nothing, so the row reads `403: AUTH_INSUFFICIENT`. The other
+    values of a dict, and those of a list, can be the caller's and are not the row's to
+    hold. `bounded_error` replaces the quoted spans it pairs in a string and cuts it as it
+    does any error's text; its lines are joined first, so a span that crosses a line break
+    closes."""
+    detail = he.detail
+    if isinstance(detail, dict):  # the shape `wire_code` reads a code from
+        text = str(detail.get("code") or "")
+    elif isinstance(detail, str):
+        text = " ".join(detail.split())
+    else:
+        text = ""
+    note = HTTPException(status_code=he.status_code, detail=text)
+    note.__cause__ = he  # status_class reads an unverified refusal through the chain
+    return note
+
+
+# Busy-lease refusals are counted apart, so a burst of pool refusals cannot hide their
+# holder. The keys are bounded: the registered ops times the error codes, twice.
+_REFUSALS: defaultdict[tuple[str, str, bool], LogEvery] = defaultdict(lambda: LogEvery(5.0))
+
+
+def log_server_refusal(
+    logger: logging.Logger,
+    op_name: str,
+    namespace: str | None,
+    request_id: str,
+    error: LoomServerError,
+    elapsed_ms: int,
+) -> None:
+    """The WARNING line, on the transport's `logger`, of a 5xx refusal (OVERLOADED,
+    BACKEND_UNAVAILABLE and the like) by an op's handler, the idempotency store before it
+    or the read receipts after it, which otherwise leaves only its ledger row. A 4xx is the
+    caller's to fix and writes none: a line for each would flood the log. `since=` counts
+    the refusals of the op and code since the last line (`_REFUSALS`). A refusal a busy
+    lease raised also names the lease and, when the raiser read one, the process that held
+    it (host, pid and a random tag), which the reply never carries."""
+    if error.status_code < 500:
+        return
+    busy = _busy_lease(error)
+    since = _REFUSALS[op_name, error.code, busy is not None].count()
+    if since is None:
+        return
+    fields = f" since={since.total()}"
+    if reason := error.extra.get("reason"):
+        fields += f" reason={reason}"
+    if busy is not None:
+        fields += f" lease={busy.name} holder={busy.holder or '-'}"
+    logger.warning(
+        "op.refused %s ns=%s request_id=%s code=%s status=%d elapsed_ms=%d%s: %s",
+        op_name,
+        log_value(namespace or "-"),
+        request_id,
+        error.code,
+        error.status_code,
+        elapsed_ms,
+        log_value(fields),
+        log_value(error.message),
+    )
+
+
+def _busy_lease(error: BaseException) -> LeaseBusy | None:
+    """The LeaseBusy `error` was raised from, through its causes or the exception it was
+    raised while handling (a `raise ... from None` keeps that one too), or None."""
+    seen: set[int] = set()
+    cause: BaseException | None = error
+    while cause is not None and id(cause) not in seen:
+        if isinstance(cause, LeaseBusy):
+            return cause
+        seen.add(id(cause))
+        cause = cause.__cause__ or cause.__context__
+    return None
+
+
+def ledger_keeps_error_message(op_name: str) -> bool:
+    """Whether the ledger row of a failed call of the op named `op_name` holds the
+    message of its error beside the error's code and class. Not the row of a call the
+    gate admitted that no check placed in a namespace (`_unplaced`): the message of a
+    refusal there can name a namespace, a rule or a value the call sent. Nor the row of
+    a call whose handler's check noted another namespace than the one the row is filed
+    in, as a `blacklist.sweep` that names another namespace than its pattern's is: the
+    message of a refusal there can name the noted namespace and its rules."""
+    from server.core import request_work
+
+    admitted = request_work.admitted_scope()
+    if admitted is None:
+        return True
+    if _unplaced(op_name):
+        return False
+    held = request_work.row_namespace()
+    if held is None or _held_namespace(op_name) is not None:
+        return True
+    return held == _tenant({}, admitted)
+
+
+def ledger_keeps_result_names(op_name: str) -> bool:
+    """Whether the ledger row of a call of the op named `op_name` holds every identifier
+    entry of its answer. Not a row no check placed in a namespace (`_unplaced`), which
+    keeps of them what it keeps of the call's arguments (`ledger_arguments`)."""
+    return not _unplaced(op_name)
+
+
+def ledger_withholds_arguments(
+    args: Any,
+    result: Any = None,
+    *,
+    keep_result_names: bool = True,
+    error: BaseException | None = None,
+) -> bool:
+    """Whether the ledger row of a call keeps no argument of it, as the row of a call that
+    touched a labelled row keeps none (`ledger.emit_agent_event`'s `withhold_args`): its
+    arguments `args`, the fields of its answer `result` the row copies or the message of its
+    `error` hold a per-item decision's key (`decision_schema.names_item_key`), whole or
+    within a text, such as a decision's address (`decision:<collection>/decision%3A...`)
+    or a citation (`memory:<collection>/<key>`). Such a key carries a digest of the list
+    origin of the item its decision was mined from, and the row's readers are every reader
+    of the namespace it is filed in, admitted to that item or not. So the row keeps no
+    `memory_key`, argument entry, digest of its arguments, answer field or error message,
+    any of which could hold the key, and says so (`ARGS_WITHHELD`), so a history policy
+    leaf that compares arguments counts it as a call it may ask about.
+
+    The arguments are read at any depth, an object's keys among them: the digest covers
+    them all. The answer is read only in the texts its row's answer entries hold
+    (`event_args.result_identifier_texts`, with `keep_result_names` as the row takes it,
+    `ledger_keeps_result_names`): the strings of its top-level identifier fields such as
+    `memory_key` and `source_uri`, a list's among them, and a numeric map's keys. A key
+    elsewhere, such as among the keys a `memory.ask` answer cites (`memory_keys`), leaves
+    the row a count at most, and withholding the arguments for it would make every history
+    policy leaf that compares them count the call as one it may ask about. A key's form
+    alone decides, so the call of a served decision, of a refused one and of a kept
+    decision a widening moved into its collection with its key are filed alike. An answer
+    or an error the check cannot read withholds the arguments: a check that cannot decide
+    fails closed."""
+    from server.observability.event_args import result_identifier_texts
+
+    try:
+        texts = result_identifier_texts(result, names=keep_result_names)
+        message = "" if error is None else str(error)
+    except Exception as e:  # noqa: BLE001 — what the check cannot read withholds the row
+        # The type alone: the exception's text can hold the key.
+        log.warning("ledger: item key check could not read the call (%s)", type(e).__name__)
+        return True
+    return _holds_item_key([args, texts, message])
+
+
+def _holds_item_key(value: Any) -> bool:
+    """Whether `value` holds a per-item decision's key (`names_item_key`) at any depth of
+    its objects, in a key or a value, and its lists, read without recursion."""
+    pending = [value]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, dict):
+            pending.extend(node)
+            pending.extend(node.values())
+        elif isinstance(node, list | tuple):
+            pending.extend(node)
+        elif isinstance(node, str) and names_item_key(node):
+            return True
+    return False
 
 
 def ledger_arguments(op_name: str, args: dict[str, Any], *, failed: bool) -> dict[str, Any]:
@@ -264,15 +532,17 @@ def ledger_arguments(op_name: str, args: dict[str, Any], *, failed: bool) -> dic
     beside its identity (`ledger_identity`): its `memory_key` column, its run and its
     `args` map. A null field is one the call did not send.
 
-    The erasure of a user selects a row by its org and its `user_id` and clears its
-    `memory_key` and the identifier entries of its `args`
+    The erasure of a user selects a row by its org and the `user_id`, `subject`,
+    `impersonated_by` or `audience` that names the user and clears its `memory_key` and
+    the identifier entries of its `args`
     (`server.erasure.store.steps_memory.scrub_events_by_user`). So a row it cannot find
     is built from no argument. That is a row filed under no org (`_tenant`), and the row
     of a call that `failed` when `row_takes` refuses an identity field the call sent, as
     the refusal of an identity UTF-8 cannot encode is.
 
-    The row of a call that was served is the one enforcement reads (a history policy's
-    argument leaf, the per-key rollups), so it keeps its `memory_key` and its arguments.
+    The row of a call that was served in a namespace a check placed it in is the one
+    enforcement reads (a history policy's argument leaf, the per-key rollups), so it
+    keeps its `memory_key` and its arguments.
     An `agent`, `user_id` or `session_id` the op's input does not declare, which
     `row_takes` refuses, is a label the call did not send: that key alone is left out.
     An `org` or `namespace` the op's input does not declare, within its bound, names
@@ -281,10 +551,18 @@ def ledger_arguments(op_name: str, args: dict[str, Any], *, failed: bool) -> dic
     A `memory_key` the column does not take is left out: a value that is not a string on
     every row, and on the row of a call that `failed` a string `row_takes` refuses.
 
-    The row of an op addressed by a row's id that is filed before a handler's check named
-    the namespace of that row holds no text-class argument (`_unplaced_text`)."""
+    A row no check placed in a namespace (`_unplaced`) keeps, of the call's arguments,
+    its identity fields and the keys of `event_args.UNPLACED_ROW_KEYS` alone: the
+    measurements, counts, flags, modes and fixed words, which name nothing a namespace
+    holds. It holds no text-class argument and no key, id, path or other name, its
+    `memory_key` column is empty, and the digest of its arguments covers what it keeps.
+    That is the row of an op addressed by a row's id, of an op that skips the gate's
+    namespace check and names a namespace in one of its input fields, and of a code op
+    that skips that check, each until a handler's check has named the namespace of the
+    row: a stored answer replayed that records no namespace, a refusal, a call its
+    handler admitted on no namespace."""
     from server.core import request_work
-    from server.core.naming import SENTINEL
+    from server.observability.event_args import IDENTITY_KEYS, UNPLACED_ROW_KEYS
 
     declared = _declared(op_name)
     left_out = _untaken(args, declared, failed=failed)
@@ -295,33 +573,10 @@ def ledger_arguments(op_name: str, args: dict[str, Any], *, failed: bool) -> dic
         key = args["memory_key"]
         if not (row_takes("memory_key", key) if failed else isinstance(key, str)):
             left_out.append("memory_key")
-    left_out.extend(_unplaced_text(op_name, args))
+    if _unplaced(op_name):
+        kept = IDENTITY_KEYS | UNPLACED_ROW_KEYS
+        return {k: v for k, v in args.items() if k in kept and k not in left_out}
     return {k: v for k, v in args.items() if k not in left_out} if left_out else args
-
-
-# The request id is the second word of the query tag, so a caller's id is used only
-# when it is one short token.
-_CALLER_REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
-
-
-def request_id_from(header: str | None) -> str:
-    """The caller's `X-Request-Id` when it is 1-64 letters, digits, `.`, `_` or `-`;
-    otherwise a fresh uuid, which the response echoes in its place."""
-    if header and _CALLER_REQUEST_ID.fullmatch(header):
-        return header
-    return str(uuid.uuid4())
-
-
-def bind_request(op_name: str, request_id: str) -> None:
-    """Attribute the rest of this request to `request_id`: its log lines
-    (`request_id_var`) and its ClickHouse queries (`<op> <request_id>` as
-    `log_comment`), so a ledger row, a query_log row and a log line join on
-    one id whichever transport served the call."""
-    from server.core.ch import set_query_tag
-    from server.core.logging_config import request_id_var
-
-    request_id_var.set(request_id)
-    set_query_tag(f"{op_name} {request_id}")
 
 
 def sli_columns(op_name: str, transport: str) -> dict[str, Any]:
@@ -355,7 +610,7 @@ def begin_request() -> RequestWork:
     from server.auth import fail_closed
     from server.core import pg, request_work, write_deadline
     from server.memory.app.blacklist_guard import begin_request_budget
-    from server.observability import cost_accumulator, degradations
+    from server.observability import cost_accumulator, degradations, inflight
 
     cost_accumulator.begin_op()
     degradations.begin()
@@ -363,26 +618,60 @@ def begin_request() -> RequestWork:
     begin_request_budget()
     pg.answer_request()
     write_deadline.clear()  # the gate draws the call's own
-    return request_work.begin()
+    bag = request_work.begin()
+    inflight.attach_work(bag)  # the call's in-flight age leaves out the waits it counts
+    return bag
 
 
 def begin_call() -> None:
-    """`begin_request` for one MCP `tools/call`, and the request-scoped state a
-    batch would carry over: it runs its entries in one task, so the previous
-    entry's hint, traffic class, run and budget shape would otherwise ride
-    every later row. Each HTTP request runs in its own context."""
+    """`begin_request` for one MCP entry, and the request-scoped state a batch would carry
+    over: it runs its entries in one task, so the previous entry's hint, traffic class,
+    consumer, runs, budget shape, source, read scope and request tag would otherwise ride
+    every later row, audit row and statement. An entry also starts with no memory keys
+    published, so a model response it caches lists the keys of its own entry alone. Each
+    HTTP request runs in its own context.
+
+    `mcp._dispatch_batch` calls it as each entry starts, so the entry's screen, rate
+    charge and routing run clean; `mcp._dispatch_request` for each message it serves,
+    once those steps ran (for a batch entry, a second time); and a token refusal's row, in
+    a context of its own.
+    `mcp_call._call_tool` begins a `tools/call` once more because unit tests call it
+    directly and its gates read the work bag this binds. Between the dispatch's run and
+    that one, only the token, which this leaves bound, and the token's consumer, which
+    the call binds again, are set: `loom_activate` before its primer, any other tool
+    from its arguments."""
+    from server.core import source_context
+    from server.core.ch import set_query_tag
+    from server.core.logging_config import request_id_var
+    from server.identity.domain.read_scope import clear_request_read_filters
+    from server.llm.cache import set_window_keys
     from server.observability.budget_shape import note_budget_shape
+    from server.observability.consumer import set_current_consumer
     from server.observability.ledger import set_hint_context
-    from server.observability.run_context import set_ledger_run, set_session_run
+    from server.observability.run_context import (
+        set_claim_stamped,
+        set_ledger_run,
+        set_session_run,
+    )
     from server.observability.traffic_class import set_current_traffic_class
 
     begin_request()
     set_hint_context("")
     set_current_traffic_class("")
+    set_current_consumer("")
     # Both are bound again once the call is admitted.
     set_ledger_run("")
     set_session_run("")
+    set_claim_stamped(False)
     note_budget_shape("")
+    source_context.note("")
+    # A cached model response lists the memory keys its own entry published, or none.
+    set_window_keys(())
+    # The gate binds a call's own scope; a row filed with none takes the token's alone.
+    clear_request_read_filters()
+    # An entry that files a row tags its statements with its own id (`bind_request`).
+    request_id_var.set(None)
+    set_query_tag("")
 
 
 async def emit_budget_violation(

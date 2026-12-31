@@ -19,6 +19,7 @@ import pytest
 from server.core import pg, pg_cursors
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.sources import (
+    REMOVAL_MARK,
     SYNC_STATE_CONSUMER,
     SYNC_STATE_COPY,
     KnowledgeSource,
@@ -45,7 +46,7 @@ class Cursors:
         self.written = 0  # member rows a put inserted, updated or deleted
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
-        assert "FROM loom.cursors" in sql and args == (SYNC_STATE_COPY,)
+        assert "FROM loom.cursors" in sql and args == (SYNC_STATE_COPY, "", "")
         self.statements.append("record")
         return pg_cursors.DONE if self.done else None
 
@@ -90,38 +91,6 @@ class Cursors:
                 out.append(pg_cursors.Member(org, ns, scope, name, text))
         return out
 
-    async def failing(
-        self,
-        consumer: str,
-        org: str,
-        keys: list[tuple[str, str, str]],
-        *,
-        passed: tuple[str, ...],
-        limit: int,
-    ) -> tuple[int, list[tuple[str, str, str]]]:
-        self.statements.append("failing")
-        found = []
-        for ns, scope, source_id in keys:
-            row = self.heads.get((org, consumer, ns, scope))
-            if row and row.source_id == source_id and row.status not in passed:
-                found.append((row.last_synced_at, ns, scope, row.status))
-        never = datetime.min.replace(tzinfo=UTC)
-        found.sort(key=lambda f: (-(f[0] or never).timestamp(), f[1], f[2]))
-        return len(found), [(ns, scope, status) for _, ns, scope, status in found[:limit]]
-
-    async def gap_above(
-        self, consumer: str, keys: list[tuple[str, str, str, str]], bound: int, *, limit: int
-    ) -> tuple[int, list[tuple[str, str, str, int]]]:
-        self.statements.append("gap_above")
-        found = []
-        for org, ns, scope, source_id in keys:
-            row = self.heads.get((org, consumer, ns, scope))
-            gap = row.verified_gap_s if row and row.source_id == source_id else None
-            if gap is not None and gap > bound:
-                found.append((org, ns, scope, gap))
-        found.sort()
-        return len(found), found[:limit]
-
 
 class RefusingCH:
     """A ClickHouse client that fails the test on any statement."""
@@ -142,7 +111,7 @@ def cursors(monkeypatch: pytest.MonkeyPatch) -> Cursors:
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetchval", fake.fetchval)
     monkeypatch.setattr(pg_cursors, "_done", set())
-    for name in ("put", "get_many", "members", "failing", "gap_above"):
+    for name in ("put", "get_many", "members"):
         monkeypatch.setattr(pg_cursors, name, getattr(fake, name))
     monkeypatch.setattr(pg_cursors, "entries", fake.entries_of)
     monkeypatch.setattr(store, "_default_client", RefusingCH)
@@ -276,6 +245,95 @@ async def test_a_read_without_maps_reads_no_member(cursors: Cursors) -> None:
     assert list(copies) == ["digest-1"] and "mined" not in json.loads(named["drive"]["detail"])
 
 
+async def test_the_waiting_channel_read_takes_the_follow_members_of_the_head(
+    cursors: Cursors,
+) -> None:
+    """The badge's read of the channels waiting for their notice: each source's channel
+    entries, confirmations, config copy, mining confirmations and when its mining was
+    turned on, {} (or '') for one its state lacks, and no map by document."""
+    channels = {"C0API": {"name": "eng-api", "follow": "pending_notice", "pending_since": "t"}}
+    confirmed = {"C0API": {"at": "t", "notice_sha256": "a" * 64}}
+    config = {"backfill_days": 30}
+    follow = {
+        "slack_channels": channels,
+        "follow_confirmed": confirmed,
+        "slack_config": config,
+        "mining_confirmed": {"C0WEB": {"at": "t", "notice_sha256": "b" * 64}},
+        "mining_on_at": "2026-12-20T00:00:00+00:00",
+    }
+    await _write("chat", _detail(3) | follow)
+    await _write("drive", _detail(3), source_id=OTHER)
+
+    read = await store.read_follow_states(ORG, NS, {"chat": SID, "drive": OTHER, "gone": SID})
+
+    assert read == {
+        "chat": follow,
+        "drive": {
+            "slack_channels": {},
+            "follow_confirmed": {},
+            "slack_config": {},
+            "mining_confirmed": {},
+            "mining_on_at": "",
+        },
+    }
+    assert "members" not in cursors.statements and "entries" not in cursors.statements
+
+
+async def test_the_removal_marks_read_takes_the_member_of_each_source_asked_for(
+    cursors: Cursors,
+) -> None:
+    """The link repair's read of an org's removal marks across namespaces: the mark of
+    each source asked for whose state carries one, none for a state without it, with
+    another value under the key, or written for another source id, and no map by
+    document."""
+    mark = {"source_id": SID, "at": "2026-11-01T10:00:00+00:00"}
+    other = {"source_id": OTHER, "at": "2026-11-01T11:00:00+00:00"}
+    await _write("drive", _detail(3) | {REMOVAL_MARK: mark})
+    await _write("wiki", _detail(3) | {REMOVAL_MARK: other}, ns="team")
+    await _write("chat", _detail(3))
+    await _write("notes", _detail(3) | {REMOVAL_MARK: "removed"})
+    await _write("decks", _detail(3) | {REMOVAL_MARK: other}, source_id=OTHER)
+
+    read = await store.read_removal_marks(
+        ORG,
+        {
+            (NS, "drive"): SID,
+            ("team", "wiki"): SID,
+            (NS, "chat"): SID,
+            (NS, "notes"): SID,
+            (NS, "decks"): SID,
+        },
+    )
+
+    assert read == {(NS, "drive"): mark, ("team", "wiki"): other}
+    assert "members" not in cursors.statements and "entries" not in cursors.statements
+
+
+async def test_the_probe_read_takes_its_members_of_a_head_of_a_listed_status(
+    cursors: Cursors,
+) -> None:
+    probe = {"status": "failed", "at": "2026-11-01T10:00:00+00:00", "failures": 1}
+    config = {"backfill_days": 7, "team_id": "T0001"}
+    await _write("drive", _detail(3) | {"status": "failed", "probe": probe, "slack_config": config})
+    await _write("chat", _detail(3))
+    cursors.statements.clear()
+
+    read = await store.read_probe_states(
+        {(ORG, NS, "drive"): SID, (ORG, NS, "chat"): SID, (ORG, NS, "gone"): SID},
+        {"failed", "upstream_disabled"},
+    )
+
+    assert read == {
+        (ORG, NS, "drive"): {
+            "status": "failed",
+            "blocked": None,
+            "probe": probe,
+            "slack_config": config,
+        }
+    }
+    assert cursors.statements == ["get_many"]
+
+
 async def test_a_read_modify_write_keeps_the_maps(cursors: Cursors) -> None:
     src = KnowledgeSource(org=ORG, namespace=NS, name="drive", kind="gdrive", source_id=SID)
     await _write("drive", _detail(10))
@@ -313,55 +371,6 @@ async def test_nothing_reads_writes_or_erases_before_the_copy(
     assert cursors.statements == ["record", "get_many", "get_many"]
 
 
-class RegistryCH:
-    """The registry's rows for the two admin reads: answers their ClickHouse statement and
-    records it."""
-
-    def __init__(self, rows: list[dict[str, Any]]) -> None:
-        self.rows = rows
-        self.sent: list[tuple[str, dict[str, Any]]] = []
-
-    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-        assert "loom.code_index_state" not in sql, sql
-        self.sent.append((sql, params or {}))
-        return self.rows
-
-
-async def test_failing_sources_reads_the_registry_then_the_heads(cursors: Cursors) -> None:
-    at = "2026-11-0{}T10:00:00+00:00"
-    states = {
-        "a": ("failed", at.format(2), SID),
-        "b": ("ok", at.format(3), SID),
-        "c": ("", at.format(3), SID),
-        "d": ("provider_removed", at.format(3), SID),
-        "e": ("auth_failed", at.format(4), SID),
-        "f": ("failed", "", SID),
-        "g": ("failed", at.format(5), OTHER),  # an earlier source of the name left it
-    }
-    for name, (status, synced, source_id) in states.items():
-        await _write(name, {"status": status, "last_synced_at": synced}, source_id=source_id)
-    ch = RegistryCH([{"namespace": NS, "name": n, "source_id": SID} for n in states])
-    failing, sample = await store.failing_sources(ORG, sample=2, scope="", scope_params={}, ch=ch)
-    assert failing == 3
-    assert sample == [
-        {"namespace": NS, "name": "e", "status": "auth_failed"},
-        {"namespace": NS, "name": "a", "status": "failed"},
-    ]
-    [(sql, params)] = ch.sent
-    assert "Array" not in sql and params == {"org": ORG}
-    assert cursors.statements.count("failing") == 1
-
-
-async def test_sources_with_gap_above_reads_the_registry_then_the_heads(cursors: Cursors) -> None:
-    for name, gap, source_id in (("a", 50, SID), ("b", 10, SID), ("c", 99, OTHER), ("d", 70, SID)):
-        await _write(name, {"status": "ok", "verified_gap_s": gap}, source_id=source_id)
-    ch = RegistryCH([{"org": ORG, "namespace": NS, "name": n, "source_id": SID} for n in "abcd"])
-    found, rows = await store.sources_with_gap_above(20, limit=1, ch=ch)
-    assert found == 2 and rows == [store.GapSource(ORG, NS, "a", 50)]
-    [(sql, _params)] = ch.sent
-    assert "Array" not in sql
-
-
 def test_typed_columns_come_from_the_detail() -> None:
     row = store.state_row(
         SID,
@@ -384,17 +393,33 @@ _FRESH = {
     ("app.connected_sources", "_add"),
     ("app.crawl_sources", "_commit"),
     ("app.mcp_worker_setup_register", "_write"),
-    ("app.sources", "handle_knowledge_source_add"),
+    ("app.sources", "_land_add"),
     ("app.sources", "retire_owner_inactive"),
 }
 # Writers that write the state their caller read: each of their callers must read it.
-_HANDED = {("app.source_sync", "_write_mirrored_state"), ("app.sources", "_update_state")}
+_HANDED = {
+    ("app.source_sync", "_write_mirrored_state"),
+    ("app.sources", "_write_detail"),
+    # A slack source's own state, which each caller reads through `state_of`.
+    ("app.slack_sources", "write_own"),
+    # A revision turn's commit, on the state `_commit` read through `current`.
+    ("app.source_worker_turns", "_revision_commit"),
+    # A turn's commit, on the state `_commit` read through `current`.
+    ("app.source_worker_turns", "_write_commit_state"),
+}
+# Helpers that hand the state their caller read on to a writer of `_HANDED`: each of their
+# callers must read it too.
+_HANDING = {("app.sources", "_update_state")}
 _READ_MODIFY_WRITE = {
+    ("app.assigned_sources", "_approve"),
     ("app.source_sync", "_write_state"),
-    ("app.source_sync", "_write_mined"),
-    ("app.sources", "request_full_turn"),
-    ("app.source_worker_turns", "handle_knowledge_source_worker_commit"),
+    ("app.source_worker_turns", "_qualify_noted"),
     ("app.source_worker_turns", "_record"),
+    # An identity claim, budget hold or put, on the state read under the sources lease.
+    ("app.source_worker_turns", "_write_identities"),
+    ("app.source_worker_identities", "handle_knowledge_source_worker_put_identities"),
+    # A mirrored turn's save of some keys, merged into its own state read under the sources lease.
+    ("app.source_sync_mirror", "save_own_detail"),
     *_HANDED,
 }
 # The functions that read a state with its maps for their callers.
@@ -404,19 +429,17 @@ _MAPS_HELPERS = {
     ("app.source_sync", "mirror_state"),
     ("app.sources", "_read_state"),
     ("app.source_worker_turns", "current"),
+    ("app.source_worker_turns", "turn_at"),
+    ("app.slack_sources", "state_of"),
 }
-# Reads that write nothing but mine by the maps: without them every pass in Postgres mode
-# mines each document again and drops the waits.
-_MAPS_READERS = {
-    ("app.source_sync", "_extract_pending"),
-    ("app.source_sync", "_extract_source"),
-}
-# The state reads; `source_sync._states` passes its caller's `maps` on.
+# The state reads; `source_sync._states` and `source_revocation._running` pass their
+# caller's `maps` on.
 _STATE_READS = {
     ("store.sources", "read_states"),
     ("store.sources", "read_states_of"),
     ("store.sources", "read_states_across"),
     ("app.source_sync", "_states"),
+    ("app.source_revocation", "_running"),
 }
 Target = tuple[str, str]
 _PACKAGE = "server.knowledge."
@@ -490,17 +513,20 @@ def test_every_write_of_a_sync_state_is_classed() -> None:
     calls = _calls()
     writers = {where for where, found in calls.items() if _calls_named(found, {"write_state"})}
     assert writers == _FRESH | _READ_MODIFY_WRITE, (
-        "class the new writer: a fresh detail, or a read with maps=True under the lease"
+        "class the new writer: a fresh detail, or a read with maps=True under the lease; a"
+        " store function that writes no source sync state takes another name"
+        " (write_backfill_state, write_leg_state)"
     )
 
 
 def test_every_read_a_write_starts_from_reads_the_maps() -> None:
-    """Each read-modify-write, each caller of a writer handed its state, each helper they
-    read through and each read that mines by the maps reads the state with its maps."""
+    """Each read-modify-write, each caller of a writer handed its state and each helper
+    they read through reads the state with its maps."""
     calls = _calls()
-    handed = {name for _, name in _HANDED}
+    handed = {name for _, name in _HANDED | _HANDING}
     callers = {where for where, found in calls.items() if _calls_named(found, handed)}
-    for where in (_READ_MODIFY_WRITE - _HANDED) | callers | _MAPS_HELPERS | _MAPS_READERS:
+    callers -= _HANDING
+    for where in (_READ_MODIFY_WRITE - _HANDED) | callers | _MAPS_HELPERS:
         assert _reads_maps(calls[where]), where
 
 

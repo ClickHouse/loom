@@ -3,6 +3,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
 import { inspectRemovalEffects, moveKnowledge, type KnowledgeMoveResult, type MoveRefusal } from "../api";
 import { type Effects, moveEffects } from "../lib/deletedDocuments";
+import { ApiError } from "../lib/errors";
 import { holdErrorCopy } from "../lib/legalHolds";
 import { toast } from "../components/Toast";
 import { Alert } from "../components/ui";
@@ -22,6 +23,21 @@ export interface MovePlace {
   kind: "collection" | "personal" | "namespace";
 }
 
+// A refusal `knowledge.move` answers before it claims any document of the call: none moved.
+const REFUSED_WHOLE = new Set(["LABELLED_COPY_REFUSED"]);
+
+function refusedWhole(err: unknown): boolean {
+  return err instanceof ApiError && REFUSED_WHOLE.has(err.code);
+}
+
+// The documents a label keeps where they are: `LABELLED_COPY_REFUSED` names every one of
+// the call (`labelled`), which no later Move can take.
+function labelledOf(err: unknown): string[] {
+  if (!(err instanceof ApiError) || err.code !== "LABELLED_COPY_REFUSED") return [];
+  const named = err.detail.labelled;
+  return Array.isArray(named) ? named.filter((u): u is string => typeof u === "string") : [];
+}
+
 // Why a document stayed, by `knowledge.move`'s reason.
 const STAYED: Record<MoveRefusal, string> = {
   not_found: "no longer here",
@@ -29,6 +45,7 @@ const STAYED: Record<MoveRefusal, string> = {
   synced: "kept here by a document source",
   busy: "busy, or cut off partway; try moving it again shortly",
   erased: "an erasure is under way",
+  suppressed: "the target namespace keeps out a person's words this document holds",
 };
 
 function documents(n: number): string {
@@ -62,7 +79,6 @@ export function MoveDocumentsDialog({
   places,
   placesReading = null,
   initialTo = "",
-  action = "move",
   onMoved,
   onClose,
   onCloseAutoFocus,
@@ -79,8 +95,6 @@ export function MoveDocumentsDialog({
   placesReading?: CollectionsListState;
   /** The place it opens on (a drop on the Library's tree); none picked otherwise. */
   initialTo?: string;
-  /** Add to collection uses the same relocation, with only collection destinations. */
-  action?: "move" | "add-to-collection";
   /** After every call of a move (a selection goes in calls of `MOVE_MAX`), whatever it
    *  answered (a failed one may have moved some): the sources that call moved. */
   onMoved: (moved: string[]) => void;
@@ -107,9 +121,7 @@ export function MoveDocumentsDialog({
     });
     return () => ctrl.abort();
   }, [org, from, asked]);
-  const adding = action === "add-to-collection";
-  const destinations = adding ? places.filter((p) => p.kind !== "namespace") : places;
-  const target = destinations.find((p) => p.namespace === to) ?? null;
+  const target = places.find((p) => p.namespace === to) ?? null;
   const what = documents(left.length);
 
   const submit = async () => {
@@ -134,21 +146,36 @@ export function MoveDocumentsDialog({
     // A call a legal hold refuses before its claims moves nothing; one refused under a
     // document's claims, by a hold placed or the holds unread while it ran, moves its other
     // documents, which its words count.
-    const gone = new Set([...moved, ...(held?.moved ?? [])]);
-    setLeft(left.filter((u) => !gone.has(u)));
+    // A document a label keeps here leaves the list too, so Move again sends the rest.
+    const labelled = labelledOf(r.error);
+    const gone = new Set([...moved, ...(held?.moved ?? []), ...labelled]);
+    const rest = left.filter((u) => !gone.has(u));
+    setLeft(rest);
     // A selection sent in several calls may have moved some before the stop.
     const before = moved.length ? ` ${documents(moved.length)} moved before that.` : "";
     if (!r.found) {
-      setError(`You can no longer add documents to ${target.label}.${before}`);
+      setError(`You can no longer move documents to ${target.label}.${before}`);
     } else if (held) {
       setError(`${held.text}${before}`);
+    } else if (labelled.length) {
+      // Refused before any claim: the call moved none of its own.
+      const one = labelled.length === 1;
+      const earlier = moved.length ? `${documents(moved.length)} moved before that. ` : "";
+      // Named as the server names them: the first, and a count of the rest.
+      const others = labelled.length - 1;
+      const named = `'${labelled[0]}'${one ? "" : ` and ${fmtInt(others)} other document${others === 1 ? "" : "s"}`}`;
+      const kept = `${named} ${one ? "carries a label that keeps it" : "carry a label that keeps them"} in ${fromLabel}, so ${one ? "it is" : "they are"} off the list.`;
+      const next = rest.length ? ` Move sends the ${documents(rest.length)} left.` : "";
+      setError(`${earlier}${kept}${next}`);
     } else {
-      // The failed call may have moved some of its own before it failed. The error
-      // words end the line: they may close with a retry tail.
+      // The failed call may have moved some of its own before it failed, unless it was
+      // refused before it claimed any. The error words end the line: they may close with
+      // a retry tail.
       const earlier = moved.length ? `${documents(moved.length)} moved before the call that failed. ` : "";
-      setError(
-        `${earlier}Some documents of that call may have moved too; the list shows where each one is now. ${humanizeError(r.error)}`,
-      );
+      const ofThatCall = refusedWhole(r.error)
+        ? ""
+        : "Some documents of that call may have moved too; the list shows where each one is now. ";
+      setError(`${earlier}${ofThatCall}${humanizeError(r.error)}`);
     }
     setBusy(false);
   };
@@ -158,7 +185,7 @@ export function MoveDocumentsDialog({
       open
       onOpenChange={(v) => !v && onClose()}
       onCloseAutoFocus={onCloseAutoFocus}
-      title={adding ? `Add ${what} to a collection` : `Move ${what}`}
+      title={`Move ${what}`}
       className="w-full max-w-[480px]"
     >
       <form
@@ -169,20 +196,15 @@ export function MoveDocumentsDialog({
       >
         <div className="space-y-4">
           <p className="text-sm text-text-muted">{`From ${fromLabel}`}</p>
-          {adding && (
-            <p className="text-sm text-text-muted">
-              {`Adding moves ${what} out of ${fromLabel}. Each document lives in one place.`}
-            </p>
-          )}
           <Select
             id="move-documents-to"
             label="To"
-            value={to}
-            placeholder={adding ? "Pick a collection" : "Pick a place"}
+            value={to || undefined}
+            placeholder="Pick a place"
             onSelect={setTo}
             showSearch
           >
-            {destinations.map((p) => (
+            {places.map((p) => (
               <Select.Item key={p.namespace} value={p.namespace}>
                 <span className="collection-depth" style={{ "--depth": p.depth } as CSSProperties}>
                   {p.label}
@@ -197,12 +219,8 @@ export function MoveDocumentsDialog({
             </p>
           )}
           <CollectionsListNote state={placesReading} />
-          {destinations.length === 0 && !placesReading && (
-            <p className="text-sm text-text-muted">
-              {adding
-                ? "There is no other collection you can add documents to."
-                : "There is no other place you can add documents to."}
-            </p>
+          {places.length === 0 && !placesReading && (
+            <p className="text-sm text-text-muted">There is no other place you can move documents to.</p>
           )}
           {error && <Alert role="alert" state="danger" text={error} />}
         </div>
@@ -210,7 +228,7 @@ export function MoveDocumentsDialog({
           <Button type="secondary" htmlType="button" onClick={onClose}>
             Cancel
           </Button>
-          <Button type="primary" htmlType="submit" disabled={busy || !target} loading={busy}>
+          <Button type="primary" htmlType="submit" disabled={busy || !target || left.length === 0} loading={busy}>
             Move
           </Button>
         </ModalFooter>

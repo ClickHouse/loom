@@ -13,8 +13,10 @@ from typing import Any
 import pytest
 
 from tests import keys_leg_reference
+from tests.integration import _copy_vectors
 from tests.integration._resources import unique_org
 from tests.integration.test_lexical_ranked_parity_ch import (
+    COPY,
     DIM,
     NS,
     _chunk_columns,
@@ -62,6 +64,7 @@ async def _seed(ch: Any, org: str, model: str, *, uri: str, keys: str, vector: s
         params={"org": org, "ns": NS, "model": model},
         settings={"async_insert": 0},
     )
+    await _copy_vectors.copy_written(org, NS, ch=ch)
 
 
 def _query(org: str, model: str, keys: list[str], *, vector: list[float], top_k: int) -> Any:
@@ -183,7 +186,11 @@ async def test_the_ranking_reads_no_vector_column(
         # By the rows read: a granule at the namespace's edge holds its neighbours'.
         assert int(statement["read_rows"]) >= MEASURED_CHUNKS
         assert int(statement["read_bytes"]) / int(statement["read_rows"]) <= 200
-    assert all("embedding" in _chunk_columns(statement) for statement in [*group, *rows])
+    # The distances are read from the copy, never from the chunks.
+    assert not any("embedding" in _chunk_columns(statement) for statement in leg)
+    copied = await _logged(ch, f"test.keys_leg.{run}.leg", table=COPY)
+    assert len([s for s in copied if s not in group]) >= runs
+    assert all(f"{COPY}.embedding" in statement["columns"] for statement in copied)
     logged = await _logged(ch, f"test.keys_leg.{run}.single")
     assert len(logged) == runs and "embedding" in _chunk_columns(logged[0])
     print(

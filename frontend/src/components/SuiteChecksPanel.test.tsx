@@ -7,7 +7,8 @@ import type { SuiteDetail } from "../api/suites";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
-import { HeldSuiteCases, ProposalChecks } from "./SuiteChecksPanel";
+import { badgeState } from "../test/badgeState";
+import { HeldSuiteCases, ProposalChecks, requiredHold } from "./SuiteChecksPanel";
 
 // The Suite checks panel: what a proposal's review draws for each state of the results, in
 // which order it lists the cases and when it draws nothing, and what it draws under the
@@ -136,12 +137,6 @@ const pairsOf = (panel: HTMLElement) =>
     pair.querySelector("dt")?.textContent,
     pair.querySelector("dd")?.textContent,
   ]);
-
-/** The badge that draws `text`, by the state Click UI's class names it with. */
-function badgeState(panel: HTMLElement, text: string): string {
-  const badge = within(panel).getByText(text).closest("[class*='typestate']");
-  return /typestate_[a-z]+-([a-z]+)/.exec(badge?.className ?? "")?.[1] ?? "";
-}
 
 beforeEach(() => {
   resetNamespaceRoleCache();
@@ -320,7 +315,7 @@ describe("ProposalChecks", () => {
     await waitFor(() => expect(readSuiteResults).toHaveBeenCalledTimes(1));
     expect(container.textContent).toBe("");
     expect(screen.queryByRole("heading")).toBeNull();
-    await act(async () => refuse(new ApiError({ status: 404, code: "NOT_FOUND", message: "no such operation" })));
+    await act(async () => refuse(new ApiError({ status: 404, code: "UNKNOWN_OP", message: "no such operation" })));
     await waitFor(() => expect(container).toBeEmptyDOMElement());
     expect(screen.queryByRole("alert")).toBeNull();
   });
@@ -382,6 +377,60 @@ describe("ProposalChecks", () => {
     expect(badgeState(panel, "Results are for other content or an earlier revision")).toBe("warning");
     expect(within(panel).getByText("A runner records results.")).toBeInTheDocument();
     expect(within(panel).queryByRole("table")).toBeNull();
+  });
+
+  // Fails if a suite whose cases drifted reads as outdated results, or asks a runner for
+  // results: they cannot clear drift, and the hold text beside Accept repeats the headline.
+  it("names the re-pin before outdated results when cases drifted", async () => {
+    const answer = results({ state: "outdated", required: true, drifted: 1 });
+    show(answer);
+    const panel = await covered();
+    expect(badgeState(panel, "1 drifted: pin current evidence")).toBe("warning");
+    expect(requiredHold(answer)).toBe("1 drifted: pin current evidence");
+    expect(within(panel).queryByText(/earlier revision/)).toBeNull();
+    expect(within(panel).queryByText("A runner records results.")).toBeNull();
+    expect(
+      within(panel).getByText(
+        "Pin the current evidence of the drifted cases, then a runner records results at the revision that publish writes.",
+      ),
+    ).toBeInTheDocument();
+    await userEvent.click(within(panel).getByRole("button", { name: "Open suite finance" }));
+    expect(window.location.pathname).toBe("/admin/suites");
+    expect(new URLSearchParams(window.location.search).get("suite")).toBe("finance");
+  });
+
+  // Fails if a drifted case's outcome is drawn as a failure or a regression, or ranked as
+  // one, while the headline leaves it out of the counts.
+  it("a drifted case is marked and never ranks as a failure", async () => {
+    show(
+      results({
+        state: "missing",
+        drifted: 1,
+        passed: 1,
+        failed: 0,
+        cases: [
+          result("a-could-not-run", "pass", "unavailable", "unavailable"),
+          result("old-refund-window", "pass", "pass", "same", "must_not_state"),
+          { ...result("refund-window", "pass", "fail", "regressed"), drifted: true },
+        ],
+      }),
+    );
+    const panel = await covered();
+    expect(badgeState(panel, "1 drifted: pin current evidence")).toBe("warning");
+    expect(within(panel).queryByText("Regressed")).toBeNull();
+    expect(badgeState(panel, "Drifted")).toBe("warning");
+    expect(cellsOf(rowOf(panel, "refund-window"))).toEqual([
+      "Expected answer",
+      "Passed",
+      "Failed",
+      "Driftedleft out of the counts",
+    ]);
+    // Drifted, then could not run, then unchanged.
+    const table = within(panel).getByRole("table", { name: "Case results" });
+    const first = [...table.querySelectorAll("tbody tr")].map((tr) => tr.querySelector("td")?.lastChild?.textContent);
+    expect(first).toEqual(
+      [/^refund-window/, /^a-could-not-run/, /^old-refund-window/].map((re) => expect.stringMatching(re)),
+    );
   });
 
   // Fails if the read names another key or hash than the review shows.
@@ -555,7 +604,7 @@ describe("HeldSuiteCases", () => {
   // Fails if a server a release behind, which does not serve the read, shows nothing where
   // the person asked for the cases, or shows its refusal as an error of this server.
   it("a server without the read says it is a release behind", async () => {
-    hold(new ApiError({ status: 404, code: "NOT_FOUND", message: "no such operation" }));
+    hold(new ApiError({ status: 404, code: "UNKNOWN_OP", message: "no such operation" }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(
       /^This server is a release behind and cannot show the cases yet\. Try again after the upgrade\.Retry$/,

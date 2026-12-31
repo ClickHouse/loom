@@ -65,6 +65,15 @@ async def _get_page(
 ) -> tuple[list[dict[str, Any]], bool]:
     """One list page's objects and whether the server names a next page. Every failure
     is a `GitHubError` (a 429 its `RateLimited` subclass)."""
+    body, resp = await _get(url, token, params)
+    if not isinstance(body, list):
+        raise GitHubError(f"GET {url} -> expected a JSON array, got {type(body).__name__}")
+    return [item for item in body if isinstance(item, dict)], _has_next(resp)
+
+
+async def _get(url: str, token: str, params: dict[str, Any]) -> tuple[Any, httpx.Response]:
+    """One response's JSON body and the response. Every failure is a `GitHubError` (a 429
+    its `RateLimited` subclass)."""
     try:
         resp = await get_client().get(url, headers=_headers(token), params=params)
     except httpx.RequestError as e:
@@ -74,15 +83,14 @@ async def _get_page(
         raise GitHubError("LOOM_CODE_GIT_CA_FILE cannot be read") from e
     if resp.status_code == 429:
         raise RateLimited(f"rate limited; retry after {resp.headers.get('Retry-After', '?')}s")
-    if resp.status_code >= 400:
-        raise GitHubError(f"GET {url} -> {resp.status_code}: {resp.text[:200]}")
+    if not resp.is_success:
+        raise GitHubError(
+            f"GET {url} -> {resp.status_code}: {resp.text[:200]}", status=resp.status_code
+        )
     try:
-        body = resp.json()
+        return resp.json(), resp
     except ValueError as e:
         raise GitHubError(f"GET {url} -> {resp.status_code}: body is not JSON") from e
-    if not isinstance(body, list):
-        raise GitHubError(f"GET {url} -> expected a JSON array, got {type(body).__name__}")
-    return [item for item in body if isinstance(item, dict)], _has_next(resp)
 
 
 def _parse_dt(s: str | None) -> datetime | None:
@@ -128,6 +136,33 @@ async def _hydrate_pr(
         target_branch=pr_base_ref(pr),
         head_ref=pr_head_ref(pr),
     )
+
+
+async def _pull(repo: str, token: str, number: int) -> dict[str, Any]:
+    """PR `number` of `repo` as the API answers it; any other JSON shape is a
+    `GitHubError`."""
+    url = f"{repo}/pulls/{int(number)}"
+    pr, _resp = await _get(url, token, {})
+    if not isinstance(pr, dict):
+        raise GitHubError(f"GET {url} -> expected a JSON object, got {type(pr).__name__}")
+    return pr
+
+
+async def merged_pr(repo: str, token: str, number: int) -> MergedPR | None:
+    """One PR of `repo` (the API base `<host>/api/v1/repos/<owner>/<name>`) with its
+    files, or None when it is not merged."""
+    pr = await _pull(repo, token, number)
+    merged = _merged_into(pr, "")
+    if merged is None:
+        return None
+    return await _hydrate_pr(repo, token, pr, merged, _parse_dt(pr.get("updated_at")))
+
+
+async def merged_pr_body(repo: str, token: str, number: int) -> str | None:
+    """The description of PR `number` of `repo` (as for `merged_pr`), or None when it is
+    not merged: one read, with none of the files `merged_pr` reads."""
+    pr = await _pull(repo, token, number)
+    return str(pr.get("body") or "") if _merged_into(pr, "") else None
 
 
 def _merged_into(pr: dict[str, Any], base: str) -> datetime | None:

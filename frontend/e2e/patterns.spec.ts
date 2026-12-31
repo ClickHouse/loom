@@ -101,11 +101,12 @@ test("on a bound namespace the toggle opens the board, the grid roves focus, a c
   await expect(inspector.getByRole("heading", { name: /Incidents/ })).toHaveCount(0);
   await shot(page, "09-patterns-cell");
 
-  // An issue: its record, then the tracker graph with the culprit PR on the left.
+  // An issue: its record, then the tracker graph with the PR its caused_by edge records on
+  // the left.
   await list.getByRole("button", { name: /97288/ }).click();
   await expect(page).toHaveURL(/issue=97288/);
   await expect(inspector.getByRole("heading", { name: "Issue" })).toBeVisible();
-  await expect(inspector.getByText("named by graph")).toBeVisible();
+  await expect(inspector.getByText("caused_by edge", { exact: true })).toBeVisible();
   await expect.poll(() => calls.qa.filter((c) => c.op === "item").length).toBe(2);
   expect(calls.qa.filter((c) => c.op === "item")[0]).toMatchObject({ numbers: [97288] });
   await page.getByRole("tab", { name: /tracker graph/i }).click();
@@ -115,10 +116,10 @@ test("on a bound namespace the toggle opens the board, the grid roves focus, a c
   await expect(edge).toHaveCount(1);
   await expect(svg.locator('.tracker-edge[data-rel="fixed_by"]')).toHaveCount(4);
   await expect(svg.locator('.graph-node[data-id="90220"][data-role="cause"]')).toHaveCount(1);
-  await expect(svg.locator('.graph-node[data-id="90220"] .tracker-named')).toHaveText("named by graph");
+  await expect(svg.locator('.graph-node[data-id="90220"] .tracker-cause-edge')).toHaveText("caused_by edge");
   await shot(page, "10-patterns-tracker-graph");
 
-  // Hovering the culprit lights it and its edge on the DOM; nothing is read.
+  // Hovering the cause PR lights it and its edge on the DOM; nothing is read.
   const before = calls.qa.length;
   const box = await boxOf(svg.locator('.graph-node[data-id="90220"] circle').first());
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 2 });
@@ -205,15 +206,15 @@ test("a deep link to 119601 draws 116490 below as a related issue — not a dupl
   await page.goto("/graph?mode=patterns&issue=119601");
   const svg = page.locator("svg.tracker-graph-svg");
   await expect(svg).toBeVisible();
-  // The fixture graph relates 116490 to 119601 (`related_to`); the picture draws it below
+  // The fixture graph has 119601 reference 116490 (`references`); the picture draws it below
   // the seed and labels the edge for what it is.
   await expect(svg.locator('.graph-node[data-id="116490"][data-role="linked"]')).toHaveCount(1);
-  await expect(svg.locator('.tracker-edge[data-rel="related_to"][data-from="119601"][data-to="116490"]')).toHaveCount(
+  await expect(svg.locator('.tracker-edge[data-rel="references"][data-from="119601"][data-to="116490"]')).toHaveCount(
     1,
   );
-  await expect(svg.locator('.tracker-edge[data-rel="related_to"]')).toHaveCount(2);
+  await expect(svg.locator('.tracker-edge[data-rel="references"]')).toHaveCount(2);
   await expect(svg.locator('.tracker-edge[data-rel="duplicate_of"]')).toHaveCount(0);
-  await expect(svg.locator('.tracker-edge[data-to="116490"] .graph-edge-note')).toHaveText("related to");
+  await expect(svg.locator('.tracker-edge[data-to="116490"] .graph-edge-note')).toHaveText("references");
   await expect.poll(() => calls.qa.filter((c) => c.op === "answer" && c.question === "duplicates").length).toBe(1);
   expect(calls.qa.find((c) => c.op === "answer" && c.question === "duplicates")).toMatchObject({
     anchors: { numbers: [119601], words: ["similar"] },

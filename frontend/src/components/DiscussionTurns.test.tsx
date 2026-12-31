@@ -80,6 +80,29 @@ describe("DiscussionTurns", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  it("says a recording source's links are off, and a Zoom link may ask for the passcode", async () => {
+    const off = discussion();
+    vi.mocked(getKnowledge).mockResolvedValue(answer({ ...off, turns: [turn()] }));
+    render(<DiscussionTurns place={PLACE} sourceUri="zoom://m/1" discussion={off} recordingLinks={false} />);
+    expect(await screen.findByText("No link: recording links are off for this source")).toBeInTheDocument();
+    cleanup();
+    const on = discussion({ recording_link: "https://zoom.us/rec/share/abc" });
+    vi.mocked(getKnowledge).mockResolvedValue(answer({ ...on, turns: [turn()] }));
+    render(<DiscussionTurns place={PLACE} sourceUri="zoom://m/1" discussion={on} recordingLinks />);
+    expect(
+      await screen.findByText("People outside the host's Zoom account may be asked for the recording's passcode."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/recording links are off/)).toBeNull();
+  });
+
+  it("shows an upload's link with no passcode line", async () => {
+    const d = discussion({ recording_link: "https://zoom.us/rec/share/abc" });
+    vi.mocked(getKnowledge).mockResolvedValue(answer({ ...d, turns: [turn()] }));
+    show(d);
+    expect(await screen.findByText("Opens at the start.")).toBeInTheDocument();
+    expect(screen.queryByText(/passcode/)).toBeNull();
+  });
+
   it("names the recording a later part's turn is in", async () => {
     const d = discussion({ recording_files: 2 });
     vi.mocked(getKnowledge).mockResolvedValue(
@@ -125,6 +148,76 @@ describe("DiscussionTurns", () => {
     show(d);
     await waitFor(() => expect(screen.getAllByRole("link", { name: /^Open in Slack/ })).toHaveLength(2));
     expect(screen.queryByText(/into the recording/)).toBeNull();
+  });
+
+  it("lists an issue's changes under History after its comments", async () => {
+    const said = "Ana: it crashes";
+    const comment = "ben commented at 2026-11-03T14:20:00Z:\nseen too";
+    const closed = "cy changed status at 2026-11-03T15:00:00Z: open → closed";
+    const reopened = "dee[bot] changed status at 2026-11-03T16:00:00Z: closed → open";
+    const content = [said, comment, "History", closed, reopened].join("\n\n");
+    const start = (part: string) => Array.from(content.slice(0, content.indexOf(part))).length;
+    const row = (n: number, speaker: string, part: string, more: Partial<DiscussionTurn> = {}) =>
+      turn({
+        turn_id: n,
+        speaker,
+        offset_start_ms: null,
+        offset_end_ms: null,
+        recording_file: 0,
+        char_start: start(part),
+        char_end: start(part) + Array.from(part).length,
+        permalink: `https://example.com/acme/widgets/issues/12#t${n}`,
+        ...more,
+      });
+    const d = discussion({ kind: "chat", recording_files: 0 });
+    const turns = [
+      row(1, "Ana", said),
+      row(2, "ben", comment),
+      row(3, "cy", closed, { turn_kind: "event", said_at: "2026-11-03T15:00:00Z" }),
+      row(4, "dee[bot]", reopened, { turn_kind: "event", author_kind: "bot", said_at: "2026-11-03T16:00:00Z" }),
+    ];
+    vi.mocked(getKnowledge).mockResolvedValue(answer({ ...d, turns }, { content }));
+    const { container } = show(d);
+    const history = await screen.findByRole("list", { name: "History" });
+    const rows = Array.from(history.querySelectorAll("li"));
+    expect(rows.map((r) => r.querySelector("strong")?.textContent)).toEqual(["cy", "dee[bot]"]);
+    expect(rows[0]).toHaveTextContent("status: open → closed");
+    expect(rows[1]).toHaveTextContent("status: closed → open");
+    expect(rows[0]).toHaveTextContent("15:00 UTC");
+    expect(screen.getAllByRole("link", { name: /^Open change/ })).toHaveLength(2);
+    // The comments stay above the heading.
+    const heading = screen.getByRole("heading", { name: "History" });
+    const comments = screen.getByText(/seen too/);
+    expect(comments.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("shows no History heading for turns without a change", async () => {
+    const d = discussion({ kind: "chat", recording_files: 0 });
+    vi.mocked(getKnowledge).mockResolvedValue(answer({ ...d, turns: [turn({ turn_kind: "message" })] }));
+    show(d);
+    expect(await screen.findByText("Ana: hello")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "History" })).toBeNull();
+  });
+
+  it("labels a bot's message and not a person's", async () => {
+    const d = discussion({ kind: "chat", recording_files: 0 });
+    const message = { offset_start_ms: null, offset_end_ms: null, recording_file: 0 };
+    vi.mocked(getKnowledge).mockResolvedValue(
+      answer({
+        ...d,
+        turns: [
+          turn({ ...message, author_kind: "person" }),
+          turn({ ...message, turn_id: 2, speaker: "Monitor", author_kind: "bot", char_start: 14, char_end: 48 }),
+        ],
+      }),
+    );
+    const { container } = show(d);
+    const [ana, monitor] = await screen.findAllByRole("listitem");
+    expect(monitor).toHaveTextContent(/^MonitorBot/);
+    expect(ana).not.toHaveTextContent("Bot");
+    expect(screen.getAllByText("Bot")).toHaveLength(1);
+    expect(await axeViolations(container)).toEqual([]);
   });
 
   it("reads the next page on request", async () => {

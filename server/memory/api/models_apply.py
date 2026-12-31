@@ -5,27 +5,26 @@ server/memory/app/apply.py."""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import (
     BaseModel,
-    ConfigDict,
     Field,
     field_validator,
     model_validator,
 )
 
+from server.core.input_bounds import ClosedModel
 from server.memory.api.models_common import _Identity, version_number
 from server.memory.domain.expire_reasons import caller_reason
+from server.operations.base import LEDGER_WITHHELD
 
 MAX_KEYS = 500
 MAX_ROWS = 1000  # not a setting: a wire bound the request schema publishes
 
 
-class ApplyFilter(BaseModel):
+class ApplyFilter(ClosedModel):
     """Predicates over the identity's live rows. All given predicates AND."""
-
-    model_config = ConfigDict(extra="forbid")
 
     memory_type: str | None = None
     tags_any: list[str] = Field(default_factory=list, max_length=50)
@@ -67,18 +66,15 @@ class ApplyFilter(BaseModel):
         return self
 
 
-class ApplySearch(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class ApplySearch(ClosedModel):
     query: str = Field(..., min_length=1, max_length=2000)
     # the least `similarity` (1 - cosine distance) a hit needs to be acted on
     min_score: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
-class ApplyRowRef(BaseModel):
+class ApplyRowRef(ClosedModel):
     # One row a preview showed: its key and the version the preview answered. A comment,
     # not a docstring: a docstring is listed with every MCP tool schema that names it.
-    model_config = ConfigDict(extra="forbid")
 
     memory_key: str = Field(..., min_length=1)
     # The row's `version_text` from the preview: the integer or its decimal text is
@@ -91,17 +87,17 @@ class ApplyRowRef(BaseModel):
         return version_number(v)
 
 
-class ApplyTarget(BaseModel):
+class ApplyTarget(ClosedModel):
     """Exactly one of keys | filter | search | rows."""
-
-    model_config = ConfigDict(extra="forbid")
 
     keys: list[str] | None = Field(default=None, min_length=1, max_length=MAX_KEYS)
     filter: ApplyFilter | None = None
     search: ApplySearch | None = None
     # The rows a preview answered, each `{memory_key, version}`, read under the call's
     # exact identity: a row is acted on only while its head still carries that version.
-    rows: list[ApplyRowRef] | None = Field(default=None, min_length=1, max_length=MAX_ROWS)
+    rows: list[ApplyRowRef] | None = Field(
+        default=None, min_length=1, max_length=MAX_ROWS, fail_fast=True
+    )
 
     @model_validator(mode="after")
     def _exactly_one(self) -> ApplyTarget:
@@ -133,9 +129,7 @@ class ApplyTarget(BaseModel):
         return "search" if self.search else "rows"
 
 
-class ApplyExpire(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class ApplyExpire(ClosedModel):
     ttl_seconds: int | None = Field(default=None, ge=1)
     until: datetime | None = None
     on_expire: Literal["", "tombstone", "demote", "anonymize"] = ""
@@ -147,26 +141,20 @@ class ApplyExpire(BaseModel):
         return self
 
 
-class ApplyLock(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class ApplyLock(ClosedModel):
     mode: Literal["read_only", "no_delete"] = "read_only"
     until: datetime | None = None
     ttl_seconds: int | None = Field(default=None, ge=1)
 
 
-class ApplyLabel(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class ApplyLabel(ClosedModel):
     tags: list[str] = Field(..., min_length=1, max_length=50)
     mode: Literal["add", "replace", "remove"] = "add"
 
 
-class ApplyDemote(BaseModel):
+class ApplyDemote(ClosedModel):
     """Exactly one of `confidence_delta` (added, usually negative) or
     `confidence_factor` (multiplied). The result is clamped to [floor, 1]."""
-
-    model_config = ConfigDict(extra="forbid")
 
     confidence_delta: float | None = Field(default=None, ge=-1.0, le=1.0)
     confidence_factor: float | None = Field(default=None, gt=0.0, le=1.0)
@@ -195,7 +183,9 @@ class ApplyRow(BaseModel):
     # `version`; `""` when `version` is null.
     version_text: str = ""
     # Why a row was refused or failed, `""` otherwise: `locked <mode>: <reason>` for a
-    # lock, `<CODE>: <message>` (or `<status>: <message>`) for another refusal or a Loom
+    # lock, `memory_protected` for a row a person pinned or verified in a namespace whose
+    # `memory_protection` lets only a person change one, `<CODE>: <message>` (or
+    # `<status>: <message>`) for another refusal or a Loom
     # error, `<Kind>: see the server log, request_id=<id>` for any other error. A row of
     # `target.rows` with no live head under the call's identity is refused with
     # `NOT_FOUND`, and one whose head carries another version with `PRECONDITION_FAILED`.
@@ -244,7 +234,7 @@ class MemoryApplyInput(_Identity):
     action: Literal["delete", "expire", "lock", "label", "demote"]
     # Why (1..512 chars, and for `expire` not starting with `blacklist.sweep:`); stored as
     # lock_reason / expire_reason where the action has such a column.
-    reason: str = Field(..., min_length=1, max_length=512)
+    reason: Annotated[str, LEDGER_WITHHELD] = Field(..., min_length=1, max_length=512)
     # Row cap for a `filter` or `search` target, where it is required; unused for
     # `keys` and `rows`.
     limit: int | None = Field(default=None, ge=1, le=1000)
@@ -313,7 +303,10 @@ class MemoryApplyOutput(BaseModel):
     matched: int = 0
     applied: int = 0  # rows written (0 under dry_run)
     would_apply: int = 0  # rows that would be written (dry_run)
-    refused: int = 0  # locks, policy, preconditions
+    refused: int = 0  # locks, policy, preconditions, protected memories
+    # The refused rows a person pinned or verified, which only a person changes while the
+    # namespace's `memory_protection` is on (`detail` `memory_protected`).
+    skipped_protected: int = 0
     # Rows already in the asked state: nothing was written for them.
     noop: int = 0
     # Rows whose write failed; each row's `detail` is the error's kind or a Loom error's code

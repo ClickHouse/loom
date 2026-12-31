@@ -30,7 +30,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from bench.scale_load import _env, _pct, _pg_run, _save, ch_client, flush_logs, own_pg_stores
+from bench.scale_load import _pct, _pg_run, _save, ch_client, flush_logs, harness_env, own_pg_stores
 from bench.scale_load import own_stores as own_ch_stores
 
 # A cell's mean write rate, and its peak, in revisions a second (the cell sizing in
@@ -126,11 +126,38 @@ def _rows(
     return rows, audits
 
 
+def _documents(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A search document of each row, as its writer stages it: one fixed vector of the
+    embedder's size stands for the vectors a writer computes, so no model is called."""
+    from server.embedding import get_embedder
+    from server.memory.store.rows import search_document_row
+
+    embedder = get_embedder()
+    vector = [1.0] + [0.0] * (embedder.dim - 1)
+    return [
+        search_document_row(
+            row,
+            embedding_model=embedder.model_name,
+            embedding=vector,
+            key_embedding=vector,
+            key_text=str(row["memory_key"]),
+            excerpt=json.loads(row["value"]),
+        )
+        for row in rows
+    ]
+
+
 async def stage(
-    plan: Sequence[tuple[str, str]], namespaces: int, heads: Sequence[dict[str, Any]] | None = None
+    plan: Sequence[tuple[str, str]],
+    namespaces: int,
+    heads: Sequence[dict[str, Any]] | None = None,
+    *,
+    staged: bool = True,
 ) -> list[dict[str, Any]]:
     """Commit `plan`'s revisions owing their memory row, search document and audit row,
-    with no lease held, so a lane may claim them at once; the rows as committed."""
+    with their documents' vectors staged (none with `staged` False) and no lease held; the
+    rows as committed, returned once the last commit's deliveries are due
+    (`pg_memory.DUE_AFTER_S` after it), so a lane may claim every one."""
     from server.memory.store import pg_memory
 
     targets = pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC | pg_memory.AUDIT_ROW
@@ -139,14 +166,21 @@ async def stage(
     for start in range(0, len(plan), size):
         chunk = plan[start : start + size]
         rows, audits = _rows(chunk, None if heads is None else heads[start : start + size])
-        # The run's namespaces are its own and hold no review rule, so none is read.
+        # The run's namespaces are its own and hold no rule, so none is read.
         rules = {(str(r["org"]), str(r["namespace"])): "" for r in rows}
         done = await pg_memory.commit_versions(
-            rows, audits, writer=SUBJECT, rules=rules, targets=targets, publisher_lease=False
+            rows,
+            audits,
+            writer=SUBJECT,
+            rules=rules,
+            protection=frozenset(),
+            targets=targets,
+            documents=_documents(rows) if staged else (),
         )
         if len(done.seqs) != len(rows):
             raise SystemExit(f"staging committed {len(done.seqs)} of {len(rows)} revisions")
         committed.extend(done.rows)
+    await asyncio.sleep(2 * pg_memory.DUE_AFTER_S)
     return committed
 
 
@@ -720,7 +754,7 @@ def drain(args: argparse.Namespace) -> None:
     from server.settings import settings
     from server.wiring import wire
 
-    env = _env(args.env)
+    env = harness_env(args.env)
     check_same_stores(env)
     apply_overrides(args)
     check_process()

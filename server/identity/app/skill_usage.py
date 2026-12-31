@@ -34,6 +34,7 @@ from typing import NamedTuple
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import AuthInsufficientError
+from server.core.listed_names import quoted_name
 from server.identity.api.models_skills import (
     SkillFetches,
     SkillFetchSubject,
@@ -222,8 +223,11 @@ async def _fork_codes(
     }
     if not forks:
         return _ForkCodes({}, 0, 0)
+    # The report is served either way, an unread original counted in `unreadable`.
     readable, _, _ = await skills.reach(
-        org, list(dict.fromkeys(original["namespace"] for original in forks.values()))
+        org,
+        list(dict.fromkeys(original["namespace"] for original in forks.values())),
+        hides_answer=False,
     )
     read = readable[: usage.FORK_NAMESPACES_MAX]
     compared = {name: original for name, original in forks.items() if original["namespace"] in read}
@@ -258,7 +262,8 @@ async def handle_skill_usage(input: SkillUsageInput) -> SkillUsageOutput:
     )
     if input.by_subject and not administered:
         raise AuthInsufficientError(
-            f"`by_subject` names who fetched a skill: it needs admin on {input.namespace!r}"
+            "`by_subject` names who fetched a skill: it needs admin on "
+            f"{quoted_name(input.namespace)}"
         )
     kept = await namespace_retention_days(input.org, input.namespace) or int(
         settings.retention_agent_events_days

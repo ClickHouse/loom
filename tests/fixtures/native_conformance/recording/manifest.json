@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "transport": "http",
+  "epochs": [
+    "e0"
+  ],
+  "expect": {
+    "grants": {
+      "AcmeMeetingA0000000001==": [
+        "e:host@example.test",
+        "e:ada@example.test",
+        "e:grace@example.test",
+        "g:team@example.test"
+      ],
+      "AcmeMeetingB0000000002==": [
+        "e:host@example.test",
+        "g:team@example.test"
+      ],
+      "AcmeMeetingC0000000003==": [
+        "e:host@example.test",
+        "g:team@example.test"
+      ],
+      "AcmeMeetingD0000000004==": [
+        "e:host@example.test",
+        "e:mixed.case@example.test",
+        "g:team@example.test"
+      ]
+    }
+  }
+}

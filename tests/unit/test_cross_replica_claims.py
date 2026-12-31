@@ -18,6 +18,7 @@ from server.auth.oauth_store import ClickHouseStore
 from server.auth.personal_namespace import PersonalNamespaceBusy, ensure_personal_namespace
 from server.core import idempotency, leases, request_tail
 from tests.unit.cross_replica_fake import FakeCluster, in_request, install
+from tests.unit.oauth_store_fake import password_sessions
 
 
 class _Req:
@@ -39,6 +40,7 @@ def cluster(monkeypatch: pytest.MonkeyPatch, auth_attempts: Any) -> FakeCluster:
 
     monkeypatch.setattr(ss, "hash_password_off_loop", _hash)
     monkeypatch.setattr(ss, "mint_token", lambda **k: "tok:" + k["subject"])
+    password_sessions(monkeypatch)
     c = FakeCluster(lag_s=3.6)
     install(monkeypatch, c, ss, idempotency)
     return c
@@ -268,7 +270,18 @@ def test_a_key_running_on_one_replica_is_in_progress_on_the_next(cluster: FakeCl
         busy = await on_b()
         assert busy.conflict and busy.in_progress
         with cluster.on(a):
-            await idempotency.store("k1", "h", "memory.set", 200, {"ok": 1}, org="o", subject="s")
+            await idempotency.store(
+                "k1",
+                "h",
+                "memory.set",
+                200,
+                {"ok": 1},
+                org="o",
+                subject="s",
+                row_namespace="",
+                handler_checks={},
+                touched_labelled=False,
+            )
             await request_tail.settle(tail_a)  # the answer starts: the claim is released
         replay = await on_b()
         assert replay.hit is not None and replay.hit.body == {"ok": 1}
@@ -290,6 +303,29 @@ def test_a_keys_claim_is_one_insert_released_after_the_answer(cluster: FakeClust
             assert cluster.locks, "the answer does not wait for the release"
             await asyncio.gather(*idempotency._releases)
             assert cluster.locks == {}
+
+    asyncio.run(run())
+
+
+def test_a_check_whose_read_fails_refuses_and_gives_its_claim_up(
+    cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core.errors import BackendUnavailableError
+
+    a = cluster.replica("a")
+
+    async def _failed_read(key: str) -> Any:
+        await asyncio.sleep(0.05)  # the claim has landed
+        raise ConnectionError("replica down")
+
+    monkeypatch.setattr(idempotency, "_stored", _failed_read)
+
+    async def run() -> None:
+        with in_request(), cluster.on(a):
+            with pytest.raises(BackendUnavailableError):
+                await idempotency.check("k1", "h")
+            await asyncio.gather(*idempotency._releases)
+        assert cluster.locks == {}
 
     asyncio.run(run())
 

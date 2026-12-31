@@ -37,25 +37,28 @@ def _dated(not_expired: str) -> str:
           ){not_expired}"""
 
 
-# The links between memories an agent or a person asserted, out of and into the seeds.
+# The links between memories an agent or a person asserted, out of and into the seeds,
+# each once with its heaviest author row's weight.
 _ASSERTED_LINKS = """
         SELECT to_key AS neighbor,
-               toUInt32(greatest(weight, 1.0)) AS w,
+               max(toUInt32(greatest(weight, 1.0))) AS w,
                from_key AS seed
         FROM loom.operator_edges FINAL
         WHERE org = {org:String}
           AND namespace IN {ns_scope:Array(String)}
           AND from_key IN {seeds:Array(String)}
           AND tombstoned_at IS NULL
+        GROUP BY namespace, from_key, to_key, relation
         UNION ALL
         SELECT from_key AS neighbor,
-               toUInt32(greatest(weight, 1.0)) AS w,
+               max(toUInt32(greatest(weight, 1.0))) AS w,
                to_key AS seed
         FROM loom.operator_edges FINAL
         WHERE org = {org:String}
           AND namespace IN {ns_scope:Array(String)}
           AND to_key IN {seeds:Array(String)}
-          AND tombstoned_at IS NULL"""
+          AND tombstoned_at IS NULL
+        GROUP BY namespace, from_key, to_key, relation"""
 
 
 def expansion_hop_sql(not_expired: str, *, supported: bool = False, past: bool = False) -> str:
@@ -454,4 +457,25 @@ def sharing_memories_sql(*, supported: bool = False) -> str:
         WHERE memory_key != {{k:String}}
           AND ent IN (SELECT arrayJoin([entity_a, entity_b]) FROM backed WHERE held_own)
         GROUP BY memory_key ORDER BY length(shared) DESC, memory_key LIMIT {{lim:UInt32}}
+        """
+
+
+# The classes of the versions under each key of `{keys:Array(String)}` in the namespace,
+# the memories `sharing_memories_sql` lists: a shared entity is a name their rows hold, and
+# the graph keeps no class. Every version counts, a deleted or replaced one too, since the
+# graph can still hold a name an older version held: `loom.memory_versions` keeps each one
+# (its sort key ends in `version`), where `loom.memory` merges an identity's versions into
+# its newest. As the past-time ladder (`past_time._LADDER_SQL`), the identities that hold a
+# key come from the table's `by_key` projection, and their versions from its own order.
+KEY_CLASSES_SQL = """
+        SELECT memory_key, groupUniqArray(source_class) AS classes
+        FROM loom.memory_versions
+        PREWHERE org = {org:String} AND namespace = {ns:String}
+          AND (agent, user_id, session_id, memory_key) IN (
+              SELECT agent, user_id, session_id, memory_key
+              FROM loom.memory_versions
+              WHERE org = {org:String} AND namespace = {ns:String}
+                AND memory_key IN {keys:Array(String)}
+          )
+        GROUP BY memory_key
         """

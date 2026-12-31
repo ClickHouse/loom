@@ -1,5 +1,6 @@
 import { markNamespaceSeen } from "../api";
-import { invalidateShared } from "./sharedReads";
+import { sameAnswer } from "./namespace";
+import { forgetShared } from "./sharedReads";
 import { useStore } from "./state";
 
 /** Takes `namespace` up with the caller's visit (`namespace.mark_seen`). The stored
@@ -10,8 +11,11 @@ export async function takeUpNamespace(org: string, namespace: string): Promise<v
   const { myNamespaces, setMyNamespaces } = useStore.getState();
   if (myNamespaces) {
     setMyNamespaces(
-      myNamespaces.map((r) => (r.namespace === namespace ? { ...r, in_sessions: true, is_new: false } : r)),
+      sameAnswer(
+        myNamespaces,
+        myNamespaces.map((r) => (r.namespace === namespace ? { ...r, in_sessions: true, is_new: false } : r)),
+      ),
     );
   }
-  invalidateShared("mine:");
+  forgetShared(`mine:${org}`);
 }

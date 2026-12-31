@@ -19,9 +19,10 @@ import httpx
 import pytest
 
 from tests import end_user_issuer
-from tests.integration._eventually import acl_change_adopted
+from tests.fixtures.mining_sources import mine
+from tests.integration._eventually import acl_change_adopted, wait_until
 from tests.integration._resources import unique_org
-from tests.integration._sources import CONFIG, NAME, seed_source
+from tests.integration._sources import ATTESTED, CONFIG, NAME, seed_source
 from tests.integration._spawn import loom_server
 
 _SOURCE_CREDENTIAL = "source-registry-secret-canary"
@@ -128,13 +129,27 @@ def test_a_listed_source_states_who_reads_its_copies(
     )
     assert seen.status_code == 200, seen.text
     # A shared-credential source of folders: every reader of the namespace reads every
-    # copy, and a later pass brings in what the folders then hold.
+    # copy, and a later pass brings in what the folders then hold. It is not mirrored, so
+    # no access list's age bounds a read. Its upstream restricts items per person, and no
+    # person acknowledged it, so it takes an acknowledgement it lacks.
     assert entry["access_rule"] == {
         "reader_policy": "collection_wide",
         "reason": "",
         "stores_copy": True,
         "later_matches": True,
         "limits": [],
+        "permission_lag_bound_s": None,
+        "recheck_after_s": None,
+        "capped": False,
+        "acknowledged_at": None,
+        "reader_count": None,
+        "acknowledgement": "ack_due",
+        "public_grant": False,
+        "acknowledgement_due_at": None,
+        "acknowledgement_needed": True,
+        "upstream_rights": None,
+        "upstream_rights_at": None,
+        "upstream_rights_by": None,
     }
     assert seen.json()["access_rule"] == entry["access_rule"]
 
@@ -199,7 +214,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
     answer = asked.json()
     starts = datetime.fromisoformat(answer.pop("starts_after"))
     assert abs(starts - datetime.now(UTC)) < timedelta(minutes=2)
-    assert answer == {"name": name, "enabled": False, "copies": ""}
+    assert answer == {"name": name, "enabled": False, "copies": "", "requeued": None}
     [state] = _query(
         ch_client,
         "SELECT state_value, detail FROM loom.code_index_state FINAL "
@@ -216,9 +231,9 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
     listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": ns})
     assert listed.json()["enabled"] is False
     [entry] = [e for e in listed.json()["sources"] if e["name"] == name]
-    # No pass has run: every field but the request is its empty value.
-    assert entry["sync"] == {
-        "requested_at": detail["requested_at"],
+    # No pass has run: every field but the request, and the source's standing under its lag
+    # bound, is its empty value.
+    empty = {
         "last_synced_at": "",
         "status": "",
         "reason": "",
@@ -227,6 +242,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "last_full_at": "",
         "absent_held": 0,
         "copies": 0,
+        "held_partitions": [],
         "silent": False,
         "copies_withheld_at": "",
         "copies_delete_at": "",
@@ -234,11 +250,22 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "verified_gap_seconds": 0,
         "outside_bound": "",
         "next_due_at": "",
+        "paused_until": "",
+        "reader_stats": {},
+        "dropped_elements": {},
         "documents_seen": 0,
         "changed": 0,
         "removed": 0,
         "unconverted": 0,
         "unconverted_reasons": {},
+        "failed_reasons": {},
+        "too_large": 0,
+        "comments_cut": 0,
+        "comments_unread": 0,
+        "secrets_masked": 0,
+        "secrets_held": 0,
+        "held_now": 0,
+        "documents_refused": 0,
         "skipped": 0,
         "error": "",
         "checks_held": [],
@@ -250,6 +277,20 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "flagged_pinned": 0,
         "unextracted": 0,
         "extract_error": "",
+        "slack_changes_reflected_at": "",
+        "slack_reply_edits_reflected_at": "",
+        "slack_old_reply_edits_reflected_at": "",
+        "revoked_since": "",
+        "revoked_purge_at": "",
+        "repositories": [],
+    }
+    sync = entry["sync"]
+    assert sync.pop("requested_at") == detail["requested_at"]
+    assert {field: sync.get(field, "missing") for field in empty} == empty
+    assert sync.pop("last_success_age_s") >= 0  # its age as the read began
+    assert {field: value for field, value in sync.items() if value} == {
+        "health": "behind",
+        "lag_bound_s": 2700,
     }
 
     wrong = {"org": org, "namespace": ns, "name": name, "confirm": "x"}
@@ -258,11 +299,14 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
     body = {"org": org, "namespace": ns, "name": name, "confirm": name, "delete_documents": True}
     removed = _post(control_plane_url, "knowledge.source.remove", body)
     assert removed.status_code == 200, removed.text
-    assert removed.json() == {
+    out = removed.json()
+    assert out.pop("change_id").startswith("pc_")
+    assert out == {
         "name": name,
         "documents_pending": 0,
         "documents_on_hold": 0,
-        "copies": "",
+        "copies": "purging",
+        "documents_withheld": False,
     }
     rows = _query(
         ch_client,
@@ -381,6 +425,109 @@ def test_add_reads_a_recording_config_before_its_probe(control_plane_url: str) -
     assert out.json()["detail"]["code"] == "CREDENTIAL_REFUSED"
 
 
+def test_a_recording_add_that_reads_people_answers_the_notice_first(
+    control_plane_url: str,
+) -> None:
+    """A recording add read by scope without the statement is refused with the notice
+    before the store is asked, and a recording option sent in `kind_options` is refused by
+    the transport; neither stores the source."""
+    org = unique_org("ksrc")
+    body = {
+        "org": org,
+        "namespace": "notes",
+        "name": "team-calls",
+        "kind": "recording",
+        "config": {"provider": "zoom", "scope": "users", "users": ["ada@example.com"]},
+        "credential": "{}",
+    }
+    out = _post(control_plane_url, "knowledge.source.add", body)
+    assert out.status_code == 422, out.text
+    detail = out.json()["detail"]
+    assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "notice_required")
+    assert detail["notice"].startswith("Meetings recorded or transcribed in the meeting store")
+    assert "ada@example.com" not in detail["notice"]
+    optioned = {**body, "kind_options": {"users": ["ada@example.com"]}}
+    out = _post(control_plane_url, "knowledge.source.add", optioned)
+    assert out.status_code == 422, out.text
+    detail = out.json()["detail"]
+    assert detail["code"] == "VALIDATION_FAILED"
+    assert [error["loc"] for error in detail["errors"]] == [["kind_options", "users"]]
+    listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["sources"] == []
+
+
+@pytest.fixture(scope="module")
+def mirrored_off_url() -> Iterator[str]:
+    """A server of its own with mirrored sources off, from its environment as
+    `self_service_off_url` has its setting. Auth is off by name: these requests carry no
+    token, and a deployment without sign-in cannot serve a mirrored source either."""
+    env = {"LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED": "false", "LOOM_AUTH_REQUIRED": "false"}
+    with loom_server("ksrc-mirrored-off", env) as url:
+        yield url
+
+
+def test_a_recording_add_for_attendees_alone_needs_mirrored_sources(
+    mirrored_off_url: str,
+) -> None:
+    """A recording add whose copies only each meeting's attendees read is refused before
+    the store is asked, as a dry run and as an add, and stores nothing."""
+    org = unique_org("ksrc")
+    body = {
+        "org": org,
+        "namespace": "notes",
+        "name": "team-calls",
+        "kind": "recording",
+        "config": {
+            "provider": "zoom",
+            "scope": "users",
+            "users": ["ada@example.com"],
+            "audience": "participants",
+            "participants_notified": True,
+        },
+        "credential": "{}",
+    }
+    for dry_run in (True, False):
+        out = _post(mirrored_off_url, "knowledge.source.add", {**body, "dry_run": dry_run})
+        assert out.status_code == 422, out.text
+        detail = out.json()["detail"]
+        assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "mirrored_sources_off")
+    listed = _post(mirrored_off_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["sources"] == []
+
+
+@pytest.mark.parametrize(
+    ("audience", "access"),
+    [("participants", "namespace"), ("namespace", "mirrored")],
+    ids=["participants-namespace", "namespace-mirrored"],
+)
+def test_a_recording_add_whose_access_differs_from_its_audience_is_refused(
+    control_plane_url: str, audience: str, access: str
+) -> None:
+    """A recording source's readers follow its config.audience: an add, or its dry run,
+    whose access names other readers is refused before the store is asked and stores
+    nothing."""
+    org = unique_org("ksrc")
+    body = {
+        "org": org,
+        "namespace": "notes",
+        "name": "team-calls",
+        "kind": "recording",
+        "config": {"provider": "zoom", "ids": ["85746065432"], "audience": audience},
+        "access": access,
+        "credential": "{}",
+    }
+    for dry_run in (True, False):
+        out = _post(control_plane_url, "knowledge.source.add", {**body, "dry_run": dry_run})
+        assert out.status_code == 422, out.text
+        detail = out.json()["detail"]
+        assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "access_audience_mismatch")
+    listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["sources"] == []
+
+
 # A token of the bot-token form: every Slack case below is refused before Slack is asked.
 _SLACK_TOKEN = "xoxb-1234567890-0987654321-abcdefghij"
 
@@ -438,27 +585,135 @@ def test_a_slack_add_needs_the_namespace_admin(control_plane_url: str) -> None:
     assert out.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
 
 
-def test_the_attestation_is_refused_on_mcp(control_plane_url: str) -> None:
-    org = unique_org("kslack")
+def _loom_op(control_plane_url: str, org: str, op: str, arguments: dict[str, Any]) -> Any:
+    """The `structuredContent` of an MCP `loom_op` call of `op`, refused as an error."""
     rpc = {
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
-        "params": {
-            "name": "loom_op",
-            "arguments": {
-                "op": "knowledge.source.add",
-                "arguments": _slack_add(org, members_notified=True),
-            },
-        },
+        "params": {"name": "loom_op", "arguments": {"op": op, "arguments": arguments}},
     }
     headers = {**_slack_token(org, ["admin", "writer"]), "Accept": "application/json"}
     out = httpx.post(f"{control_plane_url}/mcp", json=rpc, headers=headers, timeout=30.0)
     assert out.status_code == 200, out.text
     result = out.json()["result"]
     assert result["isError"] is True
-    assert result["structuredContent"]["code"] == "OP_NOT_ON_MCP"
-    assert result["structuredContent"]["fields"] == ["members_notified"]
+    return result["structuredContent"]
+
+
+def test_an_add_is_refused_on_mcp_and_so_is_an_updates_attestation(
+    control_plane_url: str,
+) -> None:
+    """An add carries the source's credential, so MCP runs none, and an update that says
+    members were told is refused for the field; HTTP stores nothing from either."""
+    org = unique_org("kslack")
+    added = _loom_op(
+        control_plane_url, org, "knowledge.source.add", _slack_add(org, members_notified=True)
+    )
+    assert added["code"] == "OP_NOT_ON_MCP" and "fields" not in added
+    assert added["instead"].startswith("this operation takes a credential")
+    update = {
+        "org": org,
+        "namespace": "notes",
+        "name": "eng-slack",
+        "add_links": ["https://acme.slack.com/archives/C0123ABCE"],
+        "members_notified": True,
+    }
+    updated = _loom_op(control_plane_url, org, "knowledge.source.update", update)
+    assert updated["code"] == "OP_NOT_ON_MCP"
+    assert updated["fields"] == ["members_notified"]
+    # A confirmation of a followed channel's notice is a person's statement too.
+    confirm = {**update, "confirm_channels": ["C0123ABCE"]}
+    del confirm["add_links"]
+    confirmed = _loom_op(control_plane_url, org, "knowledge.source.update", confirm)
+    assert confirmed["code"] == "OP_NOT_ON_MCP"
+    # The refusal says where a person confirms a channel: the confirmation's field first.
+    assert confirmed["fields"] == ["confirm_channels", "members_notified"]
+    assert "Channels waiting for their notice" in confirmed["instead"]
+    listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["sources"] == []
+
+
+def test_a_follow_item_with_a_pattern_out_of_bounds_is_refused_before_slack_is_asked(
+    control_plane_url: str,
+) -> None:
+    org = unique_org("kslack")
+    follow = {"type": "follow", "include": ["eng-*", "Eng Team!"]}
+    out = _post(
+        control_plane_url, "knowledge.source.add", _slack_add(org, links=None, items=[follow])
+    )
+    assert out.status_code == 422, out.text
+    detail = out.json()["detail"]
+    assert detail["code"] == "BAD_CONFIG"
+    assert "at most 20 patterns of 1 to 100 characters" in detail["message"]
+    twice = _slack_add(org, links=None, items=[follow | {"include": ["a"]}, {"type": "follow"}])
+    out = _post(control_plane_url, "knowledge.source.add", twice)
+    assert out.status_code == 422 and "one follow item per source" in out.text, out.text
+    listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
+    assert listed.json()["sources"] == []
+
+
+def _github_add(org: str, **kw: Any) -> dict[str, Any]:
+    return {
+        "org": org,
+        "namespace": "notes",
+        "name": "issues",
+        "kind": "github",
+        "items": [{"type": "repository", "owner": "acme", "name": "api"}],
+        "credential": "not an app credential",
+        **kw,
+    }
+
+
+def test_a_github_add_is_refused_before_github_is_asked(control_plane_url: str) -> None:
+    """A repository item that names no repository, and a credential that is not a GitHub
+    App's, are refused with nothing stored; the refusal never echoes the credential."""
+    org = unique_org("kgithub")
+    bad_item = _github_add(org, items=[{"type": "repository", "id": "acme"}])
+    out = _post(control_plane_url, "knowledge.source.add", bad_item)
+    assert out.status_code == 422, out.text
+    detail = out.json()["detail"]
+    assert detail["code"] == "BAD_CONFIG"
+    assert "owner and name of a GitHub repository" in detail["message"]
+    out = _post(control_plane_url, "knowledge.source.add", _github_add(org))
+    assert out.status_code == 422, out.text
+    detail = out.json()["detail"]
+    assert (detail["code"], detail["reason"]) == ("CREDENTIAL_REFUSED", "credential_form")
+    assert "not an app credential" not in out.text
+    listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
+    assert listed.json()["sources"] == []
+
+
+def test_mcp_refuses_the_private_repositories_attestation(control_plane_url: str) -> None:
+    org = unique_org("kgithub")
+    update = {
+        "org": org,
+        "namespace": "notes",
+        "name": "issues",
+        "kind_options": {"private_repositories_attested": True},
+    }
+    refused = _loom_op(control_plane_url, org, "knowledge.source.update", update)
+    assert refused["code"] == "OP_NOT_ON_MCP"
+    assert refused["fields"] == ["private_repositories_attested"]
+    assert "--private-repositories-attested" in refused["instead"]
+
+
+def test_a_confirmation_names_a_source_and_at_most_100_channels(control_plane_url: str) -> None:
+    org = unique_org("kslack")
+    confirm = {
+        "org": org,
+        "namespace": "notes",
+        "name": "eng-slack",
+        "confirm_channels": ["C0123ABCD"],
+        "members_notified": True,
+    }
+    missing = _post(control_plane_url, "knowledge.source.update", confirm)
+    assert missing.status_code == 404, missing.text
+    assert missing.json()["detail"]["code"] == "SOURCE_NOT_FOUND"
+    oversized = {**confirm, "confirm_channels": [f"C{n:08d}" for n in range(101)]}
+    out = _post(control_plane_url, "knowledge.source.update", oversized)
+    assert out.status_code == 422, out.text
 
 
 def test_read_again_is_an_option_of_a_slack_source(control_plane_url: str, tenant: Any) -> None:
@@ -470,7 +725,10 @@ def test_read_again_is_an_option_of_a_slack_source(control_plane_url: str, tenan
     assert out.status_code == 422, out.text
     detail = out.json()["detail"]
     assert detail["code"] == "BAD_CONFIG"
-    assert detail["message"] == "members_notified and read_again: options of a slack source"
+    assert detail["message"] == (
+        "members_notified, read_again, confirm_channels, expected_notice_sha256, "
+        "optout_reaction and backfill_days: options of a slack source"
+    )
     seen = _post(
         control_plane_url, "knowledge.source.inspect", {"org": org, "namespace": ns, "name": name}
     )
@@ -572,36 +830,275 @@ def _remove(url: str, org: str, ns: str, name: str, delete: bool) -> httpx.Respo
     return _post(url, "knowledge.source.remove", body)
 
 
-@pytest.mark.parametrize(
-    ("delete", "code"), [(True, "SOURCE_DELETE_PENDING"), (False, "SOURCE_DOCUMENTS_KEPT")]
-)
-def test_a_name_whose_sync_documents_are_live_is_refused(
-    control_plane_url: str, ch_client: Any, repository: Any, delete: bool, code: str
-) -> None:
-    org, ns = repository.org, repository.ns
-    name = repository.name()
-    seed_source(ch_client, org, ns, name)
-    synced = _document(ch_client, repository, name, "worker:knowledge-source-sync")
-    _document(ch_client, repository, name, "human:someone")  # a caller's own tagged document
-    seen = _post(
-        control_plane_url, "knowledge.source.inspect", {"org": org, "namespace": ns, "name": name}
+def _live(ch: Any, org: str, ns: str, uris: list[str]) -> list[str]:
+    rows = _query(
+        ch,
+        "SELECT source_uri FROM loom.documents FINAL WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND source_uri IN {uris:Array(String)} "
+        "AND superseded_at IS NULL ORDER BY source_uri",
+        org=org,
+        ns=ns,
+        uris=uris,
     )
-    assert [d["source_uri"] for d in seen.json()["documents"]] == [synced]
-    removed = _remove(control_plane_url, org, ns, name, delete)
-    assert removed.status_code == 200, removed.text
-    assert removed.json()["documents_pending"] == (1 if delete else 0)
+    return [str(r["source_uri"]) for r in rows]
+
+
+def _registry_row(ch: Any, org: str, ns: str, name: str) -> dict[str, Any]:
     [row] = _query(
-        ch_client,
+        ch,
         "SELECT active, pending_delete, credential_enc FROM loom.knowledge_sources FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND name = {name:String}",
         org=org,
         ns=ns,
         name=name,
     )
-    assert row == {"active": False, "pending_delete": delete, "credential_enc": ""}
+    return row
+
+
+def test_a_name_whose_kept_sync_documents_are_live_is_refused(
+    control_plane_url: str, ch_client: Any, repository: Any
+) -> None:
+    org, ns = repository.org, repository.ns
+    name = repository.name()
+    # Attested, so not rolling: its removal keeps its documents rather than purging them.
+    seed_source(ch_client, org, ns, name, kind_options=ATTESTED)
+    synced = _document(ch_client, repository, name, "worker:knowledge-source-sync")
+    _document(ch_client, repository, name, "human:someone")  # a caller's own tagged document
+    seen = _post(
+        control_plane_url, "knowledge.source.inspect", {"org": org, "namespace": ns, "name": name}
+    )
+    assert [d["source_uri"] for d in seen.json()["documents"]] == [synced]
+    removed = _remove(control_plane_url, org, ns, name, False)
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["documents_pending"] == 0
+    assert _registry_row(ch_client, org, ns, name) == {
+        "active": False,
+        "pending_delete": False,
+        "credential_enc": "",
+    }
     refused = _add(control_plane_url, org, ns, name)
     assert refused.status_code == 422, refused.text
-    assert refused.json()["detail"]["code"] == code
+    assert refused.json()["detail"]["code"] == "SOURCE_DOCUMENTS_KEPT"
+
+
+def test_a_removal_for_good_removes_the_sync_copies_before_it_answers(
+    control_plane_url: str, ch_client: Any, repository: Any
+) -> None:
+    org, ns = repository.org, repository.ns
+    name = repository.name()
+    seed_source(ch_client, org, ns, name, kind_options=ATTESTED)
+    synced = _document(ch_client, repository, name, "worker:knowledge-source-sync")
+    own = _document(ch_client, repository, name, "human:someone")
+    asked = {"org": org, "namespace": ns, "name": name, "confirm": name, "delete_documents": True}
+    asked |= {"reason": "legal", "requester": "DPO@example.com"}
+    removed = _post(control_plane_url, "knowledge.source.remove", asked)
+    assert removed.status_code == 200, removed.text
+    out = removed.json()
+    assert (out["documents_pending"], out["documents_on_hold"]) == (0, 0)
+    assert out["change_id"].startswith("pc_") and out["documents_withheld"] is False
+    # The change row holds why, who asked (as an erasure spells them) and the count; the
+    # audit row holds the address only as its hash.
+    [change] = _query(
+        ch_client,
+        "SELECT cause, state, documents, reason, requester FROM loom.knowledge_source_changes "
+        "FINAL WHERE org = {org:String} AND namespace = {ns:String} AND change_id = {id:String}",
+        org=org,
+        ns=ns,
+        id=out["change_id"],
+    )
+    assert change == {
+        "cause": "source_removed",
+        "state": "applied",
+        "documents": 1,
+        "reason": "legal",
+        "requester": "dpo@example.com",
+    }
+
+    def audited() -> dict[str, Any] | None:
+        rows = _query(
+            ch_client,
+            "SELECT subject FROM loom.audit_log WHERE org = {org:String} "
+            "AND namespace = {ns:String} AND event_type = 'knowledge.source.remove' "
+            "AND position(subject, {id:String}) > 0",
+            org=org,
+            ns=ns,
+            id=out["change_id"],
+        )
+        return json.loads(rows[0]["subject"]) if rows else None
+
+    subject = wait_until(audited, description="the removal's audit row")
+    assert (subject["reason"], subject["documents_pending"]) == ("legal", 0)
+    # The address only as a hash keyed by the root secret (`removal_audit.requester_hmac`).
+    assert set(subject["requester"]) == {"hmac"} and len(subject["requester"]["hmac"]) == 64
+    assert "example.com" not in json.dumps(subject)
+    # Only the source's own copies go; a caller's tagged document is not the source's.
+    assert _live(ch_client, org, ns, [synced, own]) == [own]
+    purged = _post(
+        control_plane_url,
+        "knowledge.restore",
+        {"org": org, "namespace": ns, "source_uri": synced},
+    )
+    assert (purged.json()["reason"], purged.json()["purge_cause"]) == ("purged", "source_removed")
+    # The request stays on the row until the worker finds nothing left; no copy holds
+    # the name, so the add gets past the name rule to the probe.
+    assert _registry_row(ch_client, org, ns, name)["pending_delete"] is True
+    out = _add(control_plane_url, org, ns, name)
+    assert out.json()["detail"]["code"] == "CREDENTIAL_REFUSED", out.text
+
+
+def _for_good(url: str, org: str, ns: str, name: str) -> httpx.Response:
+    body = {"org": org, "namespace": ns, "name": name, "confirm": name, "delete_documents": True}
+    return _post(url, "knowledge.source.remove", body)
+
+
+def test_a_removal_for_good_makes_a_copy_deleted_restorably_before_it_final(
+    control_plane_url: str, ch_client: Any, repository: Any
+) -> None:
+    """Fails when a copy of the source deleted restorably before its removal for good (by
+    a person, an exclusion, or a removal that kept the copies) can still be restored once
+    the source is removed for good."""
+    org, ns = repository.org, repository.ns
+    name = repository.name()
+    seed_source(ch_client, org, ns, name)
+    uri = _document(ch_client, repository, name, "worker:knowledge-source-sync")
+    at = {"org": org, "namespace": ns, "source_uri": uri}
+    deleted = _post(control_plane_url, "knowledge.delete", at)
+    assert deleted.status_code == 200, deleted.text
+    removed = _for_good(control_plane_url, org, ns, name)
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["documents_pending"] == 0
+    back = _post(control_plane_url, "knowledge.restore", at).json()
+    assert (back["restored"], back["reason"], back["purge_cause"]) == (
+        False,
+        "purged",
+        "source_removed",
+    )
+
+
+def _as(url: str, token: str, op: str, body: dict[str, Any]) -> httpx.Response:
+    headers = {"Authorization": f"Bearer {token}"}
+    return httpx.post(f"{url}/v1/{op}", json=body, headers=headers, timeout=60.0)
+
+
+def _refusal(answer: httpx.Response) -> tuple[int, Any]:
+    detail = answer.json().get("detail")
+    return answer.status_code, detail.get("code") if isinstance(detail, dict) else detail
+
+
+def test_a_mirrored_source_s_list_and_removal_for_good_reach_its_copies_in_the_mirror(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """Against ClickHouse, a mirrored source's copies are found by its `source-id:` tag in
+    the namespace's mirror. Fails when an admin of another namespace in the org is answered
+    for the source otherwise than for a missing one; when an excluded copy is still live,
+    or a turn's write check would store it again; when the removal for good leaves a copy
+    live or restorable in the mirror, or gives its count away; or when a user erasure of
+    the requester leaves their address on the change row."""
+    from server.erasure.app import saga_steps
+    from server.knowledge.app import mirrors, source_sync
+    from server.knowledge.domain.access_list import AccessList
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+    from server.knowledge.store import sources as store
+    from tests.integration import _mirrored_copy
+    from tests.integration._in_process import run
+
+    url, org, ns = control_plane_url, unique_org("ksrc-mirror"), "team-mirrored"
+    access = AccessList(owner="owner@example.com")
+
+    async def installed() -> tuple[Any, str]:
+        copy = await _mirrored_copy.install(
+            org, ns, "Offer letter terms.", access, actor=SYNC_WORKER_ACTOR
+        )
+        kept = await _mirrored_copy.document(
+            org,
+            copy.mirror,
+            f"gdrive:second-copy#{copy.source}",
+            "Board pack.",
+            title="Board pack",
+            access_json=copy.row["access_json"],
+            tags=("source-id:" + copy.source,),
+            actor=SYNC_WORKER_ACTOR,
+        )
+        return copy, str(kept["source_uri"])
+
+    copy, second = run(installed)
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ana@example.com")
+    other = mint_test_token(
+        org=org, namespaces=["team-other"], roles=["admin"], subject="omar@example.com"
+    )
+
+    # An admin of another namespace: as for a missing source, on each op, in either place.
+    def body(op: str, place: str, name: str) -> dict[str, Any]:
+        at = {"org": org, "namespace": place, "name": name}
+        if op == "knowledge.source.remove":
+            return at | {"confirm": name, "delete_documents": True}
+        if op == "knowledge.source.exclude":
+            return at | {"add": [copy.public_uri]}
+        return at | {"add": [{"kind": "document", "value": {"address": copy.public_uri}}]}
+
+    for op in ("knowledge.source.remove", "knowledge.source.exclude", "knowledge.source.set_rules"):
+        for place in (ns, "team-other"):
+            seen, missing = (
+                _refusal(_as(url, other, op, body(op, place, name)))
+                for name in ("mirrored", "no-such-source")
+            )
+            assert seen == missing and seen[0] in (403, 404), (op, place, seen)
+
+    # An exclusion retires the copy in the mirror, and a turn's write check refuses it.
+    excluded = _as(
+        url, admin, "knowledge.source.exclude", body("knowledge.source.exclude", ns, "mirrored")
+    )
+    assert excluded.status_code == 200, excluded.text
+    assert excluded.json() == {"name": "mirrored", "excluded": 0, "retired": [copy.uri]}
+    assert _live(ch_client, org, copy.mirror, [copy.uri, second]) == [second]
+
+    async def may_write() -> list[bool]:
+        src = await mirrors.homed(await store.get_source(org, ns, "mirrored"))
+        return [await source_sync._may_write(src, uri) for uri in (copy.uri, second)]
+
+    assert run(may_write) == [False, True]
+
+    # The removal for good: the live copy, and the one the exclusion left restorable.
+    asked = body("knowledge.source.remove", ns, "mirrored") | {
+        "reason": "legal",
+        "requester": "DPO@example.com",
+    }
+    removed = _as(url, admin, "knowledge.source.remove", asked)
+    assert removed.status_code == 200, removed.text
+    out = removed.json()
+    assert (out["documents_pending"], out["documents_withheld"]) == (0, True)
+    assert _live(ch_client, org, copy.mirror, [copy.uri, second]) == []
+    # The mirror's removal records: a privacy record of each copy under the change, and
+    # the record of the exclusion's own retirement of the first copy.
+    records = _query(
+        ch_client,
+        "SELECT source_uri, kind, cause, state, change_id FROM loom.document_removals FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} ORDER BY source_uri, kind",
+        org=org,
+        ns=copy.mirror,
+    )
+    privacy = ("privacy", "source_removed", "removed", out["change_id"])
+    assert [tuple(r.values()) for r in records] == [
+        (copy.uri, *privacy),
+        (copy.uri, "restorable", "store_retired", "removed", ""),
+        (second, *privacy),
+    ]
+
+    def change() -> dict[str, Any]:
+        [row] = _query(
+            ch_client,
+            "SELECT documents, reason, requester FROM loom.knowledge_source_changes FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND change_id = {id:String}",
+            org=org,
+            ns=ns,
+            id=out["change_id"],
+        )
+        return row
+
+    assert change() == {"documents": 1, "reason": "legal", "requester": "dpo@example.com"}
+    # A user erasure of the requester leaves the row and blanks who asked.
+    run(lambda: saga_steps._step_blank_requester_by_user(org, "dpo@example.com"))
+    assert change() == {"documents": 1, "reason": "legal", "requester": ""}
 
 
 def test_a_callers_tagged_document_never_holds_a_name(
@@ -609,7 +1106,7 @@ def test_a_callers_tagged_document_never_holds_a_name(
 ) -> None:
     org, ns = repository.org, repository.ns
     name = repository.name()
-    seed_source(ch_client, org, ns, name)
+    seed_source(ch_client, org, ns, name, kind_options=ATTESTED)
     _document(ch_client, repository, name, "human:someone")
     removed = _remove(control_plane_url, org, ns, name, True)
     assert removed.json()["documents_pending"] == 0
@@ -664,7 +1161,7 @@ async def _ch_connected() -> Any:
 
 
 @pytest.mark.asyncio
-async def test_a_synced_document_is_mined_into_decision_rows_in_the_same_pass(
+async def test_a_synced_document_is_mined_into_decision_rows_by_the_mining_worker(
     control_plane_url: str,
     repository: Any,
     ch_client: Any,
@@ -680,7 +1177,9 @@ async def test_a_synced_document_is_mined_into_decision_rows_in_the_same_pass(
     uri = f"https://docs.example.com/document/d/{file_id}/edit"
     repository.uris.append(uri)
     key = '{"type": "service_account", "client_email": "a@b", "private_key": "k"}'
-    seed_source(ch_client, org, ns, name, credential=seal("knowledge_sources.credential", key))
+    # Attested, so not rolling: its documents are mined.
+    sealed = seal("knowledge_sources.credential", key)
+    seed_source(ch_client, org, ns, name, credential=sealed, kind_options=ATTESTED)
 
     async def _token(account: Any) -> str:
         return "tok"
@@ -692,7 +1191,12 @@ async def test_a_synced_document_is_mined_into_decision_rows_in_the_same_pass(
     monkeypatch.setattr(gdrive, "get_client", lambda: client)
     try:
         result = await run_sync(org=org, namespace=ns, only=name)
-        assert (result.changed, result.extracted, result.failed) == (1, 1, 0), result.errors
+        assert (result.changed, result.failed) == (1, 0), result.errors
+        # The namespace is shared, and the audit row names no document to find it by.
+        [clock] = _query(ch_client, "SELECT toString(now64(3, 'UTC')) AS now")
+        since = clock["now"]
+        mined = await mine(org, only=name)
+        assert (mined.mined, mined.failed) == (1, 0), mined.errors
         rows = _query(
             ch_client,
             "SELECT memory_key, memory_type, agent, user_id, session_id, actor, source_class, "
@@ -724,12 +1228,13 @@ async def test_a_synced_document_is_mined_into_decision_rows_in_the_same_pass(
             ch_client,
             "SELECT actor, subject FROM loom.audit_log WHERE org = {org:String} "
             "AND namespace = {ns:String} AND event_type = 'decision.record' "
-            "AND position(subject, {rid:String}) > 0",
+            "AND ts >= parseDateTime64BestEffort({since:String}, 3, 'UTC')",
             org=org,
             ns=ns,
-            rid=uri,
+            since=since,
         )
         assert [a["actor"] for a in audits] == ["worker:knowledge-source-sync"]
+        assert uri not in audits[0]["subject"]  # an audit row keeps no document citation
         body = {"org": org, "namespace": ns}
         listed = _post(control_plane_url, "knowledge.source.list", body)
         [entry] = [e for e in listed.json()["sources"] if e["name"] == name]
@@ -738,7 +1243,8 @@ async def test_a_synced_document_is_mined_into_decision_rows_in_the_same_pass(
         assert sync["last_extracted_at"]
         # The document is unchanged on the next pass: nothing is mined again.
         again = await run_sync(org=org, namespace=ns, only=name)
-        assert (again.changed, again.extracted) == (0, 0)
+        assert again.changed == 0
+        assert (await mine(org, only=name)).mined == 0
     finally:
         await client.aclose()
 
@@ -802,7 +1308,7 @@ async def test_five_pages_under_a_document_bound_of_two(
     client = _drive_of(files)
     monkeypatch.setattr(gdrive, "access_token", _token)
     monkeypatch.setattr(gdrive, "get_client", lambda: client)
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 2)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 2)
     named = {"org": org, "namespace": ns, "name": name}
 
     def shown() -> tuple[dict[str, Any], list[str]]:
@@ -830,7 +1336,7 @@ async def test_five_pages_under_a_document_bound_of_two(
         third = await run_sync(org=org, namespace=ns, only=name)
         sync, documents = shown()
         assert third.changed == 1, third.errors
-        # The pass may itself be cut by its mining leg; the source's turn ran to its end.
+        # The source's turn ran to its end.
         assert (sync["status"], sync["cut_reason"], len(documents)) == ("ok", "", 5)
         for file_id, word in words.items():
             found = _post(
@@ -843,3 +1349,64 @@ async def test_five_pages_under_a_document_bound_of_two(
             assert top["source_uri"] == f"https://docs.example.com/document/d/{file_id}/edit"
     finally:
         await client.aclose()
+
+
+def test_an_optout_reaction_is_an_option_of_a_slack_source(
+    control_plane_url: str, tenant: Any
+) -> None:
+    org, ns, name = tenant
+    body = {"org": org, "namespace": ns, "name": name, "optout_reaction": "no_entry_sign"}
+    out = _post(control_plane_url, "knowledge.source.update", body)
+    assert out.status_code == 422, out.text
+    assert out.json()["detail"]["code"] == "BAD_CONFIG"
+
+
+def test_a_slack_source_takes_retention_and_rules_and_asks_to_confirm_a_reaction(
+    control_plane_url: str,
+) -> None:
+    """No request reaches Slack: the confirm is asked before the token's scopes, and
+    retention and a thread rule are stored controls."""
+    from server.knowledge.domain.sources import KnowledgeSource
+    from server.knowledge.store import sources as sources_store
+    from tests.integration._in_process import run
+
+    org, ns, name = unique_org("kslack"), f"chat-{uuid.uuid4().hex[:6]}", "eng-slack"
+    src = KnowledgeSource(
+        org=org,
+        namespace=ns,
+        name=name,
+        kind="slack",
+        source_id=str(uuid.uuid4()),
+        config={"team_id": "T0123ABCD", "backfill_days": 30},
+        items=[{"type": "channel", "id": "C0123ABCD", "read_from": "2026-12-01T00:00:00Z"}],
+    )
+    run(lambda: sources_store.insert_source(src))
+    scope = {"org": org, "namespace": ns, "name": name}
+
+    out = _post(
+        control_plane_url,
+        "knowledge.source.update",
+        {**scope, "optout_reaction": ":No_Entry_Sign:"},
+    )
+    assert out.status_code == 422, out.text
+    detail = out.json()["detail"]
+    assert (detail["code"], detail["documents"]) == ("CONFIRM_REQUIRED", 0)
+
+    out = _post(
+        control_plane_url, "knowledge.source.set_retention", {**scope, "retention_days": 30}
+    )
+    assert out.status_code == 200, out.text
+    rule = {
+        "kind": "thread",
+        "value": {"channel_id": "C0123ABCD", "thread_ts": "1733234567.000100"},
+    }
+    out = _post(control_plane_url, "knowledge.source.set_rules", {**scope, "add": [rule]})
+    assert out.status_code == 200, out.text
+    assert out.json()["changed"] is True
+
+    seen = _post(control_plane_url, "knowledge.source.inspect", scope)
+    assert seen.status_code == 200, seen.text
+    body = seen.json()
+    assert (body["retention_days"], body["optout_reaction"]) == (30, "")
+    assert [r["kind"] for r in body["rules"]] == ["thread"]
+    assert "Loom keeps a thread for 30 days after its last message" in body["notice"]

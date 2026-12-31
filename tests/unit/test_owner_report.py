@@ -6,46 +6,82 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
-from server.auth.context import OrgScopeFilter
+from server.auth.context import OrgScopeFilter, labelled_scope
 from server.auth.jwt import AuthInfo
 from server.memory.app import owner_report as R
 from server.operations.base import Role
 
 
-def test_queries_are_owner_scoped_and_namespace_bounded() -> None:
+@pytest.mark.asyncio
+async def test_queries_are_owner_scoped_and_namespace_bounded() -> None:
     (rows, reads, usage), params = R.build_queries(
         org="acme",
         user_id="u1",
-        scope=R.namespace_scope(["support", "shop"]),
+        scope=await labelled_scope("acme", ["support", "shop"]),
         since_hours=48,
         limit=20,
     )
     for sql, _ in (rows, reads, usage):
         assert "user_id = {uid:String}" in sql and "status = 'active'" in sql
         assert "tombstoned_at IS NULL" in sql and "loom.memory FINAL" in sql
-        assert "namespace IN {nss:Array(String)}" in sql
-    # The ledger's filter and the memory subquery's: `namespace` there is
-    # `e.namespace`, by the SELECT alias.
+        assert "(namespace IN {ls_g0:Array(String)})" in sql
+    # The ledger's filter (names alone: it holds no label column) and the memory
+    # subquery's: `namespace` there is `e.namespace`, by the SELECT alias.
     assert "ARRAY JOIN e.returned_keys AS k" in reads[0]
-    assert reads[0].count("namespace IN {nss:Array(String)}") == 2
+    assert reads[0].count("namespace IN {lk_n:Array(String)}") == 1
     assert "loom.memory_usage_totals" in usage[0]
+    # The totals take the names alone, and join a row by its name and id together.
+    totals = usage[0].split("INNER JOIN", 1)[0]
+    assert "org = {org:String}" in totals and "namespace IN {lk_n:Array(String)}" in totals
+    assert "ON u.namespace = m.namespace AND u.memory_id = m.memory_id" in usage[0]
     assert params == {
         "org": "acme",
         "uid": "u1",
         "hours": 48,
         "lim": 20,
-        "nss": ["shop", "support"],
+        "ls_g0": ["shop", "support"],
+        "lk_n": ["shop", "support"],
     }
+
+
+@pytest.mark.asyncio
+async def test_the_memory_reads_leave_out_rows_a_lapsed_removal_hides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    async def _scope(org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=tuple(sorted(targets)), unheld={"shop": ("shop#1:r",)})
+
+    monkeypatch.setattr(label_scope, "scope", _scope)
+    (rows, reads, usage), params = R.build_queries(
+        org="acme",
+        user_id="u1",
+        scope=await labelled_scope("acme", ["shop"]),
+        since_hours=48,
+        limit=20,
+    )
+    for sql, _ in (rows, reads, usage):
+        assert "NOT hasAny(reach_removed, {ls_u0:Array(String)})" in sql
+    # The ledger's own filter names no label column.
+    ledger = reads[0].split("(e.namespace, k) IN", 1)[0]
+    assert "reach_removed" not in ledger and "namespace IN {lk_n:Array(String)}" in ledger
+    assert params["ls_u0"] == ["shop#1:r"]
 
 
 @pytest.mark.asyncio
 async def test_an_inaccessible_scope_runs_no_statement() -> None:
     """Its empty predicate would read every namespace, so it reads none."""
     ch = _CH()
-    for scope in (R.namespace_scope([]), OrgScopeFilter(accessible=False, where="", params={})):
+    for scope in (
+        await labelled_scope("acme", []),
+        OrgScopeFilter(accessible=False, where="", params={}),
+    ):
         rep = await R.owner_report(org="acme", user_id="u1", scope=scope, ch=ch)
         assert rep == {"rows": [], "reads": [], "usage": []}
     assert ch.calls == []
@@ -64,14 +100,17 @@ async def test_with_auth_off_the_report_reads_every_namespace(
     await H.handle_memory_owner_report(OPS.MemoryOwnerReportInput(org="acme", user_id="u1"))
     assert len(ch.calls) == 3
     for sql, params in ch.calls:
-        # no scope parameter bound, and no predicate that would bind one
-        assert set(params) == {"org", "uid", "hours", "lim"}
-        assert not any(p in sql for p in ("{nss:", "{ns_hidden:", "{col_prefix:"))
+        # no scope parameter bound but the reserved names' pattern, and no predicate
+        # that would bind one
+        assert set(params) <= {"org", "uid", "hours", "lim", "ls_r", "lk_r"}
+        assert not any(p in sql for p in ("{ls_t0:", "{ns_hidden:", "{col_prefix:"))
 
 
 class _CH:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict]] = []
+        # the owner's active rows by memory type, in the namespace `shop`
+        self.types: list[tuple[str, int]] = [("semantic", 9), ("preference", 2)]
 
     async def query_all(self, sql: str, params: dict | None = None) -> list[dict]:
         self.calls.append((sql, params or {}))
@@ -96,10 +135,7 @@ class _CH:
                     "last_read": datetime(2026, 9, 12, tzinfo=UTC),
                 }
             ]
-        return [
-            {"namespace": "shop", "memory_type": "semantic", "n": 9},
-            {"namespace": "shop", "memory_type": "preference", "n": 2},
-        ]
+        return [{"namespace": "shop", "memory_type": kind, "n": n} for kind, n in self.types]
 
 
 def _token(namespaces: tuple[str, ...], org: str = "acme") -> AuthInfo:
@@ -120,7 +156,7 @@ def grants(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
     the claim, and what the canonical check falls back to."""
     held: dict[str, list[str]] = {"acme": []}
 
-    async def _resolve(org: str, subject: str | None = None) -> list[str]:
+    async def _resolve(org: str, subject: str | None = None, **_: object) -> list[str]:
         from server.auth.context import current_auth
 
         auth = current_auth()
@@ -154,13 +190,55 @@ async def test_handler_binds_the_pinned_user_and_sums_rows(
     assert out.user_id == "u1" and out.live_rows == 11
     assert out.reads[0].actor == "sa:bot" and out.reads[0].distinct_keys == 4
     assert out.usage[0].recalls == 12 and out.usage[0].harm == 0
-    assert all(p["uid"] == "u1" and p["nss"] == ["shop"] for _, p in ch.calls)
+    assert all(p["uid"] == "u1" and p["ls_t0"] == "shop" for _, p in ch.calls)
     # a pinned token refuses another user
     with pytest.raises(PermissionError):
         await H.handle_memory_owner_report(OPS.MemoryOwnerReportInput(org="acme", user_id="u2"))
     # a namespace outside the token's claim (and grants) is refused
     with pytest.raises(PermissionError):
         await H.handle_memory_owner_report(OPS.MemoryOwnerReportInput(org="acme", namespace="hr"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explain", [False, True], ids=["lean", "whole"])
+async def test_the_report_s_type_names_are_fenced_over_mcp(
+    monkeypatch: pytest.MonkeyPatch, grants: dict[str, list[str]], explain: bool
+) -> None:
+    """The report counts the owner's active rows per namespace and memory type, over rows
+    of every class and with no class of them. Over MCP each type a writer chose is fenced
+    as data, in the text block and in `structuredContent`, a name shaped like a fence
+    marker inside its block; one of Loom's own type names and the namespace are served as
+    written, and every count is the handler's. The handler's answer, which HTTP sends,
+    holds every name as written. Fails when a type a writer chose is served as written
+    over MCP, when one of Loom's own is fenced, or when a count changes."""
+    from server.memory.api import models_exposure as OPS
+    from server.memory.app import exposure as H
+    from tests.unit.test_untrusted_fence import (
+        _MARKED_NAME,
+        _OWN_TYPE,
+        _WRITER_S_TYPE,
+        _count_name,
+        _mcp_reply,
+    )
+
+    ch = _CH()
+    ch.types = [(_WRITER_S_TYPE, 9), (_OWN_TYPE, 2), (_MARKED_NAME, 1)]
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    auth = _token(("shop",))
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)
+    out = await H.handle_memory_owner_report(OPS.MemoryOwnerReportInput(org="acme"))
+    assert [(r.namespace, r.memory_type, r.n) for r in out.rows] == [
+        ("shop", kind, n) for kind, n in ch.types
+    ]
+
+    shown, noted = _mcp_reply(monkeypatch, "memory.owner_report", out, explain=explain)
+    for sent in shown:
+        assert sent["rows"] == [
+            {"namespace": "shop", "memory_type": _count_name("memory_type", kind), "n": n}
+            for kind, n in ch.types
+        ]
+        assert sent["live_rows"] == 12
+    assert noted
 
 
 @pytest.mark.asyncio
@@ -183,10 +261,10 @@ async def test_a_grant_only_token_is_bounded_to_its_grants(
     # A grant on shop: the report covers shop, and only shop.
     grants["acme"] = ["shop"]
     await H.handle_memory_owner_report(OPS.MemoryOwnerReportInput(org="acme"))
-    assert ch.calls and all(p["nss"] == ["shop"] for _, p in ch.calls)
+    assert ch.calls and all(p["ls_t0"] == "shop" for _, p in ch.calls)
     ch.calls.clear()
     await H.handle_memory_owner_report(OPS.MemoryOwnerReportInput(org="acme", namespace="shop"))
-    assert ch.calls and all(p["nss"] == ["shop"] for _, p in ch.calls)
+    assert ch.calls and all(p["ls_t0"] == "shop" for _, p in ch.calls)
 
 
 @pytest.mark.asyncio
@@ -313,4 +391,4 @@ async def test_a_delegated_wildcard_token_takes_the_member_path(
     auth = replace(_token(("*",)), creator="alice")
     monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)
     await H.handle_memory_owner_report(OPS.MemoryOwnerReportInput(org="acme"))
-    assert len(ch.calls) == 3 and all(p["nss"] == ["shop"] for _, p in ch.calls)
+    assert len(ch.calls) == 3 and all(p["ls_t0"] == "shop" for _, p in ch.calls)

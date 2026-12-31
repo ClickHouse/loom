@@ -16,9 +16,10 @@ The same files saved with other entries are a new revision while the latest one 
 still be published.
 
 A saved revision is a draft: its namespace's writers read it, and no session is served
-it. The answer of a save that wrote says when the grants name nobody who may publish
-the draft (`no_publisher`, `skills.no_publisher_of`), read after the claim is released;
-a read that fails leaves the answer without it.
+it. The answer of a save that wrote says who may publish the draft, as far as the server
+can see (`no_publisher`, `self_publish`, `publishers`, and `next` in words:
+`skill_publishers.publishing_of`), read after the claim is released; a read that fails
+leaves the answer without what it would have said.
 
 `save_files` is that write, for the files a caller sent (`handle_skill_save`) and for
 the files the server read from another namespace's skill (`skill.fork`, in
@@ -41,6 +42,7 @@ from server.core import leases
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import OverloadedError, ValidationError
+from server.core.principals import in_org, subject_in
 from server.identity.api.models_skills import (
     SkillCurrent,
     SkillEvidence,
@@ -53,8 +55,10 @@ from server.identity.api.models_skills import (
 from server.identity.app import skill_evidence
 from server.identity.app.caller_home import is_memory_home
 from server.identity.app.namespace_kinds import kind_map
-from server.identity.app.skills import asks_to_be_listed, checked, no_publisher_of, notes
-from server.identity.domain.skill_decide import EVIDENCE, names_other_evidence
+from server.identity.app.reviewers import own_token
+from server.identity.app.skill_publishers import publishing_of
+from server.identity.app.skills import asks_to_be_listed, checked, notes
+from server.identity.domain.skill_decide import EVIDENCE, draft_next, names_other_evidence
 from server.identity.domain.skill_drafts import (
     NOTE_CHARS_MAX,
     SOURCE_CHARS_MAX,
@@ -65,6 +69,7 @@ from server.identity.domain.skill_drafts import (
 from server.identity.domain.skill_format import SKILL_FILE, PackageReport, _utf8, label_fault
 from server.identity.domain.skill_state import DRAFT, SAVE, SkillState, fold
 from server.identity.store import skills as repo
+from server.observability import invocation
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -155,7 +160,7 @@ def _row(
         "files": {f.path: f.text for f in files if f.path != SKILL_FILE},
         "op_names": [op.name for op in operations],
         "contributors": contributors(
-            (auth.subject, auth.creator) if auth is not None else (),
+            (subject_in(auth, org), in_org(auth, org, auth.creator)) if auth is not None else (),
             state,
             latest.row["contributors"] if latest is not None else (),
         ),
@@ -193,6 +198,7 @@ async def save_files(
     # Lazy: server.auth.context pulls in authz, which imports the op modules, and the
     # knowledge write path imports its own plane.
     from server.auth.context import current_auth
+    from server.core.principals import process_caller
     from server.knowledge.app.writes import authorship_of
 
     auth = current_auth()
@@ -229,8 +235,8 @@ async def save_files(
         if not held:
             raise OverloadedError("another skill of this namespace is being saved; retry shortly")
         with own_write_reads():
-            held_rows = await repo.namespace_acts(org, [namespace])
-            rows = await repo.skill_acts(org, namespace, report.name)
+            held_rows = await repo.held_namespace_acts(org, namespace)
+            rows = await repo.held_skill_acts(org, namespace, report.name)
         state = fold(rows)
         latest = state.revisions.get(state.latest_revision)
         seen = functools.partial(
@@ -252,7 +258,7 @@ async def save_files(
         refusal = bound_refusal(
             report.name,
             states,
-            service_account=auth is not None and auth.is_service_account,
+            service_account=auth is not None and process_caller(auth),
         )
         if refusal is not None:
             return seen(refusals=[SkillNote(code=refusal.code, message=refusal.message)])
@@ -261,11 +267,23 @@ async def save_files(
         )
         await repo.insert_rows([row])
     # After the claim is released: the hint reads grants and keeps no writer waiting.
+    hint = await publishing_of(org, namespace, row["contributors"])
     return answer(
         written=True,
         revision=state.next_revision,
         revision_state=DRAFT,
-        no_publisher=await no_publisher_of(org, namespace, row["contributors"]),
+        no_publisher=hint.no_publisher,
+        self_publish=hint.self_publish,
+        publishers=list(hint.publishers),
+        next=draft_next(
+            namespace,
+            code=hint.no_publisher,
+            self_publish=hint.self_publish,
+            publishers=hint.publishers,
+            more=hint.more,
+            agent=invocation.call_transport() == "mcp"
+            or (auth is not None and not own_token(auth)),
+        ),
     )
 
 

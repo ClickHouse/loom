@@ -151,10 +151,37 @@ async def test_invalidate_makes_a_ui_toggle_take_effect(
 
 
 @pytest.mark.asyncio
+async def test_a_read_under_way_across_a_register_is_not_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core.ch import sequential_reads_active
+    from server.identity.app.namespace import _forget_cached_settings
+
+    stored = [True]
+    sequential: list[bool] = []  # per read: whether it read with sequential consistency
+
+    class _Client:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+            seen = {"capture_generation_io": stored[0]}
+            if not sequential:  # a register lands after the first read saw the row
+                stored[0] = False
+                _forget_cached_settings("o", "ns")
+            sequential.append(sequential_reads_active())
+            return seen
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _Client())
+    _global(monkeypatch, "all")
+    assert await capture_consent.resolve("o", "ns") == "all"
+    # The next request reads the consent the register wrote, not the value read before it,
+    # and from a replica its insert has reached.
+    assert await capture_consent.resolve("o", "ns") == "off" and sequential == [True, True]
+
+
+@pytest.mark.asyncio
 async def test_cache_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     """An unbounded map keyed on caller-supplied namespace is a memory leak."""
     monkeypatch.setattr(capture_consent, "_load", _returning(False))
-    monkeypatch.setattr(capture_consent._cache, "_maxsize", 10)
+    monkeypatch.setattr(capture_consent._cache._cache, "_maxsize", 10)
     for i in range(40):
         await capture_consent.resolve("o", f"ns{i}")
     assert len(capture_consent._cache) <= 10
@@ -182,7 +209,7 @@ def test_record_content_honours_a_namespace_opt_out(
 
     genai.set_identity(org="o", namespace="personal-alice", capture_level="off")
     span = _Span()
-    genai._Generation(span, "gpt-4o-mini").record_content(
+    genai._Attempt(span, "gpt-4o-mini").record_content(
         system="SYS", user="what did alice earn", output="REPLY"
     )
     assert "langfuse.observation.input" not in span.attrs
@@ -195,7 +222,7 @@ def test_record_content_honours_a_namespace_opt_out(
 
     genai.set_identity(org="o", namespace="personal-bob", capture_level="all")
     span2 = _Span()
-    genai._Generation(span2, "gpt-4o-mini").record_content(
+    genai._Attempt(span2, "gpt-4o-mini").record_content(
         system="SYS", user="bob's question", output="REPLY"
     )
     assert "langfuse.observation.input" in span2.attrs
@@ -278,6 +305,7 @@ def test_content_legs_need_an_explicit_opt_in(
         "inline_rerank",  # retrieved memory snippets
         "iterative_judge",  # retrieved memory excerpts
         "retrieval_judge",  # the query and the excerpts it returned
+        "answer_judge",  # a question, its answer and the answer's evidence
         "extract",  # conversation messages
         "judge_facts",
         "session_summary",  # conversation turns
@@ -352,7 +380,7 @@ def test_record_content_honours_the_tier(monkeypatch: pytest.MonkeyPatch) -> Non
     # A query-only leg records.
     with genai.llm_stage("hyde"):
         span = _Span()
-        genai._Generation(span, "m").record_content(
+        genai._Attempt(span, "m").record_content(
             system="S", user="Question: what did I say about pay", output="O"
         )
     assert "langfuse.observation.input" in span.attrs
@@ -360,7 +388,7 @@ def test_record_content_honours_the_tier(monkeypatch: pytest.MonkeyPatch) -> Non
     # A leg carrying retrieved memories does not.
     with genai.llm_stage("inline_rerank"):
         span2 = _Span()
-        genai._Generation(span2, "m").record_content(
+        genai._Attempt(span2, "m").record_content(
             system="S", user="Query: pay\n\nSnippets:\n[0] salary is 100k", output="[]"
         )
     assert "langfuse.observation.input" not in span2.attrs
@@ -396,6 +424,7 @@ async def _judge_capture_level_seen(monkeypatch: pytest.MonkeyPatch) -> list[str
             "namespace": "personal-alice",
             "query": "what is my salary",
             "excerpts": ["salary is 100k"],
+            "carried": [],
         }
     )
     return seen

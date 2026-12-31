@@ -1,0 +1,735 @@
+{
+  "description": "Not-applied vectors: every Loom SDK checks a 2xx answer against the op's row of request field to proof field (applied, in order, or null for the op's row in the SDK's own generated table; \"\" when ignored_args alone tells, entries[].f for a field of each entries item). A field is sent when the payload carries it not null, entries[].f when some entry does, and audience also when the row names audience and headers carry a non-blank X-Loom-Audience, named in any case. A sent field is not applied when the answer's ignored_args names it (the bare name of entries[].f) or its proof is absent or null. raises is null when nothing is missing; else fields are the missing names in the row's order with entries[]. dropped, stored is false for reads and acknowledged decision.review previews, and message, when given, is the error's text. A preview needs dry_run true in the request and answer with no dry_run in ignored_args. The Python and TypeScript SDKs raise OlderReplicaError, with words of its own, when expected_revision is among the fields.",
+  "vectors": [
+    {
+      "name": "a decision preview ignored the active record version",
+      "op": "decision.review",
+      "read_only": false,
+      "applied": null,
+      "payload": {
+        "action": "correct",
+        "if_version": "1152921504606846977",
+        "if_record_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "dry_run": true
+      },
+      "headers": {},
+      "answer": { "dry_run": true, "changed": false, "ignored_args": ["if_record_version"] },
+      "raises": {
+        "fields": ["if_record_version"],
+        "stored": false,
+        "message": "decision.review: this server does not support if_record_version; it answered without it"
+      }
+    },
+    {
+      "name": "a decision preview ignored the requested version",
+      "op": "decision.review",
+      "read_only": false,
+      "applied": null,
+      "payload": { "action": "correct", "if_version": "1152921504606846977", "dry_run": true },
+      "headers": {},
+      "answer": { "dry_run": true, "changed": false, "ignored_args": ["if_version"] },
+      "raises": {
+        "fields": ["if_version"],
+        "stored": false,
+        "message": "decision.review: this server does not support if_version; it answered without it"
+      }
+    },
+    {
+      "name": "a decision edit ignored the requested version",
+      "op": "decision.review",
+      "read_only": false,
+      "applied": null,
+      "payload": { "action": "correct", "if_version": "1152921504606846977" },
+      "headers": {},
+      "answer": { "changed": true, "ignored_args": ["if_version"] },
+      "raises": {
+        "fields": ["if_version"],
+        "stored": true
+      }
+    },
+    {
+      "name": "a decision answer ignored the preview flag and the version",
+      "op": "decision.review",
+      "read_only": false,
+      "applied": null,
+      "payload": { "action": "correct", "if_version": "1152921504606846977", "dry_run": true },
+      "headers": {},
+      "answer": { "dry_run": true, "changed": false, "ignored_args": ["dry_run", "if_version"] },
+      "raises": {
+        "fields": ["dry_run", "if_version"],
+        "stored": true
+      }
+    },
+    {
+      "name": "a decision answer declined the preview and ignored the version",
+      "op": "decision.review",
+      "read_only": false,
+      "applied": null,
+      "payload": { "action": "correct", "if_version": "1152921504606846977", "dry_run": true },
+      "headers": {},
+      "answer": { "dry_run": false, "changed": true, "ignored_args": ["if_version"] },
+      "raises": {
+        "fields": ["if_version"],
+        "stored": true
+      }
+    },
+    {
+      "name": "a decision answer alone cannot turn a write into a preview",
+      "op": "decision.review",
+      "read_only": false,
+      "applied": null,
+      "payload": { "action": "correct", "if_version": "1152921504606846977", "dry_run": false },
+      "headers": {},
+      "answer": { "dry_run": true, "changed": false, "ignored_args": ["if_version"] },
+      "raises": {
+        "fields": ["if_version"],
+        "stored": true
+      }
+    },
+    {
+      "name": "a string cannot acknowledge a decision preview",
+      "op": "decision.review",
+      "read_only": false,
+      "applied": null,
+      "payload": { "action": "correct", "if_version": "1152921504606846977", "dry_run": true },
+      "headers": {},
+      "answer": { "dry_run": "true", "changed": true, "ignored_args": ["if_version"] },
+      "raises": {
+        "fields": ["if_version"],
+        "stored": true
+      }
+    },
+    {
+      "name": "a decision preview honored the requested version",
+      "op": "decision.review",
+      "read_only": false,
+      "applied": null,
+      "payload": { "action": "correct", "if_version": "1152921504606846977", "dry_run": true },
+      "headers": {},
+      "answer": { "dry_run": true, "changed": false, "ignored_args": [] },
+      "raises": null
+    },
+    {
+      "name": "an ignored top-level field on a read",
+      "op": "probe.read",
+      "read_only": true,
+      "applied": { "person_email": "" },
+      "payload": { "person_email": "ada@example.com" },
+      "headers": {},
+      "answer": { "rows": [], "ignored_args": ["person_email"] },
+      "raises": {
+        "fields": ["person_email"],
+        "stored": false,
+        "message": "probe.read: this server does not support person_email; it answered without it"
+      }
+    },
+    {
+      "name": "the same read applied",
+      "op": "probe.read",
+      "read_only": true,
+      "applied": { "person_email": "" },
+      "payload": { "person_email": "ada@example.com" },
+      "headers": {},
+      "answer": { "rows": [] },
+      "raises": null
+    },
+    {
+      "name": "a field not sent but named in ignored_args",
+      "op": "probe.read",
+      "read_only": true,
+      "applied": { "person_email": "" },
+      "payload": { "status": "done" },
+      "headers": {},
+      "answer": { "rows": [], "ignored_args": ["person_email"] },
+      "raises": null
+    },
+    {
+      "name": "a null value is not sent",
+      "op": "probe.read",
+      "read_only": true,
+      "applied": { "person_email": "" },
+      "payload": { "person_email": null },
+      "headers": {},
+      "answer": { "rows": [], "ignored_args": ["person_email"] },
+      "raises": null
+    },
+    {
+      "name": "a write stored without its proof",
+      "op": "probe.write",
+      "read_only": false,
+      "applied": { "read_back": "read_back" },
+      "payload": { "offers": false, "read_back": true },
+      "headers": {},
+      "answer": { "offers": false },
+      "raises": {
+        "fields": ["read_back"],
+        "stored": true,
+        "message": "probe.write: this server does not support read_back; it stored the write without it"
+      }
+    },
+    {
+      "name": "a false value is sent",
+      "op": "probe.write",
+      "read_only": false,
+      "applied": { "read_back": "read_back" },
+      "payload": { "read_back": false },
+      "headers": {},
+      "answer": { "offers": false },
+      "raises": {
+        "fields": ["read_back"],
+        "stored": true,
+        "message": "probe.write: this server does not support read_back; it stored the write without it"
+      }
+    },
+    {
+      "name": "a null proof proves nothing",
+      "op": "probe.write",
+      "read_only": false,
+      "applied": { "read_back": "read_back" },
+      "payload": { "read_back": true },
+      "headers": {},
+      "answer": { "offers": false, "read_back": null },
+      "raises": {
+        "fields": ["read_back"],
+        "stored": true,
+        "message": "probe.write: this server does not support read_back; it stored the write without it"
+      }
+    },
+    {
+      "name": "a proof present",
+      "op": "probe.write",
+      "read_only": false,
+      "applied": { "read_back": "read_back" },
+      "payload": { "offers": false, "read_back": true },
+      "headers": {},
+      "answer": { "offers": false, "read_back": true },
+      "raises": null
+    },
+    {
+      "name": "a write stored without two fields",
+      "op": "probe.write",
+      "read_only": false,
+      "applied": { "depends_on": "", "supersedes": "" },
+      "payload": { "depends_on": ["decision:a"], "supersedes": ["decision:b"] },
+      "headers": {},
+      "answer": { "written": true, "ignored_args": ["supersedes", "depends_on"] },
+      "raises": {
+        "fields": ["depends_on", "supersedes"],
+        "stored": true,
+        "message": "probe.write: this server does not support depends_on, supersedes; it stored the write without them"
+      }
+    },
+    {
+      "name": "an ignored field and a missing proof together",
+      "op": "probe.read",
+      "read_only": true,
+      "applied": { "lines": "line_count", "delimiter": "" },
+      "payload": { "delimiter": "/", "lines": { "start": 1, "end": 2 } },
+      "headers": {},
+      "answer": { "rows": [], "ignored_args": ["delimiter"] },
+      "raises": {
+        "fields": ["lines", "delimiter"],
+        "stored": false,
+        "message": "probe.read: this server does not support lines, delimiter; it answered without them"
+      }
+    },
+    {
+      "name": "an entries field without its proof",
+      "op": "probe.bulk",
+      "read_only": false,
+      "applied": { "entries[].replaces": "replaces_linked" },
+      "payload": { "entries": [{ "source_uri": "a" }, { "source_uri": "b", "replaces": "c" }] },
+      "headers": {},
+      "answer": { "written": [] },
+      "raises": {
+        "fields": ["replaces"],
+        "stored": true,
+        "message": "probe.bulk: this server does not support replaces; it stored the write without it"
+      }
+    },
+    {
+      "name": "an entries field with its proof",
+      "op": "probe.bulk",
+      "read_only": false,
+      "applied": { "entries[].replaces": "replaces_linked" },
+      "payload": { "entries": [{ "source_uri": "b", "replaces": "c" }] },
+      "headers": {},
+      "answer": { "written": [], "replaces_linked": 1 },
+      "raises": null
+    },
+    {
+      "name": "an entries field named by its bare name",
+      "op": "probe.bulk",
+      "read_only": false,
+      "applied": { "entries[].replaces": "replaces_linked" },
+      "payload": { "entries": [{ "source_uri": "b", "replaces": "c" }] },
+      "headers": {},
+      "answer": { "written": [], "replaces_linked": 1, "ignored_args": ["replaces"] },
+      "raises": {
+        "fields": ["replaces"],
+        "stored": true,
+        "message": "probe.bulk: this server does not support replaces; it stored the write without it"
+      }
+    },
+    {
+      "name": "an entries field carried by no entry",
+      "op": "probe.bulk",
+      "read_only": false,
+      "applied": { "entries[].replaces": "replaces_linked" },
+      "payload": { "entries": [{ "source_uri": "a" }, { "source_uri": "b", "replaces": null }] },
+      "headers": {},
+      "answer": { "written": [] },
+      "raises": null
+    },
+    {
+      "name": "audience in the body with no echo",
+      "op": "probe.read",
+      "read_only": true,
+      "applied": { "audience": "audience" },
+      "payload": { "query": "q", "audience": ["group:g1"] },
+      "headers": {},
+      "answer": { "results": [] },
+      "raises": {
+        "fields": ["audience"],
+        "stored": false,
+        "message": "probe.read: this server does not support audience; it answered without it"
+      }
+    },
+    {
+      "name": "audience in the body with its echo",
+      "op": "probe.read",
+      "read_only": true,
+      "applied": { "audience": "audience" },
+      "payload": { "query": "q", "audience": ["group:g1"] },
+      "headers": {},
+      "answer": { "results": [], "audience": ["group:g1"] },
+      "raises": null
+    },
+    {
+      "name": "the audience header in mixed case with no echo",
+      "op": "probe.read",
+      "read_only": true,
+      "applied": { "audience": "audience" },
+      "payload": { "query": "q" },
+      "headers": { "x-LOOM-audience": "group:g1" },
+      "answer": { "results": [] },
+      "raises": {
+        "fields": ["audience"],
+        "stored": false,
+        "message": "probe.read: this server does not support audience; it answered without it"
+      }
+    },
+    {
+      "name": "the audience header with its echo",
+      "op": "probe.read",
+      "read_only": true,
+      "applied": { "audience": "audience" },
+      "payload": { "query": "q" },
+      "headers": { "X-Loom-Audience": "group:g1" },
+      "answer": { "results": [], "audience": ["group:g1"] },
+      "raises": null
+    },
+    {
+      "name": "a blank audience header",
+      "op": "probe.read",
+      "read_only": true,
+      "applied": { "audience": "audience" },
+      "payload": { "query": "q" },
+      "headers": { "X-Loom-Audience": "  " },
+      "answer": { "results": [] },
+      "raises": null
+    },
+    {
+      "name": "an audience sent to an op whose row does not name it",
+      "op": "probe.read",
+      "read_only": true,
+      "applied": { "since": "" },
+      "payload": { "query": "q", "audience": "group:g1" },
+      "headers": { "X-Loom-Audience": "group:g1" },
+      "answer": { "results": [] },
+      "raises": null
+    },
+    {
+      "name": "an op with no row",
+      "op": "probe.read",
+      "read_only": true,
+      "applied": {},
+      "payload": { "person_email": "ada@example.com" },
+      "headers": { "X-Loom-Audience": "group:g1" },
+      "answer": { "rows": [], "ignored_args": ["person_email"] },
+      "raises": null
+    },
+    {
+      "name": "expected_revision without its outcome",
+      "op": "probe.write",
+      "read_only": false,
+      "applied": { "expected_revision": "outcome" },
+      "payload": { "source_uri": "a", "expected_revision": 6 },
+      "headers": {},
+      "answer": { "deleted": true },
+      "raises": { "fields": ["expected_revision"], "stored": true }
+    },
+    {
+      "name": "a memory.get whose type read failed answers entity_types null",
+      "op": "memory.get",
+      "read_only": true,
+      "applied": { "include_embedding_models": "", "with_entity_types": "" },
+      "payload": { "memory_key": "k", "with_entity_types": true },
+      "headers": {},
+      "answer": { "found": true, "entities": ["acme"], "entity_types": null },
+      "raises": null
+    },
+    {
+      "name": "a memory.get that ignored with_entity_types",
+      "op": "memory.get",
+      "read_only": true,
+      "applied": { "include_embedding_models": "", "with_entity_types": "" },
+      "payload": { "memory_key": "k", "with_entity_types": true },
+      "headers": {},
+      "answer": { "found": true, "entities": ["acme"], "ignored_args": ["with_entity_types"] },
+      "raises": {
+        "fields": ["with_entity_types"],
+        "stored": false,
+        "message": "memory.get: this server does not support with_entity_types; it answered without it"
+      }
+    },
+    {
+      "name": "a memory.set that ignored entity_types",
+      "op": "memory.set",
+      "read_only": false,
+      "applied": { "entity_types": "" },
+      "payload": { "memory_key": "k", "value": "v", "entities": ["acme"], "entity_types": { "acme": "account" } },
+      "headers": {},
+      "answer": { "version": 1, "ignored_args": ["entity_types"] },
+      "raises": {
+        "fields": ["entity_types"],
+        "stored": true,
+        "message": "memory.set: this server does not support entity_types; it stored the write without it"
+      }
+    },
+    {
+      "name": "a memory.bulk_set whose entity_types resolved none",
+      "op": "memory.bulk_set",
+      "read_only": false,
+      "applied": { "entries[].entity_types": "types_resolved" },
+      "payload": {
+        "entries": [{ "memory_key": "k", "value": "v", "entities": ["acme"], "entity_types": { "acme": "acount" } }]
+      },
+      "headers": {},
+      "answer": { "written": [], "types_resolved": 0 },
+      "raises": null
+    },
+    {
+      "name": "a memory.bulk_set answered without types_resolved",
+      "op": "memory.bulk_set",
+      "read_only": false,
+      "applied": { "entries[].entity_types": "types_resolved" },
+      "payload": {
+        "entries": [{ "memory_key": "k", "value": "v", "entities": ["acme"], "entity_types": { "acme": "account" } }]
+      },
+      "headers": {},
+      "answer": { "written": [] },
+      "raises": {
+        "fields": ["entity_types"],
+        "stored": true,
+        "message": "memory.bulk_set: this server does not support entity_types; it stored the write without it"
+      }
+    },
+    {
+      "name": "a memory.get_by_id whose type read failed answers entity_types null",
+      "op": "memory.get_by_id",
+      "read_only": true,
+      "applied": { "with_entity_types": "" },
+      "payload": { "memory_id": "m1", "with_entity_types": true },
+      "headers": {},
+      "answer": { "found": true, "entities": ["acme"], "entity_types": null },
+      "raises": null
+    },
+    {
+      "name": "a memory.get_by_id that ignored with_entity_types",
+      "op": "memory.get_by_id",
+      "read_only": true,
+      "applied": { "with_entity_types": "" },
+      "payload": { "memory_id": "m1", "with_entity_types": true },
+      "headers": {},
+      "answer": { "found": true, "entities": ["acme"], "ignored_args": ["with_entity_types"] },
+      "raises": {
+        "fields": ["with_entity_types"],
+        "stored": false,
+        "message": "memory.get_by_id: this server does not support with_entity_types; it answered without it"
+      }
+    },
+    {
+      "name": "a memory.update that ignored entity_types",
+      "op": "memory.update",
+      "read_only": false,
+      "applied": { "entity_types": "" },
+      "payload": { "memory_key": "k", "value": "v2", "entity_types": { "acme": "account" } },
+      "headers": {},
+      "answer": { "updated": true, "version": 2, "ignored_args": ["entity_types"] },
+      "raises": {
+        "fields": ["entity_types"],
+        "stored": true,
+        "message": "memory.update: this server does not support entity_types; it stored the write without it"
+      }
+    },
+    {
+      "name": "a memory.update_by_id that ignored entity_types",
+      "op": "memory.update_by_id",
+      "read_only": false,
+      "applied": { "entity_types": "" },
+      "payload": { "memory_id": "m1", "value": "v2", "entity_types": { "acme": "account" } },
+      "headers": {},
+      "answer": { "updated": true, "version": 2, "ignored_args": ["entity_types"] },
+      "raises": {
+        "fields": ["entity_types"],
+        "stored": true,
+        "message": "memory.update_by_id: this server does not support entity_types; it stored the write without it"
+      }
+    },
+    {
+      "name": "a memory.pin that ignored entity_types",
+      "op": "memory.pin",
+      "read_only": false,
+      "applied": { "entity_types": "" },
+      "payload": { "memory_key": "k", "value": "v", "entities": ["acme"], "entity_types": { "acme": "account" } },
+      "headers": {},
+      "answer": { "version": 1, "ignored_args": ["entity_types"] },
+      "raises": {
+        "fields": ["entity_types"],
+        "stored": true,
+        "message": "memory.pin: this server does not support entity_types; it stored the write without it"
+      }
+    },
+    {
+      "name": "a field of a stable op that the server names",
+      "op": "search.query",
+      "read_only": true,
+      "applied": null,
+      "payload": { "query": "x", "snippet_chars": 80 },
+      "headers": {},
+      "answer": { "knowledge": [], "ignored_args": ["snippet_chars"] },
+      "raises": {
+        "fields": ["snippet_chars"],
+        "stored": false,
+        "message": "search.query: this server does not support snippet_chars; it answered without it"
+      }
+    },
+    {
+      "name": "a null field of a stable op",
+      "op": "search.query",
+      "read_only": true,
+      "applied": null,
+      "payload": { "query": "x", "snippet_chars": null },
+      "headers": {},
+      "answer": { "knowledge": [], "ignored_args": ["snippet_chars"] },
+      "raises": null
+    },
+    {
+      "name": "a name a stable op does not have",
+      "op": "search.query",
+      "read_only": true,
+      "applied": null,
+      "payload": { "query": "x", "phrase": "y" },
+      "headers": {},
+      "answer": { "knowledge": [], "ignored_args": ["phrase"] },
+      "raises": null
+    },
+    {
+      "name": "a field outside the row of an op with no contract",
+      "op": "memory.list",
+      "read_only": true,
+      "applied": null,
+      "payload": { "pinned_only": true },
+      "headers": {},
+      "answer": { "entries": [], "ignored_args": ["pinned_only"] },
+      "raises": null
+    },
+    {
+      "name": "a field of a stable op that changes only when the answer returns",
+      "op": "memory.set",
+      "read_only": false,
+      "applied": null,
+      "payload": { "memory_key": "seat", "value": "aisle", "wait_for_verdict": true },
+      "headers": {},
+      "answer": { "memory_id": "m1", "version": 1, "ignored_args": ["wait_for_verdict"] },
+      "raises": null
+    },
+    {
+      "name": "a field of a stable op a server of this release names for the caller's role",
+      "op": "knowledge.catalog",
+      "read_only": true,
+      "applied": null,
+      "payload": { "lint": true },
+      "headers": {},
+      "answer": { "sources": [], "ignored_args": ["lint"] },
+      "raises": null
+    },
+    {
+      "name": "a context.pack whose kept count failed or was cut",
+      "op": "context.pack",
+      "read_only": true,
+      "applied": null,
+      "payload": { "query": "deploy", "kept_count": true },
+      "headers": {},
+      "answer": { "sections": {} },
+      "raises": null
+    },
+    {
+      "name": "a context.pack that ignored kept_count",
+      "op": "context.pack",
+      "read_only": true,
+      "applied": null,
+      "payload": { "query": "deploy", "kept_count": true },
+      "headers": {},
+      "answer": { "sections": {}, "ignored_args": ["kept_count"] },
+      "raises": {
+        "fields": ["kept_count"],
+        "stored": false,
+        "message": "context.pack: this server does not support kept_count; it answered without it"
+      }
+    },
+    {
+      "name": "a memory.list that ignored kept_only",
+      "op": "memory.list",
+      "read_only": true,
+      "applied": null,
+      "payload": { "kept_only": true },
+      "headers": {},
+      "answer": { "entries": [], "ignored_args": ["kept_only"] },
+      "raises": {
+        "fields": ["kept_only"],
+        "stored": false,
+        "message": "memory.list: this server does not support kept_only; it answered without it"
+      }
+    },
+    {
+      "name": "a memory.search that ignored entity_type",
+      "op": "memory.search",
+      "read_only": true,
+      "applied": { "entity_type": "", "since": "" },
+      "payload": { "query": "renewal", "entity_type": "account" },
+      "headers": {},
+      "answer": { "results": [], "ignored_args": ["entity_type"] },
+      "raises": {
+        "fields": ["entity_type"],
+        "stored": false,
+        "message": "memory.search: this server does not support entity_type; it answered without it"
+      }
+    },
+    {
+      "name": "the same memory.search with entity_type applied",
+      "op": "memory.search",
+      "read_only": true,
+      "applied": { "entity_type": "", "since": "" },
+      "payload": { "query": "renewal", "entity_type": "account" },
+      "headers": {},
+      "answer": { "results": [], "type_check": { "ranked_only": [], "skipped": [], "partial": false } },
+      "raises": null
+    },
+    {
+      "name": "a search.query that ignored entity_type",
+      "op": "search.query",
+      "read_only": true,
+      "applied": { "entity_type": "", "kinds": "" },
+      "payload": { "query": "renewal", "entity_type": "account" },
+      "headers": {},
+      "answer": { "memory": { "results": [] }, "ignored_args": ["entity_type"] },
+      "raises": {
+        "fields": ["entity_type"],
+        "stored": false,
+        "message": "search.query: this server does not support entity_type; it answered without it"
+      }
+    },
+    {
+      "name": "a namespace.register_ontology that ignored if_match_inherited_sha256",
+      "op": "namespace.register_ontology",
+      "read_only": false,
+      "applied": {
+        "code_refs": "",
+        "if_match_inherited_sha256": "",
+        "if_match_sha256": "",
+        "parent_type": "",
+        "transitive": "",
+        "usage_notes": "",
+        "audience": "audience"
+      },
+      "payload": {
+        "kind": "entity_type",
+        "name": "invoice",
+        "description": "A bill.",
+        "if_match_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "if_match_inherited_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "headers": {},
+      "answer": { "written": true, "ignored_args": ["if_match_inherited_sha256"] },
+      "raises": {
+        "fields": ["if_match_inherited_sha256"],
+        "stored": true,
+        "message": "namespace.register_ontology: this server does not support if_match_inherited_sha256; it stored the write without it"
+      }
+    },
+    {
+      "name": "the same namespace.register_ontology with if_match_inherited_sha256 applied",
+      "op": "namespace.register_ontology",
+      "read_only": false,
+      "applied": {
+        "code_refs": "",
+        "if_match_inherited_sha256": "",
+        "if_match_sha256": "",
+        "parent_type": "",
+        "transitive": "",
+        "usage_notes": "",
+        "audience": "audience"
+      },
+      "payload": {
+        "kind": "entity_type",
+        "name": "invoice",
+        "description": "A bill.",
+        "if_match_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "if_match_inherited_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "headers": {},
+      "answer": { "written": true },
+      "raises": null
+    },
+    {
+      "name": "a namespace.set_inherited_ontology that ignored if_match_inherited_sha256 absent",
+      "op": "namespace.set_inherited_ontology",
+      "read_only": false,
+      "applied": { "if_match_inherited_sha256": "", "audience": "audience" },
+      "payload": { "kind": "entity_type", "name": "invoice", "action": "hide", "if_match_inherited_sha256": "absent" },
+      "headers": {},
+      "answer": { "written": true, "ignored_args": ["if_match_inherited_sha256"] },
+      "raises": {
+        "fields": ["if_match_inherited_sha256"],
+        "stored": true,
+        "message": "namespace.set_inherited_ontology: this server does not support if_match_inherited_sha256; it stored the write without it"
+      }
+    },
+    {
+      "name": "an org.register_ontology under an audience answered with no echo",
+      "op": "org.register_ontology",
+      "read_only": false,
+      "applied": { "audience": "audience" },
+      "payload": { "kind": "entity_type", "name": "invoice" },
+      "headers": { "X-Loom-Audience": "group:g1" },
+      "answer": { "written": true },
+      "raises": {
+        "fields": ["audience"],
+        "stored": true,
+        "message": "org.register_ontology: this server does not support audience; it stored the write without it"
+      }
+    },
+    {
+      "name": "an org.set_inherited_ontology under an audience answered with its echo",
+      "op": "org.set_inherited_ontology",
+      "read_only": false,
+      "applied": { "audience": "audience" },
+      "payload": { "kind": "relation_verb", "name": "blocks", "action": "hide" },
+      "headers": { "X-Loom-Audience": "group:g1" },
+      "answer": { "written": true, "audience": ["group:g1"] },
+      "raises": null
+    }
+  ]
+}

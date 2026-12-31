@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -37,7 +36,7 @@ from server.code.app.candidates import (
 )
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.index.epistemic import scip_coverage_from_rows
-from server.code.store.index import SYMBOL_NOISE_PATH_RE, prefer_scip_edges
+from server.code.store.index import is_noise_path, prefer_scip_edges
 from server.observability import degradations
 from server.settings import settings
 
@@ -50,7 +49,6 @@ PER_FILE = 2
 # rows per keyed read; a read that fills it is a hub and the block says so
 READ_CAP = 500
 TIER_RANK = {"scip": 0, "treesitter": 1, "candidate": 2, "mention": 3}
-_NOISE = re.compile(SYMBOL_NOISE_PATH_RE)
 # A type has no `calls` edges into it: its uses are the lines that name it,
 # read the way the `uses: true` list is (the chunk index, definition spans dropped)
 # and served as `tier: mention` — a lower bound by construction. A Swift extension is
@@ -108,7 +106,7 @@ def _site(path: str, line: int, caller: str, tier: str, confidence: float) -> di
 def _order(s: dict[str, Any]) -> tuple[int, int, float, str, int]:
     return (
         TIER_RANK.get(str(s["tier"]), 3),
-        1 if _NOISE.search(str(s["path"])) else 0,
+        1 if is_noise_path(str(s["path"])) else 0,
         -float(s["confidence"]),
         str(s["path"]),
         int(s["line"]),
@@ -300,7 +298,7 @@ async def uses_brief(
     their limit, and skips the stats gate, whose fan-in counts other paths: a read
     capped among the production sites is the hub."""
     from server.code.app import fan_in as code_fan_in
-    from server.code.app.symbol.coverage import _marked_stale
+    from server.code.app.symbol.coverage import _marked_stale, repair_gap
     from server.code.app.symbol.resolve import walk_ids
 
     # every id a walk from the row seeds: a joined row's both tiers (`tier_ids`)
@@ -328,7 +326,7 @@ async def uses_brief(
         return mention_block(lines, truncated=truncated), stats
     names = bare_names(rows)
     try:
-        edges, misses, marked = await asyncio.gather(
+        edges, misses, marked, gap = await asyncio.gather(
             repo.edges_for_symbols(
                 org, ns, ids, direction="callers", limit=READ_CAP, production_only=production_only
             ),
@@ -338,6 +336,7 @@ async def uses_brief(
             if names
             else _none(),
             _marked_stale(repo, org, ns),
+            repair_gap(repo, org, ns),
         )
     except Exception as e:  # noqa: BLE001 — additive, never fatal
         degradations.partial("code_index", "uses_leg_dropped", e)
@@ -346,7 +345,7 @@ async def uses_brief(
     if len(edges) >= READ_CAP or len(misses) >= READ_CAP:
         return hub_block(_count_floor(edges, misses, rows)), stats
     floor = float(settings.code_callers_candidate_min_confidence)
-    return build_block(edges, misses, rows, floor=floor, stale=bool(marked)), stats
+    return build_block(edges, misses, rows, floor=floor, stale=bool(marked or gap)), stats
 
 
 async def _none() -> list[dict[str, Any]]:

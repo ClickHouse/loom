@@ -1,10 +1,11 @@
 """A code namespace being erased, on best effort (`server.code.app.index.erasing`).
 
 The purge refuses, retryably, while work begun before the erasure was recorded may still
-write the namespace, and succeeds once it has ended; a pass that starts after the record
-skips the namespace; a refusal on a worker's pass ends at that pass's deadline even when
-the worker never reports again. CH-free: the ledger, the leases and the worker-status
-rows are fakes, and the purge runs in the scopes its saga binds."""
+write the namespace, and succeeds once it has ended, and a worker held for an LLM holds
+none; a pass that starts after the record skips the namespace; a refusal on a worker's
+pass ends at that pass's deadline even when the worker never reports again. CH-free: the
+ledger, the leases and the worker-status rows are fakes, and the purge runs in the scopes
+its saga binds."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from server.code.app import paths_ingest
 from server.code.app.index import erasing
 from server.code.app.index import ingest_pass as w
 from server.code.app.index import pass_budget as ingest_budget
@@ -31,11 +33,13 @@ BEING_ERASED, HOLDER = erasing.being_erased, erasing._holder
 
 
 class _World:
-    """The code index of `indexed`, the leases held, and the workers' newest rows."""
+    """The code index of `indexed`, the staged shipments of `shipped`, the leases held,
+    and the workers' newest rows."""
 
     def __init__(self, recorded: datetime) -> None:
         self.recorded = recorded
         self.indexed = ["code-a"]
+        self.shipped: list[str] = []
         self.held: set[str] = set()
         self.rows: list[dict[str, Any]] = []
         self.purged: list[Any] = []
@@ -56,8 +60,11 @@ class _World:
         )
 
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-        assert "code_index_state" in sql
-        return [{"namespace": ns} for ns in self.indexed if ns in params["ns"]]
+        assert "code_index_state" in sql and "code_paths_batches" in sql
+        asked = params["ns"]
+        return [{"namespace": ns, "held": "state"} for ns in self.indexed if ns in asked] + [
+            {"namespace": ns, "held": "batch"} for ns in self.shipped if ns in asked
+        ]
 
 
 @pytest.fixture
@@ -69,6 +76,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def has_live_holder(name: str, **_: Any) -> bool:
         return name in world.held
+
+    async def any_live(names: list[str], **_: Any) -> str | None:
+        return next((n for n in names if n in world.held), None)
 
     async def latest_rows(**kw: Any) -> list[dict[str, Any]]:
         if world.unreadable:
@@ -85,6 +95,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return 7
 
     monkeypatch.setattr(leases, "has_live_holder", has_live_holder)
+    monkeypatch.setattr(leases, "any_live", any_live)
     monkeypatch.setattr(status_store, "latest_rows", latest_rows)
     monkeypatch.setattr(registry, "enabled_workers", enabled_workers)
     monkeypatch.setattr(registry, "enabled_worker_names", lambda: list(world.enabled))
@@ -152,7 +163,10 @@ async def test_a_hold_lasts_a_deadline_past_the_recorded_second(
 
 @pytest.mark.parametrize(
     ("lease", "says"),
-    [("scip_entry:o/code-a", "entry lock"), ("code_refresh:o/code-a", "code.refresh")],
+    [
+        ("scip_entry:o/code-a", "entry lock"),
+        ("code_refresh:o/code-a", "the refresh lease of 'code-a' is held"),
+    ],
 )
 async def test_a_lease_on_the_namespace_refuses_the_purge(
     world: _World, lease: str, says: str
@@ -162,6 +176,44 @@ async def test_a_lease_on_the_namespace_refuses_the_purge(
     with pytest.raises(OverloadedError, match=says):
         await _purge(world, ["code-b", "code-a"])
     world.held.clear()
+    assert await _purge(world, ["code-b", "code-a"]) == 7
+
+
+async def test_a_shipment_being_started_refuses_the_purge_of_a_namespace_with_no_row(
+    world: _World,
+) -> None:
+    """An entry's first shipment starts in a namespace that holds no index-state row and
+    no batch yet, so the start lease is looked for on every namespace asked."""
+    world.indexed = []
+    world.held.add(paths_ingest.start_lease_name("o", "code-a"))
+    with pytest.raises(OverloadedError) as refused:
+        await _purge(world, ["code-b", "code-a"])
+    assert "a shipment upload is starting a batch of 'code-a'" in refused.value.message
+    assert "repeat it" in refused.value.message and world.purged == []
+    world.held.clear()
+    assert await _purge(world, ["code-b", "code-a"]) == 7
+
+
+async def test_a_staged_batch_holds_the_purge_while_a_part_begun_before_it_may_land(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A part upload that passed its check under its lease before the erasure was
+    recorded may insert until that lease ends. The purge of a namespace that holds a
+    batch waits that long, and the ledger's clock margin, past the recorded second. No
+    worker pass writes a namespace that holds only a batch."""
+    second = world.recorded = world.recorded.replace(microsecond=0)
+    world.indexed, world.shipped = [], ["code-a"]
+    world.ingest_row(second - timedelta(seconds=200))  # a pass begun before the erasure
+    bound = 1 + paths_ingest.PART_LEASE_TTL_S + ledger_reads.LEDGER_CLOCK_MARGIN_S
+    assert bound == 121
+    monkeypatch.setattr(erasing, "_now", lambda: second + timedelta(seconds=bound - 0.5))
+    with pytest.raises(OverloadedError) as refused:
+        await _purge(world, ["code-b", "code-a"])
+    assert refused.value.message.startswith(
+        "a shipment upload that began before the erasure may still be writing 'code-a'; "
+    )
+    assert world.purged == []
+    monkeypatch.setattr(erasing, "_now", lambda: second + timedelta(seconds=bound))
     assert await _purge(world, ["code-b", "code-a"]) == 7
 
 
@@ -195,6 +247,36 @@ async def test_an_enabled_worker_with_no_finished_row_holds_the_purge_to_its_dea
         await _purge(world)
     world.recorded = datetime.now(UTC) - timedelta(seconds=920)  # its deadline is past
     assert await _purge(world) == 7
+
+
+@pytest.mark.parametrize("last_row", [None, "failed"])
+@pytest.mark.parametrize("provider", ["openai", "none"])
+async def test_a_worker_held_for_an_llm_holds_no_purge(
+    world: _World, monkeypatch: pytest.MonkeyPatch, last_row: str | None, provider: str
+) -> None:
+    """`code_summary` enabled under LOOM_LLM_PROVIDER=none waits for an LLM and starts no
+    pass, so neither a missing row nor an old failed one, whose retry would be due at
+    once, holds the purge; with an LLM both do, to the pass deadline."""
+    monkeypatch.setattr(settings, "llm_provider", provider)
+    monkeypatch.setattr(settings, "llm_model", "gpt-6-luna" if provider == "openai" else "")
+    world.enabled = ["code_ingest", "code_summary"]
+    world.ingest_row(world.recorded + timedelta(seconds=20))  # no ingest pass in flight
+    if last_row is not None:
+        world.rows.append(
+            {
+                "worker": "code_summary",
+                "pass_finished": (world.recorded - timedelta(seconds=200)).isoformat(),
+                "status": last_row,
+                "trigger": "interval",
+                "interval_s": float(7 * 24 * 3600),
+                "deadline_s": 900.0,
+            }
+        )
+    if provider == "none":
+        assert await _purge(world) == 7
+    else:
+        with pytest.raises(OverloadedError, match="code_summary pass that began before"):
+            await _purge(world)
 
 
 @pytest.mark.parametrize("manual_row", [False, True])
@@ -343,12 +425,97 @@ async def test_lite_does_not_wait_on_a_switched_off_tier(
     monkeypatch.setattr(settings, "storage", storage)
     monkeypatch.setattr(erasing, "_now", lambda: world.recorded + timedelta(seconds=60))
     world.ingest_row(world.recorded + timedelta(seconds=20))
-    _py_delta_row(world, world.recorded - timedelta(days=3))  # written before its switch went off
+    _py_delta_row(world, world.recorded - timedelta(seconds=700))  # its next pass is due
     if storage == "chdb":
         assert await _purge(world) == 7
     else:
         with pytest.raises(OverloadedError, match="code_scip_py_delta pass that began before"):
             await _purge(world)
+
+
+@pytest.mark.parametrize("storage", ["chdb", "clickhouse"])
+async def test_a_stale_row_holds_the_purge_only_where_a_remote_restart_cannot_be_ruled_out(
+    world: _World, monkeypatch: pytest.MonkeyPatch, storage: str
+) -> None:
+    """A worker that was alive would have started the pass due after its newest row and
+    written a row by that pass's deadline. A row older than that, with nothing newer, is a
+    worker whose supervisor stopped. Where nothing runs outside this process that worker
+    holds the purge for no longer than its own pass could have run; where a workers pod may
+    run it, the row cannot rule out a restart there, so it keeps the hold to its deadline."""
+    monkeypatch.setattr(settings, "storage", storage)
+    monkeypatch.setattr(erasing, "_now", lambda: world.recorded + timedelta(seconds=60))
+    world.ingest_row(world.recorded + timedelta(seconds=20))
+    _py_delta_row(world, world.recorded - timedelta(days=3))
+    if storage == "chdb":
+        assert await _purge(world) == 7
+    else:
+        # A pod this process cannot see may have restarted and be mid the first pass that
+        # will replace the row: the hold lasts that pass's deadline, no longer.
+        with pytest.raises(OverloadedError, match="code_scip_py_delta pass that began before"):
+            await _purge(world)
+        monkeypatch.setattr(erasing, "_now", lambda: world.recorded + timedelta(seconds=12_610))
+        assert await _purge(world) == 7  # that deadline is past
+        monkeypatch.setattr(erasing, "_now", lambda: world.recorded + timedelta(seconds=60))
+    world.rows.pop()
+    _py_delta_row(world, world.recorded - timedelta(seconds=700))  # due 100 s ago: in flight
+    monkeypatch.setattr(settings, "storage", "clickhouse")  # a pod may run it: a pass in flight
+    with pytest.raises(OverloadedError, match="code_scip_py_delta pass that began before"):
+        await _purge(world)
+
+
+def _recovery_row(world: _World, finished: datetime, **kw: Any) -> None:
+    world.rows.append(
+        {
+            "worker": "code_embed_recovery",
+            "pass_finished": finished.isoformat(),
+            "status": "idle",
+            "trigger": "interval",
+            "interval_s": 30.0,
+            "deadline_s": 120.0,
+            **kw,
+        }
+    )
+
+
+async def test_a_pass_started_after_the_idle_wait_holds_the_purge_while_it_runs(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After an idle pass the supervisor sleeps the idle interval (120 s), not the interval
+    (30 s): the pass that follows an idle row at t=0 starts at t=120 and runs to t=240, so
+    an erasure recorded at t=180 is held by it, and one recorded past the longest wait plus
+    the deadline plus an interval (t=270) is not. The bound reads the worker's own spec."""
+    monkeypatch.setattr(erasing, "_now", lambda: world.recorded + timedelta(seconds=60))
+    world.ingest_row(world.recorded + timedelta(seconds=20))
+    _recovery_row(world, world.recorded - timedelta(seconds=180))
+    with pytest.raises(OverloadedError, match="code_embed_recovery pass that began before"):
+        await _purge(world)
+    world.rows.pop()
+    _recovery_row(world, world.recorded - timedelta(seconds=260))
+    with pytest.raises(OverloadedError, match="code_embed_recovery pass that began before"):
+        await _purge(world)
+    world.rows.pop()
+    _recovery_row(world, world.recorded - timedelta(seconds=300))  # stopped here: nothing in
+    # flight here — but a pod this process cannot see may have restarted and be mid the
+    # first pass that will replace the row, so the hold lasts that pass's deadline, 120 s.
+    with pytest.raises(OverloadedError, match="code_embed_recovery pass that began before"):
+        await _purge(world)
+    monkeypatch.setattr(erasing, "_now", lambda: world.recorded + timedelta(seconds=130))
+    assert await _purge(world) == 7  # that deadline is past
+
+
+async def test_a_failed_pass_backoff_longer_than_the_interval_holds_the_purge(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed pass waits the retry backoff, up to `worker_backoff_cap_s`, which can exceed
+    the worker's interval: the retry then starts later than an interval after the row."""
+    monkeypatch.setattr(erasing, "_now", lambda: world.recorded + timedelta(seconds=60))
+    monkeypatch.setattr(settings, "worker_backoff_cap_s", 300.0)
+    monkeypatch.setattr(settings, "code_embed_recovery_idle_interval_seconds", 5)
+    world.ingest_row(world.recorded + timedelta(seconds=20))
+    # Its retry starts at t=300 and runs to t=420; recorded at t=330 it is in flight.
+    _recovery_row(world, world.recorded - timedelta(seconds=330), status="error")
+    with pytest.raises(OverloadedError, match="code_embed_recovery pass that began before"):
+        await _purge(world)
 
 
 async def test_lite_still_waits_on_a_code_worker_it_runs(
@@ -360,3 +527,56 @@ async def test_lite_still_waits_on_a_code_worker_it_runs(
     _py_delta_row(world, world.recorded - timedelta(seconds=700))
     with pytest.raises(OverloadedError, match="code_scip_py_delta pass that began before"):
         await _purge(world)
+
+
+async def test_a_restart_with_an_old_row_holds_the_purge_to_its_deadline(
+    world: _World,
+) -> None:
+    """The reported restart: the supervisor restarted seconds ago and its first pass is
+    active; the row that pass will replace is three days old. That row is past the stopped
+    bound — it only proves the process that wrote it is gone — so a worker enabled again
+    now reads as a possible first start, and the purge waits its deadline as for a first
+    start with no row at all."""
+    world.enabled = ["code_ingest", "code_embed_recovery"]
+    world.ingest_row(world.recorded + timedelta(seconds=20))  # a supervisor reports
+    _recovery_row(world, world.recorded - timedelta(days=3))  # the row the restart left
+    with pytest.raises(OverloadedError, match="code_embed_recovery pass that began before"):
+        await _purge(world)
+    world.recorded = datetime.now(UTC) - timedelta(seconds=920)  # that pass's deadline is past
+    assert await _purge(world) == 7
+
+
+async def test_a_first_start_with_no_row_holds_the_purge_as_before(
+    world: _World,
+) -> None:
+    """The first start with no row is unchanged by the restart case: an enabled worker a
+    supervisor reports on, with no row yet, holds the purge for its deadline and releases
+    once that deadline is past."""
+    world.enabled = ["code_ingest", "code_summary"]  # code_summary: no row yet
+    world.ingest_row(world.recorded + timedelta(seconds=20))
+    with pytest.raises(OverloadedError, match="code_summary pass that began before"):
+        await _purge(world)
+    world.recorded = datetime.now(UTC) - timedelta(seconds=920)  # its deadline is past
+    assert await _purge(world) == 7
+
+
+async def test_a_split_deployment_holds_the_purge_on_a_remote_workers_restart(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The split configuration: only `code_ingest` is enabled in this process and only the
+    workers pod enables `code_embed_recovery`. The pod's switches are invisible here, so a
+    three-day-old recovery row cannot rule out a restart there: the recovery pass may
+    already have selected the namespace before the erasure was recorded. The row keeps the
+    deadline hold as if the worker were enabled here; a deployment that runs every worker
+    in this process can rule the remote restart out and releases."""
+    monkeypatch.setattr(settings, "storage", "clickhouse")  # a server: a pod runs more
+    world.enabled = ["code_ingest"]  # the caller's switches; the pod's are not visible
+    world.ingest_row(world.recorded + timedelta(seconds=20))
+    _recovery_row(world, world.recorded - timedelta(days=3))  # the row a restart left
+    with pytest.raises(OverloadedError, match="code_embed_recovery pass that began before"):
+        await _purge(world)
+    world.recorded = datetime.now(UTC) - timedelta(seconds=130)  # that pass's deadline is past
+    assert await _purge(world) == 7
+    monkeypatch.setattr(settings, "storage", "chdb")  # nothing runs outside this process
+    world.recorded = datetime.now(UTC) - timedelta(seconds=30)
+    assert await _purge(world) == 7

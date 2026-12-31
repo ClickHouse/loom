@@ -261,7 +261,9 @@ def test_prompt_pack_texts_name_what_the_search_starts_a_pick_with():
             patch.object(deadline.Budget, "left_ms", lambda self: left_ms),
         ):
             plan = ("builtin:pick", 1, 0, object())
-            asyncio.run(rerank._rerank_stage(plan, "q", units, {}, CodeSearchResult(budget=budget)))
+            asyncio.run(
+                rerank._rerank_stage(plan, "q", units, {}, CodeSearchResult(budget=budget), org="o")
+            )
         return budget.cut
 
     assert cut_with(floor - 1) == ["rerank skipped"] and started == []
@@ -381,8 +383,10 @@ def test_prompt_pack_typed_fixtures_match_the_server_wire_contract():
         response.model_validate(wire["empty_responses"][op])
     CodeSearchOutput.model_validate(wire["responses"]["code.search"])
 
+    assert not CodeSymbolInput.model_validate(wire["requests"]["code.symbol"]).include_relationships
     body_request = CodeSymbolInput.model_validate(wire["symbol_body"]["request"])
     assert body_request.include_body
+    assert not body_request.include_relationships
     assert body_request.token_budget == 600
     CodeSymbolOutput.model_validate(wire["symbol_body"]["response"])
 

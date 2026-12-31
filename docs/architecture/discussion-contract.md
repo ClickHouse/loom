@@ -15,19 +15,36 @@ read serves it. The sources that write maps are in
 
 A discussion document has a kind:
 
-| Kind      | Documents                                                             | Test                              |
-| --------- | --------------------------------------------------------------------- | --------------------------------- |
-| `meeting` | a transcript: a Zoom recording's, a recognized Meet export, an upload | `ingested_format` is `transcript` |
-| `chat`    | a Slack thread or channel-day                                         | `source_kind` is `slack`          |
+| Kind      | Documents                                                                                                          | Test                                                                                                           |
+| --------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `meeting` | a transcript: a Zoom recording's, a recognized Meet export, an upload; a page store's page holding a meeting block | `ingested_format` is `transcript`, or `source_kind` is `notion` and `source_item_type` is `meeting_transcript` |
+| `chat`    | a Slack thread or channel-day, an issue with its comments, or an email thread                                      | `source_kind` is `slack`, or `source_item_type` is `issue_thread` or `email_thread`                            |
 
-`discussion_kind(metadata)` is the one test of whether a document is a discussion; any
-other document has no map and reads no `discussion` field.
+`discussion_kind(metadata)` is the one test of whether a document is a discussion, and
+`DISCUSSION_DOC_SQL` the same test on a stored row; any other document reads no
+`discussion` field. Every other page of a page store has a map too, with one turn per run
+of blocks that one person or integration created and no speaker labels. Its hits read no
+`discussion` field; only the speaker reads use its map, since they take every
+turn-mapped document (`turn_mapped_doc`, `TURN_MAPPED_DOC_SQL`). A meeting page's summary
+is one turn of the platform's assistant (`author_kind` `agent`), each labelled paragraph
+of its transcript a turn of the speaker named, and its notes their blocks' creators'
+turns, all at `section` precision.
 
-A **turn** is one speaker's contiguous speech, or one chat message. It holds:
+A **turn** is one speaker's contiguous speech, or one chat message. In an issue thread
+the issue's body is one turn, cited by the issue's link, each comment is one more, cited
+by its own link when the tracker gives one, and each change of a field after them is one
+event turn ([issue history](#issue-history)). In an [email thread](#email-threads)
+each message is one turn, cited by its own link when the mail store gives one. A turn
+holds:
 
 - `speaker`: the label the text shows, `''` when the store gives none, and
   `speaker_ref`, the index of the one participant whose name is the label's (`-1` for
   none or several: a name never decides between two people);
+- `author_kind`: who wrote it, `person`, `bot` (an integration, app or webhook account)
+  or `agent`, and `''` when the store does not say: a meeting's turns, and every turn of
+  a map written before the kind was kept. A chat message carrying a bot id or the bot
+  subtype, or posted by a member the store's user record calls a bot, is `bot`;
+- `turn_kind`: `event` for a change of an issue's field, `message` for every other turn;
 - `offset_start_ms` and `offset_end_ms`: milliseconds from the start of the turn's own
   recording file, and `recording_file`, which file (from 1). A meeting recorded in one
   file has `recording_file` 1 and `recording_files` 1; a chat and a Meet export have 0;
@@ -41,8 +58,14 @@ A **turn** is one speaker's contiguous speech, or one chat message. It holds:
   format gives none, as Zoom's and Meet's do.
 
 Per revision the map also holds the item's time, its participants (name, email, store
-id), the meeting's topic, the recording start and a passcode-free recording link. The
-map is the one home of these fields: the document's metadata carries none of them.
+id, `non_human` for a bot, app, integration or webhook account, `email_verified` when the
+store attests the email, and `person_keys`, the person keys of its own verified
+identifiers), the meeting's topic, the recording start and a passcode-free recording
+link. The map is the one home of these fields: the document's metadata carries none of
+them. `non_human`, `email_verified` and `person_keys` are identity data: no read serves
+them, and none is a speaker key. The row's `person_keys` column holds the union of its
+participants' keys, which a speaker preview reads
+([person identities](entity-identity.md#person-identities)).
 
 How precisely a turn is placed in time is the map's `time_precision`:
 
@@ -55,6 +78,54 @@ How precisely a turn is placed in time is the map's `time_precision`:
 Offsets read as people say them (`offset_text`): `12:34 into the recording`,
 `12:34 into the meeting` at a Meet export's markers, or `0:05 into recording 2 of 2` for
 a meeting recorded in several files, each of which plays from 0:00.
+
+### Issue history
+
+An issue thread's document ends with the issue's field changes, after its comments, under
+a `History` line: each change is one turn, `<actor> changed <field> at <time>: <from> →
+<to>`, oldest first, with `turn_kind` `event`, the actor as its speaker and participant
+(keyed by the tracker's user id), the change's time as `said_at` and its link, the
+issue's own where the tracker gives a change none. The values are the tracker's, byte for
+byte, an empty one shown `(none)` and one past 1,000 characters cut there with `…`; no
+Markdown hygiene runs over them. A change by an ignored commenter is kept, as it holds no
+words of theirs.
+
+A source's `issue_event_fields` option picks the fields: on `github` status, resolution,
+assignee, labels, title and milestone, on `linear` team and workspace sources status,
+assignee, priority, project, cycle, title and labels; status, resolution and assignee
+where the kind reports them by default, and `[]` reads no history. A github closing shows
+its reason in the status change when resolution is picked too (`open → closed (not
+planned)`), or as a resolution change alone. A linear history node that changed several
+fields is one turn per field.
+
+Past `knowledge_issue_events_max` changes (500) the document keeps the first and the
+latest, and one line after the first counts the others, dated by the kept changes on each
+side of the gap: `100 changes between 2025-03-04 and 2025-03-08 are not included.` A
+history read past its bound, which the tracker does not count, says `More than`. A github
+issue's timeline is read for the picked types alone, its first item and newest page with
+the issue's first comment page and each older page of 100 by itself, so a changed issue
+with up to 101 changes costs one GraphQL query. A linear issue's newest 50 history nodes
+come with its first comment page, so a changed issue with up to 50 of each costs one
+query; the rest are read 250 nodes a query, up to 10,000 nodes in all, and past that its
+oldest page once. Past `max_bytes` the head, the body and the changes stay and the oldest
+comments leave first; changes that alone would pass it fold more of their middle into the
+count line, so the text stays within the bound. The changes left out are counted in
+`events_folded` beside the document's other counts and in
+`loom.knowledge.issue_events_folded_total`.
+
+An issue's revision carries the digest of its source's fields once they differ from the
+kind's default, so an upgrade rewrites no issue and a changed list writes each one again:
+a github repository is listed whole, its pull requests passed over at the revisions they
+hold, since a pull request's document has no History, and a linear source's next turns
+are full until one lists every team whole, fetching each issue whose copy carries another
+digest.
+
+A source worker's mapped or table reader and a push session send issue threads as
+records ([shapes](../guides/document-worker-as-a-service.md#shapes)), which the same
+composer writes. A record names no tracker user id, so its people are keyed by their
+email, else their name, and carry no store id: a speaker erasure matches them only by
+email or name. The sender picks the changes it sends, so no `issue_event_fields` option
+applies to them.
 
 ### Char offsets count code points
 
@@ -77,6 +148,70 @@ Zoom, and a `.transcript.json` file from its turns. A Meet export is stored as e
 `drive_export_turn_map` finds its paragraphs without rewriting it, and answers no map for
 a text it does not recognize, which is then written with a `section` map.
 
+### Email threads
+
+The mail composer (`server/knowledge/domain/kinds/mail.py`) groups messages into threads
+and composes each thread as one document with a turn map;
+`server/knowledge/domain/mail_upload.py` reads an `.eml` file as one message and an
+mboxrd `.mbox` file as its messages, at most 50,000 of them. A message's send time is
+its `Date`, or for an mbox message without a readable one, the date of its `From ` line,
+read as UTC when it names no zone. A message's text is its plain-text body. A message
+sent only as HTML keeps that body as received, and the document extractor reads it as
+text before the thread is composed: the server parses no markup, and the composer
+refuses a message whose HTML body was not read.
+
+- **Threads.** A message joins the upstream's conversation when it names one (thread key
+  `c:<conversation id>`). Any other message joins the thread of the message it answers, by
+  `In-Reply-To`, else by the last of its `References` read with it, when the two were sent
+  at most `LOOM_KNOWLEDGE_MAIL_THREAD_WINDOW_DAYS` apart, in either order, since a
+  sender's clock can date a reply before the message it answers; else it starts a thread
+  keyed `r:<its message id>`, as a forward does whatever it references. A message read
+  twice counts once.
+- **Automated mail.** A message with `Auto-Submitted` other than `no`, an `X-Autoreply`
+  or `X-Autorespond` header, a no-reply or mailer address, or a delivery report
+  (`multipart/report`) is automated, and so is bulk or junk mail (`Precedence`) in a
+  thread where nobody answered. `Precedence: list` marks nothing: a list manager stamps
+  it on every post it relays, a person's included, so a list archive keeps a post nobody
+  answered. A later message with none of those automated marks answers when it is no
+  bulk mail, or when it replies to the thread from a sender other than the first
+  message's, as an answer relayed by a list that marks its posts bulk does; two notices
+  of one sender in one thread are both automated. By default automated mail is left out
+  and counted; a thread of only automated mail makes no document. Threaded with
+  `automated_senders: include`, it is kept as a bot's turn.
+- **Turns.** The text is `# <subject>` (without reply prefixes), a `Participants:` line
+  with every sender and visible recipient (never a blind copy), then per message, oldest
+  first, `<name> <address> wrote at <UTC time>:` over the message's own text and a line
+  naming its attachments with their sizes. Each block is one turn: the sender's name,
+  the send time, the message's link, and the sender's address as the participant's
+  email, which the speaker erasure matches. Attachment content is never read, so an
+  attachment's text is not searchable. An encrypted body keeps its turn with the line
+  `Body not stored: the message is encrypted.`, and a body the source's terms leave out
+  with `Body not stored: the sender is outside the organization.` A part's item time is
+  its last message's send time, as an issue thread's is its last update.
+- **Stripping.** A message's own text is its body without the history it quotes: the
+  copy of the message it answers that ends the body (words compared whole, so a
+  rewrapped copy matches), with the `From:` and `Sent:` lines above it; everything from
+  a forwarded or original-message separator, or from a reply header
+  (`On <when>, <who> wrote:`) that no inline answer follows, where text below a
+  signature delimiter or a rule line (a list's footer) is no answer; trailing `>` lines;
+  and in a bottom post, the reply header and the one quoted block under it, above the
+  answer. An inline reply, whose quotes and answers alternate more than once, keeps
+  both. A copy that no `From:` line names counts only when it holds every word of the
+  message it answers and stands below text of the message's own: a sign-off two messages
+  share is no copy, and neither is a `+1` that answers a `+1`. The last lines a body
+  shares with the message it answers, such as a footer or a disclaimer that a list or a
+  gateway adds to both, go with the history above them, and stay when there is none.
+  Then everything after the signature delimiter `-- ` goes. Only a body's first 200,000
+  characters are read. A message left with nothing says `(no new text)`, and the lines
+  of text left out are counted as the thread's stripped quotes. A message is stripped
+  against the one it answers, in its part or an earlier one, else against the message
+  before it, which for a continuation's first message is the last of the part before.
+- **Continuations.** A thread past `LOOM_KNOWLEDGE_MAIL_MESSAGES_PER_THREAD_MAX`
+  messages, or whose messages span more than the window from a part's first, continues in
+  a further part whose head names the part before it (`Continues: <thread key>#<part>`).
+  Past the document bound, the oldest messages after the first leave the text and one line
+  counts them, as in an issue thread.
+
 ### Low-confidence spans
 
 A transcript whose vendor scored its words (a `.transcript.json` upload) keeps the
@@ -91,8 +226,19 @@ word's offset. A turn scored with no words is one span over its text. The spans 
 when the transcript is stored, so a new threshold applies to later uploads only.
 Reads serve them as `low_confidence_spans`, counted as the turns' ranges are; agent text
 prints them on a line after the passage, `loom docs cat --turns` under each turn, and the
-Library marks them in place with a hidden note for screen readers and a visible line under
+Documents page marks them in place with a hidden note for screen readers and a visible line under
 the text.
+
+### Machine transcripts
+
+A transcript Loom made from an audio or video upload
+([audio and video uploads](../features/knowledge.md#audio-and-video-uploads)) names its
+transcriber in the document's metadata (`transcribed_by`: `backend`, `model` and `lost`, what
+the transcript lacks among `speakers`, `word_times`, `word_confidence` and `visual`).
+`knowledge.get`'s `discussion` and every hit's serve it as `transcribed_by`, null for a
+store's transcript and for an uploaded one, whose own `transcribed_by` metadata the ingest
+drops. Only an audio or video document serves it: the transcribe stage alone writes one, and
+the same key in another document's metadata, which a writer may set, is never served.
 
 ## Sources and items
 
@@ -108,15 +254,15 @@ A store of meetings or chats is read through the `DiscussionSource` contract:
 `ItemMeta` is what a listing and a per-item read say of one item before its text is
 fetched:
 
-| Fields                                                             | What they hold                                                                                                            |
-| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
-| `item_id`, `address`, `item_type`                                  | the store's id, the document's address, and `meeting_transcript`, `slack_thread`, `slack_channel_day` or `other_document` |
-| `item_time`, `starts_at`                                           | when the item happened (the document's source date) and a meeting instance's start                                        |
-| `title`, `topic`                                                   | the document's title and the meeting's topic as the store names it, `''` for none                                         |
-| `participant_emails`, `participant_slack_ids`, `participant_names` | who took part, as the store names them                                                                                    |
-| `participants_known`                                               | whether the store has participant data for the item (below)                                                               |
-| `meeting_id`, `channel_id`, `thread_ts`, `reactions`               | the store's own keys of the item, and a chat's first message's reactions                                                  |
-| `first_line`, `item_rules_only`                                    | a chat's first 200 characters, and true for a channel-day judged by item rules alone; neither is stored                   |
+| Fields                                                             | What they hold                                                                                                                                            |
+| ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `item_id`, `address`, `item_type`                                  | the store's id, the document's address, and `meeting_transcript`, `slack_thread`, `slack_channel_day`, `issue_thread`, `email_thread` or `other_document` |
+| `item_time`, `starts_at`                                           | when the item happened and a meeting instance's start; a meeting copy is created at its start                                                             |
+| `title`, `topic`                                                   | the document's title and the meeting's topic as the store names it, `''` for none                                                                         |
+| `participant_emails`, `participant_slack_ids`, `participant_names` | who took part, as the store names them                                                                                                                    |
+| `participants_known`                                               | whether the store has participant data for the item (below)                                                                                               |
+| `meeting_id`, `channel_id`, `thread_ts`, `reactions`               | the store's own keys of the item, and a chat's first message's reactions                                                                                  |
+| `first_line`, `item_rules_only`                                    | a chat's first 200 characters, and true for a channel-day judged by item rules alone; neither is stored                                                   |
 
 `participants_known` is true when the participant fields hold the store's participant
 data. A store sets it false when it has none for the credential: none readable, none
@@ -126,14 +272,25 @@ participants.
 
 Who sets them: the recording source's listing (`listing_meta`) sets the item id, the
 address, the title `Meeting <meeting id> <start time>`, the meeting id, and the
-instance's start as `item_time` and `starts_at`; a listing names no topic and no
-participant, so `participants_known` is false. A recognized Meet export's meta comes
+instance's start as `item_time` and `starts_at`; a listing names no participant, so
+`participants_known` is false. Before the transcript is read,
+`ZoomDiscussionSource.describe` adds the instance's topic, from the instance's own read
+for a source of listed meeting ids and from the dated listing, which already carries it
+with the share link and the transcript files, for a source read by scope; and, when the
+token holds a participants scope, its past participants (`participants_known` true,
+and false without the scope or on a refusal). A new instance is then titled
+`<topic> · <start> UTC`, while a stored one keeps its title. A recognized Meet export's meta comes
 from its own map after the fetch: its topic, its attendees' names (`participants_known`
 when it names any) and its last change as `item_time`.
 
 A `DiscussionItem`'s `metadata` holds the store's `source_*` keys and conversion keys
 such as `text_sha256`, and never a link, a topic, message text or a participant id. A
-recording link, the topic and the participants live in the turn map alone.
+recording link, the topic and the participants live in the turn map alone. A Zoom
+instance adds one key, `source_meeting_id`, its numeric meeting id, which keeps
+through later edits as every `source_*` key does. A transcript stored without it keeps
+none; `sources.meeting_id_of` then reads the id from its
+`Meeting <meeting id> <start time>` title. `ZoomDiscussionSource`
+(`source_sync_recording`) is the contract's reference implementation.
 
 ## Storage
 
@@ -154,15 +311,33 @@ arrays too (about 40 KB for a 600-turn hour). On a replicated store that consist
 costs a second Keeper round trip after the row read's, so the request is priced as the
 `discussion` or `turns` shape (`OP_SHAPE_BUDGETS_P99_MS`), not by the op's 30 ms budget.
 
+`turn_author_kind` (migration `285_discussion_turn_author_kind.sql`) holds each turn's
+author kind. A row whose array is not as long as `turn_speaker`, such as the default `[]`
+of a row a build without the column wrote, reads `''` for every turn, and a kind the
+reading build does not know reads `''`; the document's next write fills the array.
+`turn_kind` (migration `479_discussion_turn_kind.sql`) holds each turn's kind the same
+way, written only for a map that holds an event turn: every other map writes the default
+`[]`, and a row whose array does not match its turns reads every turn as a message. The
+`participants` JSON holds `non_human: true` only for such a participant,
+`email_verified: true` only for a verified email, and `person_keys` only for a
+participant that has keys, so a map without them is written byte for byte as a map
+without the keys.
+
 ## Writes
 
 A map is written after its document row, at the revision the row landed as, by the
 write that stored the row:
 
 - A source sync writes a meeting item only through `discussion_writes.write_item`, which
-  hands the item's text, title, metadata and map to `source_sync.write_document`. The
-  item's time (a meeting's start; a Meet export's last change) is the document's source
-  date.
+  hands the item's text, title, metadata and map to `source_sync.write_document`. A
+  meeting copy is created at the meeting's start (`source_created_at`) and modified when
+  its last transcript file completed (`source_modified_at`, the start when no file says);
+  its revision stays the start, so a copy is rewritten only when it changes. A Meet
+  export's source date is its last change. Before the document write, after the speaker
+  suppression and the attribution opt-out, `write_item` stamps each participant's person
+  identity from the participant's verified email and, while the source's identity stream
+  is on, the record its upstream id names in that stream
+  ([person identities](entity-identity.md#person-identities)).
 - `writes.commit_text` writes the map once the row is in, under the source's claim. A
   commit that answers `PUBLICATION_PENDING`, or a row in whose older versions were not
   retired, has its row in: the map is written from the same row before the error goes
@@ -178,16 +353,83 @@ write that stored the row:
   the source's delete, or the source stays.
 - A transcript upload's ingest job writes the map after the document row and before the
   row's effects. A map that did not land is written by the job's next step from the
-  original converted again, at `section` precision when the conversion no longer gives
-  the stored text; a transient failure puts the job back to wait (`turn_map_retrying`,
-  one attempt spent), and past its attempts the job ends with no map. The waiting job
-  keeps the revision it published on its own row, so a later write of the source in the
-  meantime is never written over: the job ends with no map and publishes nothing again.
-  Uploads have no backfill, so this retry is their only one.
+  original converted again and relabelled by the namespace's attribution opt-out list, at
+  `section` precision when the conversion no longer gives the stored text; a transient
+  failure puts the job back to wait (`turn_map_retrying`, one attempt spent), and past its
+  attempts the job ends with no map; an audio or video job whose opt-out list cannot be
+  read waits the same way, its attempt refunded. The waiting job keeps the revision it
+  published on its own row, so a later write of the source in the meantime is never
+  written over: the job ends with no map and publishes nothing again. Uploads have no
+  backfill, so this retry is their only one.
+
+The map a write stores also shapes its windows: each window holds whole turns and its
+context ends with the speakers it holds
+([turn-snapped windows](chunking.md#turn-snapped-windows)). A write of a head's own text
+reads the head's map once, before the source's claim, and plans its windows by it; under
+the claim it stores that map, and reads the head's again only when another write moved
+the head since.
 
 A map write that fails never fails the stored document: it is counted `deferred` on
 `loom.knowledge.turn_map.writes` and logged, and the document reads `section` until it is
-written again. Only a move, which takes its copy back on a failure, raises it.
+written again or, for a Zoom or Drive source's transcript, the backfill maps it. A page
+store's turn reads a page whose copy has no map at its revision again at its next listing
+(`source_sync_notion.stored_pages`), since its blocks' authors are not in its text. Only a
+move, which takes its copy back on a failure, raises it.
+
+### Backfill
+
+`discussion_turn_backfill` (`server/knowledge/app/turn_backfill.py`) gives a source's
+transcript with no map at its live revision (one an older build wrote, or one whose map
+write was deferred) the map of that revision, and writes nothing else: no document row,
+chunk, title, metadata or decision changes, so no citation turns stale and nothing is
+mined again. It runs every 10 minutes with the sync (`LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED`)
+over the served Zoom sources and the Drive sources the sync serves or mirrors, each
+under the lease its sync turn takes, so the sync and the backfill never write one source
+at once.
+
+- A Zoom transcript is read again from the store (its recording, participants and every
+  transcript file), at most 20 a source a pass, and rendered as the sync renders it. Its
+  map is written only when that text equals the stored text byte for byte, or, for a
+  transcript stored from its first file alone, when the first file's render does.
+  `section` goes at once to a transcript the store no longer has (no recording or
+  transcript, a download that answers 404, a file off the store's hosts or past the size
+  bound) and to one whose text the store changed since. Any other failed read counts one
+  try against the revision and the source goes on; at five tries the transcript gets
+  `section`, never a map without its participants. A refused read (403, 400, 422) counts
+  a try and stops the source for the pass, the next pass starting after that transcript:
+  a credential that lost its recording scope is refused for every recording, and each
+  transcript gets one try a lap, so none reads `section` before about four laps (121
+  passes with 30 waiting). A rate limit or a 401 stops the source before the transcript
+  and counts nothing. The map holds the recording link only once the source's sync
+  state says links may be stored. The render and its map date the transcript at its
+  meeting's start: the copy's creation time, else, for a copy an older build wrote, its
+  source date.
+- A Drive Meet export is mapped from its stored text, at most 200 a source a pass:
+  `marker` when Loom recognizes the export, `section` otherwise.
+- After the speaker suppression, the namespace's attribution opt-out list applies to a
+  meeting map, and the stored text stays as it is: an attendee on the list who never
+  spoke loses only their participant entry, and a map whose text the list would change
+  is kept as it stands, for the stored-map opt-out rewrite to relabel the text and the
+  map ([speaker erasure](speaker-erasure.md#attribution-opt-out)). The maps are then
+  stamped with their participants' person identities before the insert, but for the
+  listed participants of a map kept as it stands, who get no keys.
+- The pending transcripts are read with sequential consistency, so a map the sync just
+  wrote does not read as missing and get a second map at its key; a source's maps go in
+  one insert. Its state (a cursor, the tries of each revision, and the documents'
+  highest version once none was pending) is a `loom.code_index_state` row keyed
+  `discussion_turn_backfill:<name>`: while the documents' highest version is unchanged, a
+  settled source costs two keyed reads a pass. The state keeps the tries of at most
+  1,000 revisions; past that the smallest address the pass has not tried yet is dropped,
+  so while more keep failing the largest go on counting to five. A pass whose sources
+  failed for most of the orgs it serves notes a failure, as a sync pass does. A mirrored
+  Drive source is handled inside its private scope, its maps and state (keyed by its
+  source id) under the mirror, and leaves only a `SYNC_FAILED` code when it fails.
+
+`knowledge.source.inspect` counts a namespace source's meeting and chat documents by
+their map's precision (`time_precision_counts`: `turn`, `marker`, `section`, and
+`pending` for no map) and answers each listed document's `time_precision` and
+`item_time`; a mirrored source answers no counts, and its listed titles' precision comes
+from their maps read in its private scope.
 
 ## Reads
 
@@ -202,13 +444,40 @@ now), with `lines` (turn ranges count the whole text), and `turns_cursor` withou
 mirrored copy's marks or the replacers are read. A read without `include_turns` reads no
 turn array.
 
+Each turn's range and each low-confidence span's count the text the read serves as
+`content`, so `content[char_start:char_end]` is the turn's text as served. A default read
+leaves the [hidden passages](../features/knowledge.md#hidden-text) out, each with a
+separator beside it, while the map's ranges count the stored text: the read moves each
+range left by what the cuts before it removed and shrinks it by a cut inside it
+(`hidden_text.ranges_in_served`), and a turn or span that cuts leave out whole is not
+served, as its text is not. The cursor still counts the map's turns, so such a page lists
+fewer than 200. A person's read with `include_hidden` serves the stored text and the map's
+ranges as they are.
+
 A map read that fails fails a read with `include_turns`: an answer without turns would
 read as a meeting that has none. A read without it is served without `discussion`, as a
 failed marks read is served without marks, and `degraded` names `discussion_unread`.
 
 Participant emails go to the namespace's admins only (`authz.row_reach` with the admin
-role); anyone else reads `null`. The Python SDK's `knowledge.get(include_turns=True)`,
-`loom docs cat --turns` and the Library's turn list read the same op.
+role on the namespace the document is shown in: a labelled document's target, never the
+derived shadow that stores it); anyone else, and every read narrowed to an audience,
+reads `null`. Each participant that holds person keys carries `person`, the person
+address its reader gets for it: the oldest person record that reader can read among those
+holding the participant's keys, or one key those records hold, `null` when there is none
+or more than 64 of them, a shared identity
+([one person address per reader](entity-identity.md#one-person-address-per-reader)).
+Only keyed participants are looked up, at most 500 a call, so a map written before
+identities were stamped makes no lookup, and neither does a read whose `fields` leave the
+discussion out. A read that makes one is priced as the `persons` shape, with or without
+turns, since the lookup's statements outweigh the map read; one with `fresh` stays priced
+as `fresh`, and one with `links` is priced as the larger of `persons` and its links shape.
+A call of several documents looks up each item's participants in that item's read, since
+each answer is fitted to the reply budget with them, reads each person key's holders once
+for the whole call, and is priced as `items_persons` when any item looked some up. A failed
+lookup serves every `person` as `null` and `degraded` names `person_unread`, as a failed
+drafts read names `drafts_unread`: the discussion, its turns and the other participant
+fields are served either way. The Python SDK's `knowledge.get(include_turns=True)`,
+`loom docs cat --turns` and the Documents page's turn list read the same op.
 
 ## Hits
 
@@ -222,7 +491,9 @@ the cited text covers: the first and last, or every one up to 20 with `include_t
 (or the sentence window's with `narrow_spans`), `turn_count`, every speaker among them
 in the order they first speak (`speakers`) and where the first starts (`offset_text`).
 `tests/unit/test_discussion_reach.py` walks the op registry and fails when an op serves
-a chunk without the field.
+a chunk without the field. A hit's `alternates` carry none: each names, by its address,
+a passage folded into the hit and serves no text, and the hit's own `discussion` places
+the text it serves.
 
 A cited text is placed by where it stands in its document's text:
 
@@ -230,7 +501,9 @@ A cited text is placed by where it stands in its document's text:
   path; a chunk without one names no turn), and a narrowed hit by its sentence window.
   Its turns' ranges count code points of the hit's `content`, clipped to it.
 - A synthesized answer's cited chunk by its chunk's start and end, read from the
-  document's chunks. Its ranges count the document's text.
+  document's chunks. Its ranges count the document's stored text, which `knowledge.get`
+  serves as `content` while it leaves no hidden passage out before them: the answer reads
+  no document text to place the cuts.
 - A found quote by its place in the raw text. The check compares a canonical form
   (`compared_text`), so `discussion.raw_index` maps a place in that form back to whole
   words of the raw text, one index per document whatever the number of quotes; a text
@@ -253,6 +526,18 @@ passages' code and sources as unknown and names no speaker; a failed marks or ru
 read keeps the rows, so its passages still name their speakers. A search hit with no
 link takes its document's recording link.
 
+A recording source's link is served only while the source's `recording_links` switch is
+on (`discussion_hits.links_allowed`): a read whose page holds a stored link of a
+recording source's document reads, per namespace (a labelled document's target, where its
+source is registered: `discussion.link_source_of`), the live sources and their controls
+once, and serves the link when a live recording source of that name has a controls row
+of its own `source_id` with the switch on. Anything else serves no link: no row, a row
+left by a removed source whose name was added again, a failed read (noted
+`recording_links_unread`). Turning the switch off therefore stops the link on the next
+read; the next sync pass then blanks the stored links (`_links_off_leg`, in batches of
+500 before the store is opened), and with the switch on a pass adds the link to the
+maps written without one, 20 instances a pass. A link of an upload is served as stored.
+
 Agent text carries the turns as bracket labels after `date=` (the day the first cited
 turn was said): ` speaker=` (the cited speakers, three at most), ` at=` (the UTC time the
 first cited turn starts), ` offset=` (where it starts in the recording, `N/m:ss` in file
@@ -271,8 +556,10 @@ of whitespace one space, the ends trimmed. Speaker refs and `name:` keys use it.
 A **speaker key** names one person in one form: `email:` or `slack_id:` and the value
 trimmed and lower-cased, or `name:` and the normalized name; an empty value has no key.
 A map's `speaker_keys` are the distinct, sorted keys of its participants (name, email
-and, in a chat, the Slack id) and of its turns' labels, so a participant match is one
-bloom-served `hasAny(speaker_keys, ...)`.
+and, in a Slack thread or channel-day, the Slack id) and of its turns' labels, so a
+participant match is one bloom-served `hasAny(speaker_keys, ...)`. Only a Slack item's
+store ids are Slack ids (`TurnMap.slack_keyed`): an issue thread's are its tracker's,
+which key nothing, and a speaker erasure matches them only by email or name.
 
 ## Erasure and retention
 
@@ -285,10 +572,28 @@ its document row holds, and that one too when the row is a delete past the resto
 window. It judges them on the row its own read found, so a revision written since, or
 a deleted one that can still be restored, keeps its map.
 
+A chunk's speakers line holds only the labels its text already shows, never an email. A
+speaker erasure rewrites the document with a map without the person, so no window of the
+version it writes names them, and the versions below it are purged with their chunks.
+
 ## Rolling upgrade
 
-Nothing is gated: a build that predates the table writes and reads no map, and its
-documents read `section` until their item changes in the store and a sync writes it
-again ([rule 301](rolling-upgrades.md)). A build that predates hit turns names
-`include_turns` in `ignored_args` (the SDKs raise `NotAppliedError`) and serves no
-`discussion` on hits and no turn labels.
+Nothing is gated but a participant's keys (below): a build that predates the table writes
+and reads no map, and its documents read `section` until the [backfill](#backfill) of a
+newer build maps them, or a sync writes them again ([rule 301](rolling-upgrades.md)). The
+backfill runs only on a newer leader and writes only maps and its own state rows, which
+the older build does not read. A build that predates hit turns names `include_turns` in
+`ignored_args` (the SDKs raise `NotAppliedError`) and serves no `discussion` on hits and
+no turn labels. A build that does not keep turn authors writes no `turn_author_kind`,
+which reads as unknown, and ignores a participant's `non_human`; it also renders a Slack
+message's text alone, so while it runs Slack turns beside a newer build, a channel-day
+whose attachments or blocks add a line is written again by each in turn
+([rule 511](rolling-upgrades.md#the-rules)). A build that predates person identities
+ignores a participant's `email_verified` and `person_keys` and writes the column's default
+`[]`, so no writer stamps a participant's keys until every live replica runs migration 395
+([rule 779](rolling-upgrades.md#the-rules)). No source reads an issue's history, and no
+call that sets `issue_event_fields` is taken, until every live replica runs migration 479,
+since a build without `turn_kind` reads an event turn as a comment
+([rule 962](rolling-upgrades.md#the-rules)). Readers know the `issue_thread` and
+`email_thread` item types before any source writes one, so a build that predates them
+never meets an issue or email thread's map.

@@ -20,6 +20,8 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Literal
 
+from server.code.app.index import declaration_digest
+from server.code.app.index.cpu_gate import off_loop
 from server.code.app.index.denylist import GENERATED_REFUSAL, Denylist, default_denylist
 from server.code.app.index.describe import _describe_new_chunks
 from server.code.app.index.ingest_chunks import (
@@ -40,7 +42,9 @@ from server.code.app.index.ingest_reconcile import (
     _maybe_write_call_guards,
     _reconcile_edges_and_misses,
     _reconcile_facets,
+    _reconcile_registrations,
     _reconcile_symbols,
+    note_risk_moves,
 )
 from server.code.app.index.ingest_resolve import _live_paths, _py_layout
 from server.code.app.index.ingest_stats import (
@@ -49,6 +53,7 @@ from server.code.app.index.ingest_stats import (
     FileIngestStats,
     error_text,
 )
+from server.code.domain.anchor import language
 from server.code.domain.contracts import is_contract_path
 from server.code.domain.extract.chunker import Chunk
 from server.code.domain.extract.context_text import module_of
@@ -61,10 +66,13 @@ from server.code.domain.extract.lang_reference import (
     reference_head,
 )
 from server.code.domain.extract.lang_sql_model import SQL_LANG, Facet
-from server.code.domain.extract.treesitter import ParsedFile, lang_for_path
+from server.code.domain.extract.registrations import FACT_LANGS
+from server.code.domain.extract.treesitter import ParsedFile
 from server.code.domain.git_blob import blob_sha
 from server.code.store.index import CodeRepo, build_row
 from server.llm import customer
+from server.llm.embedding_route import Stored
+from server.settings import settings
 
 if TYPE_CHECKING:
     from server.code.app.index.gitrepo import BlobTooLarge
@@ -74,7 +82,7 @@ logger = logging.getLogger("loom.code_index.ingest")
 _EMBED_BATCH = 100
 
 
-async def _embed_texts(texts: list[str], embedder: Any) -> EmbedResult:
+async def _embed_texts(texts: list[str], embedder: Any, stored: Stored) -> EmbedResult:
     """Batch embed with per-text fallback so one poison text can't fail the
     batch (embedding_worker convention); a batch whose credentials the provider
     refused is stubbed whole, since every text would get the same answer."""
@@ -116,7 +124,9 @@ async def _embed_texts(texts: list[str], embedder: Any) -> EmbedResult:
 
         for i, text in enumerate(batch):
             try:
-                result.vectors[start + i] = await embed_shrinking(embedder, text)
+                result.vectors[start + i] = await embed_shrinking(
+                    embedder, text, path="code", stored=stored
+                )
             except customer.HOLDS:
                 raise
             except Exception as e:  # noqa: BLE001 — a failed chunk becomes a stub, not a failed ingest
@@ -165,9 +175,13 @@ async def ingest_file(
     parsed: tuple[ParsedFile | None, str] | None = None,
 ) -> FileIngestStats:
     """Ingest one file at one commit: chunks (+embeddings), treesitter symbols,
-    name-resolved edges; tombstone rows that disappeared. `parsed` is the `(ParsedFile,
-    error)` a round's `parse_for_round` already produced for this source, so a batched
-    file is parsed once.
+    name-resolved edges; tombstone rows that disappeared. A file the denylist refuses or no
+    parser reads indexes nothing and has the path's earlier rows tombstoned; one no parser
+    reads keeps them under `edges_only` and under a scoped heal over unchanged bytes
+    (`heal_scope`). One over `code_ingest_max_file_bytes` keeps only its file row, which
+    records why, except under `edges_only`, which writes nothing for it. `parsed` is the
+    `(ParsedFile, error)` a round's `parse_for_round` already produced for this source,
+    so a batched file is parsed once.
 
     `stages` is a heal's scope: the stages whose extractor stamp moved since the
     namespace last converged (`extractor_stamp.STAGES`). None runs every stage — the
@@ -178,7 +192,7 @@ async def ingest_file(
     the rows a full ingest would key-diff and keep. A file whose content differs from
     the recorded hash runs every stage regardless (`heal_scope`). A scoped call that
     finds nothing to write in any stage writes no file row either and reports
-    `identical=True`.
+    `identical=True`; registration facts, written with the symbol stage, do not count.
 
     `context_callees` (default "off") adds the
     callee outline to a function chunk's context text and lexemes: "calls" names what
@@ -212,8 +226,12 @@ async def ingest_file(
     pf, stats.error = (
         parsed if parsed is not None else await asyncio.to_thread(parse_for_ingest, path, source)
     )
+    scope = heal_scope(stages, source, live_content_hash)
     if pf is None:
         stats.skipped = True
+        # the earlier content's rows would answer for bytes the path no longer holds
+        if not edges_only and scope is None:
+            await _retire(repo, org, ns, path=path, embedding_model=embedding_model, stats=stats)
         return stats
     if edges_only:
         if stats.error:
@@ -221,8 +239,8 @@ async def ingest_file(
             return stats
         await _reconcile_edges_and_misses(repo, org, ns, pf, path, commit_sha, stats)
         return stats
+    parse_ok = not stats.error  # kept: the edge stage adds its own error to it
 
-    scope = heal_scope(stages, source, live_content_hash)
     if scope is not None:
         stats.stages_run = tuple(s for s in _STAGES if s in scope)
     # A reference fixture has no symbol semantics and no edges: the symbol and edge
@@ -232,37 +250,27 @@ async def ingest_file(
     embed_excluded = not is_reference and rules.embed_excluded(path)
     # A SQL test has statement symbols and statement → object edges, but no call guards
     # to derive.
-    is_sql = pf.lang == SQL_LANG and _statement_records_on()
+    is_sql = _is_sql_test(pf)
     run_chunk = scope is None or "chunk" in scope
     run_symbol = (scope is None or "symbol" in scope) and not is_reference
     run_edge = (scope is None or "edge" in scope) and not is_reference
     run_guard = (scope is None or "guard" in scope) and not (is_reference or is_sql)
 
-    # chunking can parse again (a host file's shell, a TLA+ spec): off the event loop
-    try:  # A declared-only file has no chunks (the reconcile retires any)
-        layout = None
-        if pf.lang == "python" and not declared_only:
-            present = await _live_paths(repo, org, ns, pf)
-            if present is not None:
-                layout = await _py_layout(repo, org, ns, present)
-        chunks, structural_prefixes, facets, contracts = (
-            ([], {}, [], [])
-            if declared_only
-            else await asyncio.to_thread(
-                chunks_and_facets, pf, path, source, max_chunk_chars, layout, stats.error
-            )
-        )
-    except Exception as chunk_exc:  # noqa: BLE001 — one bad file must not sink the commit
-        # E.g. a RecursionError on a 10K-line generated table: the file row
-        # records WHY it has no chunks and the rest of the commit indexes.
-        # Existing chunks/symbols for the path are left live until a
-        # successful re-ingest replaces them.
-        logger.warning("code ingest: chunking failed for %s: %s", path, chunk_exc)
-        stats.error = error_text("chunk", chunk_exc)
-        await _write_error_row(
-            repo, org, ns, path=path, pf=pf, source=source, commit_sha=commit_sha, error=stats.error
-        )
+    cut = await _cut_chunks(
+        repo,
+        org,
+        ns,
+        pf,
+        path=path,
+        source=source,
+        commit_sha=commit_sha,
+        max_chunk_chars=max_chunk_chars,
+        declared_only=declared_only,
+        stats=stats,
+    )
+    if cut is None:
         return stats
+    chunks, structural_prefixes, facets, contracts = cut
 
     # ---- chunks ----------------------------------------------------------
     wrote_chunks = run_chunk and await _chunk_stage(
@@ -313,7 +321,7 @@ async def ingest_file(
     )
     if run_symbol:
         wrote_symbols |= await _facet_stage(
-            repo, org, ns, pf, path, commit_sha, facets, contracts, is_sql=is_sql
+            repo, org, ns, pf, path, source, commit_sha, facets, contracts, parsed=parse_ok
         )
 
     # ---- file row ----------------------------------------------------------
@@ -335,10 +343,51 @@ async def ingest_file(
                 commit_sha=commit_sha,
                 chunk_count=len(chunks),
                 error=stats.error,
+                retained_symbols=run_symbol and stats.symbols_new < len(pf.symbols),
             )
         ],
     )
     return stats
+
+
+async def _cut_chunks(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    pf: ParsedFile,
+    *,
+    path: str,
+    source: bytes,
+    commit_sha: str,
+    max_chunk_chars: int,
+    declared_only: bool,
+    stats: FileIngestStats,
+) -> tuple[list[Chunk], dict[int, str], list[Facet], list[Facet]] | None:
+    """The file's chunks, their structural prefixes, its facets and its contract facts:
+    all empty for a declared-only file, which has no chunks (the reconcile retires any).
+    None when the layout read or the chunking failed: the file row then records why the
+    file has no chunks and the rest of the commit indexes, and the path's live chunks and
+    symbols stay until a successful ingest replaces them."""
+    if declared_only:
+        return [], {}, [], []
+    try:
+        layout = None
+        if pf.lang == "python":
+            present = await _live_paths(repo, org, ns, pf)
+            if present is not None:
+                layout = await _py_layout(repo, org, ns, present)
+        # chunking can parse again (a host file's shell, a TLA+ spec): off the event loop
+        return await off_loop(
+            chunks_and_facets, pf, path, source, max_chunk_chars, layout, stats.error
+        )
+    except Exception as chunk_exc:  # noqa: BLE001 — one bad file must not sink the commit
+        # E.g. a RecursionError on a 10K-line generated table.
+        logger.warning("code ingest: chunking failed for %s: %s", path, chunk_exc)
+        stats.error = error_text("chunk", chunk_exc)
+        await _write_error_row(
+            repo, org, ns, path=path, pf=pf, source=source, commit_sha=commit_sha, error=stats.error
+        )
+        return None
 
 
 async def _refused(
@@ -354,9 +403,9 @@ async def _refused(
     stats: FileIngestStats,
 ) -> tuple[bool, bool]:
     """(refused, declared_only) before the parse: the denylist's refusal tombstones the
-    path; an oversized file records its reason in the file row and indexes nothing else
-    (a dependents re-extraction just skips it). A generated file indexed for its
-    declarations only is not refused."""
+    path; an oversized file has its earlier rows tombstoned, records its reason in the
+    file row and indexes nothing else (a dependents re-extraction just skips it). A
+    generated file indexed for its declarations only is not refused."""
     from server.settings import settings as _settings
 
     # Denylist first: an excluded path indexes nothing, its existing rows tombstoned
@@ -365,7 +414,7 @@ async def _refused(
     if reason and not declared_only:
         stats.skipped = True
         stats.excluded = reason
-        await tombstone_file(repo, org, ns, path=path, embedding_model=embedding_model)
+        await _retire(repo, org, ns, path=path, embedding_model=embedding_model, stats=stats)
         return True, declared_only
 
     cap = int(_settings.code_ingest_max_file_bytes)
@@ -373,11 +422,21 @@ async def _refused(
         stats.skipped = True
         return True, declared_only
     if cap and len(source) > cap:
-        # A multi-megabyte JSON test fixture is not code to chunk: its one chunk
-        # would be an embedding input the provider rejects, retried by the
-        # recovery worker. Record the file with the reason instead, so
-        # code.coverage / code.index_errors show it, and index nothing else.
+        # A multi-megabyte JSON test fixture is not code to chunk: its one chunk would be an
+        # embedding input the provider rejects, retried by the recovery worker. Record the
+        # file with the reason instead, so code.coverage / code.index_errors show it, and
+        # index nothing else. The earlier content's rows would answer for bytes the path no
+        # longer holds.
         stats.error = f"{SKIPPED}: {len(source)} bytes > code_ingest_max_file_bytes ({cap})"
+        await _retire(
+            repo,
+            org,
+            ns,
+            path=path,
+            embedding_model=embedding_model,
+            stats=stats,
+            keep_file_row=True,
+        )
         await _write_error_row(
             repo,
             org,
@@ -407,8 +466,9 @@ async def record_oversize(
     `code_ingest_max_file_bytes`, from its size and its first bytes: the repository
     chose the size, so the rest is not read. A file the denylist refuses, by its path
     or by those bytes (binary, generated), is tombstoned as `ingest_file` does; any
-    other file row records the reason and its blob id, so the reconcile does not ask
-    again until the bytes change."""
+    other file has the rows of its earlier content tombstoned and its file row records
+    the reason and its blob id, so the reconcile does not ask again until the bytes
+    change."""
     from server.settings import settings as _settings
 
     stats = FileIngestStats(path=path)
@@ -417,10 +477,13 @@ async def record_oversize(
     if reason and not _declared_not_searched(reason, stats):
         stats.skipped = True
         stats.excluded = reason
-        await tombstone_file(repo, org, ns, path=path, embedding_model=embedding_model)
+        await _retire(repo, org, ns, path=path, embedding_model=embedding_model, stats=stats)
         return stats
     cap = int(_settings.code_ingest_max_file_bytes)
     stats.error = f"{SKIPPED}: {too_large.size} bytes > code_ingest_max_file_bytes ({cap})"
+    await _retire(
+        repo, org, ns, path=path, embedding_model=embedding_model, stats=stats, keep_file_row=True
+    )
     row = _file_row(
         org,
         ns,
@@ -533,13 +596,15 @@ async def _chunk_stage(
     reference fixture or an embed-excluded path). True when it wrote a row."""
     unembedded = is_reference or embed_excluded
 
-    # The reconcile compares ids, spans and doc rows, so it reads only those; the full
-    # rows — vector included, a mirrored version must carry every column — are fetched
-    # afterwards for just the chunks it rewrites.
+    # Reconcile ids, spans, doc rows and symbol tags before fetching full
+    # rows with vectors for the chunks that need a new version.
     existing = await repo.live_chunk_index_for_path(org, ns, path, embedding_model)
     diff = diff_chunks(
         existing,
-        [(c.chunk_id(ns), c.start_line, c.end_line, c.kind, c.doc_lines) for c in chunks],
+        [
+            (c.chunk_id(ns), c.start_line, c.end_line, c.kind, c.doc_lines, c.symbol_ids)
+            for c in chunks
+        ],
         commit_sha,
     )
     to_insert = [chunks[i] for i in diff.new]
@@ -646,26 +711,34 @@ async def _chunk_stage(
 _STAGES: tuple[str, ...] = STAGES
 
 
+def _is_sql_test(pf: ParsedFile) -> bool:
+    """Whether the file is a SQL test, read as statement records."""
+    return pf.lang == SQL_LANG and _statement_records_on()
+
+
 async def _facet_stage(
     repo: CodeRepo,
     org: str,
     ns: str,
     pf: ParsedFile,
     path: str,
+    source: bytes,
     commit_sha: str,
     facets: list[Facet],
     contracts: list[Facet],
     *,
-    is_sql: bool,
+    parsed: bool,
 ) -> bool:
-    """Key-diff the file's test facets and contract facts; whether a row was written.
+    """Key-diff the file's test facets, contract facts and registration facts; whether a
+    row of the first two was written.
 
     Test facets ride the symbol stage when `_facets_ride_symbols` says so: same inputs
     (the parse), same heal scope, key-diffed like the symbols. Contract facts are
     outside the extractor stamp and that rule: every file that can state one is
-    key-diffed, so a call the file no longer makes is tombstoned."""
+    key-diffed, so a call the file no longer makes is tombstoned. So are registration
+    facts, which are read from the file only when its parse worked (`parsed`)."""
     wrote = False
-    if _facets_ride_symbols(pf, path, is_sql, facets):
+    if _facets_ride_symbols(pf, path, _is_sql_test(pf), facets):
         wrote = await _reconcile_facets(
             repo, org, ns, path, facets, commit_sha, table="code_test_facets"
         )
@@ -673,6 +746,8 @@ async def _facet_stage(
         wrote |= await _reconcile_facets(
             repo, org, ns, path, contracts, commit_sha, table="code_contract_facets"
         )
+    if settings.code_registration_facts and pf.lang in FACT_LANGS:
+        await _reconcile_registrations(repo, org, ns, pf, path, source, commit_sha, parsed=parsed)
     return wrote
 
 
@@ -775,8 +850,8 @@ async def _embed_new_chunks(
     if todo:
         from server.code.app.index.embed_text import clip_for_embedding
 
-        counter = getattr(embedder, "_count_tokens", None)
-        clipped = {i: clip_for_embedding(context_texts[i], count_tokens=counter) for i in todo}
+        texts = await clip_for_embedding([context_texts[i] for i in todo], embedder)
+        clipped = dict(zip(todo, texts, strict=True))
         # The round embedded these exact texts already
         hints = getattr(repo, "embed_hints", None) or {}
         for i in todo:
@@ -784,7 +859,7 @@ async def _embed_new_chunks(
             if vec is not None:
                 embed_res.vectors[i] = list(vec)
         todo = [i for i in todo if i not in embed_res.vectors]
-        fresh = await _embed_texts([clipped[i] for i in todo], embedder)
+        fresh = await _embed_texts([clipped[i] for i in todo], embedder, Stored(org, ns))
         for j, i in enumerate(todo):
             if j in fresh.vectors:
                 embed_res.vectors[i] = fresh.vectors[j]
@@ -827,20 +902,25 @@ def _file_row(
     commit_sha: str,
     chunk_count: int,
     error: str,
+    retained_symbols: bool = False,
 ) -> dict[str, Any]:
     """The `code_files` row — `index_error` is what `code.index_errors`,
     and `code.coverage.files_errored` read.
     `pf` is None for a file that was never parsed (size cap)."""
     text = source.decode("utf-8", "replace")
+    blob = blob_sha(source)
     return build_row(
         "code_files",
         org=org,
         namespace=ns,
         path=path,
-        lang=pf.lang if pf else lang_for_path(path),
+        lang=pf.lang if pf else language(path),
         module=module_of(path),
         content_hash=hashlib.sha256(source).hexdigest(),
-        blob_sha=blob_sha(source),
+        declaration_digest=declaration_digest.parsed(pf, commit_sha, blob)
+        if pf and retained_symbols and not error
+        else "",
+        blob_sha=blob,
         size_bytes=len(source),
         loc=text.count("\n") + 1,
         chunk_count=chunk_count,
@@ -850,12 +930,50 @@ def _file_row(
     )
 
 
+async def _retire(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    *,
+    path: str,
+    embedding_model: str,
+    stats: FileIngestStats,
+    keep_file_row: bool = False,
+) -> None:
+    """Tombstones the path's rows and keeps the callers they leave in `stats` for the risk
+    refresh. `keep_file_row` leaves the file row to the caller, which writes the row that
+    replaces it."""
+    gone = await tombstone_file(
+        repo,
+        org,
+        ns,
+        path=path,
+        embedding_model=embedding_model,
+        file_tombstones=[] if keep_file_row else None,
+    )
+    stats.caller_moves, stats.call_sources = gone.caller_moves, gone.call_sources
+
+
 async def tombstone_file(
-    repo: CodeRepo, org: str, ns: str, *, path: str, embedding_model: str
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    *,
+    path: str,
+    embedding_model: str,
+    file_tombstones: list[dict[str, Any]] | None = None,
 ) -> FileIngestStats:
-    """A file deleted at HEAD: tombstone its chunks, treesitter symbols, edges, declined
-    sites, contract facts and the file row. Returns the names and ids it retired, so the
-    commit's dependents set can re-resolve the files that called into this one."""
+    """A file deleted at HEAD, refused or no longer read by any parser: tombstone its
+    chunks, treesitter symbols, edges, caller guards, declined sites, test facets,
+    contract facts, registration facts and the file row. Returns the names and ids it
+    retired, so the commit's dependents set can re-resolve the files that called into
+    this one.
+
+    `file_tombstones`: a caller that passes a list gets the file row's tombstones
+    appended to it in place of the write. The apply of a shipped index writes them once
+    the path's other rows have landed (`paths_apply._retire_path`): it finds the paths it
+    has still to retire by their live file rows. A caller that writes a row in place of
+    the file row drops them (`_retire` for a file past the size cap)."""
     stats = FileIngestStats(path=path)
     forget_header(org, ns, path)
     chunks = await repo.live_chunks_for_path(org, ns, path, embedding_model, with_embedding=True)
@@ -872,6 +990,7 @@ async def tombstone_file(
     edges = await repo.live_edges_for_path(org, ns, path, "treesitter")
     await repo.insert_rows("code_edges", [CodeRepo.tombstone_of("code_edges", r) for r in edges])
     stats.edges_tombstoned = len(edges)
+    note_risk_moves(stats, edges, [], edges)
     # Caller-guard rows of a deleted file go with its edges (a namespace the writer
     # never ran on has none; one keyed probe)
     try:
@@ -893,9 +1012,15 @@ async def tombstone_file(
         stats.misses_tombstoned = len(misses)
     except Exception as miss_exc:  # noqa: BLE001 — a disclosure table must never fail a delete
         logger.warning("code ingest: declined-call tombstones failed for %s: %s", path, miss_exc)
-    # Contract rows go with the file: one left live names a cross-repository caller at a
-    # path that no longer exists. Not best effort like the two steps above: a failed read
-    # or insert fails the delete before the file row goes, so the next pass deletes again.
+    # Test facet, contract and registration rows go with the file: one left live names a
+    # test or a caller for content the path no longer holds. Not best effort like the two
+    # steps above: a failed read or insert fails the delete before the file row goes, so the
+    # next pass deletes again.
+    facets = await repo.live_facets_for_path(org, ns, path)
+    if facets:
+        await repo.insert_rows(
+            "code_test_facets", [CodeRepo.tombstone_of("code_test_facets", r) for r in facets]
+        )
     contracts = await repo.live_contracts_for_path(org, ns, path)
     if contracts:
         await repo.insert_rows(
@@ -903,6 +1028,17 @@ async def tombstone_file(
             [CodeRepo.tombstone_of("code_contract_facets", r) for r in contracts],
         )
     stats.contracts_tombstoned = len(contracts)
+    if settings.code_registration_facts:
+        facts = await repo.live_registrations_for_path(org, ns, path)
+        if facts:
+            await repo.insert_rows(
+                "code_registrations",
+                [CodeRepo.tombstone_of("code_registrations", r) for r in facts],
+            )
     files = await repo.live_files_for_path(org, ns, path)
-    await repo.insert_rows("code_files", [CodeRepo.tombstone_of("code_files", r) for r in files])
+    gone = [CodeRepo.tombstone_of("code_files", r) for r in files]
+    if file_tombstones is None:
+        await repo.insert_rows("code_files", gone)
+    else:
+        file_tombstones.extend(gone)
     return stats

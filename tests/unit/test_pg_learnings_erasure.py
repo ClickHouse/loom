@@ -18,7 +18,7 @@ from uuid import UUID
 
 import pytest
 
-from server.core import ch_params, jobs, lease_writes, leases, pg
+from server.core import jobs, lease_writes, leases, pg
 from server.erasure.app import saga_steps
 from server.erasure.store import census, steps_pg
 from server.memory.domain.assistant_rules import SOURCE_KIND as ASSISTANT_RULE_KIND
@@ -74,7 +74,7 @@ class _Conn:
         if self.in_tx:
             self.transactions[-1].append((sql, args))
 
-    async def fetch(self, sql: str, *args: Any) -> list[Any]:
+    async def fetch(self, sql: str, *args: Any, **_: Any) -> list[Any]:
         self._record(sql, args)
         for start, pages in self.pages.items():
             if sql.startswith(start):
@@ -85,21 +85,29 @@ class _Conn:
         self._record(sql, args)
         return 1 if "DELETE" in sql else 0
 
-    async def execute(self, sql: str, *args: Any) -> str:
+    async def execute(self, sql: str, *args: Any, **_: Any) -> str:
         self._record(sql, args)
         return "OK"
 
 
 def _run(monkeypatch: pytest.MonkeyPatch, conn: _Conn, held: set[tuple[str, str]]) -> list[Any]:
-    """Route the step to `conn`, its ClickHouse reports read to `held`, and refuse any
-    lease: what each reports read was given and whether a transaction was open."""
+    """Route the step to `conn`, its ClickHouse reports read to `held`, record each writer
+    fence it takes among its statements (`FENCE`), and refuse any other lease: what each
+    reports read was given and whether a transaction was open."""
     reads: list[Any] = []
+
+    @contextlib.asynccontextmanager
+    async def _fence(names: list[str], **kw: Any) -> AsyncIterator[Any]:
+        assert not kw, kw  # no wait: a review's fence fails the step, which runs again
+        conn.sent.append(("FENCE", tuple(names), conn.in_tx))
+        yield lambda _uncertain: None
 
     @contextlib.asynccontextmanager
     async def _dedicated(**_: Any) -> AsyncIterator[_Conn]:
         yield conn
 
-    async def _held(org: str, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
+    async def _held(on: Any, org: str, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
+        assert on is conn
         reads.append((pairs, conn.in_tx))
         return {p for p in pairs if p in held}
 
@@ -112,8 +120,8 @@ def _run(monkeypatch: pytest.MonkeyPatch, conn: _Conn, held: set[tuple[str, str]
     monkeypatch.setattr(pg, "dedicated", _dedicated)
     monkeypatch.setattr(steps_pg, "_held_reports", _held)
     monkeypatch.setattr(steps_pg, "_mark_step", _mark)
-    for name in ("fenced", "fenced_many"):
-        monkeypatch.setattr(lease_writes, name, _no_lease)
+    monkeypatch.setattr(lease_writes, "fenced", _no_lease)
+    monkeypatch.setattr(lease_writes, "fenced_many", _fence)
     monkeypatch.setattr(leases, "holding", _no_lease)
     return reads
 
@@ -135,7 +143,8 @@ def test_a_namespace_run_reads_each_page_outside_a_transaction_and_deletes_it_by
     """Supporters, then candidates, of each storable namespace in order: a page of keys
     read with no transaction open, the next read starting after its last key, and one
     transaction per page that takes the lock alone first and deletes those keys. The last
-    transaction locks again and marks the step; no read under the lock."""
+    transaction locks again and marks the step; no read under the lock. Each namespace's
+    writer fence is taken once and let go, with no transaction open, before its walk."""
     full, rest = _keys(BATCH), _keys(3, BATCH)
     conn = _Conn(
         {
@@ -169,6 +178,28 @@ def test_a_namespace_run_reads_each_page_outside_a_transaction_and_deletes_it_by
     assert second[0][1][1] == "a" and len(second[0][1][2]) == 3
     assert third == [(steps_pg._DROP_NAMESPACE_CANDIDATES, ("o", "a", [UUID(int=7)]))]
     assert last == [("MARK", ("o",))]
+    fences = [(i, args, in_tx) for i, (sql, args, in_tx) in enumerate(conn.sent) if sql == "FENCE"]
+    first_b = next(i for i, (_, args, _) in enumerate(conn.sent) if args[1:2] == ("b",))
+    assert fences == [
+        (0, ("definition.writer/o/a",), False),
+        (first_b - 1, ("definition.writer/o/b",), False),
+    ]
+
+
+def test_a_review_holding_a_namespace_fence_fails_the_step_before_any_delete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The saga runs the step again, as it runs the ClickHouse step whose fence is busy."""
+    conn = _Conn({"SELECT ": []})
+    _run(monkeypatch, conn, set())
+
+    def _busy(names: list[str], **_k: Any) -> Any:
+        raise lease_writes.FenceUnavailableError("busy", kind="busy")
+
+    monkeypatch.setattr(lease_writes, "fenced_many", _busy)
+    with pytest.raises(lease_writes.FenceUnavailableError):
+        asyncio.run(steps_pg.delete_pg_learnings_by_namespace("o", ["a"]))
+    assert conn.sent == [] and conn.transactions == []
 
 
 def test_a_user_run_drops_a_page_of_supporters_with_its_counters_and_rules_then_orphan_drafts(
@@ -215,6 +246,8 @@ def test_a_user_run_drops_a_page_of_supporters_with_its_counters_and_rules_then_
     assert reads == [([("a", "r1"), ("a", "r2")], False)]
     assert drafts_tx == [(steps_pg._DROP_ORPHAN_DRAFTS, ("o", ["a"], [UUID(int=6)]))]
     assert last == [("MARK", ("o",))]
+    # A user's erasure deletes no namespace fact: it waits for no review.
+    assert not [s for s in conn.sent if s[0] == "FENCE"]
     assert not any(in_tx for sql, _, in_tx in conn.sent if sql == steps_pg._REPORT_DRAFTS)
 
 
@@ -235,26 +268,23 @@ def test_a_run_whose_scope_holds_nothing_still_locks_and_marks(
         assert [_locked(tx) for tx in conn.transactions] == [[("MARK", ("o",))]]
 
 
-def test_the_reports_read_binds_pairs_cut_to_one_parameter_in_sequence(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from server.core import ch
+def test_the_reports_read_asks_postgres_on_the_walks_connection() -> None:
+    """Every report is a Postgres head under the Postgres authority: one statement on the
+    walk's connection, the pairs bound as two arrays; no pair, no statement."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
 
-    sent: list[tuple[list[tuple[str, str]], bool]] = []
+    class _Walk:
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, str]]:
+            sent.append((sql, args))
+            return [{"namespace": "ns", "report_id": "a"}]
 
-    class _CH:
-        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, str]]:
-            assert "FROM loom.knowledge_reports" in sql and "FINAL" not in sql
-            sent.append((params["pairs"], ch.sequential_reads_active()))
-            return [{"namespace": ns, "report_id": r} for ns, r in params["pairs"][:1]]
-
-    monkeypatch.setattr(ch, "get_client", lambda: _CH())
-    pairs = [("ns", f"{i:0>40}") for i in range(3000)]
-    held = asyncio.run(steps_pg._held_reports("o", pairs))
-    assert len(sent) > 1
-    assert all(seq and ch_params.fits(part) for part, seq in sent)
-    assert [p for part, _ in sent for p in part] == pairs
-    assert held == {part[0] for part, _ in sent}
+    held = asyncio.run(steps_pg._held_reports(_Walk(), "o", [("ns", "a"), ("ns", "b")]))
+    assert held == {("ns", "a")}
+    ((sql, args),) = sent
+    assert "FROM loom.knowledge_reports WHERE org = $1" in sql and "unnest($2" in sql
+    assert args == ("o", ["ns", "ns"], ["a", "b"])
+    assert asyncio.run(steps_pg._held_reports(_Walk(), "o", [])) == set()
+    assert len(sent) == 1
 
 
 @pytest.mark.parametrize("bad", ["u\x00", "u\ud800"])
@@ -324,7 +354,9 @@ def test_a_users_residue_counts_their_supporters_and_the_orphan_drafts(
         {"namespace": "a", "candidate_id": UUID(int=i), "source_resource_id": f"report:r{i}"}
         for i in range(3)
     ]
-    conn = _Conn({steps_pg._REPORT_DRAFTS: [drafts]})
+    conn = _Conn(
+        {steps_pg._REPORT_DRAFTS: [drafts], steps_pg._PERSON_PAGE: [], steps_pg._LABEL_SET_WIDE: []}
+    )
     _run(monkeypatch, conn, {("a", "r0")})
     monkeypatch.setattr(pg, "enabled", lambda: True)
     out = asyncio.run(steps_pg.pg_residue("o", "user_id", "u1"))
@@ -340,7 +372,8 @@ def test_a_namespaces_residue_counts_both_tables_and_jobs_once(
 ) -> None:
     """A namespace scope counts both tables by namespace, reads no curator draft, and
     counts the jobs through their own statement alone."""
-    conn = _Conn({})
+    # The thread heads' count takes the namespace's thread lock first (`pg.lock_threads`).
+    conn = _Conn({"SELECT DISTINCT hashtextextended": [[{"k": 1}]]})
     _run(monkeypatch, conn, set())
     monkeypatch.setattr(pg, "enabled", lambda: True)
     asyncio.run(steps_pg.pg_residue("o", "namespace", ["a"]))
@@ -353,17 +386,28 @@ def test_a_namespaces_residue_counts_both_tables_and_jobs_once(
 
 
 def _indexes(table: str) -> list[str]:
-    return re.findall(
-        rf"CREATE INDEX IF NOT EXISTS \w+\s+ON loom\.{table} [^;]+;", MIGRATION.read_text()
-    )
+    """The indexes of `table` the migrations leave: each one a file builds and no later
+    file drops."""
+    built: dict[str, str] = {}
+    for path in sorted(MIGRATION.parent.glob("*.sql")):
+        sql = path.read_text()
+        for name, index in re.findall(
+            rf"CREATE INDEX (?:IF NOT EXISTS |CONCURRENTLY )(\w+)\s+ON loom\.{table}\s([^;]+;)",
+            sql,
+        ):
+            built[name] = index
+        for name in re.findall(r"DROP INDEX (?:CONCURRENTLY )?(?:IF EXISTS )?loom\.(\w+)", sql):
+            built.pop(name, None)
+    return list(built.values())
 
 
 def test_the_partial_indexes_spell_the_domain_kinds() -> None:
     """A partial index serves a statement only when the statement spells its predicate."""
     text = " ".join(" ".join(_indexes("learning_candidates")).split())
-    kinds = ", ".join(f"'{k}'" for k in PRIVATE_CANDIDATE_KINDS)
-    assert f"source_kind IN ({kinds})" in text
-    assert text.count(f"source_kind = '{CURATOR_DRAFT_KIND}'") == 3
+    kinds = " OR ".join(f"source_kind = '{k}'" for k in PRIVATE_CANDIDATE_KINDS)
+    assert f"proposed_value <> '' AND ({kinds})" in text
+    # The open, decided and report drafts' indexes, and the private kinds'.
+    assert text.count(f"source_kind = '{CURATOR_DRAFT_KIND}'") == 4
     report = f"source_resource_id LIKE '{REPORT_SOURCE_PREFIX}%'"
     assert report in text and report in steps_pg._REPORT_DRAFTS
     assert f"source_kind = '{CURATOR_DRAFT_KIND}' AND proposed_value <> ''" in (

@@ -19,10 +19,7 @@ from server.knowledge.store import mirror_latch
 from server.settings import settings
 from tests.integration._redact import redact
 
-pytestmark = [
-    pytest.mark.usefixtures("ch_target_required"),
-    pytest.mark.lite_zero_server_uuid,
-]
+pytestmark = pytest.mark.usefixtures("ch_target_required")
 
 
 @pytest.mark.parametrize("mode", ["proof", "missing"])
@@ -35,6 +32,9 @@ def test_physical_session_latch(ch_client, mode):
         env = {
             **os.environ,
             "LOOM_ENV_FILE": "",
+            # The ClickHouse-only latch: this job may run the Postgres authority.
+            "LOOM_STORAGE_AUTHORITY": "clickhouse",
+            "LOOM_PG_DSN": "",
             "LOOM_CH_DATABASE": database,
             "LOOM_CH_TELEMETRY_DATABASE": database + "_telemetry",
             "LOOM_CH_HOST": str(settings.ch_host),
@@ -70,7 +70,9 @@ async def _proof(client):
                 "SELECT currentUser() AS principal, getSetting('use_query_cache') AS cache, "
                 "getSetting('use_query_condition_cache') AS condition_cache"
             )
-    assert row == {"principal": settings.ch_user, "cache": 0, "condition_cache": 0}
+    # chDB runs every statement as its one user, whatever login its endpoint takes.
+    principal = "default" if os.environ.get("LOOM_IT_LITE") == "1" else settings.ch_user
+    assert row == {"principal": principal, "cache": 0, "condition_cache": 0}
     with pytest.raises(DatabaseError, match="Session protection writer changed"):
         await client.execute(mirror_latch._SET, {"backend": str(uuid.UUID(int=0))})
     assert await client.query_one("SELECT count() AS n FROM loom.knowledge_mirror_latch") == {

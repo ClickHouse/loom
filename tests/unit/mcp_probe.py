@@ -1,5 +1,6 @@
 """Two probe ops served on both transports, for tests that compare an HTTP answer with
-the MCP one for the same request."""
+the MCP one for the same request, and the fields a stub answer of a registry op sets
+(`STUB_ANSWERS`)."""
 
 from __future__ import annotations
 
@@ -13,6 +14,10 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
 import server.auth.bearer as bearer_mod
+
+# The app builds its op routes from the registry when it is first imported, so it is
+# imported with this module, before `serve_probe` replaces the op list.
+import server.main  # noqa: F401
 import server.transport.mcp_call as mcp_call
 import server.transport.mcp_outcome as mcp_outcome
 from server.auth.jwt import AuthInfo, TokenError
@@ -26,6 +31,13 @@ TOOL = "loom_code_test_refusal_probe"
 PATH = "/v1/code.test_refusal_probe"
 FLAT_TOOL = "loom_test_refusal_probe"
 FLAT_PATH = "/v1/test.refusal_probe"
+
+# The fields of an op's answer that have no default and that its serializer reads, which a
+# stub answer of the op sets.
+STUB_ANSWERS: dict[str, dict[str, Any]] = {
+    # A document answer leaves out its label fields when it found no document.
+    "knowledge.get": {"found": False},
+}
 
 
 class _In(BaseModel):
@@ -94,7 +106,6 @@ def serve_probe(
 
     monkeypatch.setattr(settings, "code_org", "acme")
     monkeypatch.setattr(settings, "code_namespace", "code-acme")
-    monkeypatch.setattr(settings, "tracker_org", "")
     monkeypatch.setattr(member_writes, "authorize_op", _authorize_op)
     monkeypatch.setattr("server.transport.gates.admitted", _noop)
     monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _noop)

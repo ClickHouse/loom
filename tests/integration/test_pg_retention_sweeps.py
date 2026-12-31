@@ -6,7 +6,7 @@ on a table with no deleted head; a rescan the statement timeout cuts there is a 
 failure, not a failed pass; two copies of a pass at once delete no live row, and a row
 one skipped goes at the next rescan; the horizon and statistics reads see what vacuum
 sees, without a grant; the swept tables carry their vacuum settings, one migration file
-each.
+each; a session counts a day of a bound as 24 hours whatever zone its database names.
 Each test runs in a database of its own (`_pg_database`); needs only LOOM_PG_DSN."""
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -90,17 +90,11 @@ async def _until_idle(worker: Any, cursor: str = "") -> tuple[dict[str, int], st
 
 
 async def _settled_deliveries(admin: Any, n: int, *, fenced: str | None = None) -> None:
-    """`n` revisions and their settled (taken-over) deliveries, leases a day old."""
-    await admin.execute(
-        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, version, "
-        "content_sha256, actor, source_class, row, audit) SELECT 'o', 'n', g, '-', "
-        "gen_random_uuid(), 1, 'h', 'a', 'user', '{}', '{}' FROM generate_series(1, $1) g",
-        n,
-    )
+    """`n` settled (taken-over) deliveries, leases a day old."""
     await admin.execute(
         "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_token, "
-        "lease_until, fenced_until) SELECT 'o', 'n', g, 0, 2, "
-        "now() - interval '1 day' + g * interval '1 millisecond', $2::timestamptz "
+        "lease_until, fenced_until, committed_at) SELECT 'o', 'n', g, 0, 2, "
+        "now() - interval '1 day' + g * interval '1 millisecond', $2::timestamptz, now() "
         "FROM generate_series(1, $1) g",
         n,
         None if fenced is None else await admin.fetchval(f"SELECT now() + interval '{fenced}'"),
@@ -120,8 +114,16 @@ async def test_expired_rows_go_across_passes_and_live_ones_stay(
             "expired_evidence": 0,
             "swept_settled": 2_000,
             "swept_staged": 0,
+            "swept_content": 0,
             "swept_delete_checks": 0,
             "expired_delete_checks": 0,
+            "expired_offloads": 0,
+            "swept_conversation_threads_jobs": 0,
+            "swept_conversation_states_jobs": 0,
+            "swept_shared_jobs": 0,
+            "swept_record_jobs": 0,
+            "expired_run_reads": 0,
+            "expired_run_read_items": 0,
         }
         assert await admin.fetchval("SELECT count(*) FROM loom.idempotency") == 10
         assert await admin.fetchval("SELECT count(*) FROM loom.memory_deliveries") == 0
@@ -268,9 +270,12 @@ async def test_a_batch_from_the_cursor_walks_no_dead_head_under_a_held_horizon(
             assert run.deleted["expired_keys"] == 2_000
             second = list(seen)
             age, batch = second[0], second[1]
+            seen_all = first + second
         finally:
             await holder.close()
-        assert all(e.indexes == {"idempotency_expiry"} for e in first + second)
+        # Each statement also reads which orgs another cell holds: by `tenancy_not_held` or by
+        # a scan of the small table, as the planner chooses.
+        assert all(e.indexes - {"tenancy_not_held"} == {"idempotency_expiry"} for e in seen_all)
         assert first[1].args[2:] == (False, held.token)
         first_age, *first_batches = first
         assert first_age.args == (None,) and first_batches[0].args[1] is None
@@ -369,6 +374,14 @@ async def test_concurrent_sweepers_delete_no_live_row_and_a_skipped_row_goes_at_
 ) -> None:
     import asyncpg
 
+    from server.knowledge.app import state_retention, thread_retention
+
+    async def no_round(*_: Any, **__: Any) -> thread_retention.Expired:
+        return thread_retention.Expired()
+
+    # The message heads' round reads ClickHouse, whose client this file never connects;
+    # there is no head here to delete.
+    monkeypatch.setattr(state_retention, "walk", no_round)
     # A connection per gathered pass: under a smaller pool cap the passes would queue and
     # one could find the table already swept by the others.
     async with _authority(monkeypatch, pg_pool_max_size=4) as (dsn, admin):
@@ -530,13 +543,20 @@ async def test_the_swept_tables_vacuum_as_queues_with_no_cost_settings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     queue = {"autovacuum_vacuum_scale_factor=0", "autovacuum_vacuum_threshold=1000"}
+    tables = (
+        "idempotency",
+        "erased_memories",
+        "erased_documents",
+        "knowledge_uploads",
+        "audit_outbox",
+    )
     async with _authority(monkeypatch) as (_, admin):
-        for table in ("idempotency", "erased_memories", "erased_documents", "audit_outbox"):
+        for table in tables:
             assert queue <= await _reloptions(admin, table), table
         assert await _reloptions(admin, "idempotency") == queue | {"fillfactor=90"}
         assert await _reloptions(admin, "idempotency", toast=True) == queue
         assert await _reloptions(admin, "knowledge_jobs") == queue | {"fillfactor=80"}
-        for table in ("idempotency", "erased_memories", "erased_documents", "audit_outbox"):
+        for table in tables:
             for toast in (False, True):
                 options = " ".join(await _reloptions(admin, table, toast=toast))
                 assert "cost_limit" not in options and "cost_delay" not in options
@@ -602,3 +622,50 @@ async def test_a_migrate_behind_a_vacuums_lock_fails_at_that_file_and_resumes(
         assert (await pg_migrate.migrate(connect=_connect))[0] == "026_idempotency_vacuum.sql"
     finally:
         await drop_database(admin_dsn, name)
+
+
+# Noon UTC of a day on which the clocks of Europe/Berlin went forward: one day back from
+# it on that zone's calendar is 23 hours.
+_NOON = datetime(2026, 3, 29, 12, tzinfo=UTC)
+
+
+async def _a_day_before_noon(conn: Any) -> list[datetime]:
+    """`_NOON` less one day, in each form a statement writes a bound of days."""
+    return [
+        await conn.fetchval("SELECT $1::timestamptz - make_interval(days => 1)", _NOON),
+        await conn.fetchval("SELECT $1::timestamptz - interval '1 day'", _NOON),
+        await conn.fetchval("SELECT $1::timestamptz - $2::interval", _NOON, timedelta(days=1)),
+    ]
+
+
+async def test_a_session_counts_a_day_of_a_bound_as_24_hours_whatever_zone_its_database_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a session Loom opens takes its time zone from the database: a pooled
+    connection, a dedicated session, the migration session and the listen session each
+    start in UTC, where a day of an interval is 24 hours and a time renders with offset
+    `+00`, and a dedicated session stays there after RESET ALL."""
+    import asyncpg
+
+    async with _authority(monkeypatch) as (dsn, admin):
+        await admin.execute(
+            "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET TimeZone = %L', "
+            "current_database(), 'Europe/Berlin'); END $$"
+        )
+        # The premise, on a session that names no zone: it takes the database's, and a
+        # day there is a calendar day of that zone.
+        plain = await asyncpg.connect(dsn)
+        try:
+            assert await plain.fetchval("SHOW TimeZone") == "Europe/Berlin"
+            assert await _a_day_before_noon(plain) == [datetime(2026, 3, 28, 13, tzinfo=UTC)] * 3
+        finally:
+            await plain.close()
+        for opened in (pg.connection, pg.dedicated, pg.migration_session, pg.listen_session):
+            async with opened() as conn:
+                assert await conn.fetchval("SHOW TimeZone") == "UTC", opened.__name__
+                assert await _a_day_before_noon(conn) == [datetime(2026, 3, 28, 12, tzinfo=UTC)] * 3
+                shown = await conn.fetchval("SELECT $1::timestamptz::text", _NOON)
+                assert shown == "2026-03-29 12:00:00+00", opened.__name__
+                if opened is pg.dedicated:
+                    await conn.execute("RESET ALL")
+                    assert await conn.fetchval("SHOW TimeZone") == "UTC"

@@ -5,15 +5,12 @@ from types import SimpleNamespace
 import pytest
 
 from server.llm import customer
+from tests.unit.identity_world import AGENT_NS
+from tests.unit.identity_world import directory as directory  # the fixture
 from tests.unit.test_model_call_holds import _Embedder, _stub, _Stubs, _worker
 from tests.unit.test_model_call_holds import agents as agents
 from tests.unit.test_model_call_holds import clock as clock
-from tests.unit.test_model_call_identity import directory as directory
-from tests.unit.test_model_call_writers import (
-    AGENT_8,
-    AGENT_NS,
-    AS_AGENT_8,
-)
+from tests.unit.test_model_call_writers import AGENT_8, AS_AGENT_8
 from tests.unit.test_model_call_writers import writers as writers
 
 
@@ -178,6 +175,53 @@ def test_chunk_repair_uses_the_sources_session(writers):
         source_resource_id="memory.set_from_messages:s1:source",
     )
     assert asyncio.run(projection_failures._writer(failure)) == AGENT_8
+
+
+def test_a_chunk_repair_whose_source_name_holds_no_exact_session_reads_no_writer(
+    writers, monkeypatch
+):
+    """Fails when the writer of a chunk failure that names no session is read under a
+    session taken from part of its source name: `proj:42` read as `proj`, whose two writers'
+    heads hold the key, so the failure would wait as ambiguous on every pass. No head is
+    read, and the retry gives the failure up as `unread_session`."""
+    from server.memory.app import projection_failures
+    from server.memory.store import conflict_resolver
+
+    writers.writers[("acme", AGENT_NS, "a", "u1", "proj", "k1")] = f"process:{AGENT_8}"
+    writers.writers[("acme", AGENT_NS, "a", "u2", "proj", "k1")] = "process:another-writer"
+    reads, marked = [], []
+
+    async def actors_by_key(*args, **kwargs):
+        reads.append(args)
+        return await writers.actors_by_key(*args, **kwargs)
+
+    class CH:
+        async def execute(self, sql, params=None):
+            marked.append((params["failure_ids"], params["reason"]))
+
+    async def not_erasing(org, **kwargs):
+        return False
+
+    monkeypatch.setattr("server.memory.store.actors_by_key", actors_by_key)
+    monkeypatch.setattr(conflict_resolver, "under_erasure", not_erasing)
+    failure = projection_failures.ProjectionFailureRow(
+        failure_id="repair",
+        org="acme",
+        namespace=AGENT_NS,
+        agent="a",
+        projection="memory_chunks",
+        source_operation="memory.set_from_messages",
+        source_resource_id="memory.set_from_messages:proj:42:-",
+        memory_keys=["k1"],
+        error_type="RuntimeError",
+        error_message="",
+        payload={},
+    )
+    assert asyncio.run(projection_failures._writer(failure)) == ""
+    assert reads == []
+    (result,) = asyncio.run(projection_failures.retry_failures([failure], ch=CH()))
+    assert (result.abandoned, result.reason) == (True, projection_failures.UNREAD_SESSION)
+    assert reads == [] and marked == [(["repair"], projection_failures.UNREAD_SESSION)]
 
 
 def test_ambiguous_repairs_leave_room_for_other_failures(monkeypatch, clock):
@@ -364,6 +408,7 @@ def test_structured_profiles_use_the_newest_principal_in_their_facts(writers, mo
     async def facts(**kwargs):
         return [
             dict(memory_id=str(version), value="a fact", since="", actor=actor, version=version)
+            | {"namespace": AGENT_NS, "label_set_id": 0, "reach_removed": []}
             for actor, version in (
                 ("process:sa:cell-t1:agent-7", 10),
                 ("worker:structured-profile", 30),
@@ -404,8 +449,10 @@ def test_chunk_repairs_use_the_user_recorded_in_the_source_evidence(writers, mon
         org="acme",
         namespace=AGENT_NS,
         agent="a",
+        projection="memory_chunks",
         memory_keys=["k"],
         source_resource_id="memory.set_from_messages:s1:source",
+        payload={},
     )
     with customer.for_org("acme", namespace=AGENT_NS, subject=AGENT_8):
         asyncio.run(projection_failures._retry_memory_chunks(failure, ch=CH()))

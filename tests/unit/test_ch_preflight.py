@@ -5,17 +5,28 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import re
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.cli import ch_setup
+from server.core.cell_ch import WHOLE_SETTINGS
 from server.core.schema import preflight
 
 # The real ones, for the tests of them; fixtures stand in for them elsewhere.
 _real_migrations_pending = preflight._migrations_pending
 _real_require_ready = preflight.require_ready
+
+
+@pytest.fixture(autouse=True)
+def analyst_writes(monkeypatch: pytest.MonkeyPatch) -> list[None]:
+    """Setup's last step writes the analyst user over a connection of its own, to the
+    configured ClickHouse; test_analysis_app.py tests that step. Each call is recorded."""
+    calls: list[None] = []
+    monkeypatch.setattr(ch_setup, "_write_analyst", lambda: calls.append(None))
+    return calls
 
 
 @pytest.fixture(autouse=True)
@@ -28,7 +39,7 @@ class FakeCH:
     """Answers the preflight's statements from a dict; records the rest."""
 
     def __init__(
-        self, *, replicas=("26.5.1.882",), database=True, grants=1, denied=(), replica_error=""
+        self, *, replicas=("26.9.1.882",), database=True, grants=1, denied=(), replica_error=""
     ):
         self.replicas = replicas
         self.replica_error = replica_error
@@ -54,7 +65,7 @@ class FakeCH:
         if any(sql.startswith(prefix) for prefix in self.denied):
             raise RuntimeError("Code: 497. DB::Exception: Not enough privileges. (ACCESS_DENIED)")
         if sql == "SELECT version()":
-            return "26.5.1.882"
+            return "26.9.1.882"
         if "system.databases" in sql:
             return int(self.database)
         if sql.startswith("CHECK GRANT"):
@@ -68,7 +79,7 @@ class FakeCH:
 
 def test_a_ready_server_passes_and_reports_what_it_has() -> None:
     server = preflight.check(FakeCH(), need="server")
-    assert server == preflight.Server("26.5.1.882", keeper=True, lightweight_updates=True)
+    assert server == preflight.Server("26.9.1.882", keeper=True, lightweight_updates=True)
 
 
 def test_replica_discovery_cannot_be_left_to_the_user_s_profile(
@@ -82,12 +93,90 @@ def test_replica_discovery_cannot_be_left_to_the_user_s_profile(
     assert "clusterAllReplicas('prod', system.one)" in sql
     assert sql.endswith("SETTINGS skip_unavailable_shards = 0")
     monkeypatch.setattr(settings, "ch_cluster", "")
-    assert preflight.replica_versions_sql() == "SELECT version()"
+    assert preflight.replica_versions_sql() == "SELECT version() FROM system.one"
 
 
 def test_the_oldest_replica_decides_the_version() -> None:
-    with pytest.raises(preflight.PreflightError, match=r"26\.3\.1\.1 is older than 26\.4"):
-        preflight.check(FakeCH(replicas=("26.6.1.1", "26.3.1.1")), need="server")
+    with pytest.raises(preflight.PreflightError, match=r"26\.8\.12\.3 is older than 26\.8\.66\.20"):
+        preflight.check(FakeCH(replicas=("26.9.1.882", "26.8.12.3")), need="server")
+    assert preflight.check(FakeCH(replicas=("26.11.2.1", "26.8.66.20")), need="server").version == (
+        "26.8.66.20"
+    )
+
+
+def test_a_version_below_the_line_is_refused_naming_the_floor() -> None:
+    sentence = (
+        "ClickHouse 26.4.3.1 is older than 26.8.66.20, the oldest release Loom runs on: "
+        "upgrade ClickHouse"
+    )
+    assert preflight.floor_refusal("26.4.3.1") == sentence
+    with pytest.raises(preflight.PreflightError) as refused:
+        preflight.check(FakeCH(replicas=("26.4.3.1",)), need="server")
+    assert str(refused.value) == sentence
+
+
+@pytest.mark.parametrize(
+    ("version", "admitted"),
+    [("26.8.12.3", False), ("26.8.66.19", False), ("26.8.66.20", True), ("26.8.67.13", True)],
+)
+def test_a_patch_below_the_lines_floor_is_refused(version: str, admitted: bool) -> None:
+    assert preflight.admitted(version) is admitted
+    assert (preflight.floor_refusal(version) == "") is admitted
+    assert preflight.floor_of(version) == "26.8.66.20"
+
+
+@pytest.mark.parametrize("version", ["26.9.1.1", "26.12.1.1", "27.1.1.250"])
+def test_a_later_line_is_admitted_from_its_first_patch(version: str) -> None:
+    assert preflight.admitted(version)
+    assert preflight.floor_refusal(version) == ""
+    assert preflight.floor_of(version) == "26.8.66.20"
+
+
+@pytest.mark.parametrize("version", ["26.8.66", "26.8", "", "head"])
+def test_a_short_or_unreadable_version_is_refused(version: str) -> None:
+    """Fewer numbers than the line's patch compare below it: the safe side."""
+    assert not preflight.admitted(version)
+    assert preflight.floor_refusal(version).startswith(f"ClickHouse {version} is older than ")
+
+
+def test_lite_s_engine_floor_is_admitted() -> None:
+    from server.core.chdb import MIN_CHDB_CORE
+
+    assert preflight.admitted(MIN_CHDB_CORE + ".0")
+
+
+class _AsyncCH:
+    """The server's async client: answers the replica versions or raises on them."""
+
+    def __init__(self, replicas: tuple[str, ...] | None, error: str = "") -> None:
+        self.replicas, self.error = replicas, error
+        self.sent: list[str] = []
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, str]]:
+        self.sent.append(sql)
+        if "clusterAllReplicas" in sql:
+            if self.replicas is None:
+                raise RuntimeError(self.error)
+            return [{"version()": v} for v in self.replicas]
+        return [{"version()": "26.9.1.882"}]
+
+
+@pytest.mark.asyncio
+async def test_the_oldest_replica_decides_the_async_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_cluster", "default")
+    ch = _AsyncCH(("26.11.2.1", "26.8.12.3", "26.9.1.882"))
+    assert await preflight.oldest_replica_version(ch) == "26.8.12.3"  # type: ignore[arg-type]
+    # A server without the cluster is one node; any other error is raised.
+    alone = _AsyncCH(None, "Code: 701. DB::Exception: Requested cluster 'default' not found")
+    assert await preflight.oldest_replica_version(alone) == "26.9.1.882"  # type: ignore[arg-type]
+    assert alone.sent[-1] == "SELECT version() FROM system.one"
+    down = _AsyncCH(None, "Code: 279. DB::Exception: All connection tries failed")
+    with pytest.raises(RuntimeError, match="All connection tries failed"):
+        await preflight.oldest_replica_version(down)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -128,7 +217,7 @@ def test_ch_setup_says_how_to_add_a_keeper_and_exits_3(capsys: pytest.CaptureFix
 
 def test_a_reader_falls_back_when_the_replicas_cannot_be_asked() -> None:
     ch = FakeCH(replica_error="Code: 279. DB::Exception: All connection tries failed")
-    assert preflight.check(ch, need="read").version == "26.5.1.882"
+    assert preflight.check(ch, need="read").version == "26.9.1.882"
     runner = {f"SELECT * FROM system.{t} LIMIT 0" for t in preflight.RUNNER_SYSTEM_TABLES}
     assert not runner & set(ch.ran)
 
@@ -165,7 +254,7 @@ def test_a_restart_with_nothing_pending_is_not_strict(monkeypatch: pytest.Monkey
     monkeypatch.setattr(preflight, "_migrations_pending", lambda ch, journal: False)
     ch = FakeCH(replica_error="Code: 497. DB::Exception: Not enough privileges. (ACCESS_DENIED)")
     server = preflight.check(ch, need="server")
-    assert server.version == "26.5.1.882"
+    assert server.version == "26.9.1.882"
     assert "clusterAllReplicas" in server.next_migration[0].reason
 
 
@@ -189,7 +278,7 @@ def test_the_doctor_warns_of_what_the_next_migration_will_refuse(
         preflight.PreflightError("may not ask every replica", needs_admin=True),
     )
     server = preflight.Server(
-        "26.5.1.882", keeper=True, lightweight_updates=True, unreadable=("query_log",)
+        "26.9.1.882", keeper=True, lightweight_updates=True, unreadable=("query_log",)
     )
     monkeypatch.setattr(
         preflight, "require_ready", lambda **_: dataclasses.replace(server, next_migration=gaps)
@@ -202,9 +291,10 @@ def test_the_doctor_warns_of_what_the_next_migration_will_refuse(
     assert detail.count("--print-sql") == 1 and detail.count("will refuse") == 1
 
 
-def test_a_refused_telemetry_table_is_a_warning_not_a_stop() -> None:
-    ch = FakeCH(denied=("SELECT * FROM system.query_log",))
-    assert preflight.check(ch, need="server").unreadable == ("query_log",)
+@pytest.mark.parametrize("table", ["query_log", "replicated_merge_tree_settings"])
+def test_a_refused_telemetry_or_part_budget_table_is_a_warning_not_a_stop(table: str) -> None:
+    ch = FakeCH(denied=(f"SELECT * FROM system.{table}",))
+    assert preflight.check(ch, need="server").unreadable == (table,)
 
 
 def test_every_system_table_loom_reads_is_checked_before_any_ddl() -> None:
@@ -226,7 +316,7 @@ def test_the_reader_profile_is_compared_with_its_constraints() -> None:
 
 
 def test_a_server_without_the_default_cluster_answers_for_itself() -> None:
-    assert preflight.oldest_version(FakeCH(replicas=None)) == "26.5.1.882"
+    assert preflight.oldest_version(FakeCH(replicas=None)) == "26.9.1.882"
 
 
 def test_a_missing_database_is_created_only_when_asked() -> None:
@@ -441,6 +531,23 @@ def test_a_password_is_quoted_as_a_literal() -> None:
     assert ch_setup._quote("it's\\x") == "'it\\'s\\\\x'"
 
 
+@pytest.mark.parametrize(("user", "reader"), [("loom\n", "loom_reader"), ("loom", "loom\n")])
+def test_a_user_name_with_a_final_newline_is_refused(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], user: str, reader: str
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_user", user)
+    monkeypatch.setattr(settings, "ch_reader_user", reader)
+    assert (
+        ch_setup._cmd_ch_setup(
+            argparse.Namespace(print_sql=True, print_analyst_sql=False, apply_analyst_sql=False)
+        )
+        == 2
+    )
+    assert "cannot use user name" in capsys.readouterr().err
+
+
 def test_the_reader_must_not_be_the_loom_user(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.settings import settings
 
@@ -592,13 +699,14 @@ def test_ch_setup_checks_for_the_next_migration_even_with_nothing_pending(
 
 
 def test_a_reader_that_logs_in_with_loom_s_password_is_rebuilt(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, analyst_writes: list[None]
 ) -> None:
     monkeypatch.setattr(ch_setup, "reader_status", lambda r: (True, "its profile does not match"))
     monkeypatch.setattr(ch_setup, "reader_objects", lambda ch, r: "user")
     ch = FakeCH()
     assert ch_setup._set_up(ch, "loom", "loom_reader") == 0
     assert any(sql.startswith("CREATE USER OR REPLACE `loom_reader`") for sql in ch.ran)
+    assert analyst_writes == [None]
 
 
 def test_a_bundled_reader_whose_caps_differ_is_a_failure(
@@ -695,7 +803,7 @@ def test_the_doctor_warns_that_boot_will_create_the_database(
 
 
 _TELEMETRY_GAP = preflight.Server(
-    "26.5.1.882", keeper=True, lightweight_updates=True, unreadable=("query_log",)
+    "26.9.1.882", keeper=True, lightweight_updates=True, unreadable=("query_log",)
 )
 
 
@@ -947,7 +1055,7 @@ async def test_boot_and_the_doctor_say_whether_this_process_migrates(
 
     def ready(**kwargs: Any) -> preflight.Server:
         seen.append(kwargs["migrates"])
-        return preflight.Server("26.5.1.882", keeper=True, lightweight_updates=True)
+        return preflight.Server("26.9.1.882", keeper=True, lightweight_updates=True)
 
     monkeypatch.setattr(settings, "boot_migrate", boot_migrate)
     monkeypatch.setattr(preflight, "require_ready", ready)
@@ -1051,6 +1159,45 @@ def test_a_reader_the_server_rejects_is_one_line_not_a_traceback(
 
 
 @pytest.mark.parametrize(
+    ("start", "shown"), [("IDENTIFIED", 160), ("IDENTIFIED", 20), ("CREATE", 160)]
+)
+def test_a_reader_statement_quoted_in_its_refusal_shows_no_password(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    start: str,
+    shown: int,
+) -> None:
+    import logging
+
+    from server.settings import settings
+
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(settings, "ch_password", "S3cret-pw")
+
+    class Quotes(FakeCH):
+        def command(self, sql: str, **kwargs: Any) -> Any:
+            if sql.startswith("CREATE USER"):
+                # A syntax error quotes 160 characters from the word where parsing failed,
+                # then "..." when it cut, else "."; 20 ends inside the password, and a
+                # failure at the first word quotes the statement whole.
+                at = sql.index(start)
+                cut = "..." if len(sql) - at > shown else "."
+                raise RuntimeError(
+                    f"Code: 62. DB::Exception: Syntax error: failed at position {at + 1} "
+                    f"({start}): {sql[at : at + shown]}{cut} Expected one of: token, "
+                    "Comma, HOST. (SYNTAX_ERROR)"
+                )
+            return super().command(sql, **kwargs)
+
+    monkeypatch.setattr(ch_setup, "reader_objects", lambda ch, r: "")
+    assert ch_setup._set_up(Quotes(), "loom", "loom_reader") == 1
+    out, err = capsys.readouterr()
+    assert "could not create loom_reader: Code: 62." in err and "IDENTIFIED BY '…'" in err
+    assert "S3cr" not in out + err + caplog.text
+
+
+@pytest.mark.parametrize(
     ("setting", "value", "refused"),
     [
         ("ch_caller_shaped_max_execution_s", 0.01, True),
@@ -1083,6 +1230,76 @@ def test_a_driver_error_line_keeps_the_server_s_words() -> None:
     assert error_line(TimeoutError()) == "TimeoutError"
 
 
+@pytest.mark.parametrize(
+    ("quoted", "shown"),
+    [
+        # As ClickHouse 26.12 quotes a CREATE USER it cannot parse.
+        (
+            "PROFILEX IDENTIFIED BY 'S3cret-pw' SETTINGS PROFILE 'r'. Maybe you meant: PROFILES.",
+            "PROFILEX IDENTIFIED BY '…' SETTINGS PROFILE 'r'. Maybe you meant: PROFILES.",
+        ),
+        (
+            "PROFILEX IDENTIFIED WITH sha256_password BY 'S3cret-pw', bcrypt_password BY 'S3c2'",
+            "PROFILEX IDENTIFIED WITH sha256_password BY '…', bcrypt_password BY '…'",
+        ),
+        # An escaped quote does not end the literal.
+        (
+            "PROFILEX identified by 'S3cret\\'pw' SETTINGS PROFILE 'r'",
+            "PROFILEX identified by '…' SETTINGS PROFILE 'r'",
+        ),
+        (
+            "IDENTIFIED BY 'first''second' SETTINGS PROFILE 'r'",
+            "IDENTIFIED BY '…' SETTINGS PROFILE 'r'",
+        ),
+        (
+            "sha256_password BY 'first''second', bcrypt_password BY 'other'",
+            "sha256_password BY '…', bcrypt_password BY '…'",
+        ),
+        (
+            "AS password = 'first''second', user = 'role'",
+            "AS password = '…', user = 'role'",
+        ),
+        # ClickHouse's cut ends inside the literal: the rest of the line goes with it.
+        (
+            "PROFILEX IDENTIFIED BY 'S3cret-p... Expected one of: token",
+            "PROFILEX IDENTIFIED BY '…'",
+        ),
+        # No IDENTIFIED: a string after BY is no password.
+        ("PROFILEX ORDER BY 'x' LIMIT 1", "PROFILEX ORDER BY 'x' LIMIT 1"),
+        # A quote that starts at an authentication type, past its IDENTIFIED.
+        (
+            "PROFILEX sha256_password BY 'S3cret-pw' SETTINGS PROFILE 'r'",
+            "PROFILEX sha256_password BY '…' SETTINGS PROFILE 'r'",
+        ),
+        (
+            "PROFILEX BCRYPT_PASSWORD by 'S3cret-pw', sha256_hash BY 'S3c2' SALT 's'",
+            "PROFILEX BCRYPT_PASSWORD by '…', sha256_hash BY '…' SALT 's'",
+        ),
+        # A named collection's password key, in any case and spacing; the other keys stay.
+        (
+            "PROFILEX AS host = 'pg', user = 'role', password = 'S3cret\\'pw', port = 5432",
+            "PROFILEX AS host = 'pg', user = 'role', password = '…', port = 5432",
+        ),
+        ("PROFILEX SET PASSWORD='S3cret-pw',user='role'", "PROFILEX SET PASSWORD='…',user='role'"),
+        (
+            "PROFILEX AS password = 'S3cret-p... Expected one of: token",
+            "PROFILEX AS password = '…'",
+        ),
+        # The scrub starts after the first IDENTIFIED: a string before it stays, and a
+        # later IDENTIFIED (here in the expected tokens) does not move the start.
+        (
+            "PROFILEX GROUP BY 'x' IDENTIFIED BY 'S3cret-pw'. Expected one of: IDENTIFIED, HOST",
+            "PROFILEX GROUP BY 'x' IDENTIFIED BY '…'. Expected one of: IDENTIFIED, HOST",
+        ),
+    ],
+)
+def test_a_driver_error_line_quotes_no_password(quoted: str, shown: str) -> None:
+    from server.core.ch_errors import error_line
+
+    head = "Code: 62. DB::Exception: Syntax error: failed at position 28 (PROFILEX): "
+    assert error_line(RuntimeError(head + quoted)) == head + shown
+
+
 def test_the_recreate_hint_follows_the_admin_sql_only_for_an_existing_reader(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -1109,3 +1326,120 @@ def test_an_unknown_owner_gets_the_recreate_hint_only_for_a_reader_that_exists(
     monkeypatch.setattr(ch_setup, "reader_status", lambda r: (logged_in, problem))
     assert ch_setup._set_up(FakeCH(), "loom_app", "loom_reader") == 1
     assert ("recreate Loom" in capsys.readouterr().err) is hint
+
+
+def test_the_setup_sql_grants_the_sql_surfaces_postgres_tables_under_postgres_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import pg
+    from server.settings import settings
+
+    wanted = [
+        "GRANT NAMED COLLECTION ADMIN ON `loom_sql_surface` TO `loom_app`",
+        "GRANT TABLE ENGINE ON PostgreSQL TO `loom_app`",
+    ]
+    monkeypatch.setattr(settings, "ch_database", "loom")
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert not set(wanted) & set(ch_setup.admin_sql("loom_app", "loom_reader"))
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    assert set(wanted) <= set(ch_setup.admin_sql("loom_app", "loom_reader"))
+
+
+@pytest.mark.parametrize("postgres", [False, True])
+def test_the_setup_sql_grants_the_server_settings_the_doctor_reads_under_either_authority(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    from server.cli import doctor
+    from server.core import pg
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_database", "loom")
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    sql = ch_setup.admin_sql("loom_app", "loom_reader")
+    assert "FROM system.server_settings " in doctor._CH_MEMORY_SQL
+    assert sql.count("GRANT SELECT ON system.server_settings TO `loom_app`") == 1
+
+
+def test_the_setup_sql_grants_every_system_table_the_part_budget_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core.vectors.index import budget
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_database", "loom")
+    read = set(re.findall(r"system\.(\w+)", budget.MAX_PARTS + budget.MAX_PARTS_OF + budget.PARTS))
+    granted = set(re.findall(r"SELECT ON system\.(\w+)", " ".join(ch_setup.admin_sql("u", None))))
+    assert "replicated_merge_tree_settings" in read and read <= granted
+
+
+class _Recorded(FakeCH):
+    """A ClickHouse whose `loom.storage_authority` holds `record`, or raises `error`."""
+
+    def __init__(
+        self, record: tuple[str, int] | None = None, error: int | None = None, **kwargs: Any
+    ) -> None:
+        super().__init__(**kwargs)
+        self.record, self.error = record, error
+
+    def query(self, sql: str, **kwargs: Any) -> Any:
+        if "storage_authority" not in sql:
+            return super().query(sql, **kwargs)
+        assert "storage_authority FINAL" in sql and "select_sequential_consistency" in sql
+        assert sql.endswith(WHOLE_SETTINGS)  # a profile's filter could hide the record
+        if self.error is not None:
+            from clickhouse_connect.driver.exceptions import DatabaseError
+
+            raise DatabaseError(f"Code: {self.error}. DB::Exception: missing")
+        return SimpleNamespace(result_rows=[self.record] if self.record else [])
+
+
+@pytest.mark.parametrize(
+    ("ch", "refused"),
+    [
+        (_Recorded(("migrating", 2)), True),
+        (_Recorded(("clickhouse", 1)), False),
+        (_Recorded(("postgres", 3)), False),
+        (_Recorded(), False),
+        (_Recorded(error=60), False),
+        (_Recorded(error=81), False),
+    ],
+)
+def test_ch_setup_refuses_while_the_authority_is_being_moved(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], ch: Any, refused: bool
+) -> None:
+    """Fails when ch-setup writes a user or a grant while ClickHouse records `migrating`,
+    where `loom authority migrate --apply` holds Loom's user fenced and a setup would change
+    users and grants under it, or when it refuses a fresh service or another record."""
+    monkeypatch.setattr(ch_setup, "reader_status", lambda r: (True, "its profile does not match"))
+    monkeypatch.setattr(ch_setup, "reader_objects", lambda ch, r: "user")
+    analyst: list[str] = []
+    monkeypatch.setattr(ch_setup, "_write_analyst", lambda: analyst.append("written"))
+    assert ch_setup._set_up(ch, "loom", "loom_reader") == (2 if refused else 0)
+    users = [sql for sql in ch.ran if sql.startswith(("CREATE USER", "GRANT", "ALTER USER"))]
+    assert (not users and not analyst) is refused
+    if refused:
+        from server.core.pg_profile import MIGRATING
+
+        err = capsys.readouterr().err
+        assert f"✗ {MIGRATING.format(epoch=2)}, before `loom ch-setup`\n" in err
+        assert "switch --abort" in MIGRATING  # which undoes the switch's freeze
+
+
+def test_ch_setup_prints_the_admin_sql_for_a_user_that_cannot_read_the_record(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when the record is read before the grants are checked: a user without Loom's
+    grants, such as one created for the move, may not read it, and ch-setup would fail on
+    that read instead of printing the SQL an admin runs."""
+    denied = "Code: 497. DB::Exception: Not enough privileges. (ACCESS_DENIED)"
+    ch = _Recorded(error=497, replica_error=denied)
+    assert ch_setup._set_up(ch, "loom_app", "loom_reader") == 1
+    assert "GRANT READ ON REMOTE" in capsys.readouterr().err
+
+
+def test_ch_setup_raises_an_unexpected_record_error() -> None:
+    """Fails when an error other than a missing table or database reads as no record."""
+    from clickhouse_connect.driver.exceptions import DatabaseError
+
+    with pytest.raises(DatabaseError):
+        ch_setup._moving(_Recorded(error=241))

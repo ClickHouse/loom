@@ -1,18 +1,10 @@
 """Eventual-consistency helper for the integration suite.
 
-memory.set's embedding-row insert uses async_insert=1,
-wait_for_async_insert=0 in
-server/memory/store/inserts.py::insert_embedding_rows.
-Production-correct: ~30-50ms latency win per write, and embedding
-rows are a denormalized derivative of loom.memory (the source of
-truth for conflict checks), so eventual consistency is safe in
-production. Tests that read embeddings or search hits immediately
-after a write race the CH async-flush interval (~1s default).
-
-This helper bridges the race without coupling tests to wall-clock
-sleeps. Conflict-detection paths under V3 also probe
-memory_embeddings (server/memory/app/conflicts.py) — back-to-back sets may not
-see each other's embeddings without bridging, same fix applies.
+Under the Postgres authority a write commits there and the publication lanes send its
+rows and search documents to ClickHouse after it, and memory.set answers at its commit
+(`set_commit._answers_at_commit`): a test that reads ClickHouse straight after a write
+races the lanes. A worker's pass, a cache refill and a runtime override's refresh are
+timed the same way. The helper polls instead of sleeping for a guessed time.
 """
 
 from __future__ import annotations
@@ -66,6 +58,17 @@ def registry_change_adopted(changed_at: float) -> None:
     time.sleep(max(0.0, changed_at + max(1.0, refresh) + 2.0 - time.monotonic()))
 
 
+def classification_adopted(changed_at: float) -> None:
+    """A namespace's classification binds the server process that stored it at once and
+    every other one when the org's classification snapshot it holds expires,
+    `namespace_classification._TTL_S` after that process's read of it ended; wait until
+    that bound has passed since `changed_at` (a `time.monotonic()` taken right after the
+    change), with 5 s more for a read that began before the change and ended after it."""
+    from server.identity.app import namespace_classification
+
+    time.sleep(max(0.0, changed_at + namespace_classification._TTL_S + 5.0 - time.monotonic()))
+
+
 # The ops that change who may read what: a grant, a SCIM group or the collection tree.
 ACL_OPS = frozenset(
     {
@@ -75,18 +78,20 @@ ACL_OPS = frozenset(
         "grants.create",
         "grants.revoke",
         "grants.approve",
+        "org.set_public_grants",
     }
 )
 
 
 def _acl_bound_s() -> float:
-    """A grant, group or collection-tree change binds the server process that
-    made it at once and every other one at its next watermark poll."""
+    """A grant, group, collection-tree, label-set or public-grants switch change binds the
+    server process that made it at once and every other one at its next watermark poll."""
     return float(os.environ.get("LOOM_ACL_WATERMARK_POLL_SECONDS", "1")) + 0.5
 
 
 def acl_change_adopted() -> None:
-    """Wait out the bound on a grant, group or tree change (`_acl_bound_s`)."""
+    """Wait out the bound on a grant, group, tree, label-set or switch change
+    (`_acl_bound_s`)."""
     time.sleep(_acl_bound_s())
 
 
@@ -172,6 +177,24 @@ async def within_cache_life(check: Callable[[], bool]) -> bool:
             return False
         await asyncio.sleep(1)
     return True
+
+
+async def stamps_adopted() -> None:
+    """Wait out the life of a source's stamp in each process's cache
+    (`copy_freshness.STAMP_CACHE_SECONDS`) from a test's move of the stamp: past it, no
+    process answers from a stamp it read before the move, whichever one a request reaches."""
+    from server.knowledge.app.copy_freshness import STAMP_CACHE_SECONDS
+
+    await asyncio.sleep(STAMP_CACHE_SECONDS + 1)
+
+
+async def until_searchable(found: Callable[[], bool], since: float, bound_s: int) -> None:
+    """Asks `found` once a second until it holds; fails once `bound_s` has passed since
+    `since`, a `time.monotonic()`. `bound_s` is the source's content lag bound as the
+    server under test answers it (`contract.lag_bounds.content_s` of its list entry)."""
+    while not found():
+        assert time.monotonic() - since <= bound_s, f"not searchable within {bound_s} s"
+        await asyncio.sleep(1)
 
 
 # The note in `degraded` of a search that answered without its term leg: the leg was

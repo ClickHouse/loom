@@ -12,8 +12,10 @@ every call ends in 200 (empty), 403 or 404. A positive control proves the
 one principal who passes both factors reads the canary, so an empty result
 cannot pass by accident; `code.repos` hides the namespace from the refused.
 
-The last section does the same for a document: `knowledge.citations.check`,
-called from a namespace anyone may use with a reference into a restricted one.
+`credentials.list` lists a credential a source of the restricted namespace stores only
+to an admin the gate admits there. The last section does the same for a document:
+`knowledge.citations.check`, called from a namespace anyone may use with a reference into
+a restricted one.
 
 Needs a running server (LOOM_BASE_URL) with the code plane enabled and the
 same ClickHouse the tests reach (LOOM_CH_*); skips otherwise.
@@ -33,6 +35,7 @@ import httpx
 import pytest
 
 from tests.integration._resources import unique_org
+from tests.integration._sources import seed_source
 
 _OK_STATUSES = {200, 403, 404}
 _ECHO_KEYS = {"query", "question", "pattern", "name", "path", "queries", "expanded_terms"}
@@ -40,6 +43,7 @@ _SKIP = {
     # writes / admin / feedback — the writer gate is covered by test_grants
     "code.refresh",
     "code.scip_ingest",
+    "code.paths_ingest",
     "code.reindex",
     "code.calibrate",
     "code.outcome",
@@ -48,6 +52,10 @@ _SKIP = {
     # ADMIN-gated); nothing of a restricted index can come back from it
     "code.repo.add",
     "code.repo.add_branch",
+    # Deleting every index of a repository is an admin write (tests/unit/test_code_repo_remove.py)
+    "code.repo.remove_all",
+    # Drafting a document writes the draft; its gate is tests/unit/test_code_draft_doc.py
+    "code.draft_doc",
     # Setting or deleting a repository group is a write, gated on admin of every member
     # (tests/unit/test_repo_groups_handlers.py); its refusal names the group sent, so
     # the suite's nonce would come back as an echo. code.repo_group.list is a read and stays
@@ -58,6 +66,8 @@ _SKIP = {
     # come back from it, and the test server has no GitHub to ask
     "code.repo.remote_branches",
 }
+# They span every namespace of a session, a restricted code namespace included.
+_SESSION_READS = {"session.receipt", "session.list"}
 _CORE = {
     "code.search",
     "code.grep",
@@ -279,7 +289,11 @@ def tokens(seed: _Seed, mint_test_token) -> dict[str, str]:
 def _read_ops() -> list[Any]:
     from server.operations.registry import ALL_OPERATIONS
 
-    return [op for op in ALL_OPERATIONS if op.name.startswith("code.") and op.name not in _SKIP]
+    return [
+        op
+        for op in ALL_OPERATIONS
+        if (op.name.startswith("code.") and op.name not in _SKIP) or op.name in _SESSION_READS
+    ]
 
 
 def _hints(seed: _Seed) -> dict[str, Any]:
@@ -293,6 +307,8 @@ def _hints(seed: _Seed) -> dict[str, Any]:
         "name": seed.symbol,
         "symbol_id": "",
         "path": seed.path,
+        # A reference no repository answers to, so no refusal echoes the nonce
+        "repo": seed.ns_code,
         # A commit is 40 lower-case hex characters.
         "base_commit": "a" * 40,
         "paths": [seed.path],
@@ -731,6 +747,85 @@ def test_code_repos_hides_the_restricted_namespace(control_plane_url, seed, toke
         assert seed.nonce not in r.text
 
 
+def test_namespace_list_names_the_restricted_namespace_only_to_a_caller_the_gate_admits(
+    control_plane_url, seed, mint_test_token
+) -> None:
+    """`namespace.list` is an org admin's listing of the org's directory rows. Three org
+    admins the restricted gate refuses on the seeded namespace (a `*` claim with no
+    grant, a `*` claim with a direct admin grant, a claim that names it with no grant)
+    are answered 200 with neither its name nor its description, soft-deleted rows asked
+    for. The seeded row is a private repository with the default join rule, which
+    resolves to approval. An org admin whose token names it and who holds a direct grant
+    lists it."""
+
+    def listing(namespaces: list[str], subject: str) -> httpx.Response:
+        token = mint_test_token(
+            org=seed.org, namespaces=namespaces, roles=["org_admin"], subject=subject
+        )
+        return _post(
+            control_plane_url, token, "namespace.list", {"org": seed.org, "active_only": False}
+        )
+
+    for namespaces, subject in (
+        (["*"], "nogrant@canary.invalid"),
+        (["*"], "wild@canary.invalid"),
+        ([seed.ns_code], "claimonly@canary.invalid"),
+    ):
+        r = listing(namespaces, subject)
+        assert r.status_code == 200, r.text
+        assert seed.ns_code not in r.text, (subject, r.text[:300])
+        assert "restricted canary" not in r.text, (subject, r.text[:300])
+
+    r = listing([seed.ns_code], "granted@canary.invalid")
+    assert r.status_code == 200, r.text
+    listed = {row["namespace"]: row for row in r.json()["rows"]}
+    assert listed[seed.ns_code]["description"] == "restricted canary", r.text[:300]
+
+
+def test_org_wide_listings_answer_for_more_restricted_namespaces_than_one_parameter_carries(
+    control_plane_url, ch_client, mint_test_token
+) -> None:
+    """An org holds 2,200 restricted namespaces of 64 characters each, more names than
+    one statement parameter carries, and two standard ones, written before any request
+    names the org so the server's first snapshot for it holds them. An org admin on a
+    `*` claim with no grant is answered 200 by `namespace.list` and by `audit.list`
+    naming no namespace, and `namespace.list` holds both standard namespaces and no
+    restricted one."""
+    org = unique_org("many-restricted")
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    restricted = [f"r{i:063d}" for i in range(2200)]
+    standard = ["alpha", "omega"]
+    ch_client.insert(
+        "loom.namespaces",
+        [
+            [org, name, "ops@canary.invalid", True, classification, now, now]
+            for names, classification in ((restricted, "restricted"), (standard, "standard"))
+            for name in names
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "owner_email",
+            "active",
+            "classification",
+            "created_at",
+            "updated_at",
+        ],
+    )
+    token = mint_test_token(
+        org=org, namespaces=["*"], roles=["org_admin"], subject="nogrant@canary.invalid"
+    )
+
+    r = _post(control_plane_url, token, "namespace.list", {"org": org})
+    assert r.status_code == 200, r.text[:300]
+    listed = {row["namespace"] for row in r.json()["rows"]}
+    assert set(standard) <= listed, sorted(listed)[:5]
+    assert not listed & set(restricted), sorted(listed & set(restricted))[:3]
+
+    r = _post(control_plane_url, token, "audit.list", {"org": org})
+    assert r.status_code == 200, r.text[:300]
+
+
 @pytest.mark.parametrize("who", ["claim_only", "grant_only", "wild"])
 def test_memory_ask_cannot_reach_the_restricted_code_index(
     control_plane_url, seed, tokens, who
@@ -792,6 +887,46 @@ def test_restricted_read_leaves_an_audit_row(control_plane_url, seed, tokens, ch
             break
         time.sleep(0.5)
     assert rows and rows[0][0] > 0, "no namespace.restricted_access row for the admitted read"
+
+
+def test_credentials_list_names_the_restricted_namespace_only_to_an_admin_the_gate_admits(
+    control_plane_url, seed, tokens, ch_client, mint_test_token
+) -> None:
+    """A source of the restricted namespace stores a credential under a name that holds
+    the nonce. Every principal the restricted gate refuses there is answered 200 or 403
+    naming neither the namespace nor the source: the three org admins of the
+    `namespace.list` case and the suite's refused principals. The admin whose token names
+    the namespace and who holds a direct admin grant lists it, so an empty answer cannot
+    pass by accident."""
+    name = f"wiki-{seed.nonce}"
+    seed_source(ch_client, seed.org, seed.ns_code, name)
+
+    def org_admin(namespaces: list[str], subject: str) -> str:
+        return mint_test_token(
+            org=seed.org, namespaces=namespaces, roles=["org_admin"], subject=subject
+        )
+
+    refused = [
+        org_admin(["*"], "nogrant@canary.invalid"),
+        org_admin(["*"], "wild@canary.invalid"),
+        org_admin([seed.ns_code], "claimonly@canary.invalid"),
+        *(tokens[who] for who in ("claim_only", "grant_only", "wild", "other_org")),
+    ]
+    for token in refused:
+        r = _post(control_plane_url, token, "credentials.list", {"org": seed.org})
+        assert r.status_code in (200, 403), r.text[:300]
+        assert seed.nonce not in r.text and seed.ns_code not in r.text, r.text[:300]
+
+    admitted = mint_test_token(
+        org=seed.org,
+        namespaces=[seed.ns_code],
+        roles=["admin"],
+        subject="grantonly@canary.invalid",
+    )
+    r = _post(control_plane_url, admitted, "credentials.list", {"org": seed.org})
+    assert r.status_code == 200, r.text[:300]
+    listed = [(c["namespace"], c["holder"]["name"]) for c in r.json()["credentials"] if c["holder"]]
+    assert (seed.ns_code, name) in listed, r.text[:300]
 
 
 # ---- knowledge.citations.check: a reference into a restricted namespace ----
@@ -994,6 +1129,7 @@ def test_a_citation_into_the_restricted_namespace_is_unreadable_to_a_refused_pri
             "recheck": "",
             "text_sha256": "",
             "discussion": None,
+            "state": "unresolved",
         }
     ]
     assert out["reason_counts"] == {"unreadable": 1}
