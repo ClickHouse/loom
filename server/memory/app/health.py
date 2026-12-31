@@ -313,10 +313,8 @@ async def _identity(org: str, namespace: str) -> MemoryHealthIdentity | None:
 
 
 async def handle_memory_health(input: MemoryHealthInput) -> MemoryHealthOutput:
-    # The live rows and the event refs take the namespace by its names, the upstream count
-    # reads its edges before the walk holds, and the conflicted count may come from the
-    # cache: the request decides once, under the scope its reads take, before any part
-    # starts, so a scope that cannot be loaded refuses the call before its first statement.
+    # Decide the hold once, before any part reads: several parts read by namespace name and a
+    # cached count sends nothing; a scope that cannot be loaded refuses before any statement.
     await request_work.withhold_store_parts_under(
         input.org, await label_scope.scope(input.org, [input.namespace])
     )

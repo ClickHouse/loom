@@ -36,6 +36,7 @@ scope cannot be loaded.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager, suppress
@@ -406,7 +407,9 @@ async def test_memory_health_that_fails_after_a_statement_leaves_no_figure(
 
 
 async def _unreadable(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-    """A label scope loader whose org's label state cannot be read."""
+    """A label scope loader whose org's label state cannot be read: like the store's, it
+    yields to the loop before the read fails, so a task scheduled before it runs first."""
+    await asyncio.sleep(0)
     raise LabelStateUnavailable
 
 
@@ -415,11 +418,19 @@ async def test_memory_health_whose_label_scope_cannot_be_loaded_refuses_before_a
     events_only: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A label state that cannot be read leaves the hold undecided: `memory.health` refuses
-    before any of its parts sends a statement, so the refusal carries no figure. A part that
-    read first would leave its figures on the refusal, or on an answer where the parts that
-    load the scope catch the failure."""
+    before any of its parts starts, the identity pass among them, so the refusal carries no
+    figure. A part that read first would leave its figures on the refusal, or on an answer
+    where the parts that load the scope catch the failure."""
+    started: list[str] = []
+    identity = health._identity
+
+    async def noted(org: str, namespace: str) -> Any:
+        started.append(namespace)
+        return await identity(org, namespace)
+
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(label_scope, "_loader", _unreadable)
+    monkeypatch.setattr(health, "_identity", noted)
     clear_all()
     conflicts_ops.reset_conflicts_count_cache()
     client = Statements(WITH_HIDDEN)
@@ -431,6 +442,7 @@ async def test_memory_health_whose_label_scope_cannot_be_loaded_refuses_before_a
             )
         header = server_timing_header(1, narrowed=False)
         columns = request_work_columns(work)
+    assert started == [], "the identity pass started before the hold was decided"
     assert client.sent == []
     assert "ch;dur=" not in header, header
     assert "out_ch_statements" not in columns, columns
