@@ -251,6 +251,7 @@ from server.knowledge.store import (
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import chunks as chunk_store
 from server.knowledge.store import composites as composite_store
+from server.knowledge.store import content_restores as content_restore_store
 from server.knowledge.store import decision_strata as decision_strata_store
 from server.knowledge.store import facet_query as facet_query_store
 from server.knowledge.store import field_classes as field_class_store
@@ -347,6 +348,7 @@ from server.memory.store import (
     review_gate,
     withheld_writer_keys,
 )
+from server.memory.store import code_links as code_link_store
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import declassify as declassify_store
 from server.memory.store import past_time as past_time_store
@@ -1738,6 +1740,26 @@ async def _past_time_fence_and_sizes(client: _SettingsRecorder) -> None:
             ch=client,  # type: ignore[arg-type]
         )
     assert [sent[1:] for sent in _sent_with(client)] == [(1, 0), (1, 0)]
+
+
+async def _resolver_erasure_reads(client: _SettingsRecorder) -> None:
+    """Whether an org is under erasure right before a resolver write, and the orgs a
+    resolver pass and a projection repair leave out: one statement each, which asks for
+    sequential consistency in its own text."""
+    texts: list[str] = []
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        texts.append(sql)
+        return await _SettingsRecorder.query_all(client, sql, params, settings)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        assert not await conflict_resolver.under_erasure("acme", ch=client)  # type: ignore[arg-type]
+        assert await conflict_resolver.erasing_orgs(ch=client) == []  # type: ignore[arg-type]
+    assert len(texts) == 2
+    assert all(t.endswith("SETTINGS select_sequential_consistency = 1") for t in texts), texts
 
 
 async def _hold_change_deferred_records(client: _SettingsRecorder) -> None:
@@ -3634,6 +3656,20 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         )
     ),
     "past-time memory read's erasure fence": _past_time_fence_and_sizes,
+    # The other reads of the ledger an erasure's outcome rests on: the users a content
+    # restore leaves out, whether the conflict resolver may write in an org and which
+    # orgs its pass and a projection repair leave out, both at sequential consistency, and
+    # the orgs whose just-written link rows of gone memories are dropped.
+    "users a content restore leaves out": lambda c: content_restore_store.erasures_since(
+        c,  # type: ignore[arg-type]
+        "acme",
+        datetime(2026, 1, 1),
+    ),
+    "orgs under erasure for the conflict resolver": _resolver_erasure_reads,
+    "orgs whose new link rows of gone memories drop": lambda c: code_link_store.erasing_orgs(
+        c,  # type: ignore[arg-type]
+        ["acme"],
+    ),
     "namespace erasures that will still run": _sequential(
         lambda c: ledger.open_namespace_erasures("acme", ch=c)  # type: ignore[arg-type]
     ),

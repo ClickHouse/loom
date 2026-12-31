@@ -5377,7 +5377,13 @@ reader started, of an org or that may reach a namespace, which decide what the r
 or serves, and the namespace and user erasures and session sagas that will still run, which
 a source add waits for, a user erasure's steps judge another user's rows by and a session
 delete reuses), the statement of a past-time memory read that reads that fence beside its
-refusal sizes (`past_time.ledger_and_sizes`), the speaker erasure's census, its copy of
+refusal sizes (`past_time.ledger_and_sizes`), the other reads of the ledger an erasure's
+outcome rests on (the users a content restore leaves out, `content_restores.erasures_since`;
+whether the conflict resolver may write in an org, read again before each write, and the
+orgs its pass and a projection repair leave out, both at sequential consistency,
+`conflict_resolver.under_erasure` and `erasing_orgs`; and the orgs whose just-written link
+rows of gone memories are dropped, `code_links.erasing_orgs`), the speaker erasure's
+census, its copy of
 the preview record under the erasure's id, which every step erases by, and the reads of the
 record's marker and the copy's that say whether it copies a namespace or fails
 `preview_stale` (`_copy_preview`, `_preview_held`) and whether a journal replay lists the
