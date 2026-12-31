@@ -575,8 +575,8 @@ CLICKHOUSE: Mapping[str, Table] = {
     },
     # The content writers' batch logs, which a restore on C2 replays, the content slices'
     # term statistics and the org's IVF lists, which name shards by the ids C2 holds them
-    # under too. A batch log row from before the table had `org` names no org and stops the
-    # move (`cell_move_content.blockers`).
+    # under too. A batch log row C1 wrote before its upgrade to this build names no org and
+    # stops the move (`cell_move_content.blockers`).
     **{
         f"loom.{n}": Table("fenced")
         for n in ("content_batch_logs", "content_term_stats", "content_org_lists")

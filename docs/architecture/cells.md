@@ -2408,17 +2408,16 @@ ClickHouse tables (`server/cli/cell_move_content.py`):
   C1's last restore of it ended and the newest namespace move of the org onto it flipped, C2
   holds the warehouse of one of the org's dedicated shards for another shard, C2's directory
   gives the org's id to another org, or C1 holds a batch log row of the org's id that names
-  no org, which a build wrote before the table had an `org` column. The refusal names the
-  command that registers a missing shard at C1's target size, which placement weighs it by,
-  with the services C1 holds for a warehouse C2 has not registered. A restore of the shard
-  at C2 after the move starts from C2's newest backup, and a namespace move at C1 waits only
-  for a backup at C1's own path: without such a backup here, it would start from one that
-  lacks what that restore wrote back or that move copied, or from none. The move finds the
-  batch logs by `org` and would leave a row that names none behind, while a restore at C2
-  from a backup that started no more than an hour after the row was written replays it. A
-  restore may name an older backup than C2's newest, or on a Cloud warehouse any service
-  backup, so no backup bounds those rows: `plan` passes once the logs' 9-day TTL has dropped
-  them.
+  no org, written before C1's upgrade to this build. The refusal names the command that
+  registers a missing shard at C1's target size, which placement weighs it by, with the
+  services C1 holds for a warehouse C2 has not registered. A restore of the shard at C2
+  after the move starts from C2's newest backup, and a namespace move at C1 waits only for a
+  backup at C1's own path: without such a backup here, it would start from one that lacks
+  what that restore wrote back or that move copied, or from none. The move finds the batch
+  logs by `org` and would leave a row that names none behind, while a restore at C2 from a
+  backup that started no more than an hour after the row was written replays it. A restore
+  may name an older backup than C2's newest, or on a Cloud warehouse any service backup, so
+  no backup bounds those rows: `plan` passes once the logs' 9-day TTL has dropped them.
 - **Writers.** From the Postgres fence on, each C1 content writer releases the org's buckets
   once their queues are empty, after the batch's closing record, stopping a training check
   that waits or runs; `apply` waits until every writer lease row of the org at C1 is

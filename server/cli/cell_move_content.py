@@ -176,12 +176,8 @@ async def blockers(cells: move.Cells, org: str) -> list[str]:
 
 
 async def _unnamed_logs(cells: move.Cells, org: str, org_id: int) -> list[str]:
-    """C1's batch log rows of `org`'s content id `org_id` that name no org: a build wrote
-    them before the table had an `org` column. The move finds the table's rows by `org` and
-    would leave them behind, while a restore at C2 from a backup that started no more than
-    an hour after one was written replays it. C2's newest backup does not bound which rows
-    that is, since a restore may name an older backup, or on a Cloud warehouse any service
-    backup: the move waits until the table's TTL has dropped them."""
+    """C1's batch log rows of `org_id` that name no org; a move leaves them behind
+    (docs/architecture/cells.md#content-shards)."""
     table = f"{ch_names.quote(str(cells.source.ch_database))}.content_batch_logs"
     row = await cells.source_ch.query_one(
         f"SELECT count() AS n, max(written_at) AS newest FROM {table} "

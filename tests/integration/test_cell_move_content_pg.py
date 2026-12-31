@@ -178,9 +178,9 @@ async def test_a_namespace_move_onto_a_shard_bounds_the_backup_the_new_cell_need
 async def test_batch_logs_the_old_cell_wrote_with_no_org_stop_the_move(
     shards: Shards, cells: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A batch log row of the org's content id that names no org, as a build before the
-    table's `org` column wrote it, stops the move: the move finds the table's rows by `org`.
-    A row naming the org does not."""
+    """A batch log row of the org's content id that names no org, as the old cell wrote it
+    before its upgrade to this build, stops the move: the move finds the table's rows by
+    `org`. A row naming the org does not."""
     org = unique_org("move-unnamed")
     entry = await _place(org, "team", shards.pooled[0])
 
