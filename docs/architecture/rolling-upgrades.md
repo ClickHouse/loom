@@ -31441,6 +31441,31 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_curator_questions.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1196. **A read addressed by a report's id counts the report's read only for a maintainer,
+      and asks the caller's role before it** (no migration, no setting, no stored form, no
+      wire field; `reports.report_for_reader`, `reports._own_report`, `reports._linked`,
+      `reports.readable_by_caller`, `report_refs.served_report`,
+      `report_refs.readable_reports` and `report_refs._read_report`). N asks whether the
+      caller administers the namespace before it reads a report, counted, and a read of
+      one report (`served_report`) takes the label scope before it, counted too; under
+      ClickHouse `latest_many` and `reporters` take the scope inside the read, so where the
+      request has not taken it before, its build is private work as well, and a check of
+      it that cannot be verified still marks the answer the server's
+      (`fail_closed.noting_unverified_private`). For a caller who is no maintainer N runs
+      the read as private work, which no `ch` or `pg` part of `Server-Timing` and no
+      statement figure of the ledger row counts: `knowledge.reports.get`,
+      `run.revision_runs` with a report, the related reports of a get and those a submit
+      or an update names, `knowledge.reports.evidence` (whose read is private for every
+      caller), a correction's `report:` reference and a suite case's report origin. N-1
+      counts that read, asks the role after it and only when another person's report is
+      there, and takes the scope only when a report is found, so while both builds serve,
+      the figures and statements N-1 reports for such a request still tell another
+      person's report from no report. On N a reporter's own read also asks the role and
+      leaves the reads of reports out of the figures. Both builds answer the same body
+      and write the same rows. A rollback needs no step.
+      `tests/unit/test_report_reads_work.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
 1122. **A write that stores a memory under a label admitting more readers retires its links
       to the turns stored beside it in the shadow** (no migration, setting or wire field).
       N's `governance.declassify`, its disclosure of a labelled row, N's memory.set or share

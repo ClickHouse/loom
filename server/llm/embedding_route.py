@@ -387,6 +387,11 @@ class _Registry:
     reading: asyncio.Task[None] | None = None
     # Each org asked for, with when (monotonic): a read covers those asked since the last.
     asked: dict[str, float] = field(default_factory=dict)
+    # The orgs the last read covered, brought or not: one it could not bring is read again
+    # at `next_read`, not at each call.
+    covered: frozenset[str] = frozenset()
+    # Moves at each `drop_scope`: a read that began before it keeps nothing it read.
+    drops: int = 0
 
 
 _registry = _Registry()
@@ -396,14 +401,14 @@ async def _org_scope(org: str) -> tuple[frozenset[str], dict[str, str]] | None:
     """`org`'s repositories and opted-in namespaces from this process's copy, read for
     every org in it at most every `embedding_route_scope_refresh_s` and kept while a failed
     read leaves a copy under `jwt_revocation_max_stale_seconds` old; None when unread. An
-    org new to the copy waits for a read that covers it."""
+    org new to the copy waits for a read that covers it; one that read failed to bring is
+    read again at the next refresh."""
     held = _registry
     held.asked[org] = time.monotonic()
     for _ in range(2):  # a read already running may have begun before `org` was asked for
-        due = org not in held.names or time.monotonic() >= held.next_read
-        if due and (held.reading is None or held.reading.done()):
+        if _due(org) and (held.reading is None or held.reading.done()):
             held.reading = detached_task(_read_registry(), name="route-repositories")
-        if org in held.names or held.reading is None:
+        if org in held.names or held.reading is None or held.reading.done():
             break
         await asyncio.wait({held.reading})
     if held.read_at is None or time.monotonic() - held.read_at > (
@@ -416,32 +421,51 @@ async def _org_scope(org: str) -> tuple[frozenset[str], dict[str, str]] | None:
     return repositories, held.opted_in.get(org, {})
 
 
+def _due(org: str) -> bool:
+    """Whether a call for `org` starts a read: at the refresh, and at once for an org
+    missing from the copy that the last read did not cover."""
+    held = _registry
+    missing = org not in held.names and org not in held.covered
+    return missing or time.monotonic() >= held.next_read
+
+
 async def _read_registry() -> None:
     """Two statements for every org asked for since the last read
     (`Directory.repositories_of`, `embedding_routes.opted_in_of`): the refresh interval
-    bounds the copy's staleness, so it forces no consistency."""
+    bounds the copy's staleness, so it forces no consistency. A read that began before a
+    `drop_scope` in this process changes nothing, so the next call reads again."""
     from server.auth.directory import directory  # it imports the op modules
 
     held = _registry
-    started = time.monotonic()
+    started, drops = time.monotonic(), held.drops
     since = started - settings.embedding_route_scope_refresh_s
     held.asked = {org: at for org, at in held.asked.items() if at >= since}
+    orgs = sorted(held.asked)
+    found = None
     try:
-        orgs = sorted(held.asked)
-        names = await directory().repositories_of(orgs)
-        held.opted_in = await embedding_routes.opted_in_of(orgs)
-        held.names = names
-        held.read_at = started
+        found = (
+            await directory().repositories_of(orgs),
+            await embedding_routes.opted_in_of(orgs),
+        )
     except Exception as e:  # noqa: BLE001 — an unread registry leaves the copy's age to decide
         log.warning("embedding routes: the scope could not be read (%s)", e)
+    if held.drops != drops:
+        return
+    if found is not None:
+        held.names, held.opted_in = found
+        held.read_at = started
+    held.covered = frozenset(orgs)
     held.next_read = time.monotonic() + settings.embedding_route_scope_refresh_s
 
 
 def drop_scope(org: str) -> None:
     """Read `org`'s scope again at its next call: a repository was registered in this
     process, or a namespace opted in or out."""
-    _registry.names.pop(org, None)
-    _registry.opted_in.pop(org, None)
+    held = _registry
+    held.names.pop(org, None)
+    held.opted_in.pop(org, None)
+    held.covered -= {org}
+    held.drops += 1
 
 
 async def in_scope(org: str, namespace: str, host: str = "") -> bool | None:

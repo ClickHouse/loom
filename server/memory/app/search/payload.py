@@ -182,6 +182,35 @@ def _blank_usage(h: Any) -> None:
     h.pinned = False
 
 
+async def _folded_by_key(
+    ch: Any,
+    org: str,
+    rows_by_key: dict[tuple[str, str], dict[str, Any]],
+    user_id: str | None,
+) -> dict[tuple[str, str], int]:
+    """The highest reinforcement fold of each read row, counting only the folds written for
+    a memory the row serves (`mids`), by `user_id` when the read is bounded to one."""
+    from server.memory.app.reinforcement import fetch_reinforcement
+
+    folded = await fetch_reinforcement(
+        ch,
+        org=org,
+        namespaces={ns for ns, _k in rows_by_key},
+        memory_keys={k for _ns, k in rows_by_key},
+    )
+    out: dict[tuple[str, str], int] = {}
+    for (ns, _agent, uid, key), fold in folded.items():
+        row = rows_by_key.get((ns, key))
+        if row is None:
+            continue  # a key of another row's namespace
+        if user_id is not None and str(uid) != user_id:
+            continue  # another user's reinforcement of the key
+        if fold.memory_id not in {str(m) for m in row.get("mids") or ()}:
+            continue  # folded for a memory the read did not serve, another set's
+        out[(ns, key)] = max(out.get((ns, key), 0), fold.score)
+    return out
+
+
 def _credit_owners(
     rows_by_key: dict[tuple[str, str], dict[str, Any]],
 ) -> dict[tuple[str, str], tuple[str, str]]:
@@ -206,9 +235,11 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
     digest / derived hits read 0 / false. A hit's row is the one in the namespace it is stored
     in (`hit_row`), a labelled row's shadow, where the hit names its target. A credit counts
     for the row of its id stored under the name the credit was recorded under
-    (`_credit_owners`), so a hit shows only its own copy's credits. Off (the default)
-    this touches nothing, so a client that never asked sees its payload unchanged.
-    Fail-open: a failed read leaves zeros rather than failing the search."""
+    (`_credit_owners`), so a hit shows only its own copy's credits. A fold counts only when
+    it was written for a memory the rows read serves (`mids`), so a writer's fold of a row
+    the request's label scope leaves out raises no hit. Off (the default) this touches
+    nothing, so a client that never asked sees its payload unchanged. Fail-open: a failed
+    read leaves zeros rather than failing the search."""
     if not bool(getattr(input, "include_usage", False)) or not hits:
         return 0
     for h in hits:
@@ -228,7 +259,6 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
     keys = sorted({key for _ns, key in idents})
     rows_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     counts_by_key: dict[tuple[str, str], dict[str, int]] = {}
-    folded_by_key: dict[tuple[str, str], int] = {}
     try:
         ch = get_client()
         scope = _usage_scope(input)
@@ -256,20 +286,7 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
                 acc = counts_by_key.setdefault(owner, dict.fromkeys(_USAGE_COUNTERS, 0))
                 for name in _USAGE_COUNTERS:
                     acc[name] += int(c.get(name) or 0)
-        from server.memory.app.reinforcement import fetch_reinforcement
-
-        for ns in sorted({ns for ns, _k in rows_by_key}):
-            folded = await fetch_reinforcement(
-                ch,
-                org=input.org,
-                namespace=ns,
-                memory_keys=[k for n, k in rows_by_key if n == ns],
-            )
-            for (_agent, uid, key), hit in folded.items():
-                if scope["user_id"] is not None and str(uid) != scope["user_id"]:
-                    continue  # another user's reinforcement of the key
-                prev = folded_by_key.get((ns, key), 0)
-                folded_by_key[(ns, key)] = max(prev, hit.score)
+        folded_by_key = await _folded_by_key(ch, input.org, rows_by_key, scope["user_id"])
     except Exception as e:  # noqa: BLE001 — counters are additive, never a failure
         degradations.partial("memory.search", "usage_unread", e)
         log.warning("memory.search: include_usage read failed: %s", e)

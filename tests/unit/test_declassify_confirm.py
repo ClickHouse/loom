@@ -401,7 +401,7 @@ async def test_a_kind_row_under_a_newer_live_version_of_its_key_is_superseded(
         superseded.append((rows, op))
 
     repo = declassify_places.memory_repo
-    monkeypatch.setattr(declassify_places, "get_client", lambda: object())
+    _no_client(monkeypatch)
     monkeypatch.setattr(repo, "memory_rows_by_identity_keys", read_heads)
     monkeypatch.setattr(repo, "build_memory_version_row", lambda head, **kw: dict(kw))
     monkeypatch.setattr(repo, "insert_versions_over_heads", unexpected)
@@ -510,7 +510,7 @@ def _shadow_store(
     monkeypatch.setattr(declassify.label_scope, "scope", scope)
     monkeypatch.setattr(declassify.authz, "row_reach", reach)
     monkeypatch.setattr(declassify.labels, "record_write", done)
-    monkeypatch.setattr(declassify_places, "get_client", lambda: object())
+    _no_client(monkeypatch)
     monkeypatch.setattr(repo, "memory_rows_by_identity_keys", read_heads)
     monkeypatch.setattr(
         repo, "build_memory_version_row", lambda head, **kw: SimpleNamespace(**(vars(head) | kw))
