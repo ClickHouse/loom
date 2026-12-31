@@ -23,6 +23,8 @@ from server.core.audit_label import without_items, without_labels
 from server.core.errors import stored_caller_text
 from server.identity.domain.label_settings_audit import CHANGED_EVENT as LABEL_SETTINGS_EVENT
 from server.identity.domain.label_settings_audit import scoped_label_subject
+from server.knowledge.domain.legal_holds import AUDIT_EVENTS as HOLD_EVENTS
+from server.knowledge.domain.legal_holds import NO_COUNTS, AuditCounts, audit_subject
 from server.memory.domain.audit_naming import NAMING_EVENTS, scoped_naming_subject
 from server.memory.domain.copy_rules import (
     RUN_EVENT,
@@ -112,7 +114,14 @@ _COUNTED_EVENTS = frozenset({"erasure.completed", *_REASON_FIELDS})
 # event's subject is served byte for byte, so its stored length is what a reader is served
 # (`compliance.audit_estimate`).
 CUT_EVENTS: Final = frozenset(
-    {*NAMING_OPS, *SOURCE_NAMING_EVENTS, LABEL_SETTINGS_EVENT, *NAMING_EVENTS, *_COUNTED_EVENTS}
+    {
+        *NAMING_OPS,
+        *SOURCE_NAMING_EVENTS,
+        LABEL_SETTINGS_EVENT,
+        *NAMING_EVENTS,
+        *HOLD_EVENTS,
+        *_COUNTED_EVENTS,
+    }
 )
 
 
@@ -127,6 +136,7 @@ def caller_audit_subject(
     counted_sources: frozenset[str] = frozenset(),
     withhold_items: bool = False,
     reads_counts: bool = False,
+    hold_counts: AuditCounts = NO_COUNTS,
 ) -> str:
     """An audit row's subject as `audit.list`, `erasure.export` and a snapshot's audit
     tail return it: without the labels of the rows it names (`audit_label.without_labels`;
@@ -179,7 +189,13 @@ def caller_audit_subject(
     subject is cut as its receipt is (`receipts.uncounted`): no step's rows, census, rows
     or residue of a store reached, residue count or residue failure counts. A failed or an
     abandoned saga's subject names no scope, so a caller with a principal reads it without
-    them whatever the scope. Each default withholds."""
+    them whatever the scope.
+
+    A hold op's `knowledge.legal_hold.place`, `update` and `release` subjects record their
+    counts whole, over every document they cover, whoever sent the op. They keep the
+    counts `hold_counts` serves the caller, judged for the namespace the row is filed under
+    (`legal_holds.audit_counts_shown`), and say `counts_withheld` beside the others, which
+    read null (`legal_holds.audit_subject`). Each default withholds."""
     subject = without_labels(subject)
     if withhold_items:
         subject = without_items(subject)
@@ -193,6 +209,8 @@ def caller_audit_subject(
         return scoped_label_subject(subject, readable_names, admins=names_admins)
     if event_type in NAMING_EVENTS:
         return scoped_naming_subject(event_type, subject, readable_names, org)
+    if event_type in HOLD_EVENTS:
+        return _hold_subject(event_type, subject, hold_counts)
     try:
         parsed = json.loads(subject)
     except ValueError:
@@ -220,6 +238,19 @@ def _counted_subject(
     else:
         withheld = not reads_counts
     return receipts.uncounted(parsed) if withheld else parsed
+
+
+def _hold_subject(event_type: str, subject: str, shown: AuditCounts) -> str:
+    """`caller_audit_subject` of a hold op's row. One that is no JSON object, which no
+    builder writes, is withheld whole: its counts cannot be told from the rest."""
+    try:
+        parsed = json.loads(subject)
+    except ValueError:
+        parsed = None
+    if not isinstance(parsed, dict):
+        return json.dumps({"counts_withheld": True})
+    cut = audit_subject(event_type, parsed, shown)
+    return subject if cut == parsed else json.dumps(cut, sort_keys=True)
 
 
 def kept_as_stored(stored: str, answered: str) -> str:

@@ -18,7 +18,6 @@ from server.code.domain.index.remote import entry_tag
 from server.code.domain.index.repos import RegistryUnread, configured_repos, derived_once
 from server.core.ch import sequential_reads
 from server.core.hashing import hash_text
-from server.core.naming import target_of
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_crud import CodeLink
@@ -516,7 +515,7 @@ async def _annotation_reads(
     heads, seen, policies = await asyncio.gather(
         store.served_heads(input.org, sorted(links), scope=scope),
         readable_namespaces(input.org, {a["code_namespace"] for v in links.values() for a in v}),
-        store.code_change_policies(input.org, sorted({target_of(i[0]) for i in links})),
+        store.code_change_policies(input.org, code_change.policy_namespaces(i[0] for i in links)),
     )
     return _heads_of(input.org, idents, links, heads), seen, policies
 
@@ -594,8 +593,7 @@ def demote_for_code(row: Mapping[str, Any], state: str) -> bool:
 def _hidden(memory: dict[str, Any], links: list[LinkRow], policies: dict[str, str]) -> bool:
     if not settings.memory_code_links_enabled:
         return False  # links that are not kept current never hide a memory
-    # a labelled memory is ruled by its target's policy: a shadow holds none of its own
-    policy = code_change.policy_of(policies.get(target_of(str(memory["namespace"])), ""))
+    policy = code_change.policy_for(policies, str(memory["namespace"]))
     complete = all(a["complete"] for a in links)
     states = [a["state"] for a in links]
     return code_change.hidden(states, complete, policy, code_change.held(memory))

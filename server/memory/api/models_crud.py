@@ -926,7 +926,8 @@ class MemorySetInput(
     _renamed_label: RowLabel = PrivateAttr(default=UNLABELLED)
     # Not on the wire: the row a rename writes again (memory.move's source's) is stored
     # apart, so its label alone, which the new row keeps whatever the call reads, stores the
-    # new row apart too (`write._judge_kind_again` words a held restatement's refusal so).
+    # new row apart too (`write._judge_kind_again` words a held restatement's refusal so,
+    # and `write._refuse_kind_row_apart` that of a move over a kind's row).
     _renamed_apart: bool = PrivateAttr(default=False)
     # Not on the wire: for memory.move with a `value`, the user of the row it renames, which
     # the move retires for this one: the row is stored only under that user, with the kept
