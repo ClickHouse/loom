@@ -34999,7 +34999,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_hold_conflicts.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1326. **`/v1/me/sharing-summary` refuses a token that reads below the whole namespace**
+1328. **`/v1/me/sharing-summary` refuses a token that reads below the whole namespace**
       (no migration, no setting, no wire field; no stored row changes). N answers a token
       pinned to a user (`read_user_id`), or whose `read_scope` is `own_user` or
       `own_session`, 403 `AUTH_INSUFFICIENT` with `reason: narrowed` before it reads any
@@ -35011,7 +35011,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_me_sharing_summary.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1327. **The sharing summary lists no namespace whose default label its caller does not
+1329. **The sharing summary lists no namespace whose default label its caller does not
       hold, and a summary's served figure sums only the reads of rows its caller may
       read** (no migration, no setting, no wire field; no stored row changes). N leaves
       such a namespace out of `/v1/me/sharing-summary` and reads nothing of it, as
