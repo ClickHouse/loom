@@ -30409,6 +30409,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_hidden_head_write_work.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1160. **A decision's kept version takes its people only from the record of the shared row
+      it is served** (no migration, no setting, no wire field, no stored form;
+      `decision_trust._records_round`, `decision_trust._shared_served`). On every read
+      of a decision's trust fields, N gives a row that waits for its shared row (a
+      person's kept version in the derived shadow, or a row there that carries no label
+      entries) the active record found at its key and writer only while one head read
+      finds the request served the shared row of its id, the read that also decides its
+      lineage. N sends that read for a read of the people fields alone and for a kept
+      version of a decision a person recorded too, so such a call sends one statement
+      more on N. N-1 gives the record to every row at the identity, whatever its id, so
+      a kept version beside a shared row of another id takes that decision's people
+      fields, with their class, their addresses and the `use_guidance` reason
+      `people_unconfirmed` they give. While both serve, one request can get either
+      answer: N serves none of them where N-1 serves another decision's. Neither build stores anything, so a rollback restores N-1's
+      answers and needs no step. `tests/unit/test_decision_trust.py` checks N's side;
+      the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

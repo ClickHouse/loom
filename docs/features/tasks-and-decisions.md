@@ -709,8 +709,12 @@ when no one is known. Every read that serves rows of any type carries them on a 
 the other row reads), read from the decisions' records in one statement per namespace, and leaves out every field not
 stored, `decision_maker` included; a read of the records that fails leaves them all out and names
 `decision_trust: people_unread` in `degraded`, and a read that serves a decision without `origin`, since it could not
-work it out ([where a decision came from](#where-a-decision-came-from)), serves it without them too. A `fields`
-whitelist that names none of them reads no record for them, and one that names only them reads no lineage; a search
+work it out ([where a decision came from](#where-a-decision-came-from)), serves it without them too. A person's kept
+version of a decision carries the people fields of the shared version's record only while the reader may read that
+shared version and it holds the same id: beside a shared version of another id, or one the reader may not read, it
+carries none of them, and its `use_guidance` names no `people_unconfirmed`. A `fields` whitelist that names none of
+them reads no record for them, and one that names only them reads no lineage, and for a kept version the head of its
+shared version beside the records; a search
 reads them for every decision hit, and `search.query`'s `fields` leave them out of the answer alone. One that keeps
 `owner` or `decision_maker` keeps its basis beside it, which the prompt fence reads to tell a name a source gave from
 one a writer gave. A row whose read reads them names in `source_class` the copied class their record is read by

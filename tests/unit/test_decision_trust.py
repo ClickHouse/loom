@@ -1095,6 +1095,8 @@ async def test_a_shadow_row_s_records_are_read_under_its_target_s_label_scope(re
     admits every record stored there, another person's kept one among them."""
     shadow = f"{NS}~derived"
     row = _row("beta-date", agent="claude", ns=shadow)
+    # The row carries no label entries, so its own head tells it is no kept version.
+    reads.shared[(ORG, *_key(row))] = LiveHead(row["memory_id"], ("team#7",))
     records.by_ns = {
         NS: [_people_record(row, owner="Ana Ruiz")],
         shadow: [_people_record(row, owner="Mal Hidden")],
@@ -2084,6 +2086,128 @@ def test_a_question_precedent_takes_the_people_of_its_decision_row():
     assert "decision_maker" not in dumped, "a decision with no maker named leaves it out"
     poll = QuestionPrecedent(memory_key="k", namespace=NS).model_dump(mode="json")
     assert not set(models_trust.PEOPLE_SERVED) & set(poll)
+
+
+# ------------------------------------------------------------------ a kept version's people
+
+
+def _record_columns(row: dict[str, Any], **fields: Any) -> dict[str, Any]:
+    """The active record of `row`'s writer at its key as the records read selects it under
+    either memory authority, holding `fields`."""
+    return {
+        "memory_key": row["memory_key"],
+        "rid": "00000000-0000-4000-8000-00000000000a",
+        "record_json": json.dumps({"outcome": "ship", **fields}),
+        "valid_at": None,
+        "created_at": SAID.replace(tzinfo=None),
+        "identity_agent": row["agent"],
+        "user_id": row["user_id"],
+        "session_id": row["session_id"],
+        "source_class": "",
+        "version": 3,
+        "proposed": False,
+    }
+
+
+@pytest.fixture(params=["clickhouse", "postgres"])
+def stored_records(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, reads: Any):
+    """The active decision records the people read finds, read through
+    `records.active_decision_records` in place of the scripted one `reads` sets, under the
+    memory authority the case names: `rows` holds the record rows its statement answers,
+    by key, whatever the request's label scope (a scope with no loader hides nothing)."""
+    from server.core import pg
+    from server.memory.store import records as records_store
+
+    state = SimpleNamespace(rows=[])
+    monkeypatch.setattr(
+        decision_trust, "active_decision_records", records_store.active_decision_records
+    )
+    if request.param == "postgres":
+
+        async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+            assert "FROM loom.records r" in sql, sql
+            return [r for r in state.rows if r["memory_key"] in args[3]]
+
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        monkeypatch.setattr(pg, "fetch", fetch)
+    else:
+
+        async def query_all_sliced(ch: Any, sql: str, params: dict[str, Any], name: str) -> Any:
+            assert "FROM loom.memory_records FINAL" in sql, sql
+            return [r for r in state.rows if r["memory_key"] in params["keys"]]
+
+        monkeypatch.setattr(records_store, "query_all_sliced", query_all_sliced)
+        monkeypatch.setattr(records_store, "_default_client", lambda: object())
+    return state
+
+
+_EVERY_FIELD_OR_PEOPLE = pytest.mark.parametrize(
+    "want", [None, frozenset({"owner"})], ids=["every_field", "people_alone"]
+)
+
+
+@pytest.mark.asyncio
+@_EVERY_FIELD_OR_PEOPLE
+@pytest.mark.parametrize("agent", [EXTRACTOR_AGENT, "agent-a"], ids=["mined", "recorded"])
+async def test_a_kept_version_beside_a_shared_row_of_another_id_takes_none_of_its_people(
+    reads, stored_records, want: frozenset[str] | None, agent: str
+):
+    """The caller is served a person's kept version of `beta-date` and, at its identity in
+    the namespace, the shared row of another id, whose writer's active record names an
+    owner no person confirmed. The kept version takes no lead or people from that record,
+    whether the read serves every field (a mined kept version then takes the origin of its
+    own citation, read with no time bound) or the people fields alone; the shared row of
+    the other id takes them. Both are told apart by the one head read of the call. Fails
+    when a key's active record serves every row at its identity whatever its id."""
+    row = _row(agent=agent)
+    kept = _kept(reads, row, served=False)
+    other = {**row, "memory_id": "id-other"}
+    reads.shared[(ORG, *_key(row))] = LiveHead("id-other", ())
+    stored_records.rows = [_record_columns(row, owner="Ana Ruiz", owner_basis="field")]
+    got = await trust_fields(ORG, [other, kept], want=want)
+    theirs = got["id-other"]
+    assert theirs.people is not None and theirs.people.owner is not None
+    assert theirs.people.owner.name == "Ana Ruiz"
+    mine = got[kept["memory_id"]]
+    assert mine.people is None and mine.people_class == ""
+    assert (theirs.lead, mine.lead) == ((True, False) if want is None else (False, False))
+    assert reads.shared_calls == [[(ORG, *_key(row))]]
+
+
+@pytest.mark.asyncio
+@_EVERY_FIELD_OR_PEOPLE
+@pytest.mark.parametrize("shared", ["served", "hidden", "unread"])
+async def test_a_kept_version_takes_the_people_of_its_shared_row_only_while_it_is_served(
+    reads, stored_records, monkeypatch: pytest.MonkeyPatch, want: frozenset[str] | None, shared: str
+):
+    """A person's kept version of a decision a person recorded, read alone, keeps the
+    shared row's id, and its writer's active record is the shared row's. It takes that
+    record's people while the request is served the shared row, and none when the shared
+    row is hidden from the request (even where the records read still finds its record,
+    as one whose relabel did not reach it would be found) or its head read failed, which
+    names itself in `degraded`. Fails when a kept version takes the record whatever the
+    shared row's reach, or never takes it."""
+    row = _row(agent="agent-a", cite=None)
+    kept = _kept(reads, row, served=shared == "served")
+    if shared == "unread":
+        scripted = decision_trust.served_live_heads
+
+        async def failing(keys: Any) -> Any:
+            await scripted(keys)
+            raise RuntimeError("down")
+
+        monkeypatch.setattr(decision_trust, "served_live_heads", failing)
+    stored_records.rows = [_record_columns(row, owner="Ana Ruiz")]
+    with degradations.scoped() as noted:
+        got = await trust_fields(ORG, [kept], want=want)
+    people = got[kept["memory_id"]].people
+    if shared == "served":
+        assert people is not None and people.owner is not None
+        assert people.owner.name == "Ana Ruiz"
+    else:
+        assert people is None
+    assert reads.shared_calls == [[(ORG, *_key(row))]]
+    assert any("decision_trust: shared_rows_unread" in n for n in noted) == (shared == "unread")
 
 
 # --------------------------------------------- a high decision served without its value
