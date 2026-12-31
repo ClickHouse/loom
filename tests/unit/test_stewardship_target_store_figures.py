@@ -2,12 +2,13 @@
 `loom.stewardship_events` (`store.target_events`), and its head only when the target is
 assigned. A target whose head the caller's label scope hides answers as a key nobody
 assigned, and the head read that finds it hidden holds the request's store figures back.
-So each op decides those figures before it reads the target's rows, by the scope the
-namespace's targets are judged by (`request_work.withhold_store_parts_under`), whatever it
-finds; the rows read are also those of any target that shares their granule, a hidden one
-included. A scope whose condition reads a label column holds them back whatever this
-replica knows yet of the org's labels, and under the plain filter the org decides: an org
-with no label set and no removal entry keeps its figures.
+So each op decides those figures before it reads the target's rows, by the request's scope
+of the namespace (`request_work.withhold_store_parts_under`), whatever it finds; the rows
+read are also those of any target that shares their granule, a hidden one included. A
+scope whose condition reads a label column holds them back whatever this replica knows yet
+of the org's labels, one that reads it only for the version an open publication request
+lets in among them, as a document's head read judges by it; under the plain filter the
+org decides: an org with no label set and no removal entry keeps its figures.
 
 A defect these fail on: an op whose `Server-Timing`, or whose answer, tells a hidden
 assigned target from a key nobody assigned; an op that sends its first statement before it
@@ -31,6 +32,7 @@ from server.core.errors import LoomServerError
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
 from server.knowledge.app import document_reads
+from server.knowledge.store import documents
 from server.memory.api.models_stewardship import (
     StewardshipAssignInput,
     StewardshipGetInput,
@@ -48,6 +50,7 @@ ORG, NS = "acme", "team"
 SHADOW = shadow_of(NS)
 ENTRY = "r1#0:default_label"
 ANA = "ana@example.com"
+REQUESTED_ID = "00000000-0000-0000-0000-0000000000a1"
 PERSON = principal("writer", org=ORG, namespaces=(NS,), subject=ANA, service_account=False)
 # A target as the helpers address it: (target_kind, target_key, agent).
 Target = tuple[str, str, str]
@@ -56,17 +59,25 @@ DOCUMENT: Target = ("document", "handbook/a.md", "-")
 NAMESPACE: Target = ("namespace", "", "-")
 
 # The scopes a reader of NS may hold: its shadow's label set 1, the namespace's rows less
-# those that carry a removal the reader does not hold, and neither.
+# those that carry a removal the reader does not hold, no shadow's set but the version of
+# another row its open publication request lets in, and none of these.
 READS_A_SET = LabelScope(targets=(NS,), shadows={SHADOW: (1,)}, org=ORG)
 LEAVES_REMOVED_OUT = LabelScope(targets=(NS,), unheld={NS: (ENTRY,)}, org=ORG)
+REQUESTS_ONE = LabelScope(
+    targets=(NS,),
+    requested={SHADOW: (label_scope.RequestedRow(REQUESTED_ID, 3, "b" * 64, NS),)},
+    org=ORG,
+)
 PLAIN = LabelScope(targets=(NS,))
+HIDING = [READS_A_SET, LEAVES_REMOVED_OUT, REQUESTS_ONE]
+HIDING_IDS = ["reads a set", "leaves removed rows out", "requests a version"]
 
 
 def _hidden_row(scope: LabelScope) -> dict[str, Any]:
     """The memory row at the target's key `scope` leaves out, as the label heads read
-    takes it: the shadow's row of label set 2, or the namespace's row that carries a
-    removal the reader does not hold."""
-    in_shadow = bool(scope.shadows)
+    takes it: the namespace's row that carries a removal the reader does not hold, else
+    the shadow's row of label set 2."""
+    in_shadow = not scope.unheld
     return {
         "org": ORG,
         "namespace": SHADOW if in_shadow else NS,
@@ -101,18 +112,30 @@ def _assigned(target: Target) -> dict[str, Any]:
 
 
 class _TargetCH:
-    """A ClickHouse client over one target: its stewardship rows (`events`) and the memory
+    """A ClickHouse client over one target: its stewardship rows (`events`), the memory
     rows at its key the caller is not served (`hidden`), which the head read's label
-    condition drops and the label heads read takes. A statement reads 4 kB a row it takes
-    and 4 kB more, folded into the request as the client folds a statement's summary;
-    `held` says whether the request held its figures back when each statement was sent."""
+    condition drops and the label heads read takes, and the addresses of documents the
+    caller is not served (`documents`), whose head read (`served_heads`) and label read
+    (`documents.label_split`) it counts too. A statement reads 4 kB a row it takes and 4 kB
+    more, folded into the request as the client folds a statement's summary; `held` says
+    whether the request held its figures back when each statement was sent."""
 
-    def __init__(self, events: list[dict[str, Any]], hidden: list[dict[str, Any]]) -> None:
-        self.events, self.hidden = events, hidden
+    def __init__(
+        self,
+        events: list[dict[str, Any]],
+        hidden: list[dict[str, Any]],
+        documents: frozenset[str] = frozenset(),
+    ) -> None:
+        self.events, self.hidden, self.documents = events, hidden, documents
         self.held: list[bool] = []
 
-    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+    def _counted(self, read: int) -> None:
         self.held.append(request_work.store_parts_withheld())
+        request_work.note_ch_summary(
+            {"read_rows": read + 1, "read_bytes": 4096 * (read + 1), "elapsed_ns": 1_000_000}
+        )
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         if "loom.stewardship_events" in sql:
             rows, read = list(self.events), len(self.events)
@@ -120,10 +143,30 @@ class _TargetCH:
             rows, read = list(self.hidden), len(self.hidden)
         else:
             read = len(self.hidden)
-        request_work.note_ch_summary(
-            {"read_rows": read + 1, "read_bytes": 4096 * (read + 1), "elapsed_ns": 1_000_000}
-        )
+        self._counted(read)
         return rows
+
+    async def served_heads(self, org: str, ns: str, uris: list[str], **_: Any) -> dict[str, Any]:
+        """The served heads of `uris`: none of a document the caller is not served."""
+        self._counted(len(self.documents))
+        return {}
+
+    async def label_split(
+        self, org: str, ns: str, uris: list[str], **_: Any
+    ) -> tuple[dict[str, Any], set[str]]:
+        """The rows of `uris` the condition keeps, and the addresses it hides."""
+        self._counted(len(self.documents))
+        return {}, set(uris) & self.documents
+
+
+def _world(target: Target, scope: LabelScope, *, assigned: bool) -> _TargetCH:
+    """A key nobody assigned, or an assigned target whose memory or document `scope`
+    hides."""
+    if not assigned:
+        return _TargetCH([], [])
+    if target == MEMORY:
+        return _TargetCH([_assigned(target)], [_hidden_row(scope)])
+    return _TargetCH([_assigned(target)], [], frozenset({target[1]}))
 
 
 @pytest.fixture
@@ -211,6 +254,8 @@ async def _run(
     and the request's `Server-Timing`."""
     monkeypatch.setattr(store, "_default_client", lambda: ch)
     monkeypatch.setattr(reads, "_default_client", lambda: ch)
+    monkeypatch.setattr(document_reads, "served_heads", ch.served_heads)
+    monkeypatch.setattr(documents, "label_split", ch.label_split)
     with _request():
         try:
             answer: Any = (await OPS[op](target)).model_dump()
@@ -221,14 +266,14 @@ async def _run(
 
 @pytest.mark.usefixtures("fleet")
 @pytest.mark.parametrize("op", sorted(OPS))
-@pytest.mark.parametrize(
-    "scope", [READS_A_SET, LEAVES_REMOVED_OUT], ids=["reads a set", "leaves removed rows out"]
-)
+@pytest.mark.parametrize("target", [MEMORY, DOCUMENT], ids=["memory", "document"])
+@pytest.mark.parametrize("scope", HIDING, ids=HIDING_IDS)
 @pytest.mark.parametrize(
     "possible", [True, False], ids=["org check saw a label", "org check saw none yet"]
 )
 async def test_a_hidden_assigned_target_answers_and_times_as_a_key_nobody_assigned(
     op: str,
+    target: Target,
     scope: LabelScope,
     possible: bool,
     scope_of: Callable[[LabelScope], None],
@@ -236,16 +281,18 @@ async def test_a_hidden_assigned_target_answers_and_times_as_a_key_nobody_assign
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A key nobody assigned is answered from its stewardship rows alone; an assigned
-    target whose memory the scope hides goes on to its head read, which finds it hidden.
-    The two answer alike, and `Server-Timing` is the same: the figures are held back
-    before the first statement, in both worlds."""
+    target whose memory or document the scope hides goes on to its head read, which finds
+    it hidden. The two answer alike, and `Server-Timing` is the same: the figures are held
+    back before the first statement, in both worlds. A document's head read judges by the
+    scope with the version an open publication request lets in, which reads a label
+    column where the memory's, which leaves that version out, may not."""
     scope_of(scope)
     org_labels(possible)
     worlds = {
-        "nobody assigned": _TargetCH([], []),
-        "assigned, hidden": _TargetCH([_assigned(MEMORY)], [_hidden_row(scope)]),
+        "nobody assigned": _world(target, scope, assigned=False),
+        "assigned, hidden": _world(target, scope, assigned=True),
     }
-    seen = {case: await _run(op, MEMORY, ch, monkeypatch) for case, ch in worlds.items()}
+    seen = {case: await _run(op, target, ch, monkeypatch) for case, ch in worlds.items()}
     assert seen["nobody assigned"] == seen["assigned, hidden"]
     assert seen["nobody assigned"][1] == "app;dur=1"
     # the hidden target's head was read, and found hidden
@@ -257,17 +304,19 @@ async def test_a_hidden_assigned_target_answers_and_times_as_a_key_nobody_assign
 @pytest.mark.usefixtures("fleet")
 @pytest.mark.parametrize("op", ["stewardship.get", "stewardship.review"])
 @pytest.mark.parametrize("target", [MEMORY, DOCUMENT], ids=["memory", "document"])
+@pytest.mark.parametrize("scope", HIDING, ids=HIDING_IDS)
 async def test_the_target_read_decides_before_its_first_statement(
     op: str,
     target: Target,
+    scope: LabelScope,
     scope_of: Callable[[LabelScope], None],
     org_labels: Callable[[bool], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A key nobody assigned is answered after its stewardship rows alone, so that read is
     the one statement, and it is sent with the figures already held back, for a document
-    target as for a memory."""
-    scope_of(READS_A_SET)
+    target as for a memory, under each scope that reads a label column."""
+    scope_of(scope)
     org_labels(False)
     ch = _TargetCH([], [])
     _, timing = await _run(op, target, ch, monkeypatch)

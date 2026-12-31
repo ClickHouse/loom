@@ -33247,6 +33247,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_past_time_name_lines.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1263. **`stewardship.get`, `stewardship.assign` and `stewardship.review` hold the
+      request's store figures back before they read their target's rows** (no migration,
+      no setting, no stored form, no wire field; `stewardship._target_events` calls
+      `request_work.withhold_store_parts_under` with the request's scope of the namespace
+      before `store.target_events`). N holds back the statement count, rows and bytes read
+      of each call of the three ops under a scope whose condition reads a label column,
+      and under the plain filter in an org that may hold a labelled row: a call on a key
+      nobody assigned, one on the namespace target and an assign that names nobody among
+      them, which read no head that holds them back. Its `Server-Timing` carries no `ch`
+      or `pg` part and its ledger row no `out_ch_statements`, `out_ch_read_rows`,
+      `out_ch_read_bytes`, `out_ch_elapsed_ms`, `out_ch_refused`, `out_pg_statements`,
+      `out_pg_elapsed_ms` or `out_pg_wait_ms`. In an org that holds no labelled row N
+      holds nothing back. N-1 counts the figures of such a call, so while both builds
+      serve, the figures N-1 reports for a key nobody assigned still differ from those of
+      an assigned target whose head the caller may not read, and grow with the rows of a
+      hidden target sorted beside the target's. Both builds answer the same body and write
+      the same rows. A rollback needs no step.
+      `tests/unit/test_stewardship_target_store_figures.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

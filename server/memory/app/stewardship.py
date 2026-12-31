@@ -749,15 +749,17 @@ async def _target_events(
     org: str, namespace: str, target: _Target, per_event: int
 ) -> list[dict[str, Any]]:
     """`store.target_events` for the target a call addresses, with the request's store
-    figures decided first by the scope the namespace's targets are judged by
-    (`request_work.withhold_store_parts_under`), whatever the read finds. A target whose
-    head that scope hides answers as one nobody assigned, but only an assigned target's
-    head is read, and that read holds the figures back; and the read takes the target's
-    granule whole, with the rows of any target sorted beside it, a hidden one's too. So an
-    answer that kept its figures after a read of these rows alone would tell an assigned
-    hidden target from a key nobody assigned, and the rows of a hidden target beside it
-    from none."""
-    await request_work.withhold_store_parts_under(org, await revision_scope(org, namespace))
+    figures decided first by the request's scope of the namespace
+    (`request_work.withhold_store_parts_under`), whatever the read finds. Its condition
+    reads a label column wherever that of the head read that follows does: a memory's
+    (`revision_scope`, the same less the versions an open publication request lets in) or
+    a document's (`documents.judged_scope`). A target whose head the scope hides answers
+    as one nobody assigned, but only an assigned target's head is read, and that read
+    holds the figures back, so an answer that kept them after a read of these rows alone
+    would tell an assigned hidden target from a key nobody assigned. The read also takes
+    the target's granule whole, with the rows of any target sorted beside it, so the
+    figures would tell a hidden target's rows there from none."""
+    await request_work.withhold_store_parts_under(org, await label_scope.scope(org, [namespace]))
     with own_write_reads():
         return await store.target_events(org, namespace, *target, per_event)
 
