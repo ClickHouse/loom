@@ -28865,7 +28865,6 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_instruction_refs_store.py`, `tests/unit/test_instruction_hide.py`,
       `tests/unit/test_instructions_sync.py` and `tests/unit/test_instructions_plan.py`
       check N's side; the mixed-version gate does not check this rule.
-
 1121. **`namespace.audit` and `namespace.validate` answer `healthy: false` when a rule
       the verdict rests on did not run** (no migration, no stored form; wire change): N
       answers `healthy: false` on `namespace.audit` when `coverage.rules_skipped` names
@@ -29903,6 +29902,123 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       behind. `tests/unit/test_erasure_cache_key_axis.py`,
       `tests/unit/test_erasure_repo.py` and `tests/unit/test_erasure_step_order.py` check
       N's side; the mixed-version gate does not check this rule.
+
+1146. **A held request's ledger row says it held its store parts back, and
+      `cost.summary` counts the compute of held and marked calls for an org admin
+      alone** (no migration, no wire field; one `args` entry more on a row): N writes
+      `store_parts_withheld = "true"` in the `args` of the row of a request that holds
+      its store parts back (`request_work.withhold_store_parts`), payload-free or marked
+      as well, even when it ran no statement; a `cost.summary` that reads compute is
+      such a request on N and not on N-1, whose summary still shows its store figures
+      and counts in a viewer's compute. For a caller who is no org admin of the
+      org on a token it uses itself, N's `cost.summary` compute read leaves out every
+      call (operation and request id) of which any row of the org is marked or carries
+      that key, from a day before the first day it counts to a day after the window, the
+      namespace-day totals included, and counts no day before the org's ledger retention
+      allows, which its `compute_from` names. N-1 leaves out the marked rows alone, and
+      none in the namespace-day totals, and counts from the query log's first day. A call
+      sent under the same request id as such a call, in any namespace, is left out with
+      it, since its statements carry the same tag. N-1 writes no such entry, so N counts
+      the compute of a held request N-1 served, as N-1 does, until the window passes it;
+      and N-1 reads no entry, so a summary N-1 answers counts the compute of a held
+      request N served, of a call sent under a marked call's id, and of marked calls in
+      the namespace-day totals. A viewer's compute figure can differ by the build that
+      answers while both serve. An org admin's figure is the same on both builds. A
+      rollback needs no step: the entry stays on the rows N wrote and N-1 ignores it.
+      `tests/unit/test_usage_measures.py`, `tests/unit/test_cost_summary_measures.py`,
+      `tests/unit/test_request_ch_cost.py`, `tests/unit/test_server_timing.py` and
+      `tests/unit/test_marked_request_event_writer.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1147. **A list of memory at a past time names no key whose deciding version the caller's
+      labels hide, in the common shapes** (no migration, no setting, no wire field;
+      `past_time.scope_reduction`, `past_time.heads_behind`). N's statement that names the
+      keys of `memory.list` with `known_as_of` or `as_of` tests the caller's label
+      condition on each version, reduces each name a key is held under apart as rule 1134
+      says, and names a key only when, under some name, the condition admits a version of
+      it that may decide at the record time: the head then with `known_as_of` alone, and
+      with `as_of` the head too when it starts by the world time, else, and for any world
+      time before 1970, any live version not below that name's last delete. N's statement
+      that reads the heads the history lacks counts only the history rows the condition
+      admits under the head's name; `memory.search` with a time field reads it too. N-1
+      names a key by the namespace's names alone, reads its bounds and head, and judges
+      it, and counts every history row. Beyond what rule 1134 states, each key answers the
+      same on both builds but one: a hidden version a restore wrote with a snapshot's
+      older first write, the head at the record time, whose first write the retention
+      window has passed but not that of a readable version below it. N-1 lists that
+      version below, and N leaves the key out. For a caller who may not read every key N
+      sends fewer statements, with other parameters, and counts fewer in `Server-Timing`.
+      The coverage of a list or of a search at a past time can differ too, with either
+      time field. On N-1 a key hidden at the record time whose head today the caller reads
+      adds a `pending` gap when the history lacks that head, or a `retention_window` gap
+      when the window has passed it, since the head check answers before the label check;
+      N adds that gap only when the history holds no row of the key the caller may read
+      under the head's name. With `as_of`, N-1 adds a `cut` gap for an all-hidden key of
+      256 or more versions when none of its 256 newest decides, and keeps an all-hidden
+      key none of whose versions starts by the world time, since no version decides and
+      the label check never runs. Such keys count on N-1 toward the keys a page judges
+      without listing, so `complete`, the gap counts and where a page that reaches that
+      bound ends can differ between builds. N's naming statement also holds up to about a
+      fifth more memory under a label-reading scope. While
+      `max_bytes_ratio_before_external_group_by` keeps ClickHouse's default of 0.5, the
+      statement spills its aggregation to disk at about half the caller-shaped memory
+      limit. With `known_as_of` N reaches that at a smaller scope than N-1, about
+      2,000,000 keys of four versions, and answers that scope about twice as slowly, so a
+      scope near the caller-shaped time limit that N-1 answers can get the 422 that asks
+      to narrow it on N. A server or profile that sets that setting to 0 turns the spill
+      off, and N then gets the memory 422 for scopes N-1 answers. A cursor holds a key
+      position either build continues after, so the pages of one list served by both
+      builds skip no key and list none twice. The change stores nothing, so a rollback
+      needs no step. `tests/unit/test_past_time_list_hidden_keys.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1148. **A single write over a document its writer is not served that stores its row
+      sends, but for the Postgres confirm reads, the statements a write at an empty
+      address sends, and `knowledge.bulk_add` answers no store part in an org that may
+      hold a labelled row** (no migration, no setting, no wire field;
+      `writes._head_after_removing_unserved`, `writes._prior_counts`,
+      `writes._hidden_lineage_ended`, `source_claims.heads_under_claim`, `document_effects.end_left_behind`,
+      `document_parses.left_behind`, `screening.held_rows`, `screening.retire_unserved`,
+      `WaveReads`, `request_work.withhold_store_parts_in`). N removes that document, under
+      the write's name or the other one, under the write's claim before its row (rule
+      1132), and re-reads the address after, as private work, and reads it whole under the
+      claim as private work when it names a person; right before the store it outdates
+      that document's open drafts, as its delete would, and stores its parse record as a
+      tombstone whose `doc_version` is 0 (`document_parses.LEFT_BEHIND`), both as private
+      work, and a `knowledge.bulk_add` batch stores so the record of each deleted document
+      its rows land over; it places none of that document's held rows again; once its row
+      is in, it retires that document's held rows but those of the values its own screen
+      held, as private work; and it counts the chunks the write supersedes as at an empty
+      address. N reads a record stored so as none, so the write, a retry that applies its
+      links and the reconcile of a row still to publish anchor as over no record, and a
+      `marks.confirm` or a `knowledge.move` before that reconcile keys the text or carries
+      code state as from none: none carries that document's section keys or reads an
+      anchor row or edge because of its record, and the record each writes goes past that
+      record's version. A write whose store is known not to have landed puts the record's
+      `doc_version` back (`EndedLineage.take_back`). The end stores the record last and on
+      its own, so an end that fails before it leaves the record as it was, and the
+      reconcile still runs a delete's effects that did not land. After a store that may
+      have landed, or an insert of that record the end sent and saw fail, the record stays
+      so, and keeps its delete's instant, so a restore within the revive window
+      (`anchoring.revive`) finds what that delete left and sets the record's `doc_version`
+      again; past that window, or when that revive fails, the restored document's parse
+      and its owner's next write over the deleted document both key every section anew. A
+      write whose removal of that document an erasure refuses while the address still
+      reads it live is refused 409 and writes nothing. In an org that may hold a labelled
+      row N answers every `knowledge.bulk_add` with no `ch` or `pg` part in its
+      `Server-Timing`, as rule 1142 has it answer `knowledge.upsert`. N-1 runs that removal
+      and re-read, the whole-row read, the outdating of those drafts and the retirement of
+      those held rows as the request's counted work, sends no chunk count over a hidden
+      document, places the hidden document's held row of a placeholder the new text keeps
+      again, lands above a document under erasure that the address still reads live,
+      answers both parts for a `knowledge.bulk_add`, and its new document takes the section
+      keys of the hidden document's record, which later writes of the document carry on.
+      N-1 reads a record N stored as a tombstone like any other, so a write, a retry, a
+      reconcile or a `marks.confirm` N-1 runs over it carries its section keys too, a move
+      N-1 runs counts the read of its anchor rows, and N-1's restore revives the record as
+      N's does. Each build reads the rows the other writes, so a rollback needs no step.
+      `tests/unit/test_hidden_head_write_work.py` checks N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 
