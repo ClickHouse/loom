@@ -23,13 +23,15 @@ registry's head in one statement and copied from ClickHouse at the upgrade's boo
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from server.auth import aliases, pg_sso_links
 from server.core import boot_copies, governance_journal, grant_cache, mode_steps, pg, pg_registry
-from server.core.ch import get_client
+from server.core.ch import get_client, uncounted_in_request
+from server.core.grant_sql import org_links_sql
 from server.core.versions import next_version
 
 TABLE = "loom.sso_links"
@@ -108,8 +110,11 @@ async def unlinked_accounts(
     if pg.enabled():
         return await pg_sso_links.unlinked(email, await reach(org, platform_org=platform_org))
     seen = scope(org, platform_org=platform_org)
+    # The email's links alone, read on the table's key: those of another email match no
+    # account naming this one.
+    links = " AND email = {email:String}" + seen.links
     return await get_client().query_all(
-        _UNLINKED.format(where="contact_email = {email:String}", rows=seen.rows, links=seen.links),
+        _UNLINKED.format(where="contact_email = {email:String}", rows=seen.rows, links=links),
         params={"email": email, **seen.params},
     )
 
@@ -288,7 +293,11 @@ async def linked(email: str) -> list[tuple[str, str]]:
 
 async def forget_account(org: str, namespace: str, by: str, *, ch: Any = None) -> None:
     """Drop every link to (org, namespace): it was released, and a next holder
-    of the name is not the person who linked it."""
+    of the name is not the person who linked it. Under ClickHouse-only the namespace's
+    links are read from the org's (`grant_sql.org_links_sql`) with the rest of their
+    granules, other orgs' links, so inside a request it is private work and the request
+    counts none of it; each write it drives is keyed by its email and stays counted. A
+    failure still raises."""
     if pg.enabled():
         from server.auth.authz import identity_write
 
@@ -299,11 +308,11 @@ async def forget_account(org: str, namespace: str, by: str, *, ch: Any = None) -
             aliases.invalidate_org(org)
         return
     ch = ch or get_client()
-    rows = await ch.query_all(
-        f"SELECT email FROM {TABLE} FINAL WHERE org = {{org:String}} "
-        "AND namespace = {ns:String} AND linked = 1",
-        params={"org": org, "ns": namespace},
-    )
+    with uncounted_in_request():
+        rows = await ch.query_all(
+            org_links_sql(where=" AND namespace = {ns:String}"),
+            params={"org": org, "ns": namespace},
+        )
     for r in rows:
         await _write(r["email"], [(org, namespace)], by, linked=0, ch=ch)
 
@@ -353,7 +362,11 @@ async def _write(
     issuer: str = "",
 ) -> None:
     """Write the link rows through `ch`; the grant watermark goes through the
-    default client (`grant_cache.changed`), as every grant write's does."""
+    default client (`grant_cache.changed`), as every grant write's does. Under
+    ClickHouse-only two reads before the insert are private work inside a request: the
+    email's newest version and, with a journal store, the written links' stored rows, read
+    by key. `email` leads the table's key, so each still takes in the rest of the email's
+    granule, other orgs' links. The writes stay counted."""
     from server.auth.authz import identity_write
 
     if not accounts:
@@ -396,7 +409,8 @@ async def _write(
     ch = ch or get_client()
     # Past the email's newest link row, whichever replica's clock wrote it: under
     # FINAL a later unlink with a lower version would be lost.
-    version = await next_version(ch, TABLE, {"email": email.strip().lower()})
+    with uncounted_in_request():
+        version = await next_version(ch, TABLE, {"email": email.strip().lower()})
     now = datetime.now(UTC)
     # A link verifies the account's email, which ties it to the owner's grants
     # (`server.auth.aliases`): an unlink must not leave a cached tie admitting,
@@ -424,7 +438,11 @@ async def _write(
                 with identity_write(*orgs):
                     await ch.insert(TABLE, rows)
 
-            await governance_journal.governed_write(TABLE, rows, write)
+            async def held() -> Sequence[Mapping[str, Any]]:
+                with uncounted_in_request():
+                    return await governance_journal.stored_rows(TABLE, rows)
+
+            await governance_journal.governed_write(TABLE, rows, write, stored=held)
         finally:
             for org in orgs:
                 aliases.invalidate_org(org)

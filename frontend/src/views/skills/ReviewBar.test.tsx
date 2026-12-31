@@ -1191,4 +1191,92 @@ describe("The decision bar", () => {
     expect(await within(await bar()).findByText(BLOCKED)).toBeVisible();
     expect(vi.mocked(decideSkill)).toHaveBeenCalledTimes(2);
   });
+
+  it("offers Restore on a superseded revision, requires a reason, and renders restored history", async () => {
+    const sha1 = "1".repeat(64);
+    const reason = "Revision 2 has a bad deploy step.";
+    let restored = false;
+    reads(() =>
+      restored
+        ? {
+            ...DRAFT,
+            revision: 1,
+            content_sha256: sha1,
+            state: "published",
+            revision_state: "published",
+            content: "# Good v1",
+            unserved_content: "",
+            open_draft: null,
+            history: [
+              { act: "save", revision: 1, actor: "human:carol", at: "2026-01-01 00:00:00" },
+              { act: "publish", revision: 1, actor: "human:alice", at: "2026-01-01 01:00:00" },
+              { act: "save", revision: 2, actor: "human:carol", at: "2026-01-01 02:00:00" },
+              { act: "publish", revision: 2, actor: "human:alice", at: "2026-01-01 03:00:00" },
+              {
+                act: "publish",
+                revision: 1,
+                actor: "human:alice",
+                at: "2026-01-01 04:00:00",
+                note: reason,
+                restored: true,
+                replaced_revision: 2,
+              },
+            ],
+          }
+        : {
+            ...DRAFT,
+            revision: 1,
+            content_sha256: sha1,
+            state: "published",
+            revision_state: "superseded",
+            open_draft: null,
+            history: [
+              { act: "save", revision: 1, actor: "human:carol", at: "2026-01-01 00:00:00" },
+              { act: "publish", revision: 1, actor: "human:alice", at: "2026-01-01 01:00:00" },
+              { act: "save", revision: 2, actor: "human:carol", at: "2026-01-01 02:00:00" },
+              { act: "publish", revision: 2, actor: "human:alice", at: "2026-01-01 03:00:00" },
+            ],
+          },
+    );
+    vi.mocked(decideSkill).mockImplementationOnce(async () => {
+      restored = true;
+      return {
+        revision: 1,
+        state: "published",
+        revision_state: "published",
+        published_revision: 1,
+        operations: [],
+        restored: true,
+      };
+    });
+
+    const user = userEvent.setup();
+    render(<Skills />);
+    const decision = await bar();
+    const restoreBtn = within(decision).getByRole("button", { name: "Restore" });
+    await waitFor(() => expect(live(restoreBtn)).toBe(true));
+    await user.click(restoreBtn);
+
+    const dialog = await screen.findByRole("dialog", { name: /Restore revision 1 of deploy-notes\?/ });
+    const submit = within(dialog).getByRole("button", { name: "Restore" });
+    expect(live(submit)).toBe(false);
+
+    await user.type(within(dialog).getByLabelText("Why this revision is restored"), reason);
+    expect(live(submit)).toBe(true);
+    await user.click(submit);
+
+    await waitFor(() => expect(vi.mocked(decideSkill)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(decideSkill)).toHaveBeenCalledWith({ org: "dev", namespace: "ns" }, "deploy-notes", {
+      decision: "publish",
+      revision: 1,
+      approvedSha256: sha1,
+      note: reason,
+    });
+
+    // History tab shows the restore act with replaced revision and reason note.
+    await user.click(await screen.findByRole("tab", { name: "History" }));
+    const acts = within(await screen.findByRole("list", { name: "History" })).getAllByRole("listitem");
+    expect(acts[0]).toHaveTextContent("Restored revision 1 (replaced revision 2)");
+    expect(acts[0]).toHaveTextContent(reason);
+  });
 });

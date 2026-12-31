@@ -70,6 +70,7 @@ from server.core.logging_config import log_value
 from server.core.naming import not_reserved_sql
 from server.core.principals import COLLECTION_PREFIX, PERSONAL_PREFIX
 from server.core.repo_base import _CHClient, _default_client
+from server.core.tombstone_purge import TOMBSTONE_DAYS
 from server.core.ttl_cache import TtlCache
 from server.knowledge.domain import access_list, audience_admission, email_thread, rate_budget
 from server.knowledge.domain import source_worker_schedule as schedule
@@ -88,7 +89,7 @@ from server.knowledge.domain.live_chunks import (
 )
 from server.knowledge.domain.mail_ingest import MAIL_UPLOAD_KEY
 from server.knowledge.domain.mcp_worker_source import decode_worker_source
-from server.knowledge.domain.recording_copies import SUMMARY_FORMAT
+from server.knowledge.domain.recording_copies import LINK_PASSES, SUMMARY_FORMAT
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.source_bindings import (
     MERGED_KIND,
@@ -3604,6 +3605,75 @@ async def summaries_moved(
             "transcript_uri": str(r["transcript_uri"]),
             "revision": str(r["revision"]),
             "ingested_at": iso_utc_ms(r["ingested_at"]),
+        }
+        for r in rows
+    ]
+
+
+# not a setting: how long after its text was stored a summary with no live edge is still
+# linked. The purge deletes an edge a person ended TOMBSTONE_DAYS after they ended it, so
+# past this nothing would tell that link from one that was never written. A live edge to an
+# earlier revision tells it at any age: a write that keeps the text keeps the text's time.
+RELINK_DAYS = TOMBSTONE_DAYS - 1
+
+
+async def summaries_unlinked(
+    org: str,
+    namespace: str,
+    tag: str,
+    *,
+    after: str,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, str]]:
+    """The live meeting summaries the sync wrote under `tag` whose `derived_from` link to
+    the transcript revision they were built from (`source_transcript_revision`) is missing
+    and no one's choice (`recording_copies.link_settled`), while the transcript holds a
+    live copy at that revision or a later one: each summary's address, its transcript's
+    and that revision (`transcript_revision`), in address order past `after`, at most
+    `limit`. One with no live edge is listed only while its text was stored within
+    RELINK_DAYS. Each read filters on its table's key prefix. Decision statement: a link is
+    written from the answer."""
+    summaries = (
+        f"FROM loom.documents FINAL {_TAGGED_COPIES} "
+        "AND JSONExtractString(metadata, 'ingested_format') = {summary:String} "
+        "AND source_uri > {after:String}"
+    )
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT s.source_uri AS source_uri, s.transcript_uri AS transcript_uri, "
+            "s.built AS built FROM (SELECT source_uri, ingested_at, "
+            "JSONExtractString(metadata, 'source_transcript_uri') AS transcript_uri, "
+            "toUInt64OrZero(JSONExtractString(metadata, 'source_transcript_revision')) AS built "
+            f"{summaries}) AS s INNER JOIN ("
+            f"SELECT source_uri, revision FROM loom.documents FINAL {_TAGGED_COPIES}"
+            ") AS t ON t.source_uri = s.transcript_uri LEFT JOIN ("
+            "SELECT source_uri, countIf(actor NOT IN {passes:Array(String)}) AS chosen, "
+            "groupUniqArrayIf((target_namespace, target_uri), tombstoned_at IS NULL) AS linked, "
+            "maxIf(target_revision, tombstoned_at IS NULL) AS linked_at "
+            "FROM loom.document_links FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+            f"AND source_uri IN (SELECT source_uri {summaries}) AND kind = 'derived_from' "
+            "GROUP BY source_uri) AS e ON e.source_uri = s.source_uri "
+            # A summary with no edge row reads `chosen` and `linked_at` as 0, `linked` as [].
+            "WHERE s.built > 0 AND t.revision >= s.built AND e.chosen = 0 "
+            "AND arrayAll(x -> x = ({ns:String}, s.transcript_uri), e.linked) "
+            "AND e.linked_at < s.built AND (notEmpty(e.linked) "
+            "OR s.ingested_at > now() - INTERVAL {days:UInt32} DAY) "
+            "ORDER BY s.source_uri LIMIT {limit:UInt32}",
+            params={
+                **_revision_params(org, namespace, tag, False),
+                "summary": SUMMARY_FORMAT,
+                "after": after,
+                "days": RELINK_DAYS,
+                "passes": list(LINK_PASSES),
+                "limit": limit,
+            },
+        )
+    return [
+        {
+            "source_uri": str(r["source_uri"]),
+            "transcript_uri": str(r["transcript_uri"]),
+            "transcript_revision": str(r["built"]),
         }
         for r in rows
     ]

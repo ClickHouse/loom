@@ -145,7 +145,7 @@ def test_scip_symbol_keeps_short_or_nested_descriptions() -> None:
         assert out["definitions"][0]["description"] == description
 
 
-FRESH = {
+FRESH: dict[str, Any] = {
     "branch": "main",
     "commit": "c15ee82f1020ed8261a2add694a46519457e2d2a",
     "indexed_at": "2026-09-24T23:19:56",
@@ -205,6 +205,63 @@ def test_callers_name_the_seed_once_and_keep_what_locates_a_call_site() -> None:
     assert out["ambiguous_calls"] == 2 and out["counts_floor"] is True
     assert "unresolved_calls" not in out and "candidate_sites" not in out
     assert "by_hop_counts" not in out and out["trace_run_id"] == "t1"
+
+
+def test_one_callee_is_the_destination_and_the_seed_is_the_caller() -> None:
+    payload = {
+        "seed_symbols": ["m::choices"],
+        "edges": [_edge("m::choices", 12, to_symbol="m::append")],
+    }
+    out = lean_code("code.callees", payload)
+    assert out["seed_symbols"] == ["m::choices"] and "seed" not in out
+    assert out["edges"][0]["from_symbol"] == "m::choices"
+    assert out["edges"][0]["to_symbol"] == "m::append"
+
+
+def test_callers_keep_an_override_target_distinct_from_the_query_seed() -> None:
+    payload = {
+        "seed_symbols": ["base::send"],
+        "edges": [_edge("m::caller", 9, to_symbol="child::send", via_override="child::send")],
+    }
+    out = lean_code("code.callers", payload)
+    assert out["seed_symbols"] == ["base::send"] and "seed" not in out
+    assert out["edges"][0]["to_symbol"] == "child::send"
+    assert out["edges"][0]["via_override"] == "child::send"
+
+
+@pytest.mark.parametrize("op", ["code.callers", "code.callees"])
+def test_graph_edges_keep_ids_for_distinct_targets_with_the_same_name(op: str) -> None:
+    edges = [
+        _edge("first", 1, to_symbol_id="a" * 32),
+        _edge("next", 2, to_symbol_id="b" * 32),
+        _edge("last", 3, to_symbol="unique"),
+    ]
+    out = lean_code(op, {"edges": edges})
+    assert [e.get("to_symbol_id") for e in out["edges"]] == ["a" * 32, "b" * 32, None]
+    assert all("from_symbol_id" not in e for e in out["edges"])
+
+
+def test_graph_edge_with_namesake_endpoints_keeps_both_ids() -> None:
+    edge = _edge("m::seed", 12)
+    out = lean_code("code.callers", {"seed_symbols": ["m::seed"], "edges": [edge]})
+    assert "seed" not in out
+    assert out["edges"][0]["from_symbol_id"] == edge["from_symbol_id"]
+    assert out["edges"][0]["to_symbol_id"] == edge["to_symbol_id"]
+
+
+@pytest.mark.parametrize("op", ["code.callers", "code.callees"])
+@pytest.mark.parametrize("explain", [False, True])
+def test_graph_text_preserves_the_structured_answer_in_compact_json(op: str, explain: bool) -> None:
+    source = {
+        "edges": [_edge("m::show", 11, path="café/a, b.py", confidence=0.7)],
+        "truncated": True,
+        "trace_run_id": "trace",
+    }
+    structured = lr.mcp_op_result(op, source, {"explain": explain}, None)
+    text = lr.tool_text(OPERATIONS_BY_NAME[op].output_model, structured)
+    assert text == json.dumps(structured, ensure_ascii=False, separators=(",", ":"))
+    assert json.loads(text) == structured
+    assert structured["truncated"] is True and structured["trace_run_id"] == "trace"
 
 
 def test_callers_keep_ids_when_a_caller_name_is_ambiguous_and_hop_totals_when_truncated() -> None:
@@ -427,7 +484,7 @@ def test_edit_context_shares_identical_test_source_and_preserves_evidence() -> N
     duplicate = {**verified, "evidence": "indirect_call"}
     earlier = {**verified, "context": {**context, "commit": "b" * 40}}
     short = {**verified, "context": {**context, "text": "ok"}}
-    payload = {
+    payload: dict[str, Any] = {
         "definitions": [
             {"symbol": "entry", "path": "src/entry.py", "examples": [verified, short]},
             {"symbol": "impl", "path": "src/impl.py", "examples": [duplicate, earlier, short]},
@@ -519,7 +576,9 @@ def test_edit_context_shares_non_ascii_source_only_when_the_text_block_shrinks(
     assert len(text) < len(unshared_text) if shared else text == unshared_text
 
 
-def test_grep_excerpts_offer_a_batch_for_unread_declarations(monkeypatch) -> None:
+def test_grep_excerpts_offer_a_batch_for_unread_declarations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     long = {
         "path": "src/a.py",
         "line": 5,
@@ -657,6 +716,7 @@ def test_grep_next_step_says_when_excerpts_omit_a_definitions_contract() -> None
         windows = [{"path": hit["path"], "text": "source\n", **window} for window in contexts]
         payload = {"matches": [hit], "contexts": windows}
         result = lr.mcp_op_result("code.grep", payload, arguments, None, toolset="coding")
+        assert isinstance(result["next"], str)
         label, _, params = result["next"].partition(" with ")
         assert json.loads(params) == {"ranges": ["src/flask/blueprints.py:228-239"]}
         return label
@@ -805,7 +865,9 @@ def test_grep_offers_a_read_for_mixed_locations_without_excerpts() -> None:
     assert "edit_context_next" not in result
 
 
-def test_grep_offers_edit_context_for_declarations_without_context_windows(monkeypatch) -> None:
+def test_grep_offers_edit_context_for_declarations_without_context_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     declaration = {
         "path": "src/a.py",
         "line": 5,
@@ -1075,14 +1137,14 @@ def test_lean_grep_omits_verbatim_multiline_signatures_at_the_declaration() -> N
 
 
 def test_lean_grep_refs_exact_nested_source_without_losing_a_body() -> None:
-    method = {
+    method: dict[str, Any] = {
         "path": "a.py",
         "symbol_id": "method",
         "start_line": 3,
         "end_line": 4,
         "body": "        def read(self):\r\n            return 'source\u2028data'\r\n",
     }
-    inner = {
+    inner: dict[str, Any] = {
         "path": "a.py",
         "symbol_id": "inner",
         "start_line": 2,
@@ -1357,7 +1419,7 @@ def _preview_page(*pins: str, **fields: Any) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("count", [2, 3])
-def test_preview_shares_one_read_hint_only_for_identical_verified_revisions(count):
+def test_preview_shares_one_read_hint_only_for_identical_verified_revisions(count: int) -> None:
     source = _preview_page(*(["a" * 40] * count), as_of=FRESH)
     saved = json.dumps(source)
     args = {"bodies": "preview"}
@@ -1377,7 +1439,7 @@ def test_preview_shares_one_read_hint_only_for_identical_verified_revisions(coun
 
 
 @pytest.mark.parametrize("pins", [(), ("a" * 40,), ("a" * 40, "b" * 40), ("a" * 40, ""), ("", "")])
-def test_preview_keeps_distinct_read_hints_and_nondefault_coverage(pins):
+def test_preview_keeps_distinct_read_hints_and_nondefault_coverage(pins: tuple[str, ...]) -> None:
     source = _preview_page(*pins, as_of={"commit": "e" * 40, "status": "stale"})
     source.update(matched_files=8, abstain=True, partial=True, partial_reason="deadline")
     out = lean_code("code.search", source, {"bodies": "preview"})
@@ -1390,7 +1452,7 @@ def test_preview_keeps_distinct_read_hints_and_nondefault_coverage(pins):
 @pytest.mark.parametrize(
     "args", [{}, {"bodies": "preview"}, {"bodies": "none"}, {"bodies": "auto"}, {"explain": True}]
 )
-def test_search_text_is_compact_json_of_the_structured_result(args):
+def test_search_text_is_compact_json_of_the_structured_result(args: dict[str, Any]) -> None:
     op = OPERATIONS_BY_NAME["code.search"]
     source = _preview_page("a" * 40, "a" * 40, partial=True, partial_reason="deadline")
     source["results"][0].update(path="café.py", body='3\t    return "x: y, z"\r\n')
@@ -1402,7 +1464,7 @@ def test_search_text_is_compact_json_of_the_structured_result(args):
     assert len(text) < len(json.dumps(structured, ensure_ascii=False))
 
 
-def test_search_text_keeps_the_fence_note_and_escapes_line_separators():
+def test_search_text_keeps_the_fence_note_and_escapes_line_separators() -> None:
     body = prompt_fence.fenced_line("source", "x: y, z") + "\u2028"
     structured = {"results": [{"body": body}]}
     text = lr.tool_text(OPERATIONS_BY_NAME["code.search"].output_model, structured)
@@ -1411,7 +1473,7 @@ def test_search_text_keeps_the_fence_note_and_escapes_line_separators():
     assert json.loads(rendered) == structured
 
 
-def test_code_read_text_keeps_its_json_spacing():
+def test_code_read_text_keeps_its_json_spacing() -> None:
     structured = {"path": "café.py", "body": "x: y, z"}
     text = lr.tool_text(OPERATIONS_BY_NAME["code.read"].output_model, structured)
     assert text == json.dumps(structured, ensure_ascii=False)

@@ -31,6 +31,8 @@ Q = ItemRef("hr-docs", "https://wiki.acme.example/q")
 LABELLED = ["eng", "kb"]
 KEPT_X = ["t", f"user:{X}#kept"]
 MEMORY_ID = "6f1c2a52-9d4e-4b8a-9c5e-1f2a3b4c5d6e"
+# A row of no kind (`labels.is_kind_row`), which every fact may be offered on.
+FACT: dict[str, Any] = {"memory_type": "semantic", "tags": ()}
 SHA = "c" * 64
 
 
@@ -121,12 +123,25 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
 
 def _facts(
-    namespace: str, entries: list[str], label_set_id: int = 7, *, content: str = SHA
+    namespace: str,
+    entries: list[str],
+    label_set_id: int = 7,
+    *,
+    content: str = SHA,
+    memory_type: str = "semantic",
+    tags: tuple[str, ...] = (),
 ) -> disclosure.RowFacts:
     async def run() -> disclosure.RowFacts:
         with request_work.bind(request_work.RequestWork()):
             return await disclosure.row_facts(
-                "acme", namespace, entries, label_set_id, MEMORY_ID, content
+                "acme",
+                namespace,
+                entries,
+                label_set_id,
+                MEMORY_ID,
+                content,
+                memory_type=memory_type,
+                tags=tags,
             )
 
     return asyncio.run(run())
@@ -187,6 +202,71 @@ def test_a_kept_row_of_ones_own_in_a_target(world: World, monkeypatch: pytest.Mo
     assert facts.can_disclose and not facts.can_share
     world.writes = {"eng"}
     assert _facts("t~derived", KEPT_X) == disclosure.RowFacts(can_request_publication=True)
+
+
+# Fails when the person's kept decision, or kept row tagged a decision, whose copy would be
+# stored apart, or a labelled one rewritten in the shadow, is offered Publish or Request
+# publication, which every disclosure of it refuses, or when any kind's row is offered
+# Share, which revises it where it is stored and is refused for one in the shadow. One whose
+# label names only its person, copied into the target, is offered Publish.
+@pytest.mark.parametrize(
+    ("memory_type", "tags"), [("decision", ()), ("semantic", ("decision",))], ids=["kind", "tagged"]
+)
+def test_a_kept_kind_row_stored_apart_offers_no_publication(
+    world: World, memory_type: str, tags: tuple[str, ...]
+) -> None:
+    kind = {"memory_type": memory_type, "tags": tags}
+    assert _facts("eng~derived", LABELLED, **kind) == disclosure.NO_FACTS
+    world.person = X
+    assert _facts("t~derived", KEPT_X, **kind) == disclosure.NO_FACTS
+    assert _facts("t~derived", KEPT_X) == disclosure.RowFacts(
+        can_disclose=True, disclosure_target="t", can_share=True
+    )
+    alone = [f"user:{X}#kept"]
+    assert _facts("t~derived", alone, **kind) == disclosure.RowFacts(
+        can_disclose=True, disclosure_target="t"
+    )
+    world.writes = {"eng"}
+    assert _facts("t~derived", KEPT_X, **kind) == disclosure.NO_FACTS
+    assert _facts("t~derived", KEPT_X) == disclosure.RowFacts(can_request_publication=True)
+
+
+# Fails when the label a read serves with a row judges its facts by another type and tags
+# than the row's own (`labels.view_of`): a kept decision offered Share or Publish, or a
+# kept fact offered neither.
+@pytest.mark.parametrize(
+    ("memory_type", "tags", "offered"),
+    [("decision", [], False), ("semantic", ["decision"], False), ("semantic", [], True)],
+    ids=["kind", "tagged", "fact"],
+)
+def test_a_reads_label_judges_the_rows_own_type_and_tags(
+    world: World, memory_type: str, tags: list[str], offered: bool
+) -> None:
+    from server.memory.app import labels
+
+    world.person = X
+    row = {
+        "namespace": "t~derived",
+        "input_namespaces": KEPT_X,
+        "reach_removed": [],
+        "label_set_id": 7,
+        "memory_id": MEMORY_ID,
+        "content_sha256": SHA,
+        "memory_type": memory_type,
+        "tags": tags,
+    }
+
+    async def run() -> Any:
+        with request_work.bind(request_work.RequestWork()):
+            return await labels.view_of("acme", row, disclosable=True)
+
+    view = asyncio.run(run())
+    assert view is not None and view.namespaces == ["t"]
+    assert (view.can_share, view.can_disclose, view.can_request_publication) == (
+        offered,
+        offered,
+        False,
+    )
 
 
 # Fails when another person's kept row offers an action, or when a row kept in the caller's
@@ -265,7 +345,8 @@ def test_a_page_reads_each_sources_controls_once(world: World) -> None:
     async def page() -> list[disclosure.RowFacts]:
         with request_work.bind(request_work.RequestWork()):
             return [
-                await disclosure.row_facts("acme", "eng~derived", LABELLED, n) for n in range(1, 51)
+                await disclosure.row_facts("acme", "eng~derived", LABELLED, n, **FACT)
+                for n in range(1, 51)
             ]
 
     facts = asyncio.run(page())
@@ -287,7 +368,10 @@ def test_a_page_of_rows_on_different_items_reads_their_documents_once(world: Wor
     async def page() -> list[disclosure.RowFacts]:
         with request_work.bind(request_work.RequestWork()):
             await disclosure.prime_row_facts("acme", rows)
-            return [await disclosure.row_facts("acme", "eng~derived", LABELLED, n) for n in (1, 2)]
+            return [
+                await disclosure.row_facts("acme", "eng~derived", LABELLED, n, **FACT)
+                for n in (1, 2)
+            ]
 
     facts = asyncio.run(page())
     assert all(f.can_disclose for f in facts)
@@ -307,7 +391,10 @@ def test_a_page_reads_no_source_of_a_row_the_caller_cannot_declassify(world: Wor
     async def page() -> list[bool]:
         with request_work.bind(request_work.RequestWork()):
             await disclosure.prime_row_facts("acme", rows)
-            facts = [await disclosure.row_facts("acme", "eng~derived", LABELLED, n) for n in (1, 2)]
+            facts = [
+                await disclosure.row_facts("acme", "eng~derived", LABELLED, n, **FACT)
+                for n in (1, 2)
+            ]
             return [f.can_disclose for f in facts]
 
     world.declassifies = set()
@@ -338,7 +425,7 @@ def test_an_unread_fact_offers_nothing(world: World, monkeypatch: pytest.MonkeyP
 def test_a_rows_facts_read_plainly_and_a_decision_reads_again(world: World) -> None:
     async def run() -> tuple[disclosure.RowFacts, int, bool]:
         with request_work.bind(request_work.RequestWork()):
-            facts = await disclosure.row_facts("acme", "eng~derived", LABELLED, 7)
+            facts = await disclosure.row_facts("acme", "eng~derived", LABELLED, 7, **FACT)
             shown = len(world.scopes)
             return facts, shown, await disclosure.may_disclose("acme", [P], decision=True)
 
@@ -360,7 +447,7 @@ def test_an_unverified_writer_check_offers_nothing_and_marks_nothing(
     async def run(namespace: str, entries: list[str]) -> tuple[disclosure.RowFacts, bool]:
         bag = request_work.RequestWork()
         with request_work.bind(bag):
-            facts = await disclosure.row_facts("acme", namespace, entries, 7)
+            facts = await disclosure.row_facts("acme", namespace, entries, 7, **FACT)
         return facts, bag.answered_unverified
 
     world.person = X
