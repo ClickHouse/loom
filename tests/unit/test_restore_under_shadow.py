@@ -401,19 +401,17 @@ def test_a_hidden_shadow_document_s_privacy_record_is_not_read(
     assert (out, w.notes, out.reason, read) == (nothing, empty.notes, "not_found", ["team"])
 
 
-@pytest.mark.parametrize("filed", ["team", SHADOW])
-def test_a_shadow_copy_a_switch_retired_stays_retired_under_either_name(
-    monkeypatch: pytest.MonkeyPatch, filed: str
+def test_a_shadow_copy_a_switch_retired_stays_retired_by_the_target_s_record(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the copy of a source no registration names any more, stored in the
-    shadow, is restored although a switch to `mirrored` retired it, its retirement read
-    under one name alone: a source files the retirement under its home, the target, and
-    a record filed under the shadow counts too."""
+    shadow, is restored although a switch to `mirrored` retired it: a source files the
+    retirement under its home, the target, where it is read."""
     _scope(monkeypatch, READS_SET)
     w = _World(monkeypatch, None)
     w.shadow_reads = [_copy(namespace=SHADOW, label_set_id=SET)]
     _registered(monkeypatch, None)
-    _records_by_name(monkeypatch, {filed: [_retired("scope_change")]})
+    _records_by_name(monkeypatch, {"team": [_retired("scope_change")]})
     out = _restore(source_uri=_COPY)
     assert (out.restored, out.reason) == (False, "not_restorable")
     assert (w.unretired, w.inserted, w.records) == ([], [], [])

@@ -469,8 +469,8 @@ async def _identified(
     omitted = len(passages) - len(shown)
     # The ingestion the answer names, its fields and label come from the rows it serves.
     served = _served_rows(input, rows)
-    # A restore that recorded no delete time speaks for the name its record's label names,
-    # so it marks the answer when a row the answer serves is stored there.
+    # A restore that recorded no delete time speaks for the name it is filed under, so it
+    # marks the answer when a row the answer serves is stored there.
     found.unrecorded = int(any((str(r["namespace"]), uri) in unrecorded for r in served))
     version = max(int(r["doc_version"]) for r in served)
     # The rows of the ingestion served: its write time and class, not the head row's.
@@ -909,7 +909,7 @@ async def _mark(
 ) -> None:
     """Set on each served hit what it says about the ingestion it serves, and today's
     title, link and date of its document. A restore that recorded no delete time marks a
-    hit stored under the name its record's label names."""
+    hit stored under the name it is filed under."""
     from server.knowledge.app import hit_documents
 
     if not top:

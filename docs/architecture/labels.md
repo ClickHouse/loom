@@ -5075,30 +5075,29 @@ tombstoned one included.
   is stored under, with its label, its record filed under the target with the label, which
   names the shadow for a document stored there (`audit_label.subject_field`), so only the
   label's readers list it, the target's required suites holding it, the target's erasures
-  fencing it, its privacy and retirement records read under the name it is stored under and
-  the target's, since an erasure of a derived document files them under the shadow and a
-  source under its home, so one removed for privacy answers `purged` until its purge runs,
-  and, for a copy the sync stored there, the target's registration of its source deciding
-  whether the copy now lives in the mirror. A kept version so left out decides nothing for a
-  caller not on its kept side: the shared version under the other name is restored beside
-  it, the pair a kept write leaves, and the answer is the one the address gives with no kept
-  version. Past such a kept version, a deleted row is never written back while a live
-  document stands under the other name, such as the unlabelled tombstone a labelled write
-  left under the target beside its document in the shadow: a caller the scope admits to that
-  document is answered `live` with it. A judged row the scope leaves out (a label set it
-  does not read, a removal entry its caller does not hold, or, while the removals are
-  unread, any entry whose holder it does not hold) answers as an empty address and takes
-  nothing from the hidden row: `not_found`, or `purged` with the cause, time and `doc_id` of
-  the address's newest privacy record filed under the target, which holds no label; the
-  shadow's records are not read for it. Nothing is restored, and a newer tombstone there
-  over an older one the caller reads answers so too. The audit row of a call that names a
-  labelled row carries its label. The target's read's bytes, and under the Postgres
-  authority the statements its head takes, would tell such a row from none, so the request
-  holds its store figures back where the org may hold a labelled row
-  (`request_work.withhold_store_parts_in`), decided before the read; the shadow's read runs
-  uncounted. A head that a writer taking no claim stored at the address since the call read
-  it is answered as none, as a deleted one is, when the caller is not served it: in the
-  conflict of a guarded
+  fencing it, its privacy records read under the name it is stored under and the target's,
+  since an erasure of a derived document files them under the shadow and a source under its
+  home, so one removed for privacy answers `purged` until its purge runs, and, for a copy
+  the sync stored there, the target's registration of its source deciding whether the copy
+  now lives in the mirror. A kept version so left out decides nothing for a caller not on
+  its kept side: the shared version under the other name is restored beside it, the pair a
+  kept write leaves, and the answer is the one the address gives with no kept version. Past
+  such a kept version, a deleted row is never written back while a live document stands
+  under the other name, such as the unlabelled tombstone a labelled write left under the
+  target beside its document in the shadow: a caller the scope admits to that document is
+  answered `live` with it. A judged row the scope leaves out (a label set it does not read,
+  a removal entry its caller does not hold, or, while the removals are unread, any entry
+  whose holder it does not hold) answers as an empty address and takes nothing from the
+  hidden row: `not_found`, or `purged` with the cause, time and `doc_id` of the address's
+  newest privacy record filed under the target, which holds no label; the shadow's records
+  are not read for it. Nothing is restored, and a newer tombstone there over an older one
+  the caller reads answers so too. The audit row of a call that names a labelled row carries
+  its label. The target's read's bytes, and under the Postgres authority the statements its
+  head takes, would tell such a row from none, so the request holds its store figures back
+  where the org may hold a labelled row (`request_work.withhold_store_parts_in`), decided
+  before the read; the shadow's read runs uncounted. A head that a writer taking no claim
+  stored at the address since the call read it is answered as none, as a deleted one is,
+  when the caller is not served it: in the conflict of a guarded
   `knowledge.delete` or `knowledge.bulk_add` entry refused at commit, in a re-delete's
   answer when the address was written again meanwhile, and when a delete's read of the head
   under the claim finds it, where the delete, guarded or not, leaves that head and runs as

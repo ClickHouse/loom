@@ -577,9 +577,8 @@ async def _moved_to_mirror(doc: DocumentRow) -> bool:
     registration in the namespace, active or not; once none names the id (its name taken
     by a newer source), whether a switch to `access: mirrored` retired the copy. A copy
     stored in the derived shadow is judged by its target, which registers its source and
-    files its retirements (`home`), and by any record filed under the shadow
-    (`_records_of`). No read for a document another actor wrote or one at another
-    address."""
+    files its retirements (`home`). No read for a document another actor wrote or one at
+    another address."""
     source_id = copy_source_id(doc.source_uri)
     if doc.actor != SYNC_WORKER_ACTOR or not source_id:
         return False
@@ -592,14 +591,8 @@ async def _moved_to_mirror(doc: DocumentRow) -> bool:
             return src.access in MIRROR_ACCESS
     from server.knowledge.app.source_retirements import RECORDED  # it imports this module
 
-    retired = next(
-        (
-            found
-            for records in await _records_of(doc.org, target, doc.source_uri, doc)
-            if (found := restorable_removal(records, record_doc_id(doc.doc_id))) is not None
-        ),
-        None,
-    )
+    records = await document_removals.removed_records_of(doc.org, target, [doc.source_uri])
+    retired = restorable_removal(records.get(doc.source_uri, []), record_doc_id(doc.doc_id))
     return retired is not None and (retired.cause, retired.mechanism) == RECORDED[ACCESS_CHANGED]
 
 
