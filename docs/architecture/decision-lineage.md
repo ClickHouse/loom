@@ -1319,6 +1319,18 @@ the key, or a row the caller's labels leave out, changes neither the departure n
 successor, nor whether the successor's key is read. A scope that does not resolve, or a
 namespace without the grant, reads no state.
 
+A caller narrowed to a user or a session holds its request's store figures back
+(`request_work.withhold_store_parts`) before a namespace's decision reads, decided by the
+scope alone, whatever the reads find. Its `Server-Timing` and ledger row carry no `ch` or
+`pg` figures, and `cost.summary` counts its compute only for an org admin. A write judges
+liveness over every user's rows at the keys, so the rows and bytes of the ladder, its
+state statement and the moves read grow with another user's rows there. That read decides
+the answer and the state a linked key's edge stores, so it is counted work, not private
+work. A view or a state of a decision (`reader_view`, `reader_states`) reads the key's
+records whoever wrote them, so their rows and bytes grow with another user's record at
+the key. A caller that reads the whole namespace, in an org that holds no labelled row,
+keeps its figures.
+
 Two reads find what changed in a namespace at the cost of its change rate, whatever number
 of its keys a caller follows:
 

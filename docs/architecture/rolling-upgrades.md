@@ -31910,6 +31910,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_resting_documents.py` check N's side; the mixed-version gate does
       not check this rule.
 
+1215. **A narrowed caller's decision reads hold the request's store figures back** (no
+      migration, no setting, no stored form, no wire field; `decision_targets.resolve_refs`,
+      `decision_targets.reader_view`, `decision_targets.reader_states`). N holds back the
+      statement count, rows and bytes read of a request whose read scope is narrowed to a
+      user or a session and that resolves a document's `decisions:` entries in a namespace
+      it reads, whose read of the namespace takes every user's rows at the keys, or reads
+      the view or the state of a decision a document names, whose record reads take the
+      key's records whoever wrote them. Its `Server-Timing` carries no `ch` or `pg` part
+      and its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
+      `out_pg_wait_ms`, and `cost.summary` counts its compute only for an org admin. N-1
+      counts them, so while both builds serve, the figures and compute N-1 reports for such
+      a request still grow with another user's rows or records at a named key. Both builds
+      answer the same body and write the same rows. A rollback needs no step.
+      `tests/unit/test_decision_targets.py` checks N's side; the mixed-version gate does not
+      check this rule.
+
 1215. **A revision that sends content stores the writer's label joined with its row's**
       (no migration, setting or wire field; the label a revised row stores, where it is
       stored, the audit receipt and the refusals of `memory.update`,
