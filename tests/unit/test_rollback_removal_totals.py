@@ -349,17 +349,21 @@ async def test_a_version_hidden_under_a_readable_head_is_the_calls_in_both_names
 
 
 @pytest.mark.parametrize(
-    ("scope", "left"), [(_HIDES, True), (_HOLDS, False)], ids=["unheld", "held"]
+    ("scope", "apart", "left"),
+    [(_HIDES, False, True), (_HOLDS, False, False), (_HOLDS, True, True)],
+    ids=["unheld", "held", "held-in-the-pass"],
 )
-async def test_the_calls_removes_of_the_namespace_leave_a_head_written_since_under_a_removal(
-    monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope, left: bool
+async def test_the_removes_of_the_namespace_leave_a_head_written_since_under_a_removal(
+    monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope, apart: bool, left: bool
 ) -> None:
-    """The call's apply of the namespace's removes: `out`, whose version then carries the
-    removal and whose head was written since the plan carrying it too, and `kept`, whose
-    head is the one the plan read. Fails when a caller who does not hold the removal has
+    """The apply of the namespace's removes: `out`, whose version then carries the removal
+    and whose head was written since the plan carrying it too, and `kept`, whose head is the
+    one the plan read. Fails when the call of a caller who does not hold the removal has
     `out` tombstoned, a write over a head it does not read that would carry the removal
-    too, or is not answered it as gone already, as for the shadow; or when a caller who
-    holds the removal, and so reads the namespace whole, has that head left."""
+    too, or is not answered it as gone already, as for the shadow; when the call of a
+    caller who holds the removal, and so reads the namespace whole, has that head left; or
+    when the pass (`apart`) writes over a head other than the one its plan read, whatever
+    the scope it finds."""
     from server.identity.api.models import NamespaceRollbackOutput
 
     world = _Applied(monkeypatch)
@@ -379,9 +383,12 @@ async def test_the_calls_removes_of_the_namespace_leave_a_head_written_since_und
         ch=world.ch,
         applied=applied,
         checked=memory_rollback.Checked({}, 0),
+        apart=apart,
     )
     tombstoned = sorted(r["memory_key"] for r in world.inserted if r["tombstoned_at"] == at)
     assert tombstoned == (["kept"] if left else ["kept", "out"])
+    if apart:
+        return
     out = NamespaceRollbackOutput(
         dry_run=False, as_of=datetime(2026, 1, 3), version_at=0, reinstate=0, remove=2
     )
@@ -411,6 +418,37 @@ async def test_a_key_of_the_namespace_that_comes_into_the_callers_reads_is_count
     await _rollback(dry_run=False)
     assert world.applied == [(_NS, ["a/x"], False)]
     assert world.heads[_NS, "a/x"].value == "a/x then"
+
+
+async def test_a_named_key_of_the_namespace_the_pass_writes_labels_the_calls_audit_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`a/x`, named, holds a version then that carries a removal entry the caller holds,
+    under a head that carries the one it does not hold, so the pass writes it; or under a
+    head the caller reads, so the call writes it. Fails when the call's audit row as stored
+    does not carry the version's entry in the first, as it does in the second, where the
+    call notes the row it writes: a reader who lacks that entry would be served it."""
+    held = "src#2:everyone"
+    labels = []
+    for head_hidden in (True, False):
+        world = _World(monkeypatch, _HIDES)
+        world.changed(_NS, "a/x")
+        world.at[_NS, "a/x"] = world.at[_NS, "a/x"].model_copy(update={"reach_removed": [held]})
+        if head_hidden:
+            world.heads[_NS, "a/x"] = _carries(world.heads[_NS, "a/x"])
+        try:
+            request_work.begin()
+            out = await _rollback(dry_run=False, memory_keys=["a/x"])
+        finally:
+            request_work._current.set(None)
+        assert (out.reinstate, out.remove) == (1, 0)
+        (own,) = [r for r in world.audited if not r.get("apart")]
+        labels.append(own[audit_label.FIELD])
+        writer = [w for ns, keys, w in world.applied if keys == ["a/x"]]
+        assert writer == [not head_hidden]
+        assert world.heads[_NS, "a/x"].value == "a/x then"
+    assert labels[0] == labels[1]
+    assert [list(e["reach_removed"]) for e in labels[0]] == [[held]]
 
 
 async def test_the_pass_waits_for_the_publication_of_the_names_it_writes(

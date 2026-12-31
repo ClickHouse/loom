@@ -2650,7 +2650,13 @@ change, the call writes over the head it read, and the commit of that batch refu
 503 `ADMISSION_CONTENDED` after the batches before it landed; the rollback sent again
 plans from the head ClickHouse then holds and finishes. The call does not leave such a key
 to the pass, since only a read of the revision it does not read would tell it which key
-that is.
+that is. A second race remains under either authority: the call's reinstates in a name
+whose rows the caller may not read whole are not exact, as its removes there are
+(`namespace_rollback._remove`). A head written between the plan and the apply at a key the
+call reinstates, carrying a label or a removal the caller does not hold, is written over
+by the call, and whether that head is protected (counted under `skipped_protected`) or a
+blacklist sweep's tombstone (a 422 from `namespace_rollback._refuse_swept`) then decides
+what the call answers.
 
 The keys whose head the caller does not read, those that come into its reads among them,
 are written once the call has answered, by `namespace_rollback.roll_back_apart`: a task of
