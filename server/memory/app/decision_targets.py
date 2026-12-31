@@ -66,7 +66,11 @@ _HINT_KEYS_AT_ONCE: Final = 4  # not a setting: the keys a hint checks concurren
 @dataclass(frozen=True, slots=True)
 class KeyState:
     """One decision key as read over the rows of a scope (`key_states`, the whole namespace
-    by default): never served as is."""
+    by default): never served as is. `live`, `team_live`, `last_user_id`, `departure`,
+    `successor_key`, a departure's `changed_at` and the versions `fingerprint` covers
+    follow the scope. `exists` (through the history), `stage`, `ordinal`, `claims`,
+    `outcome`, `success`, a key's `changed_at` with no departure and the record part of
+    `fingerprint` come from the key's records, which no user's scope bounds."""
 
     key: str
     exists: bool  # the history holds a version of the key (False: erased or never written)
@@ -312,10 +316,13 @@ async def reader_view(
 async def reader_states(org: str, refs: Iterable[Ref]) -> dict[Ref, KeyState]:
     """The state of each decision of `refs` over the rows the current caller reads, as
     `reader_view` reads them: in a namespace it holds VIEWER on (`row_in_scope`), the rows
-    of the request's read scope that its label scope admits (`key_states`). How a decision
-    left and its successor are then those of the caller's rows, whatever rows outside its
-    scope hold the key. A scope that does not resolve, or a namespace without the grant,
-    reads nothing. The namespaces concurrently."""
+    of the request's read scope that its label scope admits (`key_states`). Those rows
+    decide `live`, `team_live`, `last_user_id`, `departure`, `successor_key` and the
+    versions `fingerprint` covers, so how a decision left and its successor are the
+    caller's own, whatever rows outside its scope hold the key. The record fields
+    (`KeyState`) are read whoever wrote the record: a caller serves none of them. A scope
+    that does not resolve, or a namespace without the grant, reads nothing. The
+    namespaces concurrently."""
     reader = _caller_scope(None)
     if reader is None:
         return {}
@@ -407,8 +414,9 @@ async def resolve_refs(
     from:
 
     - a live decision row in scope at the key: `linkable`, with the key's `KeyState`;
-    - a decision row in scope and none live: `not_live`, naming the successor when the
-      writer has a row of it in scope;
+    - a decision row in scope and none of them live: `not_live`, with the key's state
+      over the writer's rows, so how it left is the writer's own, and naming the
+      successor when the writer has a row of it in scope;
     - else `unknown`; for a ref in `bare` (written without a namespace), `elsewhere`
       names up to `ELSEWHERE_MAX` other namespaces the writer reads that hold a live
       decision at the key in scope (`namespace_hints`)."""
@@ -444,18 +452,26 @@ async def _resolve_in(
 ) -> dict[Ref, Resolution]:
     """`resolve_refs` inside one readable namespace: the writer's rows are those of the
     key-state read that lie in `scope`, so liveness is the upstream rule's in both
-    authorities."""
+    authorities. A key whose writer's rows all left takes its state over those rows alone
+    (`key_states` under `scope`), as a reader's is read (`reader_states`): how it left and
+    its successor are the writer's, whatever rows outside its scope hold the key."""
     found = await _read(org, namespace, keys, scope=WHOLE_NAMESPACE, now=None)
 
     def in_scope(ids: Iterable[KeyId]) -> bool:
         return any(row_in_read_scope(scope, i[1], i[2]) for i in ids)
 
     out: dict[Ref, Resolution] = {}
+    gone: list[str] = []
     for k, r in found.items():
         if in_scope(r.live):
             out[(namespace, k)] = Resolution("linkable", r.state)
         elif in_scope(r.held):
-            out[(namespace, k)] = Resolution("not_live", r.state)
+            gone.append(k)
+    if gone and scope.narrowed:
+        left = await key_states(org, namespace, gone, scope=scope)
+    else:
+        left = {k: found[k].state for k in gone}
+    out |= {(namespace, k): Resolution("not_live", left[k]) for k in gone}
     named = {
         res.state.successor_key
         for res in out.values()

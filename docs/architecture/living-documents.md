@@ -2516,7 +2516,9 @@ effects wave resolves it inside the document's claim (`link_effects.plan_links`,
 document, at most `DECISION_READS` documents at once. A request (a bound transport,
 `invocation.call_transport`) resolves with its writer's grants
 (`decision_mark_reads.reads_namespace`), and a missing key and an unreadable one warn
-alike (`unknown`). A worker's re-parse resolves each namespace's keys as that namespace
+alike (`unknown`). A key none of whose rows in the writer's read scope is live warns
+`not_live` with how those rows left, read over them alone, while liveness is judged over
+the namespace's rows. A worker's re-parse resolves each namespace's keys as that namespace
 and links a key of another namespace only when the request that stored the text verified
 it (the `verified` detail of its `not_linked_yet` warning); otherwise it stores `unknown`
 with detail `unverified`, which the Rests on list words as a check that could not run. A

@@ -379,13 +379,13 @@ async def test_reader_states_read_the_callers_rows_where_it_holds_the_grant(
     """A's own row at D was withdrawn while B's stands: for A the key left. A namespace A
     may not read is not read at all, so no statement there depends on its rows."""
     monkeypatch.setattr(dt, "request_scope", lambda: OWN_A)
-    gone = {"tombstoned_at": T0 + timedelta(minutes=10)}
+    at = T0 + timedelta(minutes=10)
     store.versions[NS] = [
         ver(D, "mA", 0, user="A"),
-        ver(D, "mA", 10, user="A", **gone),
+        ver(D, "mA", 10, user="A", tombstoned_at=at),
         ver(D, "mB", 0, user="B"),
     ]
-    store.versions["other"] = [ver(D, "m1", 0), ver(D, "m1", 10, **gone)]
+    store.versions["other"] = [ver(D, "m1", 0), ver(D, "m1", 10, tombstoned_at=at)]
     asked: list[tuple[str, ReadFilters]] = []
     read_keys = store.read_keys
 
@@ -441,9 +441,11 @@ async def test_resolve_refs_judges_the_writers_rows_inside_its_scope(store: Stor
     found = await dt.resolve_refs(
         "o", [(NS, D), (NS, D2), (NS, D3)], home_ns=NS, may_read_ns=reads, scope=OWN_A
     )
-    # B's live row is outside A's scope: A's own row at D left. The key stays live, so its
-    # state has no departure and names no successor.
+    # B's live row is outside A's scope: A's own row at D left, superseded by a team row
+    # A cannot read. The key's state is A's: how A's row left, naming no successor.
     assert (found[(NS, D)].code, found[(NS, D)].successor) == ("not_live", "")
+    left = found[(NS, D)].state
+    assert left is not None and (left.live, left.departure) == (False, "superseded")
     assert found[(NS, D2)] == dt.Resolution("unknown")
     # A head the history does not hold yet is live for its writer.
     assert found[(NS, D3)].code == "linkable"
