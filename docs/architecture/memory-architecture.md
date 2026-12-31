@@ -2877,10 +2877,12 @@ same check on the head they read, with or without `if_match_sha256`, and under P
 their commit makes it: a revision carries every column it does not set from that head,
 so over another head it would sit below a later version or overwrite what that head
 changed. A refused revision writes no version row and no search document, and its
-caller reads the row again to decide whether the edit still applies. Any other live copy
-of a row (a touch, an unpin, a status) is refused there when the row was deleted since it
-was read, so none of them brings a deleted memory back, and, as every write, when a head
-with a capture timer moved ([storage authority](storage-authority.md)). A
+caller reads the row again to decide whether the edit still applies. Every live copy of a
+row (a lock, a touch, an unpin, a status) is refused there when the row was deleted since
+it was read, before the check of any head it is held to, as the Postgres commit refuses it
+first: none of them brings a deleted memory back, and a batch reads its rows again on
+either authority. As every write, a copy is refused there too when a head with a capture
+timer moved ([storage authority](storage-authority.md)). A
 `namespace.rollback` refused so reads the deletion and writes the version it reinstates over
 it, unless the deletion refuses that text.
 `memory.verify` first compares `if_match_sha256`, when

@@ -11,7 +11,11 @@ from typing import Any
 
 from server.code.app.answer_excerpts import called_names
 from server.code.app.search import go_delegation
-from server.code.app.search.function_question import excerpt_question, named_function
+from server.code.app.search.function_question import (
+    excerpt_question,
+    method_state_target,
+    named_function,
+)
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.definition_header import PYTHON_SUFFIXES, python_definition_header
 from server.code.domain.extract.lang_reference import is_reference_path
@@ -272,6 +276,20 @@ def _default_inputs(body: list[ast.stmt], line: int) -> set[str]:
     return set()
 
 
+def _python_function(source: str) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+    if len(source) > 16384:
+        return None
+    try:
+        tree = ast.parse(dedent(source))
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    if len(tree.body) == 1 and isinstance(
+        fn := tree.body[0], (ast.FunctionDef, ast.AsyncFunctionDef)
+    ):
+        return fn
+    return None
+
+
 def _argument_guard(lines: list[str], prefix: int, center: int, words: list[str]) -> set[int]:
     """An omitted argument and an invalid explicit value can take different branches."""
     name, sep, _ = lines[center].strip().partition(" = ")
@@ -282,14 +300,7 @@ def _argument_guard(lines: list[str], prefix: int, center: int, words: list[str]
         or lines[center - 1].strip() != f"if {name} is None:"
         or len(lines) + sum(map(len, lines)) > 16384
         or any("\r" in line for line in lines)
-    ):
-        return set()
-    try:
-        tree = ast.parse(dedent("\n".join(lines[prefix:])))
-    except (SyntaxError, ValueError, RecursionError):
-        return set()
-    if len(tree.body) != 1 or not isinstance(
-        fn := tree.body[0], (ast.FunctionDef, ast.AsyncFunctionDef)
+        or not (fn := _python_function("\n".join(lines[prefix:])))
     ):
         return set()
     supplied = {
@@ -505,6 +516,93 @@ def _helper_source(
             places[i] = plain
 
 
+def _assigned_fields(source: str) -> set[str]:
+    """Use assignments in the method itself, without diving into nested scopes."""
+    if not (fn := _python_function(source)):
+        return set()
+    return {
+        target.attr
+        for node in fn.body
+        if isinstance(node, ast.Assign)
+        for target in node.targets
+        if isinstance(target, ast.Attribute)
+        and isinstance(target.value, ast.Name)
+        and target.value.id == "self"
+    }
+
+
+def _class_method(
+    rows: list[dict[str, Any]],
+    places: list[dict[str, Any]],
+    query: str,
+) -> list[dict[str, Any]]:
+    """Spend a repeated method signature on the code that changes the requested field."""
+    head, method = rows[:2]
+    if (
+        head.get("kind") != "class_skeleton"
+        or method.get("kind") != "function"
+        or head.get("path") != method.get("path")
+        or not method["path"].endswith(PYTHON_SUFFIXES)
+        or len(places[0].get("lines", [])) != 2
+        or not places[1].get("lines")
+    ):
+        return places
+    symbols = [row.get("symbol") or "" for row in rows]
+    owner, _, name = symbols[1].rpartition("::")
+    if (
+        not owner
+        or owner != symbols[0]
+        or not name.isidentifier()
+        or sum(unnumbered(s) == symbols[1] for s in symbols) != 1
+        or not re.match(rf"class {re.escape(bare_name(owner))}\b", places[0]["lines"][0])
+    ):
+        return places
+    lines, prefix = _source_lines(method)
+    if (
+        prefix != 0
+        or not _instance_method(lines, name)
+        or not isinstance(start := head.get("start_line"), int)
+        or not isinstance(end := head.get("end_line"), int)
+        # The first chunk of a longer definition can parse by itself.
+        or not start < method["start_line"] <= method["end_line"] == end
+    ):
+        return places
+    signature = lines[0].strip()
+    if (
+        len(lines) > settings.code_search_places_source_max_lines
+        or any(_CHUNK_MARKER.match(line.strip()) for line in lines)
+        or places[0]["lines"][1] != signature
+        or places[1]["lines"][0] != f"{method['start_line']}: {signature}"
+        or not (fields := _assigned_fields(method["body"]))
+        or method_state_target(query, [unnumbered(s) for s in symbols], fields) != 1
+    ):
+        return places
+    budget = estimate_json_tokens(places)
+    result = [p.copy() for p in places]
+    result[0]["lines"] = result[0]["lines"][:1]
+    del result[1]["lines"]
+    result[1]["body"] = method["body"]
+    # Keep helper matches. Take space from other outlines first and only
+    # then from secondary matches, starting at the end of the page.
+    helpers = called_names(method["body"], include_type_arguments=True)
+    for skeleton in (True, False):
+        for i in reversed(range(2, len(result))):
+            matches = result[i].get("lines")
+            if (
+                not matches
+                or (rows[i].get("kind") == "class_skeleton") != skeleton
+                or bare_name(unnumbered(symbols[i])) in helpers
+            ):
+                continue
+            if estimate_json_tokens(result) <= budget:
+                return result
+            if skeleton:
+                del result[i]["lines"]
+            elif len(matches) > 1:
+                result[i]["lines"] = matches[:1]
+    return result if estimate_json_tokens(result) <= budget else places
+
+
 def focus_named_function(
     rows: list[dict[str, Any]],
     places: list[dict[str, Any]],
@@ -523,7 +621,7 @@ def focus_named_function(
     ):
         return places
     if not (question := excerpt_question(query)):
-        return places
+        return _class_method(rows, places, query) if not public_import else places
     symbols = [row.get("symbol") or "" for row in rows]
     if public_import:
         # Match on the public spelling. Keep the defining symbol in the answer.

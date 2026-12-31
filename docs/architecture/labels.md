@@ -1833,7 +1833,12 @@ item left out. A page still short after its scan budget refuses rather than answ
 Each list of links of `memory.backlinks`, newest first, reads on the same way
 (`filled_pages.filled`), so it holds `limit` links while the caller reads that many, and
 so does the list of the newest 50 links `memory.provenance` serves beside a key, both ways
-(`operator_edges.touching_rows`). A link is stored under the namespace its call names, so
+(`operator_edges.touching_rows`). The pages `knowledge.inspect` lists as built from a
+document and the documents resting on a decision also read on past the labelled pages of
+the derived shadow they leave out, and their checks keep what they note only for the rows
+read up to the last one the answer stands on (`link_targets.notes_held`, [the end
+read](links.md#the-end-read)): a labelled page that made a read go on leaves no recorded
+check, audit row or audience cut. A link is stored under the namespace its call names, so
 these reads find a labelled row's links under its target, and judge each by its other end.
 `memory.provenance` answers a request bound below the namespace, which the other two
 refuse. The label checks that follow judge a key by every writer's rows, so such a
@@ -2587,9 +2592,11 @@ The label is gathered from:
   elsewhere the person's own reach stands in for them, and nothing of the run is looked
   up. In such a target a run that lost reads, continues one or cites one in
   `derived_from_run` refuses the write 503 `derivation_pending` until the person writes
-  from a new run that neither continues nor cites such a run, and a personal agent's write
-  that names no run of its own and sends no `derived_from_run`, `derived_from` or `labels`
-  is refused 422 `derivation_required` with `setting: label_person_writes`, on every op;
+  from a new run that neither continues nor cites such a run (a source's upload is refused
+  422 `derivation_required` with `cause: run_incomplete` instead, as that one document,
+  [ingest writes](#ingest-writes)), and a personal agent's write that names no run of its
+  own and sends no `derived_from_run`, `derived_from` or `labels` is refused 422
+  `derivation_required` with `setting: label_person_writes`, on every op;
 - the run the write cites in `derived_from_run`, once the writer may cite it: a run of its
   own family, or of a bot that names the writer its companion writer, begun within
   `LOOM_RUN_READS_RETENTION_DAYS`. That bot's run must hold a read, in it or a run it
@@ -2703,11 +2710,11 @@ or `org_readable` for org-readable code).
 The first refusal that applies answers, 422 `VALIDATION_FAILED` with its `reason` and the
 `namespaces` it names, at most 64 of them, its message counting the rest:
 
-| Reason                | When                                                                                                                                                                                                                                                                                                 |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `derived_from_mirror` | The label of an op that stores no content (a copy, a source's upload) would name an access mirror, whose items each have their own readers; an op that stores content takes the items instead ([outcomes](#outcomes)), and per-item reads refuse a source's upload ([ingest writes](#ingest-writes)) |
-| `label_too_wide`      | More than `LOOM_WRITE_LABEL_MAX_NAMESPACES` (16) namespaces remain after the removals, or in the union with the version a write revises (`cause: width`), a run's record holds more reads than one label reads (`reads`), or the label names more than one person (`persons`, `limit` 1)             |
-| `derivation_required` | A bot's write declares nothing and its runs recorded no read, or declares `labels: []` after reading other namespaces, which the body names; a personal agent's undeclared write into a target that labels people's writes (`setting: label_person_writes`)                                          |
+| Reason                | When                                                                                                                                                                                                                                                                                                                                                                                               |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `derived_from_mirror` | The label of an op that stores no content (a copy, a source's upload) would name an access mirror, whose items each have their own readers; an op that stores content takes the items instead ([outcomes](#outcomes)), and per-item reads refuse a source's upload ([ingest writes](#ingest-writes))                                                                                               |
+| `label_too_wide`      | More than `LOOM_WRITE_LABEL_MAX_NAMESPACES` (16) namespaces remain after the removals, or in the union with the version a write revises (`cause: width`), a run's record holds more reads than one label reads (`reads`), or the label names more than one person (`persons`, `limit` 1)                                                                                                           |
+| `derivation_required` | A bot's write declares nothing and its runs recorded no read, or declares `labels: []` after reading other namespaces, which the body names; a personal agent's undeclared write into a target that labels people's writes (`setting: label_person_writes`); a source's upload under the person rules there whose run, a run it continues or the run it cites lost reads (`cause: run_incomplete`) |
 
 A bot's write that declares nothing and read nothing is refused on every op, stable or
 not, and stores nothing; every stored write a label was computed for answers
@@ -2720,7 +2727,9 @@ A record, label state, grant or item that cannot be read refuses the write 503
 `BACKEND_UNAVAILABLE` with reason `derivation_pending`, retryable after 5 seconds. A
 person's run that lost reads, or that continues or cites a run that did, refuses it with
 the same reason, but only a new run that neither continues nor cites such a run passes
-it: it sends no `Retry-After` and is classed `configuration`, so no SDK resends it.
+it: it sends no `Retry-After` and is classed `configuration`, so no SDK resends it. A
+source's upload is refused 422 `derivation_required` with `cause: run_incomplete` for it
+instead, so its worker counts that one document failed and goes on.
 
 For a bot, the label reads one statement for each level of its run's chain and one for its
 token run, without incomplete markers, and the run's begin row, which names its family,
@@ -2951,11 +2960,18 @@ no entry of the mirror, so only those items say what the upload drew on. Item re
 a run, a run it continues, the cited run or the MCP session's run lost, which hold a
 content write for good, refuse the upload 422 `derived_from_mirror`
 (`labels.COPY_ITEMS_LOST_TEXT`): no resend of that document passes, so the worker counts
-it failed and its turn goes on. Lost item reads of the writer identity hold every upload
-of that writer 503 `derivation_pending`, retryable after the time until they leave
-`labels_token_run_window_s`, as they hold its content writes. Each copy a put
-stores leaves one audit row with the label's fields, the implicit declaration's
-included, and the sha256 of the copy's address, never the address. A `put_batch` call
+it failed and its turn goes on. Its `next_step` is to upload from a new run that neither
+continues nor cites such a run (`labels.UPLOAD_RUN_LOST_NEXT_STEP`), in place of the
+reason's step, since a `knowledge.upsert` from the same run is held too. An upload under
+the person rules, which a service account's token that names a person credential kind
+makes, into a target that labels people's writes, whose run, a run it continues or the
+run it cites lost reads, is refused the same way, as that one document: 422
+`derivation_required` with `cause: run_incomplete` (`labels.COPY_RUN_LOST_TEXT`) and the
+same `next_step`, where a content write is held 503. Lost item reads of the writer
+identity hold every upload of that writer 503 `derivation_pending`, retryable after the
+time until they leave `labels_token_run_window_s`, as they hold its content writes. Each
+copy a put stores leaves one audit row with the label's fields, the implicit
+declaration's included, and the sha256 of the copy's address, never the address. A `put_batch` call
 leaves one audit row for the call: the source, the number of copies it stored, the
 writer rule, and, by the sha256 of each address, the label fields of each of the first
 200 stored copies whose label is not computed from the writer's reads alone
