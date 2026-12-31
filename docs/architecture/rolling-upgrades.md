@@ -30277,7 +30277,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_identity_key_reads_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1136. **The automatic key axis decides only for a caller who reads every row of the
+1158. **The automatic key axis decides only for a caller who reads every row of the
       namespace** (no migration, no stored form, no new setting; one wire field removed;
       `key_axis.reads_every_row`, `key_axis.resolve_key_axis`,
       `request_work.note_key_axis`). Under `LOOM_MEMORY_SEARCH_KEY_AXIS=auto`, N decides the
