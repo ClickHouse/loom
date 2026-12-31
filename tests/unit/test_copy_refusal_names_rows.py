@@ -424,7 +424,8 @@ def _shadow_rollback(
 ) -> None:
     """A rollback whose plan reinstates, by name, the value of each key: in the shadow, a
     key starting `mine` is the caller's kept row and any other key another person's. Each
-    key's head now holds the text "head" and the columns of `head`."""
+    key's head now is the one the plan read (`_plan`'s `version_from`), holding the text
+    "head" and the columns of `head`."""
 
     def version(name: str, key: str, value: str) -> store.MemoryRow:
         found = keyed(key, value)

@@ -1,4 +1,4 @@
-"""Confirm that a public Python spelling names a function on the returned page."""
+"""Check the public import and the declaration of a function or method on the page."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import re
 import time
 from contextlib import aclosing
 from dataclasses import dataclass
-from symtable import symtable
+from symtable import SymbolTable, symtable
 
 from starlette.exceptions import HTTPException
 
@@ -34,18 +34,44 @@ from server.observability import degradations
 from server.observability.budgets import effective_budget_ms
 from server.settings.catalog import OP_BUDGETS_P99_MS
 
-_MODULE = re.compile(r"(src/)?([A-Za-z_]\w*)/[A-Za-z_]\w*\.py", re.ASCII)
+_MODULE = re.compile(r"(src/)?([A-Za-z_]\w*)/(?:([A-Za-z_]\w*)/)?[A-Za-z_]\w*\.py", re.ASCII)
 _MAX_SECONDS = 0.15  # not a setting: limit the share an optional check takes of the search budget
 
 
-def _explicit_module(path: str, source: str, name: str) -> str | None:
+def _changes_method(tree: ast.Module, owner: str, method: str) -> bool:
+    # A qualified write can replace the class on a module or the method on an
+    # alias of the class. Decline either name without guessing the receiver.
+    names = {owner, method}
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.ctx, (ast.Store, ast.Del))
+            and node.attr in names
+        ):
+            return True
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, (ast.Name, ast.Attribute))
+            and (node.func.id if isinstance(node.func, ast.Name) else node.func.attr)
+            in ("setattr", "delattr")
+            and len(node.args) >= 2
+            and (not isinstance(node.args[1], ast.Constant) or node.args[1].value in names)
+        ):
+            return True
+    return False
+
+
+def _explicit_module(path: str, source: str, name: str, method: str) -> str | None:
     spec, member = py_member_reads.call_bindings(path, source).imports.get(name, ("", ""))
     if member != name or spec.startswith(".."):
+        return None
+    tree = ast.parse(source)
+    if method and _changes_method(tree, name, method):
         return None
     # The binding table includes conditional imports. Require a direct one.
     direct = [
         item
-        for item in ast.parse(source).body
+        for item in tree.body
         if isinstance(item, ast.ImportFrom)
         for alias in item.names
         if (alias.asname or alias.name) == name
@@ -53,7 +79,34 @@ def _explicit_module(path: str, source: str, name: str) -> str | None:
     return spec if len(direct) == 1 else None
 
 
-def _definition(row: CodeUnit, text: str, name: str) -> bool:
+def _class_body(tree: ast.Module, module: SymbolTable, owner: str, method: str) -> list[ast.stmt]:
+    """The class must declare the method itself and keep that binding."""
+    classes = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == owner]
+    scopes = module.lookup(owner).get_namespaces()
+    if (
+        len(classes) != 1
+        or classes[0].decorator_list
+        or classes[0].keywords
+        or len(scopes) != 1
+        or scopes[0].get_type() != "class"
+    ):
+        return []
+    cls, scope = classes[0], scopes[0]
+    statements = py_member_reads._binding_nodes(ast.Module(body=cls.body, type_ignores=[]))
+    definitions = py_member_reads._definitions(
+        statements, scope, py_member_reads._child_scopes(scope)
+    )
+    if (
+        any(isinstance(n, ast.Return) for n in statements)
+        or method not in definitions
+        or scope.lookup(method).is_declared_global()
+        or _changes_method(tree, owner, method)
+    ):
+        return []
+    return cls.body
+
+
+def _definition(row: CodeUnit, text: str, name: str, method: str = "") -> bool:
     # The defining module can be much larger than the package initializer. Check
     # the extent and bindings on one tree without resolving its outgoing calls.
     try:
@@ -71,27 +124,34 @@ def _definition(row: CodeUnit, text: str, name: str) -> bool:
     children = py_member_reads._child_scopes(module)
     if name not in py_member_reads._definitions(statements, module, children):
         return False
+    body = _class_body(tree, module, name, method) if method else tree.body
     return any(
         isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         and not node.decorator_list
-        and node.name == name
+        and node.name == (method or name)
         and (node.lineno, node.end_lineno) == (row.start_line, row.end_line)
-        for node in tree.body
+        for node in body
     )
 
 
 def imported_function(
-    entry: str, name: str, texts: dict[str, str], modules: set[str]
+    entry: str, name: str, texts: dict[str, str], modules: set[str], method: str = ""
 ) -> str | None:
     """Follow at most two package initializers to a module on this page."""
     present = set(texts) | modules
+    visited = set()
     for _ in range(2):
-        if entry not in texts or not (spec := _explicit_module(entry, texts[entry], name)):
+        if entry not in texts or not (spec := _explicit_module(entry, texts[entry], name, method)):
             return None
         if first_present_candidate(entry, join_spec(spec, name), present):
             return None
+        visited.add(entry)
         entry = first_present_candidate(entry, spec, present)
         if entry in modules:
+            # A dotted import can skip an initializer that still runs and
+            # changes the class. Only use a method after checking every one.
+            if method and visited != texts.keys():
+                return None
             return entry
     return None
 
@@ -100,17 +160,20 @@ def imported_function(
 class _Plan:
     entry: str
     name: str
+    method: str
     packages: set[str]
     shadows: set[str]
     modules: dict[str, CodeUnit]
 
 
 def _plan(spelling: tuple[str, str], rows: list[CodeUnit]) -> _Plan | None:
-    package, name = spelling
+    package, target = spelling
+    name, _, method = target.partition(".")
+    suffix = "::" + target.replace(".", "::")
     modules: dict[str, CodeUnit] = {}
     layouts = set()
     for row in rows:
-        if not row.symbol.endswith("::" + name):
+        if not row.symbol.endswith(suffix):
             continue
         match = _MODULE.fullmatch(row.path)
         if (
@@ -118,31 +181,36 @@ def _plan(spelling: tuple[str, str], rows: list[CodeUnit]) -> _Plan | None:
             or row.path.endswith("/__init__.py")
             or row.kind != "function"
             or not row.body
+            or (method and not row.body.lstrip().startswith(("def ", "async def ")))
             or row.elided
             or row.path in modules
             or row.namespace
-            or row.symbol != module_scope(row.path) + "::" + name
+            or row.symbol != module_scope(row.path) + suffix
         ):
             return None
         modules[row.path] = row
-        layouts.add((match[1] or "", match[2]))
+        layouts.add((match[1] or "", match[2], match[3]))
     if len(layouts) != 1 or len(modules) > 3:
         return None
-    root, owner = layouts.pop()
-    packages = {f"{root}{p}/__init__.py" for p in (package, owner)}
+    root, owner, nested = layouts.pop()
+    directories = {package, owner}
+    if nested:
+        # A second initializer can either be another package or a subpackage.
+        if not method or package != owner:
+            return None
+        directories.add(f"{owner}/{nested}")
+    packages = {f"{root}{p}/__init__.py" for p in directories}
     # A second source root, module or package of the same name makes this ambiguous.
     shadows = {
         f"{base}{p}{ext}"
-        for p in (package, owner)
+        for p in directories
         for base in ("", "src/")
         for ext in (".py", "/__init__.py")
     } - packages
     shadows |= {p[:-3] + "/__init__.py" for p in modules}
     # Importing a submodule can replace a package attribute without an assignment.
-    shadows |= {
-        f"{root}{p}/{name}{ext}" for p in (package, owner) for ext in (".py", "/__init__.py")
-    }
-    return _Plan(f"{root}{package}/__init__.py", name, packages, shadows, modules)
+    shadows |= {f"{root}{p}/{name}{ext}" for p in directories for ext in (".py", "/__init__.py")}
+    return _Plan(f"{root}{package}/__init__.py", name, method, packages, shadows, modules)
 
 
 async def _verify(repo: CodeRepo, org: str, ns: str, head: str, plan: _Plan) -> str | None:
@@ -171,7 +239,7 @@ async def _verify(repo: CodeRepo, org: str, ns: str, head: str, plan: _Plan) -> 
                 return None
             texts[path] = data.decode()
         target = await asyncio.to_thread(
-            imported_function, plan.entry, plan.name, texts, set(plan.modules)
+            imported_function, plan.entry, plan.name, texts, set(plan.modules), plan.method
         )
         if not target or (paths & plan.shadows) - {target}:
             return None
@@ -184,7 +252,7 @@ async def _verify(repo: CodeRepo, org: str, ns: str, head: str, plan: _Plan) -> 
     text = body.decode()
     actual = "\n".join(text.split("\n")[row.start_line - 1 : row.end_line])
     if actual != row.body.removesuffix("\n") or not await asyncio.to_thread(
-        _definition, row, text, plan.name
+        _definition, row, text, plan.name, plan.method
     ):
         return None
     return row.symbol

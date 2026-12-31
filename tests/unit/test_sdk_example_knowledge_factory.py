@@ -4176,6 +4176,23 @@ async def test_cleanup_timeout_or_residue_ends_failed_with_the_erasure_id(
     assert read(path)["cleanup"] == "completed"
 
 
+async def test_a_withheld_residue_count_is_recorded_as_withheld_not_as_zero(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    """An answer that withholds a namespace erasure's counts from the token reads 0 for
+    the residue count; the entry records `counts_withheld` and no count instead, and a
+    completed erasure still ends the cleanup well."""
+    path = tmp_path / "result.json"
+    await run(kf, path)
+    server.erasure = {"status": "completed", "residue_count": 0, "counts_withheld": True}
+    assert await cleanup(kf, path) == 0
+    entries = read(path)["erasures"]
+    assert [(e["status"], e["counts_withheld"], e["residue_count"]) for e in entries] == [
+        ("completed", True, None),
+        ("completed", True, None),
+    ]
+
+
 async def test_a_refused_status_read_keeps_the_recorded_erasures(
     kf: ModuleType, server: ScriptedLoom, tmp_path: Path
 ) -> None:

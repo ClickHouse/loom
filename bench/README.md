@@ -923,6 +923,16 @@ one), and `LOOM_ENV_FILE` is the env file the server runs with. `--dry` scores s
 memories (`{case_id: [[memory, ...], ...]}`, one list per repeat) with no server and no
 Node; `tests/unit/test_capture_precision.py` runs it in CI.
 
+**Conflict policy.** Each case uses `auto_reinforce` by default. A read immediately
+after capture can still see the old rule from another session. To measure replacement
+when the write can retire an older value, pass `--policy newest_wins` to the live
+harness. It applies to every case. A failed case registration withholds the run.
+
+The report and the `policy` column of `--out` record the choice. For `--dry`, set
+`"_policy"` in the script to the policy that produced the memories. The scorer only
+reads the stored rows. The paired gate requires the same policy for both runs and
+any `--aa` run. Files without a policy can be paired only with each other.
+
 **Fixture.** `bench/fixtures/capture_precision.json` holds hand-written sessions in seven
 classes: `task_scoped`, `exploratory`, `assistant_suggestion`, `decided`, `standing_rule`,
 `replacement` and `adopted_later`. Every session holds at least 1,201 characters of turn

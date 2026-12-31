@@ -18,6 +18,7 @@ from server.code.domain.index.remote import entry_tag
 from server.code.domain.index.repos import RegistryUnread, configured_repos, derived_once
 from server.core.ch import sequential_reads
 from server.core.hashing import hash_text
+from server.core.naming import target_of
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_crud import CodeLink
@@ -25,6 +26,7 @@ from server.memory.domain import code_change
 from server.memory.domain.files import names_file
 from server.memory.domain.proposal_review import row_field
 from server.memory.domain.redaction_lineage import is_content_hash
+from server.memory.domain.search_types import hit_row_key
 from server.memory.store import code_links as store
 from server.memory.store.code_links import LinkRow
 from server.observability import degradations
@@ -450,11 +452,13 @@ def _ident_of(row: Mapping[str, Any]) -> Ident:
 
 def _identity(input: Any, hit: Any) -> Ident | None:
     """(namespace, agent, user_id, session_id, memory_key) of the memory the hit was read
-    from; None when its leg did not read who wrote it."""
-    who = getattr(hit, "_row_identity", None)
-    if who is None:
+    from, under the name its row is stored under (`search_types.hit_row_key`, and a listed
+    row's own): a labelled row's derived shadow, whose name its links carry, while the hit
+    names its target. None when its leg did not read who wrote it."""
+    if getattr(hit, "_row_identity", None) is None:
         return None
-    return (str(getattr(hit, "namespace", "") or input.namespace), *who, str(hit.memory_key))
+    row = getattr(hit, "row", None)  # a listed row (the startup recall), not a search hit
+    return hit_row_key(hit, input.namespace if row is None else row.namespace)
 
 
 async def _hit_links(
@@ -504,15 +508,15 @@ async def _annotation_reads(
     input: Any, hits: list[Any], scope: ReadFilters
 ) -> tuple[list[dict[str, Any] | None], set[str], dict[str, str]]:
     """`hit_memories` with its heads read inside `scope`, the code namespaces the caller
-    may read and the code-change policies: the last two read beside the memory heads, and
-    only once a hit holds a link."""
+    may read and the code-change policies of the memories' targets: the last two read
+    beside the memory heads, and only once a hit holds a link."""
     idents, links = await _hit_links(input, hits)
     if not links:
         return [None] * len(hits), set(), {}
     heads, seen, policies = await asyncio.gather(
         store.served_heads(input.org, sorted(links), scope=scope),
         readable_namespaces(input.org, {a["code_namespace"] for v in links.values() for a in v}),
-        store.code_change_policies(input.org, sorted({i[0] for i in links})),
+        store.code_change_policies(input.org, sorted({target_of(i[0]) for i in links})),
     )
     return _heads_of(input.org, idents, links, heads), seen, policies
 
@@ -590,7 +594,8 @@ def demote_for_code(row: Mapping[str, Any], state: str) -> bool:
 def _hidden(memory: dict[str, Any], links: list[LinkRow], policies: dict[str, str]) -> bool:
     if not settings.memory_code_links_enabled:
         return False  # links that are not kept current never hide a memory
-    policy = code_change.policy_of(policies.get(str(memory["namespace"]), ""))
+    # a labelled memory is ruled by its target's policy: a shadow holds none of its own
+    policy = code_change.policy_of(policies.get(target_of(str(memory["namespace"])), ""))
     complete = all(a["complete"] for a in links)
     states = [a["state"] for a in links]
     return code_change.hidden(states, complete, policy, code_change.held(memory))

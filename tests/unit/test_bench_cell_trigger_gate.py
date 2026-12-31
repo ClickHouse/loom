@@ -17,6 +17,7 @@ import httpx
 import pytest
 
 from bench import cell_trigger_gate as gate
+from tests._inner_run import run_inner
 from tests.unit.memory_rows import CONTENT_KEY, sealed
 
 
@@ -2040,7 +2041,6 @@ async def test_restore_closes_before_installed_transaction_rollback_can_overrun(
 @pytest.mark.parametrize("kind", ["SystemExit", "KeyboardInterrupt"])
 @pytest.mark.parametrize("phase", ["restore", "close"])
 def test_driver_cleanup_native_failure_stays_inside_its_owner(kind, phase):
-    import subprocess
     import sys
     import textwrap
 
@@ -2087,13 +2087,7 @@ def test_driver_cleanup_native_failure_stays_inside_its_owner(kind, phase):
         asyncio.run(main())
         """
     )
-    result = subprocess.run(
-        [sys.executable, "-c", program, kind, phase],
-        text=True,
-        capture_output=True,
-        timeout=60,
-        check=False,
-    )
+    result = run_inner([sys.executable, "-c", program, kind, phase])
     assert result.returncode == 0, result.stdout + result.stderr
     assert "original-after-driver-cleanup" in result.stdout
 

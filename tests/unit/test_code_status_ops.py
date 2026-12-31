@@ -417,6 +417,40 @@ async def test_index_status_dates_its_status_before_its_state_read(
 
 
 @pytest.mark.asyncio
+async def test_a_status_is_the_repository_org_s_work_whoever_starts_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every caller of the repository shares its status, so the computation sends the
+    repository's org's quota key and counts under that org's key in the pools' tenant
+    reserve, also when a caller of another org starts it, and the caller keeps its own
+    keys. Fails when the computation keeps the starting caller's tenant key: the
+    repository's org's reads would then count against the caller's org in the tenant
+    reserve."""
+    import asyncio
+
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.core import ch, tenant_pool
+
+    seen: list[tuple[str, str]] = []
+    compute = index_status._repo_status
+
+    async def noted(cfg: Any, **read: Any) -> Any:
+        seen.append((ch.quota_key_var.get(), tenant_pool.current_key()))
+        return await compute(cfg, **read)
+
+    monkeypatch.setattr(index_status, "_repo_status", noted)
+
+    async def call() -> tuple[str, str]:
+        ch.set_quota_key("other-org:alice")
+        tenant_pool.set_key("other-org")  # as the caller's tenant slot sets it
+        await index_status.handle_code_index_status(CodeIndexStatusInput())
+        return ch.quota_key_var.get(), tenant_pool.current_key()
+
+    assert await asyncio.create_task(call()) == ("other-org:alice", "other-org")
+    assert seen == [("clickhouse:", "clickhouse")]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("primary", "extra", "go_warning"),
     [
