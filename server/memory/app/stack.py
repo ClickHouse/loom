@@ -273,7 +273,7 @@ async def _raise_to_usage_totals(
 async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> None:
     """Section 2: pinned memories. The scan reads by the namespace names and applies the
     label condition after the merge, so it holds the request's store figures back by the
-    scope and the org (`request_work.withhold_store_parts_under`), whether or not the
+    scope and the org (`request_work.scope_and_withhold`), whether or not the
     profile render before it held them."""
     params: dict[str, Any] = {
         "org": input.org,
@@ -285,8 +285,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
         **fact_scope.in_line_params(await current_serve_line(input.org, input.namespace)),
     }
     scope = scope_and(request_scope(), params)
-    label = await label_scope.scope(input.org, [input.namespace])
-    await request_work.withhold_store_parts_under(input.org, label)
+    label = await request_work.scope_and_withhold(input.org, [input.namespace])
     label_where = label_scope.namespaces_sql(label, params, table="loom.memory")
     names = label_scope.key_sql(label, params, table="loom.memory")
     # Each row carries every column its trust fields fold (`pinned` among them), so the
@@ -391,8 +390,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
         **fact_scope.in_line_params(await current_serve_line(input.org, input.namespace)),
     }
     scope = scope_and(request_scope(), params)
-    label = await label_scope.scope(input.org, [input.namespace])
-    await request_work.withhold_store_parts_under(input.org, label)
+    label = await request_work.scope_and_withhold(input.org, [input.namespace])
     label_where = label_scope.namespaces_sql(label, params, table="loom.memory")
     # The pick orders by the score as last folded, from this writer's rows of the fold's
     # table (by `ns`: a row of its shadow takes none and orders by its own count); the rows

@@ -1451,7 +1451,7 @@ ClickHouse under either memory authority: a startup pack's count of the caller's
 branch rows that ended (`scope_ended.own_scoped_rows`), which selects them by their writer,
 no part of the sort key, so it reads every row at the names, as `scoped_lines` does; the
 profile sections (`profile.render`, which a pack's `profile` section, `memory.stack` and the
-MCP primer's profile call), whose read of the label sets of the shadow's profile rows
+MCP primer call), whose read of the label sets of the shadow's profile rows
 (`profile._section_sets`) takes every set there before the scope loads and holds by the org
 check; and the runs manifest (`runs_manifest.fetch_manifest_rows`), which reads the episodic
 rows and the session digests by the names. `memory.stack`, and a pack's `memory_stack`

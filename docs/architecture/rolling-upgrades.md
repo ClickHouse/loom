@@ -30677,7 +30677,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`scope_ended.scoped_lines`), read of the caller's own session and branch rows for a
       startup pack's ended count (`scope_ended.own_scoped_rows`), profile render
       (`profile.render`, which a pack's `profile` section, `memory.stack` and the MCP
-      primer's profile call), stack's pinned or recent section (`stack._stack_pinned`,
+      primer call), stack's pinned or recent section (`stack._stack_pinned`,
       `_stack_recent`), runs manifest (`runs_manifest.fetch_manifest_rows`), search vector
       leg (`retrieval.label.labelled`), spelling read of a search's names
       (`entities.held_entity_spellings`), audience read of user rows
