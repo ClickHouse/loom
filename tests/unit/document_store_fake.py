@@ -176,7 +176,9 @@ class DocumentStore:
                 }
         return len(rows)
 
-    async def document_versions(self, org: str, namespace: str, uris: list[str]) -> dict[str, int]:
+    async def document_versions(
+        self, org: str, namespace: str, uris: list[str], *, ch: Any = None
+    ) -> dict[str, int]:
         live = await self.get_many_by_uris(org, namespace, uris)
         return {d.source_uri: d.version for d in live}
 
@@ -310,7 +312,9 @@ class DocumentWrites(DocumentStore):
             org, namespace, uris, include_superseded=include_superseded, own_write=own_write
         )
 
-    async def document_versions(self, org: str, namespace: str, uris: list[str]) -> dict[str, int]:
+    async def document_versions(
+        self, org: str, namespace: str, uris: list[str], *, ch: Any = None
+    ) -> dict[str, int]:
         self.log.append("versions read")
         if self.check_fails:
             raise RuntimeError("the read was cut off")

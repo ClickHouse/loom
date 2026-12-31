@@ -280,6 +280,45 @@ def _alice(**claims: str) -> AuthInfo:
     )
 
 
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+def test_an_operators_replay_row_names_it_in_the_org_it_acted_in(
+    monkeypatch: pytest.MonkeyPatch, reads: list[Any], postgres: bool
+) -> None:
+    """Fails when the replay row of an operator's call in acme names acme's member who
+    shares its handle, under either authority. The key stays hashed over the operator's
+    own org and subject, and the member's row names the member."""
+    from server.core import pg
+
+    owned: list[idempotency.Scope] = []
+
+    async def _check_owned(
+        owner: idempotency.Scope, operation: str, body_hash: str
+    ) -> idempotency.CacheResult:
+        owned.append(owner)
+        return idempotency.CacheResult(hit=None, conflict=False)
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(idempotency, "check_owned", _check_owned)
+    operator = AuthInfo(
+        subject="alice",
+        org="ops",
+        namespaces=("*",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )
+    away = _decide(_op(), operator, "k", _In(text="x")).scope
+    member = _decide(_op(), _alice(), "k", _In(text="x")).scope
+    assert away is not None and member is not None
+    assert (away.org, away.subject) == ("acme", "platform:alice")
+    assert away.key == idempotency.scoped_key(
+        "k", org="ops", subject="alice", operation="memory.test_idem_probe"
+    )
+    assert (member.org, member.subject) == ("acme", "alice")
+    # Postgres claims the row under the decided scope; ClickHouse reads by its key alone.
+    assert owned == ([away, member] if postgres else [])
+    assert [key for key, _ in reads] == ([] if postgres else [away.key, member.key])
+
+
 # What org `acme`, subject `alice`, the probe op and the client key `k` alone hash to, and
 # what they hash to with the pin `u1` after them: fixed values, not computed here.
 _ALICE_KEY = "3670ba31d9a203cde882404f20e025e451e17765c795217fc777a51768aa6f12"

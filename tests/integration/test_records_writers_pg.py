@@ -26,6 +26,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from server.core import ch, jobs, label_scope, mode_steps, pg, pg_lease
+from server.core.datetimes import as_utc_instant
 from server.core.errors import ValidationError
 from server.core.label_scope import LabelScope
 from server.erasure.domain.scopes import Unfinished
@@ -777,7 +778,7 @@ async def _insert(ch_client: Any, table: str, rows: list[dict[str, Any]]) -> Non
     columns = list(dict.fromkeys(c for r in rows for c in r))
     ids = ("record_id", "schema_id")
     data = [[UUID(r[c]) if c in ids else r[c] for c in columns] for r in rows]
-    ch_client.insert(table, data, column_names=columns)
+    ch_client.insert(table, as_utc_instant(data), column_names=columns)
 
 
 async def test_the_first_boot_copies_each_keys_newest_active_record_page_by_page(
@@ -898,7 +899,8 @@ async def _reconciles_only(org: str, monkeypatch: pytest.MonkeyPatch) -> datetim
 
     monkeypatch.setattr(records_copy, "head_keys_since", pg_keys)
     monkeypatch.setattr(records_copy, "projection_keys_since", ch_keys)
-    return datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=1)
+    # The projection fixtures use NOW, which can precede this test by over an hour.
+    return NOW - timedelta(hours=1)
 
 
 async def test_the_reconcile_sends_a_lost_head_again_and_closes_a_record_no_head_holds(

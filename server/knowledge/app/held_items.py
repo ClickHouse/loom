@@ -23,7 +23,7 @@ from collections.abc import Iterable, Sequence
 from typing import Any, Final
 
 from server.auth import machines
-from server.core import ch, governance_journal
+from server.core import ch, governance_journal, request_work
 from server.core.cursor_envelope import filters_digest, is_text, pack, unpack
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
@@ -329,9 +329,15 @@ async def _admitted_item(
     answered beside the row, None on a namespace source: a refusal that names the
     document is checked before it is sent, and a call that goes on to write discards the
     proof and keeps its stored answer; a release or a purge a legal hold refuses after
-    that admits the copy again (`_admitted_again`)."""
+    that admits the copy again (`_admitted_again`). The held row is read by its id whatever
+    the caller may read of its document, and a withheld document's address answers before
+    the admission check, so the request holds its store figures back first where the org
+    may hold a labelled row (`request_work.withhold_store_parts_in`)."""
     home = _home(src)
-    row = await held_items.item(src.org, home, src.name, item_id) if home else None
+    row = None
+    if home:
+        await request_work.withhold_store_parts_in(src.org)
+        row = await held_items.item(src.org, home, src.name, item_id)
     missing = NotFoundError(f"No held item {item_id} in source {domain.shown(src.name)}.")
     if row is None or await copy_freshness.hidden(src.org, home, str(row["source_uri"])):
         raise missing
@@ -391,7 +397,11 @@ async def _release(
 ) -> None:
     """Store `released` (`out.state`), then put the value back into the head of the
     revision the row describes. A repeat stores nothing and finishes a rewrite an
-    interrupted release left, while the row still holds the value."""
+    interrupted release left, while the row still holds the value. The decision stores
+    the row as read, label included, at a version past the relabelled row's: a relabel
+    in place that lands between the op's read of the row and its decision is undone for
+    this row, so the document's new readers read no decision on the value and their
+    writes screen it by the policy (`held_items.relabel`)."""
     if row["state"] == "purged":
         raise ValidationError(
             "This item was purged; nothing can be released.", reason="held_item_purged"
@@ -428,7 +438,8 @@ async def _purge(
     the decision, which empties the sealed copy, and the one here before the delete of the
     document's versions. A hold that covers the document at the second read leaves the
     decision and the rewritten head and deletes no version of the document, and holds
-    that cannot be read there answer in words that hold after the decision."""
+    that cannot be read there answer in words that hold after the decision. The decision
+    stores the row as read, label included, as `_release`'s does."""
     if row["state"] == "released":
         raise ValidationError(
             "This item was released: its value is in the document's text. Edit or delete "

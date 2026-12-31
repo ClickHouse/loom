@@ -1606,10 +1606,10 @@ async def test_a_source_a_later_write_replaced_says_so(stubs: Stubs) -> None:
 async def test_decisions_and_memory_findings_are_read_at_one_projection_wait(
     stubs: Stubs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The decision rows and the audit's findings are memory rows: both are read inside one
-    wait for ClickHouse to publish what the namespace committed, the audit run in
-    process waits no second time, and a wait that runs out still reads them and names
-    the projection in `skipped`."""
+    """The decision rows, the audit's findings and the decision rows the cascade's counts
+    judge their edges by are memory rows: all are read inside one wait for ClickHouse to
+    publish what the namespace committed, the audit run in process waits no second time,
+    and a wait that runs out still reads them and names the projection in `skipped`."""
     from server.core.ch import sequential_reads_active
     from server.memory.app.pg_admission import ProjectionBehindError
     from server.memory.app.search import pg_validation
@@ -1627,10 +1627,17 @@ async def test_decisions_and_memory_findings_are_read_at_one_projection_wait(
             audited.append(sequential_reads_active())
             return _audit()
 
+    counted: list[bool] = []
+
+    async def cascade_counts(org: str, ns: str) -> Any:
+        counted.append(sequential_reads_active())
+        return ki.decision_lineage.CascadeTally()
+
     monkeypatch.setattr(pg_validation, "admit", behind)
     monkeypatch.setattr(ki, "handle_namespace_audit", audit)
+    monkeypatch.setattr(ki.decision_lineage, "cascade_counts", cascade_counts)
     out = await ki.handle_knowledge_inspect(_inp())
-    assert waits == ["o"] and audited == [True]
+    assert waits == ["o"] and audited == [True] and counted == [True]
     assert out.decisions.all_documents is not None and stubs.calls["decisions"]
     assert out.memory_findings
     assert [s.split(": ")[:2] for s in out.skipped] == [["projection", "PROJECTION_BEHIND"]]

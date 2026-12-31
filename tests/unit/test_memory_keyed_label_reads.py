@@ -1219,6 +1219,40 @@ OWN_ROWS = LabelScope(
 )
 
 
+async def test_a_bulk_id_read_serves_only_the_writers_own_row_of_an_own_only_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shadow = naming.shadow_of(NS)
+    other = "00000000-0000-0000-0000-000000000002"
+    digest = "a" * 64
+    requested = label_scope.RequestedRow(other, 8, digest, NS)
+    scope = replace(OWN_ROWS, requested={shadow: (requested,)})
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return scope
+
+    async def resolved(
+        org: str, ids: list[str], names: str, params: dict[str, Any], **kwargs: Any
+    ) -> list[Any]:
+        assert shadow in params["lk_n"]
+        assert "actor = {ls_o:String}" in names and params["ls_o"] == "sa:x"
+        return [
+            SimpleNamespace(
+                namespace=shadow,
+                actor=actor,
+                label_set_id=8,
+                memory_id=mid,
+                version=1,
+                content_sha256=digest,
+            )
+            for mid, actor in ((MID, "sa:x"), (other, "sa:y"))
+        ]
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(memory_reads, "_clickhouse_rows_by_ids", resolved)
+    assert list(await memory_reads.heads_by_ids(ORG, NS, [MID, other])) == [MID]
+
+
 async def test_a_plain_scope_selects_no_label_column() -> None:
     """Fails when a read that resolves versions with argMax selects the label columns for a
     scope that tests none of them, or leaves them out for one that does, or selects the

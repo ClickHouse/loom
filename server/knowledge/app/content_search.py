@@ -607,7 +607,8 @@ def _send(
 ) -> Awaitable[ShardAnswer]:
     """`s`'s candidate statement, hedged as `kind`: a follow-up (`after`) is timed apart, as
     it reads the vector leg alone. The glossary leg's `synonyms` join its lexical leg, which
-    returns at most `room` passages the names alone found."""
+    returns at most `room` passages the names alone found. Of a namespace spread over
+    shards, it reads the documents whose buckets `s` holds."""
     sql, params, run_with = store.candidate_sql(
         org_id,
         [e.ns_id for e in s.entries],
@@ -625,6 +626,7 @@ def _send(
         synonyms=synonyms,
         room=room,
         org_lists=s.planned.org_lists,
+        owned=content_directory.owned_keys(s.entries, s.shard),
     )
 
     def run(client: ch.ContentShardClient, query_id: str) -> Awaitable[ShardAnswer]:
