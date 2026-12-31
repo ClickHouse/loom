@@ -629,7 +629,7 @@ async def rewrite_lease(org: str, key: MemoryKey) -> AsyncIterator[None]:
     of one record that overlap delete each other's copy at its first version
     (`record_rewrites.delete_below`). The writers are every identity that holds a row at
     the memory key or its history in ClickHouse, and `key`'s own
-    (`decision_purge.identities_at`); their rows are read from the authority by identity,
+    (`purge_store.identities_at`); their rows are read from the authority by identity,
     whoever asked for the erasure, as a write reads the heads it decides by. A purged
     key's people clear takes the leases of the rows other writers keep there; a memory key
     with no row takes none. Each lease is waited for as a review waits; one held past the
@@ -637,7 +637,8 @@ async def rewrite_lease(org: str, key: MemoryKey) -> AsyncIterator[None]:
     namespace, memory_key = key[0], key[4]
     held = await purge_store.identities_at(org, namespace, [memory_key])
     idents = sorted({(org, *key), *(i for i, h in held.items() if h.memory_id)})
-    # A decision statement: a writer's row it misses is rewritten without its lease.
+    # A decision statement on ClickHouse, the authority's heads under Postgres: a writer's
+    # row it misses is rewritten without its lease.
     with decision_reads():
         rows = await memory_rows_by_identity_keys(idents, sequential=True, include_tombstoned=True)
     async with AsyncExitStack() as stack:

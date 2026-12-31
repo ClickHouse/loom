@@ -1759,7 +1759,10 @@ at once and kept as `speaker.decisions` keeps one (items 1 to 3 of
 scrubbed and those proposals deleted (`speaker_saga._keep_quoting`), under the same review
 leases. A change that a write since its read leaves, or a lease held past its wait, fails
 the mining try, one of the `failures.GIVE_UP_PASSES` failed tries after which mining gives
-the revision up, and the next try finds the decision again.
+the revision up until its document is written again; before that, the next try finds the
+decision again. `loom decisions extract --apply` runs the same purge and scrub after its
+writes, and a failure there fails the command with the decisions already written and no
+report printed.
 
 A namespace keeps at most `erasure_keep_out_max_entries` active entries, a live setting
 from 1,000 to 50,000. A read of the whole list asks for one row more than the setting;
