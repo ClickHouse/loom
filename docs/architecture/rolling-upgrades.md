@@ -30498,6 +30498,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_aliases_held_by_principal.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1164. **A subject revocation reaches each stored handle that is its subject in another
+      case as `lowerUTF8` reads a case** (no migration, setting, stored form or wire field;
+      `aliases.account_handles`, `ascii_case.lower_utf8`). N folds the subject and each
+      stored handle alike: under ClickHouse-only both with `lowerUTF8` in the statement,
+      and under the Postgres authority both as `lowerUTF8` folds them, in the head's
+      statement and in Python. N-1 folds a stored handle with `lowerUTF8` and the subject
+      with Python, then keeps the handles Python folds to the subject's fold, under
+      ClickHouse-only, and folds both with Python under the Postgres authority. Python keeps
+      a few capitals that `lowerUTF8` lowers, such as U+A7DC, so for a subject that a stored
+      handle is in another case only by such a capital or the letter it lowers to (U+019B),
+      an N-1 revocation records the subject and leaves out the handle, whose tokens stay
+      valid, and for a subject holding such a capital its ClickHouse-only read reaches no
+      handle in another case at all. An N revocation records each such handle too. Both
+      builds store one revocation row a spelling and the token check of either build reads
+      it by the exact subject, so the rows of one build hold on the other. A revocation N-1
+      recorded for such a subject, during the upgrade or earlier, holds under the spellings
+      it read: send `/v1/admin/revoke_subject` again once every replica runs N, which
+      records the remaining handles and keeps the rows already there. A session-revoked
+      event N-1 handled is not delivered again: send `/v1/admin/revoke_subject` for its
+      email with `issued_before` at the event's time. The two builds also answer
+      `account_handle` differently for such a name, so a person-entry write and a mail
+      upload of a person whose handle holds one may file their rows under the handle on N
+      and under the name as given on N-1; a user erasure folds both alike (rule 1163). A
+      rollback restores N-1's read, and the rows N wrote stay in force, so it needs no
+      step. `tests/unit/test_revocation_handle_fold.py` and
+      `tests/unit/test_auth_aliases.py` check N's side; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -3095,7 +3095,12 @@ each pair of handle and address once, its email verified or not, the subject fir
 an email's lower case, then the tied spellings sorted. A subject revocation also records
 each stored handle that is the subject in another case, with or without an address
 (`aliases.account_handles`, a second read, of the first 1,000 in sort order): a token
-carries its handle as stored, and the token check reads a revocation by exact subject. The
+carries its handle as stored, and the token check reads a revocation by exact subject. That
+read folds the subject and each handle alike, as ClickHouse's `lowerUTF8` folds them:
+under ClickHouse-only in its statement, and under the Postgres authority in the registry
+head's statement and in Python (`ascii_case.lower_utf8`). Python's own lower-casing keeps a
+few capitals `lowerUTF8` lowers, such as U+A7DC, so a handle that is the subject in another
+case only by such a capital or the letter it lowers to (U+019B) is reached too. The
 read of the spellings takes 1,000 pairs, and a subject that more pairs name raises
 (`aliases.TooManySpellings`). A subject revocation then records the subject as written, an
 email under its lower case too, those handles, and each spelling, as stored, of the

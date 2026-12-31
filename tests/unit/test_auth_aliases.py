@@ -253,10 +253,10 @@ async def test_the_handles_of_a_name_are_one_ordered_statement_one_past_the_boun
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The ClickHouse statement of `account_handles`, whole: the active accounts whose
-    handle is the name in lower case, with or without an address, each handle once, in
-    the handles' order, one handle past the bound, the org and the name bound as
-    parameters. Fails when the answer is not the stored handles sorted, with no more
-    in the store."""
+    handle is the name in any case, both folded with `lowerUTF8`, with or without an
+    address, each handle once, in the handles' order, one handle past the bound, the org
+    and the name as sent bound as parameters. Fails when the answer is not the stored
+    handles sorted, with no more in the store."""
     stored = [{"owner_email": "lee"}, {"owner_email": "Lee"}]
     ch = RecordingCH().on("FROM loom.namespaces FINAL", stored)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
@@ -266,10 +266,10 @@ async def test_the_handles_of_a_name_are_one_ordered_statement_one_past_the_boun
     assert " ".join(sent.sql.split()) == (
         "SELECT DISTINCT owner_email FROM loom.namespaces FINAL"
         " WHERE org = {org:String} AND ifNull(active, true) = true"
-        " AND lowerUTF8(owner_email) = {low:String}"
+        " AND lowerUTF8(owner_email) = lowerUTF8({name:String})"
         f" ORDER BY owner_email LIMIT {al.WHOLE_TIE_ROWS + 1}"
     )
-    assert sent.params == {"org": "acme", "low": "lee"}
+    assert sent.params == {"org": "acme", "name": "LEE"}
 
 
 def _stated(sql: str, found: list[str], order: str) -> list[dict[str, str]]:
@@ -298,16 +298,23 @@ def _head_fold(sql: str, handle: str, source: str = "", target: str = "") -> str
     return fold.translate(str.maketrans(source, target))
 
 
+def _lower_utf8(text: str) -> str:
+    """`text` as `lowerUTF8` of ClickHouse 26.12 lowers the names here: as `str.lower` of
+    Python 3.12 does, and U+A7DC, which that Python keeps, to U+019B."""
+    return text.lower().replace("\ua7dc", "\u019b")
+
+
 def _handles_of(monkeypatch: pytest.MonkeyPatch, authority: str, stored: list[str]) -> None:
     """The directory of `authority` whose active accounts store the handles `stored`, a
-    row for each. ClickHouse answers the ones that are the name in lower case. The
-    Postgres head answers the ones whose fold, as its statement folds a handle
+    row for each. ClickHouse answers the ones that `lowerUTF8` folds to the name's fold.
+    The Postgres head answers the ones whose fold, as its statement folds a handle
     (`_head_fold`), is the name it binds. Either answers as its statement states
     (`_stated`)."""
     from server.core import pg
 
     def clickhouse(sql: str, params: dict[str, Any]) -> list[dict[str, str]]:
-        found = [h for h in stored if h.lower() == params["low"]]
+        assert "lowerUTF8(owner_email) = lowerUTF8({name:String})" in sql, sql
+        found = [h for h in stored if _lower_utf8(h) == _lower_utf8(params["name"])]
         return _stated(sql, found, "ORDER BY owner_email")
 
     async def fetch(sql: str, org: str, name: str, *table: str) -> list[dict[str, str]]:
@@ -341,23 +348,43 @@ async def test_handles_past_their_bound_are_the_first_in_order_and_say_the_store
 
 
 @pytest.mark.asyncio
-async def test_the_bound_counts_a_handle_the_fold_then_leaves_out(
+async def test_clickhouse_answers_each_handle_its_statement_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a ClickHouse read of a name's handles that returns one more than
-    `WHOLE_TIE_ROWS` is answered as the whole because the fold in Python left one out:
-    the handle it drops took a place of the statement's LIMIT, so the store may hold more.
-    Each fold follows its own Unicode data: `lowerUTF8` of ClickHouse 26.12 lowers U+A7DC
-    to U+019B and `str.lower` of Python 3.12 keeps it, so the statement returns a handle
-    the fold leaves out. A Python that lowers it keeps the handle, which the bound then
-    cuts as the last in order: the answer is the same."""
-    monkeypatch.setattr(al, "WHOLE_TIE_ROWS", 2)
+    """Fails when a ClickHouse read of a name's handles drops a handle its statement
+    returned, or answers a read that returns one more than `WHOLE_TIE_ROWS` as the whole:
+    the statement folds both sides with `lowerUTF8`, which lowers U+A7DC to U+019B where
+    `str.lower` of Python 3.12 keeps it, so a fold in Python would drop that handle of the
+    name and leave its tokens unrevoked."""
     name = "\u019bee"
     stored = ["\u019bEe", name, "\ua7dcee"]  # in the statement's order
-    assert stored == sorted(stored) and [h.lower() == name for h in stored[:2]] == [True, True]
+    assert stored == sorted(stored) and stored[2].lower() != name
     ch = RecordingCH().on("FROM loom.namespaces FINAL", [{"owner_email": h} for h in stored])
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(al, "WHOLE_TIE_ROWS", 2)
     assert await al.account_handles("acme", name) == (stored[:2], True)
+    monkeypatch.setattr(al, "WHOLE_TIE_ROWS", 3)
+    assert await al.account_handles("acme", name) == (stored, False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+@pytest.mark.parametrize("name", ["\u019bEE", "\ua7dcEE", "\ua7dcee"])
+async def test_a_capital_python_keeps_is_read_in_each_stored_case_by_either_store(
+    monkeypatch: pytest.MonkeyPatch, authority: str, name: str
+) -> None:
+    """Fails when the handles of a name leave out a stored handle that is the name in
+    another case by U+A7DC, a capital `lowerUTF8` lowers to U+019B and `str.lower` of
+    Python 3.12 keeps, or by U+019B, whichever of the two the name holds: a subject
+    revocation then leaves that handle's tokens in force. The Postgres head folds the
+    name and the handles as `lowerUTF8` does, as the ClickHouse statement does, and a
+    handle that is another name is not answered."""
+    stored = ["\u019bEe", "\u019bee", "\ua7dcEE", "\ua7dcee"]
+    others = ["\u019bea", "\ua7dcEA", "\u019b\u019bee"]
+    monkeypatch.setattr(al, "WHOLE_TIE_ROWS", len(stored))
+    _handles_of(monkeypatch, authority, [*others, *reversed(stored)])
+    assert await al.account_handles("acme", name) == (stored, False)
+    assert await al.account_handle("acme", name) == stored[0]
 
 
 @pytest.mark.asyncio
