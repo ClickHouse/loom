@@ -232,20 +232,24 @@ def rows_read(
     """The rows `sql` returns in the database kept under `path`, after the `setup`
     statements and under `settings`, and the rows ClickHouse read to answer it, those it
     read again for lazily read columns included."""
-    lines = _output(
-        list(setup), sql, params, path=path, fmt="JSONEachRowWithProgress", settings=settings
-    )
-    progress = [line["progress"] for line in lines if "progress" in line]
-    read = int(progress[-1]["read_rows"]) if progress else 0
-    return [line["row"] for line in lines if "row" in line], read
+    rows, summary = summarized(setup, sql, params, path=path, settings=settings)
+    return rows, summary["read_rows"]
 
 
 def summarized(
-    setup: Sequence[str], sql: str, params: dict[str, Any] | None = None
+    setup: Sequence[str],
+    sql: str,
+    params: dict[str, Any] | None = None,
+    *,
+    path: Path | None = None,
+    settings: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """The rows `sql` returns after the `setup` statements, and the `read_rows` and
-    `read_bytes` ClickHouse reports for it, as a server's response summary carries them."""
-    lines = _output(list(setup), sql, params, path=None, fmt="JSONEachRowWithProgress")
+    """The rows `sql` returns after the `setup` statements, in a fresh database or the one
+    kept under `path` and under `settings`, and the `read_rows` and `read_bytes`
+    ClickHouse reports for it, as a server's response summary carries them."""
+    lines = _output(
+        list(setup), sql, params, path=path, fmt="JSONEachRowWithProgress", settings=settings
+    )
     progress = [line["progress"] for line in lines if "progress" in line]
     last = progress[-1] if progress else {}
     summary = {name: int(last.get(name, 0)) for name in ("read_rows", "read_bytes")}

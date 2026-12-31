@@ -30270,32 +30270,39 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `memory.clean_up`, `memory.instructions_plan`, `namespace.restore`, `question.ask`,
       `decision.precedents`, `knowledge.inspect` and `ops.projection_failures.retry` among
       them. Its `Server-Timing` carries no `ch` or `pg` part and its ledger row no
-      `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts
-      them, so while both builds serve, the figures N-1 reports for such a request still
-      grow with a row at an asked key that the caller is not served. Both builds answer the
-      same body and write the same rows. A rollback needs no step.
+      `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`,
+      `out_ch_refused`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1
+      counts them, so while both builds serve, the figures N-1 reports for such a request
+      still grow with a row at an asked key that the caller is not served. Both builds
+      answer the same body and write the same rows. A rollback needs no step.
       `tests/unit/test_identity_key_reads_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1158. **The change read holds the request's store figures back under a scope whose
-      condition reads a label column, and under the plain filter where the org may hold a
-      labelled row** (no migration, no setting, no stored form, no wire field;
-      `past_time.changed_keys` and `change_counts` call
+1158. **The change read and the reads of where a namespace's history starts hold the
+      request's store figures back under a scope whose condition reads a label column, and
+      under the plain filter where the org may hold a labelled row** (no migration, no
+      setting, no stored form, no wire field; `past_time.changed_keys`, `change_counts`,
+      `knowledge.store.past_time.retained_from` and
+      `namespace_history_coverage._history_starts` call
       `request_work.withhold_store_parts_under` before their first statement). N holds back
-      the statement count, rows and bytes read of a `memory.changes` request, and of a
-      `namespace.history_coverage` request that names a period, under such a scope. Its
-      `Server-Timing` carries no `ch` or `pg` part, its ledger row no `out_ch_*`,
+      the statement count, rows and bytes read of such a request: `memory.changes`,
+      `namespace.history_coverage` at an instant and for a period, and a `knowledge.search`
+      at a past time, whose coverage reads where the namespace's documents start. Its
+      `Server-Timing` carries no `ch` or `pg` part, its ledger row no `out_ch_statements`,
+      `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`, `out_ch_refused`,
       `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms` and holds
       `store_parts_withheld = "true"`, so `cost.summary` counts its compute for an org
       admin alone (rule 1146). N-1 holds them back for a `memory.changes` page only once
-      the page names a key, whose heads it then reads, and never for
-      `namespace.history_coverage`, so while both builds serve, the figures N-1 reports for
-      such a request still grow with the rows of the namespace's version range that the
-      caller cannot read: another person's kept versions, the rows of a shadow's set the
-      caller does not read and the rows that carry a removal it does not hold. Both builds
-      answer the same body and write the same rows. A rollback needs no step.
-      `tests/unit/test_change_read_store_figures.py` checks N's side; the mixed-version
-      gate does not check this rule.
+      the page names a key, whose heads it then reads, for a `knowledge.search` at a past
+      time only once it ranks a hit, whose document heads it then reads, and never for
+      `namespace.history_coverage`. So while both builds serve, the figures N-1 reports for
+      such a request still grow with the rows the caller cannot read in the namespace's
+      versions, skill acts and chunks: another person's kept versions, the rows of a
+      shadow's set the caller does not read and the rows that carry a removal it does not
+      hold. A `knowledge.get` at a past time holds them back on both builds, through its
+      read of the document's head. Both builds answer the same body and write the same
+      rows. A rollback needs no step. `tests/unit/test_change_read_store_figures.py` checks
+      N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -1820,16 +1820,8 @@ async def _change_details(
 
 
 async def _change_scope(query: ChangeQuery) -> LabelScope:
-    """The request's label scope of the namespace a change read reads, with the request's
-    store figures held back by it before the first statement
-    (`request_work.withhold_store_parts_under`). The statements scan the namespace's
-    version range and test the condition on the rows its granules hold, so the rows and
-    bytes they read grow with rows the caller cannot read: another person's kept versions
-    and the rows of a set the caller does not read in the shadow, and the rows that carry a
-    removal the caller does not hold. A scope whose condition reads a label column holds
-    them back; the plain filter does where the org may hold a labelled row, since a
-    granule at the edge of the namespace's rows can hold rows of a derived shadow sorted
-    beside it. An org that holds no labelled row keeps them."""
+    """The scope a change read reads under, the request's figures held back by it
+    (`request_work.withhold_store_parts_under`)."""
     label = await label_scope.scope(query.org, [query.namespace])
     await request_work.withhold_store_parts_under(query.org, label)
     return label
@@ -1856,8 +1848,7 @@ async def changed_keys(
     window touches (`_span_end`), as many as the page asks, so a page's time follows
     the page and not the keys that follow it. Where those keys did not fill the page
     (some did not change, or are not of `kinds`), the next statement reads on from
-    there, `_SPAN_GROWTH` times as far, and the last one to the end of the scope. The
-    request's store figures are held back first (`_change_scope`)."""
+    there, `_SPAN_GROWTH` times as far, and the last one to the end of the scope."""
     ch = ch or _default_client()
     label = await _change_scope(query)
     reach = int(limit) + 1
@@ -1913,7 +1904,7 @@ async def change_counts(
     query: ChangeQuery, *, scope: ReadFilters, ch: _CHClient | None = None
 ) -> dict[str, int]:
     """How many keys changed in the window of `query`, by kind; a kind with none is
-    absent. The request's store figures are held back first (`_change_scope`)."""
+    absent."""
     ch = ch or _default_client()
     label = await _change_scope(query)
     sql, params = _changes(query, scope=scope, label=label, after=None)

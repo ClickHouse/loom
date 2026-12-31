@@ -22,6 +22,7 @@ import asyncio
 import time
 from datetime import datetime
 
+from server.core import label_scope, request_work
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import ValidationError
@@ -149,10 +150,14 @@ async def _history_starts(org: str, namespace: str) -> dict[Kind, datetime]:
     statement a kind, with no text. A writer of the namespace learns the oldest act on a skill and
     any other reader the oldest `publish`, since the time of a draft is its writers'
     to read. A caller who may not read the namespace, and an erasure of the namespace
-    that may be removing the rows, read no start."""
+    that may be removing the rows, read no start. The skill and document statements test
+    the request's label condition on each row of the namespace's range, so the request's
+    store figures are held back by that scope first
+    (`request_work.withhold_store_parts_under`)."""
     readable, writable, _ = await reach(org, [namespace])
     if not readable:
         return {}
+    await request_work.withhold_store_parts_under(org, await label_scope.scope(org, [namespace]))
     with sequential_reads():
         first_act, first_publish = await skills_repo.first_acts(org, namespace, PUBLISH)
         guide = await guides_repo.first_written(org, namespace)

@@ -1,29 +1,34 @@
-"""The change read (`past_time.changed_keys` and `change_counts`, which `memory.changes`
-reads for its pages and counts and `namespace.history_coverage` for a period's counts)
-scans a namespace's version range and drops what its label condition leaves out after the
-granules are read: another person's kept versions in the derived shadow, the rows of a
-shadow's set the caller does not read and the rows that carry a removal the caller does not
-hold. The rows and bytes it reads grow with those rows, so the request holds its store
-figures back by its scope before the first statement (`request_work.withhold_store_parts_under`):
-always under a scope whose condition reads a label column, and under the plain filter in an
-org that may hold a labelled row, since a granule at the edge of a namespace's rows can hold
-rows of a derived shadow sorted beside it. In an org that holds no labelled row the read
-keeps its figures.
+"""Reads that scan a namespace's range and drop what the request's label condition leaves
+out after the granules are read: the change read (`past_time.changed_keys` and
+`change_counts`, which `memory.changes` reads for its pages and counts and
+`namespace.history_coverage` for a period's counts), where the documents a namespace stores
+start (`knowledge.store.past_time.retained_from`, which a document read at a past time and
+`namespace.history_coverage` report) and the starts `namespace.history_coverage` reads at an
+instant or a period (`namespace_history_coverage._history_starts`). The rows and bytes they
+read grow with the rows the caller cannot read: another person's kept versions and the rows
+of a set the caller does not read in the derived shadow, and the rows that carry a removal
+the caller does not hold. So the request holds its store figures back by its scope before
+the first statement (`request_work.withhold_store_parts_under`): always under a scope whose
+condition reads a label column, and under the plain filter in an org that may hold a
+labelled row, since a granule at the edge of a namespace's rows can hold rows of a derived
+shadow sorted beside it. In an org that holds no labelled row the read keeps its figures.
 
-A defect these fail on: a change read whose `Server-Timing` or ledger row differs between
-two worlds that differ only by rows the caller cannot read; one that keeps its figures under
-a scope that reads a label set or leaves removed rows out, or under the plain filter in an
-org that may hold a labelled row; one that decides after its first statement; and one that
-holds them back in an org that holds none.
+A defect these fail on: one of these reads whose `Server-Timing` or ledger row differs
+between two worlds that differ only by rows the caller cannot read; one that keeps its
+figures under a scope that reads a label set or leaves removed rows out, or under the plain
+filter in an org that may hold a labelled row; one that decides after its first statement;
+and one that holds them back in an org that holds none.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import re
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest import mock
 
 import pytest
 
@@ -32,7 +37,12 @@ from server.core.diagnostics import private_work
 from server.core.event_source import STORE_PARTS_WITHHELD
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
+from server.identity.app import namespace_history_coverage as history_coverage
+from server.identity.app import past_reads
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.identity.store import namespace_guides as guides_repo
+from server.identity.store import skills as skills_repo
+from server.knowledge.store import past_time as document_store
 from server.memory.store import past_time
 from server.observability.event_args import request_work_columns
 from server.transport.http import server_timing_header
@@ -58,13 +68,37 @@ QUERY = past_time.ChangeQuery(
 
 Read = Callable[[Any], Awaitable[Any]]
 
-# Each statement funnel of the change read: a page, which `memory.changes` reads, and the
-# counts, which it and `namespace.history_coverage` read.
+
+async def _instant(ch: Any) -> Any:
+    """The starts `namespace.history_coverage` reads at an instant or a period, for a
+    writer of NS, with every statement sent to `ch`."""
+
+    async def reach(org: str, namespaces: Any, **_: Any) -> tuple[list[str], set[str], set[str]]:
+        return [NS], {NS}, set()
+
+    async def unfenced(*_: Any) -> bool:
+        return False
+
+    with (
+        mock.patch.object(history_coverage, "reach", reach),
+        mock.patch.object(past_reads, "fenced", unfenced),
+        mock.patch.object(skills_repo, "_default_client", lambda: ch),
+        mock.patch.object(guides_repo, "_default_client", lambda: ch),
+        mock.patch.object(document_store, "_default_client", lambda: ch),
+    ):
+        return await history_coverage._history_starts(ORG, NS)
+
+
+# Each read: a page of the change read, which `memory.changes` reads, and the counts, which
+# it and a period of `namespace.history_coverage` read; where a namespace's documents
+# start; and the starts `namespace.history_coverage` reads at an instant.
 READS: dict[str, Read] = {
     "changed_keys": lambda ch: past_time.changed_keys(
         QUERY, scope=WHOLE_NAMESPACE, kinds=(), after=None, limit=10, ch=ch
     ),
     "change_counts": lambda ch: past_time.change_counts(QUERY, scope=WHOLE_NAMESPACE, ch=ch),
+    "documents retained_from": lambda ch: document_store.retained_from(ORG, NS, ch=ch),
+    "history_coverage at an instant": _instant,
 }
 
 
@@ -99,10 +133,10 @@ def org_labels(monkeypatch: pytest.MonkeyPatch) -> Callable[[bool], list[str]]:
 
 
 class _RangeCH:
-    """A ClickHouse client over a namespace's version range that answers no changed key.
-    Each statement's summary is folded into the request as the server's client folds it,
-    its rows and bytes read growing with the `hidden` rows its granules hold, and it notes
-    whether the request held its figures back when the statement ran."""
+    """A ClickHouse client over a namespace's range that answers no row. Each statement's
+    summary is folded into the request as the server's client folds it, its rows and bytes
+    read growing with the `hidden` rows its granules hold, and it notes whether the request
+    held its figures back when the statement ran."""
 
     def __init__(self, hidden: int = 0) -> None:
         self.hidden = hidden
@@ -195,7 +229,7 @@ async def test_the_plain_filter_holds_them_where_the_org_may_hold_a_labelled_row
     with request_work.bind(work):
         await READS[name](ch)
     assert work.store_parts_withheld is possible
-    assert ch.held == [possible] * len(ch.held)
+    assert ch.held and ch.held == [possible] * len(ch.held)
     assert set(asked) == {ORG}
 
 
@@ -214,6 +248,15 @@ async def test_outside_a_request_and_in_private_work_nothing_is_held_or_asked(
     assert asked == []
 
 
+# A time clickhouse-local answers as its text, read back as the naive datetime the server's
+# client answers.
+_TIME = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
+
+
+def _timed(value: Any) -> Any:
+    return datetime.fromisoformat(value) if isinstance(value, str) and _TIME.match(value) else value
+
+
 class _SummarizedCH(LocalCH):
     """A `LocalCH` that folds into the bound request the rows and bytes clickhouse-local
     reports each statement read, as the server's client folds a response's summary, with
@@ -228,7 +271,7 @@ class _SummarizedCH(LocalCH):
         rows, summary = summarized(self.setup, sql, params)
         self.read_rows += summary["read_rows"]
         request_work.note_ch_summary(summary | {"elapsed_ns": 1_000_000})
-        return rows
+        return [{k: _timed(v) for k, v in r.items()} for r in rows]
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
         rows = await self.query_all(sql, params, **kw)
@@ -263,30 +306,74 @@ def _held(namespace: str, prefix: str, version: int, keys: int, **kw: Any) -> li
     ]
 
 
+def _starts(namespace: str, prefix: str, rows: int, *, hours: int, **kw: Any) -> list[str]:
+    """`rows` acts on skills `<prefix>NNNNN` and `rows` chunks of documents of that name in
+    `namespace`, of the label set `label`, carrying the removals `removed`, recorded `hours`
+    after the start of the day."""
+    label, removed = kw.get("label", 0), kw.get("removed", ())
+    removals = ", ".join(f"'{r}'" for r in removed)
+    at = int((START + timedelta(hours=hours)).timestamp())
+    name = f"concat('{prefix}', leftPad(toString(number), 5, '0'))"
+    return [
+        "INSERT INTO loom.skills (org, namespace, name, seq, act, at, label_set_id,"
+        f" reach_removed) SELECT '{ORG}', '{namespace}', {name}, 1, 'publish',"
+        f" toDateTime({at}, 'UTC'), {label}, [{removals}] FROM numbers({rows})",
+        "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content,"
+        " embedding_model, doc_version, created_at, label_set_id, reach_removed) SELECT"
+        f" '{ORG}', '{namespace}', {name}, 0, repeat('x', 200), 'm', {at * 1_000_000_000},"
+        f" '2026-01-01 00:00:00', {label}, [{removals}] FROM numbers({rows})",
+    ]
+
+
 # The rows the reader reads: shared keys revised in the window, and labelled keys of the
-# shadow, so the reader reads the shadow's range.
-_READABLE = [
-    _versions("memory_versions", NS, "k", V1, 500),
-    *_held(NS, "k", V3, 500),
-    _versions("memory_versions", SHADOW, "s", V1, 200, label=LABELLED),
-    *_held(SHADOW, "s", V3, 200, label=LABELLED),
-]
+# shadow, so the reader reads the shadow's range; for the starts, skill acts and chunks of
+# the namespace and of the labelled set.
+_READABLE = {
+    "versions": [
+        _versions("memory_versions", NS, "k", V1, 500),
+        *_held(NS, "k", V3, 500),
+        _versions("memory_versions", SHADOW, "s", V1, 200, label=LABELLED),
+        *_held(SHADOW, "s", V3, 200, label=LABELLED),
+    ],
+    "starts": [
+        *_starts(NS, "k", 500, hours=2),
+        *_starts(SHADOW, "s", 200, hours=2, label=LABELLED),
+    ],
+}
 # The rows each reader cannot read, each first written as a part of its own: another
 # person's kept versions of the shared keys and versions of another set in the shadow, and
-# rows of the namespace that carry a removal the reader does not hold.
+# rows of the namespace that carry a removal the reader does not hold. The hidden skill acts
+# and chunks are older than every readable one, so a start that counted them would move.
 _HIDDEN = {
-    "reads a set": [
+    ("versions", "reads a set"): [
         *_held(SHADOW, "k", V2, 500, label=KEPT),
         *_held(SHADOW, "o", V2, 500, label=OTHER),
     ],
-    "leaves removed rows out": _held(NS, "r", V2, 1000, removed=("other",)),
+    ("versions", "leaves removed rows out"): _held(NS, "r", V2, 1000, removed=("other",)),
+    ("starts", "reads a set"): [
+        *_starts(SHADOW, "k", 500, hours=1, label=KEPT),
+        *_starts(SHADOW, "o", 500, hours=1, label=OTHER),
+    ],
+    ("starts", "leaves removed rows out"): _starts(NS, "r", 1000, hours=1, removed=("other",)),
+}
+_TABLES = {
+    "versions": [ddl(t) for t in ("memory_versions", "memory", "erasure_requests", "label_sets")],
+    "starts": [
+        "SET enable_quantized_codec = 1",
+        *(ddl(t) for t in ("skills", "chunks", "namespace_guides")),
+    ],
+}
+_KINDS = {
+    "changed_keys": "versions",
+    "change_counts": "versions",
+    "documents retained_from": "starts",
+    "history_coverage at an instant": "starts",
 }
 _SCOPES = {"reads a set": READS_A_SET, "leaves removed rows out": LEAVES_REMOVED_OUT}
 
 
-def _world(hidden: list[str]) -> _SummarizedCH:
-    tables = ("memory_versions", "memory", "erasure_requests", "label_sets")
-    return _SummarizedCH(*(ddl(t) for t in tables), *_READABLE, *hidden)
+def _world(kind: str, hidden: list[str]) -> _SummarizedCH:
+    return _SummarizedCH(*_TABLES[kind], *_READABLE[kind], *hidden)
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -295,12 +382,13 @@ def _world(hidden: list[str]) -> _SummarizedCH:
 async def test_on_clickhouse_local_the_figures_do_not_tell_the_rows_the_caller_cannot_read(
     name: str, reader: str, scope_of: Callable[[LabelScope], None]
 ) -> None:
-    """The change read's statements, run on clickhouse-local over the production tables,
-    read more rows in the world whose range holds rows the reader cannot read, a part of
-    their own, and answer the same: the request's `Server-Timing` and ledger row are the
-    same in both worlds."""
+    """Each read's statements, run on clickhouse-local over the production tables, read
+    more rows in the world whose range holds rows the reader cannot read, a part of their
+    own, and answer the same: the request's `Server-Timing` and ledger row are the same in
+    both worlds."""
     scope_of(_SCOPES[reader])
-    alone_ch, beside_ch = _world([]), _world(_HIDDEN[reader])
+    kind = _KINDS[name]
+    alone_ch, beside_ch = _world(kind, []), _world(kind, _HIDDEN[kind, reader])
     alone = await _figures(READS[name], alone_ch)
     beside = await _figures(READS[name], beside_ch)
     assert beside_ch.read_rows > alone_ch.read_rows
