@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import time
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -84,6 +85,38 @@ def _page() -> CodeSearchOutput:
     notes = "# The empty request and its default message from this queue.\n" * 2
     more = [CodeUnit(path=f"other{i}.py", body=notes, start_line=1, end_line=2) for i in range(3)]
     return CodeSearchOutput(results=[other, impl, *more], route="hybrid", as_of={"commit": HEAD})
+
+
+def test_the_imported_function_and_its_extent_use_one_syntax_tree() -> None:
+    row = _page().results[1]
+    source = BODY + "def other(message): return message\n"
+    with patch.object(ast, "parse", wraps=ast.parse) as parse:
+        assert lookup._definition(row, source, "message")
+    assert parse.call_count == 1
+    assert not lookup._definition(row, "\n" + source, "message")
+    shifted = row.model_copy(update={"start_line": 2, "end_line": 5})
+    assert lookup._definition(shifted, "\nasync " + source, "message")
+    assert not lookup._definition(shifted, "@wrapper\n" + source, "message")
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "from helpers import *",
+        "from helpers import send as message",
+        "del message",
+        "class message: pass",
+        "def reset():\n    global message\n    message = None",
+        "def reset(x=(message := None)): pass",
+        "match value:\n    case {'message': message}: pass",
+        "def unfinished(",
+        "def other(value, value): pass",
+        "return 42",
+        "if value:\n    return message",
+    ],
+)
+def test_an_uncertain_module_definition_cannot_prove_the_import(tail: str) -> None:
+    assert not lookup._definition(_page().results[1], BODY + tail + "\n", "message")
 
 
 @pytest.mark.parametrize(
