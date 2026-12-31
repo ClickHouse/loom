@@ -1926,6 +1926,7 @@ _UNNOTED_CALLERS = {
         "named, whom `owner_completes` admits by the row and the grants of others, records "
         "nothing, so a retry of their completion is served the answer of the call that landed"
     ),
+    ("server/identity/app/embedding_endpoint.py", "_require_reach"): _OWN_ROLE,
     ("server/identity/app/org_admin.py", "own_authority"): _OWN_ROLE,
     ("server/memory/app/blacklist.py", "_require_scope_authority"): _OWN_ROLE,
     ("server/identity/app/scim_groups.py", "_caller"): (
@@ -2153,6 +2154,14 @@ _UNNOTED_CALLERS = {
         "decides which of the rows an audit page reads it serves, not a namespace the call "
         "acts on, and keeps none of its checks (`handler_checks_unnoted`); the page's answer "
         "checks the rows it serves again"
+    ),
+    ("server/knowledge/app/link_targets.py", "_held_check"): (
+        "`readable_rows` records the viewer check with `note_admitted` only for a namespace "
+        "with a target the caller can read"
+    ),
+    ("server/memory/app/id_namespace.py", "_apart_blocks"): (
+        "the lookup builds scopes even for holders the caller cannot reach. The read that "
+        "serves the row builds its scope again and records its checks"
     ),
     ("server/auth/namespace_labels.py", "_readable_lapsing"): (
         "decides which places a lapse preview lists, not a namespace the call acts on, and "

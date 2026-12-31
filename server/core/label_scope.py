@@ -2253,6 +2253,19 @@ def pg_key(
     return f"{col} = ANY({bind(_key_names(scope, own_actor, table, per_item))}::text[])"
 
 
+def pg_namespaces_with_key(
+    scope: LabelScope, bind: Callable[[Any], str], *, table: str = ""
+) -> str:
+    """`pg_namespaces` over a head's `row`, ANDed with the names alone (`pg_key`), both
+    rendered for one `table`: for a read of exact keys. The condition, with a readable
+    shadow, holds the namespace only inside an OR of a term per name, which Postgres does
+    not make the bound of a key's index lookup; the names, a term of their own, make each
+    key one lookup per name. They hold every name the condition admits, so the rows are
+    the condition's."""
+    condition = pg_namespaces(scope, bind, table=table)
+    return f"({pg_key(scope, bind, table=table)} AND {condition})"
+
+
 def admits(
     row: object,
     scope: LabelScope,
