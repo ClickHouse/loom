@@ -7,7 +7,9 @@ response cache takes part, and none is written. With no hit, or no hit served wi
 text, it abstains without a model call. The model is given the hits served with their
 text and the instant asked as its now, less those probation holds out: an `external`
 version no attestation of that version covers, while
-`memory_ask_exclude_unverified_external` is on. Every hit stays in `results`.
+`memory_ask_exclude_unverified_external` is on. Every hit stays in `results`. The
+answer reads `recount` and `personalize` of its own request, as an ask with no time
+field does.
 """
 
 from __future__ import annotations
@@ -31,11 +33,14 @@ async def ask_at(input: MemoryAskInput, instants: Instants) -> MemoryAskOutput:
     answers `retrieval_only` with the hits; no hit answers `abstained`."""
     from server.memory.app.ask.handler import _ask_clients, _ask_search_input
     from server.memory.app.ask.result import answer_class
+    from server.memory.app.ask.state import _set_request_overrides
     from server.memory.app.ask.synthesis import _synthesize
     from server.memory.domain.probation import exclude_unverified_external
     from server.memory.domain.query_scaffold import split_answer_scaffold
     from server.settings import settings
 
+    # The synthesizer reads these two switches of the request from the context.
+    _set_request_overrides(input.recount, input.personalize)
     retrieval_query, scaffold = split_answer_scaffold(input.query)
     if not scaffold:
         retrieval_query = input.query

@@ -650,7 +650,10 @@ while `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` is on the model is not given
 hit stays in `results`. A shared copy at another time names `imported`, so it is never held
 there. With no hit, or with the text of every hit withheld, or held out as above, it
 abstains without calling a model. `source` is `synthesized`, `retrieval_only` or
-`abstained`.
+`abstained`. Its answer reads `recount` and `personalize` of its own request: with
+`recount: false` an answer the server would recount keeps the model's own number, and with
+`personalize: false` a recommendation question gets no instruction to answer from the
+user's recorded preferences first.
 
 **`search.query`** returns the memory section and, at a record time, its knowledge
 section: the addressed namespace's passages as `knowledge.search` with the same

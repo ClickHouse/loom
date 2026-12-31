@@ -232,11 +232,14 @@ async def holders_of(org: str, names: Collection[str], ch: Any) -> dict[str, set
     handle it is, in any state, and each account whose verified email it is. A name no
     account holds has no entry. One decision statement on the head of the memory authority,
     on `ch` under ClickHouse-only, read past another replica's write; raises when it cannot
-    be read."""
+    be read. Private work inside a request, as the account registry's reads for one
+    subject are (`aliases._rows`): under ClickHouse-only it takes in every account of the
+    org."""
     wanted = sorted(set(names))
     if not wanted:
         return {}
-    return await _account_holders(org, wanted, ch)
+    with uncounted_in_request():
+        return await _account_holders(org, wanted, ch)
 
 
 async def held_by_accounts(org: str, forms: Collection[str]) -> set[str]:

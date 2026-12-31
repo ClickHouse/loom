@@ -30409,6 +30409,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_hidden_head_write_work.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1160. **A namespace admin's export of a person finds the person's Loom user ids in the
+      exported namespaces and the account registry alone** (no migration, wire field or
+      stored row changes; `person_export.loom_users`). For a namespace admin's export, N
+      counts the person a Loom user when an account holds the email, or a grant or a
+      request row of the exported namespaces is written under it, and reads the account
+      registry as private work; N-1 asks of a grant or a request row anywhere in the org
+      too, and counts every read on the request. The builds answer alike unless no account
+      holds the email and a grant or a request row under it lies only in another
+      namespace: N-1 then counts the person a Loom user, and its export's `read_receipts`
+      name her by her account's spellings too, while N's do not. The first page resolves
+      the ids and every cursor it issues carries them, so a walk keeps the answer of the
+      build that served its first page whichever build serves its later pages. An org
+      admin's export answers the same on both builds. A rollback needs no step.
+      `tests/unit/test_person_export_loom_users_work.py` and
+      `tests/unit/test_aliases_held_by_principal.py` check N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
