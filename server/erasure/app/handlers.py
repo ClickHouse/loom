@@ -377,7 +377,7 @@ async def handle_erasure_request(
                 f"of org {quoted_name(input.org)} signed in itself; principal "
                 f"{quoted_name(auth.subject)} doesn't have it"
             )
-    withheld = _withheld_from_caller(input.scope_type)
+    withheld = _withhold_store_figures(input.scope_type)
     if input.scope_type == "session":
         await require_session_rollout()
     if input.reference:
@@ -412,13 +412,13 @@ async def handle_erasure_request(
     return out
 
 
-def _withheld_from_caller(scope_type: str) -> bool:
-    """Whether the current caller is answered a receipt of `scope_type` without its counts
-    (`receipts.counts_withheld`), decided by the scope and `current_auth()` before the
-    saga reads a row. Such a request holds its store figures back too
-    (`request_work.withhold_store_parts`): its steps and census read and delete rows the
-    caller is not served. `erasure.request` and each op that runs a saga here
-    (`collection.delete`, `person.remove`, `conversation.delete`) call it first."""
+def _withhold_store_figures(scope_type: str) -> bool:
+    """Hold the request's store figures back (`request_work.withhold_store_parts`) when the
+    current caller is answered a receipt of `scope_type` without its counts
+    (`receipts.counts_withheld`), decided by the scope and `current_auth()` before the saga
+    reads a row: its steps and census read and delete rows the caller is not served.
+    Returns whether the counts are withheld. `erasure.request` and each op that runs a
+    saga here (`collection.delete`, `person.remove`, `conversation.delete`) call it first."""
     withheld = counts_withheld(scope_type, caller=auth_context.current_auth() is not None)
     if withheld:
         request_work.withhold_store_parts()
@@ -511,7 +511,7 @@ async def erase_session(
         scope_value=json.dumps({"namespace": namespace, "session_id": session_id}, sort_keys=True),
         requester=requester,
     )
-    _withheld_from_caller(input.scope_type)
+    _withhold_store_figures(input.scope_type)
     await require_session_rollout()
     async with saga_session():
         input, row, erasure_id, now = await begin_erasure(input)
@@ -528,7 +528,7 @@ async def erase_namespace(org: str, namespace: str, *, requester: str) -> Erasur
         scope_value=json.dumps({"namespaces": [namespace]}),
         requester=requester,
     )
-    _withheld_from_caller(input.scope_type)
+    _withhold_store_figures(input.scope_type)
     await hold_waits.require_holds_rollout(org, input.scope_type, input.scope_value)
     async with saga_session():
         detail = await label_reach.plan_detail(org, [namespace])
@@ -548,7 +548,7 @@ async def erase_user(org: str, user_id: str, *, requester: str) -> ErasureReques
     input = ErasureRequestInput(
         org=org, scope_type="user_id", scope_value=user_id, requester=requester
     )
-    _withheld_from_caller(input.scope_type)
+    _withhold_store_figures(input.scope_type)
     await hold_waits.require_holds_rollout(org, input.scope_type, input.scope_value)
     async with saga_session():
         input, row, erasure_id, now = await begin_erasure(input)

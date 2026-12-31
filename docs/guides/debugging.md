@@ -91,8 +91,8 @@ A request that Loom omits the database details for because of a live mirror, a c
 namespace, `audit.list`, `memory.delete_version`, a version delete, a blacklist sweep, a
 label scope, a read at a key, a knowledge write by address or a conversation read in an
 org that may hold a labelled row (above), or an `erasure.request`, `collection.delete`,
-`person.remove` with `erase_rows` or `conversation.delete` whose erasure's counts are
-withheld from its caller ([counts
+`person.remove` or `conversation.delete` whose erasure's counts are withheld from its
+caller ([counts
 withheld](../features/memory/retention-and-erasure.md#counts-withheld)) is a held request,
 over HTTP and MCP alike. Its
 ledger row leaves out the statement figures: it has no `out_ch_statements`,

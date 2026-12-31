@@ -1541,14 +1541,14 @@ missing noncurrent-version expiry (above), rather than `verify.residue:
 ErasureResidueError`, says the bucket's earlier versions were the only rows left.
 
 The request that runs the saga holds its store figures back whenever its caller is withheld
-the counts: its `Server-Timing` carries no `ch` or `pg` part and its ledger row no
-statement figures. That covers `erasure.request` and each op that runs one of these sagas,
-`collection.delete`, `person.remove` with `erase_rows` and `conversation.delete`. A user
-erasure's `memories_written_left`, a live read, counts for a caller with a principal only
-the rows its label scope admits, since a lapsed removal hides a row from its caller. Each
-owner notice tells a source's owner how many of its copies the erasure reached, by webhook
-or mail: that count is of the source's own records, which its owner holds, so it tells the
-owner of no row they cannot read.
+the counts: its `Server-Timing` carries no `ch` or `pg` part and its ledger row no statement
+figures. That covers `erasure.request` and each op that runs one of these sagas:
+`collection.delete`, `person.remove` (its namespace erasure, and its user erasure with
+`erase_rows`) and `conversation.delete`. A user erasure's `memories_written_left`, a live
+read, counts for a caller with a principal only the rows its label scope admits, since a
+lapsed removal hides a row from its caller. Each owner notice tells a source's owner how
+many of its copies the erasure reached, by webhook or mail: that count is of the source's
+own records, which its owner holds, so it tells the owner of no row they cannot read.
 
 With auth off no reader is hidden a row, so the counts stay, as they do for the host's own
 commands. A mirror's receipt is codes only for every reader and sets `counts_withheld` too.
@@ -1563,10 +1563,11 @@ whole, a session erasure's and a mirror's apart, and cut as they are read: `audi
 with a principal no step's rows, census, rows or residue of the stores past the census
 (`reach_extra`), residue count or residue failure counts, rows written by an older build
 included, and `audit.list` answers such a row with `row_hash` `''`. A completed saga's row
-keeps its counts for a reader of a scope that keeps them. A failed or abandoned saga's row names no
-scope, so a caller with a principal reads it without its counts whatever the scope. A
-snapshot's audit tail leaves the counts out for every caller, as the file leaves the
-server. A session erasure's rows keep no count for anyone, and a mirror's keep its codes.
+keeps its counts for a reader of a scope that keeps them. A failed or abandoned saga's row
+names no scope, so a caller with a principal reads it without its counts whatever the scope.
+A snapshot's audit tail leaves the counts out for every caller, auth off included, as the
+file leaves the server. A session erasure's rows keep no count for anyone, and a mirror's
+keep its codes.
 
 #### Sources left without a reader
 

@@ -62,6 +62,7 @@ from server.tasks.domain.reminders import REMINDER_AGENT, REMINDER_KIND, REMINDE
 from server.tasks.store import repo as task_repo
 from server.tasks.store.rows import NONE_LEFT_OUT
 from server.workers import pass_context
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._resources import past_rate_limit, unique_org
 from tests.integration.test_worker_copy_withhold import _stamp_source
 
@@ -314,8 +315,10 @@ async def test_the_setting_round_trips_and_a_user_erasure_reaches_a_seeded_remin
     }
     # The user is erased under a spelling with upper-case letters.
     erased = await api.erase("user_id", "Erin@Example.com")
-    assert erased["residue_count"] == 0, erased
-    step = {s["step"]: s["rows_affected"] for s in erased["steps"]}
+    erasure_counts.withheld(erased)
+    steps, census = erasure_counts.kept(ch_client, erased["erasure_id"])
+    assert not any(census.values()), census
+    step = {name: s["rows_affected"] for name, s in steps.items()}
     # Both versions, or the one a merge has folded them into.
     assert step["tasks.person_delete"] in (1, 2), erased["steps"]
     # No row version of the reminder that names the user is left; the others are.

@@ -9,7 +9,6 @@ its stores to no one. A failed erasure and one in progress past a day raise the 
 from __future__ import annotations
 
 import asyncio
-import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
@@ -29,6 +28,7 @@ from server.erasure.store import ledger as erasure_ledger
 from server.erasure.workers import recovery
 from server.observability import metrics_gauges
 from server.operations.base import Role
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._resources import unique_org
 
 pytestmark = [pytest.mark.slow, pytest.mark.asyncio]
@@ -56,11 +56,12 @@ def _check_reach(answer: dict[str, Any], ch: Any) -> dict[str, dict[str, Any]]:
     caller with a principal, names each store once with its step, note and times and
     without its counts, and the ledger row has every census key once, each with nothing
     left."""
-    assert answer["counts_withheld"] is True and answer["census"] is None
+    erasure_counts.withheld(answer)
     shown = answer["copies_reached"]
     assert {(r["residue"], r["rows"]) for r in shown} == {(None, None)}
     assert all(r["label"] for r in shown)
-    census, reached = _ledger(ch, answer["erasure_id"])
+    census = erasure_counts.ledger_census(ch, answer["erasure_id"])
+    reached = erasure_counts.ledger_reached(ch, answer["erasure_id"])
     stores = [r["store"] for r in reached]
     assert len(stores) == len(set(stores)), stores
     assert [r["store"] for r in shown] == stores
@@ -71,16 +72,6 @@ def _check_reach(answer: dict[str, Any], ch: Any) -> dict[str, dict[str, Any]]:
     caches = by_store["process_caches"]
     assert caches["note"] == "ttl" and caches["gone_by"] is not None
     return by_store
-
-
-def _ledger(ch: Any, erasure_id: str) -> tuple[dict[str, int], list[dict[str, Any]]]:
-    """The census and the stores reached that the erasure's terminal ledger row keeps."""
-    [(census, detail)] = ch.query(
-        "SELECT argMax(census, version), argMax(detail, version) FROM loom.erasure_requests"
-        " WHERE id = {rid:UUID}",
-        parameters={"rid": erasure_id},
-    ).result_rows
-    return json.loads(census), json.loads(detail)["copies_reached"]
 
 
 def _seed_always_counted(ch: Any, org: str, ns: str) -> None:

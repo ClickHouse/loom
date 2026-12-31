@@ -34,6 +34,7 @@ from pathlib import Path
 import pytest
 
 from server.erasure.app import saga_steps
+from tests.integration import _erasure_counts as erasure_counts
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
@@ -41,40 +42,6 @@ sys.path.insert(0, str(ROOT))
 
 
 # ch_client fixture comes from tests/conftest.py (env-aware so Cloud runs work)
-
-
-def _withheld(receipt: dict) -> None:
-    """A receipt as a caller with a principal reads it (an `erasure.request` answer or an
-    `erasure.status`): its steps by name, each without its rows, and no census, residue or
-    stores' counts (`receipts.counts_withheld`)."""
-    assert receipt["counts_withheld"] is True, receipt
-    assert receipt["census"] is None and receipt["residue"] == {}
-    assert {s["rows_affected"] for s in receipt.get("steps") or []} <= {0}
-    assert all(c["residue"] is None for c in receipt.get("copies_reached") or [])
-
-
-def _kept(ch_client, erasure_id: str) -> tuple[dict[str, dict], dict[str, int]]:
-    """The steps, by name, and the census of a completed erasure as its
-    `erasure.completed` audit row keeps them: written whole, and cut only as a caller with
-    a principal reads it."""
-    rows = ch_client.query(
-        "SELECT JSONExtractRaw(subject, 'steps'), JSONExtractRaw(subject, 'census')"
-        " FROM loom.audit_log"
-        " WHERE request_id = {rid:String} AND event_type = 'erasure.completed'",
-        parameters={"rid": erasure_id},
-    ).result_rows
-    assert len(rows) == 1, rows
-    steps, census = (json.loads(v) for v in rows[0])
-    return {s["step"]: s for s in steps}, census
-
-
-def _ledger_census(ch_client, erasure_id: str) -> dict[str, int]:
-    """The census the erasure's terminal ledger row keeps."""
-    rows = ch_client.query(
-        "SELECT argMax(census, version) FROM loom.erasure_requests WHERE id = {rid:UUID}",
-        parameters={"rid": erasure_id},
-    ).result_rows
-    return json.loads(rows[0][0])
 
 
 @pytest.fixture
@@ -176,8 +143,8 @@ async def test_user_id_erasure_deletes_memory(admin_agent, ch_client) -> None:
     assert result["erasure_id"]
 
     # The per-step rows: the answer withholds them, the audit row keeps them
-    _withheld(result)
-    steps, census = _kept(ch_client, result["erasure_id"])
+    erasure_counts.withheld(result)
+    steps, census = erasure_counts.kept(ch_client, result["erasure_id"])
     # `memory.tombstone` stamps the rows the later steps read the keys from;
     # `memory.retire` deletes them and counts them
     assert steps["memory.retire"]["rows_affected"] >= 2
@@ -306,8 +273,8 @@ async def test_user_id_erasure_scrubs_the_entries_of_other_callers_that_name_the
 
     result = await admin_agent.erasure.request_user_id(target, requester="ops@x.com")
     assert result["status"] == "completed"
-    _withheld(result)
-    steps, census = _kept(ch_client, result["erasure_id"])
+    erasure_counts.withheld(result)
+    steps, census = erasure_counts.kept(ch_client, result["erasure_id"])
     assert steps["agent_events.scrub"]["rows_affected"] == 2
 
     rows = dict(
@@ -362,8 +329,8 @@ async def test_user_id_erasure_scrubs_the_subject_and_the_carrier_that_name_the_
 
     result = await admin_agent.erasure.request_user_id(target, requester="ops@x.com")
     assert result["status"] == "completed"
-    _withheld(result)
-    steps, census = _kept(ch_client, result["erasure_id"])
+    erasure_counts.withheld(result)
+    steps, census = erasure_counts.kept(ch_client, result["erasure_id"])
     assert steps["agent_events.scrub"]["rows_affected"] == 2
 
     rows = dict(
@@ -422,8 +389,8 @@ async def test_user_id_erasure_deletes_the_newest_call_rows_of_the_subjects_that
 
     result = await admin_agent.erasure.request_user_id(target, requester="ops@x.com")
     assert result["status"] == "completed"
-    _withheld(result)
-    steps, census = _kept(ch_client, result["erasure_id"])
+    erasure_counts.withheld(result)
+    steps, census = erasure_counts.kept(ch_client, result["erasure_id"])
     assert steps["subject_last_seen.delete"]["rows_affected"] == 2
 
     assert newest_calls() == {s: written[s] for s in (other, f"sa:{target}")}
@@ -451,8 +418,8 @@ async def test_user_id_erasure_deletes_the_projection_failures_its_writes_left(
 
     result = await admin_agent.erasure.request_user_id(target, requester="ops@example.com")
     assert result["status"] == "completed"
-    _withheld(result)
-    steps, census = _kept(ch_client, result["erasure_id"])
+    erasure_counts.withheld(result)
+    steps, census = erasure_counts.kept(ch_client, result["erasure_id"])
     assert steps["projection_failures.delete"]["rows_affected"] == 1
     rows = ch_client.query(
         "SELECT JSONExtractString(payload, 'user_id') FROM loom.memory_projection_failures"
@@ -536,8 +503,8 @@ async def test_user_id_erasure_deletes_a_graph_with_an_entity_name_past_a_form_f
 
     result = await admin_agent.erasure.request_user_id(target, requester="ops@example.com")
     assert result["status"] == "completed", result
-    _withheld(result)
-    steps, census = _kept(ch_client, result["erasure_id"])
+    erasure_counts.withheld(result)
+    steps, census = erasure_counts.kept(ch_client, result["erasure_id"])
     # the triple, the edge and the two communities go with the links that alone held them
     assert steps["graph_links.delete"]["rows_affected"] >= 4
     for table, names_it in _NAMES_IT.items():
@@ -580,8 +547,8 @@ async def test_user_id_erasure_deletes_the_exposure_rows_of_the_users_reads(
     await eventually(landed, description="the exposure rows of the three reads")
     result = await admin_agent.erasure.request_user_id(target, requester="ops@example.com")
     assert result["status"] == "completed"
-    _withheld(result)
-    steps, census = _kept(ch_client, result["erasure_id"])
+    erasure_counts.withheld(result)
+    steps, census = erasure_counts.kept(ch_client, result["erasure_id"])
     assert steps["memory_exposures.delete"]["rows_affected"] == 3
     assert census["loom.memory_exposures"] == 0
     assert exposures() == 0
@@ -671,8 +638,8 @@ async def test_namespace_erasure_deletes_only_target(admin_agent, ch_client) -> 
     result = await admin_agent.erasure.request_namespace(ns_target, requester="ops@example.com")
     assert result["status"] == "completed"
 
-    _withheld(result)
-    steps, census = _kept(ch_client, result["erasure_id"])
+    erasure_counts.withheld(result)
+    steps, census = erasure_counts.kept(ch_client, result["erasure_id"])
     assert steps["memory.tombstone"]["rows_affected"] >= 1
     assert steps["chunks.supersede"]["rows_affected"] >= 1
 
@@ -713,18 +680,18 @@ async def test_a_completed_erasure_carries_its_receipt(admin_agent, ch_client) -
     result = await admin_agent.erasure.request_user_id(target, requester="ops@example.com")
     assert result["status"] == "completed"
     # The caller has a principal: the answer names the steps and the stores, no count.
-    _withheld(result)
+    erasure_counts.withheld(result)
     assert result["purge"] is True and result["ignored_args"] == []
-    census = _ledger_census(ch_client, result["erasure_id"])
+    census = erasure_counts.ledger_census(ch_client, result["erasure_id"])
     assert census and set(census.values()) == {0}, census
     assert {"loom.memory", "loom.memory_versions", "loom.conversations"} <= set(census)
 
     status = await admin_agent.erasure.status(result["erasure_id"])
-    _withheld(status)
+    erasure_counts.withheld(status)
     assert status["purge"] is True
     assert status["verified_at"] is not None and status["residue_count"] == 0
     # The audit row keeps a copy of the counts that outlives the ledger row.
-    assert _kept(ch_client, result["erasure_id"])[1] == census
+    assert erasure_counts.kept(ch_client, result["erasure_id"])[1] == census
 
 
 @pytest.mark.asyncio
@@ -768,9 +735,9 @@ async def test_a_request_naming_the_removed_purge_hears_it_ignored(admin_agent, 
     assert result["status"] == "completed"
     assert result["purge"] is True and result["ignored_args"] == ["purge"]
     status = await admin_agent.erasure.status(result["erasure_id"])
-    _withheld(status)
+    erasure_counts.withheld(status)
     assert status["purge"] is True
-    census = _ledger_census(ch_client, result["erasure_id"])
+    census = erasure_counts.ledger_census(ch_client, result["erasure_id"])
     assert census and set(census.values()) == {0}
 
 
@@ -866,8 +833,8 @@ async def test_an_erasure_revokes_then_deletes_the_consents_of_its_scope(
 
     by_user = await admin_agent.erasure.request_user_id(user, requester="ops@example.com")
     assert by_user["status"] == "completed"
-    _withheld(by_user)
-    steps, _ = _kept(ch_client, by_user["erasure_id"])
+    erasure_counts.withheld(by_user)
+    steps, _ = erasure_counts.kept(ch_client, by_user["erasure_id"])
     assert steps["delegation_consents.delete"]["rows_affected"] >= 1
     assert stored([users]) == set() and await revoked(users)
 
@@ -935,8 +902,8 @@ async def test_user_id_erasure_drops_the_index_of_each_namespace_that_holds_the_
 
     result = await index_admin.erasure.request_user_id("alice", requester="ops@example.com")
     assert result["status"] == "completed", result
-    _withheld(result)
-    steps, census = _kept(ch_client, result["erasure_id"])
+    erasure_counts.withheld(result)
+    steps, census = erasure_counts.kept(ch_client, result["erasure_id"])
     assert steps["chunk_vectors.drop"]["rows_affected"] == 5
     assert census["loom.chunk_vectors"] == 0
     assert set(census.values()) == {0}
@@ -954,8 +921,8 @@ async def test_namespace_erasure_drops_its_index_and_leaves_the_other_namespaces
 
     result = await index_admin.erasure.request_namespace("erase-me", requester="ops@example.com")
     assert result["status"] == "completed", result
-    _withheld(result)
-    steps, census = _kept(ch_client, result["erasure_id"])
+    erasure_counts.withheld(result)
+    steps, census = erasure_counts.kept(ch_client, result["erasure_id"])
     assert steps["chunk_vectors.drop"]["rows_affected"] == 5
     assert census["loom.chunk_vectors"] == 0
     assert _index_rows(ch_client, org) == {("keep-me", "alice"): 4}
@@ -1063,8 +1030,8 @@ async def test_a_reporter_s_erasure_removes_the_draft_of_their_report(
                 if result["status"] == "completed":
                     break
             assert result["status"] == "completed", result
-            _withheld(result)
-            _, census = _kept(ch_client, result["erasure_id"])
+            erasure_counts.withheld(result)
+            _, census = erasure_counts.kept(ch_client, result["erasure_id"])
             assert census["loom.learnings_queue"] == 0
             assert census["loom.knowledge_reports"] == 0
 
@@ -1156,7 +1123,7 @@ async def test_a_session_erasure_removes_one_session_and_keeps_its_facts(
     )
     assert out["status"] == "completed", out
     # A session erasure's receipt holds no count for any reader.
-    _withheld(out)
+    erasure_counts.withheld(out)
     assert out["residue_count"] == 0 and out["verified_at"]
     # The Postgres authority's own steps run under that authority only.
     named = (
@@ -1258,8 +1225,8 @@ async def test_a_user_erasure_removes_the_entity_record_of_their_email_and_its_m
         assert r.status_code == 200, r.text[:500]
         result = r.json()
         assert result["status"] == "completed", result
-        _withheld(result)
-        steps, census = _kept(ch_client, result["erasure_id"])
+        erasure_counts.withheld(result)
+        steps, census = erasure_counts.kept(ch_client, result["erasure_id"])
         assert {t: n for t, n in census.items() if n} == {}
         assert steps["entity.erase_person"]["rows_affected"] >= 3
         assert await resolved() == entity_read.UNRESOLVED

@@ -29927,20 +29927,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       with its hold named, `reversals_count` 0, a residue failure as
       `verify.residue: ErasureResidueError` and `counts_withheld` true, a session erasure's
       and a mirror's with `counts_withheld` true for every reader, and holds back the store
-      figures of `erasure.request`, `collection.delete`, `person.remove` with `erase_rows`
-      and `conversation.delete`. With auth off it answers the counts. N writes the
+      figures of `erasure.request`, `collection.delete`, `person.remove` and
+      `conversation.delete`. With auth off it answers the counts. N writes the
       `erasure.completed`, `erasure.failed` and `erasure.abandoned` audit rows whole, a
       session erasure's and a mirror's apart, and `audit.list` and `erasure.export` on N
       serve a caller with a principal any such row without its steps' rows, census, the rows
       and residue of `reach_extra`, residue count or residue failure counts, rows N-1 or an
-      older build wrote included. N cuts a receipt as it reads the ledger row, so an erasure
-      either build ran answers no count from N. While both builds serve, N-1 still answers
-      those counts to every caller without `counts_withheld` and serves the stored audit
-      rows whole, as it serves its own answers. A dashboard N-1 served reads a failed
-      erasure N answered without counts as having left nothing, and it and an older `loom`
-      CLI show a hold wait N answered without its count as 0 documents. A rollback needs no
-      step. `tests/unit/test_erasure_receipt_counts.py` checks N's side; the mixed-version
-      gate does not check this rule.
+      older build wrote included; `namespace.snapshot` on N writes them without those counts
+      into its audit tail for every caller, auth off included. N cuts a receipt as it reads
+      the ledger row, so an erasure either build ran answers no count from N. While both
+      builds serve, N-1 still answers those counts to every caller without
+      `counts_withheld`, serves the stored audit rows whole, as it serves its own answers,
+      and writes them whole into a snapshot's audit tail. A dashboard N-1 served reads a
+      failed erasure N answered without counts as having left nothing; for a hold wait N
+      answered without its count it shows the badge `0 finishing`, whose tip says 0
+      documents whose holds were released are erased on the release leg's next pass, though
+      the hold is still active, and its "Left behind" row says 0 documents wait on the hold.
+      An older `loom` CLI shows such a wait as 0 documents. A rollback needs no step.
+      `tests/unit/test_erasure_receipt_counts.py` checks N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

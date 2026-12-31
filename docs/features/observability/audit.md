@@ -355,6 +355,18 @@ the forms the saga writes, and every subject without the labels of the rows it n
 does one from a `mirror` row of `audit.mirror_purges`, whose stored namespace is the
 mirror's name. `loom compliance verify-chain` checks the stored rows.
 
+An erasure's `erasure.completed`, `erasure.failed` and `erasure.abandoned` rows are stored
+with its counts, and returned without them as its receipt is ([counts
+withheld](../memory/retention-and-erasure.md#counts-withheld)): `audit.list` and
+`erasure.export`, and the evidence pack through `audit.list`, leave out each step's rows,
+the census, the rows and residue of the stores past the census (`reach_extra`), the
+residue count and a residue failure's counts for a caller with a principal, a completed
+saga's row kept whole only where its scope keeps its counts. A failed or abandoned saga's
+subject names no scope, so such a caller reads it without its counts whatever the scope.
+With auth off both return the row as stored. `namespace.snapshot`'s audit tail leaves the
+counts out for every caller, auth off included, since the file leaves the server. Rows an
+older build wrote are cut the same way.
+
 `shown_reason` in `server/erasure/domain/failure_reason.py` makes the cut. A step's
 failure reads as the step, then a Loom error's code and message, a residue failure's
 counts or any other error's kind alone, and as the step alone when the text stored after
@@ -368,8 +380,9 @@ recorded no reason, or one in none of these forms, holds an empty `last_error`, 
 reads as empty.
 
 `audit.list` answers `row_hash` only beside the subject it covers. A row whose returned
-subject leaves a name, a count or an error's text out (a cut failure reason, a copy's
-source, a label change's namespaces, a repository group's members, a trunk access
+subject leaves a name, a count or an error's text out (a cut failure reason, an
+erasure's counts, a copy's source, a label change's namespaces, a repository group's
+members, a trunk access
 change's branches, a document move's other end, a declassification's dropped namespaces,
 a restore's or a procedure fork's source, the namespaces an account or a token holds or a
 consent covers) answers `row_hash` as `''`. A row returned as stored, or without its

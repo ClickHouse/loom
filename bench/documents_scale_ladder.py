@@ -1362,17 +1362,41 @@ def erasure_leg(lad: Ladder, point: Point) -> dict[str, Any]:
             return lad.row("namespace-erasure", point, error=error)
         time.sleep(POLL_S)
     seconds = round(time.monotonic() - t0, 1)
+    census, residue = status.get("census") or {}, status.get("residue") or {}
+    steps = {x["step"]: x["rows_affected"] for x in answer.get("steps") or []}
+    if status.get("counts_withheld"):
+        census, steps = ledger_figures(stores, str(answer.get("erasure_id")))
+        residue = {table: n for table, n in census.items() if n}
     return lad.row(
         "namespace-erasure",
         point,
         seconds=seconds,
         status=status.get("status"),
         failure_reason=status.get("failure_reason"),
-        residue={**(status.get("residue") or {}), **own_residue(stores, ns)},
-        census_tables=len(status.get("census") or {}),
+        residue={**residue, **own_residue(stores, ns)},
+        census_tables=len(census),
         verified=status.get("verified_at") is not None,
-        steps={x["step"]: x["rows_affected"] for x in answer.get("steps") or []},
+        steps=steps,
     )
+
+
+def ledger_figures(stores: Stores, erasure_id: str) -> tuple[dict[str, int], dict[str, int]]:
+    """The census and each step's rows of an erasure as the stored rows keep them, its
+    ledger row and its `erasure.completed` audit row: the harness's token is answered a
+    namespace erasure's receipt without its counts (`counts_withheld`)."""
+    db, ch = stores.loom_db, stores.ch
+    [(census,)] = ch.query(
+        f"SELECT argMax(census, version) FROM {db}.erasure_requests WHERE id = {{id:UUID}}",
+        parameters={"id": erasure_id},
+    ).result_rows
+    audited = ch.query(
+        f"SELECT JSONExtractRaw(subject, 'steps') FROM {db}.audit_log"
+        " WHERE request_id = {id:String} AND event_type = 'erasure.completed'"
+        " AND JSONHas(subject, 'steps')",
+        parameters={"id": erasure_id},
+    ).result_rows
+    steps = {s["step"]: s["rows_affected"] for s in json.loads(audited[0][0])} if audited else {}
+    return dict(json.loads(census or "{}")), steps
 
 
 def own_residue(stores: Stores, namespace: str | None) -> dict[str, int]:
