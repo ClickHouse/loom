@@ -6,7 +6,7 @@ import re
 from io import StringIO
 from typing import Any
 
-from server.code.app.answer_excerpts import asks_for_named_callers, named_targets
+from server.code.app.answer_excerpts import asks_for_named_callers, called_names, named_targets
 from server.code.app.search.priors import asks_for_implementation
 from server.code.domain.anchor import bare_name
 from server.code.domain.definition_header import PYTHON_SUFFIXES, python_definition_header
@@ -278,8 +278,7 @@ def focus_named_function(
     # Reserve possible helper matches before expanding a wrapper. Type arguments
     # and indexing can separate a name from its call parentheses.
     source = "".join(lines[prefix:])
-    helpers = set(re.findall(r"\b(\w+)\s*[(<\[]", source))
-    helpers.discard(bare_name(rows[target]["symbol"]))
+    helpers = called_names(source, include_type_arguments=True)
     focused = [p.copy() for p in places]
     for i, item in enumerate(focused):
         if (

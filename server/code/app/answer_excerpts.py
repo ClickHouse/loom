@@ -374,7 +374,7 @@ def _field_calls(method: CodeUnit, member: tuple[str, ...]) -> set[str] | None:
     first, _, params = lines[0].strip().partition("(")
     if first.split()[-1:] == [_leaf(method)] and ")" in params and params.endswith("{"):
         lines[0] = params + "\n"
-    return _called_names("".join(lines))
+    return called_names("".join(lines))
 
 
 def _method_for_field(
@@ -411,11 +411,12 @@ def _method_for_field(
     return None
 
 
-def _called_names(text: str) -> set[str]:
-    # A method can delegate to a namesake. Skip only an explicit declaration.
+def called_names(text: str, *, include_type_arguments: bool = False) -> set[str]:
+    """A method can delegate to a namesake. Skip only an explicit declaration."""
+    opening = r"[(<\[]" if include_type_arguments else r"\("
     return {
         name
-        for declaration, name in re.findall(r"\b(?:(def)\s+)?(\w+)\s*\(", text)
+        for declaration, name in re.findall(r"\b(?:(def)\s+)?(\w+)\s*" + opening, text)
         if not declaration
     }
 
@@ -533,7 +534,7 @@ def related_pair(
         if len(matches) != 1:
             return []
     # Either function can delegate the requested behavior to a visible helper.
-    called = _called_names(head.body) | _called_names(other.body)
+    called = called_names(head.body) | called_names(other.body)
     if any(
         u.body and u.unit_id not in (head.unit_id, other.unit_id) and _leaf(u) in called
         for u in page

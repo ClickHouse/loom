@@ -536,6 +536,27 @@ def test_a_generic_call_keeps_its_helpers_matches() -> None:
     assert "11: return request.quota > 0 && !request.suspended;" in places[1]["lines"]
 
 
+def test_an_override_keeps_the_matching_lines_of_a_same_named_helper() -> None:
+    rows = [
+        _unit(
+            "rate.py",
+            "    def apply_quota(self, request):\n        return super().apply_quota(request)\n",
+            start=5,
+            symbol="rate::Account::apply_quota",
+        ),
+        _unit(
+            "rate.py",
+            "    def apply_quota(self, request):\n"
+            "        return request.quota > 0 and not request.suspended\n",
+            start=2,
+            symbol="rate::BaseAccount::apply_quota",
+        ),
+    ]
+    query = {"query": "How does Account.apply_quota decide whether to accept a suspended request?"}
+    places = _served(query, rows)["results"]
+    assert "3: return request.quota > 0 and not request.suspended" in places[1]["lines"]
+
+
 def test_a_clipped_match_keeps_its_indentation_inside_a_branch() -> None:
     long_line = "        return reject(request, 'at its limit' + '" + "x" * 130 + "')"
     rows = _quota_places(
