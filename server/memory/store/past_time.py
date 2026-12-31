@@ -65,7 +65,7 @@ holds rows that differ and leaves that key to the statements above, which do rea
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -117,6 +117,8 @@ NAMESPACES_PER_ID = 16
 
 # (agent, user_id, session_id, memory_key): one key of a namespace.
 KeyId = tuple[str, str, str, str]
+# One version of a key: the key, and the version stamp.
+VersionId = tuple[KeyId, int]
 _KEY_COLS = "agent, user_id, session_id, memory_key"
 # Where a statement takes the caller's read scope.
 _SCOPE = "/*scope*/"
@@ -133,6 +135,22 @@ _VERSION_PROJECTION = _MEMORY_FINAL_PROJECTION.replace(
     "FROM loom.memory FINAL", "FROM loom.memory_versions FINAL"
 ).replace("memory.value AS value_text", f"{_STORED_TEXT} AS value_text")
 
+# The read of each key's range at the bound, which a caller that names versions also
+# narrows by a term of its own between its two parts (`_VERSIONS_NAMED_READ`).
+_RANGE_HEAD = """
+        PREWHERE org = {org:String} AND /*key*/
+          AND (agent, user_id, session_id, memory_key)
+              IN {ids:Array(Tuple(String, String, String, String))}/*scope*/
+          AND version <= {k:UInt64}"""
+_RANGE_TAIL = """/*unkept_where*/
+        """
+_RANGE = _RANGE_HEAD + _RANGE_TAIL
+# Each name's page of a key's versions, newest first, and the same page for each version
+# asked apart, where the rows carry the version asked (`bound`).
+_PAGE_HEAD = "ORDER BY version DESC\n        LIMIT {per_key:UInt32} BY "
+_PAGE_KEY = f"namespace, {_KEY_COLS}\n        "
+_PAGE = _PAGE_HEAD + _PAGE_KEY
+_EACH_PAGE = _PAGE_HEAD + "bound, " + _PAGE_KEY
 # The versions at or below the record bound, newest first: a primary-key range per key.
 # Every predicate is on the sort key, so PREWHERE reads the value columns of the
 # matching rows only. The namespace is read by its names alone, so a version the
@@ -143,17 +161,7 @@ _VERSION_PROJECTION = _MEMORY_FINAL_PROJECTION.replace(
 # crowd a name's out. Another person's kept version is no version of the key for the
 # request: left out after `FINAL`, since the label set is no column of the sort key, and
 # before the `LIMIT`.
-_VERSIONS_SQL = (
-    _VERSION_PROJECTION
-    + """
-        PREWHERE org = {org:String} AND /*key*/
-          AND (agent, user_id, session_id, memory_key)
-              IN {ids:Array(Tuple(String, String, String, String))}/*scope*/
-          AND version <= {k:UInt64}/*unkept_where*/
-        ORDER BY version DESC
-        LIMIT {per_key:UInt32} BY namespace, agent, user_id, session_id, memory_key
-        """
-)
+_VERSIONS_SQL = _VERSION_PROJECTION + _RANGE + _PAGE
 
 # The same versions with the three value columns empty: the rule, the fence and the
 # item fields read no text, so a walk of many keys leaves every version's text unread.
@@ -164,19 +172,53 @@ _VERSIONS_NO_TEXT_SQL = _VERSIONS_SQL.replace(
     _TEXT_COLUMNS, "'' AS value, '' AS value_text, '' AS value_json,\n            "
 )
 
-# The same versions in one read for a caller that names the versions it serves: a row
-# of `named` keeps its text and every other row's three value columns are empty.
+# The versions asked, one row each: a key and the version asked of it (`bound`), which the
+# versions statement of a caller that names versions (`versions_naming`) takes joined to
+# the rows of its key by a hash of the key.
+_ASKED = "{asked:Array(Tuple(String, String, String, String, UInt64))}"
+_ASKED_JOIN = (
+    "INNER JOIN (SELECT t.1 AS agent, t.2 AS user_id, t.3 AS session_id, t.4 AS memory_key,"
+    f" t.5 AS bound FROM (SELECT arrayJoin({_ASKED}) AS t)) AS asked USING ({_KEY_COLS})"
+)
+# The rows of each version asked's page, by the sort key alone: the key's versions at or
+# below it, as `_VERSIONS_SQL` at that bound reads them, so what one version asked holds
+# depends on no other version asked or held.
+_PAGE_ROWS = f"""
+            SELECT namespace, {_KEY_COLS}, version
+            FROM (SELECT namespace, {_KEY_COLS}, version
+                  FROM loom.memory_versions FINAL{_RANGE}) AS ranged
+            {_ASKED_JOIN}
+            WHERE version <= bound
+            {_EACH_PAGE}"""
+# The versions of every version asked: the rows of their pages read whole, once each, then
+# each with every version asked of its key at or above it, and paged again for each. A
+# version asked whole (`named`) keeps its text in its own list alone; every other row's
+# three value columns are empty before the rows are joined, so only the named rows' text
+# is copied for each version asked of their key.
 _NAMED = (
     "(agent, user_id, session_id, memory_key, version)"
     " IN {named:Array(Tuple(String, String, String, String, UInt64))}"
 )
-_VERSIONS_NAMED_TEXT_SQL = _VERSIONS_SQL.replace(
-    _TEXT_COLUMNS,
-    f"""if({_NAMED}, {SERVED_VALUE}, '') AS value,
+_VERSIONS_NAMED_READ = (
+    _VERSION_PROJECTION.replace(
+        _TEXT_COLUMNS,
+        f"""if({_NAMED}, {SERVED_VALUE}, '') AS value,
             if({_NAMED}, {_STORED_TEXT}, '') AS value_text,
             if({_NAMED}, toString(value_json), '') AS value_json,
             """,
+    )
+    + _RANGE_HEAD
+    + f"\n          AND (namespace, {_KEY_COLS}, version) IN ({_PAGE_ROWS})"
+    + _RANGE_TAIL
 )
+_VERSIONS_NAMED_TEXT_SQL = f"""
+        SELECT * REPLACE (if(bound = version, value, '') AS value,
+                          if(bound = version, value_text, '') AS value_text,
+                          if(bound = version, value_json, '') AS value_json)
+        FROM ({_VERSIONS_NAMED_READ}) AS held
+        {_ASKED_JOIN}
+        WHERE version <= bound
+        {_EACH_PAGE}"""
 
 # Whole versions by key and version: the text of the versions a page serves, which the
 # caller decided and judged by their label columns, so the condition on each keeps them.
@@ -516,29 +558,13 @@ async def versions_at(
     return out
 
 
-async def versions_naming(
-    org: str,
-    namespace: str,
-    named: Sequence[tuple[KeyId, int]],
-    record_ns: int,
-    *,
-    scope: ReadFilters,
-    ch: _CHClient | None = None,
-) -> dict[KeyId, list[MemoryRow]]:
-    """The versions at or below `record_ns` of each key `named` names a version of,
-    newest first, at most `VERSIONS_PER_KEY` a key under each name, those the request
-    may not read too, in one read: a version of `named` is whole, with its text, and
-    every other has an empty value. A key named at version 0 alone has no version read
-    whole. A key with none is absent, and a named version the list does not reach is not
-    in it."""
+def _asked_slices(asked: Sequence[VersionId]) -> Iterator[tuple[list[KeyId], list[Any]]]:
+    """`asked`, versions of keys, in slices whose keys and versions each fit one form field,
+    a key in one slice with every version asked of it, so no slice names a key twice: each
+    slice's keys and its versions as `(agent, user_id, session_id, memory_key, version)`."""
     of_key: dict[KeyId, list[int]] = {}
-    for key, version in named:
+    for key, version in asked:
         of_key.setdefault(key, []).append(int(version))
-    ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "k": int(record_ns), "per_key": VERSIONS_PER_KEY}
-    sql = await scope_filled(_VERSIONS_NAMED_TEXT_SQL, scope, params, org=org, namespace=namespace)
-    out: dict[KeyId, list[MemoryRow]] = {}
-    # A key travels with the versions named of it, so no slice names a key twice.
     for keys in chunks_multi(
         list(of_key),
         widths=lambda key: (
@@ -546,9 +572,40 @@ async def versions_naming(
             sum(rendered_width((*key, v)) for v in of_key[key]),
         ),
     ):
-        named_here = [(*key, v) for key in keys for v in of_key[key]]
-        for r in await ch.query_all(sql, params | {"ids": keys, "named": named_here}):
-            out.setdefault(_key_id(r), []).append(_hydrate(r))
+        yield keys, [(*key, v) for key in keys for v in of_key[key]]
+
+
+async def versions_naming(
+    org: str,
+    namespace: str,
+    asked: Sequence[VersionId],
+    *,
+    whole: Collection[VersionId],
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> dict[VersionId, list[MemoryRow]]:
+    """For each version asked, its key's versions at or below it, newest first, as
+    `versions_at` at that version reads them: at most `VERSIONS_PER_KEY` under each name,
+    those the request may not read too. One statement reads them for each slice of the
+    versions asked that fits one form field (`_asked_slices`), each key's range once: its
+    pages by the sort key, then their rows whole. Each version asked holds what a read at
+    it alone holds, whatever else is asked. A version of `whole` has its text in its own
+    list, and every other row an empty value. A version whose key holds none at or below
+    it is absent."""
+    named = {(*key, int(version)) for key, version in whole}
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "per_key": VERSIONS_PER_KEY}
+    sql = await scope_filled(_VERSIONS_NAMED_TEXT_SQL, scope, params, org=org, namespace=namespace)
+    out: dict[VersionId, list[MemoryRow]] = {}
+    for keys, here in _asked_slices(asked):
+        bound = {
+            "ids": keys,
+            "asked": here,
+            "named": [v for v in here if v in named],
+            "k": max(v[4] for v in here),
+        }
+        for r in await ch.query_all(sql, params | bound):
+            out.setdefault((_key_id(r), int(r["bound"])), []).append(_hydrate(r))
     return out
 
 

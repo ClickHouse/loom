@@ -6751,6 +6751,7 @@ export interface CuratorLastPass {
   spend_usd?: number;
   questions?: CuratorQuestionCount[];
   corrections?: CuratorCorrectionCount[];
+  counts_withheld?: boolean;
 }
 
 export interface CuratorQuestionCount {
@@ -6906,6 +6907,7 @@ export interface CuratorRequest {
   usd?: number | null;
   model?: string;
   model_title?: string;
+  counts_withheld?: boolean;
 }
 
 export interface CuratorBudget {

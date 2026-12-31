@@ -101,7 +101,14 @@ from server.memory.domain.temporal_sql import LIVE_STATUSES, SERVED_STATUSES
 from server.memory.store import past_time as store
 from server.memory.store import refusals as refusal_store
 from server.memory.store.history import HistoryVersion
-from server.memory.store.past_time import ByName, Head, KeyBounds, KeyId, Registration
+from server.memory.store.past_time import (
+    ByName,
+    Head,
+    KeyBounds,
+    KeyId,
+    Registration,
+    VersionId,
+)
 from server.memory.store.refusals import ReadProbe
 from server.memory.store.rows import MemoryRow, read_memory_value, version_time
 from server.settings import settings
@@ -1243,6 +1250,10 @@ class _Content[K]:
     heads: dict[KeyId, ByName[Head]]
     # The namespace's directory row; None when it was never registered.
     registration: Registration | None
+    # For a read of named versions, each version asked with its key's versions read at
+    # it, as a read by key of that version holds them (`store.versions_naming`), which it
+    # is judged over in place of `versions`.
+    asked_rows: Mapping[K, list[MemoryRow]] | None = None
 
 
 async def _content(
@@ -1523,13 +1534,12 @@ async def _guarded[K](
     def judged(fence: Fence) -> dict[K, KeyAnswer]:
         out: dict[K, KeyAnswer] = {}
         for key, key_id in content.ids.items():
-            rows = content.versions.get(key_id, [])
-            asked = instants
-            if not isinstance(asked, Instants):
-                # A key asked at its own version is judged over its versions at or
-                # below it, the rows a read by key at that version holds.
-                asked = asked(key)
-                rows = [r for r in rows if r.version <= asked.record_ns]
+            asked = instants if isinstance(instants, Instants) else instants(key)
+            rows = (
+                content.versions.get(key_id, [])
+                if content.asked_rows is None
+                else content.asked_rows.get(key, [])
+            )
             out[key] = judge_names(
                 key_id,
                 rows,
@@ -1560,10 +1570,6 @@ async def _guarded[K](
     for key in await _refused(org, namespace, answers, sized):
         answers[key] = replace(answers[key], refused=True)
     return answers, window, fence
-
-
-# One version of a key: the key, and the version stamp.
-VersionId = tuple[KeyId, int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1626,18 +1632,19 @@ async def read_versions(
     it: under the head check, the erasure fence, the label check and the refusal probe
     of `read_keys`, unchanged. The fence judges a key by its versions at or below the
     one asked: a version a consolidation wrote below it hides the key under a user's
-    erasure, as it does from a read by key. One statement reads them, the versions asked
-    whole and every other with no text (`store.versions_naming`). A version asked below
-    the newest of a full list of `VERSIONS_PER_KEY` versions under a name whose head the
-    request may read is read a second time, at that version; the list counts the versions
-    the request may not read under that name too, as any cap on versions read by the names
-    alone does, so where they fill it the second read is sent for them, a rare case. A
-    version the history no longer holds, and a key those guards hide, answer as a version
-    that never existed. A version of `guards` is read for the guards of its key alone: it
-    is judged as the others are, over the key's versions at or below it, and its text is
-    not read. `started_s` is when the request began reading: an erasure unfinished then,
-    or finished since, fences. Nothing is written. A store, a ledger or a probe that fails
-    fails the request."""
+    erasure, as it does from a read by key. Each version asked is read at itself: its
+    key's versions at or below it, as many as a read by key at it holds, the version
+    asked whole and every other with no text, in one statement for each slice of the
+    versions asked that fits one form field (`store.versions_naming`). The bounds, the
+    heads and the directory row are read once, at the highest version asked
+    (`bounds_and_heads`). So the statements that read the versions depend on the
+    versions it asks alone; the refusal probe's follow the answers, as for a read by key.
+    A version the history no longer holds, and a key those guards hide, answer as a
+    version that never existed. A version of `guards` is read for the guards of its key
+    alone: it is judged as the others are, over the key's versions at or below it, and
+    its text is not read. `started_s` is when the request began reading: an erasure
+    unfinished then, or finished since, fences. Nothing is written. A store, a ledger or
+    a probe that fails fails the request."""
     now = utc_now()
     bare = set(guards) - set(asked)
     asked = list(dict.fromkeys([*asked, *guards]))
@@ -1646,46 +1653,22 @@ async def read_versions(
     scope = request_scope()
     ids = list(dict.fromkeys(key for key, _ in asked))
     highest = max((version for _, version in asked), default=0)
-
-    def named(targets: Sequence[VersionId]) -> list[VersionId]:
-        # A key read for its guards alone names no version to read whole.
-        return [(key, 0 if (key, version) in bare else version) for key, version in targets]
-
     with sequential_reads():
-        versions = (
-            await store.versions_naming(org, namespace, named(asked), highest, scope=scope)
+        asked_rows = (
+            await store.versions_naming(org, namespace, asked, whole=set(asked) - bare, scope=scope)
             if asked
             else {}
         )
         bounds, heads, registration = await bounds_and_heads(
             org, namespace, ids, highest, scope=scope
         )
-        # A key's list under each name holds its newest `VERSIONS_PER_KEY` versions there
-        # at or below `highest`. A version asked below the newest of a name's full list
-        # may have versions below it that the list left out, so the key is read again at
-        # that version: the fence then judges it over the versions a read by key at it
-        # holds. Only a name whose head the request may read is judged, so the list of a
-        # name whose head it may not read sends no statement.
-        short: dict[int, set[KeyId]] = {}
-        for key, version in asked:
-            for name in heads.get(key, {}):
-                held = [r for r in versions.get(key, []) if r.namespace == name]
-                if len(held) >= store.VERSIONS_PER_KEY and version < held[0].version:
-                    short.setdefault(version, set()).add(key)
-        for version, keys in short.items():
-            # Every version asked of these keys is named again: one this read holds
-            # below its bound keeps its text whichever read reaches it first.
-            again = named([target for target in asked if target[0] in keys])
-            lower = await store.versions_naming(org, namespace, again, version, scope=scope)
-            for key, held in lower.items():
-                seen = {r.version for r in versions[key]}
-                versions[key] = sorted(
-                    [*versions[key], *(r for r in held if r.version not in seen)],
-                    key=lambda r: r.version,
-                    reverse=True,
-                )
     content = _Content(
-        {target: target[0] for target in asked}, versions, bounds, heads, registration
+        {target: target[0] for target in asked},
+        {},
+        bounds,
+        heads,
+        registration,
+        asked_rows=asked_rows,
     )
     answers, window, _ = await _guarded(
         org,
