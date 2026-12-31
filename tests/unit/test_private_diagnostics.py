@@ -386,6 +386,36 @@ def test_private_work_that_logs_apart_logs_its_own_records_from_no_request(
     assert [line for line in lines if "ordinary record" in line and "req-1" in line]
 
 
+@pytest.mark.parametrize("around", ["private work", "a marked request"])
+def test_private_work_that_logs_apart_inside_withheld_diagnostics_logs_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], around: str
+) -> None:
+    """Fails when a record logged inside `private_work(logs_apart=True)` reaches the console
+    where the diagnostics around the block withhold it: inside other private work, or in an
+    HTTP request a mirror leg marked. The empty context it is logged from once the block
+    ends would no longer drop it."""
+    from server.core import logging_config
+
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", [])
+    monkeypatch.setattr(root, "level", root.level)
+    monkeypatch.setattr(logging_config, "_configured", False)
+    logging_config.configure_logging()
+    logger = logging.getLogger("diagnostic-test.child")
+
+    def withheld() -> Any:
+        if around == "private work":
+            return diagnostics.private_work()
+        return request_work.http_owner({})
+
+    with withheld(), request_work.bind(request_work.RequestWork()):
+        if around == "a marked request":
+            assert request_work.mark_mirrored() and request_work.http_mirror_marked()
+        with diagnostics.private_work(logs_apart=True):
+            logger.warning("hidden row left")
+    assert "hidden row left" not in capsys.readouterr().out
+
+
 async def test_private_http_calls_emit_no_client_spans_or_http_metrics(spans: Any) -> None:
     import httpx
     from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor

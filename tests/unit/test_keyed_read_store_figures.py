@@ -387,6 +387,31 @@ async def test_a_read_whatever_the_caller_reads_holds_its_figures_back_where_lab
     assert set(asked) == {ORG}
 
 
+@pytest.mark.parametrize("name", ["label_heads_by_identity_keys", "live_heads_of_key"])
+@pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
+async def test_a_write_read_from_the_postgres_authority_holds_its_figures_back_as_clickhouse(
+    name: str,
+    possible: bool,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the pair read or a write's read of label heads holds the request's
+    store figures back only on ClickHouse: under the Postgres authority it returns the
+    authority's heads before its ClickHouse statement, and the org decides the hold there
+    too, before the read."""
+
+    async def no_heads(*_: Any, **__: Any) -> Any:
+        return [] if name == "live_heads_of_key" else {}
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, name, no_heads)
+    scope_of(PLAIN)
+    asked = org_labels(possible)
+    assert await _withheld(WRITE_READS[name]) is possible
+    assert set(asked) == {ORG}
+
+
 @pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
 async def test_a_bulk_writes_pair_read_holds_its_figures_back_where_labels_may_be(
     possible: bool,

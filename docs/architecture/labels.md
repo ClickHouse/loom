@@ -5042,28 +5042,29 @@ tombstoned one included.
   answer, as private work (`labels.remove_unserved`): `memory.copy_to`,
   `memory.cross_promote`, a copy rule's proposal, a share, `memory.record.write`, the
   working-memory writes and deletes, `knowledge.delete` and `memory.delete` (**Delete**,
-  below); `knowledge.upsert` removes such a document under its own claim before its row,
-  as private work too (**Documents**, below). It runs where the removal of a served row
-  runs, before the answer, so no row written after the answer is at risk from it; a pass
-  with no caller runs it as its own work. Its statements, under the Postgres authority its
-  commits included, count in no `ch` or `pg` part of `Server-Timing`, no figure of the
-  ledger row and no step of the write trace, carry the op alone as their `log_comment`
-  with no request id, and record no span. Its notes reach no `degraded`, and the request's
-  memos it reads and fills are copies, so no later read of the request runs fewer
-  statements for it. What it logs, a failure retiring a removed row's vectors or chunks
-  among it, is logged for the operator once it ends, from no request
-  (`diagnostics.private_work` with `logs_apart`), so the line carries no request id. A
-  failure of the removal itself is logged the same way (`diagnostics.log_apart`), with how
-  many rows stay, and leaves what it did not remove for the key's next write or delete.
-  These reads take a key's, block's, record's or address's rows under both names whatever
-  the caller reads: the pair reads (`labels.key_pair`, `key_pairs`, `record_pair`,
-  `document_pair`), `memory.set`'s read of its key, the working-memory writes' and
-  deletes' reads of their block, the copies' and a copy rule's reads of the destination,
-  and the reads of `memory.consolidate`'s summary key, a move's version chain and the
-  stewardship ops' memory targets. Each holds the request's store figures back where the
-  org may hold a row not every reader of its namespace reads, decided before the read and
-  whatever it finds, in the store read it goes through
-  (`request_work.withhold_store_parts_in`, as in
+  below). It runs where the removal of a served row runs, before the answer, so no row
+  written after the answer is at risk from it; a pass with no caller runs it as its own
+  work. Its statements, under the Postgres authority its commits included, count in no
+  `ch` or `pg` part of `Server-Timing`, no figure of the ledger row and no step of the
+  write trace, carry the op alone as their `log_comment` with no request id, and record no
+  span. Its notes reach no `degraded`, and the request's memos it reads and fills are
+  copies, so no later read of the request runs fewer statements for it. What it logs, a
+  failure retiring a removed row's vectors or chunks among it, is logged for the operator
+  once it ends, from no request (`diagnostics.private_work` with `logs_apart`), so the
+  line carries no request id. A failure of the removal itself is logged the same way
+  (`diagnostics.log_apart`), with how many rows stay, and leaves what it did not remove
+  for the key's next write or delete. `knowledge.upsert` removes such a document under its
+  own claim before its row, as the same private work, with or without a caller
+  (`writes._head_after_removing_unserved`), but a removal there that cannot finish refuses
+  the write (**Documents**, below). These reads take a key's, block's, record's or
+  address's rows under both names whatever the caller reads: the pair reads
+  (`labels.key_pair`, `key_pairs` and `record_pair`, and `source_claims.document_pair`),
+  `memory.set`'s read of its key, the working-memory writes' and deletes' reads of their
+  block, the copies' and a copy rule's reads of the destination, and the reads of
+  `memory.consolidate`'s summary key, a move's version chain and the stewardship ops'
+  memory targets. Each holds the request's store figures back where the org may hold a row
+  not every reader of its namespace reads, decided before the read and whatever it finds,
+  in the read it goes through (`request_work.withhold_store_parts_in`, as in
   [reading labelled rows](#reading-labelled-rows)): its `Server-Timing` and ledger row
   carry no rows or bytes read. What still depends on such a row is listed under
   **Residuals**, below. A proposal retires no fact: it is refused `KEY_HOLDS_FACT` over an
@@ -5140,6 +5141,12 @@ tombstoned one included.
     (**Delete**). Every document a write or delete removes that its caller is not served
     goes in a removal of its own whose record names its address. The request counts none
     of it.
+  - **`knowledge.upsert`'s refused removal.** A write whose removal of a document under the
+    other name that its caller is not served cannot finish is refused, where a write at an
+    address that holds no such document lands: 422 `row_key_held` under a hold on that
+    document, 409 over one that moved or that ClickHouse does not hold, 503 where its holds
+    cannot be read, or the removal's own error (**Documents**). A row stored beside a
+    document that stays would leave the address two current documents.
   - **A head ClickHouse does not hold.** Under the Postgres authority, a
     `knowledge.delete` refuses 409 `head_unpublished` (`head_refusal`), or answers
     `conflict` when guarded, over a head above the row it read that ClickHouse does not
@@ -5349,7 +5356,10 @@ tombstoned one included.
   other name that the caller is not served goes under the write's own claim, before its
   row (below), so whether the write takes the claim again, and what it reads there, never
   depends on a document the caller cannot read. That removal, its reads included, runs as
-  private work, so the request counts what a write at an address that holds none counts.
+  private work, so the request counts what a write at an address that holds none counts;
+  its notes reach no `degraded`, it fills copies of the request's memos, and what it logs
+  is logged once it ends, from no request. A removal that cannot finish refuses the write
+  (**Residuals**).
   `knowledge.delete` deletes the served document, then the other name's. With none served
   it runs as for a missing document: a head under the namespace the call names that the
   caller is not served, live or deleted, reads as none, and the chunks at the address

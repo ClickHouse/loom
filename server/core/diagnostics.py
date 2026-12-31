@@ -43,11 +43,15 @@ def private_work(*, logs_after: bool = False, logs_apart: bool = False) -> Itera
     the diagnostics around it allow: those of private work nested in it stay dropped. With
     `logs_apart`, for work the request's caller may not learn of (the removal of rows it is
     not served), they are logged once the block ends from an empty context, as `log_apart`
-    logs a line: lines of the process, with no request id, for the operator."""
+    logs a line: lines of the process, with no request id, for the operator. Only where
+    the diagnostics around the block allow on entry (`public_diagnostics`): inside other
+    private work or a marked request they stay dropped, as an empty context would no
+    longer drop them."""
     for handler in (*logging.getLogger().handlers, logging.lastResort):
         if handler is not None and public_log not in handler.filters:
             handler.addFilter(public_log)
-    held: list[logging.LogRecord] | None = [] if logs_after or logs_apart else None
+    apart = logs_apart and public_diagnostics()
+    held: list[logging.LogRecord] | None = [] if logs_after or apart else None
     token, held_token = _codes_only.set(True), _held.set(held)
     try:
         with suppress_instrumentation():
@@ -57,7 +61,7 @@ def private_work(*, logs_after: bool = False, logs_apart: bool = False) -> Itera
         _codes_only.reset(token)
         for record in held or ():
             handle = logging.getLogger(record.name).handle
-            if logs_apart:
+            if apart:
                 Context().run(handle, record)
             else:
                 handle(record)
