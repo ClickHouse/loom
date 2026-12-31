@@ -147,6 +147,13 @@ _CALLERS = {
     "server/memory/app/conflicts.py": "refuses a write before its commit",
     "server/memory/app/decision_moves.py": "a decision's move stops while the journal holds a "
     "version ClickHouse does not hold yet; the versions it copies are read from ClickHouse",
+    "server/memory/app/decision_narrowing.py": "the mirror's heads at the keys a narrowing "
+    "copies or moves a decision to, and the keys that hold a head of its ids, decide which keys "
+    "a decision purge clears first, the ids it leases and deletes by, and the key a move takes; "
+    "the purge reads each key's head again and deletes in Postgres before ClickHouse, and a "
+    "move's versions are read from ClickHouse; a head a failover loses may leave the decision "
+    "for a later run, send its move beside its key or to the lost head's key, or have a purge "
+    "take the mirror's copy of a decision the collection still holds or leftovers no head holds",
     "server/memory/app/decision_purge.py": "a decision purge deletes in Postgres before "
     "ClickHouse and sends ClickHouse only deletes; a head its residue check reads keeps "
     "its key unconfirmed for a later pass; a people-tag clear writes over the heads it "

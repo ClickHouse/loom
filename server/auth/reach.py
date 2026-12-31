@@ -477,6 +477,11 @@ class _Bound:
 
 
 _BOUND: ContextVar[_Bound | None] = ContextVar("loom_reach", default=None)
+# The namespaces a `withheld_held` block noted as cut, kept from the bound request; None
+# outside one.
+_WITHHELD_HELD: ContextVar[dict[str, WithheldReason] | None] = ContextVar(
+    "loom_reach_withheld_held", default=None
+)
 
 
 @contextmanager
@@ -523,7 +528,7 @@ def noted_apart(*, reads_apart: bool = False) -> Iterator[None]:
     the block too, which takes those the request read: for work whose reads the rows a
     caller may not read decide (a write's citation, `namespace_labels.citing`), so a later
     read of the request reads what it would have had the block not run. Nothing changes
-    outside a bound request."""
+    outside a bound request. A `withheld_held` block around it holds none of its cuts."""
     held = _BOUND.get()
     if held is None:
         yield
@@ -531,11 +536,13 @@ def noted_apart(*, reads_apart: bool = False) -> Iterator[None]:
     handles = dict(held.login_handles) if reads_apart else held.login_handles
     apart = _Bound(held.reach, held.delegation, held.namespaces, login_handles=handles)
     token = _BOUND.set(apart)
+    unheld = _WITHHELD_HELD.set(None)
     quiet = _METERED.set(False)
     try:
         yield
     finally:
         _METERED.reset(quiet)
+        _WITHHELD_HELD.reset(unheld)
         _BOUND.reset(token)
 
 
@@ -767,10 +774,28 @@ async def _person_reach(org: str, handle: str) -> set[str]:
 def note_withheld(namespace: str, reason: WithheldReason = "audience") -> None:
     """Note a namespace the caller reads and the audience cut: `audience` when the audience
     does not read it, `labelled_namespace` when it does not read a namespace of its default
-    label."""
+    label. Inside `withheld_held`, kept in that block's dict instead; nothing outside a
+    bound request."""
     held = _BOUND.get()
-    if held is not None:
-        held.withheld[namespace] = reason
+    if held is None:
+        return
+    kept = _WITHHELD_HELD.get()
+    (held.withheld if kept is None else kept)[namespace] = reason
+
+
+@contextmanager
+def withheld_held() -> Iterator[dict[str, WithheldReason]]:
+    """Keep the cuts noted inside (`note_withheld`) in the dict it yields rather than for
+    the bound request, in this task and the tasks it starts: for a check whose cut is
+    noted only where a row a read found stands behind it (`link_targets.readable_rows`).
+    A `noted_apart` block inside keeps its cuts to itself. Everything else the block notes
+    stays the request's."""
+    kept: dict[str, WithheldReason] = {}
+    token = _WITHHELD_HELD.set(kept)
+    try:
+        yield kept
+    finally:
+        _WITHHELD_HELD.reset(token)
 
 
 def note_unlisted() -> None:
@@ -894,5 +919,6 @@ __all__ = [
     "state",
     "token_bound",
     "withheld_counts",
+    "withheld_held",
     "withheld_namespaces",
 ]
