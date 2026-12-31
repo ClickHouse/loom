@@ -1201,8 +1201,10 @@ org-wide read hides it from the caller, as before the first step, and otherwise 
 one more erasure id, released and followed by one more revocation; a shared one is listed in
 `shared_owned`. When the removal released the person's account, that release untied their
 email from them, so a retry of their handle no longer finds a namespace or a grant held
-under the email: every refusal of this round, from its grant pass and read on, names a
-removal to send again for each spelling.
+under the email: each 503 of this round, from its grant pass and read on, and the 403 of a
+hidden namespace name a removal to send again for each spelling, in one letter case each: a
+removal finds its subject in any case. A refusal from the erasure's own authorization goes
+out as it is: a resend does not change it.
 
 The spellings are those a verified email or a verified alias ties to the person
 (`aliases.verified_tie`), never one only an unverified email ties. A revocation by an
@@ -1238,7 +1240,7 @@ such a token made, and a token issued after the last revocation belongs to a new
 whom a repeat finds the same way and deprovisioning at the identity provider stops. So one
 more round, with no loop. When the account's release ran, a repeat no longer ties the
 person's email to them, so it is sent for each spelling the answer lists in `subjects`, and
-the second round's refusals name a removal for each spelling. The `user_id` erasure of
+the second round's 503s and 403 name a removal for each spelling. The `user_id` erasure of
 `erase_rows` is `erasure.request`'s, whose steps read the spellings again at each step and
 on resume. What the person wrote into shared namespaces stays, as the namespace's content,
 and so does a shared namespace they own, with their name as its owner until an org admin

@@ -17,6 +17,7 @@ from server.core import org_admins
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
+    LoomServerError,
     NotFoundError,
     PreconditionFailedError,
     ValidationError,
@@ -193,8 +194,8 @@ async def handle_remove(input: PersonRemoveInput) -> PersonRemoveOutput:
         # Once, without waiting: another replica applies the last revocation at its next
         # successful refresh, so what such a token makes there after this read is left to a
         # repeat of the removal (docs/architecture/security.md#removing-a-person). The
-        # account's release, when it ran, untied the person's email from them, so a refusal
-        # from here on asks for a removal of each spelling.
+        # account's release, when it ran, untied the person's email from them, so a 503 from
+        # here on, and the 403 of a hidden namespace, asks for a removal of each spelling.
         again = _resend(names)
         try:
             out.grants_revoked += await _revoke_grants(org, names, actor)
@@ -203,8 +204,8 @@ async def handle_remove(input: PersonRemoveInput) -> PersonRemoveOutput:
             log.exception("person.remove: the second read in org %s failed", log_value(org))
             # The dashboard shows this message as it is, so it names no wire field.
             raise BackendUnavailableError(
-                "the person's grants could not be revoked and their namespaces read again "
-                f"after the last revocation: {again}"
+                "the second revocation of the person's grants or the second read of their "
+                f"namespaces did not finish: {again}"
             ) from e
         new = [ns for ns in found if ns not in own]
         if new:
@@ -226,18 +227,33 @@ async def handle_remove(input: PersonRemoveInput) -> PersonRemoveOutput:
 
 
 def _resend(names: list[str]) -> str:
-    """A removal to send again for each of `names`: once the person's account is released,
-    a removal of one spelling no longer reaches what another holds."""
-    each = "each of " if len(names) > 1 else ""
-    return f"{_AGAIN} for {each}" + ", ".join(map(quoted_name, names))
+    """A removal to send again for each of `names`, naming an address once whatever its
+    case, since a removal finds its subject in any case. Once the person's account is
+    released, a removal of one spelling no longer reaches what another holds."""
+    first: dict[str, str] = {}
+    for name in names:
+        first.setdefault(name.lower(), name)
+    each = "each of " if len(first) > 1 else ""
+    return f"{_AGAIN} for {each}" + ", ".join(map(quoted_name, first.values()))
 
 
 async def _erase_own(org: str, own: list[str], actor: str, again: str) -> str:
     """Erase the person's own namespaces `own` in one erasure: its id, once it completed
-    (`_completed`, whose 503 ends with `again`)."""
-    erased = await namespace_purge.erase_namespaces(
-        org, own, requester=actor, external=True, answers_its_id=True
-    )
+    (`_completed`). A failure before the erasure answered answers 503 ending with `again`,
+    and a refusal, such as its authorization's 403, as it is."""
+    try:
+        erased = await namespace_purge.erase_namespaces(
+            org, own, requester=actor, external=True, answers_its_id=True
+        )
+    except Exception as e:  # re-raised as 503 naming the removal that finishes it
+        if isinstance(e, LoomServerError) and e.status_code < 500:
+            raise
+        log.exception("person.remove: the erasure in org %s failed", log_value(org))
+        # The dashboard shows this message as it is, so it names no wire field.
+        raise BackendUnavailableError(
+            f"the erasure of {', '.join(map(quoted_name, own))} failed before it answered, "
+            f"so the release after it did not run: {again}"
+        ) from e
     return _completed(erased.erasure_id, erased.status, again)
 
 
@@ -382,16 +398,17 @@ async def _refuse_unread(org: str, namespaces: list[str], again: str) -> None:
         return
     gate = authz.CachedGate(auth, org)
     for ns in namespaces:
+        unread = f"whether this caller reads {quoted_name(ns)} could not be read; {again}"
         try:
             shown = await org_wide_read_shows(gate, ns)
         except ClassificationUnavailable as e:
             raise BackendUnavailableError(
                 f"the repository registry could not be read; {again}", operation="code_repos"
             ) from e
+        except BackendUnavailableError as e:  # a grant map or the label state
+            raise BackendUnavailableError(unread) from e
         if shown is None:
-            raise BackendUnavailableError(
-                f"whether this caller reads {quoted_name(ns)} could not be read; {again}"
-            )
+            raise BackendUnavailableError(unread)
         if not shown:
             raise AuthInsufficientError(
                 f"the person's own namespace {quoted_name(ns)} is restricted: grant yourself "

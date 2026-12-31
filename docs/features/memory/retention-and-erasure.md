@@ -767,15 +767,16 @@ order:
    granted one while the call ran. An own namespace this read finds is erased under one more
    erasure id, released and followed by one more revocation, as in steps 4 to 6, and a
    shared one is listed in `shared_owned`. When step 5 released the person's account, that
-   release untied their email from them, so a 503 or a 403 (below) from this step on names a
-   removal to send again for each spelling. Other replicas apply step 6's revocation at
-   their next successful refresh, normally within `jwt_revocation_cache_ttl_seconds` (30 s
-   by default) and at most `jwt_revocation_max_stale_seconds` (600 s by default) while their
-   refreshes fail, so until then a token from before it can still make a namespace there
-   after this read: a repeat of the removal sent after that refresh finds it, sent for each
-   spelling the answer lists in `subjects` when step 5 released the account. A sign-in after
-   this step is a new arrival: a repeat of the removal finds the person by what that token
-   made, and deprovisioning them at the identity provider stops it.
+   release untied their email from them, so each 503 from this step on, and the 403 of a
+   restricted namespace (below), names a removal to send again for each spelling. Other
+   replicas apply step 6's revocation at their next successful refresh, normally within
+   `jwt_revocation_cache_ttl_seconds` (30 s by default) and at most
+   `jwt_revocation_max_stale_seconds` (600 s by default) while their refreshes fail, so
+   until then a token from before it can still make a namespace there after this read: a
+   repeat of the removal sent after that refresh finds it, sent for each spelling the answer
+   lists in `subjects` when step 5 released the account. A sign-in after this step is a new
+   arrival: a repeat of the removal finds the person by what that token made, and
+   deprovisioning them at the identity provider stops it.
 
 The erasures run before the release: the release clears the owner that finds the person's
 own namespaces and the address that ties their spellings, which a retry and a resumed
