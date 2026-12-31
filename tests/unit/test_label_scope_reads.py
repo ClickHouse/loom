@@ -497,6 +497,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.retrieval.side_legs:_pool_page",
             "server.memory.app.retrieval.side_legs:at_cut",
             "server.memory.app.retrieval.side_legs:at_keys",
+            "server.memory.app.search.evidence_support:_support_sql",
             "server.memory.app.search.named_memories:links_of",
             "server.memory.app.search.named_memories:memories_sql",
             "server.memory.app.search.payload:_source_links_sql",
