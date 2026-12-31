@@ -31646,7 +31646,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       digest to compare. `tests/unit/test_decision_digest.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1202. **A write held as a draft over a document its writer is not served is decided as at
+1205. **A write held as a draft over a document its writer is not served is decided as at
       an address that holds nothing and removes a live one before the draft is written**
       (no migration, no setting, no stored form, no wire field;
       `writes._draft_under_claim`, `writes._refuse_draft_held`,
