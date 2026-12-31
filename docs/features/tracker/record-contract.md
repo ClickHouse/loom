@@ -491,13 +491,22 @@ minimum.
 | `component_risk_snapshot`                    | `computed_at`, `component`                                                                                                                                                                             |
 | `release_items`                              | `release_version`, `issue_number`                                                                                                                                                                      |
 | `release_health_snapshot`                    | `computed_at`, `release_version`                                                                                                                                                                       |
-| `version_history`, `version_history_private` | `commit_sha`, `version`                                                                                                                                                                                |
+| `version_history`, `version_history_private` | `repo`, `commit_sha`, `version`                                                                                                                                                                        |
 | `checks`                                     | `check_name`, `test_name`                                                                                                                                                                              |
 | `cloud_instances`                            | `instance_id`                                                                                                                                                                                          |
 | `rel_instance_mentions`                      | `from_id`, `instance_id`                                                                                                                                                                               |
 | `slack_incidents`                            | `incident_id`                                                                                                                                                                                          |
 | `qa_bugs`                                    | `source_id`, `title`, `source`, `created_at`                                                                                                                                                           |
 | `item_aliases`                               | `source_id`, `earlier_source_id`, `moved_at`: one row per earlier `source_id` of a moved item ([item ids](#item-ids))                                                                                  |
+
+For [build history](../code-index/history-and-prs.md#first-build), expose `repo` as a
+string in the same `Org/repo` spelling as the namespace's `repos` list. A source that
+holds runs of just one repository can project a constant in its view or use
+`"repo": {"lit": "acme/widgets"}` in the table's column mapping. A shared table must
+identify the repository on each row. Keep only public runs in `version_history`.
+Add `repo` to a saved mapping or a Loom `store_spec` only after every replica supports
+it. Remove that entry before rolling back to a build that rejects it. See
+[tracker build history during upgrades](../../operations/upgrades.md#tracker-build-history).
 
 `core_incidents`, `support_cases`, `slack_threads`, `slack_incidents` and the instance
 table are read only through a restricted namespace. `qa_bugs` is one view of

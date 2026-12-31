@@ -17,12 +17,15 @@ the flip of a move whose drop was claimed, while its namespace serves from the s
 shard's run ends each flipped move off the shard, whose source copy it does not keep
 (`content_moves.end_from`), and so does a set-back that finds such a run of the move's
 source unfinished; where the drop was not claimed, the target holds the only live copy of
-what the move copied (`_sole_copies`). A run of one org on the target whose backup started
-before the flip keeps such a namespace's rows there. A whole shard's run names it in its
-report and brings back only what its backup and the logs hold of it: rows that only the
-source's backup holds stay lost, as the source's whole restore deleted them. A run on a
-source whose backup started before a set-back there ended replays the namespace from the
-flip (`_since`).
+what the move copied (`_sole_copies`). A whole shard's run points each move onto it whose
+drop was claimed at the shard it restored into (`content_moves.retarget`). A run of one org
+on the target whose backup started before the flip keeps such a namespace's rows there. A
+whole shard's run names it in its report and brings back only what its backup and the logs
+hold of it: rows that only the source's backup holds stay lost, as the source's whole
+restore deleted them. A run on a source whose backup started before a set-back there ended
+replays the namespace from the flip (`_since`). One org's run does not start while a split
+of its namespaces off the shard waits for its drop's claim (`content_moves.check_no_split`):
+it would bring the moved buckets back from the backup in place of the copy a set-back needs.
 
 1. Every namespace it restores is set `restoring`, which reads leave out and name in
    `coverage`, and every writer lease of theirs is handed to the run, or taken after the
@@ -233,6 +236,8 @@ async def plan(
         name, started = await _backup_of(shard, backup)
         async with pg.connection() as conn:
             await content_moves.check_backup(conn, shard_id, org, name, started)
+            if org:
+                await content_moves.check_no_split(conn, shard_id, org)
     else:
         name, started = run.backup, run.backup_started_at
     moved = [m for m in await content_moves.flipped_onto(shard_id) if not org or m.org == org]
@@ -466,9 +471,11 @@ async def _since(run: Run, entry: Entry, lost: int) -> datetime:
     logs from: an hour before the run's backup started, or, if earlier, an hour before the
     flip of a move off `lost` that was set back and that ended after that point or has not
     ended yet (`content_moves.set_back_flip`). Such a backup can hold the source copy as the
-    flip left it, without what was written on the move's target since."""
+    flip left it, without what was written on the move's target since. A split that has only
+    flipped was not set back: the backup holds its kept buckets as written."""
     since = run.backup_started_at - LOG_MARGIN
-    flipped = await content_moves.set_back_flip(lost, entry.org, entry.ns_id, since)
+    placed = entry.shard_ids()
+    flipped = await content_moves.set_back_flip(lost, entry.org, entry.ns_id, since, placed)
     return since if flipped is None else min(since, flipped - LOG_MARGIN)
 
 
@@ -509,34 +516,73 @@ async def _replay(
     return out
 
 
+@dataclass
+class Logged:
+    """What a move's replay of the postings found: the rows it inserted, and the versions
+    whose logged heads moved them to another group or made them live again
+    (`content_replay.recoded`), judged against every head the shard then holds of their
+    documents."""
+
+    postings: int = 0
+    recoded: set[tuple[bytes, int]] = field(default_factory=set)
+
+
 async def replay_postings(
     c: ch.ContentShardClient,
     entry: Entry,
     since: datetime,
     before_page: Callable[[], Awaitable[None]],
-) -> int:
-    """Insert the `postings` rows `entry`'s writer buckets logged since `since` that the
-    shard behind `c` lacks, a page of `content_restore_page_bytes` of logged payload at a
-    time, `before_page` awaited ahead of each page's inserts: a move's copy of the
-    postings written after its whole copy of them (`content_move`). The rows inserted."""
+    buckets: Collection[int],
+    *,
+    recode: bool = False,
+) -> Logged:
+    """Insert the `postings` rows of the documents in `entry`'s writer `buckets` that those
+    buckets logged since `since` and the shard behind `c` lacks, a page of
+    `content_restore_page_bytes` of logged payload at a time, `before_page` awaited ahead
+    of each page's inserts: a move's copy of the postings written after its whole copy of
+    them (`content_move`). With `recode`, the versions the logged heads `recoded` too,
+    which a split codes again on its target: a whole move copies its code rows."""
     cell = ch.get_client()
     cap = settings.content_restore_page_bytes
-    inserted = 0
-    for bucket in range(entry.writer_buckets):
+    out = Logged()
+
+    async def insert(page: Sequence[content_replay.Batch]) -> None:
+        await before_page()
+        out.postings += await _insert_missing(c, entry, page, ("postings",))
+        if recode:
+            out.recoded |= await _recoded(c, entry, page)
+
+    for bucket in buckets:
         page: list[content_replay.Batch] = []
         filled = 0
         logged = _logged(cell, entry, bucket, since, settings.content_restore_page_rows, cap)
         async for batch in logged:
+            batch = _in_buckets(batch, entry.writer_buckets, buckets)
             page.append(batch)
             filled += batch.size
             if filled >= cap:
-                await before_page()
-                inserted += await _insert_missing(c, entry, page, ("postings",))
+                await insert(page)
                 page, filled = [], 0
         if page:
-            await before_page()
-            inserted += await _insert_missing(c, entry, page, ("postings",))
-    return inserted
+            await insert(page)
+    return out
+
+
+def _in_buckets(
+    batch: content_replay.Batch, writer_buckets: int, buckets: Collection[int]
+) -> content_replay.Batch:
+    """`batch`'s postings and heads of the documents in `buckets` of `writer_buckets`
+    alone. A bucket's log from before a change of bucket count holds documents of other
+    buckets now, which a move's target does not take."""
+
+    def kept(row: Mapping[str, Any]) -> bool:
+        key = row["doc_key8"].to_bytes(8, "big") if "doc_key8" in row else bytes(row["doc_key"])
+        return content_directory.doc_bucket(key, writer_buckets) in buckets
+
+    rows = {
+        name: [r for r in batch.rows.get(name, ()) if kept(r)] for name in ("postings", "heads")
+    }
+    return dataclasses.replace(batch, rows=rows)
 
 
 async def _insert_page(
@@ -550,12 +596,22 @@ async def _insert_page(
     out.rows += await _insert_missing(c, entry, page)
     out.batches += len(page)
     out.unknown += sum(not b.recorded for b in page)
+    out.recoded |= await _recoded(c, entry, page)
+
+
+async def _recoded(
+    c: ch.ContentShardClient, entry: Entry, page: Sequence[content_replay.Batch]
+) -> set[tuple[bytes, int]]:
+    """The versions the heads of `page` moved to another group or made live again
+    (`content_replay.recoded`), judged against every head the shard holds of their
+    documents."""
     docs = {
         bytes(r["doc_key"]) for b in page for r in b.rows.get("heads", ()) if r["state"] == "live"
     }
-    if docs:
-        heads = await shard_writes.head_rows_of(c, entry.org_id, entry.ns_id, sorted(docs))
-        out.recoded |= content_replay.recoded(page, heads)
+    if not docs:
+        return set()
+    heads = await shard_writes.head_rows_of(c, entry.org_id, entry.ns_id, sorted(docs))
+    return content_replay.recoded(page, heads)
 
 
 async def _end_erased(
@@ -595,11 +651,15 @@ async def _next_epochs(c: ch.ContentShardClient, entry: Entry, replayed: _Replay
 
 
 async def _code_again(
-    c: ch.ContentShardClient, entry: Entry, again: Mapping[tuple[bytes, int], bytes]
+    c: ch.ContentShardClient,
+    entry: Entry,
+    again: Mapping[tuple[bytes, int], bytes],
+    *,
+    before_insert: Callable[[], Awaitable[None]] | None = None,
 ) -> int:
     """Code each version of `again` from its stored vectors under the group it names, in
-    its writer bucket's index for that group, as the writer codes a narrowing. The rows
-    inserted."""
+    its writer bucket's index for that group, as the writer codes a narrowing, awaiting
+    `before_insert` ahead of each insert. The rows inserted."""
     by_bucket: dict[int, dict[tuple[bytes, int], bytes]] = defaultdict(dict)
     for version, group in again.items():
         by_bucket[content_directory.doc_bucket(version[0], entry.writer_buckets)][version] = group
@@ -616,9 +676,29 @@ async def _code_again(
             c, entry.org_id, entry.ns_id, entry.models, interned, groups.keys(), groups
         )
         rows = await content_vectors.code_rows(lists, c, entry.org_id, entry.ns_id, coded)
+        if before_insert is not None:
+            await before_insert()
         await shard_writes.insert(c, "vector_codes", rows)
         inserted += len(rows)
     return inserted
+
+
+async def code_recoded(
+    c: ch.ContentShardClient,
+    entry: Entry,
+    recoded: Collection[tuple[bytes, int]],
+    *,
+    before_insert: Callable[[], Awaitable[None]] | None = None,
+) -> int:
+    """Code each version of `recoded` whose newest head is still live again under the group
+    it names (`content_replay.coded_again`), awaiting `before_insert` ahead of each insert.
+    The rows inserted."""
+    if not recoded:
+        return 0
+    docs = sorted({doc for doc, _ in recoded})
+    heads = await shard_writes.head_rows_of(c, entry.org_id, entry.ns_id, docs)
+    again = content_replay.coded_again(recoded, heads)
+    return await _code_again(c, entry, again, before_insert=before_insert)
 
 
 async def spaces_whole(
@@ -629,10 +709,7 @@ async def spaces_whole(
     live coded again under the group it names, every vector left without a code row coded
     (`vector_training.cover`), and every bitmap row rebuilt with its count of code rows."""
     await vector_training.keep_complete(c, entry)
-    if recoded:
-        docs = sorted({doc for doc, _ in recoded})
-        heads = await shard_writes.head_rows_of(c, entry.org_id, entry.ns_id, docs)
-        await _code_again(c, entry, content_replay.coded_again(recoded, heads))
+    await code_recoded(c, entry, recoded)
     await vector_training.cover(c, entry)
     indexes = await store.group_indexes(c, entry.org_id, entry.ns_id)
     await vector_codes.rebuild_bitmaps(c, entry.org_id, entry.ns_id, indexes)
@@ -758,15 +835,17 @@ async def set_back(shard_id: int, org: str = "") -> int:
     logs its writer buckets wrote since an hour before the flip replayed there, and its
     derived rows made whole, as a restore brings a namespace back (`_bring_back`); its rows
     on the shard turn `dropping` where its service answers, and its move ends `reverted`,
-    so a move started again copies it afresh. A namespace whose drop the move's run
-    claimed is left to the restore: its backup started after the flip
-    (`content_moves.check_backup`), so it holds the namespace. Where a whole restore of the
-    source is unfinished before the set-back reads the source, the move ends `source_lost`
-    instead, as that restore keeps no copy of a namespace the directory places elsewhere,
-    and the run keeps the namespace on the shard (`_sole_copies`); nothing is read from the
-    source then, whose service may be gone. Once the set-back started, ShardRefused while
-    the source shard is not `active`, or once a whole restore of it wrote its run row
-    (`content_directory.check_set_back`). The namespaces set back."""
+    so a move started again copies it afresh. A split's source copy is the source shard's
+    `active` one, which serves the buckets the split left there, and its moved buckets join
+    them again. A namespace whose drop the move's run claimed is left to the restore: its
+    backup started after the flip (`content_moves.check_backup`), so it holds the
+    namespace. Where a whole restore of the source is unfinished before the set-back reads
+    the source, the move ends `source_lost` instead, as that restore keeps no copy of a
+    namespace the directory places elsewhere, and the run keeps the namespace on the shard
+    (`_sole_copies`); nothing is read from the source then, whose service may be gone. Once
+    the set-back started, ShardRefused while the source shard is not `active`, or once a
+    whole restore of it wrote its run row (`content_directory.check_set_back`). The
+    namespaces set back."""
     done = 0
     for move in await content_moves.flipped_onto(shard_id):
         if (not org or move.org == org) and await _set_back(move):
@@ -811,6 +890,8 @@ async def _set_back(move: content_moves.Move) -> bool:
             return False
     c = await content_directory.writer_client(source)
     placed = (await content_placement.rows(c, entry.org_id, [entry.ns_id])).get(entry.ns_id)
+    # A split's source serves the buckets it kept `active`, as a whole move's does where
+    # the flip's `draining` row did not land.
     if placed is None or placed.state in ("dropping", "dropped"):
         return False
     async with content_directory.writing() as w:
@@ -831,10 +912,11 @@ async def _set_back(move: content_moves.Move) -> bool:
     leases = _Leases()
     try:
         await leases.take([started])
-        # `active` where the flip's `draining` row did not land, `restoring` where an
-        # earlier attempt fenced it, and `active` two generations up where one placed it
-        # back and failed before the directory did: a fence one up lands below that row and
-        # changes nothing, as a head insert is guarded at the directory's generation.
+        # `active` where the flip's `draining` row did not land, or a split's source;
+        # `restoring` where an earlier attempt fenced it; and `active` two generations up
+        # where one placed it back and failed before the directory did: a fence one up lands
+        # below that row and changes nothing, as a head insert is guarded at the
+        # directory's generation.
         if placed.state != "restoring":
             await _fence(c, [started])
         report = Report(str(move.move_id), move.target, source)
@@ -926,6 +1008,8 @@ async def restore_shard(
         await content_directory.set_shard_state(w, shard_id, content_directory.REPLACED)
         # The restore kept no source copy of a move off the shard: those moves end.
         await content_moves.end_from(w.conn, shard_id)
+        # A move onto the shard whose drop was claimed drops its source copy from here on.
+        await content_moves.retarget(w.conn, shard_id, run.target)
     report.left_over = await _drop_lost(lost)
     await store.finish(run, "done")
     report.target = run.target
@@ -1170,6 +1254,7 @@ async def _restore_database(
     }
     await org_lists.after_shard_restore({e.org_id: e.org for e in entries} | here)
     report.dropped = await _keep_placed(c, lost.shard, placed, kept)
+    await _drop_unowned(c, lost.shard, entries)
     # A backup taken while a move copied onto the lost shard holds rows of the namespace
     # and no `placement` row of it, whatever became of the move and its org since: the rows
     # of every id no `placement` row names go too, unless the namespace serves from here.
@@ -1217,6 +1302,33 @@ async def _keep_placed(
     if elsewhere:
         await content_masking.finish_drops(c, lost, elsewhere, cell_rows=False)
     return len(dropping)
+
+
+async def _drop_unowned(c: ch.ContentShardClient, shard: int, entries: Sequence[Entry]) -> None:
+    """Delete from the restored copy behind `c` the rows of each of `entries` spread over
+    shards whose writer buckets another shard holds, originals first, as a split's drop
+    deletes them (`content_moves.drop_blobs`, `drop_buckets`): a backup taken before a
+    split's drop holds the moved buckets' rows, which no read serves and no later erasure of
+    them reaches here. The run holds every lease of the namespace, so every original on the
+    copy was inserted before the copy's clock it reads first. One org's run does not start
+    while a split off the shard may still be set back on it
+    (`content_moves.check_no_split`)."""
+    spread = [e for e in entries if any(r.shard != shard for r in e.shards)]
+    if not spread:
+        return
+    before = await content_moves.now(c)
+    tables = await content_moves.tables(c, c, content_masking.DROPPED_TABLES)
+    for e in spread:
+        for r in e.shards:
+            if r.shard == shard:
+                continue
+            buckets = content_moves.Buckets(
+                *content_directory.bucket_keys(r.first, r.last, e.writer_buckets)
+            )
+            await content_moves.drop_blobs(c, e.org_id, e.ns_id, buckets, before)
+            await content_moves.drop_buckets(
+                c, tables, e.org_id, e.ns_id, buckets, content_masking.PATCHED_TABLES
+            )
 
 
 # -- one org ------------------------------------------------------------------------------
@@ -1276,6 +1388,7 @@ async def restore_org(shard_id: int, org: str, *, backup: str = "") -> Report:
             copied = [e for e in entries if e.ns_id not in sole]
             if copied:
                 await _copy_back(c, shard, run, copied)
+                await _drop_unowned(c, shard_id, copied)
                 await org_lists.after_shard_restore({e.org_id: e.org for e in copied})
             run = await store.finish(run, "restored")
         await _bring_back_all(c, run, entries, leases, report, lost=shard_id, into=shard_id)
@@ -1316,8 +1429,10 @@ async def _copy_back(
 
 
 __all__ = [
+    "Logged",
     "Report",
     "ShardRefused",
+    "code_recoded",
     "count_unembedded",
     "plan",
     "register_warehouse",

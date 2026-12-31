@@ -598,24 +598,28 @@ async def test_the_person_turn_report_against_a_live_server(
         assert row == (True, example.AGENTS["curator"], "rejected"), agent
 
 
-async def test_a_resolution_names_a_revision_newer_than_the_reported_one(first: Setup) -> None:
+async def test_a_resolution_names_a_revision_newer_than_the_reported_one(
+    control_plane_url: str, tmp_path: Path
+) -> None:
     """What `knowledge.reports.update` checks for `resolve`, on a row of its own: the
     reason the example reads while the row is unchanged, and that a row that was never
     promoted needs no shared copy, so its newer revision resolves the report."""
+    # The guide's shared org must keep exactly the report its run filed.
+    own = Setup(control_plane_url, tmp_path / "resolution.json")
     key = "note/a-reported-note"
     row = {"agent": "-", "memory_key": key}
-    await first.call("reviewer", "memory.set", **row, value={"note": "The first text."})
-    read = await first.call("reporter", "memory.get", **row)
+    await own.call("reviewer", "memory.set", **row, value={"note": "The first text."})
+    read = await own.call("reporter", "memory.get", **row)
     reported = read["version_text"]
     filing = {"kind": "incorrect", "target_kind": "memory", "target_key": key}
     filing.update(target_version=reported, target_sha256=read["content_sha256"])
-    filed = await first.call(
+    filed = await own.call(
         "reporter", "knowledge.reports.submit", agent="-", problem="The note is wrong.", **filing
     )
     resolve = {"report_id": filed["report_id"], "action": "resolve"}
 
     async def refusal(revision: str) -> tuple[str, str]:
-        got = await first.send(
+        got = await own.send(
             "reviewer", "knowledge.reports.update", **resolve, resolution_revision=revision
         )
         assert got.status_code == 422, got.text
@@ -625,17 +629,17 @@ async def test_a_resolution_names_a_revision_newer_than_the_reported_one(first: 
 
     said = f"the target has no revision newer than reported revision {reported}"
     assert await refusal(reported) == ("not_newer", said)
-    unchanged = await first.call("reviewer", "knowledge.reports.get", report_id=filed["report_id"])
+    unchanged = await own.call("reviewer", "knowledge.reports.get", report_id=filed["report_id"])
     assert (unchanged["report"]["state"], unchanged["report"]["version"]) == ("open", 1)
 
     # A writer's edit of a row that has no shared copy is the revision readers are
     # served: a resolution must name it, and one that does is accepted.
-    await first.call("curator", "memory.set", **row, value={"note": "The second text."})
-    edited = (await first.call("reviewer", "memory.get", **row))["version_text"]
+    await own.call("curator", "memory.set", **row, value={"note": "The second text."})
+    edited = (await own.call("reviewer", "memory.get", **row))["version_text"]
     assert int(edited) > int(reported)
     said = f"readers are served revision {edited}, not {reported}"
     assert await refusal(reported) == ("not_served_revision", said)
-    done = await first.call(
+    done = await own.call(
         "reviewer", "knowledge.reports.update", **resolve, resolution_revision=edited
     )
     assert (done["state"], done["version"]) == ("resolved", 2)

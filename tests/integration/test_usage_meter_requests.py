@@ -104,6 +104,7 @@ def _in_progress(org: str, client_key: str, send: Any) -> Any:
                 pinned_user="",
                 acting_parties={},
                 filed_under=org,
+                filed_as="test-suite",
             ).key
             claim = await leases.take(f"idem:{key}", ttl_s=60, ch=ch, expect_free=True)
             assert claim is not None

@@ -876,6 +876,11 @@ head, and stays open while each name holds one, and it is filed, shown and decid
 newest shared head its caller reads, which the request notes. A person's kept version,
 which keeps the memory's id beside the shared one
 ([kept versions](#kept-versions-and-sharing)), is left out of each.
+The rows at a kind's keys (`reads.kind_heads`) read the heads of the namespace and of each
+shadow the request reads under the Postgres authority too, under the condition their
+ClickHouse statement takes, rendered on `loom.memory` with no version a publication
+request lets in (`pg_memory.readable_key_heads`), so a key's kept version and its shared
+one are two of them under either authority.
 `live_heads` judges the heads of the namespaces it is given under their scope: in the
 `WHERE` of the Postgres heads, and with `admits` after ClickHouse resolves each key's head
 in the namespaces `key_sql` names. Read for every namespace, as an id's holders are, it
@@ -1661,7 +1666,8 @@ The other labelled tables follow the same placement:
   caller reads tombstones every author's live row of the old edge, not only the caller's
   (`upstream_settle._repoint`), under a label state read whole too; `memory.move` makes the
   opposite choice and keeps an edge while a row at the old key rests on it, one its caller
-  cannot read included (`move._old_key_held`). Each name's line of a row is ended under its
+  cannot read included (`move._old_key_held`).
+- Each name's line of a row is ended under its
   own name alone (`upstream.standing_lines`): a version there that no read serves, a delete
   or a status such as a same-key supersession's or a move's, is judged where it lands in
   the row's versions. One that lands while the row's newest version under the other name is
@@ -5489,19 +5495,22 @@ tombstoned one included.
   logged and answered as if they had not matched. Their tombstones run uncounted in the
   request (`ch.uncounted_in_request`), and no audit row of the request takes their labels
   (`audit_label.unnoted`), so the call's ledger row keeps its arguments and its
-  idempotency row reads as for a sweep without them. The match query reads their bytes, so
+  idempotency row reads as for a sweep without them. The match reads their bytes, so
   every sweep holds its store figures back (`request_work.withhold_store_parts`): neither
   its `Server-Timing` nor its ledger row carries a statement count, rows or bytes read.
-  Its governance removal record names the pattern alone, and a sweep writes it whatever it
-  matched, on either authority, so whether a record exists says nothing of such matches
-  either. Two channels can still tell. The response time, with the ledger row's timings
-  (`latency_ms` and the stage timings), grows with their tombstones, far more than for
-  `memory.delete_version`: one call tombstones up to 5,000 of them and, under the Postgres
-  authority, every such parked head, each part of 500 a protection read, a head read and
-  an insert. The match query's CPU, which grows with the matches it sorts and returns, is
-  the request's, and `cost.summary` joins it to the request by its id. Under the Postgres
-  authority the sweep's parked heads are read under the namespace and its shadow too, with
-  the label columns they are judged by.
+  Under the Postgres authority the match reads every live head of the scope, the
+  namespace's and its shadow's, or every namespace of the org, with the label columns
+  each is judged by, in statements that run uncounted in the request too, since how many
+  it takes grows with the heads the caller cannot read. Its governance removal record
+  names the pattern alone, and a sweep writes it whatever it matched, on either
+  authority, so whether a record exists says nothing of such matches either. Two channels
+  can still tell. The response time, with the ledger row's timings (`latency_ms` and the
+  stage timings), grows with their tombstones, far more than for `memory.delete_version`:
+  one call tombstones up to 5,000 of them, each part of 500 a protection read, a head
+  read and an insert, and under the Postgres authority it grows with every head of the
+  scope its match reads. On ClickHouse the match query's CPU, which grows with the
+  matches it sorts and returns, is the request's, and `cost.summary` joins it to the
+  request by its id.
 - **Documents.** A source address is one document across a target and its shadow
   (`source_claims.document_pair`). `knowledge.get` serves the newest document the request
   admits under either name; with `include_superseded` it serves a deleted one only when
@@ -5583,12 +5592,22 @@ tombstoned one included.
   labelled write is, and an empty `replaces` there changes nothing.
   `knowledge.dedup_resolve` retires the served document under the name it is stored under,
   leaves a live document the caller is not served as it is, and judges a deleted one the
-  caller is not served as none. A head that a writer taking no claim stored at the address
-  since the call read it is answered as none, as a deleted one is, when the caller is not
-  served it: in the conflict of a guarded `knowledge.delete` or `knowledge.bulk_add` entry
-  refused at commit, in a re-delete's answer when the address was written again meanwhile,
-  and when a delete's read of the head under the claim finds it, where the delete, guarded
-  or not, leaves that head and runs as for a deleted one. A list reads the parse records
+  caller is not served as none. `knowledge.restore` reads the newest row at the address
+  under the target, whatever label columns it carries, and judges it by the request's label
+  scope of the target before any answer names it, and again under the claim: a document
+  that carries a removal entry its caller does not hold, or, while the removals are unread,
+  any entry whose holder it does not hold, answers as an empty address and takes nothing
+  from the hidden row: `not_found`, or `purged` with the cause, time and `doc_id` of the
+  address's newest privacy record, which holds no label. It is never restored. The read's
+  bytes, and under the Postgres authority the statements its head takes, would tell such a
+  row from none, so the request holds its store figures back where the org may hold a
+  labelled row (`request_work.withhold_store_parts_in`), decided before the read. A head
+  that a writer taking no claim stored at the address since the call read it is answered as
+  none, as a deleted one is, when the caller is not served it: in the conflict of a guarded
+  `knowledge.delete` or `knowledge.bulk_add` entry refused at commit, in a re-delete's
+  answer when the address was written again meanwhile, and when a delete's read of the head
+  under the claim finds it, where the delete, guarded or not, leaves that head and runs as
+  for a deleted one. A list reads the parse records
   and open marks of its documents, which hold no label column, under
   `label_scope.read_names`, keeps a mark only when the condition admits its document, and
   a shadow's open mark only when it also admits the mark's episode
@@ -5665,7 +5684,8 @@ tombstoned one included.
   beside the other name's would leave the address two current documents. A removal is
   not undone, though: a write over hidden documents under both names whose second removal
   is refused (a hold placed since, holds the store cannot read, a head moved there), or
-  whose row then fails to store, leaves the first removed. A legal hold that covers the
+  whose row then fails to store, leaves the first removed.
+- A legal hold that covers the
   hidden document, by its address or its source tags, refuses the write 422
   `row_key_held`. So does a hold on a source tag the write drops from a head under the
   name it lands in that the caller is not served, live or deleted, and a hidden kept

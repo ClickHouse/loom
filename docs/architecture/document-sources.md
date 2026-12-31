@@ -3913,7 +3913,8 @@ list that names it do, and no caller is an administrator of a mirrored source (e
 3), whose private channels are hidden. A request narrowed to an audience has no
 administrator: an update answers a chat source's channels and items as a list does, as to
 a reader who is no administrator, a confirmation names in `confirmed` and
-`proposed_channels` the channels that view shows, and its audit row names no other channel
+`proposed_channels` the channels that view shows, its audit row names no other channel,
+and a refusal of the update names a channel only by the id the call sent
 ([reading for an audience](sharing.md#reading-for-an-audience)). An agent that calls these
 ops through `loom_op` gets the answer the same caller gets over HTTP: the handlers apply
 the view, and the transport adds and removes nothing.
@@ -5875,7 +5876,8 @@ An update changes `backfill_days` with no new `read_from`, so every channel's fl
 by the difference. A wider window changes the notice and needs `members_notified`, as an
 added channel does; without it the call answers the notice and every kept readable
 channel, the followed ones read included, with the probed ones in `detail.channels`, and
-writes nothing. A changed window writes the row's config and the state's `slack_config`
+writes nothing; on a request narrowed to an audience `detail.channels` holds the ids the
+call sent alone. A changed window writes the row's config and the state's `slack_config`
 copy. One that moves a channel's floor down, a followed one's included (`_deepens`: a
 wider window, unless a retention no longer than the held window keeps every floor at its
 cut-off) also writes a full sync request, so every channel's next walk lists down to the
