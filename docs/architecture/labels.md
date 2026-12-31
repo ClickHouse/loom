@@ -5445,13 +5445,13 @@ tombstoned one included.
   its row, the statements the request counts are those of a write at an address that
   holds nothing, but for the confirm reads the Postgres authority sends for a head in its
   state. In an org that may hold a labelled row, the `Server-Timing` of every
-  `knowledge.upsert` and `knowledge.bulk_add` carries no store part, decided by the org
-  alone (`request_work.withhold_store_parts_in`): the bytes their reads read follow the
-  documents at the address, read before any refusal. Their ledger rows carry none of the
-  statement figures either; an operator finds those statements in `system.query_log` by
-  the request id. `cost.summary` still counts the compute of their counted statements,
-  which it joins by request id (`insights.store.usage_measures`), so that compute still
-  follows those documents.
+  `knowledge.add`, `knowledge.upsert` and `knowledge.bulk_add` carries no store part,
+  decided by the org alone (`request_work.withhold_store_parts_in`): the bytes their
+  reads read follow the documents at the address, read before any refusal. Their ledger
+  rows carry none of the statement figures either; an operator finds those statements in
+  `system.query_log` by the request id. `cost.summary` still counts the compute of their
+  counted statements, which it joins by request id (`insights.store.usage_measures`), so
+  that compute still follows those documents.
   A `knowledge.bulk_add` entry written by the batch path is written over a head under the
   target it is not served as a single write is, from one split of every entry's head, and
   its conflict, `unchanged` under `replace`, refusal and inherited columns name no such

@@ -80,8 +80,8 @@ A write that would drop a held document's `source:<name>` tag (`knowledge.add`,
 `knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`, `knowledge.ingest`,
 and a `knowledge.move` whose copy replaces a deleted document at its destination) is
 refused like a delete, since the hold would stop covering it. Each checks before it
-claims the source and again under the claim. A `knowledge.upsert`, or a
-`knowledge.bulk_add` entry written alone, checks a document its caller isn't served
+claims the source and again under the claim. A `knowledge.add`, a `knowledge.upsert`,
+or a `knowledge.bulk_add` entry written alone checks a document its caller isn't served
 against the target's holds, which it reads before it claims the address whatever the
 address holds, and reads again under the claim once it reaches its commit
 ([one current version per key](labels.md#one-current-version-per-key)). Such a write that

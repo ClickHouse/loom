@@ -859,13 +859,14 @@ async def _target_holds(org: str, target: str) -> HeldSet:
     Every labelled write reads it before it decides over the documents at its address,
     whatever they are, so what a hold on a document the caller is not served decides is
     decided from this set, after the statements a write at an empty address sends
-    (`_labelled`, `_holds_kept`, `_other_name_held`): knowledge.upsert reads it beside the
-    documents at its address, and knowledge.bulk_add before its entries written alone run
-    side by side, so the call reads it once, its batch reading the same set when its scope
-    may hide a head (`_Bulk.hides_heads`). A write that reaches its commit reads the holds
-    again under the claim (`_holds_under_claim`). 503 HOLDS_UNREADABLE, worded as the
-    write's own hold check, when the holds cannot be read, more active holds than this
-    build takes included: every labelled write answers it then."""
+    (`_labelled`, `_holds_kept`, `_other_name_held`): knowledge.add reads it once its
+    label scope is built, knowledge.upsert beside the documents at its address, and
+    knowledge.bulk_add before its entries written alone run side by side, so the call
+    reads it once, its batch reading the same set when its scope may hide a head
+    (`_Bulk.hides_heads`). A write that reaches its commit reads the holds again under the
+    claim (`_holds_under_claim`). 503 HOLDS_UNREADABLE, worded as the write's own hold
+    check, when the holds cannot be read, more active holds than this build takes
+    included: every labelled write answers it then."""
     known: dict[tuple[str, str], HeldSet] = request_work.memo(_TARGET_HOLDS)
     if (org, target) not in known:
         with _unread_holds_refuse():
@@ -3685,7 +3686,12 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     once before the claim whatever the address holds (`_target_holds`), as
     `knowledge.upsert` reads them over the wire: a head the request is not served is
     checked against them (`_holds_kept`), and a read sent only then would tell the caller
-    it is there."""
+    it is there. In an org that may hold a labelled row the answer carries no store part
+    in its `Server-Timing`, nor the ledger row its statement figures
+    (`request_work.withhold_store_parts_in`), decided by the org before any read or
+    refusal, as knowledge.upsert's: the reads of the address take the documents there,
+    served or not, and their rows and bytes follow them."""
+    await request_work.withhold_store_parts_in(input.org)
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     input, refused = _with_decisions(input)
     stamp = authorship(input)

@@ -30213,11 +30213,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the text; moved then, the value is lost to the source's purge. This holds for
       every row written before the upgrade, not only while N-1 serves. N-1 reads every
       row at the address, so until it stops serving, a write it screens can still follow
-      a decision on a document its writer cannot read. Both builds read and write the
-      table, so a rollback leaves N's columns unread and needs no step, and the upgrade
-      needs no operator step. `tests/unit/test_held_decisions_scope.py`,
-      `tests/unit/test_held_label_writes.py` and `tests/unit/test_held_items.py` check
-      N's side; the mixed-version gate does not check this rule.
+      a decision on a document its writer cannot read. N's `knowledge.add`
+      (`writes.handle_knowledge_add`) decides under its caller's label scope as rule 1111
+      has a `knowledge.upsert` decide: it reads the target's legal holds once before its
+      claim and before it embeds, whatever the address holds, and again under the claim,
+      answers 503 `HOLDS_UNREADABLE` before it embeds when they cannot be read, writes
+      over a head the caller is not served as over none, which it removes under the claim
+      before its row, and in an org that may hold a labelled row answers no store part in
+      its `Server-Timing` and no statement figure in its ledger row. N-1's add decides
+      over every head as read, reads the holds only for a `source:` tag it drops and
+      answers its store figures, so while both serve, an add sent while the holds cannot
+      be read can be stored by N-1 and refused by N, and an add over a head its caller is
+      not served settles, inherits and answers over that head, and moves the request's
+      figures, on N-1 alone. Both builds read and write the table, so a rollback leaves
+      N's columns unread and needs no step, and the upgrade needs no operator step.
+      `tests/unit/test_held_decisions_scope.py`, `tests/unit/test_held_label_writes.py`,
+      `tests/unit/test_held_items.py`, `tests/unit/test_label_one_document.py`,
+      `tests/unit/test_legal_hold_refusals.py` and
+      `tests/unit/test_hidden_head_write_work.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 
