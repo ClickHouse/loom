@@ -21,10 +21,11 @@ leaves (`answer_graph`, `Room`), and retains the proof of each mirrored copy its
 serves, so access that ends before it is sent refuses it. A search with `expand` reads
 those of every hit it serves at once, at depth 1 (`expand`).
 
-The statements that read the items a read starts from (`seed_refs`), the items a
-search's hits are stored at (`_placed`) and its pages (`node_links`) count in no part of
-the request's work (`uncounted`): their rows and bytes follow rows the reader may not
-read, which the checks drop after the read.
+The statements that read the items a read starts from (`seed_refs`), the item at an
+address a read names with no check (`address_keys`), the items a search's hits are stored
+at (`_placed`) and its pages (`node_links`) count in no part of the request's work
+(`uncounted`): their rows and bytes follow rows the reader may not read, which the checks
+drop after the read.
 """
 
 from __future__ import annotations
@@ -41,9 +42,11 @@ from collections.abc import (
     Coroutine,
     Hashable,
     Iterable,
+    Iterator,
     Mapping,
     Sequence,
 )
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import Enum
@@ -55,7 +58,15 @@ from server.auth.fail_closed import noting_unverified_private
 from server.auth.fanout import namespaces_to_search
 from server.auth.gateway import is_end_user
 from server.code.domain import units
-from server.core import ch_params, cursor_envelope, cursors, label_scope, naming, request_work
+from server.core import (
+    ch_params,
+    cursor_envelope,
+    cursors,
+    label_scope,
+    naming,
+    per_item_scope,
+    request_work,
+)
 from server.core.background import bounded_gather
 from server.core.ch import (
     decision_reads,
@@ -398,17 +409,19 @@ def _keys(org: str, forms: Iterable[str]) -> dict[int, str]:
     return out
 
 
+def _own_keys(org: str, ref: SeedRef) -> dict[int, str]:
+    """The keys of `ref`'s address and of the stored forms of it, in order."""
+    return _keys(org, (ref.address, *document_addresses(ref.address), *_stored_decision(ref)))
+
+
 async def with_keys(org: str, refs: Sequence[SeedRef]) -> list[SeedRef]:
-    """`refs`, each with the keys it is linked by: those of its address and of the stored
-    forms of it, then those of the addresses its aliases name it by: the aliases it
-    asserts whose canonical address is its stored one or, for a mirrored copy, its
-    `address` without the suffix. One alias read serves every item a form field holds; an
-    item at an address no link can name keeps no key. For refs no check admitted, such as
-    the issue a closure reads the links at, whose alias read reads the aliases of whatever
-    item is stored at their address, a caller runs it uncounted (`uncounted`)."""
-    own = [
-        _keys(org, (r.address, *document_addresses(r.address), *_stored_decision(r))) for r in refs
-    ]
+    """`refs`, items a check admitted, each with the keys it is linked by: those of its
+    address and of the stored forms of it, then those of the addresses its aliases name
+    it by: the aliases it asserts whose canonical address is its stored one or, for a
+    mirrored copy, its `address` without the suffix. One alias read serves every item a
+    form field holds; an item at an address no link can name keeps no key. An address no
+    check admitted an item at takes `address_keys`."""
+    own = [_own_keys(org, r) for r in refs]
     names: dict[Address, set[str]] = {}
     for r, keys in zip(refs, own, strict=True):
         if keys:
@@ -422,6 +435,23 @@ async def with_keys(org: str, refs: Sequence[SeedRef]) -> list[SeedRef]:
         else r
         for r, keys in zip(refs, own, strict=True)
     ]
+
+
+async def address_keys(scope: LinkScope, refs: Sequence[SeedRef]) -> list[SeedRef]:
+    """`refs`, addresses a read names with no check of an item there, such as the issue a
+    closure or a bisect reads the links at, each with the keys it is linked by: those
+    `with_keys` gives the item stored at it when the reader may read that item live (a
+    head read and `visible` with `named`, as `seed_refs` checks the items a call names),
+    else those of its address and of the stored forms of it alone. So an item the reader
+    may not read, a deleted one or none adds no alias to the keys, and with them to the
+    links a read counts as the address's. The heads are read and checked uncounted in the
+    request (`uncounted`): a hidden item's head is read before the check refuses it. The
+    alias read of the items admitted counts as the request's own; with no item admitted
+    it sends no statement."""
+    _, seen = await uncounted(_named_heads(scope, {_at(r) for r in refs}))
+    admitted = [r for r in refs if _at(r) in seen]
+    held = {_at(r): r for r in await with_keys(scope.org, admitted)}
+    return [held.get(_at(r)) or replace(r, keys=tuple(_own_keys(scope.org, r))) for r in refs]
 
 
 def _at(ref: SeedRef) -> Address:
@@ -827,7 +857,8 @@ class ServedRow:
     (`request_work.note_served_row`): the namespace it is served from (a shadow's own
     name, a mirrored copy's registration), the label columns its head read selected, None
     where no head read selected them (a finding's record, a decision), which records what
-    any row of its namespace could carry, and, for a mirrored copy, where it is stored,
+    any row of its namespace could carry, and, for a mirrored copy, where it is stored, or
+    for a per-item decision, the item of its mirror it governs from (`_decision_row`),
     recorded as an item read (`request_work.note_served_item`)."""
 
     namespace: str
@@ -870,30 +901,35 @@ async def visible(
 ) -> dict[Address, Admitted | None]:
     """The head rows the reader may read, by `(namespace, source_uri)`: a live owner, a
     live end, or a deleted end in an ordinary namespace it reads. An ordinary row needs
-    the caller's reach (`link_targets.readable`) and its label scope's admission, and
-    maps to None: a derived shadow's row is reached through its target, the namespace a
-    grant names and a reply shows (the gate refuses every caller a shadow), and the label
-    scope alone judges the row itself. A mirrored copy needs the plan's check of its
-    access list, which admits nothing when the plan could not be read, and maps to its
-    admission, the proof an answer that serves the copy retains. A copy the caller did
-    not name is kept only where search and listing show it to the reader
-    (`ReadPlan.discoverable`); with `named`, the rows are items the caller names by
-    address, and a copy among them needs the read check alone, as a read by address does.
-    The plan confirms the copies kept and asks no source about another. A deleted copy is
-    never read."""
+    its label scope's admission and the caller's reach (`link_targets.readable_rows`),
+    and maps to None: a derived shadow's row is reached through its target, the namespace
+    a grant names and a reply shows (the gate refuses every caller a shadow), and the
+    label scope alone judges the row itself. The reach is asked only for the rows the
+    label scope admits, so a row it drops runs no gate check and no read of its
+    namespace's withheld copies. `link_targets.readable_rows` keeps what a check notes, a
+    platform grant's `namespace.platform_access` audit row, a check the stored answer of
+    an idempotent call records and the audience's cut, only for a namespace with a row
+    the withheld-copies read keeps, so a withheld row leaves none of them. A mirrored
+    copy needs the plan's check of its access list, which admits nothing when the plan
+    could not be read, and maps to its admission, the proof an answer that serves the
+    copy retains. A copy the caller did not name is kept only where search and listing
+    show it to the reader (`ReadPlan.discoverable`); with `named`, the rows are items the
+    caller names by address, and a copy among them needs the read check alone, as a read
+    by address does. The plan confirms the copies kept and asks no source about another.
+    A deleted copy is never read."""
     rows = [r for r in owners if _live(r)] + [
         r for r in ends if _live(r) or r["namespace"] not in scope.mirrors
     ]
-    ordinary = [r for r in rows if r["namespace"] not in scope.mirrors]
+    ordinary = [
+        r
+        for r in rows
+        if r["namespace"] not in scope.mirrors and label_scope.admits(r, scope.labels)
+    ]
     copies = [_address(r) for r in rows if r["namespace"] in scope.mirrors]
     out: dict[Address, Admitted | None] = {}
     if ordinary:
-        reach = await link_targets.readable(org, {_reached(r) for r in ordinary})
-        out |= {
-            _address(r): None
-            for r in ordinary
-            if _reached(r) in reach and label_scope.admits(r, scope.labels)
-        }
+        reach = await link_targets.readable_rows(org, {_reached(r) for r in ordinary})
+        out |= {_address(r): None for r in ordinary if _reached(r) in reach}
     for part in batched(copies, _CHECK_BATCH):
         candidates = [{"namespace": ns, "source_uri": uri} for ns, uri in part]
         # A copy the caller did not name is listed as search and listing list it, before
@@ -1033,7 +1069,9 @@ async def _resolve[K: Hashable](
     readable: Collection[Address] = (),
 ) -> tuple[dict[K, Resolved], dict[Address, Admitted | None], dict[Address, ServedRow]]:
     """`resolve`, with the row of each of `owners` the reader may read, as an answer that
-    serves a link it asserts notes it (`served_row`)."""
+    serves a link it asserts notes it (`served_row`). The finding records and decisions are
+    resolved before any owner is checked, so what their reads note stays out of the request
+    (`_unnoted`): the answer notes the row of each it serves (`note_served`)."""
     org = scope.org
     out: dict[K, Resolved] = {}
     items: dict[K, EndRef] = {}
@@ -1045,10 +1083,11 @@ async def _resolve[K: Hashable](
     named = [*(e.address for e in ends.values()), *(u for _, u in owners)]
     # A per-item decision lives in the mirror of the collection whose copies admit it.
     homes = {m: ns for (m, _), ns in scope.plan.sources.items() if m in scope.mirrors}
-    records, decisions = await asyncio.gather(
-        findings.resolve_records(org, scope.namespaces, named),
-        decision_ends.resolve(org, decision_namespaces, named, mirrors=homes),
-    )
+    with _unnoted():
+        records, decisions = await asyncio.gather(
+            findings.resolve_records(org, scope.namespaces, named),
+            decision_ends.resolve(org, decision_namespaces, named, mirrors=homes),
+        )
     for k, end in ends.items():
         if (entity := parse_entity(end.address)) is not None:
             out[k] = Resolved(end.address, "", "", "", "unresolved", kind=entity.kind)
@@ -1074,10 +1113,10 @@ async def _resolve[K: Hashable](
     }
     owners = {(ns, uri) for ns, uri in owners if uri not in records and uri not in decisions}
     listing = [end for end in ends.values() if end.listed]
-    # A per-item decision is stored in its mirror and served under its collection; the
-    # check that admitted it noted its governing item (`_decision_end`).
-    shown = {uri: node.shown for uri, node in decisions.items() if node is not None}
-    record_rows = {(ns, uri): ServedRow(shown.get(uri) or ns) for ns, uri in record_owners}
+    # A per-item decision is stored in its mirror and served under its collection, with
+    # the item it governs from (`_decision_row`).
+    decided = {uri: _decision_row(node) for uri, node in decisions.items() if node is not None}
+    record_rows = {(ns, uri): decided.get(uri) or ServedRow(ns) for ns, uri in record_owners}
     if not items and not owners and not listing:
         return out, record_owners, record_rows
     aliases: dict[int, list[Mapping[str, Any]]] = {}
@@ -1162,9 +1201,8 @@ def _decision_end(address: str, node: decision_ends.DecisionEnd) -> Resolved:
     is shown under its collection at its address there, never its mirror's, and its links
     are read at the stored address (`with_keys`). Its row is noted by the namespace that
     shows it: a decision is read only in a namespace its reader's label scope leaves
-    nothing out of (`_resolve`). A per-item decision's governing item is already noted as
-    an item read by the check that admitted it (`decision_mirror.admit`), for each one
-    the resolver admits, served or not: more than the answer serves, never less."""
+    nothing out of (`_resolve`). A per-item decision's row carries the item it governs from
+    (`_decision_row`)."""
     return Resolved(
         node.shown_address or address,
         node.namespace,
@@ -1175,8 +1213,56 @@ def _decision_end(address: str, node: decision_ends.DecisionEnd) -> Resolved:
         kind="decision",
         source_class=node.source_class,
         access=node.access,
-        row=ServedRow(node.shown or node.namespace),
+        row=_decision_row(node),
     )
+
+
+def _decision_row(node: decision_ends.DecisionEnd) -> ServedRow:
+    """The row of a decision, as an end or as the owner of its lineage, that an answer
+    serving it notes: under the namespace that shows it, and for a per-item decision the
+    item of its mirror it governs from, as a read of that item, so a write drawn from the
+    answer reaches only the people the item's list admits. The check that admitted the
+    decision notes nothing (`_unnoted`), so only a decision an answer serves is noted."""
+    copy = (node.namespace, node.item) if node.item else None
+    return ServedRow(node.shown or node.namespace, copy=copy)
+
+
+@contextmanager
+def _unnoted() -> Iterator[None]:
+    """Inside the block, a read leaves on the request none of what it notes for its
+    answer: no row or mirrored item served and no shadow a label scope lets in
+    (`request_work.uncollected`), no per-item row a label scope leaves out and no limit
+    that clamped one (`per_item_scope.deciding`), no platform grant that admitted a check
+    (`request_work.platform_access_held`, its set dropped) and no check a repeat of the
+    call must pass (`request_work.handler_checks_unnoted`). For the reads that resolve the
+    finding records and decisions at the ends and owners of the rows a links read holds,
+    before the owner check drops some of them: an answer notes the row of each it serves
+    (`note_served`), a per-item decision's governing item among them (`_decision_row`).
+    What the checks and label scopes of a record or decision it serves would note is noted
+    already: each namespace one resolves in is one of the links read's scope, whose plan
+    and label scope were taken over it before any row was read (`_scope_of`), and the
+    mirror a per-item decision is stored in has no shadow a label scope reads. What still
+    reaches the request, as from `audit_pages.decided`: a check it could not verify marks
+    the answer the server's, a count that failed marks the per-item entry, and a read that
+    failed names its `degraded` entry and logs a line.
+
+    It binds no memo, so its reads take and fill the memos of the read around it: inside a
+    links read's pages, the copies those keep apart (`uncounted`); from `resolve` as link
+    audits (`link_audits._readable`) and the chain's starts (`decision_history._read_starts`)
+    call it, the request's own. A label scope built inside is kept in that memo without the
+    checks its build made, and a later read that takes it replays only what
+    `namespace_labels._note_taken` notes. Nothing is lost: each namespace it is built over
+    is one of the links read's scope, over which `_scope_of` built a label scope, making
+    and noting the same gate checks, before any row was read. `audit_pages.decided` holds
+    the same notes apart, and more, for a step that decides which rows of a page it serves;
+    a note a read comes to leave on the request is held apart in both."""
+    with (
+        request_work.uncollected(),
+        per_item_scope.deciding(),
+        request_work.platform_access_held(),
+        request_work.handler_checks_unnoted(),
+    ):
+        yield
 
 
 def _found(

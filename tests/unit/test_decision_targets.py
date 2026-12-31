@@ -75,7 +75,7 @@ class Store:
 
     def __init__(self) -> None:
         self.versions: dict[str, list[Version]] = {}
-        self.heads: dict[str, dict[KeyId, tuple[str, int]]] = {}
+        self.heads: dict[str, dict[tuple[str, KeyId], tuple[str, int]]] = {}
         self.active: dict[str, list[DecisionRecord]] = {}
         self.history: dict[str, dict[str, RecordHistory]] = {}
         self.ids: dict[str, str] = {}
@@ -181,7 +181,7 @@ async def test_a_key_never_live_has_no_departure(store: Store) -> None:
 
 
 async def test_a_postgres_head_counts_live_and_lagging(store: Store) -> None:
-    store.heads[NS] = {("a", "u1", "-", D): ("m9", 99)}
+    store.heads[NS] = {(NS, ("a", "u1", "-", D)): ("m9", 99)}
     found = await state()
     assert (found.exists, found.live, found.lagging) == (True, True, True)
     assert (found.last_user_id, found.team_live, found.departure) == ("u1", False, None)
@@ -189,11 +189,14 @@ async def test_a_postgres_head_counts_live_and_lagging(store: Store) -> None:
 
 async def test_the_newest_lagging_head_names_the_last_user(store: Store) -> None:
     # Two heads the history lacks: u2's is the newer, whatever the identities' order.
-    store.heads[NS] = {("a", "u1", "-", D): ("m1", 50), ("a", "u2", "-", D): ("m2", 90)}
+    store.heads[NS] = {
+        (NS, ("a", "u1", "-", D)): ("m1", 50),
+        (NS, ("a", "u2", "-", D)): ("m2", 90),
+    }
     assert (await state()).last_user_id == "u2"
     # A head newer than the newest live row the history holds names its own user.
     store.versions[NS] = [ver(D, "m3", 0, user="u3")]
-    store.heads[NS] = {("a", "u4", "-", D): ("m4", ver(D, "m3", 5).version)}
+    store.heads[NS] = {(NS, ("a", "u4", "-", D)): ("m4", ver(D, "m3", 5).version)}
     found = await state()
     assert (found.live, found.lagging, found.last_user_id) == (True, True, "u4")
 
@@ -403,7 +406,7 @@ async def test_resolve_refs_judges_the_writers_rows_inside_its_scope(store: Stor
         ver(D2, "mT", 5),
     ]
     store.ids = {"mT": D2}
-    store.heads[NS] = {("a", "A", "-", D3): ("m9", 9)}
+    store.heads[NS] = {(NS, ("a", "A", "-", D3)): ("m9", 9)}
 
     async def reads(ns: str) -> bool:
         return True

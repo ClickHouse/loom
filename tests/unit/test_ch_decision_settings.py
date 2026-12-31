@@ -2249,7 +2249,7 @@ async def _unreadable_delete(client: _SettingsRecorder) -> None:
     head = {**_HEAD.model_dump(), "namespace": shadow, "label_set_id": 7}
     entries = ["docs#0", label_scope.kept_entry("ana")]
     answers: dict[str, Rows] = {
-        "SELECT DISTINCT agent, user_id, session_id, memory_key": [head],
+        "SELECT DISTINCT namespace, agent, user_id, session_id, memory_key": [head],
         "PREWHERE (org, namespace, agent, user_id, session_id, memory_key)": [head],
         "SELECT label_set_id, input_namespaces": [{"label_set_id": 7, "input_namespaces": entries}],
         "namespace IN {shadows:Array(String)}": [
@@ -2667,11 +2667,17 @@ async def _decision_sample_rows(client: _SettingsRecorder) -> None:
     """Whether a decision sample lists a precision item, or releases a claim on it: the
     read of the sampled rows by id, which locates their keys and reads those keys' heads."""
     read = client.query_all
-    located = {"agent": "loom-decisions", "user_id": "-", "session_id": "-", "memory_key": "k"}
+    located = {
+        "namespace": "policies",
+        "agent": "loom-decisions",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "k",
+    }
 
     async def rows(sql: str, params: Any = None, **kwargs: Any) -> list[dict[str, Any]]:
         await read(sql, params, **kwargs)
-        return [located] if "SELECT DISTINCT agent, user_id, session_id, memory_key" in sql else []
+        return [located] if "SELECT DISTINCT namespace, agent" in sql else []
 
     mid = "00000000-0000-0000-0000-000000000001"
     with pytest.MonkeyPatch.context() as patch:

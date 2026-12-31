@@ -895,10 +895,12 @@ async def test_chunks_finishing_after_a_newer_high_write_are_not_served(
     entered, gate = asyncio.Event(), asyncio.Event()
     real_embed_chunks = set_chunks._embed_chunks
 
-    async def paused_embed_chunks(embedder: Any, chunks: list[str]) -> list[list[float]]:
+    async def paused_embed_chunks(
+        embedder: Any, chunks: list[str], stored: Any
+    ) -> list[list[float]]:
         entered.set()
         await gate.wait()
-        return await real_embed_chunks(embedder, chunks)
+        return await real_embed_chunks(embedder, chunks, stored)
 
     monkeypatch.setattr(set_chunks, "_embed_chunks", paused_embed_chunks)
 
@@ -1080,10 +1082,12 @@ async def test_chunks_landing_between_the_sweeps_fence_and_its_relabel_are_retir
     real_embed_chunks = set_chunks._embed_chunks
     real_insert = memory_repo.insert_versions_over_heads
 
-    async def paused_embed_chunks(embedder: Any, chunks: list[str]) -> list[list[float]]:
+    async def paused_embed_chunks(
+        embedder: Any, chunks: list[str], stored: Any
+    ) -> list[list[float]]:
         c_entered.set()
         await c_gate.wait()
-        return await real_embed_chunks(embedder, chunks)
+        return await real_embed_chunks(embedder, chunks, stored)
 
     async def paused_insert(*a: Any, **kw: Any) -> int:
         s_entered.set()

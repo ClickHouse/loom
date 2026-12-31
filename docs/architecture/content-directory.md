@@ -41,11 +41,15 @@ keys, so no document changes shard, and inserts the new buckets' lease rows rele
 A row's `state` is `active`, `moving` (its `target` holds the move's entries, in `shard`'s
 form), `restoring` or `dropping`; `target` is empty in every state but `moving`. A move's
 target names shards the namespace may use: never another org's dedicated shard or one that
-is not `active`. A shard is `active`, `closed` (it takes no new namespace) or `replaced`: a
-[whole shard's restore](content-shards.md#restore) moved its namespaces to the shard it
-registered, and no pass, backup or check reaches it again. A row changes only with its
-namespace's placement: creation, a move, a split, a change of writer buckets, a drop or a
-restore. A write batch never changes it.
+is not `active`. A [move](content-shards.md#moving-a-namespace) sets a row `moving` from
+`active` at the ids, bucket count, shards and generation it read (`start_move`), flips it
+`active` on its target at the generation its `placement` rows hold, unless a target shard is
+not `active` or has an unfinished restore (`flip_move`), and a namespace erasure that aborts
+it sets it `active` on its source again (`abort_move`). A shard is `active`, `closed` (it
+takes no new namespace) or `replaced`: a [whole shard's restore](content-shards.md#restore)
+moved its namespaces to the shard it registered, and no pass, backup or check reaches it
+again. A row changes only with its namespace's placement: creation, a move, a split, a
+change of writer buckets, a drop or a restore. A write batch never changes it.
 
 ## Ids
 
@@ -136,7 +140,8 @@ register, the warehouse's services included, and refuses what `--apply` would.
 
 From then on the org's new namespaces start on its dedicated shards, and no other org's
 namespace is placed on them or moved to them. Its namespaces placed before stay where they
-are.
+are until `loom content move` moves each, by default to the shard a new namespace of the org
+would go to ([moving a namespace](content-shards.md#moving-a-namespace)).
 
 The metering worker writes each namespace's chunks, its `segments` rows, beside its stored
 bytes. `loom content status` (`server/knowledge/app/content_capacity.py`) prints each shard
@@ -210,8 +215,10 @@ that deletes its source keys, and `end_key_step` once the erasure fails after se
 or a later attempt's hold read refuses it. Meanwhile a hold placement on that namespace,
 which writes under the same claim, answers 409 `ERASURE_RUNNING`
 (`pg_legal_holds.in_key_step`): a hold placed between the two would keep documents whose
-keys the erasure deletes. `begin_key_step` refuses a row whose `ns_id` or bucket count
-changed since it was read.
+keys the erasure deletes. A move of the namespace refuses to start then (`start_move`).
+`begin_key_step` refuses a row whose `ns_id` or bucket count changed since it was read, or
+that is not `active`, and answers the row as it is under its lock, a move's flip since
+included.
 
 A failed directory read refuses the request: under the Postgres authority nothing falls back
 to the cell's own document tables.

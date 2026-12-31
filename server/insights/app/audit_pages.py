@@ -126,8 +126,10 @@ async def decided[T](work: Coroutine[Any, Any, T]) -> T:
     (`namespace_labels._note_taken`). What still reaches the request once it ends: a check
     it could not verify marks the answer the server's (`note_answered_unverified`), since
     the row left out for it may be one the caller is served, a count that failed marks the
-    per-item entry, and the records it logged are logged. `work` is an unstarted
-    coroutine, as for `unseen`."""
+    per-item entry, and the records it logged are logged. A links read holds some of the
+    same notes apart while it resolves the ends of rows its owner check may drop
+    (`item_links_read._unnoted`); a note a read comes to leave on the request is held apart
+    in both. `work` is an unstarted coroutine, as for `unseen`."""
     with (
         per_item_scope.deciding(),
         request_work.uncollected(),

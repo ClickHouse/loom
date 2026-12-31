@@ -1,14 +1,14 @@
 """Statement fragments and the read-your-writes switch shared by the reads
 and writes of the package: the served-value expression, the full-row projection
 over loom.memory FINAL, the reads of heads in one step or by sort key, the
-sequential-consistency suffix, and the identity-key tuple type.
+sequential-consistency suffix, the shared-version term, and the identity-key tuple type.
 """
 
 from __future__ import annotations
 
 import sys
 import unicodedata
-from typing import Any
+from typing import Any, Final
 
 from server.core import label_scope
 from server.core.label_scope import LabelScope, kept_entry
@@ -161,6 +161,16 @@ def own_kept_read(own_kept: OwnKept | None, label: LabelScope, namespace: str) -
     entry = kept_entry(own_kept.person)
     held = entry in label.kept_person_entries.get(shadow, ()) or shadow in label.capped
     return own_kept if held else None
+
+
+# A row of a shared version: its label holds no kept entry (`label_scope.holds_kept`). A
+# person's kept version keeps the memory's id beside the shared version and is its person's
+# own, so a read that judges the version every reader is served leaves it out. The term
+# reads a label column outside the sort key: a read under FINAL applies it after the merge.
+SHARED_ROW_SQL: Final = (
+    f"NOT arrayExists(e -> startsWith(e, '{label_scope.PERSON_ENTRY_PREFIX}')"
+    f" AND endsWith(e, '{label_scope.KEPT_SUFFIX}'), input_namespaces)"
+)
 
 
 def own_kept_sql(namespace: str, own_kept: OwnKept, params: dict[str, Any]) -> str:

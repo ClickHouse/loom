@@ -418,8 +418,11 @@ async def _embed_rows(
         for (who, positions), slots in untaken:
             if down or time.monotonic() >= stop_at:
                 return
+            # A routed org's groups keep their namespace (`customer.groups`), and so do
+            # their holds' keys.
+            own = apart or bool(who.namespace)
             if await _embed_part(
-                embedder, rows, positions, who, writers, fills, slots, outage, apart=apart
+                embedder, rows, positions, who, writers, fills, slots, outage, apart=own
             ):
                 down = True  # every other call would wait out the same retries
 
