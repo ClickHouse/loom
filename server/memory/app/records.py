@@ -1988,13 +1988,38 @@ async def _records_by_ids(
         return []
     if pg.enabled() and not history:
         return await _heads_by_ids(org, namespace, record_ids, schema_name)
+    rows, states = await _record_rows(
+        org,
+        namespace,
+        record_ids,
+        history=history,
+        memory_keys=memory_keys,
+        shared=shared,
+        schema_name=schema_name,
+    )
+    return [_record_out(row, states) for row in rows]
+
+
+async def _record_rows(
+    org: str,
+    namespace: str,
+    record_ids: list[str],
+    *,
+    history: bool,
+    schema_name: str = "",
+    memory_keys: Sequence[str] = (),
+    shared: bool = False,
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
+    """The rows of `record_ids` the request reads, from ClickHouse, and their field states
+    by record id: each record's active row, or with `history` every version, which then
+    names its writer (`identity_agent`, `user_id`, `session_id`)."""
     # No version of the key's active record whose writer's row the request may not read.
     hidden = await record_query.hidden_records(
         org, namespace, record_ids, schema_name=schema_name, memory_keys=memory_keys
     )
     record_ids = [r for r in record_ids if r not in hidden]
     if not record_ids:
-        return []
+        return [], {}
     final = "" if history else "FINAL"
     # History reads the mirror of every version: loom.memory_records is a
     # ReplacingMergeTree(version), so once a merge runs it keeps only a
@@ -2007,9 +2032,11 @@ async def _records_by_ids(
         source = "loom.memory_record_versions FINAL"
         order = "ORDER BY updated_at DESC, version DESC"
         visible = f"AND {record_query.SERVED_VERSIONS}"
+        writer = ", identity_agent, user_id, session_id"
     else:
         source, order = "loom.memory_records FINAL", "ORDER BY updated_at DESC"
         visible = "AND tombstoned_at IS NULL"
+        writer = ""
     if shared:
         # A read for an audience serves the rows written for no one user alone.
         visible += " AND user_id = '-'"
@@ -2026,7 +2053,7 @@ async def _records_by_ids(
         f"""
         SELECT toString(record_id) AS rid, schema_name, memory_key,
                toString(memory_id) AS mid, record_json, status, valid_at, valid_to,
-               toString(version) AS version, source_class
+               toString(version) AS version, source_class{writer}
         FROM {source}
         WHERE org = {{org:String}}
           AND {names}
@@ -2051,7 +2078,7 @@ async def _records_by_ids(
     for row in field_rows:
         rec_id = str(row["rid"])
         states.setdefault(rec_id, {})[str(row["field_name"])] = str(row["value_state"])
-    return [_record_out(row, states) for row in rec_rows]
+    return rec_rows, states
 
 
 # The records with no key among ids no head holds: one version each, which nothing
@@ -2214,27 +2241,52 @@ async def _served_page(
 async def handle_memory_record_history(
     input: MemoryRecordHistoryInput,
 ) -> MemoryRecordHistoryOutput:
+    """The versions of the record the request reads, newest first. The erasure fence of the
+    erasures unfinished at the request's start, or finished since (`past_time._fence`), is
+    read after the statements, so one that started while they ran is seen, and a record
+    whose writer it holds (`past_time.Fence.drops_writer`) answers as one never written,
+    with no version served or counted, as memory.history serves no version of a key the
+    fence drops: a record of a user a user erasure names, and under an erasure of a
+    person's words whose decisions reach the namespace one the decision extractor wrote.
+    A ledger that fails fails the request."""
+    started_s = int(time.time())
+    ids = [input.record_id]
     if not reach.narrowed():
-        rows = await _records_by_ids(input.org, input.namespace, [input.record_id], history=True)
-        return MemoryRecordHistoryOutput(rows=rows, coverage=present_read_coverage(len(rows)))
+        rows, states = await _record_rows(input.org, input.namespace, ids, history=True)
+        fence = await past_time._fence(input.org, input.namespace, started_s)
+        served = [_record_out(r, states) for r in _unfenced_versions(rows, fence)]
+        return MemoryRecordHistoryOutput(rows=served, coverage=present_read_coverage(len(served)))
     # For an audience that narrows the read: the versions written for no one user that
     # the request's label scope admits, with what that cost the history counted beside them.
     with coverage_tally.collect() as tally:
         label = await label_scope.scope(input.org, [input.namespace])
-        rows, cost = await _beside_audience_cost(
+        (rows, states), cost = await _beside_audience_cost(
             label,
-            _records_by_ids(
-                input.org, input.namespace, [input.record_id], history=True, shared=True
-            ),
+            _record_rows(input.org, input.namespace, ids, history=True, shared=True),
             functools.partial(
                 record_query.history_audience_cost, input.org, input.record_id, label
             ),
             "memory.record.history",
         )
-        lost = cost is not None and _count_audience_cost(input.namespace, label, cost, "version")
+        fence = await past_time._fence(input.org, input.namespace, started_s)
+        served = [_record_out(r, states) for r in _unfenced_versions(rows, fence)]
+        lost = cost is not None and _count_audience_cost(
+            input.namespace, label, _unfenced_versions(cost, fence), "version"
+        )
     return MemoryRecordHistoryOutput(
-        rows=rows, coverage=present_read_coverage(len(rows), tally=tally, lost=lost)
+        rows=served, coverage=present_read_coverage(len(served), tally=tally, lost=lost)
     )
+
+
+def _unfenced_versions(
+    rows: Iterable[Mapping[str, Any]], fence: past_time.Fence
+) -> list[Mapping[str, Any]]:
+    """The record versions of `rows` whose writer `fence` does not hold."""
+    return [
+        r
+        for r in rows
+        if not fence.drops_writer(str(r["identity_agent"]), str(r["user_id"]), str(r["session_id"]))
+    ]
 
 
 async def _beside_audience_cost[T](

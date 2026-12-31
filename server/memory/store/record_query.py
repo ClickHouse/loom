@@ -22,14 +22,13 @@ from server.core.ch import caller_shaped, decision_reads
 from server.core.listed_names import quoted_name
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain import decision_schema
-from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.record_kinds import NON_DECISION_KINDS, ends_at_valid_to
 from server.memory.domain.record_values import FIELD_RE, TRUE_TOKENS
 from server.memory.domain.temporal_sql import record_holds_sql
 from server.memory.store import pg_records
 from server.memory.store.reads import label_heads_by_identity_keys
 from server.memory.store.rows import as_uuid, identity_key
-from server.memory.store.sql import _SEQUENTIAL, unfenced_user_sql
+from server.memory.store.sql import _SEQUENTIAL, unfenced_extractor_sql, unfenced_user_sql
 
 
 def _live_record(alias: str = "") -> str:
@@ -548,19 +547,15 @@ def _unfenced(
     erasure's fence holds, as `memory.record.query` at a past time drops a record of
     theirs (`past_time.Fence.drops_writer`): those of `fenced_users`, the users the fence
     holds, lowercased (`sql.unfenced_user_sql`), and with `extractor` those the decision
-    extractor wrote, under its agent with no user and no session, which a person
-    erasure's fence holds. Its values are bound in `params`; empty for no user and no
-    extractor, which binds nothing."""
+    extractor wrote, which a speaker erasure's fence holds (`sql.unfenced_extractor_sql`).
+    Its values are bound in `params`; empty for no user and no extractor, which binds
+    nothing."""
     term = ""
     if fenced_users:
         params["users"] = list(fenced_users)
         term += f" AND {unfenced_user_sql('users')}"
     if extractor:
-        params["fenced_agent"] = EXTRACTOR_AGENT
-        term += (
-            " AND NOT (identity_agent = {fenced_agent:String}"
-            " AND user_id = '-' AND session_id = '-')"
-        )
+        term += f" AND {unfenced_extractor_sql('identity_agent', params)}"
     return term
 
 
@@ -781,15 +776,16 @@ async def history_audience_cost(
     org: str, record_id: str, label: label_scope.LabelScope, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The versions of `record_id` a read of its history for an audience left out, each
-    its version and writer's user, among those memory.record.history serves
-    (`SERVED_VERSIONS`): those of the label sets the request's caller reads and its
-    audience does not (`label_scope.withheld_scope`), and those written for one user under
-    `label`, the request's label scope of the record's namespace."""
+    its version and writer (`identity_agent`, `user_id`, `session_id`), among those
+    memory.record.history serves (`SERVED_VERSIONS`): those of the label sets the
+    request's caller reads and its audience does not (`label_scope.withheld_scope`), and
+    those written for one user under `label`, the request's label scope of the record's
+    namespace."""
     params: dict[str, Any] = {"org": org, "ids": [record_id]}
     served = label_scope.namespaces_sql(label, params)
     held = label_scope.namespaces_sql(label_scope.withheld_scope(label), params, prefix="lw")
     return await (ch or _default_client()).query_all(
-        "SELECT toString(version) AS version, user_id "
+        "SELECT toString(version) AS version, identity_agent, user_id, session_id "
         "FROM loom.memory_record_versions FINAL "
         f"WHERE org = {{org:String}} AND ({held} OR ({served} AND user_id != '-')) "
         f"AND record_id IN {{ids:Array(UUID)}} AND {SERVED_VERSIONS}",

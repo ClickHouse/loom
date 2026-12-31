@@ -941,8 +941,8 @@ removed is not returned at any time: the erasure deletes its version history, a 
 runs during the erasure drops the records it may reach (a user erasure's user's, and under
 an erasure of a person's words whose decisions reach the namespace the decision
 extractor's), and a record whose current row is gone or was tombstoned in place is
-dropped. A redaction of a decision deletes its record,
-and no other record stands in for it.
+dropped. `memory.record.history` drops the versions of those records too. A redaction of
+a decision deletes its record, and no other record stands in for it.
 
 `memory.definitions.list` takes `known_as_of`. It lists the definitions the namespace
 shared at that record time, from the history of shared copies, and grades each against

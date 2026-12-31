@@ -86,7 +86,6 @@ from server.erasure.domain.ledger_sql import (
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, scope_and
 from server.memory.domain.delete_marks import TRACE_BODY_SQL
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
-from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.past_time import CHANGE_LIVE_STATUSES, LadderVersion
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
@@ -99,6 +98,7 @@ from server.memory.store.sql import (
     _MEMORY_FINAL_PROJECTION,
     INDEX_SET_CAP,
     SERVED_VALUE,
+    unfenced_extractor_sql,
     unfenced_user_sql,
 )
 
@@ -834,14 +834,13 @@ def fenced_and(
 
 def extractor_fenced_and(fenced: bool, params: dict[str, Any]) -> str:
     """The predicate that leaves out what the fence of a speaker erasure drops
-    (`app.past_time.Fence.drops`): the keys the decision extractor writes, under its agent
-    with no user and no session. Its parameter is set in `params`. Empty when `fenced` is
-    false."""
+    (`app.past_time.Fence.drops`): the keys the decision extractor writes
+    (`sql.unfenced_extractor_sql`). Its parameter is set in `params`. Empty when `fenced`
+    is false."""
     if not fenced:
         return ""
-    params["fenced_agent"] = EXTRACTOR_AGENT
-    return """
-          AND NOT (agent = {fenced_agent:String} AND user_id = '-' AND session_id = '-')"""
+    return f"""
+          AND {unfenced_extractor_sql("agent", params)}"""
 
 
 def _state(tested: Iterable[str]) -> str:

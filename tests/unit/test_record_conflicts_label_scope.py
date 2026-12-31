@@ -87,10 +87,17 @@ ERASED_SIDES = {
     "both records": (ERASED, ERASED),
     "later record, newer capital": ("-", ERASED_NEWER),
 }
-# The hidden key's records written by the decision extractor for no user, with nothing
-# kept from any reader, and the fence of an unfinished erasure of a person's words whose
-# decisions reach the namespace, which holds the extractor's rows and no user.
+# The hidden key's records written under the decision extractor's agent, with nothing
+# kept from any reader, by the user and session each is written for: for none, the
+# extractor's own, and for a user or a session, which are not the extractor's. Then the
+# fence of an unfinished erasure of a person's words whose decisions reach the namespace,
+# which holds the extractor's rows and no user.
 EXTRACTED = "extractor's records"
+UNDER_EXTRACTORS_AGENT = {
+    EXTRACTED: ("-", "-"),
+    "extractor's agent for a user": ("u1", "-"),
+    "extractor's agent for a session": ("-", "s1"),
+}
 SPEAKER = past_time.Fence(extractor=True)
 
 
@@ -165,9 +172,10 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Build]:
     one of `HOW`, agent-a's of the hidden key written so too, then one of its records kept
     from a reader who lacks the removal that way; with `hidden` one of `ERASED_SIDES`,
     agent-a's records of the hidden key written for those users, and nothing kept from any
-    reader; with `hidden` `EXTRACTED`, the extractor's records of the hidden key in place
-    of agent-a's, and nothing kept from any reader. Every read takes the scope
-    `reader[0]`, and the erasure ledger is the store's (`_Sent.fence`)."""
+    reader; with `hidden` one of `UNDER_EXTRACTORS_AGENT`, the records of the hidden key
+    written under the extractor's agent for that user and session in place of agent-a's,
+    and nothing kept from any reader. Every read takes the scope `reader[0]`, and the
+    erasure ledger is the store's (`_Sent.fence`)."""
     reader = [PLAIN]
     stores: list[_Sent] = []
 
@@ -207,7 +215,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Build]:
         monkeypatch.setattr("server.core.ch.get_client", lambda: store)
         stores.append(store)
         reader[0] = PLAIN
-        agent = EXTRACTOR_AGENT if hidden == EXTRACTED else "agent-a"
+        agent = EXTRACTOR_AGENT if hidden in UNDER_EXTRACTORS_AGENT else "agent-a"
         await store.insert(
             "loom.memory",
             [_writer_row(agent, HIDDEN_KEY, 1), _writer_row("agent-b", SHOWN_KEY, 1)],
@@ -216,16 +224,17 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Build]:
         await _write("agent-b", SHOWN_KEY, "Bergen")
         records: tuple[str, ...] = ()
         if hidden:
-            users = ERASED_SIDES.get(hidden, ("-", "-"))
+            user, session = UNDER_EXTRACTORS_AGENT.get(hidden, ("-", "-"))
+            users = ERASED_SIDES.get(hidden, (user, user))
             records = (
-                await _write(agent, HIDDEN_KEY, "Lima", user=users[0]),
-                await _write(agent, HIDDEN_KEY, "Quito", user=users[1]),
+                await _write(agent, HIDDEN_KEY, "Lima", user=users[0], session=session),
+                await _write(agent, HIDDEN_KEY, "Quito", user=users[1], session=session),
             )
         if hidden == "active record's own label":
             await _relabel(store, records[1])
         elif hidden == "superseded record's own label":
             await _relabel(store, records[0])
-        elif hidden not in (*ERASED_SIDES, EXTRACTED):
+        elif hidden not in (*ERASED_SIDES, *UNDER_EXTRACTORS_AGENT):
             await store.insert("loom.memory", [_writer_row("agent-a", HIDDEN_KEY, 2, (REMOVAL,))])
         store.sent.clear()
         return store, reader, records
@@ -233,8 +242,9 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Build]:
     yield build
 
 
-async def _write(agent: str, key: str, city: str, *, user: str = "-") -> str:
-    """memory.record.write of `key` by `agent` for `user` with `city`: its record id."""
+async def _write(agent: str, key: str, city: str, *, user: str = "-", session: str = "-") -> str:
+    """memory.record.write of `key` by `agent` for `user` in `session` with `city`: its
+    record id."""
     fields = {"name": RecordFieldInput(value="Ana"), "city": RecordFieldInput(value=city)}
     out = await h.handle_memory_record_write(
         MemoryRecordWriteInput(
@@ -244,6 +254,7 @@ async def _write(agent: str, key: str, city: str, *, user: str = "-") -> str:
             memory_key=key,
             agent=agent,
             user_id=user,
+            session_id=session,
             fields=fields,
         )
     )
@@ -431,10 +442,12 @@ async def test_a_conflict_of_the_extractors_record_answers_as_never_written_unde
     by each key, with the same `truncated` and the same statements, to a reader of every
     row and to one who lacks a removal, whose store figures alone are held back. With no
     erasure both are served the hidden key's conflict, and under the fence another
-    writer's conflict of the key stays served. Fails when the conflict read leaves out the
-    fence's users alone and serves the extractor's row, whose two cities quote a decision
-    the erasure is purging, and which a page of one then holds in place of the shown
-    key's."""
+    writer's conflict of the key stays served, as does one of records written under the
+    extractor's agent for a user or a session, which are not the extractor's. Fails when
+    the conflict read leaves out the fence's users alone and serves the extractor's row,
+    whose two cities quote a decision the erasure is purging, and which a page of one then
+    holds in place of the shown key's, or when it leaves out every record of the
+    extractor's agent."""
     answers: dict[str, list[Any]] = {}
     statements: dict[str, list[Any]] = {}
     for hidden in (EXTRACTED, ""):
@@ -459,10 +472,39 @@ async def test_a_conflict_of_the_extractors_record_answers_as_never_written_unde
         ]
     )
     assert statements[EXTRACTED] == statements[""]
-    store, reader, _ = await world("another-writer", hidden="earlier record")
-    reader[0] = scope
-    store.fences = [SPEAKER]
-    assert (await _conflicts(50))[0] == BOTH
+    for other in ("earlier record", *UNDER_EXTRACTORS_AGENT):
+        if other == EXTRACTED:
+            continue
+        store, reader, _ = await world(f"another-writer-{other}", hidden=other)
+        reader[0] = scope
+        store.fences = [SPEAKER]
+        assert (await _conflicts(50))[0] == BOTH, other
+
+
+@pytest.mark.parametrize("scope", [PLAIN, LACKING], ids=["plain", "lacking"])
+async def test_the_history_of_a_record_an_erasure_fences_serves_no_version(
+    world: Build, scope: LabelScope
+) -> None:
+    """memory.record.history serves every version of each record with no erasure. While a
+    user erasure is unfinished it serves no version of a record written for that user,
+    and while a speaker erasure over the namespace is unfinished none of a record the
+    decision extractor wrote, as memory.history serves no version of a key the fence
+    drops. The history of another writer's record is served, and so is that of a record
+    written under the extractor's agent for a user or a session. Fails when the history
+    reads no erasure ledger, and serves the versions an erasure is deleting, those that
+    quote the person among them."""
+    fenced = {
+        "later record": (FENCE, [True, False]),
+        EXTRACTED: (SPEAKER, [False, False]),
+        "extractor's agent for a user": (SPEAKER, [True, True]),
+        "extractor's agent for a session": (SPEAKER, [True, True]),
+    }
+    for hidden, (fence, served) in fenced.items():
+        store, reader, records = await world(f"history-{hidden}", hidden=hidden)
+        reader[0] = scope
+        assert [await _history_serves(r) for r in records] == [True, True], hidden
+        store.fences = [fence]
+        assert [await _history_serves(r) for r in records] == served, hidden
 
 
 async def test_the_fence_is_read_after_the_statement_that_it_then_sends_again(

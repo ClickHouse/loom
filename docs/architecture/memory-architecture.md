@@ -3634,12 +3634,14 @@ none of the second group: a speaker erasure's `speaker.rewrite` writes documents
 paths, so no saga waits for itself.
 
 While a saga is unfinished, or has finished since a read started, the reads of stored
-history (`server/memory/app/past_time.py`, `server/memory/app/past_time_records.py`) and
-`memory.record.conflicts` read its ledger row after their statements and leave out what it
-may reach (`past_time.Fence`): every row under an erasure that may cover the namespace, the
-rows of a user erasure's user, and under a speaker erasure whose decision reach covers the
-namespace the rows the decision extractor wrote under its agent with no user and no session
-(`Fence.drops_writer`), its memory keys and its typed records alike. A conflict row is
+history (`server/memory/app/past_time.py`, `server/memory/app/past_time_records.py`,
+`memory.record.history`) and `memory.record.conflicts` read its ledger row after their
+statements and leave out what it may reach (`past_time.Fence`): every row under an erasure
+that may cover the namespace, the rows of a user erasure's user, and under a speaker
+erasure whose decision reach covers the namespace the rows the decision extractor wrote
+under its agent with no user and no session (`Fence.drops_writer`), its memory keys and its
+typed records alike. A record's versions all carry its writer, so `memory.record.history`
+drops them all, and what it counts for an audience, by that writer. A conflict row is
 served only when neither record it quotes is left out, and the conflict read sends its
 statement again with those records left out when the ledger names an erasure it did not
 leave out, so its page and `truncated` hold none of them. The speaker saga purges the

@@ -1,8 +1,8 @@
 """Statement fragments and the read-your-writes switch shared by the reads
 and writes of the package: the served-value expression, the full-row projection
 over loom.memory FINAL, the reads of heads in one step or by sort key, the
-sequential-consistency suffix, the shared-version term, the term that leaves out the users
-an erasure fences, and the identity-key tuple type.
+sequential-consistency suffix, the shared-version term, the terms that leave out the users
+and the decision extractor an erasure fences, and the identity-key tuple type.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from server.core import label_scope
 from server.core.label_scope import LabelScope, kept_entry
 from server.core.naming import shadow_of, target_of
 from server.core.per_item_scope import OwnKept
+from server.memory.domain.lineage import EXTRACTOR_WRITER
 
 # The value memory.get serves. An object is the stored text parsed as the JSON column parses
 # it, with every string kept as written (`ch.JSON_STRINGS_AS_WRITTEN`): the column of a row
@@ -181,6 +182,19 @@ def unfenced_user_sql(param: str) -> str:
     `lowerUTF8`, so they fold alike even for a capital Python keeps and `lowerUTF8` lowers
     (U+A7DC); a character Python lowers and `lowerUTF8` keeps stays apart."""
     return f"NOT has(arrayMap(u -> lowerUTF8(u), {{{param}:Array(String)}}), lowerUTF8(user_id))"
+
+
+def unfenced_extractor_sql(agent_column: str, params: dict[str, Any]) -> str:
+    """The term that leaves out a row the decision extractor wrote, under its agent with no
+    user and no session (`lineage.EXTRACTOR_WRITER`), which a speaker erasure's fence
+    drops (`app.past_time.Fence.drops_writer`): `agent_column` names the writer's agent,
+    `agent` on memory rows and `identity_agent` on records. The agent is bound in
+    `params`."""
+    params["fenced_agent"] = EXTRACTOR_WRITER[0]
+    return (
+        f"NOT ({agent_column} = {{fenced_agent:String}}"
+        f" AND user_id = '{EXTRACTOR_WRITER[1]}' AND session_id = '{EXTRACTOR_WRITER[2]}')"
+    )
 
 
 def own_kept_sql(namespace: str, own_kept: OwnKept, params: dict[str, Any]) -> str:
