@@ -44,10 +44,12 @@ column. A review record counts for a decision row stored under the record's own 
 name decision.review records it under (the namespace or its derived shadow), as every
 other reader of the records takes it; the records are read under the request's names
 alone (`label_scope.key_sql`), and one of the derived shadow only where made on a version of
-its row the request's namespace condition reads in `loom.memory_versions` (`_counted`), as
-`decision_reviews.records_of` reads them, so no filter or count rests on a record of a
-version the request may not read. S-Q2 lists a decision only while the request's namespace
-condition keeps its rejected row, so its count names no row the request may not read.
+its row the request's namespace condition reads in `loom.memory_versions` (`_counted`),
+rendered for that table as `decision_reviews.records_of` renders it, so a version of the
+reader's own rows of a set read on those rows alone counts in both, and no filter or count
+rests on a record of a version the request may not read. S-Q2 lists a decision only while
+the request's namespace condition keeps its rejected row, so its count names no row the
+request may not read.
 
 S-Q1 ignores `loom.memory`'s `memory_key_ngram` index: `m` reads its rows by key prefix,
 which the index never narrows, while checking each key of `n` against each granule's
@@ -106,16 +108,22 @@ _WINDOW: Final = "({{all:UInt8}} OR {at} >= {{since:DateTime64(3, 'UTC')}})"
 _SOURCE: Final = " AND doc_namespace = {ns:String} AND source_name = {source:String}"
 # Where the request's names alone go: a read of the review records (`label_scope.key_sql`).
 _KEY_NAMES: Final = "/*key_names*/"
+# Where the request's namespace condition over `loom.memory_versions` goes, rendered for that
+# table (`label_scope.namespaces_sql` with `table`), apart from the condition the decision
+# rows and records take: a records table names no writer for its own-row term.
+_HISTORY_NAMES: Final = "/*history_names*/"
 
 
 def _counted(where: str, narrow: str) -> str:
     """The condition on `loom.decision_reviews` of the records `where` names that a page counts:
     under the request's names alone (`_KEY_NAMES`), any of the namespace's own name, and one of
     its derived shadow (`{shadow:String}`) only where made on a version of its own row (its key
-    and id) the request's namespace condition reads (`/*names*/` over `loom.memory_versions`,
-    which holds the head the page lists too), as `decision_reviews.records_of` reads them.
-    `narrow`, a condition each such record meets, keys that history read by the records' row
-    keys and ids. Version 0, which a build before migration 535 stores, names no version."""
+    and id) the request's namespace condition reads in `loom.memory_versions`, which holds the
+    head the page lists too (`_HISTORY_NAMES`, rendered for that table), as
+    `decision_reviews.records_of` reads them: a version of the reader's own rows of a set read
+    on those rows alone counts in both. `narrow`, a condition each such record meets, keys
+    that history read by the records' row keys and ids. Version 0, which a build before
+    migration 535 stores, names no version."""
     shadow = (
         "FROM loom.decision_reviews"
         f" WHERE org = {{org:String}} AND namespace = {{shadow:String}} AND {narrow}"
@@ -125,7 +133,7 @@ def _counted(where: str, narrow: str) -> str:
                 OR (agent, user_id, session_id, memory_key, memory_id, reviewed_version) IN (
                 SELECT agent, user_id, session_id, memory_key, memory_id, version
                 FROM loom.memory_versions FINAL
-                WHERE org = {{org:String}} AND namespace = {{shadow:String}} AND /*names*/
+                WHERE org = {{org:String}} AND namespace = {{shadow:String}} AND {_HISTORY_NAMES}
                   AND (agent, user_id, session_id, memory_key)
                       IN (SELECT agent, user_id, session_id, memory_key {shadow})
                   AND memory_id IN (SELECT memory_id {shadow})))"""
@@ -446,18 +454,19 @@ def queue_keys_sql(
     names: str,
     key_names: str,
     *,
+    history_names: str,
     after: bool,
     params: dict[str, Any] | None = None,
     owner_tags: Sequence[str] = (),
 ) -> str:
     """S-Q1 for `f`, over the decision rows and records the namespace condition `names`
     keeps and the review records of the names `key_names` holds (`label_scope.key_sql`), each
-    record counted for the row stored under its name, with the cursor condition when
-    `after`, and for the `owner_inactive` kind the
-    open decisions whose tags hold one of `owner_tags`, the departed owners' (none matches
-    no decision), bound in `params`. The `owner_unadmitted` kind lists the decisions whose
-    ids `params` binds as `unadmitted`. The decisions the caller confirmed are theirs when
-    `params` names a caller."""
+    record counted for the row stored under its name and, in a derived shadow, by the
+    versions the condition `history_names` keeps (`_counted`), with the cursor condition when
+    `after`, and for the `owner_inactive` kind the open decisions whose tags hold one of
+    `owner_tags`, the departed owners' (none matches no decision), bound in `params`. The
+    `owner_unadmitted` kind lists the decisions whose ids `params` binds as `unadmitted`. The
+    decisions the caller confirmed are theirs when `params` names a caller."""
     params = {} if params is None else params
     narrow = (_URI if f.source_uri else "") + (_KEY if f.memory_key else "")
     flags = {None: "", True: " AND has_flags", False: " AND NOT has_flags"}
@@ -500,7 +509,19 @@ QUALIFY 1{_AFTER if after else ""}
 ORDER BY item_time DESC, memory_key ASC, mid ASC
 LIMIT {{limit_plus_one:UInt32}}
 {_SETTINGS}"""
-    return sql.replace("/*names*/", names).replace(_KEY_NAMES, key_names)
+    return (
+        sql.replace("/*names*/", names)
+        .replace(_KEY_NAMES, key_names)
+        .replace(_HISTORY_NAMES, history_names)
+    )
+
+
+async def _history_names(params: dict[str, Any], org: str, namespace: str) -> str:
+    """The request's namespace condition of `namespace` over `loom.memory_versions`, its
+    values bound in `params` apart from the other conditions' (`_HISTORY_NAMES`)."""
+    return await label_scope.where(
+        params, org=org, targets=[namespace], prefix="lh", table="loom.memory_versions"
+    )
 
 
 def queue_keys_params(
@@ -582,7 +603,13 @@ async def queue_keys(
         params["unadmitted"] = list(unadmitted) or [""]
     names, key_names = await label_scope.terms(params, org=org, targets=[namespace])
     sql = queue_keys_sql(
-        f, names, key_names, after=after is not None, params=params, owner_tags=owner_tags
+        f,
+        names,
+        key_names,
+        history_names=await _history_names(params, org, namespace),
+        after=after is not None,
+        params=params,
+        owner_tags=owner_tags,
     )
     rows = await (ch or _default_client()).query_all(sql, params)
     keys = [
@@ -604,10 +631,12 @@ async def queue_keys(
     return KeyPage(keys, int(first.get("total") or 0), int(first.get("participant_items") or 0))
 
 
-def marked_keys_sql(names: str, key_names: str, *, memory_key: bool, after: bool) -> str:
+def marked_keys_sql(
+    names: str, key_names: str, *, history_names: str, memory_key: bool, after: bool
+) -> str:
     """S-Q2: the decisions with a reject record under the names `key_names` holds (the
     namespace and the derived shadow the request reads, `label_scope.key_sql`), one of the
-    shadow only where made on a version of its row `names` reads (`_counted`), whose
+    shadow only where made on a version of its row `history_names` reads (`_counted`), whose
     rejected shared row the namespace condition `names` keeps under the record's name and
     identity, newest mark first, but those whose remaining sources are stating a version
     again (`_SETTLED`) unless the `memory_key` filter names one. A record pairs with the
@@ -618,7 +647,11 @@ def marked_keys_sql(names: str, key_names: str, *, memory_key: bool, after: bool
     key = _KEY if memory_key else _SETTLED
     reject = "action = 'reject'"
     rejects = f"org = {{org:String}} AND {key_names} AND {reject}"
-    counted = _counted(reject, reject).replace("/*names*/", names).replace(_KEY_NAMES, key_names)
+    counted = (
+        _counted(reject, reject)
+        .replace(_HISTORY_NAMES, history_names)
+        .replace(_KEY_NAMES, key_names)
+    )
     return f"""SELECT toString(memory_id) AS mid, max(at) AS marked_at,
        count() OVER () AS total
 FROM loom.decision_reviews
@@ -661,7 +694,13 @@ async def marked_keys(
     if after is not None:
         params["ct"], params["ck"] = after
     names, key_names = await label_scope.terms(params, org=org, targets=[namespace])
-    sql = marked_keys_sql(names, key_names, memory_key=bool(memory_key), after=after is not None)
+    sql = marked_keys_sql(
+        names,
+        key_names,
+        history_names=await _history_names(params, org, namespace),
+        memory_key=bool(memory_key),
+        after=after is not None,
+    )
     rows = await (ch or _default_client()).query_all(sql, params)
     marked = [MarkedKey(str(r["mid"]), r["marked_at"]) for r in rows]
     return MarkedPage(marked, int(rows[0]["total"]) if rows else 0)

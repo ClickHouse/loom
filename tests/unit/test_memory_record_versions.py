@@ -257,7 +257,9 @@ def test_a_record_with_no_key_names_the_schema_it_was_read_by(monkeypatch) -> No
     monkeypatch.setattr(h.pg_records, "heads_by_ids", no_heads)
     monkeypatch.setattr(h.label_scope, "_loader", None)
     monkeypatch.setattr(h, "get_client", lambda: _CH())
-    (row,) = asyncio.run(h._heads_by_ids("o", "n", [RID], "incident"))
+    (row,) = asyncio.run(
+        h._heads_by_ids("o", "n", h.label_scope.LabelScope(targets=("n",)), [RID], "incident")
+    )
     assert (row.record_id, row.memory_key, row.schema_name) == (RID, "", "incident")
     assert row.record == {"state": "open"}
 

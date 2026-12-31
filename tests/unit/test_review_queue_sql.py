@@ -15,13 +15,16 @@ Skips without the `clickhouse` binary."""
 
 from __future__ import annotations
 
+import dataclasses
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.core import label_scope, naming
+from server.memory.store import decision_reviews
 from server.memory.store import review_queue as store
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run, view
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run, view
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -39,6 +42,11 @@ TABLES = (
     ddl("discussion_turns"),
 )
 FLAGGED = '[{"field": "number", "value": "Friday"}]'
+
+
+def _history(reads: label_scope.LabelScope, params: dict[str, Any]) -> str:
+    """The condition `reads` renders over the history, as `review_queue.queue_keys` binds it."""
+    return label_scope.namespaces_sql(reads, params, prefix="lh", table="loom.memory_versions")
 
 
 def _id(n: int) -> str:
@@ -104,7 +112,7 @@ def _page(kind: str, **over: Any) -> list[tuple[str, str]]:
         ORG, NS, f, aliases=(), caller="", after=None, limit=10, person_keys=("k-ana",)
     )
     params["ls_t0"] = NS
-    sql = store.queue_keys_sql(f, NAMES, KEYS, after=False, params=params)
+    sql = store.queue_keys_sql(f, NAMES, KEYS, history_names=NAMES, after=False, params=params)
     return [(r["memory_key"], r["source_uri"]) for r in run(SETUP, sql, params)]
 
 
@@ -159,7 +167,10 @@ def _shadow_page(
     params = store.queue_keys_params(ORG, NS, f, aliases=(), caller=caller, after=None, limit=10)
     names = label_scope.namespaces_sql(reads, params)
     key_names = label_scope.key_sql(reads, params)
-    sql = store.queue_keys_sql(f, names, key_names, after=False, params=params, owner_tags=[OWNER])
+    history = _history(reads, params)
+    sql = store.queue_keys_sql(
+        f, names, key_names, history_names=history, after=False, params=params, owner_tags=[OWNER]
+    )
     return [(r["mid"], r["item_time"], list(r["kinds"])) for r in run(setup, sql, params)]
 
 
@@ -373,7 +384,10 @@ def test_the_marked_view_lists_and_counts_the_marks_of_the_rows_the_request_read
         params: dict[str, Any] = {"org": ORG, "ns": NS, "shadow": SHADOW, "limit_plus_one": 11}
         names = label_scope.namespaces_sql(reads, params)
         key_names = label_scope.key_sql(reads, params)
-        sql = store.marked_keys_sql(names, key_names, memory_key=False, after=False)
+        history = _history(reads, params)
+        sql = store.marked_keys_sql(
+            names, key_names, history_names=history, memory_key=False, after=False
+        )
         rows = run(setup, sql, params)
         return sorted(r["mid"] for r in rows), int(rows[0]["total"]) if rows else 0
 
@@ -390,7 +404,10 @@ def _marked(setup: list[str]) -> tuple[list[str], int]:
     params: dict[str, Any] = {"org": ORG, "ns": NS, "shadow": SHADOW, "limit_plus_one": 11}
     names = label_scope.namespaces_sql(READS, params)
     key_names = label_scope.key_sql(READS, params)
-    sql = store.marked_keys_sql(names, key_names, memory_key=False, after=False)
+    history = _history(READS, params)
+    sql = store.marked_keys_sql(
+        names, key_names, history_names=history, memory_key=False, after=False
+    )
     rows = run(setup, sql, params)
     return sorted(r["mid"] for r in rows), int(rows[0]["total"]) if rows else 0
 
@@ -477,8 +494,117 @@ def test_a_mark_is_placed_by_the_record_of_its_own_row() -> None:
         params: dict[str, Any] = {"org": ORG, "ns": NS, "shadow": SHADOW, "limit_plus_one": 11}
         names = label_scope.namespaces_sql(READS, params)
         key_names = label_scope.key_sql(READS, params)
-        sql = store.marked_keys_sql(names, key_names, memory_key=False, after=False)
+        history = _history(READS, params)
+        sql = store.marked_keys_sql(
+            names, key_names, history_names=history, memory_key=False, after=False
+        )
         return [(r["mid"], r["marked_at"]) for r in run(setup, sql, params)]
 
     assert marks([*tables, *shared, *kept]) == [(_id(42), "2026-01-02 00:00:00.000")]
     assert marks([*tables, *kept]) == []
+
+
+# Decision 9 of the shadow, its head at version 5 under the set the request reads, and its
+# version 4, which the caller wrote under a set the request reads on its own rows alone.
+OWN_SET, OWN_VERSION, HEAD_VERSION = READ_SET + 2, 4, 5
+OWN_ROWS = label_scope.LabelScope(
+    targets=(NS,),
+    shadows={SHADOW: (READ_SET,)},
+    own_only={SHADOW: frozenset({OWN_SET})},
+    own_actor=CY,
+)
+
+
+def _shadow_versions(status: str) -> list[str]:
+    """Decision 9's head in the shadow at `HEAD_VERSION`, with `status`, and the caller's own
+    version `OWN_VERSION` in its history."""
+    return [
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_type, value, version, memory_id, status, tags, label_set_id,"
+        f" input_namespaces) VALUES ('{ORG}', '{SHADOW}', 'writer', '-', '-', 'decision:9',"
+        f" 'decision', 'Decided.', {HEAD_VERSION}, '{_id(9)}', '{status}', ['{OWNER}'],"
+        f" {READ_SET}, ['r1#0'])",
+        "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id,"
+        " memory_key, memory_id, memory_type, value, version, label_set_id, input_namespaces,"
+        f" actor) VALUES ('{ORG}', '{SHADOW}', 'writer', '-', '-', 'decision:9', '{_id(9)}',"
+        f" 'decision', 'Decided.', {OWN_VERSION}, {OWN_SET}, ['r1#0'], '{CY}')",
+    ]
+
+
+def _reads(monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope) -> None:
+    async def load(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return dataclasses.replace(scope, targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+async def _folded(ch: KeptCH) -> list[str]:
+    """The review ids `decision_reviews.records_of` folds for decision 9 served at its head."""
+    apart = decision_reviews.Apart(SHADOW, "writer", "-", "-", "decision:9", _id(9), HEAD_VERSION)
+    read = await decision_reviews.records_of(ORG, [(SHADOW, _id(9))], apart=[apart], ch=ch)
+    return [r.review_id for r in read.by_id.get(_id(9), [])]
+
+
+@pytest.mark.parametrize(
+    ("action", "filters"),
+    [("needs_evidence", {"needs_evidence": True}), ("confirm", {"participant_mine": True})],
+    ids=["needs_evidence", "participant_mine"],
+)
+async def test_a_record_on_the_readers_own_version_is_counted_as_the_answer_folds_it(
+    action: str, filters: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A steward's request for evidence, or the caller's confirmation, made on the caller's
+    own version of the shadow's decision under a set the request reads on its own rows
+    alone, while the head is under a set it reads in full. The answer folds the record
+    (`decision_reviews.records_of`), so the page lists the decision under its filter and
+    counts it in `total`. Fails when the page renders the history condition with no table,
+    which has no own-row term, so the row shows a confirmation or a request for evidence
+    that its filter and its count leave out. A request that reads no set on its own rows
+    neither folds the record nor lists or counts the decision."""
+    ch = KeptCH(
+        tmp_path,
+        *TABLES,
+        *RESTATED,
+        *_shadow_versions("active"),
+        ddl("decision_reviews"),
+        _review(action, version=OWN_VERSION),
+    )
+    f = store.QueueFilters(origins=("recorded",), since=None, kinds=("returned",), **filters)
+    seen = {}
+    for name, scope in {"own rows": OWN_ROWS, "no own rows": READS}.items():
+        _reads(monkeypatch, scope)
+        page = await store.queue_keys(
+            ORG, NS, f, aliases=(), caller=CY, after=None, limit=10, ch=ch
+        )
+        seen[name] = (await _folded(ch), [k.memory_id for k in page.rows], page.total)
+    assert seen == {
+        "own rows": ([f"r-{action}-9"], [_id(9)], 1),
+        "no own rows": ([], [], 0),
+    }
+
+
+async def test_a_mark_on_the_readers_own_version_is_listed_as_the_answer_folds_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The caller's mark of the shadow's decision, rejected at its head under a set the
+    request reads in full, made on the caller's own version under a set the request reads
+    on its own rows alone. Fails when the marked view renders the history condition with no
+    table: the answer folds the mark, and the view neither lists nor counts it. A request
+    that reads no set on its own rows does neither."""
+    ch = KeptCH(
+        tmp_path,
+        ddl("decision_reviews"),
+        ddl("decision_rederivations"),
+        *MEMORY,
+        *_shadow_versions("rejected"),
+        _review("reject", version=OWN_VERSION),
+    )
+    seen = {}
+    for name, scope in {"own rows": OWN_ROWS, "no own rows": READS}.items():
+        _reads(monkeypatch, scope)
+        page = await store.marked_keys(ORG, NS, memory_key="", after=None, limit=10, ch=ch)
+        seen[name] = (await _folded(ch), [m.memory_id for m in page.rows], page.total)
+    assert seen == {
+        "own rows": (["r-reject-9"], [_id(9)], 1),
+        "no own rows": ([], [], 0),
+    }
