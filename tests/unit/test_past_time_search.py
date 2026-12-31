@@ -557,7 +557,10 @@ def test_the_stored_vectors_read_answers_the_readers_own_document() -> None:
         *documents,
         *_own_and_theirs("loom.memory"),
     ]
-    held = [(("a", "-", "-", "mine"), "s1"), (("b", "-", "-", "theirs"), "s1")]
+    held: list[tuple[KeyId, str, list[str]]] = [
+        (("a", "-", "-", "mine"), "s1", []),
+        (("b", "-", "-", "theirs"), "s1", []),
+    ]
     sql, params = store.stored_vectors("o", "m", [0.1] * 3072, held, label=_OWN)
     rows = clickhouse_local.run(setup, sql, params)
     assert [r["memory_key"] for r in rows] == ["mine"]

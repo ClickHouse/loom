@@ -249,7 +249,7 @@ def _deleted_row(memory_type: str, value: Any) -> MemoryRow:
     )
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize("changed", ["answer", "cues", "neither"])
 async def test_restore_only_reuses_the_vector_of_the_same_answer_and_cues(
     monkeypatch: pytest.MonkeyPatch, changed: str
