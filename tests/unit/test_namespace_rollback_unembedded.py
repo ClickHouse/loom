@@ -594,8 +594,9 @@ async def test_under_postgres_a_shadow_head_moved_since_its_read_is_left_after_o
     """A batch of the derived shadow whose first Postgres commit refuses it (`HeadMoved`)
     for a key whose head was written after the batch read it. Fails when the refusal
     reaches the caller rather than the batch reading its heads again, when the key is
-    written over its new head, or when the rest of the batch does not land after that
-    one read."""
+    written over its new head, when the rest of the batch does not land after that one
+    read, or when the commit's admission would judge a moved head before refusing it
+    (`Admission.heads_first`)."""
     from server.memory.store import pg_memory, pg_publish
 
     shadow = "personal~derived"
@@ -606,12 +607,14 @@ async def test_under_postgres_a_shadow_head_moved_since_its_read_is_left_after_o
     # Each key's head is the one the plan read: version_from 1.
     heads = {h.memory_key: h.model_copy(update={"version": 1}) for h in calls["historical"]}
     committed: list[list[str]] = []
+    first: list[bool] = []
 
     async def _live_heads(keys: list[Any], **_: Any) -> dict[Any, MemoryRow]:
         return {k: heads[k[-1]] for k in keys if k[-1] in heads}
 
-    async def _commit(rows: list[Any], *, targets: Any, **_: Any) -> Any:
+    async def _commit(rows: list[Any], *, targets: Any, admission: Any, **_: Any) -> Any:
         committed.append([r["memory_key"] for r in rows])
+        first.append(admission.heads_first)
         if len(committed) == 1:
             heads["raced"] = heads["raced"].model_copy(update={"version": 31})
             raise pg_memory.HeadMoved()
@@ -650,6 +653,7 @@ async def test_under_postgres_a_shadow_head_moved_since_its_read_is_left_after_o
         checked=rb.Checked({}, 0),
     )
     assert committed == [["raced", "later"], ["later"]]
+    assert first == [True, True]
     assert (applied.reinstated, applied.reinstate_moved) == (1, 1)
 
 

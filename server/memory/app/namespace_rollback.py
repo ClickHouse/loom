@@ -22,9 +22,9 @@ is. Of such a name the call writes each key only over the head its plan read, a 
 a remove: a head written since, whatever label it carries, is left as one gone already, and
 neither named, checked, reinstated nor removed (`readable`, `_unmoved_reinstated`,
 `apply_rollback`). A head written between the apply's read and its write, which the commit
-refuses (`HeadChangedError`, or `SourceDeletedError` for a delete under a live version) or
-whose admission refuses the batch, makes the batch read its heads again, which leaves that
-key (`_write`, `_Moved`). The keys whose head the caller does not read are written after the
+refuses before its admission judges it (`HeadChangedError`, or `SourceDeletedError` for a
+delete under a live version), makes the batch read its heads again, which leaves that key
+(`_write`, `_Moved`). The keys whose head the caller does not read are written after the
 answer, apart and as private work too, page by page to the last, and nothing the call
 answers, counts or audits for its caller depends on what is checked or found there
 (`roll_back_apart`). Under Postgres the call waits for the publication of what the caller
@@ -51,12 +51,7 @@ from server.core.ch import op_named
 from server.core.datetimes import naive_utc_now
 from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
-from server.core.errors import (
-    AuthInsufficientError,
-    BackendUnavailableError,
-    ChecksRequiredError,
-    ValidationError,
-)
+from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.past_time import record_bound_ns
 from server.memory.app import graph_write_marks, suite_holds, webhooks
 from server.memory.domain import rollback as svc
@@ -741,8 +736,8 @@ async def apply_rollback(
 
 class _Moved(Exception):
     """An exact batch refused before any of it landed, with a head of its keys moved since
-    the batch read it, or possibly so (`_write`). Its read again leaves that key, so no row
-    is written over the moved head and no refusal depends on it, whatever it carries."""
+    the batch read it (`_write`). Its read again leaves that key, so no row is written over
+    the moved head and no refusal depends on it, whatever it carries."""
 
 
 def _planned(
@@ -875,7 +870,7 @@ async def _write(
     ch: Any,
     landed: Callable[[int], None],
     policy: Mapping[tuple[str, str], int] | None = None,
-    exact: bool = False,
+    exact: bool,
 ) -> None:
     """Commit the batch over its heads; `landed` counts and announces it, `_follow_ups`
     retires and fences (ClickHouse) and inserts its stubs; under Postgres the publish
@@ -884,15 +879,17 @@ async def _write(
 
     A head moved since the batch read it refuses the commit: first, on both authorities, a
     live row over a head deleted since with `SourceDeletedError`; then under Postgres any
-    other moved head with `HeadChangedError`, and on ClickHouse with `exact` alone, as the
-    insert checks each head again under its fences (`store.insert_versions_over_heads`).
-    `exact` is set for a batch whose head written since may carry a label or a removal the
-    caller does not hold (`apply_rollback`): its `HeadChangedError` before any of it landed
-    raises `_Moved`, and so does a refusal of its admission (a required suite, the review
-    rule) when a head of its keys moved since the batch read it, since the admission judged
-    that head (`_moved_since`). `protection_gate.rejudged` runs the batch again from a fresh
-    read on `_Moved` and on `SourceDeletedError`. Under Postgres a change of the
-    organisation's blacklist or grants while the batch is written answers its 503 at once."""
+    other moved head with `HeadChangedError`, and on ClickHouse with `exact`, or without it
+    for a head that has or had a capture timer, as the insert checks those heads again
+    under its fences (`store.insert_versions_over_heads`). `exact` is set for a batch whose
+    head written since may carry a label or a removal the caller does not hold
+    (`apply_rollback`). Its heads are compared before the admission (`heads_first`), so a
+    moved head is `HeadChangedError` whatever a review rule, a protection or a required
+    suite would make of it, and the statements the write sends do not depend on what that
+    head holds; one raised before any of the batch landed is `_Moved`.
+    `protection_gate.rejudged` runs the batch again from a fresh read on `_Moved` and on
+    `SourceDeletedError`. Under Postgres a change of the organisation's blacklist or grants
+    while the batch is written answers its 503 at once."""
     from server.memory.app.high_fence import fence_high, fenced_once_committed
 
     unembedded = [p.row for p in batch if p.stub is None]
@@ -941,6 +938,7 @@ async def _write(
                 policy=policy,
                 on_commit=answer.mark_committed,
                 exact=exact,
+                heads_first=exact,
                 refuse_deleted_copies=True,
                 # A hypothesis row brought back holds its old version's status tags.
                 reinstates=True,
@@ -949,28 +947,8 @@ async def _write(
             if exact and not answer.committed:
                 raise _Moved from e
             raise
-        except (ChecksRequiredError, AuthInsufficientError) as e:
-            if exact and not answer.committed and await _moved_since(batch, ch=ch):
-                raise _Moved from e
-            raise
         # Each row holds the pairs of the value it went back to.
         graph_write_marks.note_rows(p.row for p in batch)
-
-
-async def _moved_since(batch: Sequence[_Planned], *, ch: Any) -> bool:
-    """Whether the head of a key of `batch` is no longer the one the batch read: read
-    again after its admission refused it, which judged the heads it read under its
-    fences."""
-    heads = await store.memory_rows_by_identity_keys(
-        [store.identity_key(p.head) for p in batch],
-        ch=ch,
-        sequential=True,
-        include_tombstoned=True,
-    )
-    return any(
-        (head := heads.get(store.identity_key(p.head))) is None or head.version != p.head.version
-        for p in batch
-    )
 
 
 async def _reinstated(
@@ -1004,36 +982,28 @@ async def _reinstated(
     return [(h, heads.get(store.identity_key(h))) for h in historical]
 
 
-async def _reinstated_in_plan_order(
-    org: str, namespace: str, actions: list[svc.RollbackAction], *, ch: Any
-) -> list[tuple[store.MemoryRow, store.MemoryRow]]:
-    """`_reinstated` as the checks and the apply read it: the historical rows whose key has
-    a head now, each with that head, in the order of `actions`, which a refusal lists its
-    rows in. The version read answers in its own order. A key erased since the plan has no
-    head."""
+async def _unmoved_reinstated(
+    org: str, namespace: str, actions: list[svc.RollbackAction], *, exact: bool, ch: Any
+) -> tuple[list[tuple[store.MemoryRow, store.MemoryRow]], int]:
+    """`_reinstated` as the suite hold, the checks before any write and the apply read it:
+    the historical rows whose key has a head now, each with that head, in the order of
+    `actions`, which a refusal lists its rows in, and with `exact` without a key whose head
+    is no longer the one the plan read (`_planned`), which the apply leaves; and how many
+    such keys it left out. The version read answers in its own order. A key erased since
+    the plan has no head."""
     place = {(a.agent, a.user_id, a.session_id, a.memory_key): i for i, a in enumerate(actions)}
-    found = [
+    unmoved = _planned(org, namespace, actions, exact=exact)
+    pairs = [
         (h, head)
         for h, head in await _reinstated(org, namespace, actions, ch=ch)
         if head is not None
     ]
-    return sorted(
-        found,
+    found = sorted(
+        ((h, head) for h, head in pairs if unmoved(head)),
         key=lambda pair: place[
             pair[0].agent, pair[0].user_id, pair[0].session_id, pair[0].memory_key
         ],
     )
-
-
-async def _unmoved_reinstated(
-    org: str, namespace: str, actions: list[svc.RollbackAction], *, exact: bool, ch: Any
-) -> tuple[list[tuple[store.MemoryRow, store.MemoryRow]], int]:
-    """`_reinstated_in_plan_order` as the suite hold, the checks before any write and the
-    apply read it: with `exact`, without a key whose head is no longer the one the plan read
-    (`_planned`), which the apply leaves, and how many such keys it left out."""
-    unmoved = _planned(org, namespace, actions, exact=exact)
-    pairs = await _reinstated_in_plan_order(org, namespace, actions, ch=ch)
-    found = [(h, head) for h, head in pairs if unmoved(head)]
     return found, len(pairs) - len(found)
 
 

@@ -3313,9 +3313,8 @@ under `skipped_already_gone`, for this key, a key created since and a key to rei
 alike (`namespace_rollback.apply_rollback`), so the call writes over no head the caller
 does not read and notes no label of one, and `sample` and `held` do not name such a key,
 whatever its label (`namespace_rollback.readable`). The version then is not written back
-over that head. The key's head would
-then be one the caller does not read, and a hidden head drops its key from the caller's
-history, its reads at a past time and the change feed
+over that head. The key's head would then be one the caller does not read, and a hidden
+head drops its key from the caller's history, its reads at a past time and the change feed
 ([reading labelled rows](#reading-labelled-rows)), where a key created since lists its
 delete; that version's `memory.revision` row, labelled as the version is, would be one the
 caller is not served where it is served the delete of a key created since. One head serves
@@ -3401,16 +3400,17 @@ what that head serves. Two windows remain where the commit's own compare decides
 requirement published while the call applies, which each batch's commit reads again, and a
 namespace head that a removal the caller lacks hides, written over a readable one before the
 shadow's batch commits. There the 409 follows what that hidden head serves. The write checks
-each head again, under its fences on ClickHouse as the Postgres commit does. A head written
-after the apply read it, whatever its label, has the batch written again from a fresh read
-on either authority, which leaves that key: the commit refuses the batch over it
+each head again, under its fences on ClickHouse as the Postgres commit does, and compares
+them before its admission (`heads_first`). A head written after the apply read it, whatever
+its label or what it holds, has the batch written again from a fresh read on either
+authority, which leaves that key: the commit refuses the batch over it
 (`pg_memory.HeadChangedError`, or `SourceDeletedError` for a delete under a live version
-the batch sets back), and a refusal of the batch's admission, a required suite's or the
-review rule's, which judged that head, counts as one when a head of the batch moved since
-its read (`namespace_rollback._write`, `namespace_rollback._Moved`). A head protected since
-has the batch written again the same way. A batch refused past `LOOM_PG_ADMISSION_ROUNDS`
-reads (`protection_gate.rejudged`), or, under the Postgres authority, when the
-organisation's blacklist or grants change while a batch is written, ends the call with 503
+the batch sets back) before a required suite, the review rule or a protection judges it
+(`namespace_rollback._write`, `namespace_rollback._Moved`), so neither the answer nor the
+statements the call sends depend on what that head holds. A head protected since has the
+batch written again the same way. A batch refused past `LOOM_PG_ADMISSION_ROUNDS` reads
+(`protection_gate.rejudged`), or, under the Postgres authority, when the organisation's
+blacklist or grants change while a batch is written, ends the call with 503
 `ADMISSION_CONTENDED` after the batches before it landed; the rollback sent again plans
 from the new head. In a name the caller reads whole, whose rows it all reads, the call
 writes over the head it reads.
@@ -3468,22 +3468,22 @@ replica whose clock is ahead is left. Calls are ordered by the clock of the repl
 served each: a call served by a replica whose clock is ahead is ordered after those served
 elsewhere within that skew, so their passes write nothing or stop at their next page. The
 apply leaves a key whose head is no longer the one the page read, and its checks neither
-leave nor count it (`namespace_rollback._unrefused`). A key whose version
-then is a delete the caller reads is written as a tombstone of the head, under the head's
-label (`rollback.plan_rollback`): that delete written again would be a row the caller
-reads at a key the call did not count, and `memory.history` would list it a key the
-hidden head kept from it. Their checks are the caller's keys' checks, made silently: a key a
-required suite holds, a blacklist pattern matches or a deletion refuses is left as it is,
-and so is one whose head only a person may change, and the others are written. The next
-range starts past each key left, so none holds the pass at a page. No caller can be told
-which key to take out, since the suite, the pattern or the protection judges a row it may
-not read. A key that comes into the caller's reads is therefore counted as planned, whether
-or not its write lands. A pattern that matches counts no hit, since whoever reads the
-blacklist reads the hit count, also when it was added during the pass, and each value is
-checked against the regex work budget alone, as a worker checks it, since no request waits
-on the pass. A page that fails is logged and left, and the next page goes on; a failed read
-ends the pass. None of it refuses or fails the call. A shutdown waits a few seconds for the
-passes still running (`namespace_rollback.drain_passes`), then stops each one and logs its
+leave nor count it (`namespace_rollback._unrefused`). A key whose version then is a delete
+the caller reads is written as a tombstone of the head, under the head's label
+(`rollback.plan_rollback`): that delete written again would be a row the caller reads at a
+key the call did not count, and `memory.history` would list it a key the hidden head kept
+from it. Their checks are the caller's keys' checks, made silently: a key a required suite
+holds, a blacklist pattern matches or a deletion refuses is left as it is, and so is one
+whose head only a person may change, and the others are written. The next range starts
+past each key left, so none holds the pass at a page. No caller can be told which key to
+take out, since the suite, the pattern or the protection judges a row it may not read. A
+key that comes into the caller's reads is therefore counted as planned, whether or not its
+write lands. A pattern that matches counts no hit, since whoever reads the blacklist reads
+the hit count, also when it was added during the pass, and each value is checked against
+the regex work budget alone, as a worker checks it, since no request waits on the pass. A
+page that fails is logged and left, and the next page goes on; a failed read ends the
+pass. None of it refuses or fails the call. A shutdown waits a few seconds for the passes
+still running (`namespace_rollback.drain_passes`), then stops each one and logs its
 namespace and instant: the next rollback of the namespace to that instant writes the keys
 it left. A lease store that does not answer for longer than half the pass lease's TTL, 30
 seconds, ends a running pass, which can no longer renew its lease (`LeaseLost`): it logs
