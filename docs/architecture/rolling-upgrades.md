@@ -32557,7 +32557,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_marks_read.py` and `tests/unit/test_check_rules.py` check N's
       side; the mixed-version gate does not check this rule.
 
-1233. **The worklist's, the recall-echo check's and capture expiry's scans of a namespace
+1238. **The worklist's, the recall-echo check's and capture expiry's scans of a namespace
       hold the request's store figures back, and a recall echo names only a key the
       caller is served** (no migration, no setting, no stored form, no wire field;
       `request_work.withhold_store_parts_under`, `request_work.withhold_store_parts_in`,
