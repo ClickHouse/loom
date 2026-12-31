@@ -150,8 +150,7 @@ class Drafts:
 
     open: dict[str, list[str]] = field(default_factory=dict)
     live: dict[str, tuple[str, bool]] = field(default_factory=dict)
-    # uri -> (the rejection the caller is served, None for one it is not; its digest)
-    rejected: dict[str, tuple[Rejection | None, str]] = field(default_factory=dict)
+    rejected: dict[str, Rejection] = field(default_factory=dict)
     writes: list[dict[str, Any]] = field(default_factory=list)
     cap_after: int | None = None
     protected: set[str] = field(default_factory=set)  # addresses refused to the caller
@@ -179,8 +178,7 @@ class Drafts:
                 live_revision=1 if live else 0,
                 live_meta=meta,
                 live_is_drafted=bool(live and not live[1]),
-                rejected_digest=self.rejected.get(uri, (None, ""))[1],
-                rejected=self.rejected.get(uri, (None, ""))[0],
+                rejected=self.rejected.get(uri),
             )
         return out
 
@@ -855,9 +853,8 @@ async def test_a_doc_comments_sentence_the_draft_leaves_out_adds_no_class(
 
 
 async def test_skipped_and_edited_rows_name_the_one_path_command(world: World) -> None:
-    world.drafts.rejected["code-doc:team-arch/svc"] = (
-        Rejection("human:alice", datetime(2026, 12, 10, 9), "covered elsewhere"),
-        _none_digest(),
+    world.drafts.rejected["code-doc:team-arch/svc"] = Rejection(
+        "human:alice", datetime(2026, 12, 10, 9), "covered elsewhere", _none_digest()
     )
     world.drafts.rejected["code-doc:svc"] = world.drafts.rejected["code-doc:team-arch/svc"]
     (row,) = (await _call(path="svc")).documents
@@ -888,20 +885,6 @@ async def test_skipped_and_edited_rows_name_the_one_path_command(world: World) -
     assert replaced.documents[0].note.startswith(
         "Held as a draft; nobody's search returns it until a writer of team-arch publishes it."
     )
-
-
-async def test_a_rejection_the_caller_is_not_served_is_named_by_no_field(world: World) -> None:
-    """A person rejected the last draft at these inputs, a draft whose label leaves the
-    caller out (`code_drafts.code_draft_states` answers its digest and no rejection).
-    Fails when the call writes over it, or when the row names who rejected it, when or
-    why, or the command that drafts it again: it answers as at an open draft of those
-    inputs the caller is not served."""
-    world.drafts.rejected["code-doc:svc"] = (None, _none_digest())
-    (row,) = (await _call(path="svc")).documents
-    assert world.drafts.writes == []
-    assert (row.outcome, row.skip_reason, row.rejected, row.command) == ("unchanged", "", None, "")
-    assert (row.draft_id, row.review_url) == ("", "")
-    assert row.note == dd.NOTE_UNCHANGED.format(uri="code-doc:svc")
 
 
 async def test_a_draft_of_a_repository_over_a_path_names_it_by_its_name(
@@ -1002,9 +985,8 @@ async def test_a_failed_call_respects_a_rejection_at_the_none_digest(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _with_model(monkeypatch, Model(RuntimeError("provider down")))
-    world.drafts.rejected["code-doc:svc"] = (
-        Rejection("human:alice", datetime(2026, 12, 10), "no"),
-        _none_digest(),
+    world.drafts.rejected["code-doc:svc"] = Rejection(
+        "human:alice", datetime(2026, 12, 10), "no", _none_digest()
     )
     skipped = await _call(path="svc")
     assert skipped.documents[0].outcome == "skipped"
@@ -1320,9 +1302,8 @@ async def test_an_index_page_counts_the_modules_past_its_lines(world: World) -> 
 
 async def test_an_index_rows_command_runs_the_tree_again(world: World) -> None:
     world.index.facts = {"svc": (PUBLIC,)}
-    world.drafts.rejected["code-doc-index:svc"] = (
-        Rejection("human:alice", datetime(2026, 12, 10, 9), "no"),
-        dd.index_digest([], more=""),
+    world.drafts.rejected["code-doc-index:svc"] = Rejection(
+        "human:alice", datetime(2026, 12, 10, 9), "no", dd.index_digest([], more="")
     )
     (skipped,) = (await _call(path="svc", tree=True)).documents
     assert skipped.command == "loom docs from-code svc --repo acme/shop --tree --again"

@@ -1745,7 +1745,8 @@ no drafts either: `knowledge.list`, the worklist, the weekly reminder and
 write holds carries the label of what its author read, and a reader that label leaves out
 is served none of it: `knowledge.get`, `knowledge.list`, the worklist and the review counts
 serve, list and count it as one that does not exist, `knowledge.draft_decide` answers 404
-for it, and `code.draft_targets` and `code.draft_doc` name no such code draft. A draft that
+for it, and `code.draft_targets` and `code.draft_doc` name no such code draft, nor let it
+decide what a call drafts. A draft that
 carries no label of its own, one written before drafts recorded labels or one whose
 publish keeps the document's label (`knowledge.add`, Loom's own writers), is judged by the
 document while it is still on the revision it was written over, and once outdated is
@@ -1862,7 +1863,8 @@ purpose came from, as the call's row for the document names it: `docstring` or `
 for one quoted from the repository, `model` for one a model wrote from the facts, and
 `none` for a draft that prints none.
 
-A redraft compares the new digest before it asks a model or writes anything:
+A redraft compares the new digest, with the drafts and the document you are served,
+before it asks a model or writes anything:
 
 - equal to an open draft's or the live document's: `unchanged`, nothing written, and the
   row names the draft that still waits;

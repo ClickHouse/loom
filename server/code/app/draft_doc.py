@@ -545,7 +545,7 @@ def _step(call: _Call, dg: str, st: CodeDraftState) -> dd.Step:
         dg,
         open_digests=st.open_digests,
         live_digest=st.live_meta.digest if st.live_meta is not None else "",
-        rejected_digest=st.rejected_digest,
+        rejected_digest=st.rejected.digest if st.rejected is not None else "",
         edited=_edited(st),
         again=call.input.again,
         replace_edits=call.input.replace_edits,
@@ -787,10 +787,6 @@ def _command(call: _Call, scope: Scope, flag: str, *, tree: bool) -> str:
 def _row_without_write(
     call: _Call, scope: Scope, uri: str, st: CodeDraftState, step: dd.Step, *, tree: bool
 ) -> DraftDocRow:
-    """The row of a call that writes nothing. A rejection, or a waiting draft, the caller
-    is not served (`code_drafts.code_draft_states`) is named by no field: a call skipped at
-    such a rejection answers `unchanged`, as at an open draft of those inputs it is not
-    served."""
     if step == "skipped" and (r := st.rejected) is not None:
         command = _command(call, scope, "--again", tree=tree)
         by = mark_notes.actor_label(r.by) or "a person"  # '' for an erased one

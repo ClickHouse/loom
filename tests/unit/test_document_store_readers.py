@@ -472,7 +472,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the text of the documents `_compared` chose, at the addresses it bound again
     "knowledge.app.citations._stored_rows": ("inner", "knowledge.app.citations._compared"),
     # a code draft's index page is written from the purpose lines of its modules' own
-    # documents, and its protection refusal reads its own document's head
+    # documents, the drafter decides what it writes by the heads its write goes over, and
+    # its protection refusal reads its own document's head
+    "knowledge.app.code_drafts.code_draft_states": "writer",
     "knowledge.app.code_drafts.purpose_lines": "writer",
     "knowledge.app.code_drafts.refuse_protected": "writer",
     # the heads of a covering page only drop the rows `page_rows` read

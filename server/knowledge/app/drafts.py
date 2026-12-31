@@ -110,13 +110,11 @@ def live_of(prior: DocumentRow | None) -> Live:
 @dataclass(frozen=True)
 class LiveHead:
     """A live document as its drafts' writer compares it: its head, its metadata and the
-    hash of its title and text, and the row read, which a reader's label condition judges
-    (`label_scope.admits`)."""
+    hash of its title and text."""
 
     live: Live
     metadata: dict[str, Any]
     content_sha256: str
-    row: DocumentRow
 
 
 async def live_heads(org: str, namespace: str, source_uris: Sequence[str]) -> dict[str, LiveHead]:
@@ -126,7 +124,7 @@ async def live_heads(org: str, namespace: str, source_uris: Sequence[str]) -> di
     # not served: a code draft compares the live text's hash; no text leaves
     rows = await documents_repo.get_many_by_uris(org, namespace, list(source_uris), own_write=True)
     return {
-        r.source_uri: LiveHead(live_of(r), json.loads(r.metadata or "{}"), r.content_sha256, r)
+        r.source_uri: LiveHead(live_of(r), json.loads(r.metadata or "{}"), r.content_sha256)
         for r in rows
     }
 

@@ -796,6 +796,63 @@ async def test_on_the_real_tables_the_step_takes_each_reached_draft_and_the_rele
 
 
 @needs_clickhouse
+async def test_on_the_real_tables_a_held_document_and_its_drafts_wait_on_a_drafts_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The erasure step of the label namespace `r` over NS at `held.md`, an address a hold
+    covers that stores a reached document version and a reached draft: the document steps
+    leave the held document (`hold_waits.run_page`), and the address's one wait row, as
+    `record_waits` merges it in the table, names the version and the draft. Fails when
+    that row is a `label_reached` row: a build whose release knows no draft runs that
+    scope type and takes the versions alone, so the draft would outlive the hold with the
+    erased incarnation's removal. The release then takes the draft and the document."""
+    from server.erasure.app import hold_waits, label_reach
+    from server.erasure.store import hold_waits as waits_store
+    from server.knowledge.app import legal_holds
+    from server.memory.app import labels
+
+    draft = "00000000-0000-4000-8000-000000000031"
+    ch = _erasure_world(
+        tmp_path,
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version, revision,"
+        f" reach_removed) VALUES ('{ORG}', '{NS}', 'held.md', 'text', 3, 2, ['{ENTRY}'])",
+        _draft_version(draft, "held.md", 1, (ENTRY,)),
+    )
+    holds = {"held.md": (1,)}
+    paged: list[list[str]] = []
+
+    async def held_documents(org: str, ns: str, uris: Any, **_: Any) -> dict[str, Any]:
+        return {u: holds[u] for u in uris if u in holds}
+
+    async def run_page(org: str, ns: str, uris: Any, **_: Any) -> list[str]:
+        paged.append(list(uris))
+        return [u for u in uris if u in holds]
+
+    async def drafts_left() -> int:
+        (row,) = await ch.query_all("SELECT count() AS n FROM loom.document_drafts")
+        return int(row["n"])
+
+    for module in (steps_labels, waits_store):
+        monkeypatch.setattr(module, "_default_client", lambda: ch)
+    monkeypatch.setattr(steps_labels, "delete_scoped", _deleting(ch, {}))
+    monkeypatch.setattr(legal_holds, "held_documents", held_documents)
+    monkeypatch.setattr(hold_waits, "run_page", run_page)
+    erasure_id = str(uuid.uuid4())
+    reached = labels.Reached((), (ENTRY,))
+    erased, waiting = await label_reach._erase(ORG, erasure_id, NS, reached, [0], reference="req-1")
+    rows = list((await waits_store.stored_rows(ORG, NS, erasure_id, ["held.md"])).values())
+    assert [(r["scope_type"], r["decision_keys"], r["reference"]) for r in rows] == [
+        ("label_reached_drafts", [f"draft:{draft}", "version:3"], "req-1")
+    ]
+    assert (erased, waiting, await drafts_left()) == (0, {"held.md": (3,)}, 1)
+
+    holds.clear()
+    await label_reach.release_reached(ORG, NS, ["held.md"], erasure_id=erasure_id, rows=rows)
+    assert await drafts_left() == 0
+    assert paged == [["held.md"], ["held.md"]]
+
+
+@needs_clickhouse
 async def test_on_the_real_tables_a_scoped_plan_counts_the_reached_drafts_it_leaves(
     tmp_path: Path,
 ) -> None:

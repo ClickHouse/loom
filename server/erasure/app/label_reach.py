@@ -8,22 +8,23 @@ since a step runs with no token (a resumed saga runs in the recovery worker): th
 stored in the request row's `detail`, which every checkpoint carries and Postgres's ledger
 row keeps for a replay after a restore (`replay.PG_STEPS`). The step erases the rows the
 plan admits with every version, a thread losing its title alone, the Postgres heads first,
-then the ClickHouse rows, then each document draft with such a version whole, then the
-documents: one whose latest version it admits through the document steps, which take
-every version, and one whose latest version stays, or that its page finds written again,
-by the versions read alone, with their vector copies, the rows of the revisions only they
-hold and the originals only they name. In a derived shadow then go the reached episodes
-whose label no version left carries, each with its open row and every version. A document
-a hold covers stays, with a `WAIT_SCOPE` wait row naming the versions the step would take,
-which the release leg takes once no hold keeps it (`release_reached`); a derived shadow's
-documents are held by its target's holds. The episodes and the drafts at a held address
-stay too, and the release takes them: the episodes with the document or by the labels of
-its versions, and the drafts by the ids their address's wait row names (`DRAFT_KEY`). It
-counts the rows its plan leaves into `detail` as `label_outside`, less what the release
-takes, which the receipt answers as `derived_outside_scope`. A rerun recomputes the same rows, so it erases nothing twice. A
-row an earlier erasure left outside its requester's plan is reached again by a later
-erasure of the name, since every earlier incarnation is. The reads that decide what the
-step erases and counts are decision statements (`ch.decision_reads`).
+then the ClickHouse rows, then the documents: one whose latest version it admits through
+the document steps, which take every version and the address's drafts, and one whose
+latest version stays, or that its page finds written again, by the versions read alone,
+with their vector copies, the rows of the revisions only they hold and the originals
+only they name. In a derived shadow then go the reached episodes whose label no version
+left carries, each with its open row and every version; elsewhere each document draft
+with such a version, whole. A document a hold covers stays, with a `WAIT_SCOPE` wait row
+naming the versions the step would take, which the release leg takes once no hold keeps
+it (`release_reached`); a derived shadow's documents are held by its target's holds. The
+episodes and the drafts at a held address stay too, and the release takes them: the
+episodes with the document or by the labels of its versions, and the drafts by the ids
+their address's wait row names, a `DRAFT_WAIT_SCOPE` row. It counts the rows its plan
+leaves into `detail` as `label_outside`, less what the release takes, which the receipt
+answers as `derived_outside_scope`. A rerun recomputes the same rows, so it erases
+nothing twice. A row an earlier erasure left outside its requester's plan is reached
+again by a later erasure of the name, since every earlier incarnation is. The reads that
+decide what the step erases and counts are decision statements (`ch.decision_reads`).
 """
 
 from __future__ import annotations
@@ -66,17 +67,18 @@ PLAN_KEY: Final = "label_reach"
 OUTSIDE_KEY: Final = "label_outside"
 # The scope type of a held document's wait row. Its `decision_keys`, which for every
 # other scope type name the decisions a purge must confirm, name here the versions the
-# step would take, each as `VERSION_KEY` and the version, and the reached drafts at its
-# address, each as `DRAFT_KEY` and the draft's id: a row of this scope type holds no
-# decision key.
+# step would take, each as `VERSION_KEY` and the version: a row of this scope type holds
+# no decision key.
 WAIT_SCOPE: Final = "label_reached"
 VERSION_KEY: Final = "version:"
-DRAFT_KEY: Final = "draft:"
-# The scope type of the wait row of an address where the step holds reached drafts and
-# no document: it names those drafts alone. A build that runs no release of its own for
-# it leaves it waiting, where its release of a `WAIT_SCOPE` row naming no version would
-# take the address whole through the document steps, every draft there with it.
+# The scope type of the wait row of an address where the step holds reached drafts. Its
+# `decision_keys` name those drafts, each as `DRAFT_KEY` and the draft's id, and the
+# versions of a document the step holds there too. A build that runs no release of its
+# own for it leaves it waiting, where its release of a `WAIT_SCOPE` row would take the
+# address whole through the document steps when the row names no version, and leave the
+# drafts when it takes named versions alone.
 DRAFT_WAIT_SCOPE: Final = "label_reached_drafts"
+DRAFT_KEY: Final = "draft:"
 
 # The request row of the running namespace saga, whose `detail` holds the plan.
 _ROW: ContextVar[RequestRow | None] = ContextVar("label_reach_row", default=None)
@@ -174,13 +176,13 @@ async def _erase(
     *,
     reference: str,
 ) -> tuple[int, dict[str, tuple[int, ...]]]:
-    """The rows of `n` `r` reaches that `admitted` admits (None: every one), the document
-    drafts with such a version (`_erase_drafts`; a derived shadow stores none), the
-    documents with an admitted version, and in a derived shadow then the reached episodes
-    no version left carries the label of (`_erase_episodes`). The Postgres heads go first:
-    their delete waits out every publisher that may still land a copy, which the
+    """The rows of `n` `r` reaches that `admitted` admits (None: every one), the documents
+    with an admitted version, then in a derived shadow the reached episodes no version
+    left carries the label of (`_erase_episodes`), and elsewhere the document drafts with
+    such a version (`_erase_drafts`; a derived shadow stores none). The Postgres heads go
+    first: their delete waits out every publisher that may still land a copy, which the
     ClickHouse deletes after it then find. A held address's wait row carries `reference`.
-    The rows, drafts, documents and document versions erased, a held one not one of them,
+    The rows, documents, document versions and drafts erased, a held one not one of them,
     and the versions each held document's wait row names."""
     rows = 0
     if pg.enabled():
@@ -189,9 +191,6 @@ async def _erase(
         )
         rows += await pg_steps.delete_pg_reached(org, n, reach)
     rows += await steps_labels.erase_reached(org, n, r.label_set_ids, r.entries, admitted)
-    drafted = 0
-    if not is_shadow(n):
-        drafted = await _erase_drafts(org, erasure_id, n, r, admitted, reference=reference)
     if rows:
         # The memory index and the memory chunk index still hold vector copies of the rows
         # (a memory's family takes its chunks): each built again at its audit.
@@ -201,7 +200,11 @@ async def _erase(
     taken, waiting = await _erase_documents(org, erasure_id, n, docs, reference=reference)
     if is_shadow(n):  # a target's episodes carry no label
         await _erase_episodes(org, n, r, admitted)
-    return rows + drafted + taken, waiting
+        return rows + taken, waiting
+    # After the documents, so the wait row of an address that holds a document and drafts
+    # ends as a `DRAFT_WAIT_SCOPE` row, which no earlier build releases.
+    drafted = await _erase_drafts(org, erasure_id, n, r, admitted, reference=reference)
+    return rows + taken + drafted, waiting
 
 
 async def _erase_drafts(
@@ -217,11 +220,11 @@ async def _erase_drafts(
     whole (`steps_labels.delete_drafts`): a draft's next version keeps the removals of the
     version it builds on (`drafts.drafted_label`), as its text keeps what that version
     drew on, and its publish would store the erased incarnation's removal on a document.
-    One at an address a hold covers stays, uncounted, named on its address's wait row
-    (`DRAFT_KEY`, a `DRAFT_WAIT_SCOPE` row unless the step holds a document there too),
-    which carries `reference`, and the release takes it (`release_reached`). Meanwhile no
-    read serves it: the removal it carries names an incarnation no reader holds. The
-    drafts' rows erased."""
+    Run after the documents: one taken whole took its drafts with it. One at an address a
+    hold covers stays, uncounted, named on its address's wait row (`DRAFT_KEY`), which
+    becomes a `DRAFT_WAIT_SCOPE` row keeping the versions it named, carries `reference`,
+    and the release takes it (`release_reached`). Meanwhile no read serves it: the
+    removal it carries names an incarnation no reader holds. The drafts' rows erased."""
     found = await steps_labels.reached_drafts(org, n, r.label_set_ids, r.entries, admitted)
     if not found:
         return 0

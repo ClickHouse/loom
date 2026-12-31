@@ -1,7 +1,7 @@
 """The code drafter's knowledge-plane seam: `write_code_draft` sends every document through
 the route that holds it as a draft, stamped as Loom's at the caller's request, and refuses
 to report a publish; `code_draft_states` tells what waits, what is live and what a person
-rejected at each address, from two reads; `purpose_lines` gives an index page each
+rejected at each address, from three reads; `purpose_lines` gives an index page each
 module's purpose line, seeing the call's own drafts; `refuse_protected` refuses an agent
 on a protected address as the write does, before any text is made."""
 
@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.code.domain import draft_doc as dd
 from server.core import label_scope
 from server.core.ch import sequential_reads_active
 from server.core.errors import DocumentLockedError
@@ -251,28 +252,18 @@ def _draft(n: int, actor: str, *, state: str = "open", digest: str = "", **over:
     )
 
 
-def _row(revision: int, *removed: str) -> DocumentRow:
-    """The live row at URI at `revision`, carrying the removals `removed`."""
-    return DocumentRow(
-        org="o",
-        namespace="ns",
-        source_uri=URI,
-        doc_id="d1",
-        content="# src\n",
-        version=revision,
-        revision=revision,
-        ingested_at=AT,
-        reach_removed=list(removed),
-    )
-
-
 def _states(
     monkeypatch: pytest.MonkeyPatch,
     rows: list[DraftRow],
     heads: dict[str, drafts_app.LiveHead],
+    hidden: set[str] | None = None,
 ) -> None:
+    """The reads `code_draft_states` makes, answered from `rows`, `heads` and the
+    addresses whose newest row the label condition leaves out, `hidden`."""
     monkeypatch.setattr(store, "of_documents", AsyncMock(return_value=rows))
     monkeypatch.setattr(drafts_app, "live_heads", AsyncMock(return_value=heads))
+    label_hidden = AsyncMock(return_value=hidden or set())
+    monkeypatch.setattr(code_drafts.documents_repo, "label_hidden", label_hidden)
 
 
 async def test_states_pick_the_own_open_draft_and_the_last_rejection(
@@ -299,9 +290,8 @@ async def test_states_pick_the_own_open_draft_and_the_last_rejection(
     assert state.own_open == alice and state.waiting == bob
     assert state.open_digests == {"a" * 64, "b" * 64}
     assert state.rejected == code_drafts.Rejection(
-        by="human:carol", at=AT + timedelta(hours=1), note="covered elsewhere"
+        by="human:carol", at=AT + timedelta(hours=1), note="covered elsewhere", digest="d" * 64
     )
-    assert state.rejected_digest == "d" * 64
     assert (state.live_revision, state.live_meta, state.live_is_drafted) == (0, None, False)
 
 
@@ -311,10 +301,10 @@ async def test_a_publish_after_a_rejection_clears_it_and_a_live_document_outdate
     rejected = _draft(1, "human:dave", state="rejected", decided_at=AT, decided_by="human:c")
     published = _draft(2, "human:dave", state="published", decided_at=AT + timedelta(hours=1))
     waiting = _draft(3, "human:alice", digest="a" * 64)
-    head = drafts_app.LiveHead(Live(True, 1), meta_json(_meta("e" * 64)), "f" * 64, _row(1))
+    head = drafts_app.LiveHead(Live(True, 1), meta_json(_meta("e" * 64)), "f" * 64)
     _states(monkeypatch, [waiting, published, rejected], {URI: head})
     state = (await code_drafts.code_draft_states("o", "ns", [URI], requester="human:alice"))[URI]
-    assert state.rejected is None and state.rejected_digest == ""
+    assert state.rejected is None
     assert (state.own_open, state.waiting, state.open_digests) == (None, None, frozenset())
     assert state.live_revision == 1 and state.live_meta == _meta("e" * 64)
 
@@ -332,19 +322,32 @@ def _leaving_out(entry: bool) -> None:
     label_scope.install(loader)
 
 
+def _step(state: code_drafts.CodeDraftState, digest: str) -> dd.Step:
+    """What `code.draft_doc` does at `state` with inputs that digest to `digest`."""
+    return dd.next_step(
+        digest,
+        open_digests=state.open_digests,
+        live_digest=state.live_meta.digest if state.live_meta is not None else "",
+        rejected_digest=state.rejected.digest if state.rejected is not None else "",
+        edited=False,
+        again=False,
+        replace_edits=False,
+    )
+
+
 @pytest.mark.parametrize("left_out", [True, False], ids=["left-out", "holds"])
-async def test_states_answer_only_drafts_the_requester_is_served_and_decide_over_all(
+async def test_states_answer_and_decide_over_the_drafts_the_requester_is_served(
     monkeypatch: pytest.MonkeyPatch, left_out: bool
 ) -> None:
-    """Bob's newest open code draft and the newest rejected one record a label that
-    carries ENTRY. Fails when a requester that label leaves out is answered either one
-    (`code.draft_targets` and `code.draft_doc` serve its id, review link, and the reject's
-    person, date and note), or when what to write is no longer decided over both: their
-    digests still say the inputs are drafted or rejected."""
+    """Bob's newest open code draft, the requester's own and the newest rejected one
+    record a label that carries ENTRY; Carol's records none. Fails when a requester that
+    label leaves out is answered Bob's draft or the rejection (`code.draft_targets` and
+    `code.draft_doc` serve its id, review link, and the reject's person, date and note),
+    or when either decides what `code.draft_doc` does: its inputs read drafted or
+    rejected, and the call answers `unchanged` or `skipped` by a draft it is not served.
+    The requester's own draft is the one its write builds on, whether or not served."""
     _leaving_out(left_out)
     labelled = {"reach_removed": (ENTRY,), "label_recorded": "computed"}
-    bob = _draft(3, "human:bob", digest="b" * 64, **labelled)
-    alice = _draft(2, "human:alice", digest="a" * 64)
     rejected = _draft(
         4,
         "human:dave",
@@ -355,32 +358,46 @@ async def test_states_answer_only_drafts_the_requester_is_served_and_decide_over
         state_note="covered elsewhere",
         **labelled,
     )
-    _states(monkeypatch, [rejected, bob, alice], {})
+    bob = _draft(3, "human:bob", digest="b" * 64, **labelled)
+    carol = _draft(2, "human:carol", digest="c" * 64)
+    alice = _draft(1, "human:alice", digest="a" * 64, **labelled)
+    _states(monkeypatch, [rejected, bob, carol, alice], {})
     state = (await code_drafts.code_draft_states("o", "ns", [URI], requester="human:alice"))[URI]
     if left_out:
-        assert (state.waiting, state.rejected) == (alice, None)
+        assert (state.waiting, state.rejected) == (carol, None)
+        assert (_step(state, "b" * 64), _step(state, "d" * 64)) == ("write", "write")
+        assert state.open_digests == {"c" * 64}
     else:
         assert state.waiting == bob and state.rejected is not None
-    assert state.open_digests == {"a" * 64, "b" * 64} and state.rejected_digest == "d" * 64
+        assert (_step(state, "b" * 64), _step(state, "d" * 64)) == ("unchanged", "skipped")
+        assert state.open_digests == {"a" * 64, "b" * 64, "c" * 64}
     assert state.own_open == alice
 
 
-async def test_states_answer_no_draft_at_an_address_whose_live_row_is_hidden(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("newest", ["live", "deleted"])
+async def test_states_answer_an_address_whose_newest_row_is_hidden_as_one_holding_nothing(
+    monkeypatch: pytest.MonkeyPatch, newest: str
 ) -> None:
-    """Fails when an open code draft, or a rejection, at an address whose live row carries
-    ENTRY is answered to a requester left out of it: `knowledge.get` answers that address
-    as missing. Its digests still decide what to write."""
+    """The address's newest row, live or deleted, carries ENTRY, so `knowledge.get`
+    answers it as missing to a requester left out of it (`documents.label_hidden`). Fails
+    when an open code draft or a rejection there is answered to that requester, or when
+    one, or the live document, decides what `code.draft_doc` does: its inputs read
+    drafted, rejected or edited. Its own draft over nothing, which its write builds on
+    there, stays its own."""
     _leaving_out(True)
-    waiting = _draft(3, "human:bob", digest="b" * 64, base_revision=1)
+    waiting = _draft(4, "human:bob", digest="b" * 64, base_revision=1)
     rejected = _draft(
-        2, "human:dave", state="rejected", digest="d" * 64, decided_at=AT, base_revision=1
+        3, "human:dave", state="rejected", digest="d" * 64, decided_at=AT, base_revision=1
     )
-    head = drafts_app.LiveHead(Live(True, 1), {}, "f" * 64, _row(1, ENTRY))
-    _states(monkeypatch, [waiting, rejected], {URI: head})
+    own = _draft(2, "human:alice", digest="a" * 64)
+    head = drafts_app.LiveHead(Live(True, 1), meta_json(_meta("e" * 64)), "f" * 64)
+    heads = {URI: head} if newest == "live" else {}
+    _states(monkeypatch, [waiting, rejected, own], heads, hidden={URI})
     state = (await code_drafts.code_draft_states("o", "ns", [URI], requester="human:alice"))[URI]
     assert (state.waiting, state.rejected) == (None, None)
-    assert state.open_digests == {"b" * 64} and state.rejected_digest == "d" * 64
+    assert [_step(state, d * 64) for d in "bde"] == ["write"] * 3
+    assert (state.open_digests, state.live_revision, state.live_meta) == (frozenset(), 0, None)
+    assert state.own_open == own
 
 
 @pytest.mark.parametrize(
@@ -394,7 +411,7 @@ async def test_states_answer_no_draft_at_an_address_whose_live_row_is_hidden(
 async def test_live_text_is_the_drafted_text_only_with_an_equal_sha(
     monkeypatch: pytest.MonkeyPatch, metadata: dict[str, Any], sha: str, drafted: bool
 ) -> None:
-    head = drafts_app.LiveHead(Live(True, 2), metadata, sha, _row(2))
+    head = drafts_app.LiveHead(Live(True, 2), metadata, sha)
     _states(monkeypatch, [], {URI: head})
     states = await code_drafts.code_draft_states("o", "ns", [URI, "code-doc:other"], requester="x")
     assert states[URI].live_is_drafted is drafted
