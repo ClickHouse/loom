@@ -33352,7 +33352,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       included, and `audit.list` answers its `row_hash` as `''`; `namespace.snapshot` on N
       writes it so into its audit tail for every caller, auth off included. N's
       `erasure.export` narrowed to an audience with auth off also leaves an erasure's counts
-      out, as rule 1146 does for a caller with a principal. N's `knowledge.source.list` and
+      out, as rule 1265 does for a caller with a principal. N's `knowledge.source.list` and
       `knowledge.source.inspect` answer any other request each `revocation` without
       `removed`, `purged` and `deferred` and with `hold_ids` null, and N's
       `knowledge.legal_hold.get`, `list`, `place` and `update` count in
