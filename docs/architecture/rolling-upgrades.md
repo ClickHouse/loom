@@ -34355,7 +34355,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_gate_label_marks_kept.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1302. **A `memory.restore` tombstones a version under the other name that its caller is
+1305. **A `memory.restore` tombstones a version under the other name that its caller is
       not served as private work** (no migration, no setting, no stored form, no wire
       field; `restore._supersede_other_name`, `restore._supersede_unserved`,
       `labels.remove_unserved`). Once the restored row is in, N splits the key's live
