@@ -1587,15 +1587,19 @@ def _warehouse(row: Mapping[str, Any]) -> Warehouse:
 
 
 async def registry() -> _Registry:
-    """Every shard and warehouse row, as this process last read them while still current."""
+    """Every shard and warehouse row, as this process last read them while still current.
+    The deployment's rows and generation are every caller's, so their reads are the
+    request's private work (`ch.uncounted_in_request`)."""
     cached = _registry.get("")
     if cached is not None:
-        checked = await current("", REGISTRY_KIND, cached.generation, cached.checked_at)
+        with ch.uncounted_in_request():
+            checked = await current("", REGISTRY_KIND, cached.generation, cached.checked_at)
         if checked is not None:
             cached.checked_at = checked
             return cached
     started = _registry.generation
-    row = await pg.fetchrow(_READ_REGISTRY, REGISTRY_KIND)
+    with ch.uncounted_in_request():
+        row = await pg.fetchrow(_READ_REGISTRY, REGISTRY_KIND)
     read = _Registry(
         int(row["g"] or 0),
         time.monotonic(),

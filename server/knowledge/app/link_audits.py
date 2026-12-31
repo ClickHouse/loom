@@ -35,7 +35,7 @@ from typing import Any, Final
 
 from server.auth.context import current_auth, org_quota_key
 from server.core import ch_params, label_scope
-from server.core.ch import query_tag, sequential_reads, set_quota_key
+from server.core.ch import query_tag, sequential_reads, set_quota_key, uncounted_in_request
 from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
 from server.core.field_classes import MASKED, Masking
 from server.core.principals import subject_in
@@ -270,8 +270,10 @@ async def _refresh(org: str) -> ServingIndex:
 
 
 async def _read_index(org: str) -> ServingIndex:
+    """The org's index read now. It reads every active source of the org, so on a links
+    read's path it is the request's private work (`ch.uncounted_in_request`)."""
     generation, began = _serving.generation, time.monotonic()
-    with query_tag("knowledge.extractor_serving"):
+    with uncounted_in_request(), query_tag("knowledge.extractor_serving"):
         found = await sources_store.index_sources_of(org)
         homed = await mirrors.homed_all(org, [s for s in found if not domain.is_worker_source(s)])
         sources = [s for s in homed if domain.has_home(s)]
