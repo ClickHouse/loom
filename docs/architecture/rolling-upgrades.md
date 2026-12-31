@@ -29072,12 +29072,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       version. Where a hidden version shares the head version, lies above it, or deletes
       or consolidates the key after the record time, the builds rank different keys and
       versions, so the hits, their `rank_score`, `candidates_total` and the statements a
-      request counts can differ between builds. A search has no cursor, so each request
-      answers whole on the build that serves it. For such a caller N's as-of set reads
-      the label columns of every version, and with `as_of` their start columns too, with
-      more bytes, memory and time (measured in the change), and binds `w_s` for an
-      `as_of` inside the DateTime range; for a caller with nothing to leave out it is
-      N-1's statement. `memory.history`
+      request counts can differ between builds. N still ranks a key it leaves out for a
+      hidden version, a deciding, `high` or anonymized one or a consolidation at or before
+      the record time, where the versions the caller may read pass alone and a readable
+      head today is above every version the caller may read or the retention window
+      removes one: N counts it `pending` or `retention_window`, where N-1 counts no gap
+      for it. A search has no cursor, so each request answers whole on the build that
+      serves it. For such a caller N's as-of set reads the label columns of every
+      version, and with `as_of` their start columns too, reads the scope's heads today
+      from `loom.memory FINAL`, with more rows, bytes, memory and time (measured in the
+      change), binds `now_s`, outside the Postgres authority `w_ns` and `w_fallback`, and
+      `w_s` for an `as_of` inside the DateTime range; for a caller with nothing to leave
+      out it is N-1's statement. `memory.history`
       on N checks a version below a hidden delete alone against every refusal, as a
       version of the key's live history, where N-1 checked it against erasures alone, so N
       can withhold a text a writer's deletion matches that N-1 serves. The change stores

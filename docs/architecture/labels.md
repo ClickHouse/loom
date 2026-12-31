@@ -1375,14 +1375,22 @@ The other labelled tables follow the same placement:
   the key out when it is at or before the bound, hidden or not, as the list's gap
   statement judges it, where the guards judge the 256 newest versions
   (`app.past_time._by_meaning`), or when the condition admits it; a hidden one after
-  the bound changes nothing. A key the set leaves out for a hidden deciding version,
-  whose readable head today the history lacks or the retention window removes, counts
-  in no gap of the search, where a namespace without the hidden version ranks the key
-  by its readable version and counts it when it ranks: a search counts a key the head
-  check answers for only among its candidates, so that count still depends on the
-  hidden version. Under a scope that reads label columns the set reads them on every
-  version of the scope, and with `as_of` their start columns too, so the rows and
-  bytes it adds to `Server-Timing` grow with hidden versions. Where the namespace's
+  the bound changes nothing. A key the set leaves out for a hidden version (one that
+  decides, one that is `high` or that an expiry anonymized, or a hidden consolidation at
+  or before the bound) is still ranked when the versions the condition admits pass the
+  set's tests alone and the head check answers for the key before the label check: one
+  of its readable heads today is not a delete and lies above every version the condition
+  admits, or the retention window removes one. The guards then count it `pending` or
+  `retention_window`, as a read by key answers it and as a namespace without the hidden
+  version ranks and counts it, so the gap counts, the candidates and the statements are
+  that namespace's. The set judges every readable head today against the versions it
+  reads, so it can rank a key whose head the head check then passes, which the label
+  check drops; and under a user erasure the fence drops such a key for a hidden version a
+  consolidation wrote, as it does on a list. Under a scope that reads label columns the
+  set reads them on every version of the scope, and with `as_of` their start columns too,
+  so the rows and bytes it adds to `Server-Timing` grow with hidden versions; it also
+  reads the heads today of the scope (`loom.memory FINAL`), joined to the keys after the
+  grouping, with the label condition in their aggregates alone. Where the namespace's
   history starts, which a read at a past time reports as `before_retained_history` and
   `retained_from`, is read under the whole condition on each version
   (`past_time.oldest_version`, `before_retained_history`), and a read that found only

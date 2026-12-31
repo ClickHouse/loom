@@ -5,6 +5,9 @@ history had at the record bound, reduced as a list at that time reduces its keys
 (`server.memory.store.past_time`) and narrowed by the search's own tests. Both legs
 read it as a subquery, so the versions that counted at the bound are chosen, scoped and
 fenced inside ClickHouse and no key of the scope reaches this process but a candidate.
+Under a scope that reads label columns it also reads the heads today of the scope, so a
+key it leaves out for a hidden version is still a candidate where the head check answers
+for it before the label check (`as_of_set`).
 
 The vector leg ranks the stored vectors of `loom.memory_embeddings` whose content hash
 is the head's: a vector is used only for text unchanged since the bound. The words leg
@@ -53,7 +56,9 @@ from server.memory.store.past_time import (
     _key_filters,
     _key_id,
     _reduction_params,
+    _registered_window_sql,
     _state,
+    _window_due_sql,
 )
 
 # A whole-second column's time had not come by the record bound: the rule's test of an
@@ -91,6 +96,17 @@ class SearchSet:
 
 
 @dataclass(frozen=True, slots=True)
+class HeadsToday:
+    """What the head check judges a key's head today by (`app.past_time.head_verdict`):
+    the second it judges at, and the days of the retention window where neither the
+    namespace nor its org sets one (`app.past_time._window`)."""
+
+    now_s: int
+    # None where no window applies (the Postgres authority); 0 for none.
+    window_fallback: int | None
+
+
+@dataclass(frozen=True, slots=True)
 class AsOfSet:
     """The as-of set as a statement: one row a key, with `head_version` and `head_sha`."""
 
@@ -115,6 +131,7 @@ def as_of_set(
     label: LabelScope,
     since_s: int,
     margin_s: int,
+    today: HeadsToday,
 ) -> AsOfSet:
     """The keys of `search` held at `record_ns` that a search may return by meaning,
     each with its head version then and that version's content hash; `world` is the
@@ -152,7 +169,21 @@ def as_of_set(
     test admits a key whose head starts after that time where the reader may read a live
     version of it, so a key whose deciding version below that head is hidden is ranked,
     and the guards drop it, as in a namespace without that version. Each leg reads the
-    head version it ranks under the whole condition."""
+    head version it ranks under the whole condition.
+
+    A key those tests leave out for a hidden version, which the versions the condition
+    admits pass alone, is kept where the head check answers for it before the label check
+    (`app.past_time.judge`): one of its readable heads today is not a delete and lies
+    above every version the condition admits, or the retention window removes one, judged
+    at `today`. A namespace without the hidden versions ranks that key for its readable
+    version and the guards count it `pending` or `retention_window`, so the search counts
+    it as that namespace does, with the same candidates. The test reads every head today
+    the condition admits, against the versions the statement reads, so it may keep a key
+    whose head the check then passes, which the label check drops, and it leaves out none
+    the check answers for. The heads are ClickHouse's under either authority, as the
+    list's gap statement reads them (`past_time.heads_behind`). They are joined to the
+    keys after the grouping and judged by label in their aggregates, so no filter of the
+    statement tests a label column."""
     params = _reduction_params(search.query, record_ns, since_s, margin_s)
     params["anonymized"] = ANONYMIZED_REASON
     where = _key_filters(search.query, scope, params)
@@ -202,11 +233,21 @@ def as_of_set(
     consolidated = "has(tags, 'consolidated')"
     if among:
         consolidated += " AND (version <= {k:UInt64} OR /*label*/)"
-    selected = f",\n               {_admitted(world, params, '')} AS admitted" if among else ""
-    kept = " AND admitted" if among else ""
-    sql = f"""
-        SELECT {_KEY_COLS}, head_version, head_sha
-        FROM (
+    anonymized = "startsWith(redaction_reason, {anonymized:String})"
+    # Under a scope that reads label columns, beside the tests over every version: whether
+    # a version the condition admits decides at the bound, and the tests that may only
+    # leave a key out, over the versions it admits alone, with the newest of those.
+    selected = (
+        f""",
+               {_admitted(world, params, "")} AS admitted,
+               maxIf(version, {anonymized} AND /*label*/) AS anonymized_read,
+               max(sensitivity = 'high' AND /*label*/) AS high_read,
+               max(has(tags, 'consolidated') AND /*label*/) AS consolidated_read,
+               maxIf(version, /*label*/) AS held"""
+        if among
+        else ""
+    )
+    grouped = f"""
             SELECT {_KEY_COLS},
                maxIf(version, {counted}) AS head_version,
                argMaxIf(toStringCutToZero(content_sha256), {head}, {counted}) AS head_sha,
@@ -217,17 +258,48 @@ def as_of_set(
                maxIf(version, tombstoned_at IS NOT NULL{among}) AS newest_delete,
                max(sensitivity = 'high') AS ever_high,
                max({consolidated}) AS ever_consolidated,
-               maxIf(version, startsWith(redaction_reason, {{anonymized:String}}))
-                   AS anonymized_through{selected}
+               maxIf(version, {anonymized}) AS anonymized_through{selected}
             FROM loom.memory_versions
             WHERE org = {{org:String}} AND /*key*/{where}
               AND created_at <= toDateTime({{k_settle:UInt32}}, 'UTC')
-            GROUP BY {_KEY_COLS}
+            GROUP BY {_KEY_COLS}"""
+    every = "anonymized_through < head_version AND NOT ever_high AND NOT ever_consolidated"
+    if not among:
+        sql = f"""
+        SELECT {_KEY_COLS}, head_version, head_sha
+        FROM ({grouped}
             HAVING counted_rows > 0
-               AND newest_delete < head_version AND anonymized_through < head_version
-               AND NOT ever_high AND NOT ever_consolidated
-               AND (head_differs OR head_passes){kept}
+               AND newest_delete < head_version AND {every}
+               AND (head_differs OR head_passes)
         )
+        """
+        return AsOfSet(label_scope.fill(sql, label, params), params)
+    # The readable heads today of each key, as the head check reads them: the newest that
+    # is not a delete, and whether the retention window removes any.
+    params["now_s"] = int(today.now_s)
+    days, due = "", ""
+    if today.window_fallback is not None:
+        window = _registered_window_sql(params, search.query.namespace, today.window_fallback)
+        days = f"\n            WITH {window} AS w_days"
+        removed = _window_due_sql("created_at", "expires_at", "w_days")
+        due = f",\n                   max(w_days > 0 AND ({removed}) AND /*label*/) AS due"
+    first = "live_head > held" + (" OR due" if due else "")
+    sql = f"""
+        SELECT {_KEY_COLS}, head_version, head_sha
+        FROM ({grouped}
+            HAVING counted_rows > 0
+               AND newest_delete < head_version AND anonymized_read < head_version
+               AND NOT high_read AND NOT consolidated_read
+               AND (head_differs OR head_passes)
+        )
+        LEFT ANY JOIN ({days}
+            SELECT {_KEY_COLS},
+                   maxIf(version, tombstoned_at IS NULL AND /*label*/) AS live_head{due}
+            FROM loom.memory FINAL
+            WHERE org = {{org:String}} AND /*key*/{where}
+            GROUP BY {_KEY_COLS}
+        ) USING ({_KEY_COLS})
+        WHERE ({every} AND admitted) OR {first}
         """
     return AsOfSet(label_scope.fill(sql, label, params), params)
 

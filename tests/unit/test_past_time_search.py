@@ -377,9 +377,11 @@ _WORLD = datetime(2030, 3, 1, tzinfo=UTC)
 
 def _as_of(label: LabelScope = _LABEL, **fields: Any) -> store.AsOfSet:
     """The as-of set of a search of the whole namespace under `label`, about the record
-    alone, or about `world` (by default `_WORLD`) when `served` is None."""
+    alone, or about `world` (by default `_WORLD`) when `served` is None, under the
+    deployment's window `window_fallback` (by default none)."""
     served = fields.pop("served", ("active", "conflicted"))
     world = fields.pop("world", _WORLD)
+    window_fallback = fields.pop("window_fallback", 0)
     search = SearchSet(
         query=ScopeQuery(org="o", namespace="n", agent="*", user_id="*", session_id="*"),
         served=served,
@@ -399,6 +401,7 @@ def _as_of(label: LabelScope = _LABEL, **fields: Any) -> store.AsOfSet:
         label=label,
         since_s=0,
         margin_s=0,
+        today=store.HeadsToday(0, window_fallback),
     )
 
 
@@ -477,6 +480,81 @@ def test_the_as_of_set_of_a_labelled_scope_tests_the_deciding_version_in_numbers
     assert ("w_s" in labelled.params) == (served is None)
     assert "maxIf((" not in labelled.sql and "tupleElement(" not in labelled.sql
     assert "has(tags, 'consolidated') AND (version <= {k:UInt64} OR (" in labelled.sql
+
+
+@pytest.mark.parametrize("window_fallback", [None, 0, 30])
+def test_the_as_of_set_of_a_labelled_scope_reads_the_readable_heads_today(
+    window_fallback: int | None,
+) -> None:
+    """Under a scope that reads label columns the set reads each key's heads today, and
+    keeps a key it leaves out for a hidden version where a readable head today is above
+    every version it reads or the window removes one: the head check answers for that key
+    before the label check, as in a namespace without the hidden version. The heads and
+    the versions it reads are judged by label in their aggregates alone, so no filter of
+    the statement tests a label column, and the window is tested only where one may
+    apply, at the second the search judges its candidates at. Fails when the set leaves
+    such a key out whatever its readable head today is, or judges a hidden head today."""
+    labelled = _as_of(_LABELLED, window_fallback=window_fallback)
+    sql, params = labelled.sql, labelled.params
+    heads = sql.split("LEFT ANY JOIN (", 1)[1]
+    assert "FROM loom.memory FINAL" in heads and params["now_s"] == 0
+    assert "maxIf(version, tombstoned_at IS NULL AND (" in heads
+    assert "OR live_head > held" in sql and "maxIf(version, (" in sql
+    for gone in ("AS anonymized_read", "AS high_read", "AS consolidated_read"):
+        assert gone in sql, gone
+    for table in ("FROM loom.memory_versions\n", "FROM loom.memory FINAL\n"):
+        filters = sql.split(table, 1)[1].split("GROUP BY", 1)[0]
+        assert "reach_removed" not in filters, filters
+    assert ("AS due" in heads) == (window_fallback is not None)
+    assert ("OR due" in sql) == (window_fallback is not None)
+    assert params.get("w_fallback") == window_fallback
+    assert ("w_ns" in params) == (window_fallback is not None)
+    plain = _as_of(window_fallback=window_fallback)
+    assert "loom.memory FINAL" not in plain.sql and "now_s" not in plain.params
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(
+    ("namespace_days", "org_days", "fallback"),
+    [(45, 10, 30), (0, 10, 30), (0, 0, 30), (0, 0, 0), (None, 10, 30), (None, 0, 0)],
+)
+def test_the_window_the_as_of_set_judges_is_the_window_the_guards_judge(
+    monkeypatch: pytest.MonkeyPatch,
+    namespace_days: int | None,
+    org_days: int,
+    fallback: int,
+) -> None:
+    """On clickhouse-local: the days of the retention window the set tests a readable
+    head today by are those of the window the guards of a read judge it by
+    (`app.past_time._window`, over the namespace's directory row), 0 for none: the
+    namespace's days, else its org's default, else the deployment's, and the deployment's
+    for a namespace with no directory row. None (no row) for `namespace_days` registers
+    none."""
+    from server.memory.store import past_time as store_past_time
+    from server.memory.store.past_time import Registration
+
+    monkeypatch.setattr(reads.pg, "enabled", lambda: False)
+    monkeypatch.setattr(reads.settings, "retention_memory_days", fallback)
+    setup = [
+        clickhouse_local.ddl("namespaces"),
+        clickhouse_local.ddl("org_retention"),
+        "INSERT INTO loom.org_retention (org, retention_days, version)"
+        f" VALUES ('o', {org_days}, 1)",
+    ]
+    if namespace_days is not None:
+        setup.append(
+            "INSERT INTO loom.namespaces (org, namespace, owner_email, retention_days,"
+            f" created_at) VALUES ('o', 'n', '', {namespace_days}, '2026-01-01 00:00:00')"
+        )
+    params: dict[str, Any] = {"org": "o", "ns": "n"}
+    days = store_past_time._registered_window_sql(params, "n", fallback)
+    judged = clickhouse_local.run(setup, f"SELECT {days} AS days", params)
+    rows = clickhouse_local.run(setup, store_past_time._DIRECTORY_LEG_SQL, params)
+    registration = (
+        Registration(int(rows[0]["newest"]), datetime(2026, 1, 1, tzinfo=UTC)) if rows else None
+    )
+    window = reads._window(registration, datetime(2026, 2, 1, tzinfo=UTC))
+    assert int(judged[0]["days"]) == (0 if window is None else window.days)
 
 
 @pytest.mark.parametrize(

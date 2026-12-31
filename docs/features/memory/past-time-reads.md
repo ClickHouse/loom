@@ -540,7 +540,10 @@ The search reads the version history of the addressed namespace and nothing else
    key that never existed. About a world time, a key whose newest version starts after
    that time is searched when the caller may read a live version of it, and when the
    version that decides is hidden the guards turn the key down, as they do in a
-   namespace without that version.
+   namespace without that version. A key left out for a hidden version is still searched
+   when the caller's newest version of it today is one the history lacks or one the
+   retention window removes: the guards count it in `pending` or `retention_window`, as a
+   read of that key answers and as a namespace without the hidden version counts it.
 2. **Two legs rank the set.** The vector leg orders the stored vectors of the keys
    whose text is unchanged since, by distance to the query: a vector is kept only for a
    key's current text, so a key edited since has none for its old text. The words leg
@@ -726,11 +729,14 @@ before the time asked: ClickHouse builds the set of an `IN` once for each statem
 the legs, which run at once, do not share it. For a caller whose labels read label
 columns, the set also reads those columns of every version, and about a world time
 their start columns, to pick each key's newest version from the versions the caller
-may read and to test whether one of them decides. On clickhouse-local with eight
-threads, over 500,000 keys with four versions each, one key in ten hidden, it read
-303 MB, held 311 MB and took 216 ms about the record alone, where a caller with nothing
-to leave out read 281 MB, held 282 MB and took 188 ms; about a world time it read
-303 MB, held 346 MB and took 219 ms, against 262 MB, 290 MB and 146 ms. The statement
+may read and to test whether one of them decides, and reads the scope's heads today,
+one row a key and name, to find the keys the head check answers for. On
+clickhouse-local with eight threads, over 500,000 keys with four versions each, one key
+in ten hidden and one in ten with its two newest versions hidden, it read 2,500,000
+rows and 333 MB, held 403 MB and took 249 ms about the record alone, where a caller with
+nothing to leave out read 2,000,000 rows and 281 MB, held 277 MB and took 159 ms; about
+a world time it read 333 MB, held 409 MB and took 249 ms, against 262 MB, 281 MB and
+125 ms. The statement
 that reads the rows the history holds no version of runs after the hits are judged and
 reads the rows and the version rows of the request's scope once: 1,650,896 rows, 48.7 MB
 and 40.1 MB of memory in 456 ms on a scope of 150,000 keys with ten versions each, and

@@ -450,16 +450,22 @@ def _window(registration: Registration | None, now: datetime) -> Window | None:
     else none; none under the Postgres authority, where no memory window is applied.
     `registration` is the namespace's directory row, which the statement that reads the
     bounds and the heads carries."""
-    if pg.enabled():
+    fallback = window_fallback()
+    if fallback is None:
         return None
-    days = (registration.retention_days if registration else 0) or int(
-        settings.retention_memory_days
-    )
+    days = (registration.retention_days if registration else 0) or fallback
     if days <= 0:
         return None
     # A namespace with no directory row has no registration time: it is taken as older
     # than the window, so the answer says keys may have left.
     return Window(days, registration is None or _passed(registration.created_at, days, now))
+
+
+def window_fallback() -> int | None:
+    """The days of the retention window in force where neither the namespace nor its org
+    sets one (`_window`): `retention_memory_days`, 0 for none; None under the Postgres
+    authority, where no memory window applies."""
+    return None if pg.enabled() else int(settings.retention_memory_days)
 
 
 async def window_days(org: str, namespace: str) -> int | None:
@@ -1831,6 +1837,7 @@ async def read_ranked(
     rule: ReadRule,
     matches: Callable[[MemoryRow], bool],
     choose: Choose | None = None,
+    now: datetime | None = None,
 ) -> RankedRead:
     """The first `limit` of `ranked`, a search's candidates in rank order, each a key
     with the content hash of the version a leg matched, that the guards of a read of
@@ -1854,10 +1861,15 @@ async def read_ranked(
     is not dropped: it is served with no text. A search whose chosen candidates all
     pass sends no further statement.
 
+    `now` is the instant the head check and the retention window judge each key at, the
+    read's own by default: a search sends the second its as-of set judged the readable
+    heads today at (`store.past_time_search.HeadsToday`), so every key the check answers
+    for here was a candidate the set kept.
+
     The caller has waited at the Postgres authority's barrier. The statements run under
     the ceilings of a caller-shaped read. A store or a ledger that fails fails the
     request."""
-    started_s, now = int(time.time()), utc_now()
+    started_s, now = int(time.time()), now or utc_now()
     scope = request_scope()
     record_ns = instants.record_ns
     matched = dict(ranked)

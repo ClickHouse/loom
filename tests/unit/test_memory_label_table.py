@@ -75,13 +75,15 @@ NO_TABLE: frozenset[str] = frozenset(
     {
         # The as-of reads judge the heads beside the history, `loom.memory_versions`, whose
         # reads render no own-row term (`OWN_ACTOR_COLUMNS` names `loom.memory` alone): they
-        # take their table with those reads.
+        # take their table with those reads. The set a search at a past time ranks judges
+        # the heads today as the head check of those reads does.
         # `memory.history` judges a key's history by its head and its `high` versions through
         # those reads (`past_time.scope_filled`, `reads.high_memory_ids`), so the listing
         # takes its table with them.
         "server.memory.store.history:list_history",
         "server.memory.store.past_time:_changes",
         "server.memory.store.past_time:heads_behind",
+        "server.memory.store.past_time_search:as_of_set",
         "server.memory.store.past_time_search:shared_stored_vectors",
         "server.memory.store.past_time_search:shared_vector_leg",
         "server.memory.store.past_time_search:stored_vectors",

@@ -40,6 +40,7 @@ import logging
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from typing import Any
 
 from server.core import label_scope, tenant_slots
@@ -89,7 +90,7 @@ from server.memory.domain.temporal_sql import served_statuses
 from server.memory.domain.trust import attests
 from server.memory.store import past_time_search as store
 from server.memory.store.past_time import KeyId, ScopeQuery
-from server.memory.store.past_time_search import Candidate, SearchSet
+from server.memory.store.past_time_search import Candidate, HeadsToday, SearchSet
 from server.memory.store.pg_memory import MEMORY_ROW
 from server.memory.store.rows import MemoryRow, version_time
 from server.observability import degradations
@@ -269,6 +270,7 @@ async def _legs(
         label=label,
         since_s=started_s,
         margin_s=LEDGER_CLOCK_MARGIN_S,
+        today=HeadsToday(started_s, past_time.window_fallback()),
     )
 
     async def by_vector() -> list[Candidate]:
@@ -713,6 +715,7 @@ async def _private_hits(
         rule=rule,
         matches=_matches(search),
         choose=choose,
+        now=datetime.fromtimestamp(started_s, UTC),
     )
     behind = await past_time.heads_behind(
         search.query, instants, window=read.window, started_s=started_s, narrow=NARROW_SEARCH
