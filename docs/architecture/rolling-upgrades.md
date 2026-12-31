@@ -29931,7 +29931,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_marked_request_event_writer.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1116. **A single write over a document its writer is not served that stores its row
+1147. **A single write over a document its writer is not served that stores its row
       sends, but for the Postgres confirm reads, the statements a write at an empty
       address sends, and `knowledge.bulk_add` answers no store part in an org that may
       hold a labelled row** (no migration, no setting, no wire field;
