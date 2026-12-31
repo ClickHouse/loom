@@ -2049,7 +2049,8 @@ KIND_ROW_AMEND_TEXT: Final = (
 KIND_COPY_APART_TEXT: Final = (
     KIND_ROW_STORED + " A copy keeps its source's type and tags, and this copy's label "
     "names namespaces or a person not every reader of the destination reads: {names}. "
-    "Nothing was copied. Save the content there with memory.set under another type."
+    "Nothing was copied. Save the content there with memory.set under a type of no kind "
+    "and without the `decision` tag."
 )
 
 
