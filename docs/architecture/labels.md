@@ -4947,7 +4947,16 @@ itself: `memory.set`'s, `memory.set.verdict`'s (the row and each peer it names),
 (`memory.proposal_decide`, capture review, the curator's publication and the owner's rules
 under `run.grade`), a document's protection and hidden-text rows, and the
 `memory.sensitive_read` row of a key, version, history, evidence or chunk read or of an
-export. The `memory.copy_rule.run` row of a preview or run carries the entry of each
+export. `memory.bulk_set`'s row carries only the entries of the rows it wrote, which the
+batch path stores unlabelled, so it names no verdict reached on a labelled row. The
+batch's conflict check reads the rows the writer's label scope admits, among them a row of
+the target that carries a removal, and says when a row it read carries a label
+(`ConflictResult.read_labelled`). An entry judged beside such a row is in neither `merged`
+nor `rejected_pinned` and counted in neither `duplicates` nor `conflicted`: one that
+landed is named as if the labelled row were missing, and one that row kept from landing as
+one never sent. A reader that lacks the removal is served the batch's row as it would be
+without the labelled row, and the writer is served its own row whatever removals it holds
+later. The `memory.copy_rule.run` row of a preview or run carries the entry of each
 labelled copy whose state it counts, beside those the request noted of the proposals it
 wrote. It carries no candidate's entry: its counts over the source are answered only to a
 reader of the source who holds every removal entry of it ([copy

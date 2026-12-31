@@ -41,6 +41,10 @@ class BulkVerdictPlan:
         # id() of a merged row -> the stored row it merged into, as `reinforced` names it.
         # By row, not key: a key written twice can merge twice.
         self.merged_into: dict[int, tuple[str, str]] = {}
+        # The keys of the entries whose verdict was reached on a row that carries a label
+        # (`ConflictResult.read_labelled`), which not every reader of the namespace reads:
+        # the batch's audit row names none of their verdicts (`bulk_set._audit_bulk_write`).
+        self.beside_labelled: set[str] = set()
         self.unchecked: int = 0
 
     def add_refine(self, row: dict[str, Any], key: str, refined: list[Any]) -> None:
@@ -113,6 +117,8 @@ def _fold_verdict(
     or a conflict to cross-link."""
     key = str(row["memory_key"])
     verdict = getattr(v, "verdict", "clear")
+    if verdict != "clear" and getattr(v, "read_labelled", False):
+        plan.beside_labelled.add(key)
     if verdict == "merge":
         drop.add(idx)
         plan.merged.append(key)

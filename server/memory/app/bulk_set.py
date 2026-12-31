@@ -2610,10 +2610,20 @@ async def _audit_bulk_write(
     a `high` row; never text — set_from_messages carries raw conversation), the writer,
     the verdict counts, the label fields of the stored entries a labelled write computed a
     label for (`_entry_labels`) and the label of each stored row it names that is labelled
-    (`audit_label.subject_field`). Best-effort; never fails the write."""
+    (`audit_label.subject_field`). Best-effort; never fails the write.
+
+    The row is listed to every reader of the namespace its rows' labels admit, so it names
+    no verdict reached on a row that carries a label (`BulkVerdictPlan.beside_labelled`),
+    which such a reader may not read: an entry that landed beside such a row is named as
+    if the row were missing, and one it kept from landing as one never sent. Its labels
+    stay those of the rows it wrote, so its writer is served it whatever the writer holds
+    later."""
     from server.observability import audit as _audit
 
-    if not memory_rows and not plan.merged and not plan.rejected_pinned:
+    apart = plan.beside_labelled
+    merged = [k for k in plan.merged if k not in apart]
+    rejected = [k for k in plan.rejected_pinned if k not in apart]
+    if not memory_rows and not merged and not rejected:
         return
     named = memory_rows[: labels.AUDITED_ENTRIES]
     try:
@@ -2631,10 +2641,10 @@ async def _audit_bulk_write(
                 "source_trace": (
                     str(memory_rows[0].get("source_trace") or "") if memory_rows else ""
                 ),
-                "merged": plan.merged[:50],
-                "rejected_pinned": plan.rejected_pinned[:50],
-                "duplicates": len(plan.duplicates),
-                "conflicted": len(plan.conflicted),
+                "merged": merged[:50],
+                "rejected_pinned": rejected[:50],
+                "duplicates": sum(k not in apart for k in plan.duplicates),
+                "conflicted": sum(k not in apart for k in plan.conflicted),
                 "unchecked": plan.unchecked,
                 **_entry_labels(input, named),
                 # The stored rows' labels, of the rows the subject names.

@@ -42,7 +42,7 @@ from contextvars import ContextVar
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from server.core import label_scope, pg, request_work
+from server.core import audit_label, label_scope, pg, request_work
 from server.core.ch import get_client, query_step_tag
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.hashing import sha256_value_json
@@ -530,6 +530,7 @@ def peer_row(r: Mapping[str, Any]) -> dict[str, Any]:
         "valid_at": r.get("valid_at"),
         "source_class": str(r.get("source_class") or ""),
         "undecided": memory_stage.row_stage(r) == "undecided",
+        "reach_removed": list(r.get("reach_removed") or ()),
         **({} if tags is None else {"scope_tags": fact_scope.scope_tag_subset(tags)}),
     }
 
@@ -842,7 +843,8 @@ async def check_on_commit(
     pinned row is weighed whenever it was written.
 
     The result's `read_ids` hold the memory id of every row of the write's scope the
-    verdict was reached on."""
+    verdict was reached on, and `read_labelled` says whether one of them carries a label
+    (`audit_label.label_of`)."""
     # Non-searchable types (episodic) carry no embedding → skip cleanly.
     if not new_embedding:
         return ConflictResult(verdict="clear", peers=[])
@@ -895,7 +897,11 @@ async def check_on_commit(
             write_tags=write_tags,
             undecided=undecided,
         )
-        return dataclasses.replace(result, read_ids=frozenset(str(r["memory_id"]) for r in rows))
+        return dataclasses.replace(
+            result,
+            read_ids=frozenset(str(r["memory_id"]) for r in rows),
+            read_labelled=any(audit_label.label_of(r) is not None for r in rows),
+        )
 
 
 async def _verdict_on(
