@@ -177,7 +177,10 @@ than 2,048 UTF-8 bytes, with a message that gives the size sent and the bound.
 `422 VALIDATION_FAILED` for such an `org`, with `field` naming it and the same message.
 `POST /v1/auth/login`, `POST /v1/auth/self-signup` and `POST /v1/auth/agent-signup`
 refuse such an `org` with the body's 422, whose `detail` names `["body", "org"]` and
-gives the same message.
+gives the same message. `POST /oauth/authorize` and `GET /oauth/sso` answer it with
+`400 invalid_request` and the message in `error_description`, and `POST /oauth/device`
+shows its form again with 400 and the message, each before the org is looked up or any
+account is read.
 
 A streamed answer of `POST /v1/assistant/chat/completions` sends one `loom.chart` event
 per chart it declared over the rows of its own queries, after its text and before
@@ -592,9 +595,9 @@ Loom omits the database details from `Server-Timing` if the request:
   deletes `memory.apply` and `memory.set_from_messages` make at the version they read),
   whose put-back of the chunks that version shares reads rows the caller may not be served;
 - sweeps with a blacklist pattern (`blacklist.sweep`, or `blacklist.add` with `sweep`);
-- resolves a document's `decisions:` entries, or reads the decisions a document names, for a
-  caller whose read scope is narrowed to a user or a session
-  ([decision states](../architecture/decision-lineage.md#a-decisions-version-and-digests));
+- reads below the whole namespace, whatever it reads: a token pinned to a user, an
+  `own_user` or `own_session` read scope, an audience that narrows the read, or a scope that
+  does not resolve ([the request ledger](../architecture/labels.md#the-request-ledger-of-labelled-rows));
 - calls `cost.summary` with `compute` among its `measures`;
 - reads memory by key, id or working-memory block, or the source links of the memories
   search hits name (`memory.search`'s evidence support and `bodies: "source"`, `memory.ask`'s
@@ -615,12 +618,12 @@ Loom omits the database details from `Server-Timing` if the request:
   and a native withhold's check of an address included, or makes a knowledge write by
   address ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 
-The ledger row of a request keeps the store figures `Server-Timing` leaves out for a
-narrowed or marked request. The row of a held request, one that Loom omits them for in the
-list above, leaves out the statement figures too and holds `store_parts_withheld = "true"`,
-and `cost.summary` counts its compute only for an org admin
-([held rows](../guides/debugging.md#1-capture-the-requests-ids)); an operator finds its
-statements in `system.query_log` by request id. A compute summary's measure reads are
+The ledger row of a marked request, and of a `/v1/me/*` request that reads below the whole
+namespace, keeps the store figures `Server-Timing` leaves out. The row of any other request
+Loom omits them for in the list above is a held one: it leaves out the statement figures too
+and holds `store_parts_withheld = "true"`, and `cost.summary` counts its compute only for an
+org admin ([held rows](../guides/debugging.md#1-capture-the-requests-ids)); an operator
+finds its statements in `system.query_log` by request id. A compute summary's measure reads are
 private work: their statements carry `cost.summary` in `log_comment` and no request id, and
 an operator finds them by that comment within the request's time window.
 
@@ -1091,10 +1094,10 @@ that applies to the call must admit it:
 
 | Tier         | Key                                                         | Default (burst / per second)                                                                                                                                                                                                                                                                                                                                                                                                                |
 | ------------ | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| namespace    | (namespace, op class)                                       | `memory` 100 / 17, `memory.read` 300 / 50, `memory.import` 10 / 2, `knowledge.search` 20 / 3, `knowledge.query` 20 / 3, `knowledge.read` 50 / 10, `knowledge.citations.check` 10 / 1, `knowledge.add` 10 / 2, `code` 60 / 10, `insights.query` 20 / 3, `live.query` 20 / 3, `assistant.ask` 10 / 1, `skill.delete` 10 / 1 a minute, `source.worker.poll` 20 / 2, `source.worker.write` 40 / 0.5, `run.progress` 100 / 50, `default` 50 / 10 |
+| namespace    | (verified token org, namespace, op class)                   | `memory` 100 / 17, `memory.read` 300 / 50, `memory.import` 10 / 2, `knowledge.search` 20 / 3, `knowledge.query` 20 / 3, `knowledge.read` 50 / 10, `knowledge.citations.check` 10 / 1, `knowledge.add` 10 / 2, `code` 60 / 10, `insights.query` 20 / 3, `live.query` 20 / 3, `assistant.ask` 10 / 1, `skill.delete` 10 / 1 a minute, `source.worker.poll` 20 / 2, `source.worker.write` 40 / 0.5, `run.progress` 100 / 50, `default` 50 / 10 |
 | org          | (verified token org, op class)                              | 3 × the namespace limit, so a tenant with many namespaces cannot sustain many times one namespace's budget; `source.worker.poll` 200 / 40 and `source.worker.write` 200 / 20, since each agent polls its own namespace                                                                                                                                                                                                                      |
 | slot         | (org, kind of call, token org and subject, op class)        | For a draw that names no namespace (below): the namespace limit of the op class. No override sizes it and it has no setting of its own; the replica share and a carved-out class's fraction apply as to a namespace's bucket. It has no actor bucket                                                                                                                                                                                        |
-| actor        | (namespace, token subject in the org the call acts in)      | `LOOM_RATELIMIT_ACTOR_FRACTION` × the namespace limit; the default 1.0 creates no actor bucket. A platform-admin token in an org other than its own is `platform:<subject>` there, so it never draws the bucket of that org's account of the same name                                                                                                                                                                                      |
+| actor        | (verified token org, namespace, actor, op class)            | `LOOM_RATELIMIT_ACTOR_FRACTION` × the namespace limit; the default 1.0 creates no actor bucket. The actor is a delegation token's bot, at an op and at a route alike, else the token's subject as it is in the org the call acts in: a platform-admin token in an org other than its own is `platform:<subject>` there, so it never draws the bucket of that org's account of the same name                                                 |
 | subject      | (verified token org, credential, op class)                  | `LOOM_RATELIMIT_SUBJECT_FRACTION` × the org limit (default 1.0); the credential is the token's issuer for an end user's token, and a trusted caller has no subject bucket                                                                                                                                                                                                                                                                   |
 | trust domain | (verified token org, trust of an agent's subject, op class) | `source.worker.poll` and `source.worker.write` only, for a service account's token whose subject is `sa:<trust>:<agent>`: the org limit divided by the trust domains of the org that made an attempt in that class in the last minute, never under one token of burst. One active domain has the whole org limit; no setting and no override, the share follows the org limit                                                               |
 | bot          | (verified token org, the bot behind the call)               | None: a platform admin sets the bot's own `rate_per_s` (`burst` defaults to one second's calls) and `daily_requests` over a rolling 24 hours, drawn with the org and subject buckets by its own token, a delegation it holds or a trusted caller acting for it; `daily_cost_usd` is checked after authorization                                                                                                                             |

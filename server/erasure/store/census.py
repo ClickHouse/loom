@@ -1361,8 +1361,9 @@ _CENSUS: tuple[Substrate, ...] = (
         ns_pred=LABEL_NS,
     ),
     # Agents' held edits of documents: the text, the change note and the author, decider
-    # and token creator. A user's drafts go whole, every version at once. Counted with
-    # sequential consistency.
+    # and token creator, and the label of the author's reads (the head columns: removal
+    # entries and a run id, which name no person). A user's drafts go whole, every
+    # version at once. Counted with sequential consistency.
     Substrate(
         "loom.document_drafts",
         DRAFT_PERSON,

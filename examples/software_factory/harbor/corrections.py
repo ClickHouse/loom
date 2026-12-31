@@ -61,12 +61,11 @@ from .corrections_report import (
     report_text,
     summary_lines,
 )
+from .pricing import PER_ATTEMPT_HIGH_USD
 from .runtime import read, write
 from .scopes import binding_for, series_subject
 
 SOLVER_MODEL = "claude-sonnet-5-5"
-# The planning figure for one attempt: solver $3 plus Loom roles $0.6.
-PER_ATTEMPT_HIGH_USD = 3.60
 CORRECTIONS_MIN_EFFECT = 0.30
 REPEAT_ATTEMPTS = SERIES_TASKS * len(STUDY_ARMS)
 AGENT = "examples.software_factory.harbor.series_agent:SeriesClaudeCode"

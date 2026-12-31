@@ -3,8 +3,8 @@ that rest on a memory that changed after they were written or last confirmed
 (`server.memory.domain.upstream`), found by a walk over the namespace's counted edges;
 and the counted edges of live memories into one key, which `memory.backlinks` counts.
 
-`evaluate` walks the edges in windows of at most `SCAN_ROWS` edge rows of any relation, in
-key order from the namespace's first key: where a window ends, then its counted edges. Of
+`evaluate` walks the edges in windows of at most `SCAN_ROWS` edge rows, in key order from
+the namespace's first key, each read with where it ends (`operator_edges.edge_window`). Of
 the upstream keys a window's edges point at, it keeps those whose rows changed state after
 the first edge into them (`changed_upstreams`, at most `SCAN_UPSTREAMS` a window, newest
 first), and, in a namespace that holds kind rows (`holds_state_rows`, read once a walk),
@@ -19,9 +19,10 @@ stopped early, or whose prefilter filled, is `capped`, and its counts are floors
 whose history cannot be read whole is neither listed nor counted, and the answer's
 `degraded` names it. Where a row may be hidden from the reader, each edge read takes only
 the edges out of a key that holds a live row the reader reads inside its scope
-(`operator_edges._served_only`), and a window ends past `SCAN_ROWS` of those: a row hidden
-from the reader neither makes the walk run, nor fills a window's prefilter, nor dates an
-upstream's change, nor turns `memory.health`'s `upstream_edges` true. That is every
+(`operator_edges._served_only`), and a window, read in one statement, ends past
+`SCAN_ROWS` of those: a row hidden from the reader neither makes the walk run, nor fills a
+window's prefilter, nor dates an upstream's change, nor adds a statement to the walk, nor
+turns `memory.health`'s `upstream_edges` true. That is every
 namespace of an org that has stored a label set or holds a removal entry
 (`label_scope.may_hold_labelled_rows` answers per org). A read scope narrowed below the
 namespace that a caller passes is judged too, though neither `memory.health` nor
@@ -191,12 +192,8 @@ async def _walk(
         while after is not None:
             if upstream_key is None:
                 with statement_timeout(left()):
-                    end = await operator_edges.window_end(
+                    edges, end = await operator_edges.edge_window(
                         org, namespace, after=after, rows=SCAN_ROWS, scope=scope
-                    )
-                with statement_timeout(left()):
-                    edges = await operator_edges.counted_edge_window(
-                        org, namespace, after=after, end=end, scope=scope
                     )
             else:
                 end = None
