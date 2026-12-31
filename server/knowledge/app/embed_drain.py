@@ -45,8 +45,8 @@ The groups an org's embedding route carries go to the turn's route lane instead
 a chunk whose two models go through two routes, or a route and the deployment's embedder,
 is sent and lands once in each group. The turn hands each group to the lane as it picks it
 and keeps picking, the lane sends and lands it in parts of one request of its route, at
-most the route's concurrency at once, and the turn passes over an org while its route of a
-role its next chunk's models take (`route_role`) has no call free. A route's failure
+most the route's concurrency at once, and the turn passes over an org while its route for
+any role its next chunk's models need (`route_role`) has no call free. A route's failure
 leaves that route's chunks queued and never ends the pass; a route call still running when
 the turn ends is cut, its chunks left queued, and what the part's earlier calls brought
 back still lands.
@@ -498,7 +498,7 @@ async def _pick(turn: _Turn) -> list[Queued]:
 
 
 def _waits(lane: _Lane, org: _Org) -> bool:
-    """Whether `org`'s route of a role its next chunk's calls take has no call free."""
+    """Whether `org`'s route for a role its next chunk's models need has no call free."""
     return bool(org.chunks) and lane.full(org.name, map(route_role, org.chunks[0].models))
 
 

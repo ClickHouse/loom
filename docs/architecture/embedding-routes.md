@@ -253,7 +253,7 @@ give routed calls a lane of their own beside the deployment's calls:
   buffers. Both lanes stop starting calls at half the pass's deadline and are cut at three
   quarters.
 - The content drain hands a routed group to the turn's lane as it picks it and keeps
-  picking; an org whose route of a role its next chunk's models take has no call free is
+  picking; an org whose route for any role its next chunk's models need has no call free is
   passed over until one frees, so a routed org drains at its route's pace. A model's role
   follows from the model: the content endpoint's goes to the `content` route, a prefix of
   the served model to the `served` one. A group is one namespace's chunks with their models

@@ -64,11 +64,10 @@ def route_role(model: str) -> Role:
 
 def content_embedder(model: str) -> PrefixEmbedder | CompatibleEmbedder:
     """The embedder of a content namespace's chunks or queries under `model`: the endpoint
-    when `model` is its model under `content_embedding_provider` compatible
-    (`route_role`), which must answer as that model, else the served embedder cut to
-    `model`, a prefix label of the served model. ProviderUnavailableError for a model this
-    process cannot embed with; under compatible, ValueError for content settings
-    `settings.content_model` refuses."""
+    when `model` is its model under `content_embedding_provider` compatible, which must
+    answer as that model, else the served embedder cut to `model`, a prefix label of the
+    served model. ProviderUnavailableError for a model this process cannot embed with; under
+    compatible, ValueError for content settings `settings.content_model` refuses."""
     if route_role(model) == "content":
         return CompatibleEmbedder(
             model=model,
