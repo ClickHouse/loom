@@ -203,6 +203,9 @@ async def _download(org: str, namespace: str, source_uri: str, *, inline: bool) 
 
     plan = await source_access.prepare(org, [namespace])
     person = review_policy.is_person(document_rules.review_actor())
+    # The document is read counted whatever label columns it carries and judged after, so
+    # the request's store figures are held back by the target's scope and the org first.
+    scope = await documents_repo.judged_scope(org, namespace)
     # A withheld document is not read: the download answers as for an address that
     # holds nothing.
     doc = (
@@ -210,7 +213,7 @@ async def _download(org: str, namespace: str, source_uri: str, *, inline: bool) 
         if await copy_freshness.hidden(org, namespace, source_uri)
         else await documents_repo.get_one(org, namespace, source_uri)
     )
-    if doc is not None and not await label_scope.admits_row(org, namespace, doc):
+    if doc is not None and not label_scope.admits(doc, scope):
         doc = None
     if doc is None and plan.marked:
         checked = await source_documents.get(plan, namespace, source_uri)

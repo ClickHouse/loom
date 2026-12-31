@@ -58,6 +58,7 @@ NOT_CARRIED: Mapping[str, str] = {
     # (`consolidate_pg.LEFT_BEHIND`): the same id can be another org's here.
     "content_term_stats": "the term statistics of the source's content shards, under its org ids",
     "content_org_lists": "the org lists of the source's content shards, under its org ids",
+    "content_batch_logs": "the batch logs of the source's content shards, under its org ids",
     # Entity pairs hold admins' decisions. A rename also translates their person keys.
 }
 # Keyed by name across the deployment: a source bot is copied only under a name this

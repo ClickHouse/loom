@@ -574,11 +574,10 @@ async def _publish_decision(
         # The accepted row is the key's first served one: a proposal may not land on a
         # key that holds a fact. A rejected proposal was never served or announced.
         await webhooks.announce([("memory.written", r) for r in to_write])
-    # Every decided row, `active` included: write_versions_by_ids mirrors only
-    # non-active flips, and an accepted proposal's mirror still says proposed. A keep of a
-    # capture changes its tags too, which a search filters on. An acceptance writes or
-    # removes the attestation, carried as `verified`: the drift repair reaches the row
-    # only a grace period later.
+    # Every decided row, `active` included: an accepted proposal's mirror still says
+    # proposed. A keep of a capture changes its tags too, which a search filters on. An
+    # acceptance writes or removes the attestation, carried as `verified`: the drift repair
+    # reaches the row only a grace period later.
     await memory_repo.mirror_status_to_embeddings(to_write, ch=ch, carry=("tags", "verified"))
 
 

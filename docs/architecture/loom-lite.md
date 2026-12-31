@@ -61,7 +61,7 @@ partial copy and starts again.
   carry no `ch.query_id`. Each statement carries Loom's id (`<request_id>:<n>:<nonce>`
   in a request, a fresh one outside) as the custom setting `loom_query_id` instead.
   `system.query_log` and `system.processes` show it quoted in `Settings`; a request's
-  statements are found by `log_comment` (`'<op> <request_id>'`), as on a server.
+  statements are found by `log_comment` (`'<op> <request_id> <call tag>'`), as on a server.
 - **Cancellation.** A caller that stops waiting (a timeout or a cancelled request) gets
   its statement killed (`KILL QUERY` by its `loom_query_id`, from a connection kept for
   kills), and a statement that has not started never runs. Its slot frees when the

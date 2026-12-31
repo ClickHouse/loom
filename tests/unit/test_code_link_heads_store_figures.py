@@ -8,11 +8,12 @@ granule with a row the read takes: a version of another label set in the derived
 holds the request's store figures back by its scope and the org
 (`request_work.withhold_store_parts_under`), before the read, whatever it finds.
 
-The reads that pick those memories from the links or refs they find (a symbol's lessons and
-a code answer's path hints through `code_plane_reads.lesson_names`, `memory.for_file`'s
-links, `event_ref_reads.marked_memories`) decide the same way before their first statement:
-a link or ref of a hidden memory is read too, and whether the heads read runs after it would
-otherwise tell that memory from none.
+The reads that pick those memories from the links they find (a symbol's lessons and a code
+answer's path hints through `code_plane_reads.lesson_names`, and `memory.for_file`'s links)
+decide the same way before their first statement: a link of a hidden memory is read too, and
+whether the heads read runs after it would otherwise tell that memory from none. The refs
+read of the out-of-date marks (`event_ref_reads.marked_memories`) holds them by the
+namespace's scope and the org itself before it reads (`event_refs._shown`).
 
 A defect these fail on: a heads read, or a caller path to one, whose `Server-Timing` or
 ledger row differs between two worlds that differ by one memory its caller is not served,
@@ -51,7 +52,7 @@ from server.memory.store import event_refs as ref_store
 from server.observability.event_args import request_work_columns
 from server.transport.http import server_timing_header
 from tests.unit.ch_fake import RecordingCH
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, figures_read, run
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run, summarized
 
 ORG, NS = "acme", "team"
 SHADOW = shadow_of(NS)
@@ -289,17 +290,26 @@ _MERGED = ItemState(
 )
 
 
-def _marked(monkeypatch: pytest.MonkeyPatch, hidden: bool) -> Read:
-    """The namespace's out-of-date memories: its cued refs, then the heads they name."""
+class _RefsCH:
+    """A ClickHouse client over loom.memory_event_refs that finds the hidden memory's ref,
+    or none."""
 
-    async def cued(*_: Any, **__: Any) -> list[dict[str, Any]]:
-        _note(int(hidden))
-        return [dict(_REF)] if hidden else []
+    def __init__(self, hidden: bool) -> None:
+        self.hidden = hidden
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        _note(int(self.hidden))
+        return [dict(_REF)] if self.hidden else []
+
+
+def _marked(monkeypatch: pytest.MonkeyPatch, hidden: bool) -> Read:
+    """The namespace's out-of-date memories: its cued refs, read by the real refs read
+    (`event_refs.cued_in_namespace`), then the heads they name."""
 
     async def items(org: str, refs: Any) -> dict[tuple[str, str], ItemState]:
         return {(CODE_NS, "7"): _MERGED} if refs else {}
 
-    monkeypatch.setattr(ref_store, "cued_in_namespace", cued)
+    monkeypatch.setattr(ref_store, "_default_client", lambda: _RefsCH(hidden))
     monkeypatch.setattr(event_ref_reads, "readable_namespaces", _readable)
     monkeypatch.setattr(event_ref_reads, "item_states_of", items)
     return lambda: event_ref_reads.marked_memories(ORG, NS)
@@ -437,10 +447,8 @@ class _LocalFigures:
         _write(path, heads)
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
-        rows, read, read_bytes = figures_read(sql, params, path=self.path)
-        request_work.note_ch_summary(
-            {"read_rows": read, "read_bytes": read_bytes, "elapsed_ns": 1_000_000}
-        )
+        rows, summary = summarized([], sql, params, path=self.path)
+        request_work.note_ch_summary(summary | {"elapsed_ns": 1_000_000})
         return rows
 
 
@@ -465,15 +473,14 @@ async def test_a_hidden_head_in_a_granule_the_read_takes_grows_the_rows_the_stat
     ch = RecordingCH(strict=False)
     await _asked_heads(ch)
     (call,) = ch.calls
-    read: dict[str, tuple[int, int]] = {}
+    read: dict[str, dict[str, int]] = {}
     for case, heads in _SHADOW_HEADS.items():
         with tempfile.TemporaryDirectory() as path:
             _write(Path(path), heads)
-            answer, rows, read_bytes = figures_read(call.sql, call.params, path=Path(path))
-        read[case] = (rows, read_bytes)
+            answer, read[case] = summarized([], call.sql, call.params, path=Path(path))
         assert [str(r["mid"]) for r in answer] == [READABLE[5]], case
-    assert read["a hidden row"][0] > read["no row"][0], read
-    assert read["a hidden row"][1] > read["no row"][1], read
+    assert read["a hidden row"]["read_rows"] > read["no row"]["read_rows"], read
+    assert read["a hidden row"]["read_bytes"] > read["no row"]["read_bytes"], read
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

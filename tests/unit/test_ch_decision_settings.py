@@ -77,7 +77,7 @@ from server.cli import authority_switch, doctor_rollback, instance_export, journ
 from server.cli.journal_replay import Opened
 from server.code.api.models_repos import CodeRepoAddBranchInput
 from server.code.app import person_rows, repo_admin
-from server.code.app.index import mirrors, repo_registry, retire
+from server.code.app.index import mirrors, orphans, repo_registry, retire
 from server.code.app.index import registry as code_registry
 from server.code.store.index import CodeRepo, code_repo_audience, preview_parts, preview_rows
 from server.core import (
@@ -94,6 +94,7 @@ from server.core import (
     per_item_scope,
     pg,
     public_grants,
+    unconfirmed,
 )
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
@@ -201,6 +202,7 @@ from server.knowledge.app import (
 from server.knowledge.app import document_removals as removals_app
 from server.knowledge.app import legal_holds as legal_holds_app
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app import writes as knowledge_writes
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
@@ -334,6 +336,8 @@ from server.memory.store import (
     label_rows_by_keys,
     label_sets,
     publication_requests,
+    read_chunks,
+    read_entity_summaries,
     record_query,
     refusals,
     review_gate,
@@ -349,6 +353,7 @@ from server.tracker.app import loom_gate
 from server.tracker.app import registry_sources as tracker_registry
 from server.tracker.domain.scope import ReadScope
 from tests.unit import speaker_world as sw
+from tests.unit.principals import acting_as, principal
 
 OFF = {"use_query_condition_cache": 0}
 # Kept before the unit suite's stand-in replaces it for every read of withheld sources.
@@ -1130,8 +1135,9 @@ async def _speaker_people_fields(client: _SettingsRecorder) -> None:
 
 async def _speaker_kept_decisions(client: _SettingsRecorder) -> None:
     """The reads that decide what a person erasure changes on a decision it keeps: the
-    stored records it judges by, the records it rewrites, the active record and the edges
-    a version stamp left, the memory ids of the scrubbed memory versions and the version
+    writers at its key and their rows, whose review leases its writes hold, the stored
+    records it judges by, the records it rewrites, the active record and the edges a
+    version stamp left, the memory ids of the scrubbed memory versions and the version
     each redacts, the proposals still stored, and the live rows holding the person's
     people tags and their heads."""
     key = ("docs", "notes", "-", "-", "decision-2")
@@ -1153,8 +1159,15 @@ async def _speaker_kept_decisions(client: _SettingsRecorder) -> None:
     async def redact_version(*_a: Any, **_kw: Any) -> Any:
         return SimpleNamespace(refused_head=False)
 
+    @asynccontextmanager
+    async def review_lease(*_a: Any, **_kw: Any) -> AsyncIterator[None]:
+        yield
+
     person = HashedPerson("acme", frozenset(), frozenset(), frozenset())
     with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(speaker_decisions, "review_lease", review_lease)
+        async with speaker_decisions.rewrite_lease("acme", key):
+            pass
         patch.setattr(speaker_decisions.store, "stamp_versions", stamp)
         patch.setattr(decision_purge_store, "version_ids", version_ids)
         patch.setattr(decision_purge_store, "tagged_heads", tagged_heads)
@@ -1171,6 +1184,7 @@ async def _speaker_kept_decisions(client: _SettingsRecorder) -> None:
         await speaker_decisions.delete_proposals("acme", key, ["p1"])
         await decision_purge.clear_people("acme", key, ("pk-1",))
     for sql in (
+        "SELECT agent, user_id, session_id, memory_key, maxIf(updated_at",
         "SELECT DISTINCT memory_key, identity_agent, user_id, session_id FROM loom.memory_records",
         "SELECT toString(record_id) AS rid",
         "SELECT DISTINCT namespace, agent, user_id, session_id, memory_key, version",
@@ -2384,18 +2398,14 @@ async def _repo_add_registry_read(client: _SettingsRecorder) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(repo_admin, "account_change", claim)
         patch.setattr(repo_admin, "_namespace_taken", taken)
-        patch.setattr(
-            repo_admin,
-            "current_auth",
-            lambda: SimpleNamespace(subject="ada", org="acme", wields_platform_admin=False),
-        )
         patch.setattr(repo_admin.reg, "read_registry", lambda: read(client))
         patch.setattr(repo_registry, "set_registry_repos", lambda *_: None)
         patch.setattr(repo_registry, "_LOADED_AT", repo_registry._LOADED_AT)
         patch.setattr(repo_registry.settings, "code_self_service_enabled", True)
         patch.setattr(repo_registry.pg, "enabled", lambda: False)
         patch.setattr(repo_admin.code_repos, "configured_repos", lambda: [])
-        with pytest.raises(_AddStopped):
+        ada = principal(org="acme", subject="ada", service_account=False)
+        with acting_as(ada), pytest.raises(_AddStopped):
             await repo_admin._register(
                 org="acme",
                 namespace="code-x",
@@ -2719,6 +2729,35 @@ async def _decision_narrowing_reads(client: _SettingsRecorder) -> None:
         patch.setattr(n, "_records", no_records)
         target = await n._target(change, read, plan.parts[0], [], set())
     assert (target.head, target.edges) == (_HEAD, {})
+
+
+async def _code_orphan_reads(client: _SettingsRecorder) -> None:
+    """The orphan sweeps: the paths whose facet, contract or registration rows outlived
+    their file, the live rows of the one found, and the files past the size cap that still
+    hold a chunk or symbol."""
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        await _SettingsRecorder.query_all(client, sql, params, settings)
+        return [{"path": "gone.py"}] if "GROUP BY path" in sql else []
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        repo = CodeRepo()
+        tables = (*orphans.FACET_TABLES, "code_registrations")
+        await orphans.retire_orphan_rows(repo, "acme", "code-app", tables, limit=10)
+        await orphans.oversize_leftovers(repo, "acme", "code-app", model="m", limit=10)
+    # The recorder keeps each statement's first 120 characters.
+    statements = " ".join(sql for sql, _ in client.sent)
+    for read in (
+        "FROM loom.code_test_facets FINAL",
+        "FROM loom.code_contract_facets FINAL",
+        "FROM loom.code_registrations FINAL",
+        "FROM loom.code_chunks FINAL",
+    ):
+        assert read in statements, read
+    assert len(client.sent) == 3 * 2 + 1  # each table's orphan read and live rows, one more
 
 
 async def _decision_sample_rows(client: _SettingsRecorder) -> None:
@@ -3110,6 +3149,20 @@ async def _reader_check(client: _SettingsRecorder) -> None:
     assert got is not None and len(client.sent) == 2, client.sent
 
 
+async def _text_write_settle(
+    client: _SettingsRecorder, listing: unconfirmed.Listing | None
+) -> None:
+    """A failed text write's settle, on the deployment `listing` names (None: one server),
+    which reads whether the write's row landed: on every replica the cluster lists on a
+    self-hosted replicated one (`live_versions_on_replicas`)."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(knowledge_writes, "get_client", lambda: client)
+        patch.setattr(unconfirmed, "_listing", listing)
+        await knowledge_writes.RowSent(attempts=ch.WriteAttempts(started=1)).unlanded(
+            "acme", "team", [("docs/a.md", 5)], RuntimeError(), 0.0
+        )
+
+
 async def _source_cover(client: _SettingsRecorder) -> None:
     """A connected turn's covering decisions, each of which may retire a person's only
     readable copy (`source_covering.Cover`): the org's sources that may hold the tenant,
@@ -3429,21 +3482,13 @@ async def _rolling_version_heads(client: _SettingsRecorder) -> None:
 
 
 async def _viewer_compute(client: _SettingsRecorder) -> None:
-    """A compute read by a caller who is not an org admin: the org's ledger retention, read
-    in three statements, and the compute statement, whose left-out scan names the held and
-    marked calls. Their answers decide which calls the caller reads the compute of. The
-    query log's first day, which decides none, is stood in for."""
+    """A compute read by a caller who is not an org admin: the compute statement, which
+    leaves the held and marked rows out, so its answer decides which calls the caller reads
+    the compute of. The query log's first day, which decides none, is stood in for."""
     from server.insights.api.models_cost import CostSummaryInput
     from server.insights.app import cost as cost_app
     from server.insights.store import cost as cost_store
     from server.insights.store import usage_measures
-
-    async def query_all(
-        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
-    ) -> list[dict[str, Any]]:
-        await _SettingsRecorder.query_all(client, sql, params, settings)
-        # The namespaces' bounds, an aggregate with no GROUP BY, answer one row.
-        return [{"days": 0, "lengthened": None}] if "minIf(retention_days" in sql else []
 
     async def no_log_read(*_a: Any, **_k: Any) -> None:
         return None
@@ -3457,8 +3502,6 @@ async def _viewer_compute(client: _SettingsRecorder) -> None:
         "acme", day, day, scope_where=scope_where, scope_params=scope_params, filters={}
     )
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(client, "query_all", query_all)
-        patch.setattr(pg, "enabled", lambda: False)
         patch.setattr(cost_app, "_org_admin", lambda org: False)
         patch.setattr(usage_measures, "compute_from", no_log_read)
         await cost_app._compute(
@@ -3471,9 +3514,8 @@ async def _viewer_compute(client: _SettingsRecorder) -> None:
             ch=client,  # type: ignore[arg-type]
         )
     # The recorder keeps each statement's first 120 characters.
-    statements = " ".join(sql for sql, _ in client.sent)
-    for read in ("minIf(retention_days", "SELECT table_name,", "compute_cpu_s"):
-        assert read in statements, read
+    ((sql, _),) = client.sent
+    assert "compute_cpu_s" in sql
 
 
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
@@ -4480,6 +4522,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         limit=100,
         ch=c,  # type: ignore[arg-type]
     ),
+    "summaries stored without their link": lambda c: source_store.summaries_unlinked(
+        "acme",
+        "docs",
+        "source:calls",
+        after="",
+        limit=100,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "a stored transcript's map a summary is judged on": lambda c: recording_summaries._stored_maps(
         "acme", [("docs", "https://api.example.com/v2/meetings/m1/recordings", 1)]
     ),
@@ -4782,6 +4832,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "repository audience change audited": lambda c: code_repo_audience.change_audited(
         "acme", "code-app", "code.repo.audience_grants", "c" * 64
     ),
+    # The rows the retirement scan retires for files the index no longer holds, or holds
+    # past the size cap.
+    "code index orphan rows": _code_orphan_reads,
     "embedded preview inventory": lambda c: preview_parts.inventory(CodeRepo()._ch),
     "embedded preview symbol vote": lambda c: preview_rows.vote_names(
         CodeRepo()._ch, "acme", "code-app"
@@ -5027,6 +5080,21 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme",
         "team",
         [WriterKey("a", "-", "k1")],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The chunks a search trace row's ids name decide which of those ids it lists.
+    "chunks a trace row lists": lambda c: read_chunks(
+        "acme",
+        "team",
+        [("s1", 0)],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The live summaries of the entities a search hit names decide which of those hits'
+    # keys a read of the searches served lists.
+    "entity summaries a trace row lists": lambda c: read_entity_summaries(
+        "acme",
+        "team",
+        ["alice"],
         ch=c,  # type: ignore[arg-type]
     ),
     "session digests named by served links": lambda c: _through(
@@ -5356,7 +5424,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "connected source cover": _source_cover,
-    # The org's ledger retention and the left-out scan a viewer's compute read is bounded by.
+    # The read of a failed text write's row at its version, which decides whether its
+    # chunks are dropped: on one server, and on every replica of a replicated cluster.
+    "text write settle": lambda c: _text_write_settle(c, None),
+    "text write settle on every replica": lambda c: _text_write_settle(
+        c, unconfirmed.Listing("loom", False, {})
+    ),
+    # The marked and held rows a viewer's compute read leaves out.
     "viewer's compute read": _viewer_compute,
 }
 
