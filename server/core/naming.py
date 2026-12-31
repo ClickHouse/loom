@@ -244,11 +244,12 @@ FINAL_SKIPS_RESERVED: Final = {
 # The skip indexes of `loom.memory` on columns outside its sort key. Without exact mode one
 # of them could skip the granule of a key's newest version and keep an older one, so a
 # read under `FINAL_SKIPS_RESERVED` leaves them out. A new one goes on the list one release
-# before the migration that adds it: ClickHouse ignores a name the table lacks, and the
-# build before the migration serves on the new schema during a rolling upgrade. The same
-# order holds for a first unkeyed index on `memory_records`, `agent_turn_usage` or another
-# table these statements read under `FINAL`, whose reads then need such a list. A unit
-# test checks that the list holds every unkeyed index of the table and no keyed one.
+# before the migration that adds it, on `main` before the previous release line is cut:
+# ClickHouse ignores a name the table lacks, and the build before the migration serves on
+# the new schema during a rolling upgrade. The same order holds for a first unkeyed index
+# on `memory_records`, `agent_turn_usage` or another table these statements read under
+# `FINAL`, whose reads then need such a list (docs/architecture/rolling-upgrades.md). A
+# unit test checks that the list holds every unkeyed index of the table and no keyed one.
 MEMORY_UNKEYED_INDEXES: Final = (
     "type_skip",
     "pinned_skip",

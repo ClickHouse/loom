@@ -227,6 +227,20 @@ def model_calls_change(org: str) -> AbstractAsyncContextManager[None]:
     )
 
 
+def embedding_route_change(org: str) -> AbstractAsyncContextManager[None]:
+    """Hold the org's embedding route from its read to its write: an org admin's save
+    must not write back the admission or hold a platform admin set since."""
+    return _claimed(
+        "embedding_route:" + json.dumps(org), f"the embedding route of {quoted_name(org)}"
+    )
+
+
+def embedding_route_admissions() -> AbstractAsyncContextManager[None]:
+    """Hold every org's embedding route admission while one is changed, deployment-wide:
+    two admissions checked apart could each take a private range the other overlaps."""
+    return _claimed("embedding_route_admissions", "the embedding route admissions")
+
+
 def org_retention_change(org: str) -> AbstractAsyncContextManager[None]:
     """Hold the org's default retention from its read to its write: the change times a
     write records follow the value it replaces."""

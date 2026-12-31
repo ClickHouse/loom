@@ -126,13 +126,22 @@ def test_each_table_read_org_wide_indexes_the_reserved_name_term() -> None:
         indexed = _skip_index_columns(table)
         assert all(indexed.values()), (table, indexed)
         outside = {name: cols - _sort_key(table) for name, cols in indexed.items()}
-        assert {name: cols for name, cols in outside.items() if cols} == {}, table
+        assert {name: cols for name, cols in outside.items() if cols} == {}, (
+            f"{table}: an index outside the sort key lands one release after every read that"
+            " sends FINAL_SKIPS_RESERVED ignores it (rolling-upgrades.md#the-rules)"
+        )
     indexed = _skip_index_columns("memory")
     assert all(indexed.values()), indexed
     unkeyed = {name for name, cols in indexed.items() if cols - _sort_key("memory")}
     listed = set(naming.MEMORY_UNKEYED_INDEXES)
-    assert unkeyed - listed == set()
-    assert listed & (set(indexed) - unkeyed) == set()
+    assert unkeyed - listed == set(), (
+        "an unkeyed loom.memory index is named in naming.MEMORY_UNKEYED_INDEXES one release"
+        " before the migration that adds it lands, on main before the previous release line"
+        " is cut, since ClickHouse ignores a listed name the table lacks; listing it in the"
+        " migration's own release lets the build before it read the index"
+        " (rolling-upgrades.md#the-rules)"
+    )
+    assert listed & (set(indexed) - unkeyed) == set(), "a keyed index is one the reads use"
 
 
 def _rows(table: str, namespace: str, n: int) -> str:
@@ -600,7 +609,7 @@ def test_org_wide_reads_read_only_the_reserved_rows_at_a_shown_namespaces_edge(
         "namespaces holding a decision, statement 1",
     }
     assert {statement: rows for statement, rows in unskipped.items() if rows[0] >= rows[1]} == {}
-    # The index skips no row a `FINAL` statement answers, nor a newer version of one.
+    # Each `FINAL` statement answers the same rows with the skip on and off.
     changed = {
         statement: answers
         for (statement, _), answers in zip(bounds, ch.answers, strict=True)
@@ -637,6 +646,11 @@ class VersionsCH(KeptCH):
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
         settings = {"use_skip_indexes_if_final_exact_mode": 0, **(kw.get("settings") or {})}
+        if "ignore_data_skipping_indices" in settings:
+            # A name the table lacks, as the list holds one a release before its migration:
+            # ClickHouse ignores it.
+            ignored = settings["ignore_data_skipping_indices"]
+            settings["ignore_data_skipping_indices"] = f"{ignored},index_of_a_later_migration"
         return await super().query_all(sql, params, settings=settings)
 
 
@@ -649,7 +663,8 @@ def test_a_memory_read_that_skips_reserved_names_under_final_reads_each_keys_new
     table's indexes on `status` and `tags` skip the part of a key's newest version, which
     is no longer active and no longer holds the owner's tag, and the read counts the older
     one, its reads and its usage. `naming.MEMORY_FINAL_SKIPS_RESERVED` leaves them out,
-    and the owners' count, which keeps them, reads in exact mode."""
+    and the owners' count, which keeps them, reads in exact mode. Fails too when ClickHouse
+    refuses an ignored index name the table lacks, which the list holds a release early."""
 
     async def nothing_hidden(org: str) -> list[str]:
         return []

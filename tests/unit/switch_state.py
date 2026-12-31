@@ -3,7 +3,7 @@ set through its copy's one seam."""
 
 from __future__ import annotations
 
-from server.llm import customer
+from server.llm import customer, embedding_route
 from server.memory.app import extraction_policy
 from server.settings import settings
 
@@ -39,3 +39,15 @@ def policies_read_now(policies: dict[tuple[str, str], str]) -> None:
 def policies_unread() -> None:
     """Extraction policies this process never read, with a read due now."""
     extraction_policy._policies._reset_for_tests(None, read_age_s=None, due_in_s=0.0)
+
+
+def routes_read_now(routes: dict[str, embedding_route.Route]) -> None:
+    """Every org's embedding route as this process just read them."""
+    embedding_route._routes._reset_for_tests(
+        routes, read_age_s=0.0, due_in_s=settings.model_calls_policy_refresh_seconds
+    )
+
+
+def routes_unread() -> None:
+    """Embedding routes this process never read, with a read due now."""
+    embedding_route._routes._reset_for_tests(None, read_age_s=None, due_in_s=0.0)

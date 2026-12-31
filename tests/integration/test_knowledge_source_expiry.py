@@ -44,7 +44,7 @@ from tests.integration.test_source_worker_turn_ch import (
 RETIRE = "knowledge_source_retire"
 KEYS = ("expired_silent", "expired_waiting", "silent_over_day")
 # What a pass counts of narrowed sources, none of which these tests make.
-NARROWED = {"narrowed_for_a_person": 0, "narrowed_unasked": 0}
+NARROWED = {"narrowed_for_a_person": 0, "narrowed_unasked": 0, "narrowed_unrecorded": 0}
 # Every status row written here is a pass run outside the supervisor. Any other row would hold
 # later tests' erasures (`server/code/app/index/erasing.py`, `_pass_begun_before`).
 TRIGGER = "manual"
@@ -863,10 +863,7 @@ async def test_the_status_store_is_down_during_a_pass(
         counted = await _recorded_pass(entry, label)
     assert counted == {"expired_silent": 1, "expired_waiting": 0, "silent_over_day": 1, **NARROWED}
     assert await queue.pending(entry)
-    line = (
-        f"{RETIRE}: expired_silent=1 expired_waiting=0 silent_over_day=1"
-        " narrowed_for_a_person=0 narrowed_unasked=0"
-    )
+    line = f"{RETIRE}: expired_silent=1 expired_waiting=0 silent_over_day=1 narrowed_unasked=0"
     assert line in [r.getMessage() for r in caplog.records if r.name == cleanup.log.name]
     assert _stored(ch_client, label) == []
     counts = _listed(base, worker, org)["copy_counts"]
