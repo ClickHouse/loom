@@ -1533,7 +1533,8 @@ procedure's fields are judged by (`judged_heads`, `procedure_fields`), a working
 block's rows under both names (`working_memory._block_rows`, and the block's Postgres
 transaction, `_pg_write`), a knowledge write's read of an address under both names
 (`source_claims.document_pair`), whose read of the target counts a document there that
-carries a removal its caller does not hold, the shadow's runs uncounted, and a copy rule's
+carries a removal its caller does not hold, the shadow's runs uncounted, the same read of
+each address of `knowledge.bulk_delete` (`writes._bulk_delete_served`), and a copy rule's
 evaluation (`copy_rules._evaluate`), which holds them itself: its read of the rule's copies
 under the destination and its shadow (`copy_rules.copies`) reads them whatever its caller
 reads, and runs for an empty list of keys, where `rows_at_keys` reads nothing. A user
@@ -4739,6 +4740,21 @@ retired passes the request's label condition, in the statement, as the document 
 judge that ingestion, and one whose chunks are gone or stamped by an erasure counts for no
 caller.
 
+### Legal hold counts
+
+A legal hold preserves every document of its scope, a copy under a removal and a document
+in the derived shadow included, and its counts are the record of what it preserves. The
+hold ops answer them only to a caller whose label scope keeps every row of the namespace
+and of its shadow (`label_scope.keeps_every_row`), and answer them null with
+`counts_withheld: true` to any other admin, before any count is read. A shadow's waiting
+document counts only where the caller is served its head, since the label state cannot
+vouch for a set this process has not loaded; a request with no caller counts every one. A
+hold's document list and a document target's title take the caller's removal condition,
+and so does a source's `documents_on_hold`; a source's `deferred_deletions` counts every
+document's records and is withheld from such a caller with `hold_counts_withheld: true`. A
+hold op's audit row records its counts only in an org that may hold no labelled row, and
+none for any caller elsewhere ([legal holds](legal-holds.md#counts-and-labels)).
+
 ### The request ledger of labelled rows
 
 A request's row in `loom.agent_events` is filed under the namespace the request names, the
@@ -6064,7 +6080,13 @@ erased with the session. The answer counts what each step deleted only in an org
 no labelled row (`label_scope.may_hold_labelled_rows`, decided before the erasure): elsewhere
 `rows_affected` is `{}` and `total` 0, since the steps delete the shadow's turns of every
 label set, and the evidence turns and chunks a capture stored there, so a count would tell
-the caller how many rows the session held that they cannot read. `memory.clear` tombstones
+the caller how many rows the session held that they cannot read. It never counts
+`instance_transfers.drop`, which drops the org's transfer bundles whole, read by a platform
+admin alone. The session erasure's own receipt counts nothing in any org
+(`receipts.uncounted`): `erasure.status`, `erasure.list` and `erasure.request` answer its
+state, steps and reason codes with no residue, census, store reached or step rows, and a
+residue failure without its counts, and its audit rows keep none, since its census counts
+the shadow's turns and the org's transfer rows too. `memory.clear` tombstones
 every live head of its filter, and leaves the locked and protected ones, whatever its caller
 is served, but reads only rows under the namespace's own name: a head it counts is kept from
 its caller only by a removal they do not hold. It answers its counts only where the caller's
@@ -6542,10 +6564,32 @@ tombstoned one included.
   and every document the caller is not served: an address where the caller is served no
   live document answers as a missing one, judging, deleting and counting nothing of a
   hidden document, and is read, checked for a head ClickHouse does not hold and counted as
-  a missing one is, its figures dropped; the target's chunks there are no orphans when a
-  hidden document holds them. It checks the target's legal holds as `knowledge.delete`
-  does, before its claims and again on the own source tags of each served shadow document
-  it deletes, and deletes the served shadow documents in a commit of their own before the
+  a missing one is, its figures dropped. The target's deleted head at such an address is
+  judged by the request's scope too, and one the caller is not served reads as no
+  document: the call does not delete it again, so the chunks left below its tombstone are
+  neither retired nor answered, its datasets stay, and its governance record goes as for
+  an empty address. Under the Postgres authority a head of the target above the row the
+  call's read of the address answered, one ClickHouse does not hold, is judged by the
+  removals its head read returns. At an address where the caller is served no live
+  document under the target, one it is not served refuses nothing: the address goes as it
+  goes without that head, left as it is where the read answered a hidden head, and deleted
+  again where it answered a deleted head the caller is served. One it is served refuses
+  the call 409. The chunks at an address under a head the caller is not served, live or
+  deleted, are neither answered nor retired, so the address answers as one that holds
+  none, and they stay for whoever is served that head. Two residuals stay. Any such head
+  over a live document the caller is served refuses the call 409, served or not, as the
+  commit of that document's tombstone would, where the same call without the head deletes
+  the document.
+  And a served deleted head deleted again below a head the caller is not served has its
+  datasets cleared by a read of every dataset id at the address with no version bound
+  (`datasets._ids`), so where ClickHouse holds the hidden head's catalog row the call
+  sends statements that the call without that head does not. The request holds its store
+  figures back from its first statement in an org that may hold a labelled row, since its
+  hold check before the claims and the target's read under them take each address's head
+  whatever label columns it carries. It checks the target's legal
+  holds as `knowledge.delete` does, before its claims and again on the own source tags of
+  each served shadow document it deletes, and deletes the served shadow documents in a
+  commit of their own before the
   target's, so a refusal of the second leaves the first in place: the call can partly
   succeed, and a resend of it then deletes the target's document at an address whose
   shadow document went, which `knowledge.delete` removes in its first call. A shadow

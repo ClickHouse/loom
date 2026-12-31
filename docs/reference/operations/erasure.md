@@ -102,19 +102,19 @@ Erase one scope's rows everywhere Loom keeps them (the audit trail is kept).
 | --- | --- | --- |
 | `erasure_id` | `str` | Id of the saga; pass it to `erasure.status`. |
 | `status` | `Literal['in_progress', 'completed', 'failed']` | `completed`, `failed` when a step or the residue check failed (the recovery worker retries a failed saga), or `in_progress` when another run of the saga is still at work or the call stopped it a minute before its write deadline or could… |
-| `steps` | `list[_ErasureStepResult]` | Per-step row counts; empty for a withheld mirror receipt, disclosing no failed stage. |
+| `steps` | `list[_ErasureStepResult]` | Per-step row counts; empty for a withheld mirror receipt, disclosing no failed stage, and each 0 for a session erasure, whose steps delete rows its requester may not read (the derived shadow's turns of every label set, the org's transfer… |
 | `requested_at` | `datetime` | When the saga was registered (UTC). |
 | `completed_at` | `datetime \| None` | When the saga reached its terminal state (UTC); `None` while it runs. |
-| `residue_count` | `int` | Rows left in scope; zero for a withheld mirror receipt, so zero alone does not prove absence. |
-| `residue` | `dict[str, int]` | Nonzero counts by substrate; `{}` for a withheld mirror receipt does not prove absence. |
+| `residue_count` | `int` | Rows left in scope; zero for a withheld mirror receipt and for a session erasure, so zero alone does not prove absence. |
+| `residue` | `dict[str, int]` | Nonzero counts by substrate; `{}` for a withheld mirror receipt or a session erasure does not prove absence. |
 | `verified_at` | `datetime \| None` | Census completion time (UTC), or `None` when incomplete, never run or withheld, as a marked (mirror) receipt is from every caller. |
-| `census` | `dict[str, int] \| None` | Complete census counts including zeros, or `None` when unavailable or withheld. |
-| `copies_reached` | `list[CopyReachedOut] \| None` | Every store the saga reached, with what it left: one entry per census key, then the document bucket's noncurrent versions, the process caches and the mirrors; `None` without a complete census, `[]` for a withheld mirror receipt. |
+| `census` | `dict[str, int] \| None` | Complete census counts including zeros, or `None` when unavailable or withheld, as a session erasure's is: it counts the org's transfer rows and the derived shadow's turns of every label set. |
+| `copies_reached` | `list[CopyReachedOut] \| None` | Every store the saga reached, with what it left: one entry per census key, then the document bucket's noncurrent versions, the process caches and the mirrors; `None` for a session erasure and without a complete census, `[]` for a withheld… |
 | `held_skipped` | `int \| None` | Documents the erasure skipped because a legal hold covered them, as `erasure.status` answers them; namespace admins of their namespaces and org admins, less the restricted namespaces and collections an org admin may not read. |
 | `waiting_on_holds` | `list[WaitingOnHold] \| None` | Those not erased yet, by the hold that keeps them; the same readers. |
 | `holds_partial` | `bool \| None` | True when the erasure's scope reaches namespaces whose legal holds you may not read, so the two fields above may leave some out; the same readers. |
 | `purge` | `bool` | Always true: every erasure deletes its scope's rows and never tombstones them. |
-| `failure_reason` | `str` | Failure reason, or `""` on success; withheld mirror receipts use `ERASURE_FAILED` for every cause. |
+| `failure_reason` | `str` | Failure reason, or `""` on success; withheld mirror receipts use `ERASURE_FAILED` for every cause, and a session erasure's residue failure names no count. |
 | `steps_completed` | `list[str]` | Names of the steps finished so far, sorted; empty for a withheld mirror receipt. |
 | `ignored_args` | `list[str]` | Request fields the server did not apply: the removed `purge`. |
 | `memories_written_left` | `list[MemoriesWrittenLeft] \| None` | For a `user_id` erasure, the memories the user wrote under their own account (as a person, a service account whose subject is one of the user's spellings, or a token the person made, directly or below a token of theirs, revoked or expired… |
@@ -195,12 +195,12 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `current_step` | `int \| None` | How many steps have finished; 99 once completed, zero for a withheld mirror receipt. |
 | `requested_at` | `datetime \| None` | When the saga was registered (UTC). |
 | `completed_at` | `datetime \| None` | When the saga reached its terminal state (UTC); `None` while in progress. |
-| `failure_reason` | `str \| None` | Failure reason, or `None` without a failure; withheld mirror receipts use `ERASURE_FAILED` for every cause. |
-| `residue_count` | `int` | Rows left in scope; zero for a withheld mirror receipt, so zero alone does not prove absence. |
-| `residue` | `dict[str, int]` | Nonzero counts by substrate; `{}` for a withheld mirror receipt does not prove absence. |
+| `failure_reason` | `str \| None` | Failure reason, or `None` without a failure; withheld mirror receipts use `ERASURE_FAILED` for every cause, and a session erasure's residue failure names no count. |
+| `residue_count` | `int` | Rows left in scope; zero for a withheld mirror receipt and for a session erasure, so zero alone does not prove absence. |
+| `residue` | `dict[str, int]` | Nonzero counts by substrate; `{}` for a withheld mirror receipt or a session erasure does not prove absence. |
 | `verified_at` | `datetime \| None` | Census completion time (UTC), or `None` when incomplete, never run or withheld, as a marked (mirror) receipt is from every caller. |
-| `census` | `dict[str, int] \| None` | Complete census counts including zeros, or `None` when unavailable or withheld. |
-| `copies_reached` | `list[CopyReachedOut] \| None` | Every store the saga reached, with what it left: one entry per census key, then the document bucket's noncurrent versions, the process caches and the mirrors. |
+| `census` | `dict[str, int] \| None` | Complete census counts including zeros, or `None` when unavailable or withheld, as a session erasure's is: it counts the org's transfer rows and the derived shadow's turns of every label set. |
+| `copies_reached` | `list[CopyReachedOut] \| None` | Every store the saga reached, with what it left: one entry per census key, then the document bucket's noncurrent versions, the process caches and the mirrors, `None` for a session erasure. |
 | `storage_clear_at` | `datetime \| None` | When the rows the saga deleted had left every active ClickHouse part (UTC): the first time the compaction pass found every table the saga deletes rewritten since the saga completed. |
 | `keys_retired` | `bool \| None` | Under the Postgres authority, once the saga completed: whether every content key and answer key it deleted is out of Postgres's files (its org's wrap retired and the tables of keys rewritten since), so the ciphertext its deletes left… |
 | `purge` | `bool` | Whether the saga deleted its scope's rows: true for every saga this build runs; false for one an older build may have tombstoned (`loom erasure-re-verify --purge`). |
