@@ -55,9 +55,9 @@ of documents or their heads at addresses whose labels are judged after the read 
 or `knowledge.source.locate`, among others), under a label scope that can leave a row there
 out, and, in an org that may hold a labelled row, for every such read, a write's read of a
 key's head or versions or of the documents it cites, a change request's settling, a
-dictionary facet's read of live versions and a links read's head read included, or a
-knowledge write by address: a namespace's rows share storage granules with the rows of the
-names sorted beside it, a labelled shadow's among them
+dictionary facet's read of live versions, a links read's head read and a native withhold's
+check of an address included, or a knowledge write by address: a namespace's rows share
+storage granules with the rows of the names sorted beside it, a labelled shadow's among them
 ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)). A missing run in
 a named namespace can still show counts.
 

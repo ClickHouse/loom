@@ -13,11 +13,12 @@ them back by that scope and the org (`documents.judged_scope`), for a list of no
 too, since a caller may pass what its own read found; a read with no scope before it, a
 write's label read of the documents it cites, judged by a scope built from what it found,
 the live versions a dictionary facet reads, whose condition leaves out a document that
-carries a removal entry, and a links read's head read, judged by its caller, holds them
-back where the org may hold a labelled row (`request_work.withhold_store_parts_in`). A
-native withhold applies in the target, so a withhold's address check reads the tags of
-every row at its addresses first, counted, and the fakes note each counted statement sent
-before the hold, which fails the two-world case.
+carries a removal entry, a links read's head read, judged by its caller, and a withhold's
+address check, holds them back where the org may hold a labelled row
+(`request_work.withhold_store_parts_in`). A native withhold applies in the target, so a
+withhold's address check reads the tags of every row at its addresses first, counted, and
+the fakes note each counted statement sent before the hold, which fails the two-world
+case.
 
 The target's read takes a head at an address whatever label columns it carries, so its
 rows and bytes, and under the Postgres authority its statements, would tell a document
@@ -170,7 +171,8 @@ class _CH:
 def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The target holds a published document at `URI2`; the request's scope of the target
     and the scope a write's label judges cited heads by are `scope`, and the org check
-    answers `possible`, noting each org it is asked about in `asked`. A native withhold
+    answers `possible`, noting in `asked` each org it is asked about before the request
+    holds its figures back: an ask after that decides no hold. A native withhold
     applies in the target, so every address check reads the tags of the rows there
     (`copy_freshness.served`, `documents.tags_of`), counted, before the address is read.
     Each counted statement sent before the request holds its figures back is noted in
@@ -241,7 +243,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return SimpleNamespace(marked=False)
 
     async def possible(org: str) -> bool:
-        state["asked"].append(org)
+        if not request_work.store_parts_withheld():
+            state["asked"].append(org)
         return bool(state["possible"])
 
     monkeypatch.setattr(documents_repo, "_default_client", lambda: _CH(state))
@@ -340,7 +343,8 @@ async def _knowledge_get() -> Any:
     """`knowledge.get` at `URI`, whole. Where `URI` holds a hidden document, it carries
     `WITHHELD` too, so the withhold's tags read finds it before any document is read and
     the address answers as withheld, which skips the document read and the drafts' label
-    check that hold the figures back where `URI` holds nothing."""
+    check that hold the figures back where `URI` holds nothing: the tags read holds them
+    back first, by the org."""
     out = await document_reads.handle_knowledge_get(
         KnowledgeGetInput(org=ORG, namespace=NS, source_uri=URI)
     )
@@ -455,11 +459,13 @@ _READERS: dict[str, _Reader] = {
     "document_state.stored_at at a hidden address": _Reader(_stored_at_uri, [], []),
     "knowledge.dataset_get": _Reader(_dataset_get, _NO_DATASET, _NO_DATASET),
     "knowledge.get at a withheld address": _Reader(
-        _knowledge_get, _GET_MISSING, _GET_MISSING, withheld=True
+        _knowledge_get, _GET_MISSING, _GET_MISSING, by_org=True, withheld=True
     ),
     "knowledge.query live versions": _Reader(_query_live_versions, {URI2: 1}, {URI2: 1}),
     "knowledge.source.inspect documents": _Reader(_inspect_documents, [URI2], [URI2]),
-    "knowledge.source.consolidate names": _Reader(_consolidate_names, [URI, URI2], [URI2]),
+    "knowledge.source.consolidate names": _Reader(
+        _consolidate_names, [URI, URI2], [URI2], by_org=True
+    ),
     "code_drafts.purpose_lines": _Reader(_purpose_lines, _NO_PURPOSE, _NO_PURPOSE),
     "facet_dictionaries.served_catalogs": _Reader(
         _served_catalogs, {(URI, "d1"): None}, {(URI, "d1"): None}, by_org=True
