@@ -1777,6 +1777,38 @@ describe("Assistant: the worklist card", () => {
     expect(await axeViolations(card)).toEqual([]);
   });
 
+  // Fails if a stale-evidence entry omits the namespace prefix or the published revision,
+  // which would fail to open the skill or open a newer draft in its place.
+  it("opens a stale published skill at its published revision", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [
+        ...WORKLIST.kinds,
+        kind("skill_evidence_changed", 1, { settle_op: "skill.save", listing_role: "writer" }),
+      ],
+      entries: [
+        entry({
+          kind: "skill_evidence_changed",
+          target_kind: "skill",
+          target_key: "deploy-notes",
+          agent: "-",
+          ref: "",
+          revision: 2,
+          state: "published",
+          label: "deploy-notes",
+        }),
+      ],
+    });
+    const [row] = rowsOf(card, "Stale skill evidence");
+    await userEvent.click(within(row).getByRole("button", { name: "Open deploy-notes to review changed evidence" }));
+    expect(navigate).toHaveBeenLastCalledWith("skills", {
+      query: { skill: "team-alerts/deploy-notes", revision: "2" },
+    });
+    expect(await axeViolations(card)).toEqual([]);
+  });
+
   // Fails if a document draft opens anywhere but its review over its document in the Library.
   it("opens a document draft in the Library's review", async () => {
     const navigate = vi.fn();

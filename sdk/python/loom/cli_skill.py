@@ -845,11 +845,19 @@ def no_publisher_line(code: object, namespace: object) -> str:
     return _NO_PUBLISHER.get(str(code or ""), "").replace("{namespace}", str(namespace))
 
 
+def _evidence_state(entry: dict[str, Any]) -> str:
+    """Human-readable per-entry evidence state for `loom skill show --evidence`."""
+    raw = str(entry.get("state") or "")
+    if raw:
+        return raw.replace("_", " ")
+    return "available" if entry.get("available") else "gone"
+
+
 def evidence_lines(answer: dict[str, Any]) -> list[str]:
     """The evidence of the revision a `skill.get` with `include_evidence` answered: one
-    line an entry the caller may read, with the position a refused publish names, then
-    how many entries were withheld and who could read them when they saved. Nothing for
-    an answer that holds no revision of a namespace's skill."""
+    line an entry the caller may read, with the position a refused publish names and its
+    current state, then how many entries were withheld and who could read them when they
+    saved. Nothing for an answer that holds no revision of a namespace's skill."""
     if answer.get("kind") != "team" or not answer.get("revision"):
         return []
     count = int(answer.get("evidence_count") or 0)
@@ -858,7 +866,7 @@ def evidence_lines(answer: dict[str, Any]) -> list[str]:
     entries = answer.get("evidence") or []
     lines = ["evidence:"]
     for e in entries:
-        state = "available" if e.get("available") else "gone"
+        state = _evidence_state(e)
         lines.append(
             f"  {e.get('position')}. {e.get('kind')} {e.get('namespace')} {e.get('id')}  {state}"
         )

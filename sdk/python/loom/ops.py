@@ -13054,6 +13054,7 @@ class CrossRepoBlock(TypedDict, total=False):
     epistemic: NotRequired[Literal["lower_bound"]]
     causes: Required[list[str]]
     keys: NotRequired[int]
+    unread_members: NotRequired[list[str]]
     note: NotRequired[str]
 
 
@@ -52370,6 +52371,7 @@ class SkillEvidenceEntry(TypedDict, total=False):
     namespace: Required[str]
     id: Required[str]
     available: Required[bool]
+    state: NotRequired[str]
 
 
 class SkillHistoryEntry(TypedDict, total=False):
@@ -52585,6 +52587,8 @@ class SkillUsage(TypedDict, total=False):
     published_at: NotRequired[Optional[str]]
     fetches: NotRequired[list["SkillFetches"]]
     stale: NotRequired[list[str]]
+    published_evidence_changed_count: NotRequired[int]
+    published_evidence_changed_positions: NotRequired[list[int]]
     statement: NotRequired[str]
     subjects: NotRequired[list["SkillFetchSubject"]]
 
