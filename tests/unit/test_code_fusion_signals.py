@@ -165,7 +165,7 @@ def test_a_report_can_name_ci_as_the_setting(query: str) -> None:
     test = _u("tests/transport.py", 0.031)
     impl = _u("src/transport.py", 0.030)
     assert asks_for_implementation(query)
-    assert preview_caller_boost_allowed(query, None)
+    assert not preview_caller_boost_allowed(query, None)
     assert _apply_fusion_signals([test, impl], query)[0].path == impl.path
 
 

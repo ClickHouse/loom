@@ -347,28 +347,30 @@ _CI_REPORT = re.compile(
     re.IGNORECASE | re.ASCII,
 )
 _CI_TOPIC = re.compile(
-    r"^_*(?:(?:re|unit|doc|py|g)?test|"
+    r"^_*(?:(?:re|unit|doc|py|g|conf|server|client)?test|"
     r"(?:ci|jobs?|builds?|stages?|steps?|actions?|checks?|logs?|runners?|pipelines?|"
     r"suites?|harness(?:es)?|workflows?|specs?|assertions?|mocks?|coverage|"
     r"jest|vitest|mocha|junit|rspec|cypress|playwright|e2e)_*$)"
 )
 
 
-def _intent_lexemes(query: str, tokens: list[str]) -> frozenset[str]:
+def _intent_head(tokens: list[str]) -> frozenset[str]:
     """Those of a question's lexemes (`tokens`) that can say what it asks for: all of
     them, or the first `_INTENT_HEAD_LEXEMES` when the question is long enough to be an
     issue body. The length is the question's own: a request's `extra_terms`, which the
     long question trim counts with it, say nothing of what is asked."""
-    if _is_long(tokens):
-        return frozenset(tokens[:_INTENT_HEAD_LEXEMES])
-    if "ci" in tokens and (report := _CI_REPORT.match(query)):
+    return frozenset(tokens[:_INTENT_HEAD_LEXEMES] if _is_long(tokens) else tokens)
+
+
+def _intent_lexemes(query: str, tokens: list[str]) -> frozenset[str]:
+    if "ci" in tokens and not _is_long(tokens) and (report := _CI_REPORT.match(query)):
         # Only the matched occurrence names the setting. A second CI reference,
         # even inside an identifier, can still ask for the job itself.
         end = report.end()
         rest = code_tokens(query[: end - 2] + query[end:])
         if not any(_CI_TOPIC.match(word) for word in rest):
             return frozenset(tokens) - {"ci"}
-    return frozenset(tokens)
+    return _intent_head(tokens)
 
 
 def asks_for_tests(query: str) -> bool:
@@ -389,6 +391,11 @@ def asks_for_implementation(query: str, intent: frozenset[str] | None = None) ->
         intent & (_TEST_INTENT_TOKENS | _DOC_INTENT_TOKENS | _LOCK_INTENT | _BENCH_INTENT)
         or query_names_file(query)
     )
+
+
+def package_lookup_allowed(query: str) -> bool:
+    """A CI observation can change the order without paying for manifest reads."""
+    return asks_for_implementation(query, _intent_head(code_tokens(query)))
 
 
 def is_orientation_query(query: str) -> bool:
@@ -685,7 +692,8 @@ def _function_report(table: dict[str, float] | None, tokens: list[str]) -> bool:
 def preview_caller_boost_allowed(query: str, table: dict[str, float] | None) -> bool:
     """Caller counts cannot undo the report's function order or rank tests by usage."""
     tokens = code_tokens(query)
-    intent = _intent_lexemes(query, tokens)
+    # Like package entries, caller counts require a separate lookup.
+    intent = _intent_head(tokens)
     if intent & _TEST_INTENT_TOKENS:
         return False
     return not _function_report(table, tokens) or bool(intent & _DOC_INTENT_TOKENS)

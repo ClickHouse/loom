@@ -823,7 +823,7 @@ function lexemes(query) {
 const CI_REPORT =
   /^(?:\[ci(?= (?:crash|error|failure)\][ \t]+\S)|(?=[^.!?\r\n]*\blocally,? (?:but|yet) )[^.!?\r\n]*\b(?:in|on) ci(?=[.!][ \t]+(?:how|what|when|where|which|why)\b))/i;
 const CI_TOPIC =
-  /^_*(?:(?:re|unit|doc|py|g)?test|(?:ci|jobs?|builds?|stages?|steps?|actions?|checks?|logs?|runners?|pipelines?|suites?|harness(?:es)?|workflows?|specs?|assertions?|mocks?|coverage|jest|vitest|mocha|junit|rspec|cypress|playwright|e2e)_*$)/;
+  /^_*(?:(?:re|unit|doc|py|g|conf|server|client)?test|(?:ci|jobs?|builds?|stages?|steps?|actions?|checks?|logs?|runners?|pipelines?|suites?|harness(?:es)?|workflows?|specs?|assertions?|mocks?|coverage|jest|vitest|mocha|junit|rspec|cypress|playwright|e2e)_*$)/;
 
 /** The lexemes of `query` that can say what it asks for. */
 function intentLexemes(query) {

@@ -136,6 +136,31 @@
       "docs": false
     },
     {
+      "query": "[CI error] Why is conftest.py not loaded?",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "Uploads pass locally but fail in CI. Why is conftest.py ignored?",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "[CI error] Why is payment.servertest.ts skipped?",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "[CI error] Who runs payment.clienttest.ts?",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "[CI error] Why is the latest payment missing?",
+      "tests": false,
+      "docs": false
+    },
+    {
       "query": "[CI error] Why does _CI stay unset?",
       "tests": true,
       "docs": false

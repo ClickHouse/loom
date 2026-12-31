@@ -623,7 +623,7 @@ _CI_REPORT = re.compile(
     re.IGNORECASE | re.ASCII,
 )
 _CI_TOPIC = re.compile(
-    r"^_*(?:(?:re|unit|doc|py|g)?test|"
+    r"^_*(?:(?:re|unit|doc|py|g|conf|server|client)?test|"
     r"(?:ci|jobs?|builds?|stages?|steps?|actions?|checks?|logs?|runners?|pipelines?|"
     r"suites?|harness(?:es)?|workflows?|specs?|assertions?|mocks?|coverage|"
     r"jest|vitest|mocha|junit|rspec|cypress|playwright|e2e)_*$)"
