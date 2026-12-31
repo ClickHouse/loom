@@ -20,10 +20,11 @@ from server.memory.domain.context_layout import _DEFAULT_SECTION_TOKENS
 Section = Literal["proposals", "flagged", "stale", "primer", "pin", "unpin"]
 SECTIONS: tuple[Section, ...] = get_args(Section)
 # What `curator.status` computes: the sections a pass counts, the model's opinions on the
-# pending proposals, which a pass stores and never counts, the namespace's daily cost
-# cap with the curator's share of it, and the items under stewardship by state with the
-# inbox of the weekly reminder, which no pass counts, and the drafted answers that wait
-# for review, each beside the question it answers and the passage it quotes.
+# pending proposals, which a pass stores and never counts, the namespace's daily cost cap
+# with the curator's share of it, and the items under stewardship by state with the inbox
+# of the weekly reminder, which no pass counts, and the drafted answers that wait for
+# review: their count, and each one whose cited document the request's label condition
+# keeps, beside the question it answers and the passage it quotes.
 OPINIONS = "opinions"
 BUDGET = "budget"
 STEWARDSHIP = "stewardship"
@@ -624,7 +625,7 @@ CORRECTION_TITLES: dict[str, str] = {
     CORRECTION_PRIVATE_SCOPE: "The fact belongs to one user or session",
     CORRECTION_TYPE_NOT_SUPPORTED: "Definitions and procedures are not corrected here",
     CORRECTION_TOO_LONG: "The fact is longer than the curator rewrites",
-    CORRECTION_REPORT_CLOSED: "The report or the fact is gone",
+    CORRECTION_REPORT_CLOSED: "The report is not open or matches no served fact",
     CORRECTION_ATTEMPTS_EXHAUSTED: "Twenty tries were used",
     CORRECTION_WAITING: "Not reached in this pass",
     CORRECTION_UNREADABLE: "The reports could not be read",

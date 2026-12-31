@@ -9,7 +9,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Final
 
-from server.core import label_scope, naming, pg
+from server.core import label_scope, naming, pg, request_work
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.ch_params import chunks
 from server.core.hashing import hash_text
@@ -225,7 +225,11 @@ async def list_history(
 ) -> list[HistoryVersion]:
     """Version history of one memory_key, newest-first, including
     tombstoned + redacted rows; entity-only re-emits are left out, and so is each
-    version the namespace's label scope leaves out.
+    version the label scope of the namespace's target leaves out.
+
+    `identity` naming a derived shadow reads that shadow's versions alone, each judged by
+    its target's label scope (`label_scope.shadows_alone`): a scope built for the shadow's
+    own name holds none of its label sets and would admit every version.
 
     `without` names (memory_id, version) pairs read as if they were never stored: no
     version is compared with one, and none is another's `next_version`.
@@ -248,8 +252,15 @@ async def list_history(
     # client wrote has a history too; each row names its writer.
     # Each version is judged by its own label columns: both tables hold one row a version
     # (`LIMIT 1 BY` drops the repeat), so a version the request may not read is absent.
+    # The versions the condition leaves out are read too, so the read holds the request's
+    # store figures back by its scope.
     params: dict[str, Any] = {}
-    in_label = await label_scope.where(params, org=identity.org, targets=[identity.namespace])
+    target = await label_scope.scope(identity.org, [naming.target_of(identity.namespace)])
+    # A shadow's own name holds none of its label sets: its versions are the shadow's rows
+    # alone of the target's scope.
+    label = label_scope.shadows_alone(target) if naming.is_shadow(identity.namespace) else target
+    await request_work.withhold_store_parts_under(identity.org, label)
+    in_label = label_scope.namespaces_sql(label, params, table="loom.memory_versions")
     if identity.agent == "*":
         ident_where = f"""org = {{org:String}} AND {in_label}
           AND memory_key = {{k:String}}"""
@@ -367,7 +378,9 @@ async def versions_by_hashes(
     label condition admits the rows of its shadow's sets the request reads: a shadow named
     as the target holds none of its sets and would read every row of it. A hash no version
     holds any longer (deleted by a purge, an erasure or a mutation), or only versions the
-    namespace's label scope leaves out, is absent."""
+    namespace's label scope leaves out, is absent. The condition is applied after the merge,
+    so the read holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     wanted = sorted({h for h in hashes if h})
     if not wanted:
         return {}
@@ -379,7 +392,9 @@ async def versions_by_hashes(
         "k": memory_key,
         "hashes": wanted,
     }
-    in_label = await label_scope.where(params, org=identity.org, targets=[identity.namespace])
+    label = await label_scope.scope(identity.org, [identity.namespace])
+    await request_work.withhold_store_parts_under(identity.org, label)
+    in_label = label_scope.namespaces_sql(label, params, table="loom.memory_versions")
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT {_HISTORY_COLS}, value, toString(value_json) AS value_json, content_sha256
@@ -401,9 +416,12 @@ async def key_versions(
     """The newest `limit` versions of `memory_key` under every identity, newest first: each
     one's version, status and creation time (`memory.backlinks`). Each version is judged by
     its own label columns, as `list_history` judges them, so one the namespace's label scope
-    leaves out is absent."""
+    leaves out is absent, and the read holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     params: dict[str, Any] = {"org": org, "k": memory_key, "lim": limit}
-    in_label = await label_scope.where(params, org=org, targets=[namespace])
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
+    in_label = label_scope.namespaces_sql(label, params, table="loom.memory_versions")
     return await (ch or _default_client()).query_all(
         "SELECT version, status, toString(created_at) AS created_at FROM loom.memory_versions "
         f"WHERE org = {{org:String}} AND {in_label} AND memory_key = {{k:String}} "
@@ -1011,6 +1029,48 @@ async def _status_before(
     return (int(found["version"]), str(found["was"])) if found else None
 
 
+async def status_at_version(row: MemoryRow, version: int, *, ch: _CHClient | None = None) -> str:
+    """The status `row`'s key held at `version` of its memory, a version the request's label
+    scope reads (that of the name's target, `label_scope.where_stored`), matched on the
+    row's own key and id: a person's kept version keeps the shared row's id at the same
+    key under the other name of the namespace. Empty for a version the history does not
+    hold or the scope leaves out. Under Postgres the journal answers first
+    (`pg_memory.status_at_version`), since ClickHouse's history may still lack a revision
+    whose publication is owed, and ClickHouse's history for a version below the journal's
+    floor."""
+    key = identity_key(row)
+    org, namespace, agent, user_id, session_id, memory_key = key
+    if pg.enabled():
+        journal = await pg_memory.status_at_version(key, str(row.memory_id), int(version))
+        if journal is not None:
+            return journal
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "a": agent,
+        "u": user_id,
+        "s": session_id,
+        "k": memory_key,
+        "id": str(row.memory_id),
+        "version": int(version),
+    }
+    in_label = await label_scope.where_stored(
+        params, org=org, stored=[namespace], table="loom.memory_versions"
+    )
+    found = await (ch or _default_client()).query_one(
+        f"""
+        SELECT status FROM loom.memory_versions
+        WHERE org = {{org:String}} AND {in_label}
+          AND (namespace, agent, user_id, session_id, memory_key)
+              = ({{ns:String}}, {{a:String}}, {{u:String}}, {{s:String}}, {{k:String}})
+          AND memory_id = {{id:UUID}} AND version = {{version:UInt64}}
+        LIMIT 1
+        """,
+        params=params,
+    )
+    return str(found["status"]) if found else ""
+
+
 async def revision_by_client_op(
     head: MemoryRow, key: str, *, since: int, ch: _CHClient | None = None
 ) -> tuple[int, str, str] | None:
@@ -1114,6 +1174,6 @@ async def earliest_readable_version(
         if naming.is_shadow(namespace)
         else label_scope.without_shadows(scope)
     )
-    sql = label_scope.fill(sql, readable, params, table="loom.memory")
+    sql = label_scope.fill(sql, readable, params, table="loom.memory_versions")
     row = await ch.query_one(sql, params=params)
     return int((row or {}).get("v") or 0)

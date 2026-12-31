@@ -49,7 +49,9 @@ FIXED = "one fixed key of a computed row, which names no stored row"
 # memory, a summary built from memories, a namespace-wide copy) builds no key: the listed
 # keys and `steps_memory.user_copy_keys` read those. No step of a `user_id` erasure
 # deletes a row of the code index; `code:` is also the head of the note on the pool's
-# memories whose code moved (`code:staleness`), which names each by its key.
+# memories whose code moved (`code:staleness`), which names each by its key and carries
+# those keys (`derived_from`): a window lists the note under them, and the listed keys
+# read them.
 KEY_FORMS: dict[str, str] = {
     "chunk:": "memory_chunks.tombstone",
     "summary:": "summaries.tombstone",

@@ -1,4 +1,4 @@
-"""Repository groups: named sets of 2 to 16 code namespaces of one org, which the
+"""Repository groups: named sets of 2 to 64 code namespaces of one org, which the
 cross-repository code ops take as `repo_group`. Pure: the record, member lists, versions
 and the refusal wording; an edit's audit row as a reader gets it is
 server/code/domain/audit_names.py. The table is written in
@@ -13,7 +13,7 @@ from datetime import datetime
 # Lowercase letters, digits and hyphens, starting with a letter or digit, at most 63.
 GROUP_NAME_RE = r"^[a-z0-9][a-z0-9-]{0,62}$"
 MIN_GROUP_MEMBERS = 2
-MAX_GROUP_MEMBERS = 16  # not a setting: the op's schema, which every SDK is generated from
+MAX_GROUP_MEMBERS = 64  # not a setting: the op's schema, which every SDK is generated from
 # not a setting: the group cache and the list read hold an org's whole list
 MAX_GROUPS_PER_ORG = 200
 MAX_MEMBER_CHARS = 200  # not a setting: the op's schema bounds each member with it

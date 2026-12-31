@@ -1,9 +1,11 @@
 """The namespace and its derived shadow as `namespace.rollback` reads and writes them, for
 the unit tests of its label rules: `World` holds their history and heads behind the
-rollback's reads and writes, `seeded_world` seeds one, `rollback` runs the call and waits
-for the pass it leaves, `answer`, `audit` and `served` reduce what it answered and audited,
-and `ApplyWorld` plays `apply_rollback` over the heads and versions of one name, the
-namespace or its shadow."""
+rollback's reads and writes, `seeded_world` seeds one, `removal_changed` adds a key of the
+namespace whose rows carry the removal `ENTRY` (`carries`), `rollback` runs the call
+(`rollback_input`) and waits for the pass it leaves (`pass_done`), `answer`, `audit` and
+`served` reduce what it answered and audited, and `ApplyWorld` plays `apply_rollback` over
+the heads and versions of one name, the namespace or its shadow. `memory_row` builds a
+row of either name and `memory_rows` an insert of rows into a table."""
 
 from __future__ import annotations
 
@@ -38,6 +40,16 @@ PREFIX = "notes/"
 # The row kept for another person, under a key the caller may name.
 HIDDEN = f"{PREFIX}k"
 GONE = datetime(2026, 1, 2)
+# A removal entry that lapsed: a row that carries it is hidden from a caller who does not
+# hold it, though the row is stored in the namespace itself.
+ENTRY = "src#1:everyone"
+# The scope of a caller who does not hold it.
+HIDES = label_scope.LabelScope(targets=(NS,), shadows={SHADOW: (1,)}, unheld={NS: (ENTRY,)})
+# The key of the namespace whose rows carry the removal.
+REMOVED = f"{PREFIX}removed"
+# The label of a row of the namespace: no label set, no entries.
+PLAIN = (0, ())
+MEMORY_ID = "22222222-2222-2222-2222-222222222222"
 
 
 def memory_row(namespace: str, key: str, version: int, value: object, label: Any = None) -> Any:
@@ -129,7 +141,7 @@ class World:
             return min(versions(namespace), default=0)
 
         async def _earliest_read(org: str, namespace: str, **_k: object) -> int:
-            # As the statement's name, of the versions the caller reads.
+            # The versions stored under the name that the caller reads.
             note("earliest", namespace)
             return min(versions(namespace, readable=True), default=0)
 
@@ -365,11 +377,12 @@ class World:
                 audit_label.stored_subject(kw["org"], kw["namespace"], kw["subject"])
             )
 
-        async def _nothing(*_a: object, **_k: object) -> None:
-            return None
-
         async def _no_window(org: str, namespace: str) -> None:
             return None
+
+        async def _published(org: str, namespace: str, *, documents: bool) -> None:
+            # The wait for the publication of what the caller reads, a read of the authority.
+            note("published", namespace)
 
         monkeypatch.setattr(store, "earliest_version_in_namespace", _earliest)
         monkeypatch.setattr(store, "earliest_readable_version", _earliest_read)
@@ -389,7 +402,7 @@ class World:
         monkeypatch.setattr(suite_holds, "required_cover", _cover)
         monkeypatch.setattr(suite_gate, "_reader", _reader)
         monkeypatch.setattr(memory_rollback, "apply_rollback", _apply)
-        monkeypatch.setattr(memory_rollback, "wait_published", _nothing)
+        monkeypatch.setattr(memory_rollback, "wait_published", _published)
         monkeypatch.setattr(handler.past_time, "window_days", _no_window)
         monkeypatch.setattr(handler, "get_client", lambda: object())
         monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=scope))
@@ -463,7 +476,11 @@ class World:
             newest_sha256=str(rows[-1].content_sha256),
             newest_status=rows[-1].status,
         )
-        seen = Head(head.version, head.tombstoned_at, None, head.created_at) if read else None
+        seen = (
+            Head(head.version, head.tombstoned_at, None, head.created_at, head.status)
+            if read
+            else None
+        )
         if head_verdict(seen, bounds, None, datetime.now(UTC)) != "serve":
             return []
         return [
@@ -493,6 +510,55 @@ class World:
         if head is None or head.tombstoned_at or not self._reads(head):
             return None
         return str(head.value)
+
+
+def carries(row: Any) -> Any:
+    """`row` carrying the removal `ENTRY`."""
+    return row.model_copy(update={"reach_removed": [ENTRY]})
+
+
+def removal_changed(
+    world: World, key: str = REMOVED, *, then: bool = True, now: bool = True
+) -> None:
+    """A key of the namespace changed after the instant, its version then and its head
+    carrying the removal as asked."""
+    world.changed(NS, key)
+    if then:
+        world.at[NS, key] = carries(world.at[NS, key])
+    if now:
+        world.heads[NS, key] = carries(world.heads[NS, key])
+
+
+def memory_rows(table: str, rows: Iterable[tuple[Any, ...]]) -> str:
+    """An insert of `rows`, (namespace, key, version, (label set, entries)[, columns]),
+    into `table`: each row of a key holds the key's one memory id, and the columns a row
+    names beside its label are its own. Every column a reinstatement carries with an
+    insert-time default holds a fixed value, as a written row does."""
+    defaults = {
+        "pinned": 0,
+        "pinned_by": "",
+        "actor": "",
+        "content_sha256": "",
+        "tombstoned_at": None,
+        "reach_removed": [],
+    }
+    names = list(defaults)
+    values = []
+    for ns, key, version, label, *more in rows:
+        extra = more[0] if more else {}
+        own = ", ".join(repr(extra.get(c, d)) for c, d in defaults.items())
+        values.append(
+            f"('o', '{ns}', 'a', '-', '-', '{key}', '{MEMORY_ID}', {version}, {label[0]},"
+            f" {list(label[1])!r}, '2026-01-01 00:00:00', '2026-01-01 00:00:00', {own})".replace(
+                "None", "NULL"
+            )
+        )
+    return (
+        f"INSERT INTO loom.{table} (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_id, version, label_set_id, input_namespaces, created_at, last_reinforced_at,"
+        f" {', '.join(names)})"
+        f" VALUES {', '.join(values)}"
+    )
 
 
 def seeded_world(

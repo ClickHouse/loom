@@ -1,9 +1,10 @@
 """Every relative link in the Markdown docs resolves, anchors included.
 
-Covers the repo-root docs, docs/, deploy/, the integration and SDK READMEs and the agent
-skills, rules and subagents under .claude/. External URLs are not fetched. An anchor is
-checked against the GitHub slugs of the target's headings. A page under docs/ writes no
-placeholder or comparison as a bare `<`, which the docs site reads as an element.
+Covers the repo-root docs, docs/, deploy/, the top-level README of each integration and
+SDK and the agent skills, rules and subagents under .claude/. External URLs are not
+fetched. An anchor is checked against the GitHub slugs of the target's headings. A page
+under docs/ writes no placeholder or comparison as a bare `<`, which the docs site reads
+as an element.
 """
 
 from __future__ import annotations

@@ -174,6 +174,7 @@ class _Store:
         self.meanwhile: list[MemoryRow] = []
         self.deleted: set[str] = set()
         monkeypatch.setattr(memory_repo, "heads_by_ids", self.heads_by_ids)
+        monkeypatch.setattr(memory_repo, "own_heads_by_ids", self.heads_by_ids)
         monkeypatch.setattr(memory_repo, "write_versions_by_ids", self.write)
         monkeypatch.setattr(protection_gate, "memory_rows_by_identity_keys", self.by_keys)
 

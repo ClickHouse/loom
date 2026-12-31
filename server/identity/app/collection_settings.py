@@ -1,12 +1,12 @@
 """A collection's settings: in its directory row its archive (the date it is archived
 from, the namespaces that replace it, the down-rank factor of its hits), the categories
 its mined decisions take (`decision_categories`), whether decisions are mined from its
-uploads (`upload_mining`), its default answer set
-(`answer_defaults`), its attribution opt-out list (`attribution_settings`), whether reads
-may group by its person facets (`facet_grouping`) and its limits on the per-item content a
-clamped read serves (`per_item_limits`); its label settings in their own table
-(`label_settings`), which the write-label path reads by the collection's name as it does a
-namespace's."""
+uploads (`upload_mining`), the host of the org's embedding route it consents to
+(`embedding_route_opt_in`), its default answer set (`answer_defaults`), its attribution
+opt-out list (`attribution_settings`), whether reads may group by its person facets
+(`facet_grouping`) and its limits on the per-item content a clamped read serves
+(`per_item_limits`); its label settings in their own table (`label_settings`), which the
+write-label path reads by the collection's name as it does a namespace's."""
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ from server.identity.app import (
     answer_defaults,
     attribution_settings,
     decision_categories,
+    embedding_route_opt_in,
     facet_grouping,
     label_settings,
     namespace_lifecycle,
@@ -55,6 +56,7 @@ async def handle_collection_settings_set(
         **namespace_lifecycle.patch_of(input),
         **decision_categories.patch_of(input),
         **upload_mining.patch_of(input),
+        **embedding_route_opt_in.patch_of(input),
     }
     grouping = input.facet_person_grouping
     if (defaults := answer_defaults.sent(input)) is not None:
@@ -65,6 +67,7 @@ async def handle_collection_settings_set(
     await namespace_lifecycle.admit(namespace, patch, ch)
     await decision_categories.admit(patch, ch)
     await upload_mining.admit(patch, ch)
+    await embedding_route_opt_in.admit(org, namespace, patch, ch)
     # `released` starts the opt-out rewrite once the lock is released, even when the label
     # write fails: a task started under the lock would keep its statement bound and
     # sequential reads.
@@ -91,6 +94,7 @@ async def handle_collection_settings_set(
             **namespace_lifecycle.stored(row),
             **decision_categories.stored(row),
             **upload_mining.stored(row),
+            **embedding_route_opt_in.stored(row),
             answer_defaults.FIELD: answer_defaults.stored_of(row),
         }
         changed = (
@@ -116,6 +120,7 @@ async def handle_collection_settings_set(
                 settings=committed_insert_settings() if committed else None,
             )
             row = written[0] if written else row
+            embedding_route_opt_in.written(org, patch)
             if regrouped:
                 await facet_grouping.record_change(
                     org, namespace, grouped_was, facet_grouping.policy_of(new), actor=writer_actor()
@@ -177,6 +182,7 @@ async def _answer(
         archived_down_rank_factor=float32_shown(served["archived_down_rank_factor"]),
         decision_categories=decision_categories.stored(row)[decision_categories.FIELD],
         mine_uploads=upload_mining.stored(row)[upload_mining.FIELD],
+        embedding_route_host=embedding_route_opt_in.stored(row)[embedding_route_opt_in.FIELD],
         attribution_preview=opt_out.preview(verdict.shown) if opt_out is not None else None,
         label_preview=labels.preview(verdict.shown) if labels is not None else None,
         label_settings=(

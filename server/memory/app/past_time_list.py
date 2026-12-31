@@ -47,6 +47,8 @@ from server.memory.app.past_time import KeyAnswer, ReadRule
 from server.memory.app.read_receipts import note_served_rows
 from server.memory.app.served_superseded import served_flags
 from server.memory.domain import memory_stage, trust
+from server.memory.domain.decision_filters import keeps_high
+from server.memory.domain.decision_schema import without_people_tags
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.past_time import list_served_statuses
@@ -167,8 +169,14 @@ def asked(input: MemoryListInput) -> tuple[Instants, KeyId | None] | None:
     return instants, after
 
 
-def _matches(input: MemoryListInput, tag_filter: TagFilter | None, row: MemoryRow) -> bool:
-    """The list's content filters on the version an entry serves."""
+def _matches(
+    input: MemoryListInput, tag_filter: TagFilter | None, row: MemoryRow, *, high: bool
+) -> bool:
+    """The list's content filters on the version an entry serves, of a key that is `high`
+    in some version when `high`: a tag filter that names a people tag keeps no such key,
+    which is listed without its people tags (`decision_filters.keeps_high`)."""
+    if high and not keeps_high(tag_filter):
+        return False
     if input.memory_type and row.memory_type != input.memory_type:
         return False
     if input.source_trace and trace_body(row.source_trace) != input.source_trace:
@@ -186,7 +194,7 @@ def _entry(answer: KeyAnswer, row: MemoryRow, preview_chars: int) -> _MemoryList
     """One entry. A version whose text is redacted or refused is a marker with the
     fields a read of the key gives its marker, which hold no confidence (the entry's
     is 0.0) and no tags, so no kind state; a key that is `high` in any version is listed
-    as today's list lists a `high` row, with no value, hash or entities."""
+    as today's list lists a `high` row, with no value, hash, entities or people tags."""
     from server.memory.app.query import _preview_for_list
 
     marker: dict[str, Any] = {
@@ -225,7 +233,7 @@ def _entry(answer: KeyAnswer, row: MemoryRow, preview_chars: int) -> _MemoryList
             "evidence_count": row.evidence_count,
             "recall_count": row.recall_count,
             "last_recalled_at": row.last_recalled_at,
-            "tags": list(row.tags or []),
+            "tags": without_people_tags(row.tags) if high else list(row.tags or []),
             "kind_state": kind_state(row.memory_type, row.tags),
             "entities": [] if high else public_entities(row.entities),
             "source_trace": trace_body(row.source_trace),
@@ -289,14 +297,15 @@ async def list_at(
 
     def lists(answer: KeyAnswer) -> bool:
         row = answer.row
+        high = answer.sensitivity == "high"
         judged = row or answer.decision.withheld or answer.newest
         if judged is not None and not serves(judged):
             key = (judged.agent, judged.user_id, judged.session_id, judged.memory_key)
             hidden.add(key)
-            if answer.found and _matches(input, tag_filter, judged):
+            if answer.found and _matches(input, tag_filter, judged, high=high):
                 left[key] = str(judged.memory_id)
             return False
-        return answer.found and row is not None and _matches(input, tag_filter, row)
+        return answer.found and row is not None and _matches(input, tag_filter, row, high=high)
 
     with rows_left_out.reading_every_row() if label is not None else nullcontext():
         page = await past_time.read_scope(

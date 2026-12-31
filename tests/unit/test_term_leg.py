@@ -748,7 +748,9 @@ async def test_ask_knee_preserves_computed_precedence_before_token_trimming(
         search_input=_input(),
         question="ARR",
         query_text="ARR",
-        settings=SimpleNamespace(memory_ask_relevance_gate_min_keep=2),
+        # The computed row and the definition are not measured, so the kept minimum
+        # counts the three memories.
+        settings=SimpleNamespace(memory_ask_relevance_gate_min_keep=1),
         target_k=5,
         window=5,
         recency_weight=0.0,
