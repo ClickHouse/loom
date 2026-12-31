@@ -185,10 +185,11 @@ async def test_the_namespace_reads_leave_out_the_refs_of_a_head_the_labels_hide(
 ) -> None:
     """Fails when a namespace read of the refs counts a ref of a memory whose head the
     request's label condition leaves out: memory `a`, whose ref sorts first, carries a
-    removal the request does not hold. Its refs answer as refs that do not exist, before the
-    read's limit, in each read: the read of one ref answers `b`'s, where one that left `a`'s
-    out after its limit would answer none. A request whose labels leave out no row reads
-    them. A ref whose memory holds no head here (`c`) reads the same under every scope that
+    removal the request does not hold. Its refs answer as refs that do not exist, in each
+    read, and before the limit of each limited one: the read of one ref answers `b`'s, and
+    the check for a ref of `code-g` or `code-w` finds `b`'s, where reads that left `a`'s out
+    after their limit would answer none and False. A request whose labels leave out no row
+    reads them. A ref whose memory holds no head here (`c`) reads the same under every scope that
     reads `n`'s own rows; the fail-closed guard for a scope that reads none of them
     (`shadows_only`) reads no ref of `n`."""
     ch = clickhouse_local.LocalCH(
@@ -199,24 +200,30 @@ async def test_the_namespace_reads_leave_out_the_refs_of_a_head_the_labels_hide(
         _ref("a", "12", 1, cue="in_progress", cns="code-g"),
         _ref("b", "13", 1, cue="in_progress"),
         _ref("c", "14", 1, cue="in_progress"),
+        # one part, in sort-key order: a read that stops at its first row meets `a`'s first
+        "OPTIMIZE TABLE loom.memory_event_refs FINAL",
     )
 
-    async def reads() -> tuple[list[str], list[str], list[str], bool]:
+    async def reads() -> tuple[list[str], list[str], list[str], bool, bool]:
         first = await store.cued_in_namespace("o", "n", scope=WHOLE_NAMESPACE, limit=1, ch=ch)
         every = await store.cued_in_namespace("o", "n", scope=WHOLE_NAMESPACE, ch=ch)
         named = sorted(await store.code_namespaces_of("o", "n", scope=WHOLE_NAMESPACE, ch=ch))
         has = await store.has_cued_refs("o", "n", ["code-g"], scope=WHOLE_NAMESPACE, ch=ch)
-        return [r["memory_key"] for r in first], [r["memory_key"] for r in every], named, has
+        either = await store.has_cued_refs(
+            "o", "n", ["code-g", "code-w"], scope=WHOLE_NAMESPACE, ch=ch
+        )
+        keys = [r["memory_key"] for r in first], [r["memory_key"] for r in every]
+        return *keys, named, has, either
 
     _labels(HIDING[form])
     hidden = await reads()
     _labels(LabelScope(targets=("n",)))
     shown = await reads()
     if form == "shadows_only":
-        assert hidden == ([], [], [], False)
+        assert hidden == ([], [], [], False, False)
     else:
-        assert hidden == (["k-b"], ["k-b", "k-c"], ["code-w"], False)
-    assert shown == (["k-a"], ["k-a", "k-b", "k-c"], ["code-g", "code-w"], True)
+        assert hidden == (["k-b"], ["k-b", "k-c"], ["code-w"], False, True)
+    assert shown == (["k-a"], ["k-a", "k-b", "k-c"], ["code-g", "code-w"], True, True)
 
 
 @pytest.mark.parametrize("newest_hidden", [False, True], ids=["removal-lifted", "removal-added"])

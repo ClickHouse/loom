@@ -2741,23 +2741,28 @@ the refs of each memory whose head it leaves out. It does so inside its own WHER
 the 10,000-ref bound, reading those heads under the namespace's own name by the refs'
 identities, a set on `loom.memory`'s sort key (`event_refs._shown`). Past 1,000 identities
 (`sql.FINAL_INDEX_MAX_KEYS`) the set filters without narrowing the index, so the heads read
-covers the namespace's rows: pruning by a larger set costs more than reading them. So
-whether the gap line shows, which repositories are listed, and whether a count is a lower
-bound depend on no memory hidden from the caller. Where the condition leaves out no row of
-the namespace, the read is of the refs alone and reads no head.
+covers the namespace's rows: pruning by a larger set costs more than reading them. So,
+wherever a read finishes within its time, whether the gap line shows, which repositories
+are listed, and whether a count is a lower bound depend on no memory hidden from the caller.
+Where the condition leaves out no row of the namespace, the read is of the refs alone and
+reads no head.
 
 Under a condition that leaves rows out, each of these reads grows with the namespace's
-memories, not with its bound. With 10,000,000 memories in a namespace and one in five naming
-a PR, the startup slot's refs read took 0.72 s and, where it listed nothing, its gap check
-0.54 s more, against the 1.5 s the slot may take (`context_pack._START_READ_TIMEOUT_S`).
-Past about that size the slot can run out of time: the pack then leaves it out, notes
-`out_of_date_unread`, and keeps every memory in its sections. The reads take no shortcut
-past a count of refs, since that count holds the refs of memories the caller cannot read,
-and an answer that changed with it would depend on them.
+memories, hidden ones included, not with its bound. With 10,000,000 memories in a namespace
+and one in five naming a PR, on an idle ClickHouse, the startup slot's refs read took 0.72 s
+and, where it listed nothing, its gap check 0.54 s more, against the 1.5 s the slot may take
+(`context_pack._START_READ_TIMEOUT_S`) beside its other reads and the pack's sections. Near
+that size, and sooner under load, the slot can run out of time: the pack then leaves it out,
+notes `out_of_date_unread`, and keeps every memory in its sections. ClickHouse stops the
+slot's reads when that cut fires, since the slot runs them read-only (`ch.stops_when_cut`),
+so a slot left out costs no more than its 1.5 s. Whether the slot survives the cut so
+depends on how many memories the namespace holds that the caller cannot read. No bound on
+that work could leave them out while the refs hold no label column: a cap on refs or heads
+would count theirs, as the cut does.
 
 All three reads hold the request's store figures back by the scope before they read, as a
 read at keys does (`request_work.withhold_store_parts_under`): under a scope that reads a
-label column, and in an org that may hold a labelled row. The rows and bytes a read takes
+label column, or in an org that may hold a labelled row. The rows and bytes a read takes
 grow with the refs and heads it leaves out, and a granule at the edge of the namespace's
 refs can hold its derived shadow's.
 

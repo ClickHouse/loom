@@ -30420,8 +30420,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `event_flagged_lower_bound`, on N-1 alone, `namespace.validate` can skip
       `event_stale` for another cause on N-1, and an instruction plan's out-of-date check
       can stop at the 10,000-ref bound on N-1 alone, by a memory the caller cannot read.
-      N's reads for such a caller grow with the namespace's memories, so in a namespace of
-      millions N's startup slot can run past its 1.5 s and be left out where N-1 serves it.
+      N's reads for such a caller grow with the namespace's memories, so in a namespace near
+      10,000,000 memories, and sooner under load, N's startup slot can run past its 1.5 s
+      and be left out where N-1 serves it.
       N also applies the request's read scope to the repositories `memory.health` lists and
       `namespace.validate`'s skip cause reads, which N-1 takes from every user's refs. N
       holds the request's store figures back for those reads under a scope that reads a
