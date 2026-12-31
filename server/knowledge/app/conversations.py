@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from server.auth import authz
-from server.auth.fail_closed import note_answered_unverified
+from server.auth.fail_closed import keeping_unverified, note_answered_unverified
 from server.auth.fanout import namespaces_to_search
 from server.clients._http_errors import (
     ConfigurationRefused,
@@ -2217,10 +2217,11 @@ async def deletable_sessions(
     if not sessions:
         return set()
     namespaces = sorted({namespace for namespace, _ in sessions})
-    found, admin_flags = await asyncio.gather(
-        session_lexical.session_writers(org, sorted(sessions)),
-        asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in namespaces)),
-    )
+    with keeping_unverified():
+        found, admin_flags = await asyncio.gather(
+            session_lexical.session_writers(org, sorted(sessions)),
+            asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in namespaces)),
+        )
     admin_of = {ns for ns, admin in zip(namespaces, admin_flags, strict=True) if admin}
     return {
         session

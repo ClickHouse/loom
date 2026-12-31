@@ -2516,14 +2516,17 @@ class _Turn(_Paced):
         before it answers the first that fails, so a run of n such entries sent whole
         again after each would cost it n(n+1)/2 decisions; this way a flush costs it a
         few times its uploads, in up to about four times as many calls as such entries.
-        One answered `failed` with a wait, for a dependency that cannot answer now, is
-        waited for once a flush when the wait ends by the turn's deadline, and a second
-        wait, or one past the deadline, ends the turn as a rate limit does. A call after
-        the flush's first, and any call once one of the turn answered past the deadline,
-        starts before the deadline: past it, the time left is that of one call, and
-        `_Spent` drops the rest and the page is read again. A server that does not serve
-        the op takes these uploads, and the turn's later ones, by put, as the put lane
-        sends them: none past the turn's deadline."""
+        A call the server deferred past its unfurl deadline answers `not_attempted` from
+        an entry on, first in the call or after one not failed for itself: the rest go
+        in the next call, at the size the deferred call took. An entry answered `failed`
+        with a wait, for a dependency that cannot answer now, is waited for once a flush
+        when the wait ends by the turn's deadline, and a second wait, or one past the
+        deadline, ends the turn as a rate limit does. A call after the flush's first,
+        and any call once one of the turn answered past the deadline, starts before the
+        deadline: past it, the time left is that of one call, and `_Spent` drops the
+        rest and the page is read again. A server that does not serve the op takes these
+        uploads, and the turn's later ones, by put, as the put lane sends them: none
+        past the turn's deadline."""
         pending = self._pending
         self._pending, self._pending_ids, self._pending_bytes = [], set(), 0
         self._pending_threads = 0
@@ -2577,12 +2580,12 @@ class _Turn(_Paced):
                     # go whole, as after one refused whole.
                     take, batch_split = len(pending), False
                 continue  # after a halving the next part follows at the same size
-            # The server stopped the call at an entry failed for itself.
-            if (
-                done
-                and _alone(results[done - 1])
-                and results[done].get("status") == "not_attempted"
-            ):
+            if results[done].get("status") == "not_attempted":
+                if not (done and _alone(results[done - 1])):
+                    # Deferred at the call's unfurl deadline (at done == 0, an email
+                    # thread's later part): the rest go in the next call at this size.
+                    continue
+                # The server stopped the call at an entry failed for itself.
                 if stopped_alone:
                     take, grows = max(1, (len(batch) - done) // 2), True
                 else:
@@ -2590,8 +2593,6 @@ class _Turn(_Paced):
                 stopped_alone = True
                 continue
             failed = results[done]
-            if failed.get("status") != "failed":
-                raise LoomError("UNREADABLE")
             error, wait = answered_error(failed.get("error_code")), failed.get("retry_after_s")
             if error.code == _BATCH_SPLIT and len(batch) > 1:
                 take, grows, batch_split = (len(batch) - done + 1) // 2, False, True

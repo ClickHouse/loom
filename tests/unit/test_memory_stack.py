@@ -37,7 +37,7 @@ from tests.unit.test_definition_disputes import NINETY, THIRTY
 namespace = mark_tests.namespace  # the fixture: a namespace's definitions
 
 _INPUT = MemoryStackInput(org="o", namespace="n", agent="a")
-_STACK_TABLES = ("memory", "memory_usage_totals", "memory_reinforcement")
+_STACK_TABLES = ("memory", "memory_usage_totals", "memory_folds")
 
 
 def _row(key: str, text: str, **over: Any) -> dict[str, Any]:

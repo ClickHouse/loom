@@ -350,24 +350,93 @@ async def test_calls_answered_whole_past_refusals_keep_the_size_that_fit() -> No
     assert [len(batch) for batch in _batches(server)] == [24, 12, 6, 6, 6, 6]
 
 
+def _deferring(document_id: str) -> Callable[..., Any]:
+    """An `entry_result` that defers `document_id`'s entry in the first call that carries
+    it, as a server does whose unfurl deadline for the call ends before that entry's
+    fetches could: it and every later entry answer `not_attempted`, and the entries before
+    it are written. A call sent again unfurls under a deadline of its own."""
+    deferred = False
+
+    def answer(entry: dict[str, Any], batch: list[dict[str, Any]]) -> Any:
+        nonlocal deferred
+        if deferred or entry["document_id"] != document_id:
+            return None
+        deferred = True
+        return {"status": "not_attempted"}
+
+    return answer
+
+
+@pytest.mark.parametrize("at", [2, 0])
+async def test_entries_a_call_deferred_go_in_the_next_call(at: int) -> None:
+    """Five uploads in one call, which the server answers up to the entry at `at` and
+    defers from it on: the call's unfurl deadline ended before that entry's pages could be
+    fetched, or, at the first entry, before an email thread's later part, whose earlier
+    parts it keeps. Fails when the deferral ends the turn as an answer the worker cannot
+    read, when the deferred entries are not sent again in the next call under the next
+    key, or when an entry is counted or written other than once."""
+    upstream = _ids(5)
+    server = _held(_batching(), upstream)
+    server.entry_result = _deferring(f"doc-{at:02d}")
+
+    report = await _turn(server, upstream)
+
+    assert (report.outcome, report.listing, report.error) == ("done", "complete", "")
+    assert report.counts == {**_NO_COUNTS, "listed": 5, "uploaded": 5}
+    names = sorted(upstream.documents)
+    assert _batches(server) == [names, names[at:]]
+    assert _keys(server) == ["k:1", "k:2"]
+    assert _current(server, upstream) == names
+    assert set(server.writes.values()) == {1}
+
+
+async def test_a_deferral_after_a_split_keeps_the_size_that_fit() -> None:
+    """Eight uploads whose call a `BATCH_SPLIT` at its fifth entry halves, and whose next
+    call the server defers from its second entry on. Fails when the deferred entries go
+    in a call larger than the part that fit, when they are not sent again, or when an
+    entry is counted or written other than once."""
+    upstream = _ids(8)
+    server = _held(_batching(), upstream)
+    split, defer = _failing("doc-04", error_code="BATCH_SPLIT"), _deferring("doc-05")
+
+    def answer(entry: dict[str, Any], batch: list[dict[str, Any]]) -> Any:
+        if len(batch) == 8:
+            return split(entry, batch)
+        return defer(entry, batch)
+
+    server.entry_result = answer
+
+    report = await _turn(server, upstream)
+
+    assert (report.outcome, report.listing, report.error) == ("done", "complete", "")
+    assert report.counts == {**_NO_COUNTS, "listed": 8, "uploaded": 8}
+    names = sorted(upstream.documents)
+    assert _batches(server) == [names, names[4:6], names[5:7], names[7:]]
+    assert _current(server, upstream) == names
+    assert set(server.writes.values()) == {1}
+
+
 @pytest.mark.parametrize(
     ("case", "stored"),
-    [("split", 5), ("too_large", 0), ("invalid", 0), ("wait", 5)],
+    [("split", 5), ("too_large", 0), ("invalid", 0), ("wait", 5), ("deferred", 5)],
 )
 async def test_no_call_after_a_flushs_first_starts_past_the_deadline(
     case: str, stored: int
 ) -> None:
     """Twelve uploads of a 600 s turn, which a batching turn's deadline cuts at 390 s, and
     a first call answered at 400 s that asks for another: a split at its sixth entry, the
-    call refused whole for its size or as invalid input, or, answered at 385 s, a 5 s
-    wait for its sixth entry. Fails when the call that answer asks for starts past the
-    deadline, in the time the last commit needs, where the claim lapses and the turn ends
-    lost, or when the page's checkpoint is committed over the uploads not sent."""
+    call refused whole for its size or as invalid input, the rest deferred from its sixth
+    entry, or, answered at 385 s, a 5 s wait for its sixth entry. Fails when the call
+    that answer asks for starts past the deadline, in the time the last commit needs,
+    where the claim lapses and the turn ends lost, or when the page's checkpoint is
+    committed over the uploads not sent."""
     upstream, clock = _ids(12), _Clock()
     server = _held(_batching(), upstream)
     call_s = 385.0 if case == "wait" else 400.0
     if case == "split":
         server.entry_result = _failing("doc-05", error_code="BATCH_SPLIT")
+    elif case == "deferred":
+        server.entry_result = _deferring("doc-05")
     elif case == "wait":
         server.entry_result = _failing("doc-05", error_code="PROVIDER_UNAVAILABLE", retry_after_s=5)
     else:
@@ -443,6 +512,34 @@ async def test_calls_sent_again_after_an_entry_failed_for_itself_stop_at_the_dea
     assert (report.outcome, report.listing, report.error) == ("done", "partial", "")
     assert report.counts == {**_NO_COUNTS, "listed": 12, "failed": 4}
     assert [len(batch) for batch in _batches(server)] == [12, 11, 5, 2]
+    assert clock.t == 400 and server.checkpoint == "" and server.commits[-1]["done"]
+
+
+async def test_calls_a_server_keeps_deferring_stop_at_the_deadline() -> None:
+    """Twelve uploads of a 600 s turn, which a batching turn's deadline cuts at 390 s, at a
+    server that defers every call from its first entry, as it does an email thread it
+    defers at a later part in each call, in calls that take 100 s. Fails when the calls
+    sent again after a deferral go on past the deadline into the time the last commit
+    needs, where the claim lapses and the turn ends lost, or when the page's checkpoint is
+    committed over the uploads not sent."""
+    upstream, clock = _ids(12), _Clock()
+    server = _held(_batching(), upstream)
+    server.entry_result = lambda entry, batch: {"status": "not_attempted"}
+
+    def slow(op: str, arguments: dict[str, Any]) -> None:
+        if op == "put_batch":
+            clock.t += 100
+            if clock.t >= server.turn_ends_in_s:
+                server.claim = ""
+
+    server.seam = slow
+
+    report = await _turn(server, upstream, clock=clock)
+
+    assert (report.outcome, report.listing, report.error) == ("done", "partial", "")
+    assert report.counts == {**_NO_COUNTS, "listed": 12}
+    assert _batches(server) == [sorted(upstream.documents)] * 4
+    assert _current(server, upstream) == []
     assert clock.t == 400 and server.checkpoint == "" and server.commits[-1]["done"]
 
 

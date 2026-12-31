@@ -1307,17 +1307,20 @@ A turn, in order:
    `<claim digest>:<n>`, the first 32 hex digits of the claim's SHA-256 and the batch's
    number in the turn, so neither the key nor the replay cache names the claim. A batch
    refused whole for its size or its input, or answered `BATCH_SPLIT`, is sent again in
-   halves until the entry at fault goes alone. The batch is also sent with the turn's
-   first upload to an id with no copy, whose answer says whether the namespace is over
-   its budget, and with its first past the claim's `remaining_documents`, whose answer
-   says whether the source is at its cap, before the turn fetches more such documents. A
-   refusal of embedding that starts partway through a turn can still cost up to a batch
-   of fetches more than a turn of puts. A reader failure that ends the turn sends the
-   batch before the last commit, so the next turn fetches none of it again, except
-   `reconnect_required`, as nothing more goes under a binding that is gone, and
-   `access_revoked`, whose last commit retires every copy of the source. After a 404 for
-   `put_batch` no `put` is sent past the turn's deadline; the page is not committed, and
-   the next turn reads what was not sent.
+   halves until the entry at fault goes alone. An entry the server answers
+   `not_attempted` as the first of its batch, or after one it did not answer `failed`,
+   was deferred at the call's unfurl deadline: it and the rest go again in batches no
+   larger than that one, each under a deadline of its own. The batch is also sent with
+   the turn's first upload to an id with no copy, whose answer says whether the
+   namespace is over its budget, and with its first past the claim's
+   `remaining_documents`, whose answer says whether the source is at its cap, before the
+   turn fetches more such documents. A refusal of embedding that starts partway through
+   a turn can still cost up to a batch of fetches more than a turn of puts. A reader
+   failure that ends the turn sends the batch before the last commit, so the next turn
+   fetches none of it again, except `reconnect_required`, as nothing more goes under a
+   binding that is gone, and `access_revoked`, whose last commit retires every copy of
+   the source. After a 404 for `put_batch` no `put` is sent past the turn's deadline;
+   the page is not committed, and the next turn reads what was not sent.
 5. **Bounds.** The turn stops reading after `SyncLimits.documents_per_turn` uploads
    (500), or 30 seconds before the claim ends, also when that time cuts a reader's
    request after a commit of the turn landed. A turn whose claim answer lists
@@ -1329,14 +1332,14 @@ A turn, in order:
    seconds, so a call answered at its first try lands before them; a shorter one keeps
    half its reading time, which a slower answer can outlast. An entry's wait that would
    end after the turn stops reading ends the turn as a rate limit does. No call of one
-   send of the queue but its first, sent again for a split, a failed entry or a wait,
-   starts after it, and no call at all once a call of the turn answered after it, which
-   spent the time kept for one call: the page is not committed, and the next turn reads
-   what was not sent. A client wait can still outlast the claim. The turn then ends
-   `lost`, and the next turn finds in `stored` what was written. When the uploads reach
-   the bound while a batch holds some of them, the batch is sent and the bound read
-   again, so a mirrored refresh spends none of it, as by `put`. The page that was cut is
-   not committed, so the next turn lists it again, and the turn ends with
+   send of the queue but its first, sent again for a split, a failed entry, a deferral
+   or a wait, starts after it, and no call at all once a call of the turn answered after
+   it, which spent the time kept for one call: the page is not committed, and the next
+   turn reads what was not sent. A client wait can still outlast the claim. The turn
+   then ends `lost`, and the next turn finds in `stored` what was written. When the
+   uploads reach the bound while a batch holds some of them, the batch is sent and the
+   bound read again, so a mirrored refresh spends none of it, as by `put`. The page that
+   was cut is not committed, so the next turn lists it again, and the turn ends with
    `listing: partial`. A reader that stops at its own bound leaves `more` true on its
    last page. That page is committed, and the turn ends with `listing: partial` too, so
    the source is due again at once and the next turn goes on from the cursor. Time that
@@ -1456,6 +1459,7 @@ reader's thread shape is `issue_thread_put` for a reader of issue threads and
 | `put` answers `invalid_format`                                                                                                                  | `failed` counts the document under `invalid_format` and the turn goes on                                                                                                                                  |
 | `put_batch` is refused whole with 413 or 422, or an entry of a call of several is answered `BATCH_SPLIT`                                        | The batch, or what the answer left of it, is sent again in halves until the entry at fault goes alone and is counted as its `put` would be; `BATCH_SPLIT` for a lone entry ends the turn with `internal`  |
 | A `put_batch` entry is answered `failed` with `retry_after_s`                                                                                   | The engine waits once a flush and sends that entry and the rest under the next key; a second wait, one over 60 seconds or one that ends after the turn stops reading ends the turn as `RATE_LIMITED` does |
+| A `put_batch` entry is answered `not_attempted` as the first of its call, or after one not answered `failed`                                    | The server deferred it at the call's unfurl deadline: the engine sends it and the rest under the next key, and the turn goes on                                                                           |
 | `bind`, the listing or a fetch fails with any other code that a commit's `error` can name                                                       | The turn ends with that `error` and `listing: partial`                                                                                                                                                    |
 | `bind` or the listing fails with `too_large`, `denied` or `not_found`                                                                           | The turn ends with `protocol`                                                                                                                                                                             |
 | The reader fails with `upstream_disabled`                                                                                                       | The turn ends with that `error` and the mapping's `disabled_action` when the claim answer lists `upstream_disabled`, and with `upstream_unavailable` and no `disabled_action` otherwise                   |
