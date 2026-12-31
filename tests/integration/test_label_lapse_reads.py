@@ -599,14 +599,40 @@ def _total(calls: dict[str, httpx.Response]) -> int:
     return int(calls["memory.list"].json()["total"])
 
 
+def _resolutions(ch_client: Any, calls: dict[str, httpx.Response]) -> list[str]:
+    """The id read's private statements over a memory table: those sent after the last
+    statement of the key read before it and before the first of the history after it."""
+    asked, listed = (
+        f"{op} {calls[op].headers['X-Request-Id']}" for op in ("memory.get", "memory.history")
+    )
+    rows = ch_client.query(
+        "WITH (SELECT max(query_start_time_microseconds) FROM system.query_log"
+        " WHERE startsWith(log_comment, {asked:String})) AS after,"
+        " (SELECT min(query_start_time_microseconds) FROM system.query_log"
+        " WHERE startsWith(log_comment, {listed:String})) AS before"
+        " SELECT query FROM system.query_log WHERE type = 'QueryFinish'"
+        " AND query_kind = 'Select' AND log_comment = 'memory.get_by_id'"
+        " AND hasAny(tables, {tables:Array(String)})"
+        " AND query_start_time_microseconds > after AND query_start_time_microseconds < before",
+        parameters={"asked": asked, "listed": listed, "tables": sorted(_MEMORY)},
+    ).result_rows
+    return [str(query) for (query,) in rows]
+
+
 def _selects(ch_client: Any, calls: dict[str, httpx.Response]) -> dict[str, list[str]]:
     """Per call, the statements it ran over a memory table. Both report calls run under the
-    one op's tag; each is found by its request id."""
+    one op's tag; each is found by its request id. An id is resolved past the caller, as
+    private work whose statements carry the op alone, so an id read's are those sent
+    between the calls before and after it (`_keyed_calls`)."""
     out: dict[str, list[str]] = {}
     for op, r in calls.items():
         rid = r.headers["X-Request-Id"]
         stmts = statements_by_call(ch_client, op.removesuffix(".org"), [rid])[rid]
         out[op] = [s.query for s in stmts if s.kind == "Select" and _MEMORY & s.tables]
+        if op == "memory.get_by_id":
+            resolved = _resolutions(ch_client, calls)
+            assert resolved, op
+            out[op] += resolved
         assert out[op], op
     return out
 

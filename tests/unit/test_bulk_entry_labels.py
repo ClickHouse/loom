@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.core import idempotency, pg
+from server.core import audit_label, idempotency, pg
 from server.core.errors import (
     PER_ITEM_OVER_KEPT_LIMIT_TEXT,
     BackendUnavailableError,
@@ -41,6 +41,7 @@ from server.memory.api.models_bulk import (
 from server.memory.api.models_common import ChecksHeld
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput, OntologyNote
 from server.memory.app import bulk_labels, bulk_set, labels, write
+from server.memory.app.bulk_verdicts import BulkVerdictPlan
 from server.memory.app.write_notes import Noted
 from server.memory.domain.labels import (
     Claims,
@@ -57,7 +58,7 @@ from server.memory.domain.labels import (
 from server.memory.domain.set_chunk_session import SetChunks
 from server.memory.domain.suite_gate import Held
 from server.memory.store import pg_memory
-from server.observability import metrics
+from server.observability import audit, metrics
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.item_link_rows import insert_sql
@@ -884,6 +885,39 @@ async def test_a_batch_entry_carries_its_label_to_the_calls_audit_row(calls: Cal
     body = _input({"memory_key": "plain", "value": "one"})
     await bulk_labels.write_labelled(body, op="memory.bulk_set")
     assert body.entries[0]._label == PLAIN
+
+
+async def test_the_batchs_audit_row_carries_the_label_of_every_row_it_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the batch's audit row takes its labels only from the rows it names: it
+    names the first `labels.AUDITED_ENTRIES` stored rows and counts them all, so a row past
+    them that carries a removal (a revision keeps its head's) would be counted to every
+    reader of the namespace, a reader the removal hides included."""
+    emitted: list[dict[str, Any]] = []
+
+    async def emit(**row: Any) -> None:
+        emitted.append(row["subject"])
+
+    monkeypatch.setattr(audit, "emit", emit)
+    named = labels.AUDITED_ENTRIES
+    removed = {"input_namespaces": [], "label_set_id": 0, "reach_removed": ["fin#0:default"]}
+
+    def row(i: int, **label: Any) -> dict[str, Any]:
+        return {
+            "namespace": "n",
+            "memory_key": f"k{i}",
+            "memory_id": f"m{i}",
+            "content_sha256": f"{i:064x}",
+            **label,
+        }
+
+    rows = [row(i) for i in range(named)] + [row(i, **removed) for i in range(named, named + 50)]
+    scope = SimpleNamespace(org="o", namespace="n", entries=[])
+    await bulk_set._audit_bulk_write(scope, rows, BulkVerdictPlan())
+    (subject,) = emitted
+    assert (subject["count"], len(subject["memory_keys"])) == (named + 50, named)
+    assert subject[audit_label.FIELD] == [{"namespace": "n", **removed}]
 
 
 async def test_a_dry_run_writes_each_entry_alone_as_a_dry_run(calls: Calls) -> None:
