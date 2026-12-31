@@ -29,6 +29,9 @@ class _CH:
         self.sql: list[str] = []
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_kw: Any):
+        if "AS by_label" in sql:
+            # The writers of the conflicts' records: none has a memory row that hides one.
+            return []
         self.sql.append(sql)
         return self.rows
 

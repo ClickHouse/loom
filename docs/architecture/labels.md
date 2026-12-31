@@ -190,16 +190,16 @@ the published active version as it was, as does a build whose record jobs carrie
 label, whose versions carry the defaults, until the record is written again, the record
 relabel below reaches its head, or a `loom reconcile` after a restore covers its key (one
 written since the restore point) and sends it again. While the record's head stands,
-`memory.record.query`, at present and at a past time, and `memory.record.history` still
-leave it out for a reader that row hides: they check the head's writer's row too
-(`pg_records.heads_by_ids`, `pg_records.hidden_heads`). The other reads of the projection
-(the search's records leg, the counts, the history of a record no head holds) judge such a
-version by the label it carries, and the decision reads of the history that take no
-`FINAL` (`records._DECISION_HISTORY_VERSIONS`, `_DECISION_RECORD_HISTORY`,
-`_FIRST_VERSIONS`) may judge a version `loom reconcile` or the record relabel sent again
-by the copy sent first until a merge folds the two. A restamp copies the label columns of
-the version it rewrites, so it publishes a version this build did not label with the
-defaults it carries.
+`memory.record.query`, at present and at a past time, `memory.record.history`,
+`memory.record.conflicts` and the search's records leg still leave it out for a reader
+that row hides: they check the head's writer's row too (`pg_records.heads_by_ids`,
+`pg_records.hidden_heads`). The other reads of the projection (the counts, the history of
+a record no head holds) judge such a version by the label it carries, and the decision
+reads of the history that take no `FINAL` (`records._DECISION_HISTORY_VERSIONS`,
+`_DECISION_RECORD_HISTORY`, `_FIRST_VERSIONS`) may judge a version `loom reconcile` or the
+record relabel sent again by the copy sent first until a merge folds the two. A restamp
+copies the label columns of the version it rewrites, so it publishes a version this build
+did not label with the defaults it carries.
 
 The record relabel walks every head once, so the versions published before the build that
 labels record versions, and those published before their writer's row took or lost a
@@ -267,20 +267,25 @@ write at a key stores the removals of its writer's memory row there on the recor
 field rows, so a read that leaves the row out leaves the record out too. A decision's
 write and the requirement, hypothesis and experiment ops pass those of the row they wrote;
 `memory.record.write`, which writes no row, reads them from the row, deleted or not
-(`records._writer_removals`), and adds those of its own label ([typed
-records](#typed-records)). A removal the row takes after its record was written leaves
-the stored record as it was, so while the record is its key's active record,
-`memory.record.query`, at present and at a past time, and `memory.record.history` judge it
-by that row too, as the Postgres reads judge a head: they serve no version of a record
-whose writer's row, its newest version at the key, deleted or not, the request's label
-scope leaves out (`record_query.hidden_records`). The check reads the writer and key of
-each active record asked, then those rows' label columns, two reads for the whole page,
-and only for a request whose scope leaves out rows of the namespace. It covers whichever
-write gives the row the removal without that write touching the record: republishing the
-record from each such write would have every memory write path find and rewrite the key's
-active record. A record a later write superseded is judged by the label it was written
-with, as a closed version is under Postgres, and the other reads of the records (the
-search's records leg, the counts, the decision reads) judge a record by its own label.
+(`records._writer_row`), and adds those of its own label ([typed
+records](#typed-records)). A removal the row takes after its record was written leaves the
+stored record as it was, so while the record is its key's active record,
+`memory.record.query`, at present and at a past time, `memory.record.history`,
+`memory.record.conflicts` and the search's records leg judge it by that row too, as the
+Postgres reads judge a head: they serve no version of a record whose writer's row, its
+newest version at the key, deleted or not, the request's label scope leaves out
+(`record_query.hidden_records`). The check reads the writer and key of each record asked
+that has a key, then those rows' label columns and sensitivity, two reads for each page.
+It tests the label only for a request whose scope leaves out rows of the namespace, and
+hides the record of a `high` row, whatever the record's status, from every request
+([sensitivity](security.md#sensitivity)). A record it hides is out of what the read
+matches: it takes no place in a page or among the leg's hits, and `truncated` does not
+count it. The label test covers whichever write gives the row the removal without that
+write touching the record: republishing the record from each such write would have every
+memory write path find and rewrite the key's active record. A record a later write
+superseded is judged by the label it was written with, as a closed version is under
+Postgres, and the other reads of the records (the counts, the decision reads) judge a
+record by its own label.
 
 The head-state hash leaves the columns out, so it reads the same on builds with and
 without them. A namespace snapshot and an instance export carry a memory's entries and
@@ -1114,22 +1119,22 @@ The other labelled tables follow the same placement:
   ([columns](#every-rewrite-carries-them)). So the head reads that serve
   (`pg_records.kind_heads`, `writer_records`, `heads_of_pairs`, `scoped_heads`, and
   `heads_by_ids` for a record query) leave out a head whose writer's `memory_current` head
-  carries an entry the request does not hold, and a record history or a record query at a
-  past time serves nothing of a record whose head is left out that way (`hidden_heads`). A
-  write reads every head (`live_writer_head`). Where a query at a past time says the
-  record history starts is read from ClickHouse under either authority
-  (`record_query.record_history_start`), which judges a record by ClickHouse's published
-  copy of its writer's row. So a scope that leaves out a removal first waits at the
-  namespace's delivery barrier until ClickHouse holds every memory row the namespace
-  committed, and answers 503 `PROJECTION_BEHIND` past the wait or while a delivery owing
-  one is parked, as a proposal list does (`pg_validation.admit_review_rows`): a writer's
-  row that took a removal is published before the start is read, so its record's versions
-  are not counted.
+  carries an entry the request does not hold, and a record history, a record query at a
+  past time, the conflicts list and the search's records leg serve nothing of a record
+  whose head is left out that way (`hidden_heads`). A write reads every head
+  (`live_writer_head`). Where a query at a past time says the record history starts is
+  read from ClickHouse under either authority (`record_query.record_history_start`), which
+  judges a record by ClickHouse's published copy of its writer's row. So a scope that
+  leaves out a removal first waits at the namespace's delivery barrier until ClickHouse
+  holds every memory row the namespace committed, and answers 503 `PROJECTION_BEHIND` past
+  the wait or while a delivery owing one is parked, as a proposal list does
+  (`pg_validation.admit_review_rows`): a writer's row that took a removal is published
+  before the start is read, so its record's versions are not counted.
 - A ClickHouse record that is its key's active record is judged by its writer's memory row
-  at the key beside its own label: a record query, at present and at a past time, and a
-  record history serve nothing of one whose writer's newest `loom.memory` row there,
-  deleted or not, carries an entry the request does not hold
-  (`record_query.hidden_records`, [columns](#every-rewrite-carries-them)).
+  at the key beside its own label: a record query, at present and at a past time, a record
+  history, the conflicts list and the search's records leg serve nothing of one whose
+  writer's newest `loom.memory` row there, deleted or not, carries an entry the request
+  does not hold (`record_query.hidden_records`, [columns](#every-rewrite-carries-them)).
 - The session brief listing takes each brief's newest version, then the condition on it;
   a get, a delete and a close read a hidden brief as missing. A save reads the newest
   version whatever the caller may see (`held_current`), so it continues the revision
@@ -1891,9 +1896,9 @@ it, so the write stores only what such a record can carry:
   default label, what the public or the whole org reaches) are stored in the target's
   summary first (`labels.record_write`) and carried by the record and its field rows.
   Under the ClickHouse authority the record carries them beside those of its writer's
-  memory row at the key (`records._writer_removals`), and a record whose fold keeps
-  values of the record it supersedes (a field it left empty, a list it unions) carries
-  that record's removals too, as a revision keeps the label of the version it replaces.
+  memory row at the key (`records._writer_row`), and a record whose fold keeps values of
+  the record it supersedes (a field it left empty, a list it unions) carries that
+  record's removals too, as a revision keeps the label of the version it replaces.
   Under the Postgres authority every read of a head judges it by its writer's memory row
   at the key, and the record relabel and `loom reconcile` send a head again with that
   row's label, so a removal the row does not carry would not stay with the record: the
@@ -2018,18 +2023,20 @@ person. Who reads such a decision is the current list of the item it governs fro
   before a decision's current one stores the removals of the decision's row on its
   closed record. A record write that carries a label, or folds over a record that does,
   writes no conflict row: `loom.memory_record_conflicts` has no label columns, and
-  `memory.record.conflicts` serves it to every viewer of the namespace.
+  `memory.record.conflicts` judges a conflict by the memory rows of its two records'
+  writers alone, so it would serve one whose records have no such row to every viewer of
+  the namespace.
 - **Postgres record heads.** Under the Postgres memory authority, whatever label a record
   head stores, a live record read judges a record by its writer's row (`pg_records`), and
   a record write judges the head it replaces by that row too. It folds onto the head only
   when the request is served the row, keeps none of the head's values when the row carries
-  a label and belongs to another writer, since reads judge the new record by its own
-  writer's row, and quotes the head in no conflict row when either row carries a label.
-  The record and its field rows it publishes to ClickHouse carry the label of the
-  decision's row, and the head's closed version the label the head was published with, so
-  the record history and the record query leave a version out as on ClickHouse; a head
-  that stores none closes with its writer's row's label at the close ([every rewrite
-  carries them](#every-rewrite-carries-them)).
+  a label or is `high` and belongs to another writer, since reads judge the new record by
+  its own writer's row, and quotes the head in no conflict row when either row carries a
+  label or the head's writer's row is `high`. The record and its field rows it publishes
+  to ClickHouse carry the label of the decision's row, and the head's closed version the
+  label the head was published with, so the record history and the record query leave a
+  version out as on ClickHouse; a head that stores none closes with its writer's row's
+  label at the close ([every rewrite carries them](#every-rewrite-carries-them)).
 - **Revisions.** A decision the document still states is revised, the next time the
   document is mined, when its row lacks one of those removals. The decision mining worker
   does not mine a document again for this alone: on a document unchanged since,
@@ -2456,19 +2463,19 @@ audience never serves (`record_query.build_audience_cost`, `history_audience_cos
 query counts the records updated no earlier than the last row of a full page, or every one
 of its first `limit` when the page is shorter, and the history every version of the
 record. A record of one user among them leaves the leg partial, as does a request whose
-scope leaves out rows by their removals: it judges a record by its writer's memory row
-too, which no count reads, so no count is sent. The count reads only sets the caller's own
-entries admit, so it never counts a row its caller could not read. Each read that takes
-the scope notes the shadow on the count open around it (`reach.note_label_withheld`), and
-the leg reads partial for the audience until a count of that shadow ran
-(`coverage_tally.labels_counted`). A list, a context pack section other than its knowledge
-section, a keyword-only search, a search of one memory namespace, and a count that fails,
-runs past its wait or finds no free pool slot leave the leg partial, never a zero. A
-withheld set that carries items, whose lists were checked for no one, a shadow with more
-withheld sets than `SHADOW_IDS_BOUND_MAX`, and a capped shadow cost rows no count reads
-(`LabelScope.uncounted`), so every leg whose read takes the scope reads partial. A facet
-count counts none of the withheld rows, and the summary of a narrowed read states no
-`label` count, as it states no `audience` count.
+scope leaves out rows by their removals: it tests the label of a record's writer's memory
+row too, which no count reads, so no count is sent. The count reads only sets the caller's
+own entries admit, so it never counts a row its caller could not read. Each read that
+takes the scope notes the shadow on the count open around it
+(`reach.note_label_withheld`), and the leg reads partial for the audience until a count of
+that shadow ran (`coverage_tally.labels_counted`). A list, a context pack section other
+than its knowledge section, a keyword-only search, a search of one memory namespace, and a
+count that fails, runs past its wait or finds no free pool slot leave the leg partial,
+never a zero. A withheld set that carries items, whose lists were checked for no one, a
+shadow with more withheld sets than `SHADOW_IDS_BOUND_MAX`, and a capped shadow cost rows
+no count reads (`LabelScope.uncounted`), so every leg whose read takes the scope reads
+partial. A facet count counts none of the withheld rows, and the summary of a narrowed
+read states no `label` count, as it states no `audience` count.
 
 A person entry is held by whom the request reads as, never through a grant
 (`label_scope.entry_admitted`). `user:<p>` and every bot's form of it are held by P read as

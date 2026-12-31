@@ -28855,6 +28855,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_instructions_sync.py` and `tests/unit/test_instructions_plan.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1121. **A record read serves no typed record of a memory whose row is `high`** (no
+      migration, no setting, no wire field; `record_query.hidden_records`,
+      `pg_records.hidden_heads`). N judges each record that has a key by the newest
+      version of its writer's memory row at the key, deleted or not, at each read. While
+      that row is `high`, N's `memory.record.query` (with a time field or none),
+      `memory.record.history`, `memory.record.conflicts` and search records leg leave the
+      record out of what they match, and N's `memory.record.write` over it answers `prior`
+      as null in each `changed` entry of its `fold`, stores no conflict row and, sent by
+      another writer, keeps none of its values. N's `memory.record.conflicts` and search
+      records leg also leave out a record whose writer's row the request's label scope
+      leaves out. N-1 makes none of these checks, so while both builds serve, a request
+      N-1 answers is not held to this rule; the row's own reads leave its value out or
+      audit it on both builds. Each build reads what the other wrote: a conflict row or a
+      record N-1 stored over such a record stays as it was written, and N lists no such
+      conflict while the row is `high`. A rollback needs no step and no operator step is
+      needed. `tests/unit/test_record_reads_of_a_high_memory.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

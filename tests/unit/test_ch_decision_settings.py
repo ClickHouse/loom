@@ -3162,14 +3162,14 @@ async def _label_sets_holding_own_rows(client: _SettingsRecorder) -> None:
 
 
 async def _record_writers(client: _SettingsRecorder) -> None:
-    """The writers of the active records memory.record.query and memory.record.history
-    judge by their memory rows, read for a request whose label scope leaves rows out."""
+    """The writers of the records a record read judges by their memory rows, read for
+    every request: a `high` row hides its record under a scope that leaves no row out."""
 
-    async def narrowing(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return LabelScope(targets=targets, unheld={"team": ("ops#0:default_label",)})
+    async def plain(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets)
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(label_scope, "_loader", narrowing)
+        patch.setattr(label_scope, "_loader", plain)
         await record_query.hidden_records(
             "acme",
             "team",
@@ -4863,7 +4863,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         scope=WHOLE_NAMESPACE,
         ch=c,  # type: ignore[arg-type]
     ),
-    # Which active records a record read leaves out by their writer's memory row.
+    # Which records a record read leaves out by their writer's memory row.
     "writers of the records a record read judges": _record_writers,
     # The record history's start leaves out those records by the same rows.
     "record history start under a removal": _record_history_start,

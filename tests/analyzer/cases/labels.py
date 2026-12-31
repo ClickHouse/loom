@@ -256,17 +256,21 @@ async def _by_id(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The writer and key of each active record a record read asks, whose memory row it
-    judges the record by, then that row's label columns: read only under a scope that
-    leaves rows out, which no handler case drives the record reads under. A read by id
-    alone, and one keyed by the records' schema and keys. Then where the record history
-    starts, which leaves out the versions of the active records those rows hide."""
+    """The writer and key of each record a record read asks, whose memory row it judges
+    the record by, then that row's label columns and sensitivity: read under every scope,
+    the plain filter too, which no handler case drives with a record to judge. A read by
+    id alone, and one keyed by the records' schemas and keys. Then a record's history,
+    which reads the writers by its versions' schema and key and the field rows of the
+    versions it serves, and where the record history starts, which leaves out the
+    versions of the active records those rows hide."""
+    from server.memory.app import records
     from server.memory.store import record_query
 
     await record_query.hidden_records(ORG, NS, [_RECORD_ID], ch=ch)
     await record_query.hidden_records(
-        ORG, NS, [_RECORD_ID], schema_name="vendor", memory_keys=["k1"], ch=ch
+        ORG, NS, [_RECORD_ID], schema_names=["vendor"], memory_keys=["k1"], ch=ch
     )
+    await records._records_by_ids(ORG, NS, [_RECORD_ID], history=True)
     label = await label_scope.scope(ORG, [NS])
     await record_query.record_history_start(ORG, NS, label, ch=ch)
 
@@ -304,7 +308,8 @@ async def _record_audience(ch: RecordingCH, c: dict[str, Any]) -> None:
         label_scope._loader = previous
 
 
-# One active record with a key, so its writer's row is read.
+# One active record with a key, so its writer's row is read, and one version of it, so
+# the history reads its field rows.
 _RECORD_WRITERS = rows_by_substring(
     {
         "identity_agent AS agent, user_id": [
@@ -316,8 +321,23 @@ _RECORD_WRITERS = rows_by_substring(
                 "user_id": "-",
                 "session_id": "-",
                 "memory_key": "k1",
+                "by_label": 1,
             }
-        ]
+        ],
+        "toString(memory_id) AS mid, record_json, status": [
+            {
+                "rid": _RECORD_ID,
+                "schema_name": "vendor",
+                "memory_key": "k1",
+                "mid": "",
+                "record_json": "{}",
+                "status": "active",
+                "valid_at": None,
+                "valid_to": None,
+                "version": "1",
+                "source_class": "",
+            }
+        ],
     }
 )
 
@@ -442,7 +462,7 @@ def cases() -> list[Case]:
             "label.record_writers",
             "server.memory.store.record_query",
             _under_forms(_record_writers),
-            {"label": FORMS},
+            {"label": ("", *FORMS)},
             _RECORD_WRITERS,
         )
     )

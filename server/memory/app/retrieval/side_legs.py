@@ -5,6 +5,7 @@ recall pool, the records leg over loom.memory_records, and the
 
 from __future__ import annotations
 
+import functools
 import logging
 from collections.abc import Sequence
 from typing import Any
@@ -37,7 +38,7 @@ from server.memory.domain.search_types import (
     row_label,
     row_namespace,
 )
-from server.memory.store import lexical_pool
+from server.memory.store import lexical_pool, record_query
 from server.memory.store.rows import key_in_namespace
 from server.observability import degradations
 
@@ -237,7 +238,10 @@ async def _search_memory_records(
     lexical route over structured rows, not a replacement for vector facts.
     If a request uses a hard filter that records cannot currently honor
     (tags, exclude_tags, category, run_id, memory_type or memory_types, or shared scope),
-    skip records rather than leaking mismatched results.
+    skip records rather than leaking mismatched results. A record its writer's memory row
+    hides is no hit and takes no place among the leg's `limit` (`_readable_records`,
+    `record_query.read_on`): the check runs before any hit reaches fusion, a model or a
+    pack, and a failing one drops the leg.
     """
 
     if (
@@ -256,11 +260,7 @@ async def _search_memory_records(
     if not tokens:
         return []
 
-    params: dict[str, Any] = {
-        "org": q.org,
-        "tokens": tokens,
-        "limit": int(limit),
-    }
+    params: dict[str, Any] = {"org": q.org, "tokens": tokens}
     # The search's label scope, after FINAL: a record whose newest version it leaves out
     # is not served, nor one past its `valid_to`, as memory.record.query serves it.
     where = [
@@ -399,10 +399,15 @@ async def _search_memory_records(
         ORDER BY rank_score DESC, updated_at DESC, parent_memory_key ASC
         LIMIT {{limit:UInt32}}
     """
-    try:
-        rows = await _call_retrying_empty_block(
-            lambda: ch.query_all(sql, params=params), leg="records"
+
+    async def scan(most: int) -> list[dict[str, Any]]:
+        return await _call_retrying_empty_block(
+            lambda: ch.query_all(sql, params=params | {"limit": most}), leg="records"
         )
+
+    try:
+        readable = functools.partial(_readable_records, ch, q)
+        rows = await record_query.read_on(scan, readable, int(limit))
     except Exception as e:  # noqa: BLE001 — the records leg is additive; fail open
         degradations.partial("memory.search", "records_leg_dropped", e)
         log.warning("_search_memory_records failed (fail-open): %s", e)
@@ -410,6 +415,27 @@ async def _search_memory_records(
 
     _note_records(rows)
     return _record_hits(rows)
+
+
+async def _readable_records(
+    ch: _CHClient, q: SearchQuery, rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The records leg's `rows` less each record no record read serves the request by its
+    writer's memory row at the key (`record_query.hidden_records`): one whose row is
+    `high`, or one the request's label scope leaves out. One check for the rows of a scan,
+    read by their schemas and keys; a record with no key has no such row and is kept."""
+    keyed = [r for r in rows if r.get("parent_memory_key")]
+    if not keyed:
+        return rows
+    hidden = await record_query.hidden_records(
+        q.org,
+        q.namespace,
+        sorted({str(r["record_id"]) for r in keyed}),
+        schema_names=sorted({str(r["schema_name"]) for r in keyed}),
+        memory_keys=sorted({str(r["parent_memory_key"]) for r in keyed}),
+        ch=ch,
+    )
+    return [r for r in rows if str(r.get("record_id") or "") not in hidden]
 
 
 def _record_rank_terms(q: SearchQuery, params: dict[str, Any]) -> tuple[str, str]:

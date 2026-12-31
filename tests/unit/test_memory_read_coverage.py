@@ -288,8 +288,13 @@ def test_record_reads_answer_the_block(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _scope(*_: Any, **__: Any) -> None:
         return None
 
+    async def _none_hidden(*_: Any, **__: Any) -> set[str]:
+        return set()
+
     monkeypatch.setattr(records, "_records_by_ids", _by_ids)
     monkeypatch.setattr(records.label_scope, "scope", _scope)
+    # The query's scan asks which of its rows a writer's memory row hides: none here.
+    monkeypatch.setattr(records.record_query, "hidden_records", _none_hidden)
     monkeypatch.setattr(records, "_build_record_query", lambda *_, **__: ("SELECT 1", {}))
     monkeypatch.setattr(
         records, "get_client", lambda: _Rows([{"record_id": RID, "memory_key": "refunds"}])

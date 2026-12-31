@@ -57,9 +57,11 @@ READS, WITHHELD, NEITHER = (
 
 @pytest.fixture
 def ch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> clickhouse_local.KeptCH:
-    """The record tables, the history its view fills, and the client every read takes."""
+    """The record tables, the history its view fills, the memory rows a record read judges
+    a record's writer by (none here), and the client every read takes."""
     local = clickhouse_local.KeptCH(
         tmp_path,
+        clickhouse_local.ddl("memory"),
         clickhouse_local.ddl("memory_records"),
         clickhouse_local.ddl("memory_record_fields"),
         clickhouse_local.ddl("memory_record_versions"),

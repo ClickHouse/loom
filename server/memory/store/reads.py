@@ -1140,26 +1140,28 @@ async def memory_rows_by_identity_keys(
     return {identity_key(r): _hydrate(r) for r in rows}
 
 
-# What a write's label is decided by of a key's head (`label_heads_by_identity_keys`), and
-# its writer, by which a label scope judges a writer's own row (`label_scope.admits`).
+# What a write's label is decided by of a key's head (`label_heads_by_identity_keys`), its
+# writer, by which a label scope judges a writer's own row (`label_scope.admits`), and its
+# sensitivity, by which a record read judges the record written for the row
+# (`record_query.hidden_records`).
 _IDENTITY_LABEL_HEAD_COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, version, input_namespaces, "
-    "label_set_id, reach_removed, actor"
+    "label_set_id, reach_removed, actor, sensitivity"
 )
 
 
 async def label_heads_by_identity_keys(
-    keys: Sequence[IdentityKey], *, include_tombstoned: bool = False, ch: _CHClient | None = None
+    keys: Sequence[IdentityKey], *, include_tombstoned: bool = False, ch: _Reads | None = None
 ) -> dict[IdentityKey, dict[str, Any]]:
     """The live head of each of N exact identity keys, as `memory_rows_by_identity_keys`
     reads it with sequential consistency, with only what a write's label is decided by:
-    the identity, `version`, `input_namespaces`, `label_set_id` and `reach_removed`, and
-    its writer (`actor`), by which a render on loom.memory judges a writer's own row
-    (`label_scope.admits`), no value. With `include_tombstoned` the head is the newest
-    row, a deleted one included, and carries `tombstoned_at` too: a datetime under
-    ClickHouse and the stored text under Postgres, which also returns an expiry flag for
-    the publication check; and `source_trace`, which tells the version a move left
-    (`labels.left_by_a_move`).
+    the identity, `version`, `input_namespaces`, `label_set_id` and `reach_removed`, its
+    writer (`actor`), by which a render on loom.memory judges a writer's own row
+    (`label_scope.admits`), and its `sensitivity`, no value. With `include_tombstoned` the
+    head is the newest row, a deleted one included, and carries `tombstoned_at` too: a
+    datetime under ClickHouse and the stored text under Postgres, which also returns an
+    expiry flag for the publication check; and `source_trace`, which tells the version a
+    move left (`labels.left_by_a_move`).
     A caller tests only whether the deletion time is None. Keyed by the six-tuple; a key
     with no such head is absent. Under Postgres, the authority's heads. The heads pick
     the version a write revises and the label it keeps, so each statement is a decision

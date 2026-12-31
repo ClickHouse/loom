@@ -264,7 +264,8 @@ async def test_on_clickhouse_a_search_serves_the_records_the_query_serves(
 ) -> None:
     """Fails when memory.search's records leg serves a hit of a record whose `valid_to`
     has passed, which memory.record.query serves no more, or leaves out a kind's record
-    past its end, which every read serves."""
+    past its end, which every read serves. The leg judges each hit by its writer's memory
+    row at the key, which none of these records has."""
     q = SearchQuery(
         org="acme",
         namespace="notes",
@@ -275,7 +276,7 @@ async def test_on_clickhouse_a_search_serves_the_records_the_query_serves(
         top_k=10,
         query_text="deploy window",
     )
-    hits = await _search_memory_records(LocalCH(*_records(schema)), q)
+    hits = await _search_memory_records(LocalCH(ddl("memory"), *_records(schema)), q)
     assert sorted(h.source_resource_id for h in hits) == [_rid(n) for n in served]
 
 
@@ -297,12 +298,16 @@ def test_on_clickhouse_a_read_about_a_world_time_inside_a_records_interval_serve
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 def test_on_clickhouse_the_hidden_check_still_reads_a_record_past_its_valid_to() -> None:
-    """Fails when the check of the records whose writer's memory row the request may not
-    read leaves out a record past its end: memory.record.history and a read about a world
-    time inside its interval still serve it, so its writer's row must still hide it."""
+    """Fails when the check of the records whose writer's memory row hides them leaves out
+    a record past its end, or leaves it to no label test: memory.record.history and a read
+    about a world time inside its interval still serve it, so its writer's row must still
+    hide it."""
     rows = [_values(1, "now() - INTERVAL 1 HOUR"), _values(2, "NULL")]
     insert = f"INSERT INTO loom.memory_records ({_COLUMNS}) VALUES {', '.join(rows)}"
     params: dict[str, Any] = {"org": "acme", "ids": [_rid(1), _rid(2)]}
-    sql = record_query._ACTIVE_WRITERS.replace("/*records*/", "record_id IN {ids:Array(UUID)}")
+    sql = record_query._RECORD_WRITERS.replace("/*records*/", "record_id IN {ids:Array(UUID)}")
     found = run([ddl("memory_records"), insert], label_scope.fill(sql, _LABEL, params), params)
-    assert sorted(r["rid"] for r in found) == [_rid(1), _rid(2)]
+    assert sorted((r["rid"], bool(r["by_label"])) for r in found) == [
+        (_rid(1), True),
+        (_rid(2), True),
+    ]

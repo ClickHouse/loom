@@ -1,14 +1,16 @@
 """The statements over a namespace's records: memory.record.query's field
 predicates over the typed field rows (one row per record), the count of its
-active records, the check of the records whose writer's memory row the request
-may not read, and what a read for an audience left out of memory.record.query and
-memory.record.history (`audience_cost`, `history_audience_cost`)."""
+active records, the check of the records no record read serves by their writer's
+memory row (one the request may not read, or one that is `high`), and what a read
+for an audience left out of memory.record.query and memory.record.history
+(`audience_cost`, `history_audience_cost`)."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import nullcontext
 from datetime import datetime
+from itertools import batched
 from typing import Any, Final, NamedTuple
 from uuid import UUID
 
@@ -16,11 +18,13 @@ from fastapi import HTTPException
 
 from server.core import label_scope, pg
 from server.core.ch import caller_shaped, decision_reads
+from server.core.ch_params import chunks
 from server.core.listed_names import quoted_name
-from server.core.repo_base import _CHClient, _default_client
+from server.core.repo_base import _CHClient, _default_client, _Reads, query_all_sliced
 from server.memory.domain import decision_schema
 from server.memory.domain.record_kinds import NON_DECISION_KINDS, ends_at_valid_to
 from server.memory.domain.record_values import FIELD_RE, TRUE_TOKENS
+from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.temporal_sql import record_holds_sql
 from server.memory.store import pg_records
 from server.memory.store.reads import label_heads_by_identity_keys
@@ -34,10 +38,10 @@ def _live_record(alias: str = "") -> str:
 
 
 def _judged_records(alias: str = "") -> str:
-    """The terms of the records a read judges by their writer's memory row at the key
-    (`hidden_records`), over `alias` ('' or a table alias with its dot): each one active,
-    with a key, whose own row the request's label condition admits (`/*label*/`, which
-    `label_scope.fill` renders over the alias)."""
+    """The terms of the records a read judges by the label of their writer's memory row at
+    the key (`hidden_records`), over `alias` ('' or a table alias with its dot): each one
+    active, with a key, whose own row the request's label condition admits (`/*label*/`,
+    which `label_scope.fill` renders over the alias)."""
     label = f"/*label:{alias.rstrip('.')}*/" if alias else "/*label*/"
     return (
         f"{alias}org = {{org:String}} AND {label} AND {alias}memory_key != '' "
@@ -437,16 +441,16 @@ def _build_record_query_at(
     return label_scope.fill(sql, label, params), params
 
 
-# The versions of the active records the read drops after it by their writer's memory row
-# at the key (`hidden_records`): a record carries the removals that row had when it was
-# written, so it lacks one the row took since, and none of its versions is served. At run
-# time the statement reads the records `hidden_records` judges (`_judged_records`) into a
-# set of their writers; reads `loom.memory` under FINAL in the namespace itself and none of
-# its shadows (`/*writers*/`), where each writer's row at the key is, keeping each row in
-# that set whose newest version, deleted or not, carries a removal the request does not
-# hold (`/*removals*/`, `label_scope.removals_and`); and reads the judged records again for
-# the ids of those the kept rows wrote. So it reads the namespace's memory rows at most,
-# and every set it builds is bound by the namespace's judged records.
+# The versions of the active records the read drops after it by the label of their
+# writer's memory row at the key (`hidden_records`): a record carries the removals that row
+# had when it was written, so it lacks one the row took since, and none of its versions is
+# served. At run time the statement reads the records that test judges (`_judged_records`)
+# into a set of their writers; reads `loom.memory` under FINAL in the namespace itself and
+# none of its shadows (`/*writers*/`), where each writer's row at the key is, keeping each
+# row in that set whose newest version, deleted or not, carries a removal the request does
+# not hold (`/*removals*/`, `label_scope.removals_and`); and reads the judged records again
+# for the ids of those the kept rows wrote. So it reads the namespace's memory rows at
+# most, and every set it builds is bound by the namespace's judged records.
 _HIDDEN_BY_WRITER = f"""
   AND record_id NOT IN (
     SELECT r.record_id FROM loom.memory_records AS r FINAL
@@ -561,15 +565,24 @@ async def record_heads(
     return {str(r["rid"]): bool(r["retired"]) for r in rows}
 
 
-# The writer and key of each of some records the request reads that is its key's active
-# record, which `hidden_records` judges by its writer's memory row there. `/*label*/` is
-# the request's label condition (`label_scope.fill`), taken after FINAL; `/*records*/`
-# names the records by as much of the sort key as the caller knows.
-_ACTIVE_WRITERS = f"""
+# The writer and key of each of some records with a key, whatever its status, which
+# `hidden_records` judges by its writer's memory row there, and whether the label test
+# judges it (`by_label`): its key's active record, whose own row the request's label
+# condition admits. `/*key*/` is the namespace's names and `/*label*/` the request's label
+# condition (`label_scope.fill`), read after FINAL; `/*records*/` names the records by as
+# much of the sort key as the caller knows.
+_RECORD_WRITERS = f"""
 SELECT toString(record_id) AS rid, org, namespace, identity_agent AS agent, user_id,
-       session_id, memory_key
+       session_id, memory_key, ({_live_record()} AND /*label*/) AS by_label
 FROM loom.memory_records FINAL
-WHERE {_judged_records()} AND /*records*/"""
+WHERE org = {{org:String}} AND /*key*/ AND memory_key != '' AND /*records*/"""
+
+
+def high_row(head: Mapping[str, Any] | None) -> bool:
+    """Whether `head`, the newest version of a writer's memory row at a record's key
+    (`label_heads_by_identity_keys`), is `high`: no record read serves the record written
+    for such a row. False for no row (None)."""
+    return head is not None and head["sensitivity"] == HIGH
 
 
 async def hidden_records(
@@ -577,51 +590,117 @@ async def hidden_records(
     namespace: str,
     record_ids: Sequence[str],
     *,
-    schema_name: str = "",
+    schema_names: Sequence[str] = (),
     memory_keys: Sequence[str] = (),
-    ch: _CHClient | None = None,
+    ch: _Reads | None = None,
 ) -> set[str]:
-    """The ids of `record_ids`, as the caller spelled them, of the records the request
-    may not read by their writer's memory row at the key, which memory.record.query and
-    memory.record.history serve no version of: a record stores the removals that row
-    carried when it was written, so it lacks one the row took since. Under Postgres, a
-    record whose head stands is judged so (`pg_records.hidden_heads`). Under ClickHouse,
-    an active record the request reads is judged (`label_scope.admits`) by that row's
-    newest version, deleted or not, which a record write reads its removals from
-    (`label_heads_by_identity_keys`); a record with no key, or whose writer has no row
-    there, by its own label alone. A caller that knows the records' schema, and their
-    keys, passes them so the read is a keyed one. Nothing is read when the scope leaves
-    out no row of the namespace."""
-    if pg.enabled():
-        return await pg_records.hidden_heads(org, namespace, record_ids)
-    if not record_ids:
+    """The ids of `record_ids`, as the caller spelled them, of the records no record read
+    serves the request, by their writer's memory row at the key: memory.record.query,
+    memory.record.history, memory.record.conflicts and the search records leg serve no
+    version of one, and a record write quotes no value of it. Each record ClickHouse holds
+    with a key is judged by the newest version of that row, deleted or not
+    (`label_heads_by_identity_keys`, the authority's head under Postgres), for two reasons:
+
+    - the row is `high` (`high_row`): the record, whatever its status, is hidden from
+      every reader, since it holds the fields the row's own reads leave out or audit;
+    - the request may not read the row (`label_scope.admits`), tested only while the scope
+      leaves out a row of the namespace, and of the key's active record the request reads:
+      a record stores the removals that row carried when it was written, so it lacks one
+      the row took since. Under Postgres a record whose head stands is judged so in SQL
+      (`pg_records.hidden_heads`).
+
+    A record with no key, or whose writer has no row there, is judged by its own label
+    alone. A caller that knows the records' schemas and keys passes them, so the read of
+    their writers is a keyed one; one whose records all lack a key reads nothing. The
+    keys and the ids are each bound a slice at a time, so a long page fits its fields."""
+    if not record_ids or (memory_keys and not any(memory_keys)):
         return set()
     label = await label_scope.scope(org, [namespace])
-    if not label.narrows:
-        return set()
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": list(record_ids)}
     records: list[str] = []
-    if schema_name:
-        params["schema"] = schema_name
-        records.append("schema_name = {schema:String}")
+    if schema_names:
+        params["schemas"] = sorted(set(schema_names))
+        records.append("schema_name IN {schemas:Array(String)}")
     if memory_keys:
-        params["memory_keys"] = list(memory_keys)
+        params["memory_keys"] = sorted({k for k in memory_keys if k})
         records.append("memory_key IN {memory_keys:Array(String)}")
     records.append("record_id IN {ids:Array(UUID)}")
-    sql = _ACTIVE_WRITERS.replace("/*records*/", " AND ".join(records))
+    sql = _RECORD_WRITERS.replace("/*records*/", " AND ".join(records))
+    sql = label_scope.fill(sql, label, params)
+    rows: list[dict[str, Any]] = []
     with decision_reads():
-        rows = await ch.query_all(label_scope.fill(sql, label, params), params)
-    writers = {UUID(str(r["rid"])): identity_key(r) for r in rows}
+        for keys in chunks(params["memory_keys"]) if memory_keys else [None]:
+            bound = params if keys is None else params | {"memory_keys": keys}
+            rows += await query_all_sliced(ch, sql, bound, "ids")
+    writers = {UUID(str(r["rid"])): (identity_key(r), bool(r["by_label"])) for r in rows}
     heads = await label_heads_by_identity_keys(
-        sorted(set(writers.values())), include_tombstoned=True, ch=ch
+        sorted({writer for writer, _ in writers.values()}), include_tombstoned=True, ch=ch
     )
-    hidden = {
-        rid
-        for rid, writer in writers.items()
-        if writer in heads and not label_scope.admits(heads[writer], label)
-    }
-    return {v for v in record_ids if as_uuid(v) in hidden}
+    # Under Postgres the label of a head's writer's row is tested in SQL, below.
+    by_label = label.narrows and not pg.enabled()
+    hidden = set()
+    for rid, (writer, judged) in writers.items():
+        head = heads.get(writer)
+        unread = by_label and judged and head is not None and not label_scope.admits(head, label)
+        if high_row(head) or unread:
+            hidden.add(rid)
+    answered = {v for v in record_ids if as_uuid(v) in hidden}
+    if pg.enabled():
+        answered |= await pg_records.hidden_heads(org, namespace, record_ids)
+    return answered
+
+
+async def unhidden(
+    org: str,
+    namespace: str,
+    schema_name: str,
+    rows: list[dict[str, Any]],
+    *,
+    rid: str = "record_id",
+    ch: _Reads | None = None,
+) -> list[dict[str, Any]]:
+    """The rows of `rows`, records of `schema_name` each with its `memory_key` and its id
+    under `rid`, less those no record read serves the request (`hidden_records`)."""
+    hidden = await hidden_records(
+        org,
+        namespace,
+        [str(r[rid]) for r in rows],
+        schema_names=[schema_name],
+        memory_keys=[str(r["memory_key"]) for r in rows],
+        ch=ch,
+    )
+    return [r for r in rows if str(r[rid]) not in hidden]
+
+
+# The most rows one check judges: the longest page a record read takes, with the row that
+# tells it was cut. A longer scan is judged that many rows at a time, so the ids and keys
+# a check binds stay those of a page however far a read reads on.
+# not a setting: follows the wire's page limit
+_JUDGED_AT_ONCE = 1_001
+
+
+async def read_on[T](
+    scan: Callable[[int], Awaitable[list[T]]],
+    served: Callable[[list[T]], Awaitable[list[T]]],
+    want: int,
+) -> list[T]:
+    """The first `want` rows a record read serves of its matches: `scan(n)` reads the
+    first `n` matches in the read's order, and `served(rows)` answers those of `rows` no
+    check hides (`hidden_records`). A hidden record is out of the match: it takes no place
+    among the rows and no row stands for it, so neither a page's length nor its
+    `truncated` says whether such a record passed the read's filters. A scan that came
+    back full and held a hidden row is read again, twice as long, until `want` rows are
+    served or the scan ends."""
+    most = want
+    while True:
+        rows = await scan(most)
+        kept: list[T] = []
+        for some in batched(rows, _JUDGED_AT_ONCE):
+            kept += await served(list(some))
+        if len(kept) >= want or len(rows) < most:
+            return kept[:want]
+        most *= 2
 
 
 async def audience_cost(

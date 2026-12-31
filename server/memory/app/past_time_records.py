@@ -14,17 +14,21 @@ the read started, is found by the erasure fence, read after the content statemen
 failed read of the ledger fails the request. The head check then reads the current row
 of each record of the page: a record with no current row, or with one tombstoned where
 the history's newest row is not (an erasure stamped it in place), is dropped and counted
-nowhere. So is the key's active record when the request may not read its writer's
-memory row (`record_query.hidden_records`): a version written before that row took a
-removal lacks it. A redaction of a decision deletes its record and that record's history,
-so nothing of it is read and no other record stands in. Where the record history starts,
-which the coverage reports, is read over the versions the request's label scope admits.
+nowhere. A record its writer's memory row hides (`record_query.hidden_records`) is out of
+the match before the page is cut (`record_query.read_on`), so neither the page nor
+`truncated` says whether it passed the query's filters: any record while that row is
+`high`, and the key's active record when the request may not read the row, since a
+version written before the row took a removal lacks it. A redaction of a decision deletes
+its record and that record's history, so nothing of it is read and no other record stands
+in. Where the record history starts, which the coverage reports, is read over the versions
+the request's label scope admits.
 
 The read writes nothing.
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import time
 from typing import Any
@@ -54,11 +58,12 @@ from server.memory.domain.decision_people import served_record
 from server.memory.domain.provenance import fenced_class
 from server.memory.store.record_query import (
     _build_record_query_at,
-    hidden_records,
     judges_writers,
+    read_on,
     record_field_states,
     record_heads,
     record_history_start,
+    unhidden,
 )
 from server.memory.store.rows import version_time
 from server.settings import settings
@@ -176,23 +181,22 @@ async def query_at(input: MemoryRecordQueryInput, instants: Instants) -> MemoryR
     org, namespace, schema = input.org, input.namespace, input.schema_name
     label = await label_scope.scope(org, [namespace])
     sql, params = _build_record_query_at(input, instants.record_ns, instants.world, label)
-    # the caller's filters shape the statement: the caller-shaped ceilings apply
-    with sequential_reads(), caller_shaped():
-        rows = await get_client().query_all(sql, params=params)
+
+    async def scan(most: int) -> list[dict[str, Any]]:
+        # the caller's filters shape the statement: the caller-shaped ceilings apply
+        with caller_shaped():
+            return await get_client().query_all(sql, params=params | {"lim": most})
+
+    readable = functools.partial(unhidden, org, namespace, schema, rid="rid", ch=get_client())
+    with sequential_reads():
+        rows = await read_on(scan, readable, input.limit + 1)
     page = [dict(r) for r in rows[: input.limit]]
-    # After the content statement: an erasure that started during it is seen.
+    # After the content statements: an erasure that started during them is seen.
     fence = await past_time._fence(org, namespace, started_s)
     pairs = [(str(r["memory_key"]), str(r["rid"])) for r in page]
     with sequential_reads():
         heads = await record_heads(org, namespace, schema, pairs) if pairs else {}
-        hidden = await hidden_records(
-            org,
-            namespace,
-            [rid for _, rid in pairs],
-            schema_name=schema,
-            memory_keys=[key for key, _ in pairs],
-        )
-        served = [r for r in page if not _withheld(r, fence, heads) and str(r["rid"]) not in hidden]
+        served = [r for r in page if not _withheld(r, fence, heads)]
         kept = [str(r["rid"]) for r in served]
         states = await record_field_states(org, namespace, schema, kept) if kept else {}
         history = await _history_start(

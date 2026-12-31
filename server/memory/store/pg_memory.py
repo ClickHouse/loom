@@ -3610,9 +3610,9 @@ async def label_heads_by_identity_keys(
 ) -> dict[IdentityKey, dict[str, Any]]:
     """`reads.label_heads_by_identity_keys` from the authority: the live head of each exact
     key, expired ones included, with its identity, `version`, `input_namespaces`, label
-    columns and writer alone, opening no sealed content; with `include_tombstoned` a
-    deleted head too, with its `tombstoned_at`, its `source_trace` and expiry flag. A key
-    with none is absent."""
+    columns, writer and sensitivity alone, opening no sealed content; with
+    `include_tombstoned` a deleted head too, with its `tombstoned_at`, its `source_trace`
+    and expiry flag. A key with none is absent."""
     keys = [k for k in keys if not pg.unstorable(k)]
     if not keys:
         return {}
@@ -3624,7 +3624,8 @@ async def label_heads_by_identity_keys(
     )
     rows = await pg.fetch(
         "SELECT c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, "
-        f"c.version, {_LABEL_FIELDS}, row->>'actor' AS actor{tail}",
+        f"c.version, {_LABEL_FIELDS}, row->>'actor' AS actor, "
+        f"coalesce(row->>'sensitivity', '') AS sensitivity{tail}",
         *_key_arrays(keys),
     )
     return {identity_key(r): dict(r) for r in rows}

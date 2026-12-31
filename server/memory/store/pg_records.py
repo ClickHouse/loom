@@ -561,6 +561,14 @@ _WRITER_HIDDEN = (
     "AND m.namespace = r.namespace AND m.agent = r.identity_agent AND m.user_id = r.user_id "
     "AND m.session_id = r.session_id AND m.memory_key = r.memory_key AND NOT {admits})"
 )
+# Whether the memory head of head `r`'s writer at its key, deleted or not, is `high`: the
+# head holds the fields that row's own reads leave out or audit.
+_WRITER_HIGH = (
+    "EXISTS (SELECT 1 FROM loom.memory_current m WHERE m.org = r.org "
+    "AND m.namespace = r.namespace AND m.agent = r.identity_agent AND m.user_id = r.user_id "
+    "AND m.session_id = r.session_id AND m.memory_key = r.memory_key "
+    "AND m.row->>'sensitivity' = 'high')"
+)
 
 
 async def _hidden(org: str, namespace: str, args: list[Any]) -> str:
@@ -583,6 +591,16 @@ async def _served(org: str, namespace: str, args: list[Any]) -> str:
     return f" AND NOT {hidden}" if hidden else ""
 
 
+async def _unread(org: str, namespace: str, args: list[Any]) -> str:
+    """The term that holds for a head (`r`) of `namespace` no record read serves the
+    request, its values appended to `args`: one the request may not read (`_hidden`), or
+    one whose writer's memory row at the key is `high` (`_WRITER_HIGH`), which hides it
+    from every reader. The reads of a kind's heads take `_served` alone: each reader of a
+    decision's record serves it by its own rules."""
+    hidden = await _hidden(org, namespace, args)
+    return f"({hidden} OR {_WRITER_HIGH})" if hidden else _WRITER_HIGH
+
+
 def head_key(row: Mapping[str, Any]) -> tuple[str, ...]:
     """What one head stands for, of `row` (a `memory_records` row or a head): its schema
     and key, and its writer (agent, user_id, session_id) for a schema of `PER_WRITER`."""
@@ -603,12 +621,15 @@ class Prior(NamedTuple):
     `memory_records` holds an active record, its field rows, the label columns of its
     writer's memory head at the key (`label_scope.HEAD_COLUMNS`), which the head is read
     by (`_WRITER_LABEL`), and those its closed version carries (`published`,
-    `_close_label`); None where the read takes none."""
+    `_close_label`); None where the read takes none. `high`: that memory head is `high`
+    (`_WRITER_HIGH`), so no record read serves the head, a write by another writer keeps
+    no value of it and the write's fold quotes none."""
 
     record: dict[str, Any]
     fields: list[dict[str, Any]]
     label: dict[str, Any] | None = None
     published: dict[str, Any] | None = None
+    high: bool = False
 
 
 class Written(NamedTuple):
@@ -1005,8 +1026,9 @@ async def write(
 ) -> tuple[jobs.Job, Written, bool]:
     """Commit a keyed record write in one transaction under the key's record lock: draw
     the version, read the head it replaces (`writer`'s own for a schema of `PER_WRITER`)
-    with its field rows, its writer's label and the label it was published with, and the
-    label of `writer`'s own memory row at the key (`_WRITER_ROW`), call
+    with its field rows, its writer's label, whether its writer's row is `high` and the
+    label it was published with, and the label of `writer`'s own memory row at the key
+    (`_WRITER_ROW`), call
     `build(prior, version, label)`, and replace the head, which stores the label `build`
     gave the record. The rows owed to ClickHouse go in a `record.publish` job the writer
     holds and sends: the head's superseded version with the label it was published with
@@ -1022,8 +1044,8 @@ async def write(
             await lock_keys(conn, org, namespace, [(schema_name, memory_key)])
             version = next_version()
             head = await conn.fetchrow(
-                f"SELECT {_SELECT_HEAD}, {_PUBLISHED}, w.* FROM loom.records r "
-                f"{_WRITER_LABEL} WHERE {_KEY_HEADS}{mine}",
+                f"SELECT {_SELECT_HEAD}, {_PUBLISHED}, {_WRITER_HIGH} AS writer_high, w.* "
+                f"FROM loom.records r {_WRITER_LABEL} WHERE {_KEY_HEADS}{mine}",
                 org,
                 namespace,
                 schema_name,
@@ -1038,6 +1060,7 @@ async def write(
                     [_field(f) for f in fields],
                     _writer_label(head),
                     _close_label(head),
+                    bool(head["writer_high"]),
                 )
             own = await conn.fetchrow(_WRITER_ROW, org, namespace, memory_key, *writer, schema_name)
             written = build(prior, version, _writer_label(own))
@@ -1272,23 +1295,25 @@ async def head_labels(
 async def heads_by_ids(
     org: str, namespace: str, record_ids: Sequence[str]
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
-    """The heads of `record_ids` the request may read (`_served`), newest update first, as
-    memory.record.query hydrates them, and their field states by record id. An id no head
-    holds, one whose writer's row the request's label scope leaves out, or one past its end
-    (`record_kinds.current_record_sql`), is not answered: the scan judged the record by the
-    label its published version carries, which a version published before its writer's row
-    took a removal lacks, and tested its end before this read, on ClickHouse's clock."""
+    """The heads of `record_ids` a record read serves the request (not `_unread`), newest
+    update first, as memory.record.query hydrates them, and their field states by record
+    id. An id no head holds, one whose writer's row the request's label scope leaves out
+    or is `high`, or one past its end (`record_kinds.current_record_sql`), is not
+    answered: the scan judged the record by the label its published version carries, which
+    a version published before its writer's row took a removal lacks and which says
+    nothing of that row's sensitivity, and tested its end before this read, on
+    ClickHouse's clock."""
     ids = _uuids(record_ids)
     if not ids or not _storable(org, namespace):
         return [], {}
     args: list[Any] = [org, namespace, ids]
-    served = await _served(org, namespace, args)
+    unread = await _unread(org, namespace, args)
     rows = await pg.fetch(
         "SELECT r.record_id::text AS rid, r.schema_name, r.memory_key, "
         "r.memory_id::text AS mid, r.record_json, r.valid_at, r.valid_to, r.updated_at, "
         "r.version::text AS version, r.source_class FROM loom.records r "
         "WHERE r.org = $1 AND r.namespace = $2 AND r.record_id = ANY($3::uuid[]) "
-        f"AND {current_record_sql('r')}{served} ORDER BY r.updated_at DESC",
+        f"AND {current_record_sql('r')} AND NOT {unread} ORDER BY r.updated_at DESC",
         *args,
     )
     states: dict[str, dict[str, str]] = {}
@@ -1306,21 +1331,20 @@ async def heads_by_ids(
 
 
 async def hidden_heads(org: str, namespace: str, record_ids: Sequence[str]) -> set[str]:
-    """The ids of `record_ids`, as the caller spelled them, whose head the request may not
-    read (`_hidden`), which memory.record.history serves no version of: the label a
-    version was published with is that of its writer's row at the time, and a version
-    published before its writer's row took a removal lacks it. An id is matched as a UUID,
-    so an uppercase or unhyphenated spelling of a hidden one is in the answer too."""
+    """The ids of `record_ids`, as the caller spelled them, whose head no record read
+    serves the request (`_unread`), which memory.record.history serves no version of: the
+    label a version was published with is that of its writer's row at the time, and a
+    version published before its writer's row took a removal lacks it, and no version says
+    whether that row is `high`. An id is matched as a UUID, so an uppercase or unhyphenated
+    spelling of a hidden one is in the answer too."""
     ids = _uuids(record_ids)
     if not ids or not _storable(org, namespace):
         return set()
     args: list[Any] = [org, namespace, ids]
-    hidden = await _hidden(org, namespace, args)
-    if not hidden:
-        return set()
+    unread = await _unread(org, namespace, args)
     rows = await pg.fetch(
         "SELECT r.record_id::text AS rid FROM loom.records r WHERE r.org = $1 "
-        f"AND r.namespace = $2 AND r.record_id = ANY($3::uuid[]) AND {hidden}",
+        f"AND r.namespace = $2 AND r.record_id = ANY($3::uuid[]) AND {unread}",
         *args,
     )
     found = {UUID(str(r["rid"])) for r in rows}

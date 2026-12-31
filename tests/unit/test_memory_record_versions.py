@@ -75,6 +75,9 @@ class _MergingCH:
         self.sql: list[str] = []
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict]:
+        if "AS by_label" in sql:
+            # No record here is written for a memory row, so its writer's row hides none.
+            return []
         self.sql.append(sql)
         p = params or {}
         if "loom.memory_record_fields" in sql:
@@ -212,7 +215,8 @@ def test_a_conflict_read_leaves_out_the_extractor_as_maker(monkeypatch) -> None:
 
     class _Conflicts:
         async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict]:
-            return rows
+            # The conflicts, then the writers of their records: none has a memory row.
+            return [] if "AS by_label" in sql else rows
 
     monkeypatch.setattr(h, "get_client", _Conflicts)
     out = asyncio.run(

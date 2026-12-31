@@ -273,6 +273,9 @@ class MemoryRecordWriteOutput(LabelReply, AudienceEcho):
     # fields the incoming record left empty and the stored record kept from
     # its predecessor; `changed` are the real disagreements, also written
     # to loom.memory_record_conflicts (memory.record.conflicts lists them).
+    # `prior` is null in each `changed` entry, and no conflict row is
+    # written, when the record folded onto is one no record read serves: its
+    # writer's memory row at the key is `high`.
     fold: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # The record this write folded onto, now `superseded`; empty when there was none, as
     # when the key's active record had passed its `valid_to`.

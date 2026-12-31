@@ -1142,17 +1142,20 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.memory.store.pg_records:kind_heads": _WRITER_TESTED,
     "server.memory.store.pg_records:write": (
         "a Postgres record write's reads, under the key's record lock, of the head it replaces "
-        "with its writer's label fields and of its own writer's row at the key: it folds onto "
-        "the head only when `admits` passes (`records._served_head`), restates over another "
-        "writer's labelled head (`records._foreign_label`), quotes it in no conflict row when "
-        "either row carries a label, and publishes the head's closed version with the head's "
-        "label and the record with its own writer's"
+        "with its writer's label fields and whether that writer's row is `high`, and of its own "
+        "writer's row at the key: it folds onto the head only when `admits` passes "
+        "(`records._served_head`), restates over another writer's labelled head "
+        "(`records._foreign_label`), quotes it in no conflict row when either row carries a "
+        "label and in no answer when the head's writer's row is `high`, and publishes the "
+        "head's closed version with the head's label and the record with its own writer's"
     ),
     **dict.fromkeys(
         (
             "server.memory.store.graph_support:support_sql",
             "server.memory.store.pg_memory:newest_version",
             "server.memory.store.pg_memory:tagged_revisions",
+            # whether a record head's writer's memory head is `high`, whoever reads
+            "server.memory.store.pg_records:_unread",
             "server.memory.store.reads:evidence_marks",
             "server.memory.store.reads:high_memory_ids",
             "server.memory.store.redaction:keys_redacted",

@@ -5357,7 +5357,22 @@ no search leg returns it. The other reads that could serve its value follow thre
   `facts.path`, as by `memory.backlinks` (which names a `high` key's shared entities and
   neighbours from them), `namespace.summary`'s top entities, `memory.outline`,
   `namespace.taxonomy`'s communities, the graph export and search's graph mode and
-  expansion.
+  expansion. The [typed record](../features/memory/writing.md#typed-records) written for a
+  `high` row, the record at the row's key under its writer's agent, user and session, is
+  left out too, whatever its status. `memory.record.query` leaves it out of what it matches,
+  `memory.record.history` serves no version of it, `memory.record.conflicts` lists no
+  conflict that quotes it, and the search records leg returns no hit for it. Such a record
+  takes no place in a page or among the leg's hits and `truncated` does not count it, so no
+  answer says whether its fields passed a filter or hold a query's words. A
+  `memory.record.write` over it answers a `fold` that names the fields that changed without
+  the record's values and stores no conflict row, and a write by another writer keeps none
+  of its values in the record it stores. The newest version of the row decides at each read,
+  deleted or not. So a row the sweep labels `high` hides its record from the next read, and
+  a row written again below `high` (a `memory.set` that declares a lower level) lets its
+  record back into those reads, the versions written while the row was `high` included: a
+  record read does not hold a key `high` over its whole history, as the row's own reads do.
+  A decision's fields stay readable through the row's own audited reads (`memory.get`,
+  `memory.get_by_id` and `memory.history`).
 - Listed without the value: `memory.list` (no value or hash, `value_truncated: true`, and
   `contains` does not search it), `conflicts.list`, `memory.proposals`, `memory.suggestions`
   (an empty excerpt for a `high` end, and an empty reason and quote when either end is

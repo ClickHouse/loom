@@ -145,6 +145,7 @@ class _CH:
             "input_namespaces": [],
             "label_set_id": 0,
             "reach_removed": list(self.row_removals),
+            "sensitivity": "",
             "tombstoned_at": None,
         }
 
@@ -334,16 +335,20 @@ class _KindCH(_CH):
         p = params or {}
         self.reads.append(p)
         if "agent" not in p:  # key-wide: the newest record of any writer
-            found = next(iter(self.records.values()), None)
+            writer = next(iter(self.records), None)
         else:
-            found = self.records.get((p["agent"], p["user_id"], p["session_id"]))
-        if found is None:
+            writer = (p["agent"], p["user_id"], p["session_id"])
+        found = self.records.get(writer) if writer else None
+        if found is None or writer is None:
             return None
         return {
             "rid": "rec-0",
             "mid": None,
             "record_json": json.dumps(found),
             "created_at": WRITTEN,
+            "identity_agent": writer[0],
+            "user_id": writer[1],
+            "session_id": writer[2],
         }
 
 
@@ -470,6 +475,7 @@ def _writer_row(
         "value": '"x is a vendor"',
         "version": version,
         "reach_removed": list(removals),
+        "sensitivity": "",
         "tombstoned_at": WRITTEN if deleted else None,
     }
 
@@ -640,24 +646,25 @@ async def test_a_removal_the_writers_row_takes_after_its_record_hides_the_active
     reader[0] = _LACKING
     sent = _writer_reads(kept, monkeypatch)
     assert await _served() == await _served(as_of=later) == []
-    keyed = [(p.get("schema"), p.get("memory_keys")) for _, p in sent]
-    assert keyed == [("vendor", ["vendor:x"])] * 2
+    keyed = [(p.get("schemas"), p.get("memory_keys")) for _, p in sent]
+    assert keyed == [(["vendor"], ["vendor:x"])] * 2
     for sql, _ in sent:
-        assert "schema_name = {schema:String}" in sql
+        assert "schema_name IN {schemas:Array(String)}" in sql
         assert "memory_key IN {memory_keys:Array(String)}" in sql
     assert await _history(ids) == sorted(superseded)
 
 
-async def test_the_writer_row_check_reads_only_for_a_narrowing_scope_and_answers_each_spelling(
+async def test_the_writer_row_check_tests_the_label_for_a_narrowing_scope_and_answers_each_spelling(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`record_query.hidden_records` on ClickHouse. Under a scope that leaves out no row of
-    the namespace it sends no statement. Under one that does it reads the active records'
-    writers, then those writers' rows, and answers the records whose writer's row the scope
-    leaves out, as the caller spelled their ids; a record whose writer's row carries no
-    such removal, or whose writer has no row, is not answered. Fails when a request that
-    leaves out nothing pays for the check, or when an id spelled otherwise than ClickHouse
-    spells it keeps a hidden record in the read."""
+    """`record_query.hidden_records` on ClickHouse reads the records' writers, then those
+    writers' rows, under any scope. Under a scope that leaves out no row of the namespace
+    it answers no record whose writer's row is not `high`. Under one that does it also
+    answers the records whose writer's row the scope leaves out, as the caller spelled
+    their ids; a record whose writer's row carries no such removal, or whose writer has no
+    row, is not answered. Fails when a request that leaves out nothing judges a record by
+    a removal it holds, or when an id spelled otherwise than ClickHouse spells it keeps a
+    hidden record in the read."""
     from server.memory.store import record_query
 
     hidden, kept, rowless = (f"{n}{n}{n}{n}{n}{n}{n}{n}-1111-4111-8111-111111111111" for n in "abc")
@@ -669,7 +676,10 @@ async def test_the_writer_row_check_reads_only_for_a_narrowing_scope_and_answers
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
             sent.append(sql)
             if "FROM loom.memory_records" in sql:
-                return [_writer_row(1) | {"rid": r, "agent": a} for r, a in writers.items()]
+                judged = {"by_label": True}
+                return [
+                    _writer_row(1) | judged | {"rid": r, "agent": a} for r, a in writers.items()
+                ]
             return [
                 _writer_row(1, tuple(removals[k[2]])) | {"agent": k[2]}
                 for k in params["keys"]
@@ -687,10 +697,10 @@ async def test_the_writer_row_check_reads_only_for_a_narrowing_scope_and_answers
     asked = [*spelled, kept, rowless]
     client: Any = _WriterCH()
     assert await record_query.hidden_records("o", "n", asked, ch=client) == set()
-    assert sent == []
+    assert len(sent) == 2
     reader[0] = _LACKING
     assert await record_query.hidden_records("o", "n", asked, ch=client) == set(spelled)
-    assert len(sent) == 2
+    assert len(sent) == 4
 
 
 def test_a_stated_status_is_kept_only_from_the_writers_own_record() -> None:

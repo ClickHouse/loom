@@ -613,11 +613,14 @@ async def test_record_plane_adds_schema_record_hits() -> None:
     assert out[0].memory_type == "record"
     assert out[0].source_resource_id == "11111111-2222-3333-4444-555555555555"
     assert "theme=dark" in out[0].content_excerpt
-    record_sql, record_params = ch.query_all_calls[-1]
+    # The leg's own statement, then the check of its hit's writer, read by the hit's
+    # schema and key.
+    (record_sql, record_params), (_, check) = ch.query_all_calls[-2:]
     assert "FROM loom.memory_records" in record_sql
     assert "LEFT JOIN loom.memory_record_fields" in record_sql
     assert "theme" in record_params["tokens"]
     assert record_params["record_agents"] == ["bot", ""]
+    assert (check["schemas"], check["memory_keys"]) == (["preference"], ["profile_theme"])
 
 
 @pytest.mark.asyncio

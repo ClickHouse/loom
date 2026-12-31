@@ -2201,6 +2201,13 @@ They answer predicate questions without parsing text.
   whose text the fence passes to a model as data
   ([provenance](../provenance.md#copied-text-reaching-a-model)).
 - `memory.set_from_messages` with `record_schema` and `memory_key` extracts one record.
+- No record read serves the record of a memory whose row is `high`, the record at the
+  row's key under its writer's agent, user and session, such as a decision's:
+  `memory.record.query`, `memory.record.history`, `memory.record.conflicts` and the search
+  records leg leave it out of what they match, so it takes no place in a page and
+  `truncated` does not count it. A write over it answers a `fold` that names each changed
+  field with `prior` null and stores no conflict row, and a write by another writer keeps
+  none of its values ([sensitivity](../../architecture/security.md#sensitivity)).
 - Under an audience, `memory.record.query` and `memory.record.history` serve the records
   written for no one user (`user_id` `-`) that both the caller and the audience read, and
   count under `coverage.withheld.label` those a label kept from the audience. A query with
