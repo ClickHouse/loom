@@ -14,9 +14,9 @@ read, read by an older source, stopped) is private. The items and the follow blo
 channels too: a channel item is projected as its channel is, and the follow item and the
 channel names of the follow block of a source of private channels go only to an admin. An
 add's or an update's audit row, which any viewer of the namespace reads, names that follow
-item only by its type (`audit_items`). A channel a propose item offered, until a turn reads
-it, goes only to an admin of the namespace, by name and state alone: an offer is an admin's
-to confirm.
+item, and each channel or team item of a source of member access, only by its type
+(`audit_items`). A channel a propose item offered, until a turn reads it, goes only to an
+admin of the namespace, by name and state alone: an offer is an admin's to confirm.
 
 A tracker team is judged as a channel is: a team of a mirrored source in full to a
 reader its copies admit, counted over those copies, by name and state alone
@@ -63,9 +63,11 @@ from server.knowledge.domain.sources import (
     CHAT_KIND,
     ITEM_FIELDS,
     NAMESPACE_ACCESS,
+    PRIVATE_OPTION,
     KnowledgeSource,
     channel_items,
     linear_mirrored,
+    names_teams,
     private_access,
     private_slack,
     propose_item,
@@ -328,19 +330,33 @@ def apply_items(items: Sequence[Mapping[str, Any]], view: ItemsView) -> list[dic
 # Every item type of the chat kind but the channel item (`domain.sources.ITEM_FIELDS`): one
 # the kind takes later is in the set until its author decides how a row names it.
 _PATTERN_ITEMS = frozenset(ITEM_FIELDS[CHAT_KIND]) - {"channel"}
+# The item types that name one container, which a list shows of a source of member
+# access only to the readers its copies admit and to a namespace admin: a chat channel,
+# a tracker team.
+_CONTAINER_ITEMS = frozenset({"channel", "team"})
 
 
 def audit_items(answer: Mapping[str, Any], key: str) -> list[dict[str, Any]]:
     """The items an add's or an update's dumped `answer` names under `key`, as its audit
-    row names them. Any viewer of the namespace reads the row (`audit.list`), and the
-    patterns of a follow item of a source of private channels go to a namespace admin
-    alone (`Seen.view`), so the row names that item by its type, and a propose item with
-    it; so does the row of an answer that states no `kind_options`. Every other item is
-    named as the answer names it."""
+    row names them. Any viewer of the namespace reads the row (`audit.list`). A list
+    shows a channel or a team of a source of member access only to the readers its copies
+    admit and to a namespace admin (`Seen.view`, `Seen.team_view`), so the row names its
+    channel and team items by their type; the patterns of a follow item of a source of
+    private channels go to a namespace admin alone, so the row names that item by its
+    type, and a propose item with it. The row of an answer that states no `kind_options`
+    names all four by their type, and one whose `items` name no team and no workspace,
+    which states none of the team options (`kinds.items_take`), a team item. Every other
+    item is named as the answer names it."""
     options = answer.get("kind_options")
-    private = options is None or bool(private_access(CHAT_KIND, options))
+    by_type: set[str] = set()
+    if options is None or private_access(CHAT_KIND, options):
+        by_type |= _PATTERN_ITEMS
+    if options is None or any(private_access(k, options) == "members" for k in PRIVATE_OPTION):
+        by_type |= _CONTAINER_ITEMS
+    if not names_teams(answer.get("items") or ()):
+        by_type.add("team")
     return [
-        {"type": item["type"]} if private and item.get("type") in _PATTERN_ITEMS else dict(item)
+        {"type": item["type"]} if item.get("type") in by_type else dict(item)
         for item in answer[key]
     ]
 

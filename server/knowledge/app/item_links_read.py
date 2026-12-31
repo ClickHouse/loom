@@ -56,8 +56,7 @@ from enum import Enum
 from itertools import batched
 from typing import TYPE_CHECKING, Any, Final, Literal
 
-from server.auth.context import current_auth, request_memos_apart
-from server.auth.fail_closed import noting_unverified_private
+from server.auth.context import current_auth, uncounted_apart
 from server.auth.fanout import namespaces_to_search
 from server.auth.gateway import is_end_user
 from server.code.domain import units
@@ -76,7 +75,6 @@ from server.core.ch import (
     plain_reads,
     query_step_tag,
     query_tag,
-    uncounted_in_request,
 )
 from server.core.datetimes import as_aware_utc, to_whole_ms, utc_now
 from server.core.errors import CursorInvalidError, ReplyBudgetTooSmallError, ValidationError
@@ -588,13 +586,10 @@ async def uncounted[T](work: Coroutine[Any, Any, T]) -> T:
     reads or between them, and no check that fails only then marks the request.
     Its logs are logged once it ends, the time stays in the request's, and a check it
     could not verify still marks the answer the server's, whether it answers or raises
-    (`fail_closed.noting_unverified_private`). Inside private work, and outside a request
-    in a pass that binds a work bag, it counts as the work around it does and shares that
-    work's request memos; the memos bound to the principal stay apart. `work` is an
-    unstarted coroutine, awaited inside the block."""
-    return await noting_unverified_private(
-        work, uncounted_in_request(memos_apart=_APART), request_memos_apart(_APART)
-    )
+    (`fail_closed.noting_unverified_private`). Inside private work, and outside a request,
+    it counts and shares memos as `context.uncounted_apart` does. `work` is an unstarted
+    coroutine, awaited inside the block."""
+    return await uncounted_apart(work, _APART)
 
 
 def _read_uncounted[**P, T](
@@ -1306,15 +1301,16 @@ def _unnoted() -> Iterator[None]:
     these follows the end of a row it drops but as its owner's (`_read_first`).
 
     It binds no memo, so its reads take and fill the memos of the read around it: inside a
-    links read's pages, the copies those keep apart (`uncounted`); from `resolve` as link
-    audits (`link_audits._readable`) and the chain's starts (`decision_history._read_starts`)
-    call it, the request's own. A label scope built inside is kept in that memo without the
-    checks its build made, and a later read that takes it replays only what
-    `namespace_labels._note_taken` notes. Nothing is lost: each namespace it is built over
-    is one of the links read's scope, over which `_scope_of` built a label scope, making
-    and noting the same gate checks, before any row was read. `audit_pages.decided` holds
-    the same notes apart, and more, for a step that decides which rows of a page it serves;
-    a note a read comes to leave on the request is held apart in both."""
+    links read's pages and a link audit's checks of its samples (`link_audits._readable`),
+    the copies those keep apart (`uncounted`); from `resolve` as the chain's starts
+    (`decision_history._read_starts`) call it, the request's own. A label scope built
+    inside is kept in that memo without the checks its build made, and a later read that
+    takes it replays only what `namespace_labels._note_taken` notes. Nothing is lost: each
+    namespace it is built over is one of the links read's scope, over which `_scope_of`
+    built a label scope, making and noting the same gate checks, before any row was
+    read. `audit_pages.decided` holds the same notes apart, and more, for a step that
+    decides which rows of a page it serves; a note a read comes to leave on the request is
+    held apart in both."""
     with (
         request_work.uncollected(),
         per_item_scope.deciding(),

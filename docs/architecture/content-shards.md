@@ -126,12 +126,16 @@ marks, derivations, held items, item links, address aliases and audit labels of 
 document (`census.CONTENT_MOVED`). Each keeps the cell table's columns, adds `doc_key` and
 `content_version`, and seals a column that holds the document's text or a participant under
 the document key: the sealed column takes the cell column's name with `_enc`, and no key or
-skip index reads it. The four that carry removals on the cell (`document_facets`,
-`item_derivations`, `item_links` and `item_link_ends`, `label_scope.CARRYING_DERIVED`) leave
-out `label_set_id` and `reach_removed`: a shard serves their rows only through their head,
-which carries the label. A table whose key puts other columns ahead of `doc_key` indexes
-`doc_key` with a bloom filter, so a document's rows are found without reading the
-namespace's range; no skip index reads the document's address.
+skip index reads it. The five that carry removals on the cell (`document_facets`,
+`document_marks`, `item_derivations`, `item_links` and `item_link_ends`,
+`label_scope.CARRYING_DERIVED`) leave out `label_set_id` and `reach_removed`, and
+`document_marks` leaves out `withheld` too. A shard serves the rows of the other four only
+through their head, which carries the label. A mark episode carries the label of the
+document version it describes, which a later head at its address need not carry, so a shard
+serves no episode until its copy carries the label columns and `withheld`. A table
+whose key puts other columns ahead of `doc_key` indexes `doc_key` with a bloom filter, so a
+document's rows are found without reading the namespace's range; no skip index reads the
+document's address.
 `discussion_turns.speaker_keys` holds a per-org keyed HMAC of each normalised speaker key,
 plain, under its bloom filter index, so a speaker erasure finds its rows in SQL. Its
 `person_keys` stay plain under their bloom filter too: they are keyed hashes already
@@ -2504,9 +2508,11 @@ request id (`ns=<id>,<id>`, `ch.namespaces_tag`); a statement over several is sp
 them in proportion to their chunks on the shard (their `segments` rows), and one that names
 none of the org's namespaces there, such as one run under the private-work rule, whose tag
 is empty, is split so over every one of them. While the chunks cannot be read the split is
-even. A writer's batch sends no quota key, so a shard whose search service is its writer's
-meters none of the writer's statements as a caller's. A first pass reads the last
-`content_metering_backfill_hours` hours of the log, and a pass at most that many.
+even. A writer's batch sends no quota key, nor do the read of an org's usage for its
+[quotas](#quotas), a slice's training check and an org's lists check, so a shard whose
+search service is its writer's meters none of the writer's statements as a caller's. A
+first pass reads the last `content_metering_backfill_hours` hours of the log, and a pass at
+most that many.
 
 Then, once an hour, it reads every table of the shard that holds namespaces' rows (a
 MergeTree table with `org_id` and `ns_id` columns), `vectors`, `vector_codes`,
@@ -2564,10 +2570,12 @@ write no `loom.org_usage_counts` row. A process reads an org's usage, one statem
 shard that holds its namespaces, all at once, every `content_quota_read_seconds`: a writer
 bucket's start waits for the read, and a batch that finds it due starts the next one and
 checks the last, so a batch sends no statement for it and keeps its two Postgres statements,
-the key read and the lease re-check. An org can pass a limit by what other processes write
-in that time. Until a first read lands, as when the shards do not answer, a process checks
-nothing. A failed read is logged and tried again after `content_quota_retry_seconds`, twice
-that after each further failure, up to the read interval.
+the key read and the lease re-check. The read runs in a task of its own under the org's key
+in the [tenant reserve](failure-and-recovery.md#tenant-reserve). An org can pass a limit by
+what other processes write in that time. Until a first read lands, as when the shards do not
+answer, a process checks nothing. A failed read is logged and tried again after
+`content_quota_retry_seconds`, twice that after each further failure, up to the read
+interval.
 
 These quotas replace `knowledge_source_max_documents` in content namespaces: a source there
 holds any number of documents, since its sync reads its stored copies by key. A Notion

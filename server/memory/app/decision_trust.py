@@ -2514,7 +2514,7 @@ async def _row_trust(
     # A writer stores the new row before its record. An edit must not pair the
     # new version with the preceding owner while the writer finishes.
     guard = (
-        decision_record_lock(org, row.namespace, row.memory_key)
+        decision_record_lock(org, target_of(row.namespace), row.memory_key)
         if review_item is not None
         else nullcontext()
     )

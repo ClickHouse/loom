@@ -382,7 +382,7 @@ async def test_an_operator_keeps_no_private_notes_in_another_org(
 ) -> None:
     """Fails when an operator's private save in another org reads or makes a home for the
     member who shares its handle (`why_not`), when its reads there show that member's
-    private notes (`_asker`), or when its team writes are cut against them
+    private notes (`asking_person`, `_asker`), or when its team writes are cut against them
     (`session_person`)."""
     from server.memory.app import private_echo, private_notes
     from server.settings import settings
@@ -399,6 +399,7 @@ async def test_an_operator_keeps_no_private_notes_in_another_org(
     for provision in (True, False):
         assert await private_notes.why_not(OPERATOR, ORG, provision=provision) == ("operator", "")
     with acting_as(OPERATOR):
+        assert private_notes.asking_person(ORG) == ""
         assert await private_notes._asker(ORG, "team") is None
         assert private_echo.session_person(ORG) == ""
         assert private_echo.session_person(OPS) == "kim@example.com"
@@ -1297,7 +1298,7 @@ PERSON_CALLS: dict[str, tuple[int, str]] = {
         1,
         "whose private notes a team write is cut against, none for an operator",
     ),
-    "server/memory/app/private_notes.py::_asker": (
+    "server/memory/app/private_notes.py::asking_person": (
         1,
         "whose private notes a read shows, none for an operator",
     ),

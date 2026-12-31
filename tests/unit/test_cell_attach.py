@@ -30,7 +30,7 @@ from server.insights.store import provider_participants
 from server.router.limits import ATTACH_BATCH, MAX_BODY_BYTES
 from server.settings import settings
 from tests.unit.cell_control_owner import owner as _owner
-from tests.unit.clock_fake import ManualClock
+from tests.unit.clock_fake import ManualClock, needs_function_loop
 
 FIELDS = {**cell.DEFAULTS, "deployment_id": "dep-1"}
 CURRENT = cell.as_value(FIELDS)
@@ -2009,7 +2009,8 @@ def _trigger_try_deadline_clock(request):
 
 
 @pytest_asyncio.fixture(loop_scope="function")
-async def _trigger_try_clock():
+async def _trigger_try_clock(request):
+    needs_function_loop(request)
     async with _trigger_try_idle_clock():
         yield
 
