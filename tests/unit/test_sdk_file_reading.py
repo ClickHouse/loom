@@ -735,6 +735,436 @@ def test_reading_does_not_require_a_final_newline_or_emit_content() -> None:
     assert "accepted" not in repr(result)
 
 
+_POLICY = (
+    "After I register a policy on a tree, how does it reach existing children? "
+    "When I insert a child later, how is it saved in storage?"
+)
+
+
+def _policy_files(repeat: int = 12) -> dict[str, str]:
+    checks = "".join(
+        f"    if status == {i}:\n        status = report(status)\n\n" for i in range(repeat)
+    )
+    tree = (
+        "def register(policy, tree):\n"
+        "    tree.policy = policy\n"
+        "    for node in tree.children:\n"
+        "        register(policy, node)\n"
+        "    return tree\n\n"
+        "def insert(parent, child):\n"
+        "    parent.children.append(child)\n"
+        "    if parent.policy:\n"
+        "        register(parent.policy, child)\n"
+        "    save(child)\n\n"
+        "def report(status):\n"
+        "    # register policy tree child insert parent policy storage\n"
+        "    # show and save parent policy reports to storage\n"
+        f"{checks}    return status\n"
+    )
+    store = (
+        "def save(child):\n"
+        "    if child.changed:\n"
+        "        storage.append(child)\n"
+        "    return child\n"
+        "def audit(status):\n"
+        "    # register policy tree child insert parent policy storage\n"
+        f"{checks}    return status\n"
+    )
+    return {"tree.py": tree, "store.py": store}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_pair_of_calls_can_replace_partial_matches_in_unrelated_reports(reverse: bool) -> None:
+    files = _policy_files()
+    if reverse:
+        files = dict(reversed(files.items()))
+    found = _selected(files, _POLICY)
+    assert list(found) == list(files)
+    assert found == {
+        "tree.py": set(range(1, 6)) | set(range(7, 12)),
+        "store.py": set(range(1, 5)),
+    }
+
+
+@pytest.mark.parametrize(
+    "mention", ["tree.py", "`tree.py`", "src/tree.py", "'src/tree.py'", "tree.py (in this repo)"]
+)
+def test_a_filename_does_not_make_its_stem_an_explicit_reference(mention: str) -> None:
+    files = _policy_files()
+    files["src/tree.py"] = files.pop("tree.py")
+    found = _selected(files, _POLICY + f" In {mention}?")
+    assert found["src/tree.py"] == set(range(1, 6)) | set(range(7, 12))
+    assert found["store.py"] == set(range(1, 5))
+
+
+@pytest.mark.parametrize("name", ["tree.py", "tree.py()"])
+def test_an_explicit_call_can_have_the_same_spelling_as_a_filename(name: str) -> None:
+    files = _policy_files()
+    files["tree.py"] = (
+        files["tree.py"]
+        .replace("# show and save parent policy reports to storage", "tree.py(status)")
+        .replace("    save(child)", "    # tree.py(status)\n    save(child)")
+    )
+    found = _selected(files, _POLICY + f" Where is {name} called?")
+    assert 16 in found["tree.py"]
+
+
+@pytest.mark.parametrize("callee", ["save", "storage.save"])
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Which routines call save for a child in storage?",
+        "Which callers of save handle a child in storage?",
+        "Where is save used for a child in storage?",
+        "Which functions invoke save for a child in storage?",
+    ],
+)
+def test_a_bare_name_keeps_a_second_call_in_a_partial_routine(callee: str, question: str) -> None:
+    files = _policy_files()
+    files["tree.py"] = files["tree.py"].replace(
+        "# show and save parent policy reports to storage",
+        f"child = status.child\n    if child.expired:\n        {callee}(child)",
+    )
+    found = _selected(files, question)
+    assert {13, 15, 16, 17} <= found["tree.py"]
+    if callee == "save":
+        assert {7, 11} <= found["tree.py"]
+
+
+def test_a_match_only_in_the_report_keeps_the_wider_read() -> None:
+    files = _policy_files()
+    files["tree.py"] = files["tree.py"].replace("policy reports", "existing policy reports")
+    assert 15 in _selected(files, _POLICY)["tree.py"]
+
+
+@pytest.mark.parametrize(
+    "decoy", ["# save_one(status)", "note = 'save_one(status)'", "saved = save_one"]
+)
+@pytest.mark.parametrize("name", ["save_one()", "api.write"])
+def test_a_mention_cannot_replace_an_explicit_call(decoy: str, name: str) -> None:
+    files = _policy_files()
+    files["tree.py"] = (
+        files["tree.py"]
+        .replace("# show and save parent policy reports to storage", "save_one(status)")
+        .replace("    save(child)", f"    {decoy}\n    save(child)")
+        .replace("save_one", name.removesuffix("()"))
+    )
+    found = _selected(files, _POLICY + f" Where is {name} called?")
+    assert 16 in found["tree.py"]
+
+
+def test_a_called_helper_can_finish_without_following_another_hop() -> None:
+    files = _policy_files()
+    store = files["store.py"].replace("    return child", "    commit(child)\n    return child")
+    files["store.py"] = (
+        store
+        + "\ndef commit(child):\n    storage.add(child)\n"
+        + "    tick()\n" * 28
+        + "    return receipt(child)\n\ndef receipt(child):\n    return child.id\n"
+    )
+    found = _selected(files, _POLICY)
+    assert found["store.py"] == set(range(1, 6)) | set(range(46, 77))
+
+
+def test_a_comment_and_another_files_substitutions_cannot_replace_a_group() -> None:
+    files = _policy_files(11)
+    files["tree.py"] = (
+        files["tree.py"]
+        .replace(
+            "# register policy tree child insert parent policy storage",
+            "display('$2')\n    display('$5')",
+        )
+        .replace("save(child)", "save(child)  # $2 $5")
+    )
+    files["store.py"] = files["store.py"].replace(
+        "storage.append(child)",
+        "storage.append(child)\n        display('$2')\n        display('$5')",
+    )
+    found = _selected(files, _POLICY + " What about $2 and $5?")
+    assert {14, 15} <= found["tree.py"]
+    assert {4, 5} <= found["store.py"]
+
+
+def test_a_homonym_in_another_language_cannot_shorten_the_read() -> None:
+    files = _policy_files()
+    files["store.ts"] = (
+        "function save(child) {\n    if (child.changed) storage.append(child);\n}\n"
+        "function audit(status) {\n    // register tree policy child insert storage\n"
+        + "    status = report(status);\n" * 36
+        + "}\n"
+    )
+    del files["store.py"]
+    assert 15 in _selected(files, _POLICY)["tree.py"]
+
+
+def test_a_complete_report_keeps_its_body() -> None:
+    files = _policy_files(9)
+    found = _selected(files, _POLICY)
+    assert len(files["tree.py"].splitlines()) in found["tree.py"]
+    assert len(files["store.py"].splitlines()) in found["store.py"]
+
+
+@pytest.mark.parametrize(
+    ("code", "keep"),
+    [
+        ("def sample(st):\n        return st", True),
+        ("sample = lambda st: st", True),
+        ("list(map(lambda st: st, values))", False),
+        ("sorted(values, key=lambda st: st)", False),
+        ("run(callback=lambda st: st)", False),
+        ("run(callback=lambda st: (\n        st\n    ))", False),
+        ("helpers = Helpers(callback=lambda st: st)", True),
+        ("helpers = Helpers(lambda st: st)", True),
+        ("run(save=lambda st: st)", True),
+        ("def sample(st, key=lambda x: x):\n        return key(st)", True),
+    ],
+)
+def test_dropping_a_call_can_omit_its_inline_callback_but_keeps_definitions(
+    code: str, keep: bool
+) -> None:
+    files = _policy_files()
+    files["tree.py"] = files["tree.py"].replace(
+        "# show and save parent policy reports to storage", code
+    )
+    found = _selected(files, _POLICY)
+    assert (15 in found["tree.py"]) == keep
+
+
+_QUEUE_SOURCE = "function enqueue(job) {\n    job.pending = false;\n    queue.add(job);\n}\n"
+
+
+@pytest.mark.parametrize("extension", ["js", "ts"])
+@pytest.mark.parametrize(
+    ("statement", "keep"),
+    [
+        ("new Filter(job => job)", False),
+        ("const filter = new Filter(job => job)", True),
+        ("f(x=>x," * 4 + "0" + ")" * 4, False),
+        ("f(x=>x," * 12 + "0" + ")" * 12, True),
+        ("f(" * 40 + "f(x=>x,0)" + ")" * 40, True),
+    ],
+)
+def test_callbacks_in_bound_or_deep_calls_keep_the_wider_read(
+    extension: str, statement: str, keep: bool
+) -> None:
+    path = f"tasks.{extension}"
+    files = {
+        f"queue.{extension}": _QUEUE_SOURCE,
+        path: (
+            "function diagnose(job) {\n"
+            f"    {statement};\n"
+            "    if (job.pending) enqueue(job);\n" + "    tick();\n" * 45 + "}\n\n"
+            "function retry(job) {\n"
+            "    if (job.failed) return;\n"
+            "    enqueue(job);\n}\n"
+        ),
+    }
+    found = _selected(files, "When does retry() enqueue a pending job?")
+    assert (2 in found[path]) == keep
+    assert {51, 52, 53, 54} <= found[path]
+
+
+@pytest.mark.parametrize("name", ["submit", r"\u0073ubmit", "sub\u200dmit", "sub\u200cmit"])
+def test_a_call_keeps_a_declaration_even_when_words_split_its_name(name: str) -> None:
+    files = {
+        "tasks.ts": (
+            f"function {name}(job) {{\n"
+            "    if (job.pending) enqueue(job);\n"
+            "    else archive(job);\n" + "    tick();\n" * 45 + "}\n\n"
+            "function retry(job) {\n"
+            f"    if (job.failed) return {name}(job);\n"
+            "    enqueue(job);\n}\n"
+        ),
+        "queue.ts": _QUEUE_SOURCE,
+    }
+    found = _selected(files, "When does retry() enqueue a pending job?")
+    assert {1, 2, 3, 51, 52, 53, 54} <= found["tasks.ts"]
+
+
+@pytest.mark.parametrize("extra", [0, 23])
+def test_a_complete_predicate_can_explain_the_limit_without_repeating_a_word(extra: int) -> None:
+    filler = "".join(f"\ndef other_{i}(x):\n    return x + {i}\n" for i in range(extra))
+    files = {
+        "orders.py": (
+            "from shipping import send, should_retry\n\n"
+            "def process(order):\n"
+            "    if should_retry(order):\n"
+            "        return send(order)\n" + filler
+        ),
+        "shipping.py": (
+            "def should_retry(item):\n"
+            "    return item.failed and item.attempts < 5\n\n"
+            "def send(order):\n"
+            "    return api.send(order)\n" + filler
+        ),
+    }
+    found = _selected(files, "How many times will process retry an order?")
+    assert {1, 2, 4, 5} <= found["shipping.py"]
+
+
+def test_a_use_cannot_replace_the_definition_of_a_constant() -> None:
+    files = {
+        "jobs.py": "from queue import enqueue\n\ndef submit(job):\n    return enqueue(job)\n",
+        "queue.py": (
+            "RETRY_DELAY = 15\n\ndef enqueue(job):\n    return queue.put(job, delay=RETRY_DELAY)\n"
+        ),
+    }
+    found = _selected(files, "What value of RETRY_DELAY does enqueue() use for a job?")
+    assert {1, 3, 4} <= found["queue.py"]
+
+
+@pytest.mark.parametrize("padding", [42, 112])
+@pytest.mark.parametrize("name", ["submit()", "submit", "retry()"])
+def test_a_call_cannot_replace_a_nested_function(padding: int, name: str) -> None:
+    files = {
+        "jobs.py": (
+            "from queue import enqueue\n\n"
+            "def build():\n"
+            "    def submit(job):\n"
+            "        if job.pending:\n"
+            "            enqueue(job)\n"
+            "        else:\n"
+            "            archive(job)\n" + "    tick()\n" * padding + "    return submit\n\n"
+            "def retry(job):\n"
+            "    submit = build()\n"
+            "    if job.failed:\n"
+            "        return submit(job)\n"
+            "    return enqueue(job)\n"
+        ),
+        "queue.py": "def enqueue(job):\n    return queue.put(job, pending=False)\n",
+    }
+    found = _selected(files, f"When does {name} enqueue a pending job?")
+    assert set(range(4, 9)) <= found["jobs.py"]
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ("const helpers = {\n  submit: job => {", "  }\n};"),
+        ("const helpers = {\n  'submit': job => {", "  }\n};"),
+        ("const helpers = {};\nhelpers.submit = job => {", "};"),
+        ("const helpers = {};\nhelpers['submit'] = job => {", "};"),
+        ("const helpers = {\n  'submit'(job) {", "  }\n};"),
+        ("const helpers = {\n  ['submit'](job) {", "  }\n};"),
+        ("const helpers = {};\nhelpers.submit = (function other(job) {", "});"),
+    ],
+)
+@pytest.mark.parametrize("name", ["helpers.submit()", "submit", "retry()"])
+def test_indirect_names_cannot_hide_a_selected_method(start: str, end: str, name: str) -> None:
+    files = {
+        "jobs.ts": (
+            "import { enqueue } from './queue'\n\n"
+            + start
+            + "\n    if (job.pending) enqueue(job)\n    else archive(job)\n"
+            + "    tick()\n" * 42
+            + f"    return job\n{end}\n\n"
+            "function retry(job) {\n"
+            "    if (job.failed) return helpers.submit(job)\n"
+            "    return enqueue(job)\n}\n"
+        ),
+        "queue.ts": "export function enqueue(job) {\n    return queue.put(job, {pending: false})\n}\n",
+    }
+    found = _selected(files, f"When does {name} enqueue a pending job?")
+    assert {4, 5, 6} <= found["jobs.ts"]
+
+
+@pytest.mark.parametrize(
+    ("key", "padding", "keep"),
+    [
+        ("submit: ", 0, True),
+        ("submit: ", 42, True),
+        ("", 42, True),
+        ("report: ", 0, True),
+        ("report: ", 42, False),
+    ],
+)
+@pytest.mark.parametrize("name", ["submit", "retry()"])
+def test_a_go_struct_field_can_bind_a_function_literal(
+    name: str, key: str, padding: int, keep: bool
+) -> None:
+    files = {
+        "jobs.go": (
+            "package app\n\nvar helpers = build()\n\n"
+            "func build() Helpers {\n"
+            "    helpers := Helpers{\n"
+            f"        {key}func(job Job) {{\n"
+            "            if job.pending { enqueue(job) } else { archive(job) }\n"
+            + "            tick()\n"
+            * padding
+            + "        },\n"
+            "    }\n" + "    tick()\n" * 42 + "    return helpers\n}\n\n"
+            "func retry(job Job) {\n"
+            "    if job.failed { helpers.submit(job); return }\n"
+            "    enqueue(job)\n}\n"
+        ),
+        "queue.go": (
+            "package app\n\nfunc enqueue(job Job) {\n"
+            "    job.pending = false\n"
+            "    queue = append(queue, job)\n}\n\n"
+            "func unrelated() {\n" + "    tick()\n" * 36 + "}\n"
+        ),
+    }
+    found = _selected(files, f"When does {name} enqueue a pending job?")
+    assert ({7, 8, 9} <= found["jobs.go"]) == keep
+    assert "helpers.submit(job)" in "\n".join(
+        files["jobs.go"].splitlines()[i - 1] for i in sorted(found["jobs.go"])
+    )
+
+
+@pytest.mark.parametrize("padding", [42, 112])
+@pytest.mark.parametrize("others", [0, 7, 8])
+@pytest.mark.parametrize("name", ["submit()", "retry()"])
+def test_a_call_cannot_replace_the_branch_in_a_named_long_routine(
+    padding: int, others: int, name: str
+) -> None:
+    files = {
+        "jobs.py": (
+            "from queue import enqueue\n\n"
+            "def submit(job):\n"
+            "    if job.pending:\n"
+            "        enqueue(job)\n"
+            "    else:\n"
+            "        archive(job)\n" + "    tick()\n" * padding + "    return job\n\n"
+            "def retry(job):\n"
+            "    if job.failed:\n"
+            "        return submit(job)\n"
+            "    return enqueue(job)\n"
+        ),
+        "queue.py": "def enqueue(job):\n    return queue.put(job, pending=False)\n",
+    }
+    files["jobs.py"] += "".join(
+        f"\ndef other{i}(record):\n    return submit(record)\n" for i in range(others)
+    )
+    found = _selected(files, f"When does {name} enqueue a pending job?")
+    assert {3, 4, 5} <= found["jobs.py"]
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "def save(item):\n    return item\n",
+        "def incomplete(:\n    return 3\n",
+    ],
+)
+def test_the_only_link_must_be_unambiguous_in_parsed_files(other: str) -> None:
+    files = _policy_files()
+    files["tree.py"] += other
+    found = _selected(files, _POLICY)
+    assert 15 in found["tree.py"]
+    assert 6 in found["store.py"]
+
+
+def test_explicit_name_keeps_its_original_file_even_when_it_occurs_elsewhere() -> None:
+    files = _policy_files()
+    files["tree.py"] = files["tree.py"].replace("policy reports", "save_one policy reports")
+    files["store.py"] = files["store.py"].replace(
+        "storage.append(child)", "storage.save_one(child)"
+    )
+    found = _selected(files, _POLICY + " Where is save_one used?")
+    assert 15 in found["tree.py"]
+    assert 3 in found["store.py"]
+
+
 def test_caller_can_use_a_different_vocabulary_from_the_report() -> None:
     filler = "def unrelated():\n    return 0\n" * 45
     client = filler + "def run(item):\n    if not ready(item):\n        return defer_item(item)\n"

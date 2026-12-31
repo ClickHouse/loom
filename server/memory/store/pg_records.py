@@ -573,10 +573,12 @@ async def _hidden(org: str, namespace: str, args: list[Any]) -> str:
     key, so it is hidden when that row's head carries a removal the request's label scope
     leaves out (`label_scope.pg_namespaces`), whatever label it was published with. ''
     when the scope leaves out no row of the namespace."""
-    scope = await label_scope.scope(org, [namespace])
+    scope = label_scope.without_requested(await label_scope.scope(org, [namespace]))
     if not scope.narrows:
         return ""
-    admits = label_scope.pg_namespaces(scope, label_scope.binder(args), alias="m")
+    admits = label_scope.pg_namespaces(
+        scope, label_scope.binder(args), alias="m", table="loom.memory"
+    )
     return _WRITER_HIDDEN.format(admits=admits)
 
 

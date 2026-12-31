@@ -10,18 +10,25 @@ operations→handlers layering acyclic.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import math
 import weakref
 from collections import defaultdict
-from collections.abc import AsyncIterator, Coroutine, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from server.core import pg, request_work
 from server.core.background import gather_or_cancel, gather_pair_or_cancel
-from server.core.ch import CHClient, decision_reads, get_client
+from server.core.ch import (
+    CHClient,
+    decision_reads,
+    gather_uncounted,
+    get_client,
+    uncounted_in_request,
+)
 from server.core.datetimes import naive_utc_now
 from server.core.naming import named
 from server.core.repo_base import _CHClient
@@ -301,42 +308,43 @@ async def _measures_and_names(
     groups: ExternalData | None,
     ch: _CHClient,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, str]]:
-    """`raw_rows` with the measures `input` asks for and their estimated cost, the
-    output's measure totals (the rows and totals as they are without `measures`), and
-    the names of the sources the rows book to (`_source_names`). The reads run side by
-    side: the measures over the summary's own scope (`scope_where`, the fragment `where`
-    holds), compute only for the tuples of `raw_rows`. Compute counts marked calls and
-    calls that held their store parts back for an org admin of the org alone, the
-    namespace-day totals that fold marked spend in for other callers included: a marked
-    call's work goes to no other reader, and what a held call's statements read depends on
-    rows its caller may not be admitted to, so a viewer could difference such a total
-    around one call (`_compute`). The first read that fails cancels the others and
-    raises, so no partial figure is answered."""
-    named = _source_names(input, dims, raw_rows, scope)
+    """`raw_rows` with the measures `input` asks for, the output's measure totals and the
+    rows' source names, read side by side as private work, since each reads past the scope.
+    Compute counts marked calls and calls that held their store parts back for an org admin
+    of the org alone, the namespace-day totals that fold marked spend in for other callers
+    included: a marked call's work goes to no other reader, and what a held call's
+    statements read depends on rows its caller may not be admitted to, so a viewer could
+    difference such a total around one call (`_compute`)."""
     if not input.measures:
-        return raw_rows, {}, await named
+        with uncounted_in_request():
+            return raw_rows, {}, await _source_names(input, dims, raw_rows, scope)
+    named = functools.partial(_source_names, input, dims, raw_rows, scope)
     wanted = set(input.measures)
     computed = "compute" in wanted
     if computed:
-        # The compute statement reads every org's statements in the query log, so what it
-        # read would tell any caller how much other orgs ran, and a viewer how many
-        # statements a held call ran. For a caller who is not an org admin it also reads
-        # the org's ledger in every namespace, those the caller cannot read included. So
-        # the summary holds its store parts back for every caller.
+        # What the compute statement reads (every org's statements in the query log and,
+        # for a caller who is not an org admin, the org's ledger in every namespace) counts
+        # in no figure: the measure reads run as private work (`gather_uncounted`), and the
+        # summary holds its store parts back for every caller, as a held request whose row
+        # says so.
         request_work.withhold_store_parts()
-    reads: tuple[Coroutine[Any, Any, Any], ...] = (
-        usage_measures.storage_by_namespace(input.org, scope_where, scope_params, ch=ch)
+    reads: tuple[Callable[[], Awaitable[Any]], ...] = (
+        functools.partial(
+            usage_measures.storage_by_namespace, input.org, scope_where, scope_params, ch=ch
+        )
         if "storage" in wanted
-        else _not_read(),
-        _index_memory(input.org, input.namespace, scope)
+        else _not_read,
+        functools.partial(_index_memory, input.org, input.namespace, scope)
         if "index_memory" in wanted
-        else _not_read(),
-        _compute(input, raw_rows, dims=dims, where=where, params=params, groups=groups, ch=ch)
+        else _not_read,
+        functools.partial(
+            _compute, input, raw_rows, dims=dims, where=where, params=params, groups=groups, ch=ch
+        )
         if computed
-        else _not_read(),
+        else _not_read,
         named,
     )
-    storage_by_ns, index_by_ns, compute, names = await gather_or_cancel(*reads)
+    storage_by_ns, index_by_ns, compute, names = await gather_uncounted(*reads)
     (compute_rows, compute_total), compute_from = (
         compute if compute is not None else ((None, None), None)
     )
@@ -425,7 +433,8 @@ async def _summary_reads(
     # The unpriced count derives from each op's model, which for a marked op goes to an org
     # admin of the org alone: other callers' counts leave marked ops out.
     unpriced_marked = _org_admin(input.org)
-    summary = cost_store.summary_rows(
+    summary = functools.partial(
+        cost_store.summary_rows,
         where,
         params,
         dims=dims,
@@ -438,9 +447,11 @@ async def _summary_reads(
     )
     if "idp_group" in dims:
         # A call counts in each of its caller's groups, so the rows overlap: the totals
-        # come from one ungrouped read of the same scope, run beside them.
-        raw_rows, ungrouped = await gather_or_cancel(
-            summary,
+        # come from one ungrouped read of the same scope, run beside them. The grouped read
+        # joins every membership of the org, so it is private work; the totals read the
+        # same ledger rows alone and stay counted.
+        (raw_rows,), ungrouped = await gather_or_cancel(
+            gather_uncounted(summary),
             cost_store.summary_rows(
                 where,
                 params,
@@ -455,22 +466,27 @@ async def _summary_reads(
         )
         return raw_rows, ungrouped[0] if ungrouped else {}, 0, 0.0
     if scan:
-        return await summary, None, 0, 0.0
+        return await summary(), None, 0, 0.0
     # The roll-up keeps no cache columns: their statement runs beside it.
-    raw_rows, (hits, saved) = await asyncio.gather(summary, _cache_totals(input, where, params, ch))
+    raw_rows, (hits, saved) = await asyncio.gather(
+        summary(), _cache_totals(input, where, params, ch)
+    )
     return raw_rows, None, hits, saved
 
 
 @asynccontextmanager
 async def _group_table(org: str, dims: Sequence[str]) -> AsyncIterator[ExternalData | None]:
-    """The membership table the summary's reads send (`cost_store.scan_table`), read and
-    kept in a group read slot until those reads are done, so the slots bound both the
-    pooled connections and the tables a process holds. ClickHouse-only takes no slot."""
+    """The membership table the summary's reads send (`cost_store.scan_table`), read as the
+    request's private work, since it holds every group of the org, and kept in a group read
+    slot until those reads are done, so the slots bound both the pooled connections and the
+    tables a process holds. ClickHouse-only takes no slot."""
     if "idp_group" not in dims or not pg.enabled():
         yield None
         return
     async with _group_read_slot(org):
-        yield await cost_store.scan_table(org, dims)
+        with uncounted_in_request():
+            table = await cost_store.scan_table(org, dims)
+        yield table
 
 
 def _group_read_slot(org: str) -> AbstractAsyncContextManager[None]:

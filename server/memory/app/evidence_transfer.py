@@ -47,6 +47,7 @@ from server.core.naming import is_shadow, named, shadow_name_sql
 from server.embedding.documents import document_vectors
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.llm.embedding_route import Stored
 from server.memory.api.models_evidence_transfer import (
     EvidenceChunk,
     EvidenceDigest,
@@ -126,9 +127,9 @@ def _text(v: Any) -> str:
     return str(v)
 
 
-async def _embed_all(embedder: Any, texts: list[str]) -> list[list[float]]:
-    """One validated document vector for each imported text."""
-    return await document_vectors(embedder, texts, path="memory")
+async def _embed_all(embedder: Any, texts: list[str], stored: Stored) -> list[list[float]]:
+    """One validated document vector for each imported text, stored where `stored` names."""
+    return await document_vectors(embedder, texts, path="memory", stored=stored)
 
 
 def _iso(v: Any) -> str:
@@ -796,9 +797,11 @@ async def _write_chunks(
     holds = [(c, held) for c, _, held in kept]
     if len(kept) < len(chunks):
         holds = await _held_by_either(holds)
+    # The chunks are stored where `label` puts them, under its removals.
+    stored = Stored(input.org, labels.store_namespace(input.namespace, label), label.reach_removed)
     embedded = await embed_plain(
         [c.content for c, _ in holds],
-        lambda texts: _embed_all(embedder, texts),
+        lambda texts: _embed_all(embedder, texts, stored),
         held=[held for _, held in holds],
     )
     without_vector = sum(1 for e in embedded if e.held)
@@ -907,7 +910,8 @@ async def handle_memory_import_evidence(
             out,
         )
         embedded = await embed_plain(
-            [row["summary_text"] for row in drows], lambda texts: _embed_all(embedder, texts)
+            [row["summary_text"] for row in drows],
+            lambda texts: _embed_all(embedder, texts, Stored(input.org, input.namespace)),
         )
         embedded_rows: list[dict[str, Any]] = []
         for row, e in zip(drows, embedded, strict=True):

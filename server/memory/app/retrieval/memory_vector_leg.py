@@ -155,7 +155,6 @@ from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.search_sql import (
     CHUNKS,
     EMBEDDINGS,
-    fact_table,
     hard_tag_filter,
     identity_bounds,
     label_of,
@@ -554,7 +553,7 @@ async def _shadow_heads(
     read whole), so its rows are about those the label condition admits, and a share of
     the filters is of them, not of every head of the shadow. None for a count that passed
     its time limit. Raises `CountFailed` when one failed."""
-    label = names_sql(q, {}, table=fact_table(q))
+    label = names_sql(q, {}, table=EMBEDDINGS)
     terms = [label, *filters]
     of = (q.org, q.namespace, f"{SHADOW_SCOPE}:{q.scope}", q.embedding_model)
     readable, kept = await gather_or_cancel(
@@ -567,7 +566,7 @@ async def _shadow_heads(
 def _narrowing(q: SearchQuery, where: Sequence[str]) -> Narrowing:
     """The terms of `where` that a count weighs: the request's filters, and apart from
     them the namespace term when it leaves rows of the namespace out."""
-    names = names_sql(q, {}, table=fact_table(q))
+    names = names_sql(q, {}, table=EMBEDDINGS)
     held = _HELD | _CLOCK | {names}
     removals = names if label_of(q).narrows and names in where else None
     return Narrowing([w for w in where if w not in held], removals)
