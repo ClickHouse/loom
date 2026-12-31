@@ -1829,20 +1829,26 @@ links read run uncounted holds nothing back.
 
 The marks read `knowledge.get` starts beside its row's read checks the decisions that the
 parse record at the address names, and reads them, before the read knows whether the row
-at the address is the one it serves. Until then it keeps four things off the request
+at the address is the one it serves. Until then it keeps five things off the request
 (`document_reads._marks_apart`): a check of such a decision that could not verify
 (`fail_closed.noting_unverified` with `apart`), a `degraded` entry such as a failed
-decision read, a platform grant's admission (`request_work.platform_access_held`) and an
-audience cut (`reach.withheld_held`). They are noted once the answer serves the row at
-the address. They are dropped when it serves a shadow's document or a mirror's copy,
+decision read, a platform grant's admission (`request_work.platform_access_held`), an
+audience cut (`reach.withheld_held`) and the mark of a read of a mirror that the item
+checks of a decision namespace's label scope make (`request_work.mirror_marks_held`),
+which reads as made inside the read alone. They are noted once the answer serves the row
+at the address. They are dropped when it serves a shadow's document or a mirror's copy,
 which a marks read of its own judges, or no document. The read builds its label scopes,
 gate checks and item loads in memos of its own (`context.request_memos_apart`), since a
-build notes an unverified check or an audience cut only once: a later read of the request
-builds again what it takes, and notes it. So the ledger row's status, the answer's
-`degraded`, the `namespace.platform_access` audit rows and the `loom.read.audience` tick
-are the same with and without a hidden document at the address. The read's statements
-still count in the request, whose figures are held back as above, it still records its
-spans, and a grant read that fails inside it still logs its warning.
+build notes an unverified check only when it runs, and one inside the read keeps its
+audience cuts off the scope (`reach.withheld_held`): a later read of the request builds
+again what it takes, and notes it. It reads login handles in a copy of the request's
+(`reach.login_handles_apart`), so a read of one that fails inside it, which the request
+would keep, fails no later read. So the ledger row's status and whether it is written as
+a marked call's, the answer's `degraded`, the `namespace.platform_access` audit rows,
+the `loom.read.audience` tick and an MCP batch entry's answer are the same with and
+without a hidden document at the address. The read's statements still count in the
+request, whose figures are held back as above, it still records its spans, and a grant
+read that fails inside it still logs its warning.
 
 Under a native withhold, the check of an address against it (`copy_freshness.kept`, which
 `served`, `hidden` and `kept_at` call) first reads the tags of every row at its addresses

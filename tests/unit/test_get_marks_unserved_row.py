@@ -3,14 +3,16 @@ knows that the row there is the one it serves: the marks read takes the parse re
 open marks at the address whatever label columns the document carries. What that read
 notes on the request reaches it only once the row at the address is served: a check that
 could not verify, its `degraded` entries, the namespaces a platform grant admitted the
-caller on and the namespaces the request's audience cut. So a document there that the
-caller is not served, whose record names a decision in a namespace whose grant cannot be
-read, a platform grant admits or the audience cuts, or whose decision read fails, leaves
-the ledger status, the audit rows, the audience cuts and the answer as an address that
-holds no such document does. The row the answer serves is judged by its own marks read,
-so a check of its decisions that could not verify still marks the request. The read of
-the address builds its label scopes in memos of its own, so a scope that read built is
-built again, and marked, for the served row's read."""
+caller on, the namespaces the request's audience cut and the mark of a read of a mirror.
+So a document there that the caller is not served, whose record names a decision in a
+namespace whose grant cannot be read, a platform grant admits, the audience cuts or whose
+check reads a mirror, or whose decision read fails, leaves the ledger status, the audit
+rows, the audience cuts, the mirror mark and the answer as an address that holds no such
+document does. The row the answer serves is judged by its own marks read, so a check of
+its decisions that could not verify still marks the request. The read of the address
+builds its label scopes in memos of its own and reads login handles in a copy of the
+request's, so a scope it built is built again, and marked, for the served row's read, and
+a login handle whose read failed in it is read again."""
 
 from __future__ import annotations
 
@@ -22,7 +24,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.auth import authz, fail_closed, namespace_labels, reach
+from server.auth import aliases, authz, fail_closed, namespace_labels, reach
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import label_scope, naming, request_work
@@ -52,21 +54,24 @@ _READER = AuthInfo(
 MARKS_UNREAD = "knowledge.get: marks_unread (ConnectionError)"
 # What goes wrong, or is noted, in the marks read of the address: the vault's grant read
 # fails, a platform grant admits the caller on the vault, the request's audience cuts it,
-# the decision read fails, the read of the address's open marks fails, or a gate check
-# the build of the vault's label scope makes cannot verify.
-Failing = Literal["grant", "platform", "audience", "decisions", "marks", "scope"]
+# the decision read fails, the read of the address's open marks fails, a gate check the
+# build of the vault's label scope makes cannot verify, the vault's check reads a mirror,
+# or the vault's check reads the caller's login handle while the directory cannot be read.
+Failing = Literal["grant", "platform", "audience", "decisions", "marks", "scope", "mirror", "login"]
 
 
 class _Seen(NamedTuple):
     """What a get left: its answer, whether the request was marked answered unverified,
     its `degraded` entries, the (org, namespace) pairs a platform grant admitted the caller
-    on and the namespaces the request's audience cut."""
+    on, the namespaces the request's audience cut and whether it was marked as one that
+    read a mirror."""
 
     out: KnowledgeGetOutput
     unverified: bool
     notes: list[str]
     admitted: list[tuple[str, str]]
     withheld: list[str]
+    mirrored: bool
 
 
 def _row(namespace: str) -> documents.DocumentRow:
@@ -98,8 +103,9 @@ def _record() -> dict[str, Any]:
     }
 
 
-def _install(monkeypatch: pytest.MonkeyPatch, failing: Failing) -> None:
-    """The vault's check and the decision and marks reads as `failing` has them."""
+def _install(monkeypatch: pytest.MonkeyPatch, failing: Failing, up: asyncio.Event) -> None:
+    """The vault's check and the decision and marks reads as `failing` has them; the
+    directory answers a login handle once `up` is set."""
 
     async def grant(_org: str, namespace: str, _role: Role = Role.VIEWER) -> bool | None:
         if namespace != VAULT or failing == "scope":
@@ -110,7 +116,21 @@ def _install(monkeypatch: pytest.MonkeyPatch, failing: Failing) -> None:
         if failing == "audience":
             reach.note_withheld(VAULT, "audience")
             return False
+        if failing == "mirror":
+            request_work.mark_mirrored()  # its item checks read a mirror
+            return True
+        if failing == "login":
+            try:
+                await reach.login_handle(ORG, "alice")
+            except ConnectionError:
+                return None
+            return True
         return None  # the grant read failed
+
+    async def canonical_subject(_org: str, subject: str) -> str:
+        if not up.is_set():
+            raise ConnectionError("cut off")
+        return subject
 
     async def open_reads(_org: str, docs: Any) -> dict[Any, Any]:
         if failing == "marks" and KEY in docs:
@@ -136,6 +156,7 @@ def _install(monkeypatch: pytest.MonkeyPatch, failing: Failing) -> None:
         return True
 
     monkeypatch.setattr(authz, "row_reach", grant)
+    monkeypatch.setattr(aliases, "canonical_subject", canonical_subject)
     monkeypatch.setattr(marks_read.document_marks, "open_reads", open_reads)
     monkeypatch.setattr(decision_targets.records, "decision_rows_in_scope", rows_in_scope)
     # The request's label scopes, memoized for its caller (`namespace_labels.request_scope`),
@@ -170,7 +191,8 @@ async def _get(
     read of the address (`_install`); `shadow_recorded`, the shadow's document at the
     same address has a live parse record that names `DECISION` too. The row's read waits
     for the marks read of the address to end, so the reads it starts have run whatever the
-    answer serves. A caller is bound for `scope`, so the request's memos are live."""
+    answer serves, and the directory answers once it ended. A caller is bound for `scope`,
+    so the request's memos are live."""
     ended = asyncio.Event()
     real = marks_read.marks_for
 
@@ -191,7 +213,7 @@ async def _get(
             found[(SHADOW, URI)] = _record()
         return found
 
-    _install(monkeypatch, failing)
+    _install(monkeypatch, failing, ended)
     monkeypatch.setattr(marks_read, "marks_for", marks_for)
     monkeypatch.setattr(document_reads, "_ordinary_get_row", own_row)
     monkeypatch.setattr(marks_read.document_parses, "section_index", section_index)
@@ -218,6 +240,7 @@ async def _get(
         degradations.current(),
         sorted(bag.platform_access),
         withheld,
+        bag.mirror_marked,
     )
 
 
@@ -226,11 +249,11 @@ def _answer(out: KnowledgeGetOutput) -> tuple[object, ...]:
 
 
 def _left(seen: _Seen) -> tuple[object, ...]:
-    return (seen.unverified, seen.notes, seen.admitted, seen.withheld)
+    return (seen.unverified, seen.notes, seen.admitted, seen.withheld, seen.mirrored)
 
 
 @pytest.mark.parametrize(
-    "failing", ["grant", "platform", "audience", "decisions", "marks", "scope"]
+    "failing", ["grant", "platform", "audience", "decisions", "marks", "scope", "mirror", "login"]
 )
 @pytest.mark.parametrize("served", [_row(SHADOW), None], ids=["shadow_served", "none_served"])
 async def test_a_record_at_an_address_whose_row_is_not_served_marks_nothing(
@@ -238,14 +261,15 @@ async def test_a_record_at_an_address_whose_row_is_not_served_marks_nothing(
 ) -> None:
     """Fails while the marks read started beside the row's read leaves on the request,
     for the decision a record at the address names, an unverified mark, a
-    `decisions_unread` entry, a platform grant's admission or an audience cut, though the
-    answer serves the shadow's document or none: the ledger row's status, the answer's
-    `degraded`, a `namespace.platform_access` audit row or the `loom.read.audience` tick
-    would then tell a hidden document at the address from none. A failed read of the
-    address's own marks is noted for neither."""
+    `decisions_unread` entry, a platform grant's admission, an audience cut or the mark of
+    a read of a mirror, though the answer serves the shadow's document or none: the ledger
+    row's status, the answer's `degraded`, a `namespace.platform_access` audit row, the
+    `loom.read.audience` tick, or the marked answer's ledger row and its refusal inside an
+    MCP batch, would then tell a hidden document at the address from none. A failed read
+    of the address's own marks is noted for neither."""
     hidden = await _get(monkeypatch, recorded=True, served=served, failing=failing)
     empty = await _get(monkeypatch, recorded=False, served=served, failing=failing)
-    assert _left(hidden) == _left(empty) == (False, [], [], [])
+    assert _left(hidden) == _left(empty) == (False, [], [], [], False)
     assert _answer(hidden.out) == _answer(empty.out)
     assert hidden.out.found is (served is not None)
 
@@ -253,12 +277,14 @@ async def test_a_record_at_an_address_whose_row_is_not_served_marks_nothing(
 @pytest.mark.parametrize(
     ("failing", "left"),
     [
-        ("grant", (True, [], [], [])),
-        ("platform", (False, [], [(ORG, VAULT)], [])),
-        ("audience", (False, [], [], [VAULT])),
-        ("decisions", (False, [UNREAD], [], [])),
-        ("marks", (False, [MARKS_UNREAD], [], [])),
-        ("scope", (True, [], [], [])),
+        ("grant", (True, [], [], [], False)),
+        ("platform", (False, [], [(ORG, VAULT)], [], False)),
+        ("audience", (False, [], [], [VAULT], False)),
+        ("decisions", (False, [UNREAD], [], [], False)),
+        ("marks", (False, [MARKS_UNREAD], [], [], False)),
+        ("scope", (True, [], [], [], False)),
+        ("mirror", (False, [], [], [], True)),
+        ("login", (True, [], [], [], False)),
     ],
 )
 async def test_the_served_row_s_marks_read_notes_what_it_noted(
@@ -267,9 +293,10 @@ async def test_the_served_row_s_marks_read_notes_what_it_noted(
     """The row at the address is the one served: what its marks read noted reaches the
     request. A check of the decision its record names that could not verify marks the
     request, as it fails closed, and so does a gate check of the build of its label scope
-    that could not verify; a platform grant's admission is kept for its audit row; an
-    audience cut is kept for the `loom.read.audience` tick; a failed decision read and a
-    failed read of the marks are noted in `degraded`."""
+    that could not verify, and so does a check whose read of the login handle failed; a
+    platform grant's admission is kept for its audit row; an audience cut is kept for the
+    `loom.read.audience` tick; a read of a mirror marks the request; a failed decision read
+    and a failed read of the marks are noted in `degraded`."""
     seen = await _get(monkeypatch, recorded=True, served=_row(NS), failing=failing)
     assert _left(seen) == left
     if failing == "grant":
@@ -278,20 +305,41 @@ async def test_the_served_row_s_marks_read_notes_what_it_noted(
         ]
 
 
-async def test_a_label_scope_the_unserved_row_s_read_built_is_built_again_for_the_served_row(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("failing", "unverified"), [("scope", True), ("login", False)], ids=["scope", "login"]
+)
+async def test_what_the_unserved_row_s_read_learned_is_learned_again_for_the_served_row(
+    monkeypatch: pytest.MonkeyPatch, failing: Failing, unverified: bool
 ) -> None:
-    """Fails while the marks read of the address builds into the request's memos: the
-    shadow's document is served and its record names the decision a hidden document at the
-    address names too. The vault's label scope, whose build's gate check cannot verify,
-    would be built first by the read of the address, whose mark is dropped, and the
-    shadow's own marks read would take it from the memo and mark nothing, where with no
-    document at the address it builds the scope and marks the request."""
+    """Fails while the marks read of the address builds into the request's memos or reads
+    the request's login handles: the shadow's document is served and its record names the
+    decision a hidden document at the address names too. `scope`: the vault's label scope,
+    whose build's gate check cannot verify, would be built first by the read of the
+    address, whose mark is dropped, and the shadow's own marks read would take it from the
+    memo and mark nothing, where with no document at the address it builds the scope and
+    marks the request. `login`: the read of the address would read the caller's login
+    handle while the directory cannot be read, and the shadow's own marks read would take
+    that failure and mark the request, where with no document at the address it reads the
+    handle once the directory answers."""
     hidden = await _get(
-        monkeypatch, recorded=True, served=_row(SHADOW), failing="scope", shadow_recorded=True
+        monkeypatch, recorded=True, served=_row(SHADOW), failing=failing, shadow_recorded=True
     )
     empty = await _get(
-        monkeypatch, recorded=False, served=_row(SHADOW), failing="scope", shadow_recorded=True
+        monkeypatch, recorded=False, served=_row(SHADOW), failing=failing, shadow_recorded=True
     )
-    assert _left(hidden) == _left(empty) == (True, [], [], [])
+    assert _left(hidden) == _left(empty) == (unverified, [], [], [], False)
     assert _answer(hidden.out) == _answer(empty.out)
+
+
+async def test_a_held_mirror_mark_reads_as_made_inside_its_block_alone() -> None:
+    """A read inside `mirror_marks_held` that reads a mirror turns private on it as it
+    would unheld (`mirror_marked`), and the request is marked only once the block's record
+    is given back."""
+    bag = request_work.begin()
+    with request_work.mirror_marks_held() as held:
+        assert request_work.mark_mirrored()
+        assert request_work.mirror_marked() and held.marked
+    assert not request_work.mirror_marked() and not bag.mirror_marked
+    with request_work.mirror_marks_held() as again, request_work.mirror_marks_unnoted():
+        request_work.mark_mirrored()
+    assert not again.marked and not bag.mirror_marked

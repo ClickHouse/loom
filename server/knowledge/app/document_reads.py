@@ -1337,7 +1337,8 @@ async def _current_answer(
     back by the target's scope and the org before any of them starts
     (`documents.judged_scope`). Until the row at the address is the one served, the marks
     read keeps its unverified checks, its `degraded` entries, its platform grants'
-    admissions and its audience cuts off the request (`_marks_apart`)."""
+    admissions, its audience cuts and its mark of a read of a mirror off the request
+    (`_marks_apart`)."""
     from server.knowledge.app import source_access
     from server.knowledge.store import documents as documents_repo
 
@@ -2033,13 +2034,15 @@ class _MarksApart:
     notes: list[degradations.Entry]  # its `degraded` entries
     admissions: set[tuple[str, str]]  # the (org, namespace) pairs a platform grant admitted
     cuts: dict[str, WithheldReason]  # the namespaces the request's audience cut
+    mirrored: bool  # it read a mirror
 
     def note(self) -> None:
         """Give the request what the read kept off it: its `degraded` entries, the mark of
         a check that could not verify (`fail_closed.note_answered_unverified`), the platform
         grants' admissions for the `namespace.platform_access` audit rows
-        (`request_work.note_platform_access`) and the audience's cuts, which decide the
-        request's `loom.read.audience` tick (`reach.note_withheld`)."""
+        (`request_work.note_platform_access`), the audience's cuts, which decide the
+        request's `loom.read.audience` tick (`reach.note_withheld`), and the mark of a read
+        of a mirror (`request_work.mark_mirrored`)."""
         degradations.restore(self.notes)
         if self.unverified:
             fail_closed.note_answered_unverified()
@@ -2047,6 +2050,8 @@ class _MarksApart:
             request_work.note_platform_access(*pair)
         for name, reason in sorted(self.cuts.items()):
             reach.note_withheld(name, reason)
+        if self.mirrored:
+            request_work.mark_mirrored()
 
 
 async def _marks_apart(org: str, stored: tuple[str, str]) -> _MarksApart:
@@ -2058,19 +2063,25 @@ async def _marks_apart(org: str, stored: tuple[str, str]) -> _MarksApart:
     and an answer that serves another row, or none, drops it: a check that could not verify
     (`fail_closed.noting_unverified` apart), a `degraded` entry, `marks_unread` included
     (`degradations.scoped`), a platform grant's admission
-    (`request_work.platform_access_held`) and an audience cut (`reach.withheld_held`). It
+    (`request_work.platform_access_held`), an audience cut (`reach.withheld_held`) and the
+    mark of a read of a mirror its item checks make (`request_work.mirror_marks_held`). It
     builds its label scopes, gate checks and item loads in memos of its own
-    (`context.request_memos_apart`): a build notes those once, so a later read of the
-    request that took one it built would note nothing. Its statements count in the
-    request, as the answer's own reads do."""
+    (`context.request_memos_apart`): a build notes an unverified check only when it runs,
+    and one inside the read keeps its audience cuts off the scope, so a later read of the
+    request that took a scope it built would note neither. It reads login handles in a
+    copy of the request's (`reach.login_handles_apart`), so a read of one that fails in it
+    fails no later read of the request. Its statements count in the request, as the
+    answer's own reads do."""
     with (
         request_memos_apart(),
+        reach.login_handles_apart(),
         degradations.scoped() as notes,
         request_work.platform_access_held() as admissions,
         reach.withheld_held() as cuts,
+        request_work.mirror_marks_held() as mirrors,
     ):
         page, unverified = await fail_closed.noting_unverified(_read_marks(org, stored), apart=True)
-    return _MarksApart(page, unverified, notes, admissions, cuts)
+    return _MarksApart(page, unverified, notes, admissions, cuts, mirrors.marked)
 
 
 async def _page_marks(
