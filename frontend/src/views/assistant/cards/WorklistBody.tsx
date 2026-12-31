@@ -76,10 +76,12 @@ import { useCardSection } from "./section";
  * memory row names its key, its writer and its steward, and says how often its key was
  * served and how the runs it was served to were graded; an entry, which is not a memory
  * row, names its label, its state and since when it waits. Every number is a field of the
- * answer, but for the scan of the suggestions' list read (below), named where List all
- * lists none of a count above it: the card adds and subtracts none, compares only the
- * suggestions' count and the limit of its own List all with the number of that kind's
- * rows, and that count with the scan, and shows a null as words, never 0.
+ * answer but three: the rows the card shows of a kind and those it holds back, which it
+ * counts, the scan of the suggestions' list read (below), named where List all lists none
+ * of a count above it, and the most orphaned decisions a purge takes, named where their
+ * count is capped. The card compares only the suggestions' count and the limit of its own
+ * List all with the number of that kind's rows, and that count with the scan, and shows a
+ * null as words, never 0.
  * Neither carries a value. A conflict, a fact whose evidence changed or a stale
  * verification opens in the memory drawer under the writer's identity; a proposal, a
  * review and a disputed definition open their address in the Review queue, a report opens
@@ -1057,10 +1059,10 @@ export function KindSection({
   //   may show none, and one the caller may be shown can wait past them. The kind says so
   //   and links to the tab, which reads on. The cut line would name rows to settle.
   // - Any other answer with more counted is cut: settling its rows lists the rest.
-  const listedAll = !!spec?.unlisted && all !== null;
+  const suggestionsListed = !!spec?.unlisted && all !== null;
   const scannedWhole = k.total <= SUGGESTIONS_SCAN;
-  const shortWithinScan = listedAll && rows.length < WORKLIST_MAX_LIMIT && scannedWhole;
-  const noRowAboveScan = listedAll && rows.length === 0 && !scannedWhole;
+  const shortWithinScan = suggestionsListed && rows.length < WORKLIST_MAX_LIMIT && scannedWhole;
+  const noRowAboveScan = suggestionsListed && rows.length === 0 && !scannedWhole;
   // Every row a read shows the caller is listed: what else the count holds.
   const countLine =
     spec?.unlisted && (!k.truncated || shortWithinScan) && k.total > rows.length ? countIncludes(spec.unlisted) : null;
