@@ -1923,7 +1923,7 @@ async def test_reconcile_resolves_the_names_its_heal_backfill_and_tombstones_cha
             ]
         return HealResult(files=len(paths), attempted=len(paths))
 
-    async def tombstone(repo_, org, ns, *, path, embedding_model):
+    async def tombstone(repo_, org, ns, *, path, embedding_model, file_tombstones=None):
         repo_.symbols.pop(path, None)
         return _file(path, removed=["gone_fn"], ids=["idG"])
 

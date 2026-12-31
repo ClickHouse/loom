@@ -1172,18 +1172,6 @@ async def _run_until_done(waits: _Waits, clock: ManualClock, due: tuple[int, byt
 _HELD = [bytes([n]) for n in range(8)]
 
 
-async def test_a_namespace_whose_held_waits_outlast_a_pass_leaves_the_next_to_be_reached(
-    waits: _Waits, slow: ManualClock
-) -> None:
-    """Fails when every pass starts at the same namespace: the team's eight waits, which a
-    hold still names, take all the page reads a pass has time for, and the lab's wait, whose
-    hold was let go, is never run."""
-    waits.rows = {11: [_wait(1, k) for k in _HELD], 21: [_wait(2, b"Z")]}
-    waits.named = set(_HELD)
-    await _run_until_done(waits, slow, (21, b"Z"))
-    assert waits.erased == [(21, [b"Z"])]
-
-
 async def test_a_holds_waits_that_outlast_a_pass_leave_the_waits_after_them_to_be_reached(
     waits: _Waits, slow: ManualClock
 ) -> None:
@@ -1194,19 +1182,6 @@ async def test_a_holds_waits_that_outlast_a_pass_leave_the_waits_after_them_to_b
     waits.named = set(_HELD)
     await _run_until_done(waits, slow, (11, b"Z"))
     assert waits.erased == [(11, [b"Z"])]
-
-
-async def test_a_shard_whose_held_waits_outlast_a_pass_leaves_the_next_to_be_reached(
-    waits: _Waits, slow: ManualClock
-) -> None:
-    """Fails when every pass starts at the same shard: the eight waits on shard 0, which a
-    hold still names, take all the page reads a pass has time for, and the wait on shard 1,
-    whose hold was let go, is never run."""
-    waits.rows = {11: [_wait(1, k) for k in _HELD], 21: [_wait(2, b"Z")]}
-    waits.shards = {21: 1}
-    waits.named = set(_HELD)
-    await _run_until_done(waits, slow, (21, b"Z"))
-    assert waits.erased == [(21, [b"Z"])]
 
 
 def _drawing(script: Sequence[int]) -> Callable[[int], int]:
@@ -1347,6 +1322,26 @@ async def test_a_walk_cut_over_waits_another_shard_owns_keeps_the_mark_of_its_ow
     assert waits.seen == ([kept, moved[0]] if own else moved[1:4])
     assert waits.erased == ([(11, [kept])] if own else [])
     assert (result.waits, result.left) == (int(own), own)
+
+
+async def test_a_namespace_its_shards_share_ran_out_before_marks_the_pass_behind(
+    waits: _Waits, slow: ManualClock, fakes: _Fakes
+) -> None:
+    """Fails when a namespace whose turn comes after its shard's share ran out leaves the
+    pass unmarked, though its waits may be ones a pass can run at once, or when it is walked
+    past that share. The team's page read outlasts the share of shard 0, so the lab's wait
+    there, which no hold names, is not read; the pass goes on to shard 1 in its own time,
+    and no walk marks it: the waits read are ones a hold names."""
+    fakes.entries = [LAB, TEAM, YARD]
+    waits.rows = {11: [_wait(1, b"A")], 21: [_wait(2, b"C")], 31: [_wait(1, b"E")]}
+    waits.shards = {31: 1}
+    waits.named = {b"A", b"E"}
+    waits.draw = lambda n: 0  # the key order: shard 0 first, and the team before the lab
+    result = content_holds.Released()
+    # The time of a page read and a half: shard 0 has half of it, less than a read.
+    await ce.finish_waits(result, slow.t + 1.5)
+    assert waits.seen == [b"A", b"E"] and waits.erased == []
+    assert (result.waits, result.left) == (0, True)
 
 
 async def test_a_namespace_with_more_waits_than_a_page_is_walked_round_from_the_one_drawn(
