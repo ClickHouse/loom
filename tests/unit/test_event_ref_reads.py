@@ -21,9 +21,12 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.code.app import memory_links
 from server.code.app.event_coverage import event_coverage
+from server.code.domain.event_coverage import OutOfDateGap, coverage_for
 from server.code.domain.index import repos
 from server.code.domain.index.remote import repo_tag
 from server.code.domain.index.repos import set_registry_repos
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_admin import MemoryHealthInput
 from server.memory.app import event_ref_reads as reads
@@ -218,7 +221,7 @@ class Refs:
         rows = await self.refs_for_memories(org, keys)
         return [r for r in rows if r["cue"] and not r["code_namespace"].startswith("repo:")]
 
-    async def code_namespaces_of(self, org: str, ns: str, *, limit: int) -> list[str]:
+    async def code_namespaces_of(self, org: str, ns: str, *, scope: Any, limit: int) -> list[str]:
         return self.named[:limit]
 
     async def heads_by_identity(
@@ -571,6 +574,122 @@ async def test_marked_head_keys() -> None:
     assert tuple(row) == MARKED_HEAD_KEYS
     assert set(row) == set(marked_head())
     assert row["mid"] == mid and "memory_id" not in row
+
+
+# --- refs of memories the caller's labels hide ---------------------------------------------
+
+# A removal the caller does not hold: the head that carries it is hidden from the caller.
+LAPSED = "team#0:everyone"
+# By memory id, the hidden memory's refs sort before the others'.
+HIDDEN = ("00000000-0000-0000-0000-0000000000a1", "project/status/hidden")
+SHOWN = ("00000000-0000-0000-0000-0000000000a2", "project/status/shown")
+SHOWN_TOO = ("00000000-0000-0000-0000-0000000000a3", "project/status/shown-too")
+
+
+def _labelled_world(
+    monkeypatch: pytest.MonkeyPatch, refs: list[tuple[tuple[str, str], str, str]], *, holds: bool
+) -> None:
+    """Namespace `personal` on clickhouse-local: the memory `HIDDEN`, whose head carries
+    `LAPSED`, the memories `SHOWN` and `SHOWN_TOO`, and `refs`, each (memory, code
+    namespace, ref) cued with wording a read honours; the caller holds `LAPSED` when
+    `holds`, so reads every one."""
+    setup = [clickhouse_local.ddl("memory"), clickhouse_local.ddl("memory_event_refs")]
+    for (mid, key), removed in ((HIDDEN, [LAPSED]), (SHOWN, []), (SHOWN_TOO, [])):
+        setup.append(
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+            "memory_id, value, status, reach_removed, version) VALUES ('o', 'personal', 'a', "
+            f"'-', '-', '{key}', '{mid}', '\"t\"', 'active', {removed!r}, 1)"
+        )
+    for (mid, key), cns, ref in refs:
+        setup.append(
+            "INSERT INTO loom.memory_event_refs (org, namespace, memory_id, code_namespace, "
+            "ref, agent, user_id, session_id, memory_key, cue, cue_version, inputs_hash, "
+            f"written_at, version) VALUES ('o', 'personal', '{mid}', '{cns}', '{ref}', 'a', "
+            f"'-', '-', '{key}', 'in_progress', 1, 'h', '2026-12-01 09:00:00', 1)"
+        )
+    ch = clickhouse_local.LocalCH(*setup)
+    monkeypatch.setattr(store, "_default_client", lambda: ch)
+    monkeypatch.setattr(link_store, "_default_client", lambda: ch)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={} if holds else {"personal": (LAPSED,)})
+
+    label_scope.install(load)
+
+
+@local_clickhouse
+@pytest.mark.asyncio
+@pytest.mark.parametrize("holds", [False, True], ids=["hidden", "held"])
+async def test_the_gap_line_does_not_depend_on_a_memory_the_labels_hide(
+    monkeypatch: pytest.MonkeyPatch, holds: bool
+) -> None:
+    """Fails when the startup slot's gap check counts a ref of a memory the caller's
+    labels hide. The one memory that names a widgets PR carries a removal the caller does
+    not hold: the gap line is left out, as where that memory names no PR. A caller who
+    holds the removal reads the memory, and is shown the gap."""
+    cov = coverage_for(None, "pr_history_off", tag=WIDGETS_TAG)
+
+    async def gap(refs: list[tuple[tuple[str, str], str, str]]) -> OutOfDateGap | None:
+        _labelled_world(monkeypatch, refs, holds=holds)
+        return await reads._slot_gap("o", "personal", cov, ["code-widgets"])
+
+    named, unnamed = await gap([(HIDDEN, "code-widgets", "1")]), await gap([])
+    assert unnamed is None
+    assert (named is not None) is holds
+    if holds:
+        assert named is not None and named.cause == "PR history is off"
+
+
+@local_clickhouse
+@pytest.mark.asyncio
+@pytest.mark.parametrize("holds", [False, True], ids=["hidden", "held"])
+async def test_the_ref_bound_counts_no_ref_of_a_memory_the_labels_hide(
+    monkeypatch: pytest.MonkeyPatch, holds: bool
+) -> None:
+    """Fails when the namespace's ref read counts a ref of a memory the caller's labels
+    hide toward its bound: `more` (memory.health's lower bound, the instruction check's
+    refusal) would turn on, and the memories the caller reads would be crowded out, by a
+    memory hidden from the caller. With a bound of two refs and one ref the caller
+    reads, `more` is off whether the hidden memory names a PR or not; a caller who holds
+    the removal reads both refs and fills the bound. Two refs the caller reads fill it
+    whether or not the hidden memory, whose ref sorts first, names a PR: a read that left
+    that ref out after its limit would hold one ref and turn `more` off."""
+    monkeypatch.setattr(reads, "_NAMESPACE_REFS", 2)
+    _grants(monkeypatch, {})
+    Mirror(monkeypatch)  # no item is mirrored: nothing marks, so no head is read
+
+    async def more(refs: list[tuple[tuple[str, str], str, str]]) -> bool:
+        _labelled_world(monkeypatch, refs, holds=holds)
+        marked, more = await reads.marked_memories("o", "personal")
+        assert marked == []
+        return more
+
+    shown = [(SHOWN, "code-widgets", "2")]
+    assert await more(shown) is False
+    assert await more([(HIDDEN, "code-widgets", "1"), *shown]) is holds
+    both = [*shown, (SHOWN_TOO, "code-widgets", "3")]
+    assert await more(both) is True
+    assert await more([(HIDDEN, "code-widgets", "1"), *both]) is True
+
+
+@local_clickhouse
+@pytest.mark.asyncio
+@pytest.mark.parametrize("holds", [False, True], ids=["hidden", "held"])
+async def test_the_coverage_list_names_no_repository_only_a_hidden_memory_names(
+    monkeypatch: pytest.MonkeyPatch, holds: bool
+) -> None:
+    """Fails when `memory.health`'s coverage list, and the skip cause `namespace.validate`
+    reads from it, take a repository from a ref of a memory the caller's labels hide: the
+    gears repository is named only by such a memory, and is listed only for a caller who
+    holds its removal."""
+    _grants(monkeypatch, {})
+    _labelled_world(
+        monkeypatch,
+        [(HIDDEN, "code-gears", "1"), (SHOWN, "code-widgets", "2")],
+        holds=holds,
+    )
+    tags = {tag for tag, _ in await reads._coverage_tags("o", "personal")}
+    assert tags == ({WIDGETS_TAG, GEARS_TAG} if holds else {WIDGETS_TAG})
 
 
 # --- memory.get --------------------------------------------------------------------------

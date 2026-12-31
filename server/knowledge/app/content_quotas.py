@@ -11,8 +11,11 @@ its other namespaces; its stored bytes at each shard's newest metered hour; and 
 its writers wrote in the current hour. A process reads an org's usage once every
 `content_quota_read_seconds`, in a task of its own that the writer's bucket start waits for
 and a batch only starts, so no batch sends a statement for it, and an org can pass a limit
-by what other processes write in that time. A read that fails is tried again after
-`content_quota_retry_seconds`, twice that after the next failure, up to the read interval.
+by what other processes write in that time. The read counts under the org's key in the
+pools' tenant reserve and sends no quota key, as a writer's batch sends none: a content
+shard meters a select with one as that org's search CPU. A read that fails is tried again
+after `content_quota_retry_seconds`, twice that after the next failure, up to the read
+interval.
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 
-from server.core import background, content_directory, org_quota
+from server.core import background, ch, content_directory, org_quota, tenant_pool
 from server.core.ttl_cache import TtlCache
 from server.knowledge.domain import content_metering as cm
 from server.knowledge.domain.content_batch import Entry, Refusal, StoredHead
@@ -96,6 +99,8 @@ async def read(org: str, hour: datetime) -> cm.Usage:
 
 
 async def _refresh(org: str, state: _Org) -> None:
+    ch.set_query_tag("content_quotas")
+    tenant_pool.set_key(org)
     hour = store.this_hour()
     try:
         usage = await read(org, hour)

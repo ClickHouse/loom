@@ -11,6 +11,7 @@ import pytest
 
 from server.memory import app as memory_app
 from server.memory.api.models_context import ContextPackInput
+from server.memory.api.models_crud import CodeLink
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
 from server.memory.app import context_pack, read_receipts
 from server.memory.app.context_pack import _PackState, _render_checked_pack
@@ -100,6 +101,8 @@ async def _memories(
     hits: list[_MemorySearchHit],
     *,
     tokens: int = 750,
+    overflow_pointers: bool = False,
+    snippet_chars: int | None = None,
     writers: dict[str, str] | None = None,
 ) -> _PackState:
     """The pack state after its `memories` section printed `hits`, the search's answer
@@ -133,6 +136,8 @@ async def _memories(
             agent="bot",
             query="active user",
             section_token_budgets={"memories": tokens},
+            overflow_pointers=overflow_pointers,
+            snippet_chars=snippet_chars,
         ),
         _DEFAULT_SECTION_TOKENS["task"],
     )
@@ -410,6 +415,75 @@ async def test_a_claim_that_is_also_a_hit_is_printed_once_with_the_lead(
     # A hit of another namespace under the claim's key is not the claim.
     leads, under = place_dispute_items([(A, _detail(_other(B))), ("", None)])
     assert leads == ["", ""] and [item.memory_key for item in under[0]] == [B]
+
+
+@pytest.mark.parametrize("state", ["suspected", "alternatives"])
+async def test_overflow_leaves_out_a_claim_whose_lead_alone_fits(
+    monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    detail = _detail(_other(B, applies_to={"team": "Sales Ops"}), state=state)
+    hits = [_hit(A, detail), _hit(B, text="Ninety days. " + "b" * 500)]
+    tight = await _memories(monkeypatch, hits, tokens=85, overflow_pointers=True)
+    section = tight.sections["memories"]
+    assert "[memory:n/definition/b" not in section
+    if state == "suspected":
+        assert DISPUTE_READ in section and DISPUTE_UNSHOWN in section
+    assert tight.item_receipts["memories"] == [Item(MEMORY, "n", A, 1)]
+
+
+async def test_a_dispute_lead_cannot_restore_a_claim_omitted_by_snippet_fitting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hits = [
+        _hit(A, _detail(_other(B), _other(C))),
+        _hit(B, text="b" * 500),
+        stamp_row_tags(_hit(C, text="c" * 500), ("constraint",)),
+    ]
+    tight = await _memories(
+        monkeypatch, hits, tokens=80, snippet_chars=1000, overflow_pointers=True
+    )
+    assert "[memory:n/definition/c" not in tight.sections["memories"]
+    assert tight.item_receipts["memories"] == [Item(MEMORY, "n", A, 1)]
+
+
+async def test_overflow_does_not_print_a_move_note_cut_by_snippet_fitting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    moved = _hit(C, text="Cbody. " + "c" * 500)
+    moved.code_moved = [
+        CodeLink(
+            code_namespace="n", state="moved", was_path="v1/" + "a" * 80, path="v2/" + "b" * 80
+        )
+    ]
+    hits = [
+        _hit(A, _detail(_other(B), _other(D))),
+        _hit(B, text="Bbody. " + "b" * 500),
+        _hit(D, text="Dbody. " + "d" * 500),
+        moved,
+    ]
+    tight = await _memories(
+        monkeypatch, hits, tokens=80, snippet_chars=1000, overflow_pointers=True
+    )
+    assert "[memory:n/definition/c" not in tight.sections["memories"]
+    assert tight.item_receipts["memories"] == [Item(MEMORY, "n", A, 1)]
+
+
+async def test_move_note_does_not_take_room_from_an_earlier_snippet(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = "active user churn rate for last month was 5%, while the annual rate was 11%."
+    moved = _hit(B, text="active user. " + "b" * 140)
+    moved.code_moved = [
+        CodeLink(code_namespace="n", state="moved", was_path="old.py", path="new.py")
+    ]
+    hits = [_hit(A, text=first), moved]
+    tight = await _memories(
+        monkeypatch, hits, tokens=80, snippet_chars=1000, overflow_pointers=True
+    )
+    section = tight.sections["memories"]
+    assert first in section
+    assert "(code moved: `old.py` is now `new.py`) active user." in section
+    assert len(tight.item_receipts["memories"]) == 2
 
 
 async def test_a_lead_is_measured_as_the_section_stores_it(

@@ -472,16 +472,16 @@ def _log_along(points: Sequence[tuple[float, float]], x: float) -> float:
 def probes(table: ProbeTable, *, lists: int, slice_count: int, share: float) -> int:
     """The lists a slice of `lists` lists probes when the scope holds `slice_count` slices
     and the caller reads a `share` of it: the table's probes for a lone slice read whole,
-    grown at its slope past its counts, times its factors for the share and the slices, at
-    least 1 and at most every list. A share of 0 takes the table's smallest. Worked in log
-    space and held to every list there, so no table the setting takes overflows."""
+    held at its first count's probes below that count and grown at its slope past its
+    last, times its factors for the share and the slices, at least 1 and at most every
+    list. A share of 0 takes the table's smallest. Worked in log space and held to every
+    list there, so no table the setting takes overflows."""
     at = math.log(lists)
-    (x0, y0), (x1, y1) = table.lists[0], table.lists[-1]
-    if lists < x0:
-        base = math.log(y0) + table.slope * (at - math.log(x0))
-    elif lists > x1:
-        base = math.log(y1) + table.slope * (at - math.log(x1))
+    last_lists, last_probes = table.lists[-1]
+    if lists > last_lists:
+        base = math.log(last_probes) + table.slope * (at - math.log(last_lists))
     else:
+        # `_log_along` holds the first count's probes below it, where none were measured.
         base = _log_along(table.lists, lists)
     smallest = table.shares[-1][0]
     by_share = _log_along(table.shares[::-1], min(1.0, max(share, smallest)))

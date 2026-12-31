@@ -18,7 +18,7 @@ To store a finished transcript, wire a
 ## Install the extension
 
 ```bash
-gemini extensions install https://github.com/ClickHouse/loom --ref v1.4.1
+gemini extensions install https://github.com/ClickHouse/loom --ref v1.5.0
 ```
 
 The command pins a release that contains the extension manifest (`gemini-extension.json`).
@@ -53,13 +53,14 @@ gemini mcp add --transport http loom "http://localhost:7777/mcp?toolset=coding&s
 Add `--header "Authorization: Bearer <JWT>"` for a team server.
 `loom install --client gemini` writes `httpUrl`, an `Authorization` header and an
 `X-Loom-Client: gemini` header into `~/.gemini/settings.json`
-([`loom install`](mcp-clients.md#wire-a-client-with-loom-install)). It requires a token.
+([`loom install`](mcp-clients.md#wire-a-client-with-loom-install)). It leaves the
+`Authorization` header out on a [local server without sign-in](mcp-clients.md#install-without-a-token).
 Gemini CLI is a coding client, so the URL includes `?toolset=coding&schema_profile=compact` unless you pass
 another `--toolset`. If that file contains comments, `loom install` writes nothing and
 prints the entry to add by hand.
 
-On a single-user server, prefer `gemini mcp add` without a header. The extension with an
-empty token still sends `Authorization: Bearer`. Open mode accepts that header and logs
+On a single-user server, prefer `gemini mcp add` without a header, or `loom install`. The
+extension with an empty token still sends `Authorization: Bearer`. Open mode accepts that header and logs
 a warning for each request. A team server answers 401.
 
 The extension and both commands connect without saying which repository you work in. To

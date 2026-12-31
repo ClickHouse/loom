@@ -38,6 +38,7 @@ from server.tracker.domain import contract as rc
 from server.tracker.domain.columns import INSTANCES
 from server.tracker.domain.scope import Audience, Reach
 from server.tracker.store.source import source_health
+from tests.unit.principals import acting_as, principal
 from tests.unit.test_tracker_source_add import KEY, ORG, PRIV, _add_input, _auth, _cfg
 from tests.unit.test_tracker_sources import _full_schema
 
@@ -174,6 +175,25 @@ async def test_an_admin_of_another_namespace_of_the_source_is_refused(_cfg) -> N
     finally:
         current_auth_var.reset(token)
     assert len(ch.inserted["loom.qa_sources"]) == rows
+
+
+async def test_a_refusal_names_an_operator_of_another_org_as_it_is_in_the_org(
+    _cfg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A platform admin of another org is `platform:<subject>` in ORG, in a refusal too,
+    never the member of ORG who shares its handle."""
+
+    async def _refuses(auth: Any, org: str, namespace: str, *, flagged: bool) -> bool:
+        return False
+
+    await handle_tracker_source_add(_add_input())
+    monkeypatch.setattr(h, "_admits", _refuses)
+    operator = principal("platform_admin", org="ops", namespaces=("*",), subject="bob")
+    with pytest.raises(AuthInsufficientError, match="'platform:bob'"):
+        await h._require_admin(operator, ORG, PRIVATE)
+    # `_authority` reads the request's token
+    with acting_as(operator), pytest.raises(AuthInsufficientError, match="'platform:bob'"):
+        await h._authority(ORG, SOURCE, "one")
 
 
 @pytest.mark.parametrize(

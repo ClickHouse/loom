@@ -1,0 +1,964 @@
+"""`memory.list` at a past time beside a key the reader's label scope leaves out at the
+time asked.
+
+The statement that names a page's keys (`store.scope_reduction`) judges each key by the
+request's label condition on the version that may decide at the bound: about the record
+alone its head then, and about a world time its head too where the head starts by then,
+else any live version not below the last delete. A key whose deciding version the reader
+may not read is then never named, walked or checked, so the statements the request
+counts, their parameters, the answer and its coverage are those of a namespace without
+that key. A key whose hidden head does not decide, above a version the reader reads, is
+still named and listed. A read judges each name a key is held under apart, so the
+readable versions of a case sit under the name its hidden versions are stored under,
+unless the case is about a hidden head under the other name. The heads the history holds
+no readable row of are read by the real statement (`store.heads_behind`)."""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from server.core import ch as ch_module
+from server.core import label_scope, pg, request_work
+from server.core.diagnostics import codes_only
+from server.core.label_scope import LabelScope
+from server.core.past_time import record_bound_ns
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.api.models_crud import MemoryListInput
+from server.memory.api.models_search import MemorySearchInput
+from server.memory.app import past_time, past_time_list
+from server.memory.app.search import past_time as past_search
+from server.memory.domain.past_time import list_served_statuses
+from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.clock_fake import ManualClock
+
+pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+
+ORG, NS, SHADOW = "o", "n", "n~derived"
+# A removal the namespace's rows written under it carry, which the reader does not hold.
+REMOVAL = "hr#3:default_label"
+# The reader reads the shadow's label set 1, its own kept rows, and lacks the removal.
+READER = LabelScope(targets=(NS,), shadows={SHADOW: (1,)}, unheld={NS: (REMOVAL,)})
+_MINE = (1, ("user:owner#kept",))
+_THEIRS = (2, ("user:someone#kept",))
+_SHARED: tuple[int, tuple[str, ...]] = (0, ())
+# When a key is first written, a time after it, the time asked and a time after that.
+_WRITTEN, _BETWEEN, _ASKED, _LATER = (datetime(2026, 1, d, tzinfo=UTC) for d in (1, 2, 3, 4))
+# Now, for the server's clock.
+_NOW = datetime(2026, 2, 1, tzinfo=UTC)
+
+# A world time before 1970, which no DateTime start is at or before, and one past the end
+# of a DateTime column, which every start is at or before: its seconds as an unsigned
+# 32-bit number wrap to January 1970.
+_BEFORE_1970 = datetime(1960, 1, 1, tzinfo=UTC)
+_AFTER_2106 = datetime(2106, 3, 1, tzinfo=UTC)
+
+_COLUMNS = (
+    "org, namespace, agent, user_id, session_id, memory_key, memory_type, value, version,"
+    " label_set_id, input_namespaces, reach_removed, created_at, updated_at, memory_id,"
+    " valid_at, valid_to, expires_at, tombstoned_at, source_trace, tags"
+)
+
+
+def _at(when: datetime | None) -> str:
+    return "NULL" if when is None else f"'{when:%Y-%m-%d %H:%M:%S}'"
+
+
+def _values(
+    namespace: str,
+    key: str,
+    label: tuple[int, tuple[str, ...]],
+    removed: tuple[str, ...] = (),
+    *,
+    at: datetime = _WRITTEN,
+    first: datetime = _WRITTEN,
+    valid_at: datetime | None = None,
+    valid_to: datetime | None = None,
+    expires_at: datetime | None = None,
+    deleted: bool = False,
+    trace: str = "",
+    tags: tuple[str, ...] = (),
+    session: str = "-",
+) -> str:
+    """A version of `key` in `namespace` recorded at `at`, of a life first written at
+    `first`, under an id of its key's own, stated to hold from `valid_at` until
+    `valid_to` and to expire at `expires_at`, a delete when `deleted`, written from
+    `trace` with `tags` in `session`."""
+    set_id, entries = label
+    return (
+        f"('{ORG}', '{namespace}', 'a', '-', '{session}', '{key}', 'semantic', 'v',"
+        f" {record_bound_ns(at)}, {set_id}, {list(entries)}, {list(removed)},"
+        f" {_at(first)}, {_at(at)}, '{uuid.uuid5(uuid.NAMESPACE_URL, key)}',"
+        f" {_at(valid_at)}, {_at(valid_to)}, {_at(expires_at)}, {_at(at if deleted else None)},"
+        f" '{trace}', {list(tags)})"
+    )
+
+
+# Two keys the reader reads: one in the namespace, and one kept for the reader in the
+# shadow above an older version of the namespace the reader may not read.
+_READABLE = (
+    _values(NS, "a", _SHARED),
+    _values(NS, "z", _SHARED, (REMOVAL,)),
+    _values(SHADOW, "z", _MINE, at=_BETWEEN),
+)
+# The ways a version is one the reader may not read: kept for another person in the
+# shadow, or written to the namespace under the removal.
+_HIDDEN = ("kept-for-another", "under-a-removal")
+
+
+def _hidden(way: str, *, key: str = "m", **fields: Any) -> str:
+    """A version of `key`, between the readable keys in key order, hidden from the reader
+    in `way`, with `fields` as `_values` takes them."""
+    if way == "kept-for-another":
+        return _values(SHADOW, key, _THEIRS, **fields)
+    return _values(NS, key, _SHARED, (REMOVAL,), **fields)
+
+
+def _readable(way: str, *, key: str = "m", across: bool = False, **fields: Any) -> str:
+    """A version of `key` the reader reads, under the name the versions hidden in `way`
+    are stored under, or with `across` under the other name: a read judges each name a
+    key is held under apart, so a hidden version decides for a readable one only under
+    the same name."""
+    if (way == "kept-for-another") != across:
+        return _values(SHADOW, key, _MINE, **fields)
+    return _values(NS, key, _SHARED, **fields)
+
+
+def _hidden_then(way: str, *, across: bool = False) -> tuple[str, ...]:
+    """The key `m` with a version the reader reads, a hidden one above it, which is the
+    head at the time asked under its name, and one the reader reads after that time,
+    today's head: all under one name, or with `across` the readable ones under the
+    other name."""
+    return (
+        _readable(way, across=across),
+        _hidden(way, at=_BETWEEN),
+        _readable(way, across=across, at=_LATER),
+    )
+
+
+def _setup(*versions: str, heads: tuple[str, ...] | None = None) -> list[str]:
+    """The history holding `versions`, and the heads `heads`, by default each version."""
+    held = versions if heads is None else heads
+    return [
+        ddl("memory"),
+        ddl("memory_versions"),
+        ddl("namespaces"),
+        ddl("org_retention"),
+        f"INSERT INTO loom.memory_versions ({_COLUMNS}) VALUES {', '.join(versions)}",
+        f"INSERT INTO loom.memory ({_COLUMNS}) VALUES {', '.join(held)}",
+    ]
+
+
+class _Recorded(KeptCH):
+    """A `KeptCH` that keeps each statement it is sent with its parameters, and of each
+    whether the request counts it."""
+
+    def __init__(self, path: Path, setup: list[str]) -> None:
+        path.mkdir()
+        super().__init__(path, *setup)
+        self.sent: list[tuple[str, dict[str, Any], bool]] = []
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, **kw: Any
+    ) -> list[Any]:
+        rows = await super().query_all(sql, params, **kw)
+        self.sent.append((sql, dict(params or {}), not codes_only()))
+        return rows
+
+    def counted(self) -> list[tuple[str, dict[str, Any]]]:
+        return [(sql, params) for sql, params, counted in self.sent if counted]
+
+
+@pytest.fixture
+def clickhouse(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
+    """Each read runs on clickhouse-local under the ClickHouse authority and the reader's
+    label scope, with no erasure unfinished and no deletion to probe, on a clock that
+    stands still at `_NOW`: `clickhouse(setup)` installs a client over a database `setup`
+    makes."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(READER, targets=targets)
+
+    async def no_erasure(*_: Any) -> past_time.Fence:
+        return past_time.Fence()
+
+    async def no_sizes(_org: str, _ns: str, _since: int, _margin: int, probes: Any) -> Any:
+        return [], [[] for _ in probes]
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(past_time, "_fence", no_erasure)
+    monkeypatch.setattr(past_time.store, "ledger_and_sizes", no_sizes)
+    # Each page binds the second it started at, for the erasure fence, and judges the
+    # retention window at now.
+    monkeypatch.setattr(past_time.time, "time", ManualClock(t=_NOW.timestamp()).time)
+    monkeypatch.setattr(past_time, "utc_now", lambda: _NOW)
+    made = iter(range(100))
+
+    def install(setup: list[str]) -> _Recorded:
+        ch = _Recorded(tmp_path / f"db-{next(made)}", setup)
+        monkeypatch.setattr(past_time, "get_client", lambda: ch)
+        monkeypatch.setattr(ch_module, "get_client", lambda: ch)
+        return ch
+
+    return install
+
+
+def _asked(world: datetime | None, **fields: Any) -> MemoryListInput:
+    """The list at the record time asked, and about the world time `world`."""
+    times = {"known_as_of": _ASKED} | ({"as_of": world} if world else {})
+    return MemoryListInput(org=ORG, namespace=NS, agent="a", **times, **fields)
+
+
+async def _pages(world: datetime | None, limit: int) -> list[tuple[Any, Any]]:
+    """Every page of the list, each as its answer less its cursor, and the key the cursor
+    continues after: a cursor is sealed afresh on each page."""
+    pages: list[tuple[Any, Any]] = []
+    cursor: str | None = None
+    while True:
+        input = _asked(world, limit=limit, cursor=cursor)
+        asked = past_time_list.asked(input)
+        assert asked is not None
+        out = await past_time_list.list_at(input, *asked)
+        cursor = out.next_cursor
+        after = None
+        if cursor is not None:
+            again = past_time_list.asked(_asked(world, limit=limit, cursor=cursor))
+            assert again is not None
+            after = again[1]
+        pages.append((out.model_dump(exclude={"next_cursor"}), after))
+        if cursor is None:
+            return pages
+
+
+def _listed(pages: list[tuple[Any, Any]]) -> list[str]:
+    return [entry["memory_key"] for page, _ in pages for entry in page["entries"]]
+
+
+async def _list(
+    clickhouse: Any, setup: list[str], *, world_time: bool | datetime, limit: int
+) -> tuple[list[tuple[Any, Any]], list[tuple[str, dict[str, Any]]]]:
+    """Every page of the list over a namespace `setup` makes, and the statements the
+    request counted: about the time asked as a world time too with `world_time`, or
+    about the world time it names."""
+    ch = clickhouse(setup)
+    about = world_time if isinstance(world_time, datetime) else _ASKED if world_time else None
+    with request_work.http_owner({}):
+        pages = await _pages(about, limit)
+    return pages, ch.counted()
+
+
+async def _runs(
+    clickhouse: Any,
+    held: tuple[str, ...],
+    *,
+    world_time: bool | datetime,
+    limit: int,
+    heads: tuple[str, ...] | None = None,
+    kept: tuple[str, ...] = (),
+) -> tuple[Any, Any]:
+    """Every page of the list and the statements the request counted, over a namespace
+    whose history holds the readable keys and `held`, and whose heads are those versions
+    or the readable keys and `heads`, and over one whose history holds the readable keys
+    and `kept` alone, with the same heads. Both list the readable keys alone."""
+    with_heads = None if heads is None else (*_READABLE, *heads)
+    runs = [
+        await _list(
+            clickhouse,
+            _setup(*_READABLE, *held, heads=with_heads),
+            world_time=world_time,
+            limit=limit,
+        ),
+        await _list(
+            clickhouse,
+            _setup(*_READABLE, *kept, heads=with_heads),
+            world_time=world_time,
+            limit=limit,
+        ),
+    ]
+    for pages, _ in runs:
+        assert _listed(pages) == ["a", "z"]
+    return runs[0], runs[1]
+
+
+def _behind(pages: list[tuple[Any, Any]]) -> list[tuple[str, int]]:
+    """The keys every page counts as left out by a history that is behind or a retention
+    window: a window in force also reports that keys may have left, with no count."""
+    return [
+        (gap["reason"], gap["count"])
+        for page, _ in pages
+        for gap in page["coverage"]["gaps"]
+        if gap["reason"] in ("pending", "retention_window") and gap["count"]
+    ]
+
+
+@pytest.mark.parametrize("limit", [1, 10])
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("hidden", _HIDDEN)
+async def test_a_list_beside_a_hidden_only_key_answers_and_counts_as_without_it(
+    clickhouse: Any, hidden: str, world_time: bool, limit: int
+) -> None:
+    """Every page of `memory.list` at a past record time, alone and about a world time,
+    lists the two keys the reader reads, and the statements the request counts, with
+    their parameters, and every answer are those of a namespace that never held the key
+    whose one version the reader may not read. Fails when the statement that names the
+    keys reads them by the namespace's names alone: it names the hidden key, which takes
+    a place among the keys a page names and checks, so pages of one send more
+    statements, a second naming statement among them, and a page of ten checks the hidden
+    key's bounds and head."""
+    (pages, counted), (pages_without, counted_without) = await _runs(
+        clickhouse, (_hidden(hidden),), world_time=world_time, limit=limit
+    )
+    assert pages == pages_without
+    assert len(counted) == len(counted_without)
+    assert counted == counted_without
+
+
+@pytest.mark.parametrize("hidden", _HIDDEN)
+async def test_a_list_about_a_world_time_before_1970_answers_as_without_a_hidden_key(
+    clickhouse: Any, hidden: str
+) -> None:
+    """About a world time before 1970, which no stored start is at or before, the list
+    serves a key whose version holds from no known start until a stated end, and one
+    whose hidden head at the time asked has a start, so does not hold then, above such a
+    version the reader reads. The page answers and counts as one over a namespace without
+    a hidden key of the first shape. Fails when the statement that names the keys binds
+    the world time as an unsigned second, since ClickHouse refuses the negative value, or
+    judges the head: the second key is never named."""
+    ended = {"valid_to": _WRITTEN}
+    held = (
+        _values(NS, "e", _SHARED, **ended),
+        _readable(hidden, **ended),
+        _hidden(hidden, at=_BETWEEN),
+        # Today's head, which the reader reads.
+        _readable(hidden, at=_LATER),
+    )
+    runs = [
+        await _list(clickhouse, _setup(*held, *extra), world_time=_BEFORE_1970, limit=10)
+        for extra in ((_hidden(hidden, key="g", **ended),), ())
+    ]
+    for pages, _ in runs:
+        assert _listed(pages) == ["e", "m"]
+    assert runs[0] == runs[1]
+
+
+@pytest.mark.parametrize("hidden", _HIDDEN)
+async def test_a_list_about_a_world_time_after_2106_judges_the_head(
+    clickhouse: Any, hidden: str
+) -> None:
+    """About a world time past the end of a DateTime column, which every stored start is
+    at or before, a key whose head at the time asked is hidden, above a version the
+    reader reads, is left out as the head decides, and the page answers and counts as one
+    over a namespace without the key. Fails when the statement binds the world time's
+    seconds as they are: the value wraps to January 1970, no head starts by it, and the
+    statement names the key for the readable version below."""
+    with_key, without = await _runs(
+        clickhouse, _hidden_then(hidden), world_time=_AFTER_2106, limit=10
+    )
+    assert with_key == without
+
+
+@pytest.mark.parametrize("limit", [1, 10])
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("hidden", _HIDDEN)
+async def test_a_list_at_a_time_whose_head_then_is_hidden_counts_as_without_the_key(
+    clickhouse: Any, hidden: str, world_time: bool, limit: int
+) -> None:
+    """A key whose head at the time asked is a version the reader may not read, above
+    one it reads and below today's head, which it reads too, is not listed at that time,
+    about the record alone or about a world time the head starts by, and the page answers
+    and counts as one over a namespace without the key: the version that decides is the
+    head then, which hides the key, so the statement that names the keys judges that
+    version and leaves the key out. Fails when it names a key for any version it admits
+    at the time asked."""
+    with_key, without = await _runs(
+        clickhouse, _hidden_then(hidden), world_time=world_time, limit=limit
+    )
+    assert with_key == without
+
+
+def _versions_of_m(pages: list[tuple[Any, Any]]) -> list[int]:
+    return [
+        entry["version"]
+        for page, _ in pages
+        for entry in page["entries"]
+        if entry["memory_key"] == "m"
+    ]
+
+
+@pytest.mark.parametrize("limit", [1, 10])
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("hidden", _HIDDEN)
+async def test_a_hidden_head_under_one_name_leaves_the_key_listed_under_the_other(
+    clickhouse: Any, hidden: str, world_time: bool, limit: int
+) -> None:
+    """A key whose versions the reader reads sit under one name, and whose head at the
+    time asked under the other name is hidden, is listed at its readable version then,
+    about the record alone and about a world time the head starts by, and the page
+    answers and counts as one over a namespace without the hidden head: a read by key
+    judges each name apart, so the hidden head decides nothing under the name the reader
+    reads. Fails when the statement that names the keys judges the two names' versions
+    together: the hidden head is then the key's head, and the key is left out."""
+    held = _hidden_then(hidden, across=True)
+    hidden_head = held[1]
+    runs = [
+        await _list(clickhouse, _setup(*_READABLE, *versions), world_time=world_time, limit=limit)
+        for versions in (held, tuple(v for v in held if v != hidden_head))
+    ]
+    for pages, _ in runs:
+        assert _listed(pages) == ["a", "m", "z"]
+        assert _versions_of_m(pages) == [record_bound_ns(_WRITTEN)]
+    (pages, counted), (pages_without, counted_without) = runs
+    assert pages == pages_without
+    assert counted == counted_without
+
+
+@pytest.mark.parametrize("hidden", _HIDDEN)
+async def test_a_key_whose_hidden_head_starts_after_the_world_time_is_listed(
+    clickhouse: Any, hidden: str
+) -> None:
+    """About a world time, a key whose head at the time asked is hidden and stated to hold
+    from after the world time, above a version the reader reads that holds then, is
+    listed with that version: the head does not decide, so the statement that names the
+    keys takes any live version the reader reads. Fails when it judges the head about a
+    world time as it does about the record alone: the key is never named, and the list
+    leaves out a version the read serves."""
+    held = (
+        _readable(hidden),
+        _hidden(hidden, at=_BETWEEN, valid_at=_LATER),
+        # Today's head, which the reader reads.
+        _readable(hidden, at=_LATER),
+    )
+    pages, _ = await _list(clickhouse, _setup(*_READABLE, *held), world_time=True, limit=10)
+    assert _listed(pages) == ["a", "m", "z"]
+    entry = pages[0][0]["entries"][1]
+    assert (entry["memory_key"], entry["version"]) == ("m", record_bound_ns(_WRITTEN))
+
+
+@pytest.mark.parametrize("hidden", _HIDDEN)
+async def test_a_page_names_its_keys_about_the_world_time_of_its_instants(
+    clickhouse: Any, hidden: str
+) -> None:
+    """`past_time.read_scope` names a page's keys about the world time the instants it
+    is given carry, as a read about a world time builds its scope with no head filter
+    and no time of its own: a key whose hidden head starts after that world time, above
+    a version the reader reads that holds then, is on the page with that version. Fails
+    when the statement that names the keys is told any other world time than the
+    instants': with none, it judges the key by its head and never names it."""
+    held = (
+        _readable(hidden),
+        _hidden(hidden, at=_BETWEEN, valid_at=_LATER),
+        # Today's head, which the reader reads.
+        _readable(hidden, at=_LATER),
+    )
+    ch = clickhouse(_setup(*_READABLE, *held))
+    input = _asked(_ASKED, limit=10)
+    asked = past_time_list.asked(input)
+    assert asked is not None and asked[0].world is not None
+    served = list_served_statuses()
+    with request_work.http_owner({}):
+        page = await past_time.read_scope(
+            past_time.store.ScopeQuery(ORG, NS, input.agent, input.user_id, input.session_id),
+            asked[0],
+            after=None,
+            limit=10,
+            stated_dates_only=False,
+            rule=past_time.ReadRule(served, served, expiry_applies=False),
+            lists=lambda answer: answer.found and answer.row is not None,
+        )
+    assert [key[3] for key in page.listed] == ["a", "m", "z"]
+    row = page.answers[page.listed[1]].row
+    assert row is not None and row.version == record_bound_ns(_WRITTEN)
+    named = [params for sql, params in ch.counted() if "AS admitted" in sql]
+    assert named and {params["w_s"] for params in named} == {int(_ASKED.timestamp())}
+
+
+@pytest.mark.parametrize("hidden", _HIDDEN)
+async def test_a_key_whose_hidden_head_follows_a_hidden_correction_is_listed(
+    clickhouse: Any, hidden: str
+) -> None:
+    """About a world time, a key whose hidden head at the time asked is the copy
+    `memory.amend` writes above a hidden bounded correction whose span starts and ends
+    after the world time, above a version the reader reads that holds then, is listed
+    with that version: the copy starts at the span's end, so it does not decide, the
+    correction does not cover the world time, and the version below serves. Fails when
+    the statement that names the keys judges the head about a world time as it does
+    about the record alone: the key is never named."""
+    held = (
+        _readable(hidden),
+        _hidden(
+            hidden,
+            at=_BETWEEN,
+            valid_at=_LATER,
+            valid_to=_LATER + timedelta(days=1),
+            trace="amend:fix",
+        ),
+        # The copy written above the correction, whose stated start `memory.amend`
+        # moves to the span's end.
+        _hidden(hidden, at=_BETWEEN + timedelta(hours=12), valid_at=_LATER + timedelta(days=1)),
+        # Today's head, which the reader reads.
+        _readable(hidden, at=_LATER),
+    )
+    pages, _ = await _list(clickhouse, _setup(*_READABLE, *held), world_time=True, limit=10)
+    assert _listed(pages) == ["a", "m", "z"]
+    entry = pages[0][0]["entries"][1]
+    assert (entry["memory_key"], entry["version"]) == ("m", record_bound_ns(_WRITTEN))
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("verdict", ["pending", "not_retained"])
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_key_hidden_at_the_bound_answers_as_without_its_hidden_version(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, way: str, verdict: str, world_time: bool
+) -> None:
+    """A key whose one version at the time asked is hidden, and whose head today the
+    reader reads, answers and counts as in a namespace without that hidden version,
+    whatever that head answers: one the history holds no row of (`pending`), counted
+    once on both, or one in the history past its expiry under a retention window
+    (`not_retained`), counted on neither. Fails when the statement that names the keys
+    names the key, since the head check answers before the label check and the page
+    reads its bounds and head, or when the statement that reads the heads the history
+    lacks counts the hidden version as the key's history: the key adds no `pending` gap
+    where the namespace without that version adds one."""
+    hidden = _hidden(way)
+    if verdict == "pending":
+        # Today's head, which the history holds no row of.
+        heads: tuple[str, ...] = (_readable(way, at=_LATER),)
+        kept: tuple[str, ...] = ()
+    else:
+        monkeypatch.setattr(settings, "retention_memory_days", 3650)
+        expired = _readable(way, at=_LATER, expires_at=_LATER + timedelta(days=1))
+        heads, kept = (expired,), (expired,)
+    (pages, counted), (pages_without, counted_without) = await _runs(
+        clickhouse, (hidden, *kept), world_time=world_time, limit=10, heads=heads, kept=kept
+    )
+    assert _behind(pages) == ([("pending", 1)] if verdict == "pending" else [])
+    assert pages == pages_without
+    assert counted == counted_without
+
+
+@pytest.mark.parametrize("across", [False, True])
+@pytest.mark.parametrize("shape", ["pending", "pending_at_the_bound", "not_retained"])
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_key_whose_head_then_is_hidden_above_a_readable_version_counts_no_gap(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, way: str, shape: str, across: bool
+) -> None:
+    """Pins a difference the page still has. A key with a version the reader reads, a
+    hidden one above it under the same name that is the head at the time asked, and a
+    head today the reader reads that the history lacks (`pending`, written after that
+    time or at or before it) or that is in the history and past the retention window
+    (`not_retained`) counts in no gap of the page's: the statement that names the keys
+    leaves it out, and the statement that reads the heads the history lacks finds a
+    readable history row of it under the head's name. The namespace without the hidden
+    version names the key for the readable one and counts the gap, as a read by key
+    answers it. With `across`, the hidden head is under the other name and decides
+    nothing under the name the reader reads, so both namespaces name the key and count
+    the gap. Changes when the heads statement judges the head's own version."""
+    readable = _readable(way, across=across)
+    hidden = _hidden(way, at=_BETWEEN)
+    if shape == "pending":
+        heads: tuple[str, ...] = (_readable(way, across=across, at=_LATER),)
+        history: tuple[str, ...] = ()
+    elif shape == "pending_at_the_bound":
+        at_the_bound = _readable(way, across=across, at=_BETWEEN + timedelta(hours=12))
+        heads, history = (at_the_bound,), ()
+    else:
+        monkeypatch.setattr(settings, "retention_memory_days", 3650)
+        expired = _readable(way, across=across, at=_LATER, expires_at=_LATER + timedelta(days=1))
+        heads, history = (expired,), (expired,)
+    (pages, _), (pages_without, _) = await _runs(
+        clickhouse,
+        (readable, hidden, *history),
+        world_time=False,
+        limit=10,
+        heads=heads,
+        kept=(readable, *history),
+    )
+    reason = "retention_window" if shape == "not_retained" else "pending"
+    counted_with = [(reason, 1)] if across else []
+    assert (_behind(pages), _behind(pages_without)) == (counted_with, [(reason, 1)])
+
+
+# The key `m` under both names, in each layout of the namespace head the history lacks:
+# today's served head (`namespace`, written after the shadow's head today) or a row the
+# namespace held at the time asked, older than the shadow's head today (`shadow`).
+_NS_HEAD = {
+    "namespace": _values(NS, "m", _SHARED, at=_LATER + timedelta(days=1)),
+    "shadow": _values(NS, "m", _SHARED, at=_BETWEEN + timedelta(hours=12)),
+}
+# A version of `m` the reader reads in the shadow, and the shadow's head today above it.
+_IN_SHADOW = (_values(SHADOW, "m", _MINE), _values(SHADOW, "m", _MINE, at=_LATER))
+# A version of `m` kept for another person, the shadow's head at the time asked.
+_HIDDEN_IN_SHADOW = _hidden("kept-for-another", at=_BETWEEN)
+
+
+def _with_ns_head(decides: str, hidden: bool, *others: str) -> list[str]:
+    """The readable keys, `others` in the history and as heads, and `m`, with the shadow's
+    hidden head at the time asked when `hidden`, and the namespace head of `decides`,
+    which the history holds no row of."""
+    held = (_IN_SHADOW[0], *((_HIDDEN_IN_SHADOW,) if hidden else ()), _IN_SHADOW[1])
+    return _setup(
+        *_READABLE,
+        *others,
+        *held,
+        heads=(*_READABLE, *others, _IN_SHADOW[1], _NS_HEAD[decides]),
+    )
+
+
+async def _read_by_key(world_time: bool) -> past_time.KeyAnswer:
+    """What a read of `m` by its key answers at the time asked."""
+    asked = past_time_list.asked(_asked(_ASKED if world_time else None))
+    assert asked is not None
+    with request_work.http_owner({}):
+        read = await past_time.read_keys(ORG, NS, ("a", "-", "-"), ["m"], asked[0])
+    return read.answers["m"]
+
+
+_M = ("a", "-", "-", "m")
+
+
+async def _searched(
+    ch: Any,
+    world_time: bool,
+    ranked: tuple[tuple[str, str, str, str], ...] = (_M,),
+    *,
+    top_k: int = 10,
+) -> tuple[list[str], list[int]]:
+    """The hits of a search at the time asked of `top_k` whose candidates are the keys of
+    `ranked`, in rank order, each matched at the version it serves, through the guards
+    (`past_time.read_ranked`), the block's per-key cap and the heads statement, and the
+    count of its `pending` gap."""
+    input = MemorySearchInput(
+        org=ORG,
+        namespace=NS,
+        agent="a",
+        query="v",
+        top_k=top_k,
+        known_as_of=_ASKED,
+        **({"as_of": _ASKED} if world_time else {}),
+    )
+    asked = past_time_list.asked(_asked(_ASKED if world_time else None))
+    assert asked is not None
+    instants = asked[0]
+    # Every version here carries the hash column's default, read as the legs read it.
+    (row,) = await ch.query_all(
+        "SELECT DISTINCT toStringCutToZero(content_sha256) AS sha FROM loom.memory_versions", {}
+    )
+    candidates = [
+        past_search._Fused(key, str(row["sha"]), 2.0 - i, None) for i, key in enumerate(ranked)
+    ]
+    search, rule = past_search._search_set(input, instants)
+    with request_work.http_owner({}):
+        read, served = await past_search._private_hits(
+            input,
+            instants,
+            search,
+            rule,
+            past_search._Ranked(candidates, candidates, None, None),
+            int(_NOW.timestamp()),
+        )
+    coverage = read.coverage(
+        instants, NS, searched=(), cut=False, shared=past_time.SharedSet(), shared_cut=False
+    )
+    pending = [g.count or 0 for g in coverage.gaps if (g.kind, g.reason) == ("memory", "pending")]
+    return [hit.memory_key for hit, _ in served], pending
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("decides", ["namespace", "shadow"])
+async def test_a_key_whose_namespace_head_the_history_lacks_counts_pending_once(
+    clickhouse: Any, decides: str, world_time: bool
+) -> None:
+    """A key with a version the reader reads in the shadow and a head in the namespace the
+    history holds no row of, either today's served head or a row the namespace held at
+    the time asked, answers `pending` once on a read by key, a list and a search, about
+    the record alone and about a world time, with and without a version kept for another
+    person as the shadow's head then. Served today, the namespace head decides the key.
+    Held then, it may be the row a read then served, so a read that serves the shadow's
+    version adds `pending`; where the hidden version decides the shadow's name, the key
+    answers `pending` alone. Fails when the read by key serves the shadow's version with
+    no gap beside a namespace row held then, or when the list or the search counts the
+    namespace head of a key it judged again: `pending` twice, or once less."""
+    for hidden in (True, False):
+        ch = clickhouse(_with_ns_head(decides, hidden))
+        with request_work.http_owner({}):
+            pages = await _pages(_ASKED if world_time else None, 10)
+        answer = await _read_by_key(world_time)
+        hits, pending = await _searched(ch, world_time)
+        assert _behind(pages) == [("pending", 1)]
+        assert pending == [1]
+        if decides == "shadow" and not hidden:
+            assert (_listed(pages), _versions_of_m(pages), hits) == (
+                ["a", "m", "z"],
+                [record_bound_ns(_WRITTEN)],
+                ["m"],
+            )
+            assert answer.row is not None and answer.row.version == record_bound_ns(_WRITTEN)
+            assert (answer.verdict, answer.gaps) == ("value", {"pending"})
+        else:
+            assert (_listed(pages), hits) == (["a", "z"], [])
+            assert (answer.verdict, answer.gaps) == ("pending", {"pending"})
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+async def test_a_hidden_shadow_head_beside_todays_namespace_head_counts_as_without_it(
+    clickhouse: Any, world_time: bool
+) -> None:
+    """Where today's served head is the namespace's, which the history holds no row of,
+    a version kept for another person as the shadow's head at the time asked changes no
+    page: with it the statement that names the keys leaves the key out and the heads the
+    history lacks count it; without it the page names the key from the shadow and judges
+    it `pending` by the namespace head. Fails when the heads statement counts that key
+    again: the namespace without the hidden version counts it twice."""
+    pages = []
+    for hidden in (True, False):
+        clickhouse(_with_ns_head("namespace", hidden))
+        with request_work.http_owner({}):
+            pages.append(await _pages(_ASKED if world_time else None, 10))
+    assert _behind(pages[0]) == [("pending", 1)]
+    assert pages[0] == pages[1]
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+async def test_a_namespace_head_whose_life_began_after_the_time_asked_adds_no_gap(
+    clickhouse: Any, world_time: bool
+) -> None:
+    """A namespace head the history holds no row of, whose life began after the time
+    asked and below the shadow's head today, held no row then: a read by key, a list and
+    a search serve the shadow's version with no gap. Fails when a read adds `pending` for
+    any namespace head above its history, whenever its life began."""
+    later = _values(NS, "m", _SHARED, at=_LATER, first=_LATER)
+    today = _values(SHADOW, "m", _MINE, at=_LATER + timedelta(days=1))
+    ch = clickhouse(_setup(*_READABLE, _IN_SHADOW[0], today, heads=(*_READABLE, today, later)))
+    with request_work.http_owner({}):
+        pages = await _pages(_ASKED if world_time else None, 10)
+    answer = await _read_by_key(world_time)
+    hits, pending = await _searched(ch, world_time)
+    assert (_listed(pages), _behind(pages), hits, pending) == (["a", "m", "z"], [], ["m"], [])
+    assert (answer.verdict, answer.gaps) == ("value", frozenset())
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+async def test_a_key_the_fence_drops_counts_no_pending(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, world_time: bool
+) -> None:
+    """A key named from its shadow's history whose version there a consolidation wrote,
+    under a user's erasure, is dropped by the page's fence and by the search's guards, as
+    a read by key drops it, so its namespace head the history lacks counts in no gap. The
+    heads statement's own fence check holds no version of the key and does not see the
+    consolidation. Fails when the page or the search leaves only the keys the guards did
+    not drop out of the heads statement's count: the dropped key counts `pending` once."""
+
+    async def erasure(*_: Any) -> past_time.Fence:
+        return past_time.Fence(users=frozenset({"someone"}))
+
+    async def ledger(_org: str, _ns: str, _since: int, _margin: int, probes: Any) -> Any:
+        return [("user_id", "someone")], [[] for _ in probes]
+
+    monkeypatch.setattr(past_time, "_fence", erasure)
+    monkeypatch.setattr(past_time.store, "ledger_and_sizes", ledger)
+    consolidated = _values(SHADOW, "m", _MINE, tags=("consolidated",))
+    ch = clickhouse(
+        _setup(*_READABLE, consolidated, heads=(*_READABLE, consolidated, _NS_HEAD["namespace"]))
+    )
+    with request_work.http_owner({}):
+        pages = await _pages(_ASKED if world_time else None, 10)
+    answer = await _read_by_key(world_time)
+    hits, pending = await _searched(ch, world_time)
+    assert (_listed(pages), _behind(pages), hits, pending) == (["a", "z"], [], [], [])
+    assert answer.dropped
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("reach", ["top_k", "per_key_cap"])
+async def test_a_search_counts_a_kept_candidate_it_does_not_reach_as_a_key_it_never_ranked(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, reach: str, world_time: bool
+) -> None:
+    """A candidate the guards keep but the search does not reach, ranked below a served
+    one past `top_k` or left out by the block's per-key cap beside another writer's row
+    of the same key, is counted by the heads statement as a key the search never ranked:
+    its namespace head, held at the time asked, which the history lacks, counts `pending`
+    once, as a read of it by its key answers. Fails when the search leaves every candidate
+    it judged out of that statement's count: the key counts in no gap."""
+    if reach == "top_k":
+        setup, ranked, top_k = _with_ns_head("shadow", False), (("a", "-", "-", "a"), _M), 1
+        expected = ["a"]
+    else:
+        monkeypatch.setattr(settings, "memory_search_per_key_cap", 1)
+        # Another session's row of the same key, which the cap of one keeps.
+        setup = _with_ns_head("shadow", False, _values(NS, "m", _SHARED, session="s2"))
+        ranked, top_k, expected = (("a", "-", "s2", "m"), _M), 10, ["m"]
+    ch = clickhouse(setup)
+    hits, pending = await _searched(ch, world_time, ranked, top_k=top_k)
+    assert (hits, pending) == (expected, [1])
+    answer = await _read_by_key(world_time)
+    assert (answer.verdict, answer.gaps) == ("value", {"pending"})
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+async def test_a_namespace_head_above_an_older_readable_row_counts_pending_once(
+    clickhouse: Any, world_time: bool
+) -> None:
+    """A namespace head the history lacks above an older version the reader reads there,
+    held at the time asked, beside the shadow's row served today, adds `pending` to the
+    shadow's version on a read by key, a list and a search: the heads statement does not
+    count it, since the namespace's history holds a readable row of the key. Fails when a
+    read adds `pending` only for a namespace whose history holds no row of the key."""
+    shadow = (_values(SHADOW, "m", _MINE, at=_WRITTEN + timedelta(hours=1)), _IN_SHADOW[1])
+    older = _values(NS, "m", _SHARED)
+    held = (older, *shadow)
+    ch = clickhouse(_setup(*_READABLE, *held, heads=(*_READABLE, shadow[1], _NS_HEAD["shadow"])))
+    with request_work.http_owner({}):
+        pages = await _pages(_ASKED if world_time else None, 10)
+    answer = await _read_by_key(world_time)
+    hits, pending = await _searched(ch, world_time)
+    first = record_bound_ns(_WRITTEN + timedelta(hours=1))
+    assert (_listed(pages), _versions_of_m(pages), _behind(pages)) == (
+        ["a", "m", "z"],
+        [first],
+        [("pending", 1)],
+    )
+    assert (hits, pending) == (["m"], [1])
+    assert answer.row is not None and answer.row.version == first
+    assert (answer.verdict, answer.gaps) == ("value", {"pending"})
+
+
+def _query(world_time: bool) -> Any:
+    """The scope of the whole namespace, about the record alone or about a world time."""
+    return past_time.store.ScopeQuery(
+        ORG,
+        NS,
+        "*",
+        "*",
+        "*",
+        head=None if world_time else past_time.store.HeadFilters(list_served_statuses()),
+    )
+
+
+async def _named(ch: Any, world_time: bool) -> list[str]:
+    """The keys `store.keys_at` names at the time asked."""
+    named = await past_time.store.keys_at(
+        _query(world_time),
+        record_bound_ns(_ASKED),
+        scope=WHOLE_NAMESPACE,
+        after=None,
+        limit=10,
+        since_s=int(_NOW.timestamp()),
+        margin_s=60,
+        world=_ASKED if world_time else None,
+        ch=ch,
+    )
+    return [r.key[3] for r in named]
+
+
+# The rows that share a key's head version, one in the namespace and one in the shadow:
+# whether each is one the reader reads.
+_PAIRS = [(True, False), (False, True), (False, False)]
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize(("in_namespace", "in_shadow"), _PAIRS)
+async def test_a_key_is_named_when_a_row_of_its_head_version_is_readable(
+    clickhouse: Any, in_namespace: bool, in_shadow: bool, world_time: bool
+) -> None:
+    """`store.keys_at` names a key whose head version has a row under the namespace and
+    one under the shadow, written at the same record time, when the reader reads either
+    row, and does not name it when it reads neither, about the record alone and about a
+    world time the head starts by. Fails when the statement names a key for a row the
+    reader may not read, or leaves out one whose row under either name it reads."""
+    ns_row = _values(NS, "m", _SHARED) if in_namespace else _values(NS, "m", _SHARED, (REMOVAL,))
+    shadow_row = _values(SHADOW, "m", _MINE if in_shadow else _THEIRS)
+    named = await _named(clickhouse(_setup(ns_row, shadow_row)), world_time)
+    assert named == (["m"] if in_namespace or in_shadow else [])
+
+
+def _unfolded(*held: str) -> list[str]:
+    """The setup of `_setup(*held)` with the history as a plain MergeTree, which keeps
+    every row of a version, as the history holds them until a merge folds them: one
+    insert into the history's own engine would fold them at once."""
+    history = ddl("memory_versions")
+    unfolded = history.replace("ENGINE = ReplacingMergeTree", "ENGINE = MergeTree", 1)
+    return [unfolded if statement == history else statement for statement in _setup(*held)]
+
+
+@pytest.mark.parametrize("readable_first", [True, False])
+@pytest.mark.parametrize("world_time", [False, True])
+async def test_a_key_is_named_when_one_row_of_its_head_version_under_a_name_is_readable(
+    clickhouse: Any, world_time: bool, readable_first: bool
+) -> None:
+    """`store.keys_at` names a key whose head version has two rows under the namespace,
+    one the reader reads and one written under the removal it lacks, with the same
+    state, about the record alone and about a world time the head starts by, with the
+    rows written in either order: where rows share the head version, one the condition
+    admits is enough. Fails when the statement judges the head version by one of its
+    rows: in one of the orders that row is the hidden one, and the key is left out."""
+    rows = (_values(NS, "m", _SHARED), _values(NS, "m", _SHARED, (REMOVAL,)))
+    held = rows if readable_first else rows[::-1]
+    assert await _named(clickhouse(_unfolded(*held)), world_time) == ["m"]
+
+
+@pytest.mark.parametrize("late_first", [True, False])
+async def test_a_key_is_named_about_a_world_time_when_a_row_of_its_head_starts_after_it(
+    clickhouse: Any, late_first: bool
+) -> None:
+    """About a world time, `store.keys_at` names a key whose hidden head version has two
+    rows under the namespace, one stated to start after the world time and one with no
+    stated start, which starts by it, above a version the reader reads, with the rows
+    written in either order: not every row of the head starts by the world time, so the
+    read may take the late one, the head then does not decide, and the readable version
+    below serves. Fails when the statement reads the head version's start from one of
+    its rows: in one of the orders that row starts by the world time, the statement
+    judges the hidden head, and the key is left out."""
+    head = (
+        _hidden("under-a-removal", at=_BETWEEN, valid_at=_LATER),
+        _hidden("under-a-removal", at=_BETWEEN),
+    )
+    held = (_values(NS, "m", _SHARED), *(head if late_first else head[::-1]))
+    assert await _named(clickhouse(_unfolded(*held)), world_time=True) == ["m"]
+
+
+async def test_a_key_is_named_about_a_world_time_for_a_live_row_tied_with_a_delete(
+    clickhouse: Any,
+) -> None:
+    """About a world time, `store.keys_at` names a key whose hidden head starts after the
+    world time, above a version with a row the reader reads and a hidden delete under
+    the same name, as the history holds them until a merge folds the two rows: the rule
+    orders the versions by version alone, so when the live row is read first it serves.
+    Fails when the statement asks for a live version above the last delete rather than
+    one not below it."""
+    held = (
+        _values(NS, "m", _SHARED),
+        _values(NS, "m", _SHARED, (REMOVAL,), deleted=True),
+        _hidden("under-a-removal", at=_BETWEEN, valid_at=_LATER),
+    )
+    assert await _named(clickhouse(_unfolded(*held)), world_time=True) == ["m"]
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+def test_a_scope_with_nothing_to_leave_out_names_keys_with_the_plain_statement(
+    world_time: bool,
+) -> None:
+    """Under a label scope that reads no label column, every row the statement that names
+    the keys reads is one the condition admits, so it tests no version by label, reads
+    no start for a world time and binds no world time. Fails when it renders the label
+    test whatever the scope: each list about a world time then reads the start columns
+    of every version for nothing."""
+    sql, params = past_time.store.scope_reduction(
+        _query(world_time),
+        record_bound_ns(_ASKED),
+        scope=WHOLE_NAMESPACE,
+        label=LabelScope(targets=(NS,)),
+        after=None,
+        limit=10,
+        since_s=int(_NOW.timestamp()),
+        margin_s=60,
+        world=_ASKED if world_time else None,
+    )
+    assert "admitted" not in sql and "temporal_anchor" not in sql
+    assert "w_s" not in params

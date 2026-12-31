@@ -1176,9 +1176,10 @@ async def test_pass_deadline_fixture_ignores_external_scheduler_elapsed(monkeypa
 
 
 @pytest_asyncio.fixture(loop_scope="function")
-async def _pass_deadline_clock(monkeypatch):
-    from tests.unit.clock_fake import ManualClock
+async def _pass_deadline_clock(request, monkeypatch):
+    from tests.unit.clock_fake import ManualClock, needs_function_loop
 
+    needs_function_loop(request)
     before = set(asyncio.all_tasks())
     loop = asyncio.get_running_loop()
     clock = ManualClock(t=loop.time())

@@ -417,7 +417,7 @@ def test_the_shards_usage_reads_the_hours_writes_and_the_newest_metered_cpu() ->
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
-def test_an_orgs_chunks_are_summed_at_the_newest_hour_of_stored_bytes() -> None:
+def test_a_namespaces_chunks_are_summed_at_the_newest_hour_of_stored_bytes() -> None:
     h1, h2 = HOUR + timedelta(hours=1), HOUR + timedelta(hours=2)
     rows = [
         (5, 1, h1, cm.CHUNKS, 100),
@@ -429,8 +429,11 @@ def test_an_orgs_chunks_are_summed_at_the_newest_hour_of_stored_bytes() -> None:
     ]
     setup = [_ddl("metering"), *(_metering(r) for r in rows)]
     params = {"stored_marker": cm.marker(cm.STORED_BYTES), "chunks": cm.CHUNKS}
-    found = clickhouse_local.run(setup, store._ORG_CHUNKS, params)
-    assert [(r["org"], int(r["chunks"])) for r in found] == [("acme", 150)]
+    found = clickhouse_local.run(setup, store._NAMESPACE_CHUNKS, params)
+    assert sorted((r["org"], r["namespace"], int(r["chunks"])) for r in found) == [
+        ("acme", "docs", 30),
+        ("acme", "docs", 120),
+    ]
 
 
 def test_search_rows_split_each_statements_cpu_over_the_namespaces_it_read() -> None:
@@ -1021,6 +1024,35 @@ async def test_an_org_never_read_is_checked_against_nothing_until_its_read_lands
     assert quotas.reads == ["acme"]
     refused = content_quotas.refused("acme", [write, write], [None, None], {})
     assert refused == {0: Refusal.QUOTA_DOCUMENTS, 1: Refusal.QUOTA_DOCUMENTS}
+
+
+async def test_an_orgs_usage_is_read_as_the_orgs_own_and_not_the_batchs(
+    quotas: Quotas, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every batch of the org shares the read of its usage, so its statements carry their
+    own tag and the org's tenant key, and the batch keeps its own. They send no quota key:
+    a content shard meters a select with one as that org's search CPU. Fails when the
+    read counts under the `-` tenant key: the reads of every org's usage would then share
+    the slots the tenant reserve leaves one key."""
+    from server.core import tenant_pool
+
+    seen: list[tuple[str, str, str]] = []
+    read = content_quotas.read
+
+    async def noted(org: str, hour: datetime) -> cm.Usage:
+        seen.append((ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()))
+        return await read(org, hour)
+
+    monkeypatch.setattr(content_quotas, "read", noted)
+
+    async def batch() -> tuple[str, str, str]:
+        ch.set_query_tag("knowledge.write req-1")
+        ch.set_quota_key("acme:alice")
+        await content_quotas.prime("acme")
+        return ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()
+
+    assert await asyncio.create_task(batch()) == ("knowledge.write req-1", "acme:alice", "-")
+    assert seen == [("content_quotas", "", "acme")]
 
 
 async def test_the_byte_quotas_refuse_writes_and_never_an_erasure(

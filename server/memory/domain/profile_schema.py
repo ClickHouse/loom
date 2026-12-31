@@ -11,7 +11,11 @@ so the schema takes no `required`.
 
 Pure: `parse` checks a schema at `profile_schema.set`, `parse_stored` reads the
 stored one, `conform` checks a model's answer against it before the profile is
-written, `project` reshapes a stored profile to the schema as it now is.
+written, `project` reshapes a stored profile to the schema as it now is. A
+refusal writes a caller's words within a bound: a property name that is no
+field name and the keywords a schema may not hold as an answer lists names
+(`quoted_name`, `quoted_names`), a `type` cut as an error's text is
+(`record_constraints.quoted_value`).
 """
 
 from __future__ import annotations
@@ -135,10 +139,22 @@ def _bad(message: str) -> ValidationError:
 def _unsupported(keywords: list[str]) -> str:
     """What a refusal says of the keywords a schema may not hold. They are the caller's:
     listed together as an answer lists names (`quoted_names`), or counted."""
+    named = "unsupported keyword" if len(keywords) == 1 else "unsupported keywords"
     listed = quoted_names(keywords)
-    if listed is None:
-        return f"{len(keywords)} unsupported keyword(s)"
-    return f"unsupported keyword(s) [{listed}]"
+    return f"{len(keywords)} {named}" if listed is None else f"{named} [{listed}]"
+
+
+def _stored_bytes(schema: dict[str, Any]) -> int:
+    """The size of the schema as stored, in UTF-8 bytes. A schema that holds a lone
+    surrogate has none and is refused: a JSON body can carry half of a surrogate pair, in
+    a name or a value at any depth."""
+    try:
+        return len(stored_form(schema).encode())
+    except UnicodeEncodeError:
+        # The error holds the schema's text, so the refusal does not chain it.
+        raise _bad(
+            "holds a lone surrogate (half of a UTF-16 pair), which UTF-8 cannot encode"
+        ) from None
 
 
 def _scalar_spec(
@@ -178,7 +194,7 @@ def parse(schema: Any, *, stored: bool = False) -> list[ProfileProperty]:
     `record_constraints.validate_shape` takes it."""
     if not isinstance(schema, dict):
         raise _bad("must be a JSON object")
-    if len(stored_form(schema).encode()) > MAX_SCHEMA_BYTES:
+    if _stored_bytes(schema) > MAX_SCHEMA_BYTES:
         raise _bad(f"larger than {MAX_SCHEMA_BYTES} bytes")
     unknown = sorted(set(schema) - _SCHEMA_KEYS)
     if unknown:

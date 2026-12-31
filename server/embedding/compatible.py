@@ -85,6 +85,7 @@ class CompatibleEmbedder:
         max_input_tokens: int | None = None,
         check_model: bool = False,
         space: str = "",
+        route_role: str = "served",
     ) -> None:
         if not model.strip() or dim < 1:
             raise ValueError("An embedding model and positive dimensions are required")
@@ -100,6 +101,9 @@ class CompatibleEmbedder:
         self._check_model = check_model
         # The embedding space it serves, for an org's route (`routed`); '' for none.
         self.space = space
+        # The role of the route that stands in for it: `served` for the deployment's
+        # embedder, `content` for the content namespaces' endpoint.
+        self.route_role = route_role
         # A model name can exist at several endpoints with different weights.
         # Never reuse another endpoint's cached vectors or encode its API key.
         identity = f"{self._endpoint}\n{model}\n{dim}\n{send_dimensions}"

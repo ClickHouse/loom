@@ -71,7 +71,7 @@ async def _claim(org: str) -> AsyncIterator[None]:
     """The deployment-wide claim on the org's groups, for the reads, checks and write of
     one edit: one per org, so the cap check and the insert of a create see every other
     create. 503 when another edit holds it past the wait."""
-    # An edit is three reads, at most 32 grant checks and one insert; the TTL is margin.
+    # An edit is three reads, at most 128 grant checks and one insert; the TTL is margin.
     async with leases.holding(f"code.repo_group/{org}", ttl_s=30, wait_s=5.0) as held:
         if not held:
             raise OverloadedError(

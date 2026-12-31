@@ -17,13 +17,19 @@ import pytest
 from pydantic import BaseModel
 
 from server.auth import authz, fail_closed, field_access, reach, sharing
-from server.core import ch_params, label_scope
+from server.core import ch_params
 from server.core.errors import AuthInsufficientError, NotFoundError, ValidationError
 from server.core.evidence import TextRange
 from server.core.field_classes import EVERY, MASKED, Declaration, Held, OrgClasses
 from server.insights.api.models_analysis import InsightsQueryInput
 from server.insights.app import analysis
-from server.knowledge.api.models_anchors import DraftOut
+from server.knowledge.api import (
+    models_anchors,
+    models_covering,
+    models_inspect,
+    models_knowledge,
+)
+from server.knowledge.api.models_anchors import AutomaticOut, DraftOut, MarkOut, OpenDraftOut
 from server.knowledge.api.models_citations import (
     Citation,
     CitationAnswer,
@@ -31,6 +37,7 @@ from server.knowledge.api.models_citations import (
     KnowledgeCitationsCheckInput,
     KnowledgeCitationsCheckOutput,
 )
+from server.knowledge.api.models_covering import CheckoutLinesOut
 from server.knowledge.api.models_discussion import DiscussionDocument, DiscussionHit, Turn
 from server.knowledge.api.models_docset import DocSetSpec
 from server.knowledge.api.models_grep import GrepLine
@@ -1316,6 +1323,155 @@ async def test_an_outline_masks_a_value_as_a_heading_and_a_compared_text_spell_i
     assert world.counted == [("customer_id", "outline", 6)]
 
 
+# A heading as it is cleaned, with a letter beside the value where its markup stood.
+_JOINED = "ACME CorpTM renewal"
+_JOINED_MASKED = f"{MASKED} renewal"
+
+
+async def test_an_outline_masks_a_value_inside_a_longer_word_of_a_cleaned_heading(
+    world: ClassedWorld,
+) -> None:
+    """Fails when the path, the title or the address of an outline's section, or the
+    section or the path a mark of it names, holds a value of a class the caller lacks
+    inside a longer word and does not read `masked` in place of that word; or when the
+    outline's title, its section text or the mark's note reads `masked` in place of a
+    longer word that begins with the value."""
+    world.value("t/1", "ACME Corp")
+    at = datetime(2030, 1, 2, tzinfo=UTC)
+    mark = MarkOut(
+        mark_id="m1",
+        cause="code",
+        section=_JOINED,
+        section_path=["Plans", _JOINED],
+        state="changed",
+        demotes=True,
+        sorts_last=False,
+        change_readable=True,
+        since=at,
+        changed_at=at,
+        note="ACME Corporation moved; ACME Corp did not",
+    )
+    entry = _OutlineEntry(
+        path=["Plans", _JOINED],
+        title=_JOINED,
+        depth=2,
+        chunk_idxs=[0],
+        chars=40,
+        address=_JOINED,
+        mark=mark,
+    )
+    out = KnowledgeOutlineOutput(
+        found=True,
+        source_uri="t/1",
+        title="ACME Corporation runbook for ACME Corp",
+        section_content="ACME Corporation and ACME Corp",
+        sections=[entry],
+    )
+
+    await field_masking.mask_outline(ORG, out, ("support", "t/1"))
+
+    (served,) = out.sections
+    assert served.mark is not None
+    assert (served.path, served.title, served.address) == (
+        ["Plans", _JOINED_MASKED],
+        _JOINED_MASKED,
+        _JOINED_MASKED,
+    )
+    assert (served.mark.section, served.mark.section_path) == (
+        _JOINED_MASKED,
+        ["Plans", _JOINED_MASKED],
+    )
+    assert served.mark.note == f"ACME Corporation moved; {MASKED} did not"
+    assert out.title == f"ACME Corporation runbook for {MASKED}"
+    assert out.section_content == f"ACME Corporation and {MASKED}"
+
+
+async def test_a_hit_masks_a_value_inside_a_longer_word_of_its_section(
+    world: ClassedWorld,
+) -> None:
+    """Fails when a hit's section or its path holds a value of a class the caller lacks
+    inside a longer word and does not read `masked` in place of that word, or when its
+    content reads `masked` in place of a longer word that begins with the value."""
+    world.value("t/1", "ACME Corp")
+    hit = _hit("ACME Corporation and ACME Corp", section=_JOINED, section_path=["Plans", _JOINED])
+
+    await field_masking.mask_search_hits(ORG, [hit])
+
+    assert (hit.section, hit.section_path) == (_JOINED_MASKED, ["Plans", _JOINED_MASKED])
+    assert hit.content == f"ACME Corporation and {MASKED}"
+
+
+async def test_a_request_that_reads_the_class_reads_a_cleaned_heading_as_stored(
+    world: ClassedWorld,
+) -> None:
+    world.value("t/1", "ACME Corp")
+    world.held["support"] = Held(False, frozenset({"customer_id"}))
+    path = f"Plans > {_JOINED}"
+
+    (m,) = await field_masking.masked_texts(
+        ORG, [(("support", "t/1"), path)], "outline", cleaned=True
+    )
+
+    assert (m.text, m.cuts, world.reads, world.counted) == (path, (), [], [])
+
+
+def test_every_field_read_as_a_cleaned_heading_is_a_content_field_of_its_model() -> None:
+    """Fails when a model renames a field, or stops tagging it as content, and the tables
+    of the fields that spell cleaned headings keep its name."""
+    for kind, names in field_masking._CLEANED.items():
+        assert names <= set(kind.model_fields) & content_names(kind), kind
+    models = [
+        kind
+        for module in (models_anchors, models_covering, models_inspect, models_knowledge)
+        for kind in vars(module).values()
+        if isinstance(kind, type) and issubclass(kind, BaseModel)
+    ]
+    for name in field_masking._CLEANED_NAMES:
+        assert any(name in kind.model_fields and name in content_names(kind) for kind in models)
+
+
+async def test_an_open_drafts_cleared_sections_and_a_markers_off_sections_mask_a_value_inside_a_longer_word(
+    world: ClassedWorld,
+) -> None:
+    """Fails when a section address an open draft clears or a section a marker turns
+    off holds a value of a class the caller lacks inside a longer word and does not read
+    `masked` in place of that word; or when the draft's change note, a name a checkout
+    lists as gone or a checkout line, which the file hook composes around a location it
+    has read, reads `masked` in place of a longer word that begins with the value."""
+    world.value("t/1", "ACME Corp")
+    item = ("support", "t/1")
+    draft = OpenDraftOut(
+        draft_id="d1",
+        author="human:u1",
+        author_kind="person",
+        age_s=60,
+        clears_marks=[f"Plans > {_JOINED}"],
+        change_note="ACME Corporation moved; ACME Corp did not",
+    )
+    lines = CheckoutLinesOut(
+        marking_commit="0" * 40,
+        gone_names=["ACME Corporation"],
+        changes=f"  - {_JOINED_MASKED}: ACME Corporation moved; ACME Corp did not",
+        still_names={"validate": f"  - {_JOINED_MASKED}: it still names ACME Corporation"},
+        predates=f"  - {_JOINED_MASKED}: the checkout predates ACME Corporation",
+    )
+    automatic = AutomaticOut(allowed=True, off_sections=[_JOINED])
+
+    await field_masking.mask_answers(
+        ORG, [(item, draft), (item, lines), (item, automatic)], "outline"
+    )
+
+    assert draft.clears_marks == [f"Plans > {_JOINED_MASKED}"]
+    assert draft.change_note == f"ACME Corporation moved; {MASKED} did not"
+    assert (lines.changes, lines.still_names, lines.predates) == (
+        f"  - {_JOINED_MASKED}: ACME Corporation moved; {MASKED} did not",
+        {"validate": f"  - {_JOINED_MASKED}: it still names ACME Corporation"},
+        f"  - {_JOINED_MASKED}: the checkout predates ACME Corporation",
+    )
+    assert lines.gone_names == ["ACME Corporation"]
+    assert automatic.off_sections == [_JOINED_MASKED]
+
+
 async def test_a_download_masks_the_text_and_refuses_an_original_with_a_value(
     world: ClassedWorld,
 ) -> None:
@@ -1939,11 +2095,8 @@ async def test_a_datasets_rows_are_masked_under_the_document_that_holds_them(
     async def no(*_: Any, **__: Any) -> bool:
         return False
 
-    async def yes(*_: Any, **__: Any) -> bool:
-        return True
-
     async def doc(*_: Any, **__: Any) -> Any:
-        return SimpleNamespace(version=1, revision=1)
+        return SimpleNamespace(namespace="support", version=1, revision=1)
 
     async def at_version(*_: Any, **__: Any) -> list[dict[str, Any]]:
         return [{"dataset_id": "d1"}]
@@ -1952,7 +2105,6 @@ async def test_a_datasets_rows_are_masked_under_the_document_that_holds_them(
         return {}
 
     monkeypatch.setattr(copy_freshness, "hidden", no)
-    monkeypatch.setattr(label_scope, "admits_row", yes)
     monkeypatch.setattr(documents_store, "get_one", doc)
     monkeypatch.setattr(datasets_store, "at_version", at_version)
     monkeypatch.setattr(datasets, "_samples", samples)

@@ -123,6 +123,19 @@ MineUploadsField = Annotated[
         "keeps the stored switch.",
     ),
 ]
+# The host of the org's embedding route a collection, a restricted namespace, a repository
+# or a namespace with a default label consents to, set by namespace.register and
+# collection.settings_set; a field left out keeps the stored host.
+EmbeddingRouteHostField = Annotated[
+    str | None,
+    Field(
+        max_length=253,
+        description="The host of the org's embedding route that may embed this namespace's "
+        "text, given by an admin of the namespace without an org admin's reach, for a "
+        "collection, a restricted namespace, a repository or a namespace with a default "
+        "label; '' withdraws it, null keeps the stored host.",
+    ),
+]
 DownRankFactorField = Annotated[
     float | None,
     Field(
@@ -503,6 +516,8 @@ class NamespaceRegisterInput(BaseModel):
     decision_categories: DecisionCategoriesField = None
     # Written once every replica runs its migration (503 `OVERLOADED` until then).
     mine_uploads: MineUploadsField = None
+    # Written once every replica runs its migration (503 `OVERLOADED` until then).
+    embedding_route_host: EmbeddingRouteHostField = None
     # Changed once every replica runs its migration (503 `OVERLOADED` until then).
     assistant_default_namespaces: AnswerDefaultsField = None
     # The attribution opt-out list's change, previewed then confirmed by `preview_sha256`;
@@ -788,6 +803,9 @@ class NamespaceGetOutput(AudienceEcho):
     decision_categories: list[str] | None = None
     # Whether decisions are mined from its uploads; None when not found.
     mine_uploads: bool | None = None
+    # The host of the org's embedding route its admin consented to; '' for none, None when
+    # not found.
+    embedding_route_host: str | None = None
     # The namespaces an answer here reads when its request names none: whole to an admin
     # of the namespace outside a narrowed audience, else only those the caller reaches;
     # None when not found.
@@ -1374,8 +1392,10 @@ class NamespaceRestoreOutput(BaseModel):
     # (`written_as_content`), settled by the caller's per-item reads as a write is, `kept`
     # and `labelled` counting those of them kept in the caller's own scope or labelled, and
     # tagged `restored:<snapshot_id>`. `skipped_foreign_person` counts the rows not written
-    # because a person entry names another person. On a replay, the counts its first
-    # restore recorded.
+    # because a person entry names another person, and `skipped_kind_row_apart` the
+    # decision's or another kind's rows not written because their label would store them
+    # apart from the namespace, beside no typed record, or because the caller is not served
+    # the stored version they match. On a replay, the counts its first restore recorded.
     counts: dict[str, int]
 
 
