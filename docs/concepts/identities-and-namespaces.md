@@ -490,7 +490,10 @@ than `namespace`:
   namespace-scoped token, and so does `policy.check`, which evaluates the caller's
   rules over every user's calls. The list is
   `server/identity/domain/read_scope.py` (`SCOPED_OPS`, `NARROW_SAFE_OPS`), and an op
-  it does not name is refused.
+  it does not name is refused. The caller API's `/v1/me/sharing-summary` counts every
+  user's and session's calls and served memories in the caller's namespaces, as
+  `namespace.summary` and `agents.connected` do, so it answers such a token 403
+  `AUTH_INSUFFICIENT` with `reason: narrowed` before it reads any call or served row.
 
 ## Agent-written rows and the shared layer
 
