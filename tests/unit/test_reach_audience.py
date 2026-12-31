@@ -871,3 +871,46 @@ def test_a_request_names_each_spelling_once(monkeypatch: pytest.MonkeyPatch) -> 
         (ORG, email),
         (ORG, email),
     ]
+
+
+def test_a_login_handle_read_apart_stays_in_its_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A `login_handles_apart` block takes the handles the request read, and what it reads,
+    a failed read included, stays in it: the request reads that spelling again once the
+    block ends. A `noted_apart` block inside takes the block's copy and reads apart from
+    it."""
+    asked: list[str] = []
+    up = False
+
+    async def canonical_subject(_org: str, subject: str, **kw: Any) -> str:
+        asked.append(subject)
+        if not up:
+            raise ConnectionError("directory")
+        return subject
+
+    monkeypatch.setattr(aliases, "canonical_subject", canonical_subject)
+
+    async def request() -> None:
+        nonlocal up
+        with reach.bound(reach.Reach(org=ORG)):
+            up = True
+            await reach.login_handle(ORG, "kept")
+            up = False
+            with reach.login_handles_apart():
+                assert await reach.login_handle(ORG, "kept") == "kept"
+                with pytest.raises(ConnectionError):
+                    await reach.login_handle(ORG, "down")
+                up = True
+                with reach.noted_apart(reads_apart=True):
+                    with pytest.raises(ConnectionError):
+                        await reach.login_handle(ORG, "down")
+                    assert await reach.login_handle(ORG, "inner") == "inner"
+                up = False
+                with pytest.raises(ConnectionError):
+                    await reach.login_handle(ORG, "down")
+                with pytest.raises(ConnectionError):
+                    await reach.login_handle(ORG, "inner")
+            up = True
+            assert await reach.login_handle(ORG, "down") == "down"
+
+    asyncio.run(request())
+    assert asked == ["kept", "down", "inner", "inner", "down"]

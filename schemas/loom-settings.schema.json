@@ -10039,7 +10039,7 @@
         "ratelimit_actor_fraction": {
           "default": 1.0,
           "type": "number",
-          "description": "Per-actor rate-limit bucket, keyed (namespace, token subject), as a fraction of the namespace limit. 1.0 = no actor bucket; 0.6 leaves a second credential budget while one sweeps."
+          "description": "Per-actor rate-limit bucket, keyed (token org, namespace, actor), as a fraction of the namespace limit; the actor is a delegation token's bot, else the token's subject as it is in the org the call acts in. 1.0 = no actor bucket; 0.6 leaves a second credential budget while one sweeps."
         },
         "ratelimit_class_fractions": {
           "default": "{\"bench\": 0.5}",

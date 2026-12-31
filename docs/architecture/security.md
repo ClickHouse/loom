@@ -705,13 +705,13 @@ that org's admins gave it, audited in the org.
   (`namespace.resolve_subject`), and an op that matches its caller against a subject a row
   names, such as a task's poster or the subject that assigned a source, matches it, never
   the member (`tasks.common._caller_subject`). The keys a call is held to name it as it is
-  there too: its rate-limit actor bucket (`gates.rate_limit`), a report cursor bound to its
-  caller (`vector_search_report.paged`) and its replay row (`gates.idempotency_check`),
-  whose key stays hashed over its own org and subject. It creates nothing there: the creator
-  of a namespace, a collection, a repository or a tracker source administers it, so
-  `namespace.register` of a new name, `namespace.restore`, `collection.create`,
-  `code.repo.add` and `tracker.source.add` refuse it before any write, and `code.repo.add`
-  before it reads the remote (`registration.refuse_platform_creator`).
+  there too: its rate-limit actor bucket (`ratelimit.bucket_actor`), a report cursor bound
+  to its caller (`vector_search_report.paged`) and its replay row
+  (`gates.idempotency_check`), whose key stays hashed over its own org and subject. It
+  creates nothing there: the creator of a namespace, a collection, a repository or a tracker
+  source administers it, so `namespace.register` of a new name, `namespace.restore`,
+  `collection.create`, `code.repo.add` and `tracker.source.add` refuse it before any write,
+  and `code.repo.add` before it reads the remote (`registration.refuse_platform_creator`).
   `tests/unit/test_subject_in_census.py` fails on a grant read passed a token's subject
   straight, an `actor_for` call fed one outside `server/core/principals.py`, an unlisted
   read of a token's subject (`auth.subject` or `getattr(auth, "subject")`) or call of a
@@ -4516,7 +4516,7 @@ downloads everything else, PDF and SVG included.
 
 ## Rate limiting
 
-`server/core/ratelimit.py` keeps token buckets per (namespace, op class), per (org, op
+`server/core/ratelimit.py` keeps token buckets per (org, namespace, op class), per (org, op
 class) and per (org, credential, op class), plus an optional per-actor tier
 (`LOOM_RATELIMIT_ACTOR_FRACTION`) and, for a draw that names no namespace, a slot per
 (org, kind of call, the token's org and subject, op class), which no call that names
