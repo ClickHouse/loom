@@ -8,7 +8,6 @@ no key column reads every part."""
 from __future__ import annotations
 
 import math
-import re
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -24,6 +23,7 @@ from server.knowledge.store.item_links import CandidateFilter
 from tests.unit import item_link_rows
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run
 from tests.unit.item_link_rows import ORG, alias, insert_sql, link
+from tests.unit.primary_key_analysis import Kept, primary_keys
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -54,9 +54,6 @@ class Captured(KeptCH):
         return await super().query_all(sql, params, **kw)
 
 
-Kept = tuple[int, int]
-
-
 def _primary_keys(ch: Captured) -> list[tuple[list[str], str, Kept, Kept]]:
     """The primary key analysis of each table the one read `ch` ran reads: its key
     columns, its condition, and the parts and the granules it keeps of all."""
@@ -64,24 +61,7 @@ def _primary_keys(ch: Captured) -> list[tuple[list[str], str, Kept, Kept]]:
     plan = "\n".join(
         line["explain"] for line in run([], f"EXPLAIN indexes = 1 {sql}", params, path=ch.path)
     )
-    out = []
-    for analysis in plan.split("PrimaryKey")[1:]:
-        lines = [line.strip(" │├└─") for line in analysis.splitlines()]
-        at = lines.index("Keys:")
-        condition = next(i for i in range(at, len(lines)) if lines[i].startswith("Condition:"))
-        rest = "\n".join(lines[condition:])
-        parts = re.search(r"Parts: (\d+)/(\d+)", rest)
-        granules = re.search(r"Granules: (\d+)/(\d+)", rest)
-        assert parts is not None and granules is not None, plan
-        out.append(
-            (
-                lines[at + 1 : condition],
-                lines[condition].removeprefix("Condition: "),
-                (int(parts.group(1)), int(parts.group(2))),
-                (int(granules.group(1)), int(granules.group(2))),
-            )
-        )
-    return out
+    return primary_keys(plan)
 
 
 @pytest.fixture(autouse=True)
