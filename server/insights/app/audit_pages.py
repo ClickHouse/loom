@@ -3,20 +3,20 @@
 `audit.list`, `memory.auto_retirements`, a namespace snapshot's audit tail and an
 `erasure.export` audit section leave out the rows the caller's label scope does not admit
 (`served`), and the rows of one document of a namespace that scope leaves a row of out
-(`documents_served`), `memory.auto_retirements` also the records whose every entry its read
-scope leaves out, and a person's export the rows that name the person only where the caller
-is not answered. A read of one namespace leaves those rows of one document out in its
-statement, decided from the scope before any row is read. A page reads on past the rows it
-leaves out until it holds its rows and one more served row, or the rows end (`fill`): a page
-is short only at the end of the rows or at a bound of the scan, and a run of rows left out
-at the end gives no page of its own. The cursor of the next page is sealed (`seal`), since
-at a bound it stands at the last row read, which may be one left out. The page's reads, and
-the label filter, run as private work, so the statements and bytes its `Server-Timing`
-counts do not depend on the rows left out; its time does, as it reads past them. What the
-filter leaves on the request is what the rows it serves need (`decided`): the label scopes
-they name or their rows of one document are filed under, with the platform-access rows of
-the grants that admitted those scopes' checks, a mark of a read of a mirror (`answered`),
-and a check that could not be verified.
+(`audit_label.whole_namespaces`), `memory.auto_retirements` also the records whose every
+entry its read scope leaves out, and a person's export the rows that name the person only
+where the caller is not answered. A read of one namespace leaves those rows of one document
+out in its statement, decided from the scope before any row is read. A page reads on past
+the rows it leaves out until it holds its rows and one more served row, or the rows end
+(`fill`): a page is short only at the end of the rows or at a bound of the scan, and a run
+of rows left out at the end gives no page of its own. The cursor of the next page is sealed
+(`seal`), since at a bound it stands at the last row read, which may be one left out. The
+page's reads, and the label filter, run as private work, so the statements and bytes its
+`Server-Timing` counts do not depend on the rows left out; its time does, as it reads past
+them. What the filter leaves on the request is what the rows it serves need (`decided`): the
+label scopes they name or their rows of one document are filed under, with the
+platform-access rows of the grants that admitted those scopes' checks, a mark of a read of
+a mirror (`answered`), and a check that could not be verified.
 
 A page of `loom.audit_log` read newest first (`filled`) reads whole writes (the rows of one
 millisecond and request id) and its cursor names the last one, so the next page starts after
@@ -34,7 +34,7 @@ from typing import Any
 
 from server.auth import namespace_labels
 from server.auth.fail_closed import noting_unverified_private
-from server.core import audit_label, label_scope, naming, per_item_scope, request_work
+from server.core import audit_label, per_item_scope, request_work
 from server.core.ch import op_named
 from server.core.cursors import open_bound, seal_bound
 from server.core.datetimes import elapsed_s
@@ -101,31 +101,17 @@ def judged(row: AuditRow) -> Judged:
     return row.event_type, row.namespace, row.subject
 
 
-async def documents_served(org: str, namespaces: Iterable[str]) -> frozenset[str]:
-    """Those of `namespaces` whose rows of one document (`PER_DOCUMENT_EVENTS`) the current
-    request is served: those its label scope of the namespace's target leaves no row of
-    the namespace out of (`LabelScope.leaves_out`). Such a row names its document by a keyed
-    hash and carries no label, so nothing tells whether the document is one the scope
-    leaves out: the scope decides for every row of the namespace, never a row read. A
-    derived shadow's rows are always left out of a scope of its target, so none of its rows
-    of one document is served. One scope a namespace, as the label filter takes one a
-    target (`audit_label.served`), which the request's memo answers again."""
-    kept: set[str] = set()
-    for namespace in sorted(set(namespaces)):
-        scope = await label_scope.scope(org, [naming.target_of(namespace)])
-        if not scope.leaves_out(namespace):
-            kept.add(namespace)
-    return frozenset(kept)
-
-
 async def shown(org: str, rows: Sequence[Judged]) -> list[bool]:
     """For each row of `rows`, whether the current request is served it: its labels
     admitted by the request's label scope (`audit_label.served`), and a row of one document
-    only in a namespace whose rows of one document it is served (`documents_served`). Run
-    inside `decided`, whose caller notes the rows it answers (`answered`)."""
+    (`PER_DOCUMENT_EVENTS`) only in a namespace that scope leaves no row of out
+    (`audit_label.whole_namespaces`). Such a row names its document by a keyed hash and
+    carries no label, so nothing tells whether the document is one the scope leaves out.
+    Run inside `decided`, whose caller notes the rows it answers (`answered`)."""
     labelled = await audit_label.served(org, [subject for _, _, subject in rows])
-    named = {namespace for event, namespace, _ in rows if event in PER_DOCUMENT_EVENTS}
-    documents = await documents_served(org, named) if named else frozenset()
+    documents = await audit_label.whole_namespaces(
+        org, {namespace for event, namespace, _ in rows if event in PER_DOCUMENT_EVENTS}
+    )
     return [
         kept and (event not in PER_DOCUMENT_EVENTS or namespace in documents)
         for (event, namespace, _), kept in zip(rows, labelled, strict=True)
@@ -148,7 +134,9 @@ async def answered(org: str, rows: Iterable[Judged]) -> None:
     read past would note."""
     rows = list(rows)
     await audit_label.answered(org, (subject for _, _, subject in rows))
-    await documents_served(org, {n for event, n, _ in rows if event in PER_DOCUMENT_EVENTS})
+    await audit_label.whole_namespaces(
+        org, {n for event, n, _ in rows if event in PER_DOCUMENT_EVENTS}
+    )
 
 
 async def unseen[T](work: Coroutine[Any, Any, T]) -> T:

@@ -22,8 +22,9 @@ import pytest
 from loom import cli_audit
 
 from server.auth import authz
-from server.core import ch_params
+from server.core import ch_params, label_scope
 from server.core.errors import AuthInsufficientError, CursorInvalidError, ValidationError
+from server.core.label_scope import LabelScope
 from server.insights.api.models_audit import (
     AuditListInput,
     AuditListOutput,
@@ -330,6 +331,31 @@ async def test_a_platform_admin_reads_the_mirrors_purges_under_the_namespace(
     assert [s.get("older_versions", False) for s in whole].count(True) == 1
     answer = out.model_dump_json()
     assert not any(name in answer for name in (MIRROR, FORGOTTEN, OTHERS))
+    assert out.documents_withheld is None
+
+
+@needs_clickhouse
+async def test_a_mirror_the_scope_leaves_a_row_of_out_serves_no_purge_and_says_so(
+    auth_on: None, store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every row here names one document by a keyed hash and carries no label. Fails when a
+    purge of a mirror whose rows the caller's label scope leaves some of out is served, as
+    it may name a copy that scope hides, or when the answer does not say the rows were left
+    out (`documents_withheld`), decided from the scope and the mirrors before any row is
+    read. The forgotten mirror, which the scope leaves whole, still serves its purge."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(
+            targets=targets, unheld={MIRROR: ("e-1",)} if targets == (MIRROR,) else {}
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    with acting_as(PLATFORM):
+        out = await handler.handle_audit_mirror_purges(
+            AuditMirrorPurgesInput(org=ORG, namespace=NS)
+        )
+    expected = {**_stored(store, FORGOTTEN, OLD_COPY), "namespace": NS, "mirror": True}
+    assert (_answered(out), out.documents_withheld) == ([expected], True)
 
 
 @needs_clickhouse

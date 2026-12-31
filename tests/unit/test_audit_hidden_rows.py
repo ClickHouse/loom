@@ -115,8 +115,9 @@ def _viewer(subject: str = "ops") -> AuthInfo:
 @pytest.fixture
 def viewer(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """A viewer of `NS` whose label scope reads no shadow set; `auth` swaps the caller. A
-    load of the scope, which only a labelled row asks for, is noted as one statement, so a
-    label filter counted in `Server-Timing` shows there."""
+    load of the scope, which a listing of one namespace takes before it reads (whether its
+    rows of one document are served) and a labelled row asks for again, is noted as one
+    statement, so a label filter counted in `Server-Timing` shows there."""
     import server.auth.authz as authz
     import server.auth.context as ctx
 

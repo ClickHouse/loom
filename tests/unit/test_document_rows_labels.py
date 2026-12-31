@@ -1,13 +1,15 @@
 """The audit rows Loom writes one per document it removes, defers, purges or rewrites
-(`knowledge.document.*`) name the document by a keyed hash of its address and carry no
-label: their writers read none of the copy's. A copy of a source assigned to a worker
-subject with namespace access is stored in the namespace under its upload's label, which
-can carry a removal entry, so a reader of the namespace whose label scope leaves the copy
-out would count its rows, read its item time and type, and, as a namespace admin, match a
-guessed address to them. Such a row goes only to a reader whose label scope of the
-namespace it is filed under leaves no row out, decided from the scope: `audit.list`, its
-org-wide pages, a snapshot's audit tail and an erasure export's audit section leave the
-rows out for any other reader, a document check by day reads none of them for it, and the
+(`knowledge.document.*`), or whose waiting erasure it finishes once a legal hold is
+released (`erasure.hold_wait.finished`), name the document by a keyed hash of its address
+and carry no label: their writers read none of the copy's. A copy of a source assigned to
+a worker subject with namespace access is stored in the namespace under its upload's
+label, which can carry a removal entry, so a reader of the namespace whose label scope
+leaves the copy out would count its rows, read its item time and type, and, as a
+namespace admin, match a guessed address to them. Such a row goes only to a reader whose
+label scope of the namespace it is filed under leaves no row out, decided from the scope:
+`audit.list`, its org-wide pages, a snapshot's audit tail and an erasure export's audit
+section leave the rows out for any other reader, a document check by address matches none
+of them for it and one by day reads none, each saying so (`documents_withheld`), and the
 compliance estimate counts none.
 
 Each case runs two worlds that differ only in the copy at page-2, which carries a removal
@@ -24,9 +26,10 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.label_scope import LabelScope
 from server.erasure.app import handlers as erasure_handlers
+from server.erasure.app import hold_waits
 from server.insights.api.models_audit import AuditListInput
 from server.insights.app import audit as handler
 from server.insights.app import audit_pages
@@ -57,6 +60,7 @@ DOCUMENT_ROWS = (
     removal_audit.DEFERRED,
     removal_audit.PURGED,
     speaker_documents.REWRITTEN_EVENT,
+    "erasure.hold_wait.finished",
 )
 # A row of the namespace that names no document: served in either world.
 EDIT = "knowledge.source.update"
@@ -67,9 +71,10 @@ async def _written(
 ) -> list[audit_store.AuditRow]:
     """The rows the writers file in `namespace` for the copies of the world of `copy`
     (page-1, and page-2 in the world with it): a `.removed`, `.deferred` and `.purged` row
-    each, as a removal for good, its legal hold and its purge write them, and a
-    `.rewritten` row each, as a person's erasure writes it; then a source edit's row. Newest
-    first, the store's order."""
+    each, as a removal for good, its legal hold and its purge write them, a `.rewritten`
+    row each, as a person's erasure writes it, and an `erasure.hold_wait.finished` row
+    each, as the erasure that waited for the hold's release writes it; then a source
+    edit's row. Newest first, the store's order."""
     emitted: list[tuple[str, dict[str, Any]]] = []
 
     async def emit_many(event_type: str, *, subjects: list[dict[str, Any]], **_: Any) -> None:
@@ -95,6 +100,8 @@ async def _written(
             run_id="e_1",
             actor="worker:erasure",
         )
+    held = [{"erasure_id": "e_1", "source_uri": u, "scope_type": "namespace"} for u in uris]
+    await hold_waits._audit_finished(ORG, namespace, held)
     emitted.append((EDIT, {"source_name": "notes"}))
     rows = [
         audit.audit_row(
@@ -181,7 +188,7 @@ async def test_audit_list_serves_no_document_row_to_a_reader_whose_scope_hides_a
     log = _installed(monkeypatch, await _written(monkeypatch, copy))
     _scoped(monkeypatch, hides={HOME})
     out = await handler.handle_audit_list(AuditListInput(org=ORG, namespace=HOME))
-    assert _events(out.rows) == [EDIT]
+    assert (_events(out.rows), out.documents_withheld) == ([EDIT], True)
     assert all(_LEFT_OUT in sql for sql in log.statements)
 
 
@@ -195,6 +202,7 @@ async def test_audit_list_serves_document_rows_to_a_reader_served_every_row(
     assert [(r.event_type, r.subject) for r in out.rows] == [
         (r.event_type, r.subject) for r in rows
     ]
+    assert out.documents_withheld is None
     assert not any(_LEFT_OUT in sql for sql in log.statements)
 
 
@@ -215,22 +223,34 @@ async def test_the_rows_of_several_namespaces_cut_document_rows_by_the_namespace
     ]
 
 
-async def test_the_answer_takes_again_the_scope_of_each_namespace_of_a_document_row_it_serves(
+async def test_the_answer_notes_the_platform_access_of_the_scopes_that_let_its_rows_in(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The scope that let a row of one document in is noted for the answer that serves it,
-    as a labelled row's is, and no scope of a namespace whose rows it serves name none."""
-    taken: list[tuple[str, ...] | None] = []
+    """A platform grant admits the caller on each namespace, which a real scope notes each
+    time a read takes it (`namespace_labels._note_taken`). The filter judges the rows of
+    one document of both namespaces and the answer serves only those of HOME. Fails when
+    the answer leaves no `namespace.platform_access` row for the grant that admitted HOME's
+    scope, or leaves one for OTHER, whose rows only the filter read."""
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        taken.append(targets)
-        return LabelScope(targets=targets)
+        access = frozenset((org, target) for target in targets or ())
+        for pair in sorted(access):
+            request_work.note_platform_access(*pair)
+        return LabelScope(targets=targets, platform_access=access)
 
     monkeypatch.setattr(label_scope, "_loader", load)
     rows = [*await _written(monkeypatch, "absent"), *await _written(monkeypatch, "absent", OTHER)]
-    answered = [r for r in rows if r.event_type == EDIT or r.namespace == HOME]
-    await audit_pages.answered(ORG, map(audit_pages.judged, answered))
-    assert taken == [(HOME,)]
+    request_work.begin()
+    try:
+        served = await audit_pages.decided(audit_pages.served(ORG, rows))
+        judged = request_work.take_platform_access()
+        answered = [r for r in served if r.namespace == HOME]
+        await audit_pages.answered(ORG, map(audit_pages.judged, answered))
+        noted = request_work.take_platform_access()
+    finally:
+        request_work._current.set(None)
+    assert len(served) == len(rows)
+    assert (judged, noted) == ([], [(ORG, HOME)])
 
 
 @pytest.mark.parametrize("copy", ["absent", "hidden"])
@@ -274,6 +294,7 @@ async def test_a_day_check_reads_no_document_row_for_an_admin_whose_scope_hides_
     _scoped(monkeypatch, hides={HOME})
     out, log = await _day_check(monkeypatch, copy)
     assert (out.rows, out.document_hmacs, out.document_sha256s) == ([], [], [])
+    assert out.documents_withheld is True
     assert log.statements == []
 
 
@@ -286,6 +307,47 @@ async def test_a_day_check_answers_every_document_to_an_admin_served_every_row(
         removal_audit.address_hmac(ORG, HOME, u) for u in (SERVED, HIDDEN)
     )
     assert set(_events(out.rows)) == set(DOCUMENT_ROWS)
+    assert out.documents_withheld is None
+
+
+async def _address_check(monkeypatch: pytest.MonkeyPatch, copy: str) -> tuple[Any, _Log]:
+    """The check of page-2's address, as an admin who guessed it asks."""
+    log = _installed(monkeypatch, await _written(monkeypatch, copy))
+    out = await handler.handle_audit_list(AuditListInput(org=ORG, namespace=HOME, document=HIDDEN))
+    return out, log
+
+
+# A term of the statement that matches the rows about one document.
+_MATCHED = "JSONExtractString(subject, 'address_hmac') IN {doc_k:Array(String)}"
+
+
+@pytest.mark.parametrize("copy", ["absent", "hidden"])
+async def test_an_address_check_matches_no_document_row_for_an_admin_whose_scope_hides_a_row(
+    admin: list, viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch, copy: str
+) -> None:
+    """Fails when the check of the hidden copy's address answers an admin whose scope of the
+    namespace leaves a row out one row of that copy, in the world that holds it, which
+    confirms the guessed address and dates its removal; or when the answer does not say
+    the rows of one document were left out. The statement matches the document and leaves
+    those rows out, decided from the scope before it is sent."""
+    _scoped(monkeypatch, hides={HOME})
+    out, log = await _address_check(monkeypatch, copy)
+    assert (out.rows, out.documents_withheld) == ([], True)
+    assert log.statements
+    assert all(_MATCHED in sql and _LEFT_OUT in sql for sql in log.statements)
+
+
+async def test_an_address_check_answers_the_copy_to_an_admin_served_every_row(
+    admin: list, viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _scoped(monkeypatch, hides=set())
+    out, log = await _address_check(monkeypatch, "hidden")
+    assert sorted(_events(out.rows)) == sorted(DOCUMENT_ROWS)
+    assert {json.loads(r.subject)["address_hmac"] for r in out.rows} == {
+        removal_audit.address_hmac(ORG, HOME, HIDDEN)
+    }
+    assert out.documents_withheld is None
+    assert not any(_LEFT_OUT in sql for sql in log.statements)
 
 
 async def test_the_compliance_estimate_counts_no_document_row(

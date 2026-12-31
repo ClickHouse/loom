@@ -130,13 +130,13 @@ async def namespace_tail(org: str, namespace: str, n: int, *, ch: Any) -> list[a
     read on past the rows it leaves out (`audit_pages.filled`): fewer only when the
     namespace holds fewer or the read reached its bound, so how many it answers tells
     nothing of those left out. Its rows of one document only where the scope leaves no row
-    of the namespace out, decided before any row is read (`audit_pages.documents_served`)."""
+    of the namespace out, decided before any row is read (`audit_label.whole_namespaces`)."""
     read = partial(
         audit_repo.list_page,
         org,
         scope_where=" AND namespace = {ns:String}",
         scope_params={"ns": namespace},
-        per_document=bool(await audit_pages.documents_served(org, [namespace])),
+        per_document=namespace in await audit_label.whole_namespaces(org, [namespace]),
         ch=ch,
     )
 
@@ -267,13 +267,13 @@ async def _document_match(input: AuditListInput, ns: str) -> audit_repo.Document
     takes the hashes its `.removed` and `.deferred` rows name, MAX_DAY_DOCUMENTS
     documents at most, with the keyed hash this computes from each sha256 among them
     (`sha256_hmac`), paired with it; none, reading no row, for a caller not served the
-    namespace's rows of one document (`audit_pages.documents_served`), since those rows
+    namespace's rows of one document (`audit_label.whole_namespaces`), since those rows
     may name a copy its label scope leaves out."""
     if input.document is not None:
         addresses = await _addresses_of(input.org, ns, input.document)
         return _match_of(input.org, addresses, (ns,), addresses)
     assert input.document_source is not None and input.document_day is not None
-    if not await audit_pages.documents_served(input.org, [ns]):
+    if ns not in await audit_label.whole_namespaces(input.org, [ns]):
         return audit_repo.DocumentMatch([], [], [], {})
     # Stored lower-case, as every source op reads the name it is given.
     source = normalize_name(input.document_source)
@@ -347,7 +347,7 @@ async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditL
     """`page` as `audit.list` answers the caller: a row that names a labelled row only
     when the caller's label scope admits its label (`audit_label.served`), a row of one
     document only where that scope leaves no row of its namespace out
-    (`audit_pages.documents_served`), a copy's source name, and a copy rule run's source
+    (`audit_label.whole_namespaces`), a copy's source name, and a copy rule run's source
     counts, only to a caller who reads that source, the namespaces of a changed default
     label, the namespace at the other end of a document move, the namespaces a
     declassification dropped, the namespace a restored snapshot was taken from and the
@@ -516,6 +516,12 @@ def list_scope(input: AuditListInput | AuditMirrorPurgesInput, op: str) -> list[
     return audit_pages.scope(op, input.org, filters)
 
 
+def _withheld(per_document: bool) -> bool | None:
+    """`documents_withheld` of an answer that read the rows of one document (`per_document`)
+    or left them out: true when it left them out, null otherwise."""
+    return None if per_document else True
+
+
 async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     ontology_term = _term(input)
     checked = await _document_check(input)
@@ -545,9 +551,12 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
             return AuditListOutput(rows=[], next_cursor=None)
         await gate_row("audit.list")
         # Its rows of one document only to a caller whose label scope leaves no row of it
-        # out, decided before any row is read: an org-wide read cuts them row by row
-        # (`audit_pages.served`).
-        per_document = bool(await audit_pages.documents_served(input.org, [input.namespace]))
+        # out, decided before any row is read; the answer says when they are left out, so a
+        # check does not read their absence as no deletion. An org-wide read cuts them row
+        # by row (`audit_pages.served`) and says nothing: a mark there would come from the
+        # rows read, and tell that a namespace the caller is cut from holds such rows.
+        whole = await audit_label.whole_namespaces(input.org, [input.namespace])
+        per_document = input.namespace in whole
         params["ns"] = input.namespace
         # The org layer's vocabulary rows beside the namespace's own: the namespace
         # inherits the org's terms, so their history is part of its own.
@@ -581,7 +590,9 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         matched = _matched(document)
         if document.empty():
             # No document the day names; after the scope gate, which notes the read.
-            return AuditListOutput(rows=[], next_cursor=None, **matched)
+            return AuditListOutput(
+                rows=[], next_cursor=None, **matched, documents_withheld=_withheld(per_document)
+            )
     read = partial(
         audit_repo.list_page,
         input.org,
@@ -614,7 +625,12 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     rows = await _answered(input.org, page)
     next_cursor = audit_pages.seal(listing, after) if after is not None else None
     project_rows(rows, AuditListRow, input.fields, always=frozenset({"ts"}))
-    return AuditListOutput(rows=rows, next_cursor=next_cursor, **matched)
+    return AuditListOutput(
+        rows=rows,
+        next_cursor=next_cursor,
+        **matched,
+        documents_withheld=_withheld(per_document),
+    )
 
 
 async def handle_audit_mirror_purges(input: AuditMirrorPurgesInput) -> AuditListOutput:
@@ -634,6 +650,9 @@ async def handle_audit_mirror_purges(input: AuditMirrorPurgesInput) -> AuditList
         nothing = audit_repo.DocumentMatch([], [], [], {})
         matched = _matched(nothing) if input.document is not None else {}
         return AuditListOutput(rows=[], next_cursor=None, **matched)
+    # Every row here names one document, so a mirror the caller's label scope leaves a row
+    # of out serves none (`audit_pages.served`): said from the scope and the mirrors alone.
+    served = await audit_label.whole_namespaces(input.org, held) >= set(held)
     document = None
     if input.document is not None:
         document = await _mirror_match(input.org, input.namespace, input.document, held)
@@ -666,4 +685,6 @@ async def handle_audit_mirror_purges(input: AuditMirrorPurgesInput) -> AuditList
     next_cursor = audit_pages.seal(listing, after) if after is not None else None
     # Every row is a mirror's, whatever the projection.
     project_rows(rows, AuditListRow, input.fields, always=frozenset({"ts", "mirror"}))
-    return AuditListOutput(rows=rows, next_cursor=next_cursor, **matched)
+    return AuditListOutput(
+        rows=rows, next_cursor=next_cursor, **matched, documents_withheld=_withheld(served)
+    )

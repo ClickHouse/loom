@@ -119,7 +119,7 @@ async def audit_estimate(
     window in the caller's scope that carry no labels, each `row_bytes` plus their mean
     subject's length. A row whose subject names labels (`audit_label.FIELD`, the test
     `audit_label.served` makes) can be one the caller is not served, and so can a row of one
-    document (`PER_DOCUMENT_EVENTS`, `audit_pages.documents_served`), so the estimate counts
+    document (`PER_DOCUMENT_EVENTS`, `audit_label.whole_namespaces`), so the estimate counts
     none of them and depends on no row a caller can be refused; a section of such rows the
     caller reads is larger, and the stream's size cap stops it."""
     ch = ch or _default_client()

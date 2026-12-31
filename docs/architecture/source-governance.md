@@ -1293,7 +1293,8 @@ rows whose item time falls on the day, from the day's start less an hour, since 
 row is older than its meeting
 ([checking a document](../features/memory/retention-and-erasure.md#checking-whether-a-document-was-deleted)).
 Both need a namespace admin, and neither answers a row of one document to an admin whose
-label scope leaves a row of the namespace out: the day check reads no hash for one
+label scope leaves a row of the namespace out: the day check reads no hash for one, and
+both answer `documents_withheld: true`
 ([audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows)).
 
 ## Blocked sources

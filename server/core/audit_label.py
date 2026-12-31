@@ -8,7 +8,9 @@ a write, removal or read of such a row carries the row's label in its subject un
 `FIELD`: the namespace the row is stored under and its label columns, one entry for each
 labelled row the audit row names. A reader is served the audit row only when its label
 scope admits every label there (`served`), and never the labels themselves
-(`without_labels`).
+(`without_labels`). An audit row that names or counts a namespace's documents but carries
+no label is served only where the scope leaves no row of its namespace out
+(`whole_namespaces`).
 
 A receipt that names its rows sets the field itself (`subject_field`), empty when none is
 labelled, and an empty field is not stored. Any other audit row of a request or worker pass
@@ -411,6 +413,23 @@ async def served_labels(org: str, labels: Iterable[str]) -> frozenset[str]:
     with private_work():
         shown = await served(org, [f'{{"{FIELD}": {label}}}' for label in judged])
     return frozenset(["", *(label for label, kept in zip(judged, shown, strict=True) if kept)])
+
+
+async def whole_namespaces(org: str, namespaces: Iterable[str]) -> frozenset[str]:
+    """Those of `namespaces` the current request's label scope leaves no row of out
+    (`LabelScope.leaves_out`): one scope a namespace, of the namespace it derives from
+    (`naming.target_of`), which the request's memo answers again, as `served` takes one a
+    target. A derived shadow is never among them: a scope of its target keeps its rows by
+    label set, and which sets it holds is a fact of its rows. What a reader must hold to be
+    served an unlabelled audit row that names or counts a namespace's documents, any of
+    which may be one the scope leaves out; decided by the scope alone, before any row is
+    read, so it depends on no row. None taken for no namespace."""
+    whole: set[str] = set()
+    for namespace in sorted(set(namespaces)):
+        scope = await label_scope.scope(org, [naming.target_of(namespace)])
+        if not scope.leaves_out(namespace):
+            whole.add(namespace)
+    return frozenset(whole)
 
 
 # Whether the current request is its caller's own read of the collections named under no
