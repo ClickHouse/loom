@@ -33732,6 +33732,88 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_tag_selector_census.py` check N's side; the mixed-version gate does
       not check this rule.
 
+1281. **A decision version that leaves out a person's name its field refuses leaves out
+      the person's ref and basis with it** (no migration, setting or wire field; the
+      stored version, the tags of its row and what a read serves of it differ by build). A
+      `decision.outcome`, a `decision.review` correction and a narrowing's copy, written
+      over a stored record whose `owner` or `decision_maker` is a name its field refuses,
+      and an accept of a proposal whose record holds such a name, store the version on N
+      with the name, its `*_ref` and its `*_basis` `absent`: a read serves no such person
+      and the row carries no people tag of theirs. N-1 stores the name `absent` and keeps
+      the ref and the basis, so its reads serve the person from the ref, whose JSON holds
+      the name, and its row keeps the tags of the ref's person keys. A version N-1 stored
+      this way is read the same by both builds, the person served from its ref, until a
+      correction on N writes the next version: it reads the person back from the ref and
+      leaves out all three. An accept on either build writes its proposal's people in
+      place of the version's. A `decision.outcome` and a narrowing's copy on N over such a
+      version keep the ref it stores, since the name beside it is already `absent`. A name
+      the caller sends is judged by the write on both builds, and a ref or a basis its
+      field refuses leaves the name on both. `tests/unit/test_decision_restated_values.py`
+      and `tests/unit/test_decision_review_revisions.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1282. **A rewrite or a copy of a decision record writes a field the record stores
+      `unknown` or `rejected` again in that state, with its evidence id** (no migration,
+      setting or wire field; the field rows of a rewritten or copied record differ by
+      build). A record whose writer sent a field with the state `unknown` or `rejected`
+      beside a value holds the value in its JSON and a field row in that state with no
+      value. When a rewrite in place (such as an erasure's scrub, a review's restamp of
+      the people fields or a backfill) or a copy of a decision between the two stores of
+      its collection writes that record again and its change leaves the field's value as
+      stored, N writes the field row in the stored state with its evidence id and no
+      value, and keeps the value in the JSON; N-1 writes the row as `value` with the value
+      in its columns and no evidence id, so a `memory.record.query` filter on the field
+      matches a record whose writer stated none, and its served state reads `value`. A
+      value the change brings is written `value` with no evidence id on both builds. A
+      field the change empties, one stored in that state with no value, and one whose
+      stored value its field refuses, which both builds write null in the JSON, keep their
+      stored state on both, with the row's evidence id on N and none on N-1. A row N-1
+      rewrote to `value` stays so on N: N reads it as a value its writer stated, and no
+      pass turns it back. The Postgres head and the publish job of a rewrite take the same
+      rows on each build. `tests/unit/test_record_rewrite_stored_values.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
+1283. **A worklist read several calls share notes what it served in each of them, and a
+      kind read per caller is shared only by the calls of one token, org host and reach**
+      (no migration, no setting, no wire field, no stored form; `worklist._noted`,
+      `worklist._note`, `request_work.rows_apart`, `reach.cuts_seen`,
+      `request_work.platform_access_seen`). N keeps what a lister's read notes of the rows
+      it reads and serves out of the request it runs under, and notes it in each call the
+      read answers, whether the read answers or fails: the rows go on each call's record
+      of its run reads, their labels on that call's audit rows that name them, and the
+      mark of a read of a mirror on each answer (`mirrored: true`). For a kind outside
+      `worklist.ANY_CALLER`, each call also takes what the read's checks noted: a
+      `namespace.platform_access` audit row for each namespace a platform grant admitted,
+      the namespaces the audience cut and a check that could not be verified. N-1 notes
+      all of these in the request of the call that started the read alone. N shares the
+      read of such a kind only among the calls of one caller under one principal, token,
+      org host, per-item scope and reach; N-1 shares it among the calls of one caller
+      under one principal and per-item scope whose audience narrows alike, so a call for
+      one group, under a token whose claims name other namespaces or on an org host can be
+      answered by a read made for another. No read is shared between processes, so each
+      build decides for the calls it serves; both store the same rows, and a rollback
+      needs no step. `tests/unit/test_namespace_worklist.py`,
+      `tests/unit/test_run_reads_record.py` and `tests/unit/test_reach_audience.py` check
+      N's side; the mixed-version gate does not check this rule.
+
+1284. **The link read of the hits a search annotates, a session start lists and
+      `memory.ask` grounds reads the links of the memories served at the hits' identities
+      by their ids** (no migration, no setting, no stored form, no wire field;
+      `code_links.live_links` reads the ids from `loom.memory` under the request's label
+      scope and the links through the `memory_id` index, in place of the `memory_key`
+      index). Both builds read N's schema, answer the same body and write the same rows.
+      In an org that holds no labelled row, N-1's statement reads the links stored under a
+      hit's key of every other namespace's memory, so the rows and bytes it reports in
+      `Server-Timing` and in the ledger row (`out_ch_read_rows`, `out_ch_read_bytes`) grow
+      with them, and its `served_heads`, `readable_namespaces` and `code_change_policies`
+      reads, with their statements, still run for the link of another memory id at a hit's
+      identity. N's statement reads another namespace's link only when its memory shares
+      the id, as a copy restored into another namespace does, or links code beside a hit's
+      link, and N's follow-on reads run only for a link of a memory served at a hit's
+      identity. A rollback needs no step.
+      `tests/unit/test_code_link_heads_store_figures.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
 1281. **The held list's pages and `held_now` leave out the held values of a document the
       caller's labels hide** (no migration, no stored form, no wire field;
       `held_items.listed` and `held_items.held_counts` take the caller's scope, and

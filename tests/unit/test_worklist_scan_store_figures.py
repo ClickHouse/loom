@@ -47,6 +47,7 @@ from server.memory.app import capture_review, pipeline, run_reads, worklist
 from server.memory.app.pipeline_state import WorkflowState
 from server.memory.domain.worklist import Caller
 from server.memory.store import proposals
+from server.memory.store.reads import _KIND_STATE_COLUMNS
 from server.observability.event_args import request_work_columns
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
@@ -191,7 +192,8 @@ WORKLIST_READS = {
     "the listed rows' usage": "FROM loom.memory_usage_totals",
     "the served sum": "FROM loom.memory_served_daily",
     "the runs the keys were served to": "FROM loom.read_receipts",
-    "the kind states": "substringUTF8(value, 1, {chars:UInt32})",
+    # `reads.kind_state_heads`, found by the column list `_served_heads` renders
+    "the kind states": ", ".join(_KIND_STATE_COLUMNS),
     "the discussion decisions' queue": "has_flags",
     "the page's trust fields": "LIMIT {per_decision_plus_one:UInt32} BY namespace, mid",
 }

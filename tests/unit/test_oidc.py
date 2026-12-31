@@ -553,7 +553,7 @@ async def test_jit_makes_no_account_in_an_org_an_unlanded_absorb_brings(
     monkeypatch.setattr(org_admins, "local", lambda: local)
     _no_absorb_here.return_value = {"acme": ("d2", "")}
     if local:
-        with pytest.raises(login.SignInUnavailable, match="absorb begun here brings org acme"):
+        with pytest.raises(login.SignInUnavailable, match="absorb begun here brings org 'acme'"):
             await jit.jit_provision_for_email("bob@acme.com")
         assert provisioned == {}
         _no_absorb_here.assert_awaited_once()

@@ -1609,13 +1609,15 @@ judged. The version stores that field `absent` and the record it supersedes keep
 so the write answers no refusal for a field its caller did not send, and a row whose write
 builds a success, failure or category tag (`decision.record`, `decision.outcome`, a version a
 source states) carries none of a value its record leaves out; a correction, an accept and a
-narrowing's copy keep those tags of the row they read. A value the write sets itself is judged
-as a record write's, before the row is written (`decisions.check_values`), so one a field
-refuses stores neither row nor record. `decision.record` judges the values its people step
-does not set before that step, which can call a model, so a call refused for one of them pays
-for no model call. A success or failure tag is built only for a `success` that is a boolean,
-as every read of a decision takes its verdict. A history version's record is checked before
-the version said before it is closed, so a refused one closes none.
+narrowing's copy keep those tags of the row they read. A person's name left out takes its ref
+and basis with it, since a read takes a person from the ref first: the version names no such
+person and its row carries no people tag of theirs. A value the write sets itself is judged as
+a record write's, before the row is written (`decisions.check_values`), so one a field refuses
+stores neither row nor record. `decision.record` judges the values its people step does not
+set before that step, which can call a model, so a call refused for one of them pays for no
+model call. A success or failure tag is built only for a `success` that is a boolean, as every
+read of a decision takes its verdict. A history version's record is checked before the version
+said before it is closed, so a refused one closes none.
 
 The extractor calls `handle_decision_record` with an internal `people` keyword, never a
 wire field: it stores the people its quotes passed as given, with no evidence check or
@@ -1669,8 +1671,11 @@ holds no head becomes its head. In either form a value a change brings is judged
 write's, and one the stored record already holds that its field refuses is carried, not
 refused: a field row that holds it is written again as stored, and with no field row the
 value is written `absent` and null in the record's JSON, so one such value never leaves a
-key's records unwritten. The JSON a record write or a rewrite stores holds an infinity or
-a NaN as its text, which keeps it text ClickHouse's JSON functions read.
+key's records unwritten. A field the record stores `unknown` or `rejected` is written
+again in that state, with its evidence id, while its value is empty or the stored one; a
+value the change brings to it is written as a value. The JSON a record write or a rewrite
+stores holds an infinity or a NaN as its text, which keeps it text ClickHouse's JSON
+functions read.
 `decision_sources.stamp_versions` empties the quotes that support only some versions (a
 quote naming no version supports its edge's versions, or the key's active record on an edge
 that names none) and, on an edge left with no quote or supporting no other version, the
@@ -2979,7 +2984,8 @@ sees nothing rather than a refusal.
   request too. A write's owner check reads the item's participants again, since a worker
   pass that indexes items and writes their decisions shares one request context. A
   worklist read of a kind that reads its caller is shared only by calls of one principal
-  under one per-item scope and audience.
+  and token on one org host under one per-item scope and audience, and each call it
+  answers takes its mirror mark.
 - **Limits.** The Marked wrong view folds no per-item decision. A writer whose role comes
   from a token claim alone is not among the people a no-reviewer check names, so a
   decision such a writer could review may be counted as having no reviewer. That writer

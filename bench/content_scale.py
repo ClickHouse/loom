@@ -21,7 +21,8 @@ H2, H3), fits each figure's growth and judges every gate against its line.
                                   rung L's load and searches on a stack of the ladder's own
                                   (`content_scale_load`), its corpus drawn from the
                                   generator the rig checked; the end-to-end and cold
-                                  sections of its results, saved after each row
+                                  sections of its results, saved after each row, the get
+                                  section, and with --ingest-rate the write-chain section
     run    --rung H1 --out F --writer W --search S --approve-spend ...
                                   rung H1's load and legs on services of the ladder's own
                                   (`content_scale_hosted`): the filtered-rows, latency and
