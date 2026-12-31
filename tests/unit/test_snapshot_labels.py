@@ -123,7 +123,10 @@ async def test_a_restore_stores_each_label_once_before_its_rows_and_no_incarnati
 
     recorded: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
 
-    async def record(org: str, target: str, label: Any, *, actor: str) -> None:
+    async def record(
+        org: str, target: str, label: Any, *, actor: str, as_stored: bool = False
+    ) -> None:
+        assert as_stored  # the entries its rows carry, an earlier incarnation's too
         recorded.append((target, label.entries, label.reach_removed))
 
     async def ready() -> bool:

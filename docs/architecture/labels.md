@@ -3653,6 +3653,19 @@ once the write is judged and prepared, so a write refused by then leaves none. A
 its commit refuses (a required suite, a deleted value) leaves them: a set no row carries
 serves nothing, and an entry only adds a predicate.
 
+Before either, `labels.record_write` (and `record_carried` and `record_removals` alike)
+reads the incarnation of every namespace the label's entries and removal entries name, in
+the statement that reads the target's (`namespace_labels.facts`). An entry whose
+incarnation is not its name's current one refuses the write 503 `derivation_pending`
+before anything of it is stored: its label was computed before an erasure of that name
+moved the incarnation, so no reader would hold the row, and the erasure's
+`label_reached.erase` step may already have read what the name reaches
+([erasure](#erasure)). A label of person entries alone reads the target's incarnation
+alone. A writer that stores the labels stored rows carry, an earlier incarnation's
+included, stores them as they are: a restore and its reconcile
+(`snapshot_rows.record_labels`, `restore_reconcile.record_carried_removals`) and a
+declassify rewrite (`declassify._rewrite`), whose rows keep their entries.
+
 Everything else the write decides runs on the target: its key lock, blacklist, conflict
 check, dedupe, policies and checks. The conflict check and dedupe weigh a write against
 the rows of its own readers (`label_scope.beside_write`): an unlabelled write against the
@@ -7518,8 +7531,22 @@ once, in `item_links`, less the versions a held document's wait row names, which
 release takes. An episode a hold keeps at its address is not counted: the requester
 reaches it. `erasure.status` answers the count as `derived_outside_scope`. An org admin's
 later erasure of the name erases those rows. A rerun recomputes the same rows whatever
-merged since, and the residue census counts the scope alone, since those rows live outside
-it.
+merged since, and the residue census does not count them, since the requester does not
+reach them.
+
+A write whose label was computed before the bump is refused once the incarnation moved
+([storing a labelled write](#storing-a-labelled-write)), but one that read the
+incarnation before the bump can still store its row after the step read what the name
+reaches. So the namespace's residue census reads the reached rows again as the step reads
+them and counts those the request's plan admits that are still stored
+(`label_reach.residue`): the rows of each table the step erases from
+(`steps_labels.count_reached`), the document versions at an address no hold covers, and
+under the Postgres authority the heads (`steps_pg.count_pg_reached`), each as
+`label_reached:<table>`. A count fails the erasure's try and reopens `label_reached.erase`,
+whose next run erases them. An episode is not counted, since a version that stays may
+still carry its label. For a completed namespace erasure,
+`loom erasure-re-verify --completed-since` counts them too, and with `--resume` runs the
+step again under the request's plan ([maintenance](../operations/maintenance.md#erasure)).
 
 `namespace.delete`, which keeps the data for a restore, moves no incarnation. A user
 erasure deletes the label sets that hold a person entry of the user, plain, kept or in a
@@ -7624,6 +7651,12 @@ later migration, a `namespace` or `namespace_list` erasure whose reach names ano
 namespace answers 503 `OVERLOADED`, reason `rollout_incomplete`, and starts no saga; one
 that reaches none runs at once. The reach is read from the label state, which outlives the
 rows an earlier erasure deleted, so such a name waits for the rollout too.
+
+The build before this one stores a write whose label names an earlier incarnation of a
+namespace, and its census does not count the reached rows, so while it serves a namespace
+erasure can complete beside such a row, served to no one. `loom erasure-re-verify
+--completed-since` from this build counts it, and with `--resume` erases it
+([rolling upgrades](rolling-upgrades.md), rule 1213).
 
 A build before `label_scope.PER_ITEM_LABEL_MIGRATION` reads a label set by its entries
 alone, so it would serve a row whose label carries items to every reader those entries

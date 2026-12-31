@@ -485,9 +485,10 @@ def _cmd_erasure_re_verify(args: argparse.Namespace) -> int:
     """Re-verify the sagas the ledger holds as `failed`, or with `--completed-since`
     instead the `completed` ones verified since then: the orphan row links, the event
     refs, the rows of the history of shared copies, the parse records, anchors and
-    marks of documents, the lineage edges of mined decisions and the centroids of
-    clustered document copies a rollout left (rules 14, 158, 202, 247, 253, 296, 730 and
-    1208 of docs/architecture/rolling-upgrades.md) and the read receipts that landed after
+    marks of documents, the lineage edges of mined decisions, the centroids of clustered
+    document copies and the rows of other namespaces an erased name's labels reach that a
+    rollout left (rules 14, 158, 202, 247, 253, 296, 730 and 1213 of
+    docs/architecture/rolling-upgrades.md) and the read receipts that landed after
     their census (docs/architecture/read-receipts.md). For a saga whose steps name
     `chunk_ivf.delete` it counts the clustered copies that erasure may have left computed
     from erased vectors, and `--resume` re-centres each under its namespace's clusters
