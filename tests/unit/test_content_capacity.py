@@ -282,8 +282,12 @@ async def test_the_findings_name_a_shard_placement_leaves_out_for_totals_behind(
 
 
 def _doctor_line(
-    monkeypatch: pytest.MonkeyPatch, found: list[tuple[str, str]] | Exception
+    monkeypatch: pytest.MonkeyPatch,
+    found: list[tuple[str, str]] | Exception,
+    failing_closes: tuple[str, ...] = (),
 ) -> list[tuple[str, str, str]]:
+    """The content_capacity line read from `found`, each close in `failing_closes`
+    ("shards", "pool") raising once it ran."""
     closed: list[str] = []
 
     async def findings() -> list[tuple[str, str]]:
@@ -293,9 +297,13 @@ def _doctor_line(
 
     async def close_clients() -> None:
         closed.append("shards")
+        if "shards" in failing_closes:
+            raise RuntimeError("the shard clients did not close")
 
     async def close_pool() -> None:
         closed.append("pool")
+        if "pool" in failing_closes:
+            raise RuntimeError("the pool did not close")
 
     monkeypatch.setattr(content_capacity, "findings", findings)
     monkeypatch.setattr(ch, "disconnect_content_shard_clients", close_clients)
@@ -320,6 +328,29 @@ def test_the_doctor_line_warns_of_each_finding_and_passes_with_none(
     assert lines == [("content_capacity", "WARN", "org acme holds 120 chunks")]
     [(name, grade, detail)] = _doctor_line(monkeypatch, RuntimeError("no answer"))
     assert (name, grade, detail.startswith("not checked:")) == ("content_capacity", "WARN", True)
+
+
+def test_the_doctor_line_closes_the_pool_when_the_shard_clients_close_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    lines = _doctor_line(monkeypatch, [("WARN", "org acme holds 120 chunks")], ("shards",))
+    assert lines == [("content_capacity", "WARN", "org acme holds 120 chunks")]
+
+
+def test_a_failed_pool_close_leaves_the_line_to_its_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    [(name, grade, detail)] = _doctor_line(monkeypatch, [], ("pool",))
+    assert (name, grade) == ("content_capacity", "PASS")
+    assert detail.startswith("every org past 100 chunks has dedicated shards")
+
+
+def test_a_failed_read_names_its_own_error_whatever_the_closes_did(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    lines = _doctor_line(monkeypatch, OSError("no answer"), ("shards", "pool"))
+    assert lines == [("content_capacity", "WARN", "not checked: OSError: no answer")]
 
 
 def test_the_doctor_line_is_absent_under_clickhouse_only(monkeypatch: pytest.MonkeyPatch) -> None:

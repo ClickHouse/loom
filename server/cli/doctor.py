@@ -2252,7 +2252,9 @@ def _findings_line(
     line: str, findings: Callable[[], Awaitable[list[tuple[str, str]]]], passed: str
 ) -> list[tuple[str, str, str]]:
     """Doctor line `line` from `findings`' (grade, text) pairs, read within
-    `_CONTENT_READ_S`: a WARN when the read fails, `passed` when it finds nothing."""
+    `_CONTENT_READ_S`: a WARN when the read fails, `passed` when it finds nothing. The
+    shard clients and the pool the read opened are closed, each even when the other's
+    close fails, and a failed close does not change the line."""
     import asyncio
 
     from server.core import ch, pg
@@ -2261,9 +2263,13 @@ def _findings_line(
         try:
             return await findings()
         finally:
-            # No pool or shard client keyed by this loop stays behind once it closes.
-            await ch.disconnect_content_shard_clients()
-            await pg.close_pool()
+            # No pool or shard client keyed by this loop stays behind once it closes. A
+            # failed close neither skips the other nor replaces what the read answered.
+            for close in (ch.disconnect_content_shard_clients, pg.close_pool):
+                try:
+                    await close()
+                except Exception:  # noqa: BLE001 — closing is best effort; the line is the read's
+                    pass
 
     try:
         found = asyncio.run(asyncio.wait_for(go(), timeout=_CONTENT_READ_S))
