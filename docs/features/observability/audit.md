@@ -608,7 +608,7 @@ See [telemetry](./telemetry.md#backlogs-and-process-state) for the rest of the c
 inside one write: the rows one request wrote in the same millisecond come on one page, so
 a page can hold more than `limit` rows. A `memory.copy_rule.run` row's counts of the
 rule's source namespace are answered only to a caller who reads that namespace and holds
-every removal entry of it, while the org's removals could be read and number no more than
+every removal entry of it, while the org's removals can be read and number no more than
 `LOOM_LABEL_REMOVALS_MAX` ([who reads a run's
 record](../../architecture/copy-rules.md#who-reads-a-runs-record)); `erasure.export` and
 the audit tail of `namespace.snapshot` answer the same way. A `code.repo_group.set` or

@@ -2353,7 +2353,7 @@ asked for. By names who asked for a preview and the owner on whose authority a r
 made; a requested run reads the owner, then "requested by" and the account. A preview's
 count reads as what it would have proposed. The counts of a rule's source namespace go
 only to a reader of that namespace who holds every removal entry of it, while the org's
-removals could be read and number no more than `LOOM_LABEL_REMOVALS_MAX` ([who reads a
+removals can be read and number no more than `LOOM_LABEL_REMOVALS_MAX` ([who reads a
 run's record](../architecture/copy-rules.md#who-reads-a-runs-record)): for anyone else the
 Held back and Failed cells read "withheld", and so does the Proposed cell of a preview,
 while a run's Proposed cell keeps its count, which records what was written into this
