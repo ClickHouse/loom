@@ -2273,8 +2273,8 @@ def test_a_pass_deletes_a_starts_rows_of_its_new_orgs_under_clickhouse_alone(
     assert records.orgs == {own: ["acme", "globex"]}
     assert records.dropped == ([] if postgres else [["acme", "globex"]])
     said = (
-        "  deleted the directory row a start gave acme here: org.update and org.admin.add "
-        "refuse them until the absorb lands them or lets them go"
+        "  deleted the directory row a start gave org 'acme' here: org.update and "
+        "org.admin.add refuse them until the absorb lands them or lets them go"
     )
     assert lines == ([] if postgres else [said])
     assert runner.steps == (
@@ -2331,7 +2331,7 @@ def test_a_row_written_between_the_check_and_the_orgs_lease_refuses_the_pass(
     else:
         table = next(iter(_WRITTEN_MEANWHILE[meanwhile]))
         assert str(refused.value).startswith(
-            f"this deployment's ClickHouse holds rows of sandbox ({table} 1), though no "
+            f"this deployment's ClickHouse holds rows of org 'sandbox' ({table} 1), though no "
             "account, namespace or memory"
         )
         leased = new.split(", ")

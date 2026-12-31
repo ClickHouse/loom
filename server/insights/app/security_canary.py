@@ -34,7 +34,7 @@ from server.auth.grant_claims import account_change
 from server.auth.jwt import mint_token, new_jti
 from server.auth.self_signup import provision_account
 from server.clients._http import own_address_client
-from server.core import hosts, leases, naming, org_registry
+from server.core import absorbs_here, hosts, leases, naming, org_admins, org_registry
 from server.core.background import TaskSet
 from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.datetimes import as_aware_utc, utc_now
@@ -622,6 +622,10 @@ async def _precheck(org: str, a: str, b: str) -> str:
         return canary.BASE_URL_UNSET
     if not settings.auth_actually_required():
         return canary.AUTH_OFF
+    # With no router under the ClickHouse authority, each pass of an absorb begun here
+    # deletes the org's rows as its own copies (`absorbs_here`), the canary's among them.
+    if org_admins.local() and await absorbs_here.unlanded(get_client(), [org]):
+        return canary.ABSORB_UNLANDED
     return await ensure(org, a, b)
 
 

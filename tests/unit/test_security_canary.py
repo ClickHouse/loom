@@ -697,6 +697,9 @@ def round_env(monkeypatch) -> dict[str, Any]:
         "minted": [],
         "ensured": [],
         "fleet": True,
+        # The rows of `absorbs_here.unlanded`'s read: absorbs begun here and not landed.
+        "absorbs": [],
+        "claim_reads": 0,
     }
     monkeypatch.setattr(settings, "public_base_url", "https://loom.example.com")
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
@@ -736,10 +739,17 @@ def round_env(monkeypatch) -> dict[str, Any]:
     async def insert_round(rows):
         env["rows"].extend(rows)
 
+    class _Claims:
+        async def query_all(self, sql, params=None, **_):
+            assert "loom.move_partitions" in sql
+            env["claim_reads"] += 1
+            return env["absorbs"]
+
     async def fleet_at(ch, migration):
         return env["fleet"]
 
     monkeypatch.setattr(app, "ensure", ensure)
+    monkeypatch.setattr(app, "get_client", _Claims)
     monkeypatch.setattr(app.machines, "fleet_at", fleet_at)
     monkeypatch.setattr(app.machines, "get", get)
     monkeypatch.setattr(app.machines, "live_roles", live_roles)
@@ -997,6 +1007,25 @@ async def test_auth_off_or_no_address_sends_nothing(round_env, monkeypatch) -> N
     await app.run_round(ORG, ROUND)
     assert set(_results(round_env).values()) == {("not_run", "public_base_url_unset")}
     assert "server" not in round_env
+
+
+async def test_a_round_waits_while_an_absorb_brings_the_canary_org(round_env, monkeypatch) -> None:
+    """Fails when a round makes the canary's namespaces and principal in an org an absorb
+    begun here brings: each of the absorb's passes deletes the org's rows here as its own
+    copies. No round reads the claim under the Postgres authority or on a cell, where no
+    pass deletes rows."""
+    from server.core import org_admins
+
+    round_env["absorbs"] = [{"move_id": "absorb:d2:x", "orgs": f'["{ORG}"]', "source": ""}]
+    await app.run_round(ORG, ROUND)
+    assert set(_results(round_env).values()) == {("not_run", "absorb_unlanded")}
+    assert round_env["ensured"] == [] and "server" not in round_env
+    assert round_env["claim_reads"] == 1
+    round_env["rows"].clear()
+    monkeypatch.setattr(org_admins, "local", lambda: False)
+    await app.run_round(ORG, ROUND)
+    assert round_env["claim_reads"] == 1 and round_env["ensured"] == [(A, B)]
+    assert _results(round_env)["canary_reach"][0] == "pass"
 
 
 async def test_the_request_cap_stops_the_round(round_env, monkeypatch) -> None:

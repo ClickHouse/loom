@@ -1756,9 +1756,9 @@ class _Landing:
                 _check_claimed(self.checked, new, self.absorb_id, resuming=begun)
                 if runner and (cleared := _drop_started(runner, dst, database, new)):
                     say(
-                        f"  deleted the directory row a start gave {', '.join(cleared)} here: "
-                        "org.update and org.admin.add refuse them until the absorb lands them "
-                        "or lets them go"
+                        f"  deleted the directory row a start gave {_orgs_named(cleared)} "
+                        "here: org.update and org.admin.add refuse them until the absorb lands "
+                        "them or lets them go"
                     )
             except BaseException:
                 # The claim back to the record, whatever stopped the check. Should that
@@ -2459,7 +2459,7 @@ def _rows_refusal(rows: Mapping[str, Mapping[str, int]], advice: str) -> AbsorbR
     shown = [f"{t} {sum(by_org.values()):,}" for t, by_org in sorted(rows.items())[:5]]
     more = f", and {len(rows) - 5} tables more" if len(rows) > 5 else ""
     return AbsorbRefused(
-        f"this deployment's ClickHouse holds rows of {', '.join(named)} ("
+        f"this deployment's ClickHouse holds rows of {_orgs_named(named)} ("
         + ", ".join(shown)
         + f"{more}), though no account, namespace or memory: an absorb replaces the orgs' "
         f"rows in each table it copies, so it lands orgs that hold none here. {advice}"
