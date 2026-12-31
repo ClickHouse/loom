@@ -6477,11 +6477,12 @@ def _kept_copies(hidden: int) -> LocalCH:
 async def test_a_copy_the_caller_is_not_served_adds_no_credit(
     monkeypatch: pytest.MonkeyPatch, scope: LabelScope | None, hidden: int
 ) -> None:
-    """Over the statements, the handler and the pass: fails when a harm report or a `used`
-    label on a person's kept version, which holds the shared row's id under the shadow,
-    counts for a caller whose label scope does not admit it. The `flagged` list, a harm
-    count and the unused pin then change with the kept version's credits, and so do the
-    counts of a pass, which reads with no caller."""
+    """Over the statements, the handler and `count_sections` under the same scope: fails
+    when a harm report or a `used` label on a person's kept version, which holds the shared
+    row's id under the shadow, counts for a caller whose label scope does not admit it.
+    The `flagged` list, a harm count and the unused pin then change with the kept version's
+    credits, and so do the counts `count_sections` stores, for no caller too, the scope a
+    pass reads under."""
     _scoped(monkeypatch, scope)
     _over_the_tables(monkeypatch, _kept_copies(hidden))
     out = await _status(sections=["flagged", "unpin"])
@@ -6517,15 +6518,17 @@ async def test_a_copy_the_caller_is_served_adds_its_credit(
 @needs_clickhouse
 @pytest.mark.parametrize(
     ("scope", "unavailable"),
-    [(_OTHER_SET, ""), (_READS_SET, codes.TOO_LARGE)],
-    ids=["kept versions hidden", "kept versions served"],
+    [(_OTHER_SET, ""), (_READS_SET, codes.TOO_LARGE), (None, "")],
+    ids=["kept versions hidden", "kept versions served", "no caller"],
 )
 async def test_the_scan_cap_counts_only_the_harm_reports_the_caller_is_served(
-    monkeypatch: pytest.MonkeyPatch, scope: LabelScope, unavailable: str
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope | None, unavailable: str
 ) -> None:
-    """Over the statements, the handler and the pass, with a scan cap of one fact: fails
-    when the harm reports on a kept version the caller is not served count toward the
-    cap, which turns the `flagged` section into `too_large` for that caller alone."""
+    """Over the statements, the handler and `count_sections` under the same scope, with a
+    scan cap of one fact: fails when the harm reports on a kept version the caller is not
+    served count toward the cap, which turns the `flagged` section into `too_large` for
+    that caller alone. With no caller, the scope a pass reads under, no kept version is
+    read."""
     monkeypatch.setattr(store, "SCAN_CAP", 1)
     _scoped(monkeypatch, scope)
     _over_the_tables(monkeypatch, _kept_copies(5))
@@ -6539,8 +6542,9 @@ async def test_the_scan_cap_counts_only_the_harm_reports_the_caller_is_served(
 
 
 # The rows behind a harm report and a `used` label, and the credits: on a person's kept
-# version of pin 1, on a row of the namespace that carries a removal, and under the
-# target's name for a row only the shadow holds, which counts for no row of the shadow.
+# version of pin 1, on a row of the namespace that carries a removal, on a row whose newest
+# version alone carries one, under the target's name for a row only the shadow holds,
+# which counts for no row of the shadow, and on an id with no row.
 _CREDITS = {
     "kept": (
         _fact(1, "pin", pinned=True),
@@ -6553,11 +6557,18 @@ _CREDITS = {
         _event(1, "used", 2, 3),
         _event(1, "harm", 3, 3),
     ),
+    "revised": (
+        _fact(1, "pin", pinned=True),
+        _fact(1, "pin", pinned=True, version=2, removed=[_REMOVAL]),
+        _event(1, "used", 2, 3),
+        _event(1, "harm", 3, 3),
+    ),
     "misnamed": (
         _fact(1, "pin", ns=_SHADOW, label=_READ_SET),
         _event(1, "used", 2, 3),
         _event(1, "harm", 3, 3),
     ),
+    "rowless": (_event(1, "used", 2, 3), _event(1, "harm", 3, 3)),
 }
 
 
@@ -6573,7 +6584,10 @@ _CREDITS = {
         ("removed", _READS_SET, True),
         ("removed", _HIDES_REMOVAL, False),
         ("removed", _UNREAD, False),
+        ("revised", _READS_SET, True),
+        ("revised", _HIDES_REMOVAL, False),
         ("misnamed", _READS_SET, False),
+        ("rowless", _READS_SET, False),
     ],
     ids=[
         "kept version, admits the set",
@@ -6584,7 +6598,10 @@ _CREDITS = {
         "removal, held",
         "removal, unheld",
         "removal, labels unread",
+        "removal on the newest version, held",
+        "removal on the newest version, unheld",
         "under the target's name",
+        "no row",
     ],
 )
 async def test_a_credit_counts_only_on_a_row_the_caller_is_served(
@@ -6592,9 +6609,9 @@ async def test_a_credit_counts_only_on_a_row_the_caller_is_served(
 ) -> None:
     """Over the statements: fails when a harm report or a `used` label on a row the caller
     is not served is listed, tells the `unpin` section that usage is labelled in the
-    namespace, or counts for the pin of its id. A credit counts for the row of its id under
-    the name it was recorded under, and for no other; a scope whose label state could not
-    be read admits no labelled row."""
+    namespace, or counts for the pin of its id. A credit counts for the newest version of
+    the row of its id under the name it was recorded under, and for no other; a scope whose
+    label state could not be read admits no labelled row."""
     _scoped(monkeypatch, scope)
     ch = LocalCH(*MEMORY, *USAGE, *_CREDITS[rows])
     harmed = await store.harmed(ORG, NS, limit=50, ch=ch)

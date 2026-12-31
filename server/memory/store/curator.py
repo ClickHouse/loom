@@ -402,7 +402,7 @@ async def decisions_by_people(
 async def _credit_sql(sql: str, params: dict[str, Any], org: str, namespace: str) -> str:
     """`sql`, a read of usage credits (`_HARMED_SQL`), filled with the request's label
     scope of `namespace`, with the request's store figures held back by that scope: the
-    rows the statement reads grow with a row of an id it reads the caller is not served."""
+    rows the statement reads grow with the rows of its ids the caller is not served."""
     scope = label_scope.without_requested(await label_scope.scope(org, [namespace]))
     await request_work.withhold_store_parts_under(org, scope)
     return label_scope.fill(sql, scope, params, table="loom.memory")
@@ -715,8 +715,8 @@ async def served_days_of(
 
 
 async def usage_labelled(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
-    """Whether any memory of the namespace has a `used` label (`_HARMED_SQL`): false where
-    no caller labels what it used."""
+    """Whether a memory of the namespace the caller is served has a `used` label
+    (`_HARMED_SQL`): false where no caller labels what it used."""
     params: dict[str, Any] = {"org": org}
     sql = await _credit_sql(_USAGE_LABELLED_SQL, params, org, namespace)
     row = await (ch or _default_client()).query_one(sql, params=params)
