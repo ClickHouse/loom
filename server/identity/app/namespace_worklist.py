@@ -50,6 +50,7 @@ from server.memory.domain.worklist import (
     UPSTREAM_CHANGED,
     Caller,
     Entry,
+    Listed,
 )
 from server.operations.base import Role
 from server.settings import settings
@@ -103,12 +104,22 @@ async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceW
                 upstream_key=input.upstream_key,
                 count_only=input.count_only,
             )
-            items = [WorklistItem(**vars(item)) for item in found.items]
-            await worklist.apply_kind_states(input.org, input.namespace, items, request_scope())
-        # A decision's trust fields, one read for the page; the items are the namespace's.
-        await apply_page_trust(
-            input.org, [(i, {**vars(i), "namespace": input.namespace}) for i in items]
-        )
+            # Each item beside the row it was made from, which names the namespace the row
+            # is stored in, a labelled row's derived shadow; the reply names the target. A
+            # version the caller reads only through an open publication request takes no
+            # kind state and no trust field: those reads report on the namespace's rows.
+            items = [_item(row) for row in found.items]
+            read = [
+                (item, row)
+                for item, row in zip(items, found.items, strict=True)
+                if not row.requested_only
+            ]
+            await worklist.apply_kind_states(input.org, read)
+        # The decisions' trust fields, each row read under the name it is stored in: one
+        # read for a page whose ids are each served under one name, and one more for each
+        # further name, so a person's kept version and the shared row beside it each take
+        # their own (`decision_trust.apply_page_trust`).
+        await apply_page_trust(input.org, [(item, vars(row)) for item, row in read])
     paused = (
         await link_suggestions.paused_reason(input.org, input.namespace)
         if any(c.kind.kind == LINK_SUGGESTION for c in found.kinds)
@@ -140,7 +151,9 @@ async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceW
         entries=[_entry_out(entry) for entry in found.entries],
         not_listed=[WorklistNotListed(**vars(kind)) for kind in found.not_listed],
         unknown_kinds=found.unknown_kinds,
-        served_recorded=found.served_total > 0,
+        # With no total read, whether any read is recorded is not known: no answer claims
+        # none, and each item's count is its own.
+        served_recorded=found.served_total is None or found.served_total > 0,
         served_covers=SERVED_COVERS,
         served_total=found.served_total,
         runs_evidence=found.runs_evidence,
@@ -148,6 +161,15 @@ async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceW
         fallback_steward=found.fallback_steward,
         fallback_problem=found.fallback_problem,
     )
+
+
+# What a listed row carries for the reads beside the ranking and the reply does not serve.
+_UNSERVED = ("namespace", "requested_only")
+
+
+def _item(row: Listed) -> WorklistItem:
+    """The wire item of a listed row, without the namespace it is stored in."""
+    return WorklistItem(**{k: v for k, v in vars(row).items() if k not in _UNSERVED})
 
 
 def _entry_out(entry: Entry) -> WorklistEntry:

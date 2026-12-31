@@ -91,7 +91,10 @@ from server.memory.domain.past_time import (
     Decision,
     LadderVersion,
     Verdict,
+    counts_from,
     decide,
+    key_delete,
+    overtaken,
     takes_over,
 )
 from server.memory.domain.temporal_sql import LIVE_STATUSES, SERVED_STATUSES
@@ -208,6 +211,9 @@ class KeyAnswer:
     # For a key no version decided (a head check's `not_retained` or `pending`, a delete),
     # its newest version read: the row a list that leaves rows out judges the key by.
     newest: MemoryRow | None = None
+    # A delete under the served version's own name lies above it: the version is history
+    # that delete kept, which the refusal probe reads with the erasure-only scope.
+    retained: bool = False
 
     @property
     def verdict(self) -> Verdict:
@@ -319,9 +325,14 @@ def _since(row: MemoryRow, bounds: KeyBounds) -> Since:
 
 
 def _superseded_at(row: MemoryRow, rows: Sequence[MemoryRow], bounds: KeyBounds) -> datetime | None:
-    above = [r.version for r in rows if r.version > row.version]
-    nxt = min(above) if above else bounds.next_above
-    return None if nxt is None else version_time(nxt)
+    """When the name's version moves off `row`: the first time a version of the name above
+    it counts from (`counts_from`), of those read and the first above the bound
+    (`KeyBounds.next_above`). A judged retirement counts from when it took effect, after
+    its stamp, so a version stamped above it may count first."""
+    above = [counts_from(r) for r in rows if r.version > row.version]
+    if bounds.next_above is not None:
+        above.append(bounds.next_above)
+    return version_time(min(above)) if above else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -436,6 +447,7 @@ def judge(
         since=_since(row, bounds),
         high=bounds.high,
         gaps=frozenset(gaps),
+        retained=bounds.last_delete is not None and bounds.last_delete > row.version,
     )
 
 
@@ -456,7 +468,8 @@ def judge_names(
     """What one key answers under the names the request reads it under (`ByName`): each
     name, the target and each readable shadow, is judged apart (`judge`) over its own
     versions and head, as the live read resolves a head under each name, and the answer
-    is the one a read by key serves (`_picked`). A key is one row across its names:
+    is the one a read by key serves (`_picked`), or a name's cut where which one that is
+    turns on versions below its page (`_cut_below`). A key is one row across its names:
     `bounds` carry the facts of the key's whole history across the names whose head the
     request may read (`key_wide`, which `bounds_and_heads` applies), `high` and the
     expiry's anonymize, and the answer's `since` is dated against the head a read by key
@@ -494,7 +507,10 @@ def judge_names(
     serving = serving_names(heads, bounds, window, now)
     if today is not None and today[0] not in serving:
         return answers[today[0]]
-    answer = _dated(_picked(answers, instants), rows, bounds, today, serving, label)
+    picked = _picked(answers, instants)
+    answer = _cut_below(answers, picked, rows) or _dated(
+        picked, rows, bounds, heads, today, serving, label, instants.record_ns
+    )
     behind = any(
         head_verdict(head, bounds.get(name), window, now) == "pending"
         and _began_by(head, instants.record_ns)
@@ -526,6 +542,25 @@ def _picked(answers: Mapping[str, KeyAnswer], instants: Instants) -> KeyAnswer:
     return max(answers.values(), key=rank) if answers else _never(instants)
 
 
+def _cut_below(
+    answers: Mapping[str, KeyAnswer], picked: KeyAnswer, rows: Sequence[MemoryRow]
+) -> KeyAnswer | None:
+    """The answer of a name whose page of versions the bound filled with none that decides
+    (`Decision.cut`), where a version of it below the page could be picked over `picked`:
+    which name a read by key serves then turns on versions the read did not reach, so the
+    key answers as cut. Only a version below the lowest one read can be unread, so a
+    served version `picked` above that one keeps its place. None for no such name."""
+    row = picked.row
+    for name, answer in answers.items():
+        if answer is picked or not answer.decision.cut:
+            continue
+        lowest = min((r.version for r in rows if r.namespace == name), default=0)
+        held = picked.found and row is not None and row.status in SERVED_STATUSES
+        if not (held and row is not None and row.version > lowest):
+            return answer
+    return None
+
+
 def _takes_over(row: MemoryRow, by: MemoryRow, label: LabelScope) -> bool:
     """Whether a read by key would serve `by`, a version of another name, over `row`
     (`takes_over`), the request's reading of it judged under `label`."""
@@ -537,51 +572,83 @@ def _takes_over(row: MemoryRow, by: MemoryRow, label: LabelScope) -> bool:
     )
 
 
+def _ended(bounds: Mapping[str, KeyBounds], heads: Mapping[str, Head]) -> int | None:
+    """The newest delete that ended the key, over the names whose head the request may read
+    (`domain.past_time.key_delete`); a name whose head it may not read contributes nothing.
+    Under one name every delete ends the key; under two a delete stamped while the other
+    name held a version the request may read that is no delete ended its own name's
+    versions alone. None for none."""
+    names = [name for name in heads if name in bounds]
+    if len(names) <= 1:
+        return max((d for name in names if (d := bounds[name].last_delete)), default=None)
+    return key_delete({name: bounds[name].turns for name in names})
+
+
 def _dated(
     answer: KeyAnswer,
     rows: Sequence[MemoryRow],
     bounds: Mapping[str, KeyBounds],
+    heads: Mapping[str, Head],
     today: tuple[str, Head] | None,
     serving: Collection[str],
     label: LabelScope,
+    record_ns: int,
 ) -> KeyAnswer:
     """`answer` with its `since` and `superseded_at` dated across the key's names, as a
-    read by key serves the key. `since` is dated against `today`, the head a read by key
-    serves today (`served_head`), and its name's bounds: under the served version's own
-    name it stands as `judge` dated it, and under another name the version is `deleted`
-    when today's head is deleted, `current` when today's head has its content and status
-    and `changed` otherwise. The version is superseded at the first version above it that
-    ends it: under its own name any version (`judge`), and under each other name whose
-    head the check serves (`serving`) the first a read by key takes over it
-    (`_takes_over`), such as the version a rewrite moved the key there with, or one a
-    rollback left live there. A version there the request may not read, a delete, or one
-    of an unserved status above a served one does not end it, nor does any version of a
-    name the check does not serve, which a read by key leaves out."""
+    read by key serves the key. `since` is `deleted` when a delete that ended the key lies
+    above the version (`_ended`), so a delete under one name while the other held a
+    version the request may read is no delete of the key; otherwise it is dated against
+    `today`, the head a read by key serves today (`served_head`), and its name's bounds:
+    `current` when that name's newest version has the version's content and status, and
+    `changed` otherwise. The version is superseded at the first time after the read's
+    record bound that its key's version moves off it: under its own name when any version
+    above it counts (`judge`), and under each other name whose head the check serves
+    (`serving`) when the first version above it that a read by key takes over it
+    (`_takes_over`) counts, such as the version a rewrite moved the key there with, or
+    one a rollback left live there. A version there the request may not read, a delete,
+    or one of an unserved status above a served one does not end it, nor does any
+    version of a name the check does not serve, which a read by key leaves out, nor one
+    that counted by the bound, which a read at the bound has already passed over. Each
+    version is placed at the time it counts from (`counts_from`), and a judged retirement
+    that a newer version of its name overtook before it counted (`overtaken`) is never its
+    name's version, so it ends nothing: the versions read hold every version of the name
+    between it and the bound, and `KeyBounds.next_above` the first place of one above the
+    bound. An answer with a version and a `since` has a head today, so `today` is set."""
     row = answer.row
     if row is None or answer.since is None:
         return answer
-    since = answer.since
-    held = None if today is None or today[0] == row.namespace else bounds.get(today[0])
-    if today is not None and held is not None:
+    ended = _ended(bounds, heads)
+    held = None if today is None else bounds.get(today[0])
+    since: Since = answer.since
+    if ended is not None and ended > row.version:
+        since = "deleted"
+    elif held is not None:
         same = held.newest_sha256 == str(row.content_sha256) and held.newest_status == row.status
-        since = (
-            "deleted" if today[1].tombstoned_at is not None else "current" if same else "changed"
-        )
+        since = "current" if same else "changed"
     served = row.status in SERVED_STATUSES
     ends = [] if answer.superseded_at is None else [answer.superseded_at]
     for name in sorted(set(serving) - {row.namespace}):
         of_name = bounds.get(name)
+        # Its versions read, and the first place of one stamped above the bound.
+        others = [(r.version, counts_from(r)) for r in rows if r.namespace == name]
+        if of_name is not None and of_name.next_above is not None:
+            others.append((record_ns + 1, of_name.next_above))
         above = [
-            r.version
+            at
             for r in rows
-            if r.namespace == name and r.version > row.version and _takes_over(row, r, label)
+            if r.namespace == name
+            and r.version > row.version
+            and (at := counts_from(r)) > record_ns
+            and not overtaken(r.version, at, others)
+            and _takes_over(row, r, label)
         ]
         later = None
         if of_name is not None:
             later = of_name.next_served_above if served else of_name.next_found_above
-        nxt = min(above, default=later)
-        if nxt is not None:
-            ends.append(version_time(nxt))
+        if later is not None:
+            above.append(later)
+        if above:
+            ends.append(version_time(min(above)))
     return replace(answer, since=since, superseded_at=min(ends, default=None))
 
 
@@ -744,15 +811,16 @@ _ProbeGroup = tuple[str, bool]
 
 def _probe_groups[K](answers: dict[K, KeyAnswer]) -> dict[_ProbeGroup, list[K]]:
     """The keys whose text would be served, by the refusal scope each is probed in. A
-    version at or below its key's newest delete is probed with the erasure-only scope,
-    as retained history of a deleted key is: a point deletion refuses its own value from
-    being written again, which must not hide the history that deletion kept."""
+    version below a delete under its own name (`KeyAnswer.retained`) is probed with the
+    erasure-only scope, as retained history of a deleted key is: a point deletion refuses
+    its own value from being written again, which must not hide the history that deletion
+    kept, whether or not the key stood under another name then."""
     groups: dict[_ProbeGroup, list[K]] = {}
     for key, answer in answers.items():
         row = answer.row
         if answer.verdict != "value" or row is None:
             continue
-        groups.setdefault((row.user_id or "-", answer.since == "deleted"), []).append(key)
+        groups.setdefault((row.user_id or "-", answer.retained), []).append(key)
     return groups
 
 
