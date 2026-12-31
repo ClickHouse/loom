@@ -14,6 +14,24 @@ describe("ui.vitals", () => {
     vi.unstubAllGlobals();
   });
 
+  it("drops the measurement when the session becomes unreadable as the view closes", () => {
+    const send = vi.fn();
+    vi.stubGlobal("fetch", send);
+    startView("settings");
+    const read = Storage.prototype.getItem;
+    const saved = vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, key: string) {
+      if (key === "loom_token_v1") throw new DOMException("Storage blocked", "SecurityError");
+      return read.call(this, key);
+    });
+    try {
+      flushView({ org: "o", namespace: "n" }, "b1");
+    } finally {
+      saved.mockRestore();
+    }
+    flushView({ org: "o", namespace: "n" }, "b1");
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("posts one row per view with the route, calls and build; LCP only once", async () => {
     const bodies: Array<Record<string, unknown>> = [];
     vi.stubGlobal(

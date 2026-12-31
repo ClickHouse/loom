@@ -1226,7 +1226,11 @@ async def _write_in_postgres(
     Then the writer sends what the commit owes ClickHouse (`record_publish.send_held`). Once
     that send is in, the next memory.record.query sees the record; a write with
     `raise_pending` False also answers when the send failed, and the query finds the record
-    once the publish loop has sent the job."""
+    once the publish loop has sent the job. A keyed write's statements follow the head it
+    reads whatever the caller reads (with a head, the transaction reads its fields and
+    deletes it), so in an org that may hold one its caller is not served the request holds
+    its store figures back (`request_work.withhold_store_parts_in`), as `labels.record_pair`
+    does on ClickHouse."""
     pg.refuse_unstorable(
         {
             "org": input.org,
@@ -1287,6 +1291,7 @@ async def _write_in_postgres(
     retired = False
     with traced("records.commit"):
         if memory_key:
+            await request_work.withhold_store_parts_in(input.org)
             job, written, retired = await pg_records.write(
                 build,
                 org=input.org,

@@ -765,7 +765,7 @@ def _sampling(
     monkeypatch.setattr(source_profile.sources_store, "sample_source_uris", sample)
     monkeypatch.setattr(item_links_read, "scope_for", scope)
     monkeypatch.setattr(item_links_read.documents, "head_columns", heads)
-    monkeypatch.setattr(item_links_read.link_targets, "readable", reach)
+    monkeypatch.setattr(item_links_read.link_targets, "readable_rows", reach)
     monkeypatch.setattr(source_profile.documents_store, "get_many_by_uris", got)
     monkeypatch.setattr(item_links_write, "load_relations", source_profile.load_relations)
 

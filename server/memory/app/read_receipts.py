@@ -880,8 +880,8 @@ def _replicas_can_erase(*, refused: bool = False) -> bool:
             detail,
         )
     else:
-        # The process's own heartbeat reads the list, on a connection slot of its own:
-        # the gate closes here when no beat read it inside the live window.
+        # The process reads the list every heartbeat interval: the gate closes here when
+        # none of its reads landed inside the live window.
         log.warning("read receipts not written: no recent read of the replica list (%s)", detail)
     return False
 

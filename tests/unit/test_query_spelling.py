@@ -14,6 +14,7 @@ import pytest
 from server.core import label_scope
 from server.core.label_scope import LabelScope
 from server.core.tenant_pool import TenantPool
+from server.llm.embedding_route import Reads
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search import query_spelling as app
 from server.memory.domain.query_spelling import apply_spellings, pick_spellings, spelling_candidates
@@ -201,6 +202,9 @@ def test_an_answer_is_reused_for_the_same_bounds_and_words(monkeypatch):
     asyncio.run(_spellings(other_user))
     assert calls == ["u1", "u2"]
 
+
+# What the searches read with their query's vector.
+_READS = Reads.of("o", ["ns"])
 
 # The namespace's scope with nothing left out, and one leaving out the rows of a lapsed entry.
 _PLAIN = LabelScope(targets=("ns",))
@@ -404,7 +408,7 @@ async def test_memory_search_reports_the_spelling_in_retrieval_work(monkeypatch,
     clock = SimpleNamespace(mark=lambda _stage: None)
     no_hyde = _input().model_copy(update={"hyde": False})
     vec = await _embed_search_query(
-        no_hyde, _FakeEmbedder(), "datalakecatalog", "", None, actual_work, clock
+        no_hyde, _FakeEmbedder(), "datalakecatalog", "", None, actual_work, clock, _READS
     )
     assert vec == [1.0]
     assert actual_work == work
@@ -527,7 +531,7 @@ async def test_a_failed_rewrite_embed_still_counts_both_calls(monkeypatch):
     clock = SimpleNamespace(mark=lambda _stage: None)
     no_hyde = _input().model_copy(update={"hyde": False})
     vec = await _embed_search_query(
-        no_hyde, Flaky(), "datalakecatalog", "", None, actual_work, clock
+        no_hyde, Flaky(), "datalakecatalog", "", None, actual_work, clock, _READS
     )
     assert vec == [1.0]
     assert actual_work == {"embedding_calls": 2, "query_spellings_skipped": True}
@@ -680,7 +684,10 @@ async def _embed_with(
     from server.embedding.bound import bounded_embed
 
     return await app.embed_query(
-        lambda text: bounded_embed(provider, text, work), "datalakecatalog", _input(), "m"
+        lambda text: bounded_embed(provider, text, work, reads=_READS),
+        "datalakecatalog",
+        _input(),
+        "m",
     )
 
 
