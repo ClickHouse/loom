@@ -1360,8 +1360,10 @@ async def _source_exclusions(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The copies an exclusion names, each a point of the documents' sort key inside
     # (org, namespace): an assigned source's by its key range, any other's by its tag.
     uri = "source-doc:00000000-0000-0000-0000-000000000001:" + "a" * 64
-    await sources.copies_named(ORG, NS, [uri], prefix=uri[:-64], ch=ch)
-    await sources.copies_named(ORG, NS, ["https://docs.example.com/d/1"], tag="source:decks", ch=ch)
+    await sources.copies_named(ORG, NS, [uri], prefix=uri[:-64], scope=None, ch=ch)
+    await sources.copies_named(
+        ORG, NS, ["https://docs.example.com/d/1"], tag="source:decks", scope=None, ch=ch
+    )
 
 
 async def _source_requests(ch: RecordingCH, c: dict[str, Any]) -> None:

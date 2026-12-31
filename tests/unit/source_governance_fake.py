@@ -69,6 +69,7 @@ class Doc:
     revision: int = 1
     content_cut: bool = False  # the page statement read only the head of its content
     chars: int | None = None  # the content's length, read only for a length rule
+    reach_removed: tuple[str, ...] = ()  # its removal entries (`label_scope.admits`)
 
     def seen_at(self) -> datetime | None:
         return self.page_time or self.item_time
@@ -220,6 +221,7 @@ class GovWorld:
         page_days_old: float | None = None,
         title: str = "",
         metadata: dict[str, Any] | None = None,
+        reach_removed: Sequence[str] = (),
     ) -> Doc:
         at = None if days_old is None else self.now - timedelta(days=days_old)
         page = None if page_days_old is None else self.now - timedelta(days=page_days_old)
@@ -233,6 +235,7 @@ class GovWorld:
             page_time=page,
             title=title,
             metadata=dict(metadata or {}),
+            reach_removed=tuple(reach_removed),
         )
         self.docs[uri] = doc
         return doc
