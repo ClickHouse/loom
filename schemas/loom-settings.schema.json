@@ -2850,7 +2850,7 @@
           "default": 30,
           "minimum": 0,
           "type": "integer",
-          "description": "Maximum lines in the full body of the leading search place. 0 = omit the full body."
+          "description": "Maximum lines of extra source in an MCP search place: a full body, or the excerpt around a statement of a named function. 0 = no extra source."
         },
         "code_search_places_token_budget": {
           "default": 600,
