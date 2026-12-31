@@ -34258,7 +34258,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_stewardship_target_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1292. **A check that could not verify inside a mirror read's private work marks the answer
+1302. **A check that could not verify inside a mirror read's private work marks the answer
       the server's where its namespace is served or its answer notes the check** (no
       migration, no setting, no stored form, no wire field;
       `fail_closed.keeping_unverified` in `CodeReaders.reads`, `links_read._named`,
