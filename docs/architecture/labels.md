@@ -1246,7 +1246,19 @@ the links can be stored in: `memory.search`'s evidence support count and source 
 (`evidence_support._evidence_support_count`, `payload._source_passages`) and `memory.ask`'s
 deep pass (`deep_evidence.fetch_raw_evidence`). A write that passes one of them the plain
 filter of the names it decides on has the figures held back where labels may be, as a read
-does. The namespaces a decision part's bare key is hinted in are found by an org-wide lookup
+does. The change read of `memory.changes`, and of the counts of a period that
+`namespace.history_coverage` answers (`past_time.changed_keys`, `change_counts`), scans the
+namespace's version range and tests the condition on the rows its granules hold, so the rows
+and bytes it reads grow with another person's kept versions, the rows of a shadow's set its
+caller does not read and the rows that carry a removal its caller does not hold. So do the
+reads of where the namespace's history starts: over its chunks
+(`knowledge.store.past_time.retained_from`), which a document read at a past time and
+`namespace.history_coverage` report, and over its skill acts, which
+`namespace.history_coverage` reads at an instant and for a period (`skills.first_acts`).
+Each decides by the same rule before its first statement, whatever it finds: a
+scope whose condition reads a label column holds the figures back, and the plain
+filter holds them back where the org may hold a labelled row. The namespaces
+a decision part's bare key is hinted in are found by an org-wide lookup
 (`records.namespaces_holding`) that holds nothing back: its statement counts, and the rows
 and bytes it reads grow with the active decision records at the key that the caller's labels
 admit in namespaces the caller does not read. By the same sort as above, a read under the
@@ -1343,6 +1355,25 @@ and their older versions included, since `reach_removed` is in no sort key, so a
 close to that cap can be refused with a hidden row and answered without it. A report over
 the request ledger's views loads no scope: the ledger keeps no payload of a request that
 touched a labelled row ([the request ledger](#the-request-ledger-of-labelled-rows)).
+
+A `memory.for_file` reads the keys that name the file from `files` by the names alone and
+judges each key's newest version after the merge, so its reads of `loom.memory` decide the
+same way, each by the scope it reads under and before its first statement, under either
+memory authority (`for_file._held_terms`): the request's namespace and each extra one
+(`for_file._rows_for`, through which `for_file.listing_rows` also reads the rows a code
+answer lists for its files), the caller's other namespaces (`_read_own`), and the taken-up
+namespaces and the caller's private notes (`_read_taken_up`). So in an org that may hold a
+labelled row, and under a scope whose condition reads a label column, a `memory.for_file`
+of a file only a hidden row names carries no `ch` or `pg` part in `Server-Timing` and no
+statement figures in its ledger row, as one of a file no row names does; in an org with no
+labelled row both keep them. The read of the file's links to code beside them
+(`for_file._linked`) holds the figures back in an org that may hold a labelled row. The
+link table carries no label column and sorts by code path before memory namespace, so
+`code_links.for_paths` reads the links of every memory namespace linked to the file, a
+shadow's and those of namespaces the caller cannot reach among them: its namespace term
+prunes nothing inside the path's granules. As with the neighbouring namespace above, in an
+org with no labelled row nothing holds those figures back, and the statement's rows and
+bytes grow with the links other namespaces' rows hold to the file.
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
@@ -1772,7 +1803,10 @@ The other labelled tables follow the same placement:
   older one answers `changed`, superseded at the newer one's write, whichever name's head a
   later write makes the one served today. Where the head check does not serve that head's
   name, the key answers as that name does, `pending`, `not_retained` or as a key that never
-  existed, and the history lists none of its names. The check drops only a head deleted or
+  existed, and the history lists none of its names. Where it serves that name but another
+  name's head is above that name's history and its life began by the bound, within the
+  settle window, the answer adds `pending` to whichever version it serves: the row the
+  history lacks may be the one a read then served. The check drops only a head deleted or
   past its own expiry, so a key drops whole only when none of its heads is live, as a key
   held under one name drops with its head: a `high` key whose head is past its own expiry
   serves no version under either name. So a row the caller cannot read under one name, such
@@ -1931,10 +1965,18 @@ The other labelled tables follow the same placement:
   reads the heads the history holds no row of (`past_time.heads_behind`) counts only the
   history rows the condition admits under the head's name, so a key whose versions there
   are all hidden, with a readable head today the history lacks, adds a `pending` gap as it
-  does in a namespace without those versions. Both statements still read every version in
+  does in a namespace without those versions. It leaves out the keys the page judged, so a
+  key the page named from its other name's history counts once, as a read of it by its
+  key answers, and a key a hidden head under that other name kept unnamed counts once,
+  by the head the history lacks, as `heads_behind` alone judges it. Both
+  statements still read every version in
   the scope's range, hidden ones included, with their label columns, and the naming
   statement with `as_of` their start columns too, so the rows and bytes they add to
-  `Server-Timing` still grow with hidden versions. Some keys whose deciding version is
+  `Server-Timing` still grow with hidden versions. A hidden head that keeps such a key
+  unnamed also adds a statement: the erasure ledger read after the heads statement, which
+  a page skips when it judged every head that statement returned. The page's store
+  figures are held back under such a scope, so only its time shows the statement. Some
+  keys whose deciding version is
   hidden are still named, read and then dropped: with `as_of`, a key whose head starts
   after the world time and whose readable live version does not decide, which also answers
   with a `cut` gap and counts toward the 1,000 keys a page judges without listing when its
@@ -2027,31 +2069,31 @@ The other labelled tables follow the same placement:
   form field of sets, how many parameters bind them; a request that reads no set of the
   shadow reads none of its rows and sends no term. The rows a statement reads still
   include the shadow's kept rows, which the term drops after their granules are read.
-  The reads at keys hold the request's store figures back
+  The reads at keys and the change read hold the request's store figures back
   (`request_work.withhold_store_parts_under`), so those bytes grow in the `ch` part of
-  `Server-Timing` only for a statement whose request keeps its figures, such as the
-  change read. On a shadow read whole, and on one read short (`capped`) under the
-  Postgres memory authority, which keeps the sets in Postgres, the term binds the loaded
-  kept sets the request does not read in as many parameters as they take, tested with
-  `has` (`ch_params.one_of_unfolded`), so `label_set_id` is read whether the list is
-  empty or not, and the query condition cache can hold the statement's filter, which it
-  never does for a filter that holds a subquery: a change read that touches few keys
-  reads its range's granules once, not at every run. On a capped shadow whose sets are
-  stored in ClickHouse, a subquery of `loom.label_sets` replaces the bound list, so a
-  kept set the loader did not reach is left out too: it reads the shadow's sets that
-  hold a kept entry and that the shadow's term does not read (removed, carrying items,
-  or holding an entry the request does not hold), less the checked per-item sets that
-  term binds, and binds no other person's set. The condition cache then holds the filter
-  of none of the statements the term is in, so for such a reader a change read reads its
-  whole range at every run. A kept set the term does not name stays among the versions
-  under its name and is judged as any hidden version is, so it still hides the key under
-  that name where it decides: one past a capped shadow's cut under the Postgres memory
-  authority; on a shadow read whole, one stored since the request's copy of the shadow's
-  sets was loaded, until the org's label-set watermark moves or the copy's TTL passes;
-  and on a shadow read whole or a capped one under the Postgres memory authority, a
-  removed kept set, which the loader does not load, where the subquery of a capped
-  shadow under ClickHouse leaves it out. Nothing caches the answers of these reads, so
-  `kept` is no part of `cache_key`.
+  `Server-Timing` only for a statement whose request keeps its figures, such as the as-of
+  set of a search at a past time whose legs rank no key. On a shadow read whole, and on
+  one read short (`capped`) under the Postgres memory authority, which keeps the sets in
+  Postgres, the term binds the loaded kept sets the request does not read in as many
+  parameters as they take, tested with `has` (`ch_params.one_of_unfolded`), so
+  `label_set_id` is read whether the list is empty or not, and the query condition cache
+  can hold the statement's filter, which it never does for a filter that holds a subquery:
+  a change read that touches few keys reads its range's granules once, not at every run.
+  On a capped shadow whose sets are stored in ClickHouse, a subquery of `loom.label_sets`
+  replaces the bound list, so a kept set the loader did not reach is left out too: it
+  reads the shadow's sets that hold a kept entry and that the shadow's term does not read
+  (removed, carrying items, or holding an entry the request does not hold), less the
+  checked per-item sets that term binds, and binds no other person's set. The condition
+  cache then holds the filter of none of the statements the term is in, so for such a
+  reader a change read reads its whole range at every run. A kept set the term does not
+  name stays among the versions under its name and is judged as any hidden version is, so
+  it still hides the key under that name where it decides: one past a capped shadow's cut
+  under the Postgres memory authority; on a shadow read whole, one stored since the
+  request's copy of the shadow's sets was loaded, until the org's label-set watermark
+  moves or the copy's TTL passes; and on a shadow read whole or a capped one under the
+  Postgres memory authority, a removed kept set, which the loader does not load, where the
+  subquery of a capped shadow under ClickHouse leaves it out. Nothing caches the answers
+  of these reads, so `kept` is no part of `cache_key`.
 - A document read at a past record time (`knowledge.get` with `known_as_of` or `revision`,
   and the ingestions `knowledge.search` with `known_as_of` judges its hits by) finds a
   document's newest ingestion live then, or the newest that records the revision asked,
@@ -2729,14 +2771,15 @@ it, so the write stores only what such a record can carry:
   stored in the namespace too, since a redaction pairs a record with the namespace's
   versions of its key alone. A write of one whose label, joined with that of the version
   of the key it is served, is stored apart (`memory.set`, `memory.pin`, a labelled
-  `memory.bulk_set` entry, the kind and decision ops, an accepted user correction, a
-  curated document's import, `memory.move`, a correction plan's item, a kept row's
-  disclosure copy, each setting `MemorySetInput._kind_row`, judged by the type a classify
-  hook gives) is refused 422 `label_too_wide` with `cause: record` and `limit: 0`, naming
-  the label's namespaces (`write._set_fetch_existing`). So is one a held restatement makes a
-  kind's row by keeping the held head's type (`_as_held`), judged again by its final type
-  and tags, and a revision, a `memory.amend` or a restore of one stored in the shadow,
-  naming none (`labels.refuse_kind_row_in_shadow`); nothing is stored. A copy keeps its
+  `memory.bulk_set`, `memory.import` or `memory.set_from_messages` entry written alone, the
+  kind and decision ops, an accepted user correction, a curated document's import,
+  `memory.move`, a correction plan's item, a kept row's disclosure copy, each setting
+  `MemorySetInput._kind_row`, judged by the type a classify hook gives) is refused 422
+  `label_too_wide` with `cause: record` and `limit: 0`, naming the label's namespaces
+  (`write._set_fetch_existing`). So is one a held restatement makes a kind's row by keeping
+  the held head's type (`_as_held`), a move's included, judged again by its final type and
+  tags, and a revision, a `memory.amend` or a restore of one stored in the shadow, naming
+  none (`labels.refuse_kind_row_in_shadow`); nothing is stored. A copy keeps its
   source's type and tags, so a copy of such a row (`memory.copy_to`, `memory.cross_promote`,
   a copy rule's run) whose own label names a namespace or a person is refused too, naming
   them (`labels.label_for_copy`). It is judged by the source row the caller is served and
@@ -2759,7 +2802,8 @@ it, so the write stores only what such a record can carry:
   kind's row. `memory.consolidate` stores a summary under its last member's type and its
   members' tags, in the shadow when a member is labelled, and `namespace.restore` writes a
   snapshot's rows under the names they were stored under: neither judges a kind's row, so
-  each can still store one there. Such a row pairs with no record, and the key's records
+  each can store one there, as a previous build's `memory.move` did, under the source's
+  type or the one the call named. Such a row pairs with no record, and the key's records
   stay paired with its versions under the target, so a redaction of the target version a
   record was written with purges the record even while the row in the shadow states its
   text.
@@ -5920,18 +5964,18 @@ tombstoned one included.
   record read judges it (`record_query.hidden_records`). A redaction of a shadow version
   names its text: a record that states it and no text of a target version goes, and one
   whose text a target version holds, a declassified copy's for one, is paired with that
-  version. A request to change the memory
-  is filed under the name of the head it was refused on or under the target a caller
-  names, so the key's requests are purged under both names. A definition's drafts and
-  plans are filed under the target and scrubbed there, unless the key's live head stored
-  under the target still serves the text. A head in the shadow spares none, whoever
-  calls: drafts kept for it would stay listed to every reader of the target while the
-  only live version of their text is one those readers are not served, and what the
-  redaction leaves does not depend on the caller's labels. A reader of the label who
-  redacts an older copy of the shadow head's text therefore loses that text's drafts and
-  plan item, where a key with no shadow keeps them. A head stored under the target spares
-  them even when a removal the caller lacks hides it, as for a key with no shadow, so the
-  drafts kept then show that a version the caller is not served holds the text.
+  version. A request to change the memory is filed under the name of the head it was
+  refused on or under the target a caller names, so the key's requests are purged under
+  both names. A definition's drafts and plans are filed under the target and scrubbed
+  there, unless the key's live head stored under the target still serves the text. A head
+  in the shadow spares none, whoever calls: drafts kept for it would stay listed to every
+  reader of the target while the only live version of their text is one those readers are
+  not served, and what the redaction leaves does not depend on the caller's labels. A
+  reader of the label who redacts an older copy of the shadow head's text therefore loses
+  that text's drafts and plan item, where a key with no shadow keeps them. A head stored
+  under the target spares them even when a removal the caller lacks hides it, as for a key
+  with no shadow, so the drafts kept then show that a version the caller is not served
+  holds the text.
 - **Names.** The key lock, the record lock and the document source claim hash the
   target's name, so a write to a target and one to its shadow serialize on one name, and
   a build that never writes a shadow takes the same name. A build that stores labelled

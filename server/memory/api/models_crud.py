@@ -917,17 +917,8 @@ class MemorySetInput(
     # (memory.move's source's), whose outcome over a version that carries items is kept
     # as it was, or the write refused (`labels.with_revised_items`).
     _label_carried: bool = PrivateAttr(default=False)
-    # Not on the wire: the write stores a decision's or another kind's row, whose typed
-    # record is stored in the namespace, so a label stored apart refuses it
-    # (`write._set_fetch_existing`). Set by the record ops, by a caller's write of a kind
-    # type (memory.set, memory.pin, a labelled memory.bulk_set entry, a section of
-    # memory.import_curated), by an accepted user correction's write, a correction plan
-    # item's (`correction_plan.item_write`) and a kept row's disclosure copy
-    # (`disclose_row._publish_copy`), each by `labels.is_kind_row`, and again by the type
-    # a classify hook gives; by memory.move when the row it writes is one, with or without
-    # a `value`, or when its source is one while the move keeps a redirect, which keeps the
-    # source's type. An in-process copy of a stored row, the copies, a memory.consolidate
-    # summary and namespace.restore set none.
+    # Not on the wire: the write stores a kind's or a decision's row, refused a label stored
+    # apart (`write._set_fetch_existing`); writers: docs/architecture/labels.md#typed-records.
     _kind_row: bool = PrivateAttr(default=False)
     # Not on the wire: the stored label of the row a rename writes again under another key
     # (memory.move's source's), which `_label` is built over: the row is held to its width

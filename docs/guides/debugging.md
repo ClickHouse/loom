@@ -109,9 +109,11 @@ request and of a marked one carries the same figures as `out_provider_wait_ms`, 
 
 A request that Loom omits the database details for because of a live mirror, a cleared
 namespace, `audit.list`, instruction-file refs, `memory.delete_version`, a version delete,
-a blacklist sweep, a compute summary, a label scope, or a read, a scan, a knowledge
-write by address or a conversation read in an org that may hold a labelled row (above) is a
-held request, over HTTP and MCP alike. Its ledger row leaves out the statement figures: it has no
+a blacklist sweep, a compute summary, a label scope, or a read, a scan (of a
+namespace's range too: `memory.changes`, `namespace.history_coverage`, the history
+start a document read at a past time reports), a knowledge write by address or a
+conversation read in an org that may hold a labelled row (above) is a held request,
+over HTTP and MCP alike. Its ledger row leaves out the statement figures: it has no
 `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`,
 `out_ch_refused`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. Each
 refused statement and each connection checkout adds to the last two, so they grow with
