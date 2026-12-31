@@ -60,6 +60,16 @@ async def _grounded(
 
 
 @pytest.mark.asyncio
+async def test_a_label_in_the_source_can_be_part_of_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text = "Build succeeded. COVERAGE: none"
+    example = CodeUnit(path="report.py", start_line=1, end_line=1, body=f"print({text!r})")
+    result = await _grounded(monkeypatch, text, retrieval=CodeSearchResult(units=[example]))
+    assert result.answer == text and result.coverage == "partial"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("paragraph", ["A" * 8500, "설정" * 4300])
 async def test_complete_answer_keeps_text_past_character_limit(
     monkeypatch: pytest.MonkeyPatch, paragraph: str

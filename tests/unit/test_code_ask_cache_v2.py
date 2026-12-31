@@ -386,6 +386,24 @@ def test_a_misplaced_none_keeps_the_answer_out_of_the_cache(env: dict[str, Any],
     assert not repo.inserts and llm.synth_calls == 2
 
 
+@pytest.mark.parametrize(
+    ("question", "text"),
+    [
+        ("What two lines does report() write to stdout?", "COVERAGE: full\nSTATUS: OK"),
+        ("What exactly does summary() print?", "Build succeeded. COVERAGE: none"),
+        ("Give the output verbatim.", "COVERAGE: partial\nSome results."),
+    ],
+)
+def test_requested_program_output_is_preserved_on_miss_and_hit(
+    env: dict[str, Any], question: str, text: str
+) -> None:
+    repo, llm = env["repo"], _LLM(text)
+    first = _ask(repo, question, llm=llm)
+    hit = _ask(repo, question, llm=llm)
+    assert first.answer == text == hit.answer
+    assert first.coverage == "partial" and hit.cache == "hit"
+
+
 def test_a_hit_does_not_pay_for_the_identifier_proposal(env: dict[str, Any]) -> None:
     repo, q = env["repo"], "how does TTL drop old parts?"
     _ask(repo, q)
