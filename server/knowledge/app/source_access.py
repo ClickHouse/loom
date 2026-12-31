@@ -1381,9 +1381,9 @@ def _worker_copies() -> bool:
 
 def could_present(auth: AuthInfo | None, org: str) -> bool:
     """Whether the person behind `auth` could present to an observed source of `org`
-    themselves: in the token's own org alone, where `presenter_set` takes its person, a
-    person's own primary sign-in session (`sessions.is_primary_session`), or a token that
-    reads as its creator (`reader_subject`), held by no bot and acting for nobody."""
+    themselves: in the token's own org alone, where `presenter_set` takes its person, and
+    there a person's own primary sign-in session (`sessions.is_primary_session`) or a token
+    that reads as its creator (`reader_subject`), held by no bot and acting for nobody."""
     if auth is None or auth.org != org:
         return False
     if is_primary_session(auth):

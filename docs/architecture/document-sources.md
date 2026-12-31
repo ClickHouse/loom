@@ -5568,9 +5568,9 @@ answers, counts and facets judge an observed copy alike:
 - A bot under a person's delegation reads as that person (`reader_subject`); a bot on its
   own and a service token hold no presenter row and read nothing.
 - `ReadPlan.unpresented` lists, for a plan that read its sources and a caller who could
-  present (`source_access.could_present`: in its own org, a primary sign-in session, or
-  a token that reads as its creator, held by no bot and acting for nobody), each
-  observed source whose row of theirs is neither presenting nor waiting. An operator
+  present (`source_access.could_present`: in its own org, and there a primary sign-in
+  session or a token that reads as its creator, held by no bot and acting for nobody),
+  each observed source whose row of theirs is neither presenting nor waiting. An operator
   reading another org's namespace through a platform grant gets no note:
   `knowledge.source.presenter_set` takes its person in the token's own org alone. The
   search renderer adds a `connect_to_read` note for each that the search's source filter
