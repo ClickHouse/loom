@@ -29543,9 +29543,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `reads.live_revisions`, `session_lexical.session_writers`,
       `conflict_candidates.peer_candidates`, `conflicts._foreign_pinned_rows`,
       `bulk_set._bulk_identity_dupes`): `knowledge.inspect`, `knowledge.restore`,
-      `knowledge.list`, `erasure.speaker_preview`, `ops.projection_failures.retry`,
-      `memory.digests`, `memory.outline`, `stewardship.list`, `curator.status`,
-      `namespace.worklist`, `conversation.delete`,
+      `knowledge.list`, `knowledge.source.worker_assign_preview`, `erasure.speaker_preview`,
+      `ops.projection_failures.retry`, `memory.digests`, `memory.outline`,
+      `stewardship.list`, `curator.status`, `namespace.worklist`, `conversation.delete`,
       `conversation.get`, `conversation.search`, and the conflict checks of `memory.set`,
       `memory.update_by_id` and `memory.bulk_set` among them. Such a request carries no `ch`
       or `pg` part in `Server-Timing` and no `out_ch_*`, `out_pg_statements`,

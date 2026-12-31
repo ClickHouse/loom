@@ -1249,12 +1249,12 @@ runs at all would follow a row the caller is not served. The reads of the edges 
 decisions mined from documents (`decision_sources.edges_of_documents`, which the removal
 preview of `knowledge.inspect`, `knowledge.restore`, the deleted documents of
 `knowledge.list` and an erasure preview's decisions read) and of a source's decision keys
-(`decision_moves.source_keys`, a narrowing's and its preview's) take the org check before
-they read; so do a person's erasure preview (`speaker_preview.speaker_preview`), before its
-first read of the person's documents, decisions and derived rows, and a belief-source repair
-(`projection_failures._retry_belief_sources`), before it reads the capture's rows. A caller
-that judges what it reads by the request's scope decides by that scope instead
-(`request_work.withhold_store_parts_under`): a page of session digests
+(`decision_moves.source_keys`, a narrowing's and a switch's preview's) take the org check
+before they read; so do a person's erasure preview (`speaker_preview.speaker_preview`),
+before its first read of the person's documents, decisions and derived rows, and a
+belief-source repair (`projection_failures._retry_belief_sources`), before it reads the
+capture's rows. A caller that judges what it reads by the request's scope decides by that
+scope instead (`request_work.withhold_store_parts_under`): a page of session digests
 (`summary_pages.verified_summary_page`, for `memory.digests` and `memory.outline`), whose
 number of pages, and which sources it reads, follow the digests it leaves out, and the
 stewardship items a list derives (`stewardship.attention`, for `stewardship.list`,
