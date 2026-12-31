@@ -4166,20 +4166,20 @@ async def handle_knowledge_delete(
     (409). With none served it runs as for a missing document, where a head under the
     namespace that the caller is not served, live or deleted, reads as none and holds the
     address's chunks (`_delete`): the namespace's orphan chunks at the address go only when
-    no such head holds them. Once the delete's own steps answered, still under the claim
-    and before the answer goes out, it removes the documents the caller is not served,
-    unless it kept the served one: each as private work (`_remove_hidden`), a hold on it
-    keeping it and a failure logged and leaving it. So the answer, the audit row and every
-    figure the request counts are those of the same delete with none of them, but for the
-    confirm reads the Postgres authority sends for a head in its state
-    (`documents._newest_rows`); beyond those, only its time grows. A head the caller is not
-    served that a writer taking no claim stored since the address was read is left, and the
-    delete runs as for no document there: it answers as none and removes the other name's
-    document. The namespace's legal holds cover the address under both names. They are
-    checked before the claim on the address and the namespace's own head, read through the
-    request's label scope, so a head the caller is not served reads as none and no refusal
-    says more of it than of none; a served document under the shadow, deleted or removed
-    with the one deleted, is checked again under the claim on its own source tags.
+    no such head holds them. Once the delete's own steps answered, still under the claim and
+    before the answer goes out, it removes the documents the caller is not served, unless it
+    kept the served one: each as private work (`_remove_hidden`), a hold on it keeping it
+    and a failure logged and leaving it. So the answer, the audit row and every figure the
+    request counts are those of the same delete with none of them; only its time grows, by
+    the Postgres confirm reads for a head in its state (`documents._confirm`, uncounted)
+    among the rest. A head the caller is not served that a writer taking no claim stored
+    since the address was read is left, and the delete runs as for no document there: it
+    answers as none and removes the other name's document. The namespace's legal holds cover
+    the address under both names. They are checked before the claim on the address and the
+    namespace's own head, read through the request's label scope, so a head the caller is
+    not served reads as none and no refusal says more of it than of none; a served document
+    under the shadow, deleted or removed with the one deleted, is checked again under the
+    claim on its own source tags.
     """
     require_live_card_writer(input.source_uri, writer_actor())
     org, uri = input.org, input.source_uri

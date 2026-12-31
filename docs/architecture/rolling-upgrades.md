@@ -32817,18 +32817,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       call without the head deletes the document: that residual stays on N. The dataset
       cleanup of a served deleted head deleted again below a head the caller is not served
       reads the dataset ids at the address only up to the version it retires
-      (`datasets._ids`), so that head's catalog row adds no statement. N holds back the
-      statement count, rows and bytes read of every `knowledge.bulk_delete` request in an
-      org that may hold a labelled row, from its first statement, a refusal of its hold
-      check before the claims included: its `Server-Timing` carries no `ch` or `pg` part
-      and its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
-      `out_pg_wait_ms`. N-1 sends them, so the figures it reports still grow with a head
-      at an address that the caller is not served, live or deleted. Where both builds
-      answer, they delete the same live documents, judge the same served ones and file one
-      record under the target that names every address. So during the upgrade a call over
-      such a head answers by the build that serves it. A rollback needs no step, and the
-      upgrade needs no operator step. `tests/unit/test_bulk_document_writes_labelled.py`
-      and `tests/unit/test_knowledge_write_unpublished_head.py` check N's side; the
+      (`datasets._ids`; see the rule below on a `knowledge.delete` served no document), so
+      that head's catalog row adds no statement. N holds back the statement count, rows
+      and bytes read of every `knowledge.bulk_delete` request in an org that may hold a
+      labelled row, from its first statement, a refusal of its hold check before the
+      claims included: its `Server-Timing` carries no `ch` or `pg` part and its ledger row
+      no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1
+      sends them, so the figures it reports still grow with a head at an address that the
+      caller is not served, live or deleted. Where both builds answer, they delete the
+      same live documents, judge the same served ones and file one record under the target
+      that names every address. So during the upgrade a call over such a head answers by
+      the build that serves it. A rollback needs no step, and the upgrade needs no
+      operator step. `tests/unit/test_bulk_document_writes_labelled.py` and
+      `tests/unit/test_knowledge_write_unpublished_head.py` check N's side; the
       mixed-version gate does not check this rule.
 
 1248. **A source's upload that per-item reads attribute is refused** (no migration, no

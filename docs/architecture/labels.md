@@ -6747,9 +6747,10 @@ tombstoned one included.
   - **The governance records.** Each version a `memory.delete` removes that its caller is
     not served goes in a governance removal of its own whose record names its id, except
     one with the served version's id, which goes inside the served version's removal
-    (**Delete**). Every document a write or delete removes that its caller is not served
-    goes in a removal of its own whose record names its address. The request counts none
-    of it.
+    (**Delete**); the request counts none of it. A document a write or delete removes that
+    its caller is not served goes in a removal apart from the call's own, whose record
+    names its address; a `knowledge.bulk_add` batch puts all the hidden documents it
+    removes in one such removal, whose record names their addresses.
   - **`knowledge.upsert` over a hidden document.** A write over a document at the address,
     under either name, that its caller is not served is refused where that document's
     removal cannot finish, and a write at an address that holds no such document lands:
@@ -6777,17 +6778,6 @@ tombstoned one included.
     shadow, it refuses when its read of that document under the claim finds no live row it
     is served, since a head read so carries no label set
     ([storage authority](storage-authority.md#knowledge-documents)).
-  - **The Postgres confirm reads.** Under the Postgres authority, a read of a document
-    under the target confirms a head in its state, with statements the request counts:
-    one more read at sequential consistency for a head ClickHouse does not hold at its
-    version, and the read of the purge records and of the head's text for one whose
-    publication is still owed (`documents._newest_rows`). `knowledge.delete` reads the
-    target so twice, in its pair read and its read of the document it deletes, and
-    `knowledge.upsert` in its reads of the head (**Documents**, below). Over such a head
-    the caller is not served, the request sends those statements where the same call at
-    an address that holds nothing does not. With the store figures held, they differ only
-    in the ledger row's [compute](../features/observability/cost-and-usage.md), which
-    `cost.summary` joins by the request's id, and in time.
   - **A copy rule's earlier copy.** A proposal over the rule's earlier copy of the source,
     one the caller is not served, writes over that copy and keeps its id: the copy decides
     the outcome, and the answer and its audit row name the id.
