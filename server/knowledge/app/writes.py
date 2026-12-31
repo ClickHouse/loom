@@ -6776,18 +6776,20 @@ async def handle_knowledge_bulk_delete_op(
     namespace's rules, and counts that name's chunks; a document under the other name stays
     as it is, and is served next. An address where the caller is served no live document
     answers as a missing one: a document there the caller is not served is neither judged,
-    deleted nor counted, and the namespace's chunks at the address are not taken for orphans
-    when such a document under the namespace holds them. The namespace's legal holds are
-    checked before the claims on the namespace's heads, read through the caller's label
-    scope (a hold reaches a document the caller is not served only by its address, as it
-    reaches a missing one), and again under the claims on the own source tags of each served
-    shadow document. The governance record names every address and is filed under the
-    namespace. The served shadow documents are deleted in a commit of their own, before the
-    namespace's: a refusal of the second leaves the first in place, so the call can partly
-    succeed, and a resend of it then deletes the namespace's document at an address whose
-    shadow document went, which `knowledge.delete` removes in its first call. A shadow
-    commit whose publication is owed (PublicationPending) still lets the namespace's pass
-    run, then is raised; a refused namespace pass answers its own refusal instead."""
+    deleted nor counted, a deleted head of the namespace's that the caller is not served is
+    not deleted again (its leftover chunks and datasets stay), and the namespace's chunks at
+    the address are not taken for orphans when such a head under the namespace, live or
+    deleted, holds them. The namespace's legal holds are checked before the claims on the
+    namespace's heads, read through the caller's label scope (a hold reaches a document the
+    caller is not served only by its address, as it reaches a missing one), and again under
+    the claims on the own source tags of each served shadow document. The governance record
+    names every address and is filed under the namespace. The served shadow documents are
+    deleted in a commit of their own, before the namespace's: a refusal of the second leaves
+    the first in place, so the call can partly succeed, and a resend of it then deletes the
+    namespace's document at an address whose shadow document went, which `knowledge.delete`
+    removes in its first call. A shadow commit whose publication is owed
+    (PublicationPending) still lets the namespace's pass run, then is raised; a refused
+    namespace pass answers its own refusal instead."""
     uris = list(dict.fromkeys(input.source_uris))  # a source named twice is deleted once
     org = input.org
     writer = writer_actor()
@@ -6807,12 +6809,18 @@ async def _bulk_delete_served(
     under the namespace and under its derived shadow when `scope`, the caller's label scope
     of the target, reads it, split by that scope; the served ones in the shadow deleted
     first, then the served ones in the namespace and the addresses served none, as
-    `_bulk_delete` deletes them. An address whose namespace document the caller is not
-    served, with none served, is read, checked and counted as a missing one is, and the
-    figures dropped: no statement the call sends depends on that document."""
+    `_bulk_delete` deletes them. An address whose namespace head, live or deleted, the
+    caller is not served, with none served, is read, checked and counted as a missing one
+    is, and the figures dropped: no statement the call sends depends on that head. The
+    namespace's read takes each address's head whatever label columns it carries, counted
+    in the request, so in an org that may hold one the caller is not served the request
+    holds its store figures back (`request_work.withhold_store_parts_in`), as
+    `source_claims.document_pair` does for `knowledge.delete`; the shadow's runs
+    uncounted."""
     # not served: a write's prior rows; the write serves no text
     org, ns = input.org, input.namespace
     target = naming.target_of(ns)
+    await request_work.withhold_store_parts_in(org)
     latest = await documents_repo.get_many_by_uris(org, ns, uris, include_superseded=True)
     shadowed = [
         d
@@ -6825,15 +6833,22 @@ async def _bulk_delete_served(
             groups.setdefault(d.source_uri, []).append(d)
     pairs = await write_labels.document_pairs(org, groups, scope)
     served = {uri: head for uri, p in pairs.items() if (head := p.served) is not None}
-    # Each address served none whose namespace document the caller is not served, at that
-    # document's version: it is left as it is, and its chunks are no orphans.
+    # The namespace's deleted heads at addresses served none, as the caller is served them.
+    deleted = {
+        d.source_uri: d
+        for d in latest
+        if d.superseded_at is not None and d.source_uri not in served
+    }
+    seen = await _seen_all(org, deleted, scope)
+    # Each address served none whose namespace head, live or deleted, the caller is not
+    # served, at that head's version: it is left as it is, and its chunks are no orphans.
     hidden = {
         uri: d.version
         for uri, p in pairs.items()
         if uri not in served
         for d in p.hidden
         if d.namespace == ns
-    }
+    } | {uri: d.version for uri, d in deleted.items() if uri not in seen}
     apart = [served[u] for u in uris if u in served and served[u].namespace != ns]
     here = [u for u in uris if u not in hidden and (u not in served or served[u].namespace == ns)]
     if apart:  # the check before the claims read the namespace's heads alone
@@ -6946,14 +6961,14 @@ async def _delete_stored(
     """The delete of the sources `uris` of `namespace`, whose latest rows are `latest`,
     the live ones tombstoned, once judged, inside its removal, its effects under `route`:
     the chunks each one retired, by source_uri. `counted`: addresses of `namespace` the
-    delete leaves, whose documents its caller is not served: their chunks are counted
-    with the rest's and the figures dropped, so the statements it sends do not depend on
-    those documents."""
+    delete leaves, whose heads, live or deleted, its caller is not served: their chunks
+    are counted with the rest's, in one address order, and the figures dropped, so the
+    statements it sends do not depend on those heads."""
     # not served: a write's prior row; the write serves no text
     now = datetime.now(UTC).replace(tzinfo=None)
     existing_docs = [d for d in latest if d.superseded_at is None]
     retired = {d.source_uri: d.version for d in latest}
-    counts = await knowledge_repo.count_active_by_uri(org, namespace, [*uris, *counted])
+    counts = await knowledge_repo.count_active_by_uri(org, namespace, sorted({*uris, *counted}))
     for u in counted:
         counts.pop(u, None)
     live_uris = {d.source_uri for d in existing_docs}

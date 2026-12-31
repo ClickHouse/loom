@@ -10,9 +10,10 @@ for a moved head), and the other entries land. Holds the store cannot read and a
 unfinished erasure refuse the whole call, and the heads removed alone before such a
 refusal stay removed. `knowledge.bulk_delete` deletes the document
 its caller is served where it is stored, the target's derived shadow included and first,
-and answers a document its caller is not served as a missing one, judging, deleting and
-counting none of it and sending the statements a missing one sends; the internal callers
-that delete whatever a reader may see still delete it. The documents live in memory
+and answers a document its caller is not served, live or the target's deleted head, as a
+missing one, judging, deleting and counting none of it and sending the statements a missing
+one sends, its store figures held back where the org may hold a labelled row; the internal
+callers that delete whatever a reader may see still delete it. The documents live in memory
 (`document_store_fake` for the writes, a namespace-keyed shelf for the deletes) under a
 label scope that hides a removal entry or serves the shadow's label set."""
 
@@ -30,7 +31,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz
-from server.core import ch, governance_journal, label_scope, naming, pg
+from server.core import ch, governance_journal, label_scope, naming, pg, request_work
 from server.core.errors import (
     DocumentLockedError,
     ErasureUnfinished,
@@ -836,6 +837,8 @@ class Shelf:
     pending_in: str = ""
     counted: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)  # chunk counts
     heads_read: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)  # head checks
+    # Each retirement of a deleted document's leftover chunks: the namespace, the address.
+    retired: list[tuple[str, str]] = field(default_factory=list)
 
     def put(self, doc: DocumentRow, chunks: int = 0) -> None:
         self.rows[(doc.namespace, doc.source_uri)] = doc
@@ -855,6 +858,16 @@ def shelf(monkeypatch: pytest.MonkeyPatch) -> Shelf:
     ) -> list[DocumentRow]:
         found = [s.rows[(namespace, u)] for u in uris if (namespace, u) in s.rows]
         return [d for d in found if include_superseded or d.superseded_at is None]
+
+    async def get_one(
+        org: str, namespace: str, uri: str, *, include_superseded: bool = False, **_: Any
+    ) -> DocumentRow | None:
+        found = await get_many_by_uris(org, namespace, [uri], include_superseded=include_superseded)
+        return found[0] if found else None
+
+    async def mark_doc_superseded(org: str, namespace: str, uri: str, **_: Any) -> None:
+        s.retired.append((namespace, uri))
+        s.chunks[(namespace, uri)] = 0
 
     async def insert_many(rows: list[Any], *, retire_older: Any = (), **_: Any) -> int:
         assert len({r["namespace"] for r in rows}) == 1, "one namespace's rows a call"
@@ -907,6 +920,8 @@ def shelf(monkeypatch: pytest.MonkeyPatch) -> Shelf:
         return 0, ()
 
     monkeypatch.setattr(documents_repo, "get_many_by_uris", get_many_by_uris)
+    monkeypatch.setattr(documents_repo, "get_one", get_one)
+    monkeypatch.setattr(knowledge_repo, "mark_doc_superseded", mark_doc_superseded)
     monkeypatch.setattr(documents_repo, "insert_many", insert_many)
     monkeypatch.setattr(knowledge_repo, "count_active_by_uri", count_active_by_uri)
     monkeypatch.setattr(datasets_repo, "forget_published", forget_published)
@@ -1026,6 +1041,95 @@ def test_a_bulk_delete_answers_a_document_its_caller_is_not_served_as_a_missing_
         return
     out = asyncio.run(kh.handle_knowledge_bulk_delete(body))
     assert _counts(out) == {URI: 3} and not shelf.live(NS, URI)
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+def test_a_bulk_delete_answers_an_address_whose_deleted_head_its_caller_is_not_served_as_empty(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """URI's head under the target is a deleted document under a removal its caller does
+    not hold, with chunks below its tombstone still live, and OTHER holds a live document
+    the caller is served. Fails when the call takes that head for a re-delete of its own:
+    it retires and counts those chunks, writes the governance record on its own before
+    the commit, and names the head's version to the dataset sweep, where the same call
+    with nothing at URI does none of that. The answer, the record and the commit that
+    carries it, the chunk counts and retirements, the head checks, the sweep, the commits
+    and the effects match the empty address's under either authority, and the chunks
+    stay."""
+    monkeypatch.setattr(settings, "storage_authority", authority)
+    monkeypatch.setattr(settings, "document_object_store", "s3")
+    monkeypatch.setattr(settings, "governance_journal_store", "")
+    monkeypatch.setattr(governance_journal, "removal", JOURNAL_REMOVAL)
+    records: list[tuple[Any, Any]] = []  # each record's addresses, what carried it
+
+    async def insert_ch(rows: list[dict[str, Any]], **_: Any) -> None:
+        records.extend((json.loads(r["body"])["addresses"], list(shelf.inserted)) for r in rows)
+
+    async def insert_pg(rows: list[dict[str, Any]], *, conn: Any) -> None:
+        records.extend((json.loads(r["body"])["addresses"], conn) for r in rows)
+
+    monkeypatch.setattr(governance_outbox, "insert_ch", insert_ch)
+    monkeypatch.setattr(governance_outbox, "insert_pg", insert_pg)
+    _lacks_the_removal(monkeypatch)
+    sent: dict[str, list[Any]] = {
+        "records": records,
+        "counted": shelf.counted,
+        "retired": shelf.retired,
+        "heads_read": shelf.heads_read,
+        "forgotten": shelf.forgotten,
+        "inserted": shelf.inserted,
+        "effects": shelf.effects,
+    }
+
+    def call() -> dict[str, Any]:
+        shelf.put(_doc(NS, OTHER), chunks=3)
+        seen: dict[str, Any] = {"answer": _bulk_delete(URI, OTHER).model_dump()}
+        for name, log in sent.items():
+            seen[name] = list(log)
+            log.clear()
+        return seen
+
+    empty = call()
+    deleted = _doc(NS, URI, removed=REMOVAL).model_copy(update={"superseded_at": SET_AT})
+    shelf.put(deleted, chunks=2)
+    assert call() == empty
+    assert shelf.rows[(NS, URI)] == deleted and shelf.chunks[(NS, URI)] == 2
+
+
+def test_a_bulk_delete_deletes_again_a_deleted_head_its_caller_is_served(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """URI's head under the target is a deleted document the caller is served, with
+    chunks below its tombstone still live. Fails when the call leaves them, or counts
+    them as none: a re-delete retires them up to the tombstone and answers how many."""
+    _lacks_the_removal(monkeypatch)
+    shelf.put(_doc(NS, URI).model_copy(update={"superseded_at": SET_AT}), chunks=2)
+    out = _bulk_delete(URI)
+    assert (_counts(out), out.total_chunks_tombstoned) == ({URI: 2}, 2)
+    assert shelf.retired == [(NS, URI)] and shelf.chunks[(NS, URI)] == 0
+    assert shelf.forgotten == [(NS, {URI: 5})]
+
+
+@pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
+def test_a_bulk_delete_holds_its_store_figures_back_where_labels_may_be(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, possible: bool
+) -> None:
+    """The call reads each address's head under the target whatever label columns it
+    carries, counted in the request, so the rows and bytes it reads grow with a head
+    there, live or deleted, that its caller is not served. Fails when the request keeps
+    its store figures in an org that may hold a labelled row, so `Server-Timing` and the
+    ledger row tell such a head from none, or holds them back in an org that holds none:
+    the org decides, before the read, whatever the read finds."""
+    _lacks_the_removal(monkeypatch)
+
+    async def labels_possible(org: str) -> bool:
+        return possible
+
+    monkeypatch.setattr(label_scope, "_labels_possible", labels_possible)
+    work = request_work.RequestWork()
+    with request_work.bind(work):
+        _bulk_delete(URI)
+    assert work.store_parts_withheld is possible
 
 
 def test_a_bulk_delete_whose_target_commit_is_refused_keeps_the_shadow_delete(
