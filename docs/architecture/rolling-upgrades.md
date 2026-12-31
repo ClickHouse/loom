@@ -31070,7 +31070,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_memory_record_write_validation.py` check N's side; the
       mixed-version gate does not check this rule.
 
-1180. **The conversation reads hold the request's store figures back, a session delete
+1182. **The conversation reads hold the request's store figures back, a session delete
       answers no counts where a row the caller is not served can count, and a clear none
       where the caller's label scope leaves out a row of its namespace** (no migration, no
       setting, no stored form, no wire field; `request_work.decided_scope`,
