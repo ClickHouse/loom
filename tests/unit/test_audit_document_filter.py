@@ -308,6 +308,7 @@ async def test_the_answer_names_the_hashes_it_matched(
         "document_hmacs": None,
         "document_sha256s": None,
         "document_sha256_of": None,
+        "withheld": False,
     }
 
 
@@ -430,9 +431,9 @@ def test_the_store_matches_the_ten_event_types() -> None:
         "knowledge.move",
         "knowledge.restore",
         "knowledge.source.exclude",
-        "knowledge.document.removed",
+        "erasure.hold_wait.finished",
         "knowledge.document.deferred",
         "knowledge.document.purged",
+        "knowledge.document.removed",
         "knowledge.document.rewritten",
-        "erasure.hold_wait.finished",
     )

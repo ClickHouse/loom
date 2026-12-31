@@ -28,6 +28,7 @@ from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
 from server.insights.domain import audit_chain
 from server.insights.domain.audit_checkpoints import EMPTY_DIGEST, Checkpoint, rows_digest_sql
+from server.knowledge.domain.removals import ONE_DOCUMENT_EVENTS
 
 
 class AuditRow(BaseModel):
@@ -96,25 +97,22 @@ def _ts_sql(ts: datetime) -> str:
 
 
 # The rows about one document: removed, deferred, purged or rewritten by Loom, a legal
-# hold's wait for it ended, and deleted, moved, restored or excluded by a person or a
-# sync. A row names it by the keyed hash of its address (`removal_audit.address_hmac`):
-# the per-document rows in `address_hmac`, an exclusion in `address_hmacs` or
-# `released_hmacs`, a sync's listed retirement and the delete a released hold lets run in
-# `address_hmacs`. The same rows an earlier build wrote name it by the sha256 of the
-# address in `address_sha256`, `address_sha256s` or `released_sha256s`. A person's
-# deletes, moves and restores, and a sync's retirement of one document
-# (`source_sync.retire`), name the address itself in `source_uri` or `source_uris`.
+# hold's wait for it ended (`removals.ONE_DOCUMENT_EVENTS`), and deleted, moved, restored
+# or excluded by a person or a sync. A row names it by the keyed hash of its address
+# (`removal_audit.address_hmac`): the per-document rows in `address_hmac`, an exclusion
+# in `address_hmacs` or `released_hmacs`, a sync's listed retirement and the delete a
+# released hold lets run in `address_hmacs`. The same rows an earlier build wrote name it
+# by the sha256 of the address in `address_sha256`, `address_sha256s` or
+# `released_sha256s`. A person's deletes, moves and restores, and a sync's retirement of
+# one document (`source_sync.retire`), name the address itself in `source_uri` or
+# `source_uris`.
 DOCUMENT_EVENTS = (
     "knowledge.delete",
     "knowledge.bulk_delete",
     "knowledge.move",
     "knowledge.restore",
     "knowledge.source.exclude",
-    "knowledge.document.removed",
-    "knowledge.document.deferred",
-    "knowledge.document.purged",
-    "knowledge.document.rewritten",
-    "erasure.hold_wait.finished",
+    *sorted(ONE_DOCUMENT_EVENTS),
 )
 _DOCUMENT_MATCH = (
     " AND event_type IN {doc_events:Array(String)}"

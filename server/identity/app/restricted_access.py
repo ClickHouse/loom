@@ -269,11 +269,13 @@ async def named_namespaces(
 async def administered_namespaces(org: str, namespaces: Iterable[str]) -> frozenset[str]:
     """The namespaces among `namespaces` the current principal administers
     (`authz.row_in_scope` at the admin role), each distinct one asked once,
-    `_CHECKS_AT_ONCE` at a time: those whose label settings change an audit answer names
-    the admins of (`caller_audit_subject`). The answer's reader reads each of them
-    already, so a check notes no restricted access. One that fails or cannot be verified
-    leaves its namespace out and marks the request, so it withholds the names and never
-    fails the answer."""
+    `_CHECKS_AT_ONCE` at a time: those of the rows an audit answer serves only to an
+    admin of the namespace the row is filed under (`caller_audit_subject`), the admins a
+    label settings change names and the counts of a purge's receipt that may count a copy
+    in the namespace's mirror (`removals.counts_mirror_copies`). The answer's reader reads
+    each of them already, so a check notes no restricted access. One that fails or cannot
+    be verified leaves its namespace out and marks the request, so it withholds the names
+    and counts and never fails the answer."""
     from server.auth import authz
     from server.auth.fail_closed import note_answered_unverified
     from server.core.errors import LoomServerError
@@ -285,7 +287,7 @@ async def administered_namespaces(org: str, namespaces: Iterable[str]) -> frozen
             note_answered_unverified()
             log.warning(
                 "the caller's admin role on a namespace an audit answer is of could not "
-                "be checked (%s); the admins its rows name are withheld",
+                "be checked (%s); the admins and mirror counts its rows name are withheld",
                 type(e).__name__,
             )
             return False

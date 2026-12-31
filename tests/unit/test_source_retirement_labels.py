@@ -426,6 +426,10 @@ class _AuditLog:
         bound = {**(params or {}), "audit_rows": "\n".join(json.dumps(r) for r in self.rows)}
         return run(setup, sql, bound)
 
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        found = await self.query_all(sql, params)
+        return found[0] if found else None
+
 
 async def _checked(copy: str, address: str, *, listed_deletes: bool) -> list[str]:
     """The request ids of the rows a document check of `address` matches in the world of

@@ -913,6 +913,7 @@ type AuditListOutput struct {
 	DocumentHmacs    Optional[[]string]          `json:"document_hmacs,omitempty"`
 	DocumentSha256S  Optional[[]string]          `json:"document_sha256s,omitempty"`
 	DocumentSHA256Of Optional[map[string]string] `json:"document_sha256_of,omitempty"`
+	Withheld         *bool                       `json:"withheld,omitempty"`
 }
 
 // AuditListRow is a model used by Loom operations.

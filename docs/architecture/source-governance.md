@@ -2112,11 +2112,12 @@ unfinished mutation held the leg back it can have purged some of the source's, i
 window closing hours later. One `knowledge.source.copies_purged` audit row in the registry
 namespace is the receipt: the source, the cause, the mechanism, the counts, the times
 (`learned_at`, `due_by`, whether it ran `late`), the holds that keep the deferrals it
-counted, and whether a home it walked is the namespace's mirror (`mirrored`). The counts
-and the holds take every copy the walk reached, so a reader whose labels may hide a row of
-the namespace reads them null, with no holds, and so does anyone but an admin of the
-namespace when the walk reached the mirror, whose copies carry their own access lists, or
-when the receipt does not say `mirrored: false` ([reading labelled
+counted, and whether a home other than the namespace counted a copy (`mirrored`): an
+assigned source's walk takes the namespace's live mirror whether or not a copy is there.
+The counts and the holds take every copy the walk reached, so a reader whose labels may
+hide a row of the namespace reads them null, with no holds, and so does anyone but an admin
+of the namespace when they count a copy in the mirror, whose copies carry their own access
+lists, or when the receipt does not say `mirrored: false` ([reading labelled
 rows](labels.md#reading-labelled-rows)). The receipt is filed and the entry written `done`
 under the sources lease, unless a home was added since the walk ended. A pass cut anywhere
 is run again whole: `privacy_remove` writes its records before its tombstones, the next

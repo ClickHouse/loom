@@ -4,7 +4,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuditEntry } from "../../api";
 import { listDocumentAudit } from "../../api/auditDocument";
 import { ApiError } from "../../lib/errors";
-import { ADDRESS_HELP, CheckDocument, FIRST_100, NONE, NOT_YET, REFUSED, type CheckSource } from "./CheckDocument";
+import {
+  ADDRESS_HELP,
+  CheckDocument,
+  FIRST_100,
+  NONE,
+  NOT_YET,
+  REFUSED,
+  WITHHELD,
+  type CheckSource,
+} from "./CheckDocument";
 
 vi.mock("../../api/auditDocument", () => ({
   listDocumentAudit: vi.fn(async () => ({ rows: [] })),
@@ -158,6 +167,32 @@ describe("CheckDocument by address", () => {
     expect(await screen.findByText(NONE)).toBeInTheDocument();
   });
 
+  it("says it can't answer, never that nothing was recorded, when the caller's labels withhold rows", async () => {
+    vi.mocked(listDocumentAudit).mockResolvedValueOnce({ rows: [], withheld: true });
+    open();
+    await checkAddress("https://drive.google.com/file/d/1AbC/view");
+    expect(await screen.findByText(WITHHELD)).toBeInTheDocument();
+    expect(screen.queryByText(NONE)).toBeNull();
+  });
+
+  it("puts what the rows shown say under the withheld sentence", async () => {
+    const call = {
+      ...row("2026-12-03T14:12:00Z", "knowledge.source.exclude", {
+        name: "board-calls",
+        add: 1,
+        remove: 1,
+        address_hmacs: ["kX"],
+        released_hmacs: ["kY"],
+      }),
+      actor: "human:ana@acme.com",
+    };
+    vi.mocked(listDocumentAudit).mockResolvedValueOnce({ rows: [call], document_hmacs: ["kY"], withheld: true });
+    open();
+    await checkAddress("https://drive.google.com/file/d/2QrS/view");
+    expect(await screen.findByText(WITHHELD)).toBeInTheDocument();
+    expect(screen.getByText(/^Let back in on .* by ana@acme\.com\.$/)).toBeInTheDocument();
+  });
+
   it("says the server can't check documents yet when it ignored the field", async () => {
     vi.mocked(listDocumentAudit).mockResolvedValueOnce({ rows: [removed("h1", "")], ignored_args: ["document"] });
     open();
@@ -238,6 +273,16 @@ describe("CheckDocument by meeting date", () => {
     const headings = await screen.findAllByRole("heading", { level: 3 });
     expect(headings.map((h) => h.textContent)).toEqual(["Meeting at Nov 4, 2026, 15:00 UTC"]);
     expect(screen.getByText(/pass p_9f2c41d07a3e\./)).toBeInTheDocument();
+  });
+
+  it("says it can't answer a day whose rows the caller's labels withhold", async () => {
+    vi.mocked(listDocumentAudit).mockResolvedValueOnce({ rows: [], withheld: true });
+    open();
+    await userEvent.click(screen.getByRole("button", { name: "Meeting date" }));
+    await userEvent.type(screen.getByLabelText("Meeting date (UTC)"), "2026-11-04");
+    await userEvent.click(screen.getByRole("button", { name: "Check" }));
+    expect(await screen.findByText(WITHHELD)).toBeInTheDocument();
+    expect(screen.queryByText(/No deletion recorded/)).toBeNull();
   });
 
   it("checks the day before asking", async () => {

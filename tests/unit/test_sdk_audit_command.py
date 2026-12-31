@@ -180,6 +180,48 @@ def test_no_row_exits_1(wired: Any, capsys: pytest.CaptureFixture[str]) -> None:
     assert (code, out.strip()) == (1, "No deletion recorded for this document.")
 
 
+def test_a_withheld_check_says_it_cannot_answer_and_exits_3(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a check the caller's labels withhold rows of (`withheld`) prints "No
+    deletion recorded" or exits 0 or 1, which a script reads as an answer."""
+    wired(SOURCES, _page([], withheld=True))
+    code, out, _ = _run(capsys, DRIVE, "--namespace", "legal")
+    assert (code, out.strip()) == (3, cli_audit.WITHHELD)
+    assert "No deletion recorded" not in out
+
+
+def test_a_withheld_check_prints_what_its_rows_say_after_it(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the rows shown of a withheld check are printed as its answer alone: the
+    newest of them need not be the newest deletion, so the command still exits 3."""
+    wired(SOURCES, _page(_case("moved"), withheld=True))
+    code, out, _ = _run(capsys, DRIVE, "--namespace", "legal")
+    lines = out.splitlines()
+    assert code == 3
+    assert lines[:2] == [cli_audit.WITHHELD, ""]
+    assert lines[2].startswith("Moved ")
+
+
+def test_a_withheld_day_check_says_it_cannot_answer(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired(SOURCES, _page([], withheld=True))
+    code, out, _ = _run(
+        capsys, "--source", "board-calls", "--day", "2026-11-04", "--namespace", "legal"
+    )
+    assert (code, out.strip()) == (3, cli_audit.WITHHELD)
+
+
+def test_json_of_a_withheld_check_exits_3_and_says_why_on_standard_error(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired(SOURCES, _page([], withheld=True))
+    code, out, err = _run(capsys, DRIVE, "--namespace", "legal", "--json")
+    assert (code, json.loads(out), err.strip()) == (3, [], cli_audit.WITHHELD)
+
+
 def test_a_zoom_link_with_no_row_says_to_check_by_day(
     wired: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:

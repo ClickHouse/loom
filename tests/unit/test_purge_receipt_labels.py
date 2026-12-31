@@ -85,7 +85,7 @@ async def _receipts(monkeypatch: pytest.MonkeyPatch, copy: str) -> list[audit_st
 
     monkeypatch.setattr(audit, "emit_strict", emit)
     entry = _entry(copy)
-    await revocation_purge._receipt(entry)
+    await revocation_purge._receipt(entry, mirrored=False)
     await source_revocation.write_receipt(
         SRC,
         cause="credential_revoked",

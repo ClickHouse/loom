@@ -675,6 +675,7 @@ export interface AuditListOutput {
   document_hmacs?: string[] | null;
   document_sha256s?: string[] | null;
   document_sha256_of?: Record<string, string> | null;
+  withheld?: boolean;
 }
 
 export interface AuditMirrorPurgesInput {

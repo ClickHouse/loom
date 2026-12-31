@@ -13,7 +13,9 @@ instead, and each transcript of that day deleted for good gets its own sentence,
 by its meeting time. Needs a namespace admin.
 
 Exit 0 when a row was found; 1 when none was ("No deletion recorded for this document.");
-2 on a usage error, or when the server refused the call or does not check documents yet.
+2 on a usage error, or when the server refused the call or does not check documents yet;
+3 when your labels hide part of the namespace, so rows about the document may not be shown
+to you and the check cannot answer: it says so, then prints what the rows shown say.
 """
 
 from __future__ import annotations
@@ -56,6 +58,12 @@ MAX_DAY_DOCUMENTS: Final = 100  # the server's cap on one day's transcripts
 RESTORE_WINDOW: Final = timedelta(days=89)
 NOT_YET: Final = "This server can't check documents yet. Try again after the upgrade."
 NONE: Final = "No deletion recorded for this document."
+# `audit.list`'s `withheld`: never read as no deletion recorded.
+WITHHELD: Final = (
+    "This check can't answer for your labels: they hide part of this namespace, so rows"
+    " that record a deletion may not be shown to you."
+)
+EXIT_WITHHELD: Final = 3
 ZOOM_MISS: Final = (
     "Zoom links can't be matched to a stored transcript. Check by meeting day instead: {command}"
 )
@@ -462,7 +470,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     if isinstance(body, str):
         return _usage(body)
     try:
-        kinds, rows, known, notes = asyncio.run(_read(args, base_url, body))
+        kinds, rows, known, notes, withheld = asyncio.run(_read(args, base_url, body))
     except NotAppliedError:
         # A server a release behind answers every row unfiltered: no verdict from them.
         print(NOT_YET, file=sys.stderr)
@@ -470,32 +478,54 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     except LoomError as e:
         return refused("audit document", e)
     found = EXIT_OK if _verdict(rows, kinds, known) is not None else EXIT_NEGATIVE
+    if withheld:
+        found = EXIT_WITHHELD
     if args.json:
         print(json.dumps(rows, indent=2, default=str))
+        if withheld:
+            print(WITHHELD, file=sys.stderr)
         cli_output.print_note_lines(notes)
         return found
     if len(rows) >= MAX_ROWS:
         print(f"Only the newest {MAX_ROWS} matching rows are listed.", file=sys.stderr)
-    if args.value is None:
-        lines = _by_day(args, rows, kinds, known.sha256_of)
-    else:
-        lines = _of_document(args, rows, kinds, known)
-    print("\n".join(lines))
+    print("\n".join(_lines(args, rows, kinds, known, withheld=withheld)))
     cli_output.print_note_lines(notes)
     return found
 
 
+def _lines(
+    args: argparse.Namespace,
+    rows: Sequence[Row],
+    kinds: Mapping[str, str],
+    known: Known,
+    *,
+    withheld: bool,
+) -> list[str]:
+    """What the check prints. One the caller's labels withhold rows of (`withheld`) says
+    so first and never that no deletion was recorded: what the rows shown say follows it,
+    when they say anything. A check by day then matched no row."""
+    if withheld:
+        if args.value is None or _verdict(rows, kinds, known) is None:
+            return [WITHHELD]
+        return [WITHHELD, "", *_of_document(args, rows, kinds, known)]
+    if args.value is None:
+        return _by_day(args, rows, kinds, known.sha256_of)
+    return _of_document(args, rows, kinds, known)
+
+
 async def _read(
     args: argparse.Namespace, base_url: str | None, body: dict[str, Any]
-) -> tuple[dict[str, str], list[dict[str, Any]], Known, list[str]]:
+) -> tuple[dict[str, str], list[dict[str, Any]], Known, list[str], bool]:
     """(the name -> kind map, the matching rows newest first, what the server answered
-    about the hashes it matched them on, the notes of the pages): one source list, then
-    up to five pages of the audit log. The SDK raises `NotAppliedError` on a page that
-    ignored the document fields."""
+    about the hashes it matched them on, the notes of the pages, whether the caller's
+    labels withhold rows of the check (`withheld`)): one source list, then up to five
+    pages of the audit log. The SDK raises `NotAppliedError` on a page that ignored the
+    document fields."""
     async with _session(args, base_url) as agent:
         kinds = await _kinds(agent)
         rows: list[dict[str, Any]] = []
         notes: list[str] = []
+        withheld = False
         cursor: str | None = None
         while True:
             page = await agent.call(
@@ -503,9 +533,10 @@ async def _read(
             )
             rows += [r for r in page.get("rows") or [] if isinstance(r, dict)]
             notes += cli_output.notes(page)
+            withheld = withheld or page.get("withheld") is True
             cursor = page.get("next_cursor")
             if not cursor or len(rows) >= MAX_ROWS:
-                return kinds, rows[:MAX_ROWS], _known(page), notes
+                return kinds, rows[:MAX_ROWS], _known(page), notes, withheld
 
 
 def _known(page: Mapping[str, Any]) -> Known:

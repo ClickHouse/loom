@@ -2598,7 +2598,8 @@ Deleted for good by the source's retention on 2026-12-03 14:12 UTC, pass p_9f2c4
 ```
 
 The command exits 0 when it found a row, 1 when it found none ("No deletion recorded for
-this document."), and 2 on an empty value or when the server refused the call. A server a
+this document."), 2 on an empty value or when the server refused the call, and 3 when the
+answer says `withheld` (below). A server a
 release behind ignores the field, names it in `ignored_args` and answers every row: the
 Python and TypeScript SDKs raise `NotAppliedError` on that page, and both clients say
 "This server can't check documents yet." and print no sentence.
@@ -2623,8 +2624,13 @@ The rows that name one document by its keyed hash (removed, deferred, purged, re
 and an erasure's wait on a hold) carry no label, though the document may carry a removal
 entry the caller does not hold. So `audit.list`, an export and a snapshot answer them only
 to a caller whose labels leave no row of the namespace out: for any other, a check by
-address finds none of them and a check by day finds no transcript
+address finds none of them and a check by day finds no transcript, and the check's answer
+says `withheld: true`
 ([reading labelled rows](../../architecture/labels.md#reading-labelled-rows)).
+**Check a document** and `loom audit document` then say "This check can't answer for your
+labels: they hide part of this namespace, so rows that record a deletion may not be shown
+to you." in place of "No deletion recorded", follow it with what the rows shown say of the
+document, when they say anything, and the command exits 3.
 
 ## Legal holds
 

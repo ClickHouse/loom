@@ -32,6 +32,7 @@ from server.knowledge.app.removal_audit import (
     PURGED,
     address_sha256,
     counts_served,
+    documents_served,
     sha256_hmac,
 )
 from server.knowledge.domain.removals import counts_mirror_copies
@@ -266,20 +267,20 @@ async def _mirror_match(
 
 
 async def _document_match(
-    input: AuditListInput, ns: str, *, whole: bool
+    input: AuditListInput, ns: str, *, withheld: bool
 ) -> audit_repo.DocumentMatch:
     """What the document check of namespace `ns`, admitted by `_document_check`, matches
     rows on. `document` takes each address the value may name (`_addresses_of`). A day
     takes the hashes its `.removed` and `.deferred` rows name, MAX_DAY_DOCUMENTS
     documents at most, with the keyed hash this computes from each sha256 among them
     (`sha256_hmac`), paired with it, and, for a caller whose label scope of `ns` leaves a
-    row out (`whole` false), none, read from no row: those rows are not served to it
+    row out (`withheld`), none, read from no row: those rows are not served to it
     (`removal_audit.documents_served`), and the answer names each hash it matched on."""
     if input.document is not None:
         addresses = await _addresses_of(input.org, ns, input.document)
         return _match_of(input.org, addresses, (ns,), addresses)
     assert input.document_source is not None and input.document_day is not None
-    if not whole:
+    if withheld:
         return audit_repo.DocumentMatch([], [], [], {})
     # Stored lower-case, as every source op reads the name it is given.
     source = normalize_name(input.document_source)
@@ -298,20 +299,22 @@ async def _document_match(
     return audit_repo.DocumentMatch(sorted(kept), sorted(sha256_of.values()), [], sha256_of)
 
 
-async def _listed_deletes_matched(org: str, checked: str | None) -> bool:
-    """Whether a document check of namespace `checked` matches the `knowledge.delete` rows
-    that name their addresses in a list (`audit_repo.list_page`'s `listed_deletes`): only
-    for a caller whose label scope of the namespace leaves none of its rows out
-    (`LabelScope.leaves_out`), as `removal_audit.counts_served` answers such a row whole.
-    The row of a retirement page or of a released hold's delete may count and name a
-    document the caller is not served: one an earlier build wrote, before the upgrade or
-    beside it, one this build wrote where the org held no labelled row then, and a native
-    source's release delete. The same answer decides whether a check by day reads the
-    hashes of the day's rows (`_document_match`). Decided from the scope before any row is
-    read; True, reading none, without a document check."""
+async def _check_withheld(org: str, checked: str | None) -> bool:
+    """Whether a document check of namespace `checked` runs for a caller whose label scope
+    of the namespace leaves a row out (`LabelScope.leaves_out`), so the rows that would
+    answer it are not all served: the rows that name one document by its keyed hash
+    (`removal_audit.documents_served`), and, which the check then does not match
+    (`audit_repo.list_page`'s `listed_deletes`), the `knowledge.delete` rows that name
+    their addresses in a list. The row of a retirement page or of a released hold's delete
+    may count and name a document the caller is not served: one an earlier build wrote,
+    before the upgrade or beside it, one this build wrote where the org held no labelled
+    row then, and a native source's release delete. A check by day then reads the hashes
+    of no row (`_document_match`), and the answer says so (`withheld`). Decided from the
+    scope before any row is read, so saying so tells nothing of a row; False, reading
+    none, without a document check."""
     if checked is None:
-        return True
-    return not (await label_scope.scope(org, [checked])).leaves_out(checked)
+        return False
+    return (await label_scope.scope(org, [checked])).leaves_out(checked)
 
 
 def _matched(document: audit_repo.DocumentMatch) -> dict[str, Any]:
@@ -430,7 +433,11 @@ async def _answered(
             if mirror or names_an_admin(r.event_type, r.subject)
         ),
     )
-    served = await counts_served(org, [(r.event_type, r.namespace) for r in page])
+    named = [(r.event_type, r.namespace) for r in page]
+    served = await counts_served(org, named)
+    # Every row of one document `page` holds passed this already (`audit_pages.served`);
+    # taken again outside the page's decision, so its scope notes what it let in.
+    await documents_served(org, named)
     rows = [
         AuditListRow(
             **{
@@ -605,11 +612,13 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         scope_where, bound = org_wide
         params.update(bound)
     # Read after the scope gate: a call a history rule refuses reads no store.
-    whole = await _listed_deletes_matched(input.org, checked)
-    document = await _document_match(input, checked, whole=whole) if checked is not None else None
+    withheld = await _check_withheld(input.org, checked)
+    document = None
+    if checked is not None:
+        document = await _document_match(input, checked, withheld=withheld)
     matched: dict[str, Any] = {}
     if document is not None:
-        matched = _matched(document)
+        matched = {**_matched(document), "withheld": withheld}
         if document.empty():
             # No document the day names; after the scope gate, which notes the read.
             return AuditListOutput(rows=[], next_cursor=None, **matched)
@@ -624,7 +633,7 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         since=input.since,
         until=input.until,
         document=document,
-        listed_deletes=whole,
+        listed_deletes=not withheld,
         term=ontology_term,
         ch=ch,
     )

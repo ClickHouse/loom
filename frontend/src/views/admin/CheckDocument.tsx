@@ -22,6 +22,9 @@ export const DAY_HELP =
 export const NOT_YET = "This server can't check documents yet. Try again after the upgrade.";
 export const REFUSED = "Only a namespace admin can check a document.";
 export const NONE = "No deletion recorded for this document.";
+// `audit.list`'s `withheld`: never read as no deletion recorded.
+export const WITHHELD =
+  "This check can't answer for your labels: they hide part of this namespace, so rows that record a deletion may not be shown to you.";
 export const FIRST_100 = "Showing the first 100 transcripts of that day.";
 const DAY_FORMAT = "Enter the day as YYYY-MM-DD.";
 
@@ -45,27 +48,35 @@ export interface CheckSource {
   kind: string;
 }
 
+interface Read {
+  rows: AuditEntry[];
+  known: KnownHashes;
+  withheld: boolean;
+}
+
 type Answer =
-  | { kind: "address"; rows: AuditEntry[]; known: KnownHashes; value: string }
-  | { kind: "day"; rows: AuditEntry[]; known: KnownHashes; source: string; day: string }
+  | ({ kind: "address"; value: string } & Read)
+  | ({ kind: "day"; source: string; day: string } & Read)
   | { kind: "not_yet" }
   | { kind: "refused" }
   | { kind: "failed"; error: unknown };
 
 /** Every matching row, newest first, up to MAX_ROWS, with the hashes the server matched
- *  them on and the sha256 of the address each keyed hash among them names; null when the
- *  server ignored the document fields (a release behind), which answers every row
- *  unfiltered. */
+ *  them on, the sha256 of the address each keyed hash among them names, and whether the
+ *  caller's labels withhold rows of the check; null when the server ignored the document
+ *  fields (a release behind), which answers every row unfiltered. */
 async function readRows(
   scope: { org: string; namespace: string },
   filter: { document?: string; document_source?: string; document_day?: string },
-): Promise<{ rows: AuditEntry[]; known: KnownHashes } | null> {
+): Promise<Read | null> {
   const rows: AuditEntry[] = [];
+  let withheld = false;
   let cursor: string | undefined;
   for (;;) {
     const page = await listDocumentAudit(scope, { ...filter, limit: PAGE, ...(cursor ? { cursor } : {}) });
     if (page.ignored_args?.some((a) => DOCUMENT_FIELDS.includes(a))) return null;
     rows.push(...(page.rows ?? []));
+    withheld ||= page.withheld === true;
     cursor = page.next_cursor ?? undefined;
     if (!cursor || rows.length >= MAX_ROWS)
       return {
@@ -74,6 +85,7 @@ async function readRows(
           hashes: new Set([...(page.document_hmacs ?? []), ...(page.document_sha256s ?? [])]),
           sha256Of: page.document_sha256_of ?? {},
         },
+        withheld,
       };
   }
 }
@@ -123,16 +135,10 @@ export function CheckDocument({
       if (shownMode === "day") {
         const filter = { document_source: chosenSource, document_day: day.trim() };
         const read = await readRows(scope, filter);
-        setAnswer(
-          read
-            ? { kind: "day", rows: read.rows, known: read.known, source: chosenSource, day: day.trim() }
-            : { kind: "not_yet" },
-        );
+        setAnswer(read ? { kind: "day", ...read, source: chosenSource, day: day.trim() } : { kind: "not_yet" });
       } else {
         const read = await readRows(scope, { document: value.trim() });
-        setAnswer(
-          read ? { kind: "address", rows: read.rows, known: read.known, value: value.trim() } : { kind: "not_yet" },
-        );
+        setAnswer(read ? { kind: "address", ...read, value: value.trim() } : { kind: "not_yet" });
       }
     } catch (err) {
       setAnswer(
@@ -236,6 +242,7 @@ function Answered({ answer, kinds, onDay }: { answer: Answer; kinds: SourceKinds
   if (answer.kind === "refused") return <Alert state="danger" size="small" text={REFUSED} />;
   if (answer.kind === "failed")
     return <Alert state="danger" size="small" text={humanizeError(answer.error, { read: true })} />;
+  if (answer.withheld) return <Withheld answer={answer} kinds={kinds} />;
   if (answer.kind === "address") {
     const verdict = documentVerdict(answer.rows, kinds, answer.known);
     if (!verdict) return isZoomLink(answer.value) ? <ZoomMiss onDay={onDay} /> : <p className="m-0 text-sm">{NONE}</p>;
@@ -263,6 +270,19 @@ function Answered({ answer, kinds, onDay }: { answer: Answer; kinds: SourceKinds
         </section>
       ))}
       {all.length >= MAX_DAY_DOCUMENTS && <p className="m-0 text-xs text-text-muted">{FIRST_100}</p>}
+    </div>
+  );
+}
+
+/** A check the caller's labels withhold rows of: it says so, never that no deletion was
+ *  recorded, then what the rows shown say of the document, when they say anything. A
+ *  check by day then matched no row. */
+function Withheld({ answer, kinds }: { answer: Extract<Answer, Read>; kinds: SourceKinds }) {
+  const verdict = answer.kind === "address" ? documentVerdict(answer.rows, kinds, answer.known) : null;
+  return (
+    <div className="flex flex-col gap-3">
+      <Alert state="warning" size="small" text={WITHHELD} />
+      {verdict && <Verdict sentence={verdict.sentence} rows={answer.rows} kinds={kinds} known={answer.known} />}
     </div>
   );
 }

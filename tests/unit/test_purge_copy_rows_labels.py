@@ -6,17 +6,19 @@ wait on a hold. A copy can carry a removal entry a reader of the namespace does 
 and the row names no label, so its existence, its hash and how many such rows there are tell
 such a reader about a copy it is not served. `audit.list`, an erasure export and a snapshot's
 audit tail serve such a row only to a reader whose label scope of the row's namespace leaves
-no row out, a document check by day matches nothing for any other, and a compliance pack's
-estimate counts none of them.
+no row out, a document check by day matches nothing for any other, a document check tells
+any other that it cannot answer (`withheld`), and a compliance pack's estimate counts none
+of them.
 
-A purge's receipt (`knowledge.source.copies_purged`) of a source whose copies reached the
+A purge's receipt (`knowledge.source.copies_purged`) whose counts count a copy in the
 namespace's mirror counts copies each with its own access list, so its counts go only to an
-admin of the namespace, and a receipt that does not say whether it reached the mirror (one an
+admin of the namespace, and a receipt that does not say whether it counts one (one an
 earlier build wrote) is answered so too.
 
 Each label case runs two worlds that differ only in a hidden copy's rows. A defect these fail
 on: a served row, a matched hash or a count that tells a world with the hidden copy from one
-without it, or a mirrored receipt's count answered to a reader who is no admin.
+without it, a document check that does not say it cannot answer, or a mirrored receipt's
+count answered to a reader who is no admin.
 """
 
 from __future__ import annotations
@@ -24,8 +26,8 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import replace
 from datetime import date, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -36,17 +38,17 @@ from server.insights.api.models_audit import AuditListInput
 from server.insights.app import audit as audit_list
 from server.insights.store import audit as audit_store
 from server.insights.store import compliance as compliance_store
-from server.knowledge.app import removal_audit, revocation_purge, source_revocation
+from server.knowledge.app import removal_audit, source_revocation
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import removals
 from server.knowledge.store import document_removals as removals_store
 from server.observability import audit
 from tests.unit.ch_fake import RecordingCH
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.clickhouse_local import CLICKHOUSE
 from tests.unit.test_assigned_source import HOME, ORG
 from tests.unit.test_audit_document_filter import admin as admin  # the fixture
-from tests.unit.test_purge_receipt_labels import NAMED, _entry
-from tests.unit.test_source_retirement_labels import AT, _scoped, _stored
+from tests.unit.test_purge_receipt_labels import NAMED
+from tests.unit.test_source_retirement_labels import AT, _AuditLog, _scoped, _stored
 from tests.unit.test_source_revocation import SRC
 
 SHARED = "https://docs.example.com/shared"
@@ -143,7 +145,10 @@ async def test_every_writer_of_a_row_of_one_document_files_an_event_the_cut_name
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a writer of a row that names one document by its keyed hash files it
-    under an event the cut does not name, which every reader would then serve."""
+    under an event the cut does not name, which every reader would then serve: each writer
+    is run, a removal's with each event it takes, and the events they filed are the set."""
+    from types import SimpleNamespace
+
     from server.erasure.app import hold_waits
     from server.knowledge.app import speaker_documents
 
@@ -153,11 +158,47 @@ async def test_every_writer_of_a_row_of_one_document_files_an_event_the_cut_name
         events.append(event_type)
 
     monkeypatch.setattr(audit, "emit_many", emit_many)
+    for event in (removal_audit.REMOVED, removal_audit.DEFERRED, removal_audit.PURGED):
+        await removal_audit.audit_removed(
+            [_removed_row(HIDDEN)], event_type=event, pass_id="p-1", actor="sync"
+        )
+    with pytest.raises(ValueError, match="not a document removal event"):
+        await removal_audit.audit_removed(
+            [_removed_row(HIDDEN)], event_type="knowledge.delete", pass_id="p-1", actor="sync"
+        )
     waited = {"erasure_id": "e-1", "source_uri": HIDDEN, "scope_type": "namespace"}
     await hold_waits._audit_finished(ORG, HOME, [waited])
-    events += [removal_audit.REMOVED, removal_audit.DEFERRED, removal_audit.PURGED]
-    events.append(speaker_documents.REWRITTEN_EVENT)
-    assert set(events) == removals.ONE_DOCUMENT_EVENTS
+    await speaker_documents.audit_rewritten(
+        ORG,
+        HOME,
+        SimpleNamespace(source_uri=HIDDEN),  # type: ignore[arg-type]
+        SimpleNamespace(turns_removed=1, participants_removed=0, retitled=False),  # type: ignore[arg-type]
+        cause="erasure",
+        run_id="e-1",
+        actor="sync",
+    )
+    assert sorted(events) == sorted(removals.ONE_DOCUMENT_EVENTS)
+
+
+# The modules that file an audit row naming one document by `address_hmac`, each run above.
+WRITERS = [
+    "server/erasure/app/hold_waits.py",
+    "server/knowledge/app/removal_audit.py",
+    "server/knowledge/app/speaker_documents.py",
+]
+
+
+def test_the_writers_run_are_every_module_that_names_one_document_by_its_hash() -> None:
+    """Fails when a module the case above does not run writes a subject key `address_hmac`,
+    the key a row of one document names it by: run it there too."""
+    root = Path(__file__).parents[2]
+    found = sorted(
+        str(path.relative_to(root))
+        for path in (root / "server").rglob("*.py")
+        if '"address_hmac": ' in path.read_text()
+    )
+    assert found == WRITERS
+    assert set(audit_store.DOCUMENT_EVENTS) >= removals.ONE_DOCUMENT_EVENTS
 
 
 @pytest.mark.parametrize("hides", [True, False], ids=["unheld", "every"])
@@ -239,25 +280,29 @@ async def test_a_day_check_reads_no_copy_row_for_a_reader_whose_scope_hides_a_ro
     )
     assert (out.document_hmacs == []) is hides
     assert bool(ch.statements("SELECT DISTINCT")) is not hides
+    assert out.withheld is hides
 
 
-class _AuditLog:
-    """clickhouse-local over `loom.audit_log` as schema.sql has it, holding `rows`."""
-
-    def __init__(self, rows: list[audit_store.AuditRow]) -> None:
-        self.rows = [{**r.model_dump(mode="json"), "ts": "2026-03-01 12:00:00.000"} for r in rows]
-
-    async def query_one(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
-        setup = [
-            ddl("audit_log"),
-            "INSERT INTO loom.audit_log (ts, event_type, org, namespace, actor, subject, "
-            "request_id, row_hash) SELECT * FROM format(JSONEachRow, 'ts DateTime64(3), "
-            "event_type String, org String, namespace String, actor String, subject String, "
-            "request_id String, row_hash String', {audit_rows:String})",
-        ]
-        bound = {**(params or {}), "audit_rows": "\n".join(json.dumps(r) for r in self.rows)}
-        found = run(setup, sql, bound)
-        return found[0] if found else None
+@pytest.mark.parametrize("hides", [True, False], ids=["unheld", "every"])
+async def test_an_address_check_says_whether_the_callers_labels_withhold_rows(
+    admin: list[Any], monkeypatch: pytest.MonkeyPatch, hides: bool
+) -> None:
+    """Fails when a document check by address answers a reader whose scope of the namespace
+    leaves a row out without `withheld`, which a client reads as no deletion recorded, or
+    says it of a reader served every row, or when a listing with no check says it."""
+    _scoped(monkeypatch, hides=hides)
+    ch = (
+        RecordingCH()
+        .on("FROM loom.audit_log", [])
+        .install(monkeypatch, "server.insights.app.audit")
+    )
+    monkeypatch.setattr(audit_store, "_default_client", lambda: ch)
+    out = await audit_list.handle_audit_list(
+        AuditListInput(org=ORG, namespace=HOME, document=HIDDEN)
+    )
+    assert (out.rows, out.withheld) == ([], hides)
+    listing = await audit_list.handle_audit_list(AuditListInput(org=ORG, namespace=HOME))
+    assert listing.withheld is False
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
@@ -285,37 +330,21 @@ async def test_a_compliance_estimate_counts_no_copy_row(
 
 # ---- a mirrored source's receipt ---------------------------------------------------------------
 
-MIRROR = f"{HOME}~mirror"
 
-
-async def _receipt_of(monkeypatch: pytest.MonkeyPatch, *homes: str) -> dict[str, Any]:
-    """The subject the revocation leg files for a purge that walked `homes`."""
-    subjects: list[dict[str, Any]] = []
-
-    async def emit(event_type: str, **row: Any) -> str:
-        subjects.append(row["subject"])
-        return ""
-
-    monkeypatch.setattr(audit, "emit_strict", emit)
-    await revocation_purge._receipt(replace(_entry("hidden"), homes=homes))
-    [subject] = subjects
-    return subject
-
-
-async def test_a_receipt_says_whether_its_purge_reached_the_mirror(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("home", "counted", "mirrored"),
+    [
+        (SRC.namespace, {"removed": 2, "deferred": 1}, False),
+        (f"{SRC.namespace}~mirror", {"removed": 2, "deferred": 1}, True),
+        (f"{SRC.namespace}~mirror", {}, False),
+    ],
+    ids=["namespace", "mirror", "mirror-empty"],
+)
+async def test_a_slack_receipt_says_whether_it_counts_a_copy_in_the_mirror(
+    monkeypatch: pytest.MonkeyPatch, home: str, counted: dict[str, int], mirrored: bool
 ) -> None:
-    """Fails when the receipt of a purge that walked the namespace's mirror does not say so,
-    or one that walked the namespace alone says it did."""
-    assert (await _receipt_of(monkeypatch, HOME))["mirrored"] is False
-    assert (await _receipt_of(monkeypatch, HOME, MIRROR))["mirrored"] is True
-    assert (await _receipt_of(monkeypatch, MIRROR))["mirrored"] is True
-
-
-@pytest.mark.parametrize("home", [SRC.namespace, f"{SRC.namespace}~mirror"])
-async def test_a_slack_receipt_says_whether_its_copies_were_in_the_mirror(
-    monkeypatch: pytest.MonkeyPatch, home: str
-) -> None:
+    """Fails when a Slack source's receipt says it counts no copy in the mirror where the
+    mirror, its home, counted one, or says it does where it counted none."""
     subjects: list[dict[str, Any]] = []
 
     async def emit(event_type: str, **row: Any) -> str:
@@ -323,7 +352,7 @@ async def test_a_slack_receipt_says_whether_its_copies_were_in_the_mirror(
         return ""
 
     async def counts(*_: Any, **__: Any) -> dict[str, int]:
-        return {"removed": 2, "deferred": 1}
+        return counted
 
     @asynccontextmanager
     async def lease(*_: Any) -> AsyncIterator[None]:
@@ -338,7 +367,7 @@ async def test_a_slack_receipt_says_whether_its_copies_were_in_the_mirror(
     monkeypatch.setattr(source_revocation, "_running", running)
     await source_revocation._receipt(SRC, home, AT, AT)
     [subject] = subjects
-    assert subject["mirrored"] is (home != SRC.namespace)
+    assert subject["mirrored"] is mirrored
 
 
 # A receipt's keys but `mirrored`, which each case sets or, as an earlier build, leaves out.

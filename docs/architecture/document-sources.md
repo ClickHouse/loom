@@ -6874,8 +6874,8 @@ unset, writes one `knowledge.source.copies_purged` audit row in the source's nam
 (`removals.COPIES_PURGED`, its subject built by `removals.receipt_subject`): the source's
 name, id and kind, the cause, the mechanism `revocation`, the records of the cause
 changed since `revoked_since` in states `removed` and `purged` (`removed`) and
-`deferred` (`deferred`), `done_at`, and `mirrored`, true when the source's copies are in
-the namespace's mirror. A reader whose labels may hide a row of the namespace reads both
+`deferred` (`deferred`), `done_at`, and `mirrored`, true when those counts count a copy
+in the namespace's mirror. A reader whose labels may hide a row of the namespace reads both
 counts null, and so does anyone but an admin of the namespace when `mirrored` is not false
 ([reading labelled rows](labels.md#reading-labelled-rows)). Right after the row it sets
 `revoked_purged_at` under the sources lease, while the stored `revoked_since` is

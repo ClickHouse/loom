@@ -860,9 +860,11 @@ async def _as_answered(
             if mirror or names_an_admin(event, subject)
         ),
     )
-    served = await counts_served(
-        org, [(str(r.get("event_type")), str(r.get("namespace"))) for r in aud_rows]
-    )
+    named = [(str(r.get("event_type")), str(r.get("namespace"))) for r in aud_rows]
+    served = await counts_served(org, named)
+    # Every row of one document `aud_rows` holds passed this already (`_label_served`);
+    # taken again outside the page's decision, so its scope notes what it let in.
+    await documents_served(org, named)
     ledger = [scoped_ledger_row(r, readable, org) for r in evt_rows]
     audited = [
         {

@@ -645,6 +645,23 @@ async def test_the_leg_removes_then_purges_every_copy_and_files_the_receipt(
     assert not again.any() and len(world.receipts()) == 1
 
 
+@pytest.mark.parametrize("copies", [0, 1], ids=["walked", "counted"])
+async def test_the_receipt_says_mirrored_only_where_the_mirror_counted_a_copy(
+    world: World, copies: int
+) -> None:
+    """Fails when the receipt of an entry whose walk took the namespace's mirror, as an
+    assigned source's takes the live mirror whatever it holds, says it counts a copy there
+    although the mirror held none, or does not say so where it held one: a mirrored
+    receipt's counts go to an admin alone."""
+    world.homes = (NS, MIRROR)
+    await _queued(world, "drive/a")
+    world.copies[MIRROR] = ["drive/b#s-1"][:copies]
+    tally = await rp.run_leg(stop_at=1000.0)
+    assert (tally.done, world.entry().homes) == (1, (NS, MIRROR))
+    n = 1 + copies
+    assert world.receipts() == [_receipt(removed=n, purged=n, mirrored=bool(copies))]
+
+
 @pytest.mark.parametrize("row", ["gone", "reused"])
 async def test_an_entry_without_its_row_runs_from_its_own_fields(world: World, row: str) -> None:
     """Fails when an entry whose registry row is gone, or whose name a new registration
