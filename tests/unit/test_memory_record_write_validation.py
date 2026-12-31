@@ -622,6 +622,7 @@ def test_a_write_whose_read_of_the_kept_field_rows_fails_changes_no_row() -> Non
     """Fails when a record write reads the field rows its fold keeps from the record it
     supersedes after a statement that changes a row: a read that fails then leaves the
     key's active record superseded and the new record stored with no field rows."""
+    # Filed under the write's own user: a fold keeps a value only of such a record.
     held = ActiveRecord(
         "11111111-1111-1111-1111-111111111111",
         None,
@@ -629,6 +630,7 @@ def test_a_write_whose_read_of_the_kept_field_rows_fails_changes_no_row() -> Non
         datetime(2026, 1, 1),
         namespace="n",
         version=1,
+        user_id="-",
     )
 
     async def pair(*_a: Any, **_k: Any) -> Any:

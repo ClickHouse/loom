@@ -1828,8 +1828,11 @@ def record_write(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def write(build: Any, **kw: Any) -> str:
         seen["write"] = kw
+        # The head is filed under the user `_write_input` writes as: a fold keeps a value
+        # only of such a head.
+        head = _record(PRIOR, record_id=PRIOR, user_id="-")
         prior = pg_records.Prior(
-            {**_record(PRIOR, record_id=PRIOR), "record_json": json.dumps({"rating": "4"})},
+            {**head, "record_json": json.dumps({"rating": "4"})},
             [{**_field(PRIOR, field_type="string"), "value_string": "4"}],
         )
         seen["written"] = build(prior, 10, label_scope.head_defaults())
