@@ -4617,16 +4617,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      it deletes the file, the old path of a rename included, before the file row. After
      a rollback, N-1's ingest leaves the rows of the files it re-indexes as N wrote them,
      and N-1's file delete leaves the rows of the files it deletes or renames live at a
-     path that no longer exists: such a row names a call that is gone. Run
-     `loom code backfill --contract-facets` once N serves again: it re-ingests the
-     contract files at the tip and retires the live rows whose path has no live
-     `code_files` row ([rollback note](../operations/upgrades.md#rollback)). A namespace
+     path that no longer exists: such a row names a call that is gone. Once N serves
+     again, its retirement scan retires the live rows whose path has no live `code_files`
+     row within `LOOM_CODE_RECONCILE_INTERVAL_SECONDS`
+     ([reconciliation](code-index-architecture.md#reconciliation)), and
+     `loom code backfill --contract-facets` re-ingests the contract files at the tip
+     ([rollback note](../operations/upgrades.md#rollback)). A namespace
      erasure or repository retire that N-1 runs purges the table too: `code_index.purge`
      reads the code tables from `system.columns` at run time.
      `tests/unit/test_contract_facets_table.py` checks that no contract kind is a
      `code.tests_for` kind or a closest-test weight, `tests/unit/test_code_tombstone_file.py`
      the delete step and `tests/unit/test_contract_facets_ingest.py` the re-index tombstone
-     and the orphan sweep; the mixed-version gate does not check this rule.
+     and the orphan sweep, and `tests/unit/test_code_retire_scan.py` the scan's step; the
+     mixed-version gate does not check this rule.
 
 215. **Coverage text languages** (no migration): N publishes the namespace's text rows per
      extension as `cov.text_exts` in the shared `coverage` state row. N-1 accepts N's row
@@ -31783,6 +31786,46 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_review_revisions.py`,
       `tests/unit/test_decision_revision.py` and `tests/unit/test_decision_narrowing.py`
       check N's side; the mixed-version gate does not check this rule.
+
+1210. **An org's extractor serving index is read in a context of its own, charged to the
+      org** (no migration, no setting, no wire field; no stored row changes shape;
+      `link_audits._shared_read`). N reads an org's serving index in a context of its own
+      whichever caller starts the read: a links read, `knowledge.source.list` or the
+      worklist that misses the index and waits on it, a links read that finds it due, a
+      label, and the governance worker's floor count. The read sends the org's quota key
+      (`<org>:`) under the org's tenant key, under no caller's token or deadline, carries
+      `knowledge.extractor_serving` and no request id in `log_comment`, and counts in no
+      `ch` or `pg` part of a caller's `Server-Timing`, in none of its ledger row's
+      statement figures and in no worker pass's work. As background work it waits up to
+      `LOOM_PG_STATEMENT_TIMEOUT_MS` for each pooled Postgres connection its statements
+      take (the sources, and the mirrors when a source is mirrored, under the Postgres
+      authority). N-1 reads an index a caller misses in that caller's context, as the
+      request's private work (`ch.uncounted_in_request`): it counts in none of the
+      request's figures there either, but sends the caller's quota key and tenant key,
+      runs under the caller's token and deadline, and sheds a Postgres wait at
+      `LOOM_PG_ACQUIRE_WAIT_MS`; the floor count's read counts in the governance pass's
+      work. So under an exhausted Postgres pool a caller that misses the index waits
+      longer on N, and on N-1 alone a miss by a request that holds no tenant slot runs
+      under `-`. While both serve, the index, and so every caller's answer, is the same on
+      both. A rollback needs no step. `tests/unit/test_link_audits_app.py` checks N's side;
+      the mixed-version gate does not check this rule.
+
+1211. **A `memory.for_file` holds the request's store figures back where a row it reads may
+      be one its caller is not served** (no migration, no setting, no stored form, no wire
+      field; `request_work.withhold_store_parts_under`,
+      `request_work.withhold_store_parts_in`). N holds back the statement count, rows and
+      bytes read of a `memory.for_file`, and of a code answer that lists its files' rows
+      through it (`for_file.listing_rows`), under a scope whose condition reads a label
+      column, and of every one in an org that may hold a labelled row, under either memory
+      authority: its reads of the request's namespace and extra ones, the caller's other
+      namespaces, the taken-up namespaces and the caller's private notes hold them by their
+      scope (`for_file._held_terms`), and its read of the file's links by the org. Its
+      `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
+      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so
+      while both builds serve, the figures N-1 reports for such a request still grow with a
+      row the caller is not served. Both builds answer the same body and write the same
+      rows. A rollback needs no step. `tests/unit/test_for_file_store_figures.py` checks N's
+      side; the mixed-version gate does not check this rule.
 
 1210. **A narrowed caller's decision reads hold the request's store figures back** (no
       migration, no setting, no stored form, no wire field; `decision_targets.resolve_refs`,
