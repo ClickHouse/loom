@@ -32701,7 +32701,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_rollback_removal_totals.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1174. **A record keeps no value of a record filed under another user** (no migration, no
+1244. **A record keeps no value of a record filed under another user** (no migration, no
       setting, no wire field; no stored row changes shape; `records._kept_from`,
       `records._fold_onto_active_record`). A record write of a schema other than the
       decision, requirement, hypothesis and experiment schemas folds onto the key's active
