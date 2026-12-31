@@ -2677,7 +2677,7 @@ org created before owner claims: a platform admin issues one with
   mails nothing. `org.update(reissue_owner_claim)` with `owner_email` binds the new claim to
   that address and mails it there; the row's address stays as it is. A resend of the reissue
   would name the version it moved, so a mail not taken answers the new version with
-  `emailed` false, and the caller reissues again at it. An org admin of the org, or a
+  `emailed` false, and the caller reissues again at it. An org admin of the org, not a
   platform admin, reads the address with `org.owner.get`, which with no router answers none
   for an org in use with no row and 404 for a name in no use. Only an org admin changes it,
   with `org.owner.set` on a token of the org that its principal uses itself and that holds

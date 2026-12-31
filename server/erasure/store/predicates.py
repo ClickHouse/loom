@@ -22,13 +22,7 @@ from typing import Any
 
 from server.core.naming import SHADOW_SUFFIX, target_sql
 from server.core.pg_registry import folded
-from server.core.principals import (
-    HUMAN_PREFIX,
-    PROCESS_PREFIX,
-    SERVICE_ACCOUNT,
-    UNMAPPED,
-    USER,
-)
+from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX, SERVICE_ACCOUNT, UNMAPPED, USER
 from server.core.vectors.index.classes import DERIVED_SCOPE
 from server.erasure.domain.scopes import (
     ERASED,

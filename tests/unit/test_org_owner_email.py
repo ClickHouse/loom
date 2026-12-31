@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.auth import local_orgs, org_claims
+from server.auth import authz, delegation, local_orgs, org_claims
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -32,6 +32,7 @@ from server.identity.app import mail, org_owner
 from server.identity.app import orgs as handlers
 from server.observability.budget_shape import current_budget_shape
 from server.operations.base import Role
+from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.principals import acting_as, principal
 from tests.unit.test_configured_org_directory import _InUse, _Tables, tables
 from tests.unit.test_org_owner_claims import (
@@ -367,6 +368,39 @@ async def test_only_an_org_admin_of_the_org_signed_in_itself_sets_its_owner_addr
         await org_owner.handle_set(OrgOwnerSetInput(org="acme", owner_email="evil@x.com"))
     assert directory.rows["acme"]["owner_email"] == "ann@x.com"
     assert "/owner" not in directory.calls
+
+
+@pytest.mark.parametrize(
+    ("caller", "refusal"),
+    [
+        ("a platform admin signed in to the org", "role ORG_ADMIN required"),
+        ("a platform admin of another org", "another org"),
+        ("delegated", "role ORG_ADMIN required"),
+    ],
+)
+async def test_only_an_org_admin_of_the_org_reads_its_owner_address(
+    monkeypatch: pytest.MonkeyPatch, caller: str, refusal: str
+) -> None:
+    # platform_admin counts at no tenant check, so the operator's own sign-in (its member
+    # role beside the operations role, as `login.platform_roles` gives it) reads no owner
+    # address. A delegated token reaches no further than its creator's grants, here an
+    # admin's on a namespace.
+    monkeypatch.setattr(delegation, "creator_account_active", AsyncMock(return_value=True))
+    monkeypatch.setattr(delegation, "creator_best_grant", AsyncMock(return_value=Role.ADMIN))
+    auth = {
+        "a platform admin signed in to the org": principal(
+            Role.WRITER, Role.PLATFORM_ADMIN, org="acme", service_account=False
+        ),
+        "a platform admin of another org": principal(
+            Role.WRITER, Role.PLATFORM_ADMIN, org="ops", service_account=False
+        ),
+        "delegated": _org_admin(creator="owner@example.com", parents=("parent-token",)),
+    }[caller]
+    op = OPERATIONS_BY_NAME["org.owner.get"]
+    flags = authz.gate_flags(op)
+    with pytest.raises(PermissionError, match=refusal):
+        await authz.check_authorized(auth, op.required_role, "acme", **flags)
+    await authz.check_authorized(_org_admin(), op.required_role, "acme", **flags)
 
 
 async def test_org_owner_set_refuses_an_address_that_is_not_one(
