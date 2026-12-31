@@ -1522,6 +1522,10 @@ version it was written over, and the rollback's audit row names who rolled back
   500 keys that holds a covered key, with the same 409. The batches before it stay, the
   audit row records what was written with `completed: false`, and the same rollback can
   be sent again: its dry run lists the held key.
+  For a key of the derived shadow, that batch's check compares the row with the
+  namespace's live row of its key whatever its labels, so whether it stops can follow a
+  row a removal hides from the caller; so can a namespace row written over the one the
+  dry run read before the shadow's batch lands.
 - When the suites cannot be read, the dry run and the apply answer 503.
 - `dry_run=false` on a plan that would reinstate a text the namespace refuses answers
   422 before its first batch and writes nothing: `BLACKLISTED` for a text a blacklist

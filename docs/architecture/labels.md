@@ -2660,13 +2660,17 @@ key too, and takes a row whose text that head serves. The call's suite hold make
 compare only over a head the caller reads: one a removal it does not hold hides counts as
 serving other text, so the key is held and the apply answers 409 `CHECKS_REQUIRED` before
 any write, where the commit would have taken the row, rather than `held` telling the caller
-what that head serves. The write checks each head again, under its fences on ClickHouse as the
-Postgres commit does. A live version written back over a head deleted after the apply read
-it, or a head protected since, has the batch written again from a fresh read on either
-authority, which leaves that key. Any other head written after that read refuses the batch
-with 503 `ADMISSION_CONTENDED` after the batches before it landed, whatever its label; the
-rollback sent again plans from the new head. In a name the caller reads whole, whose rows
-it all reads, the call writes over the head it reads.
+what that head serves. Two windows remain where the commit's own compare decides: a
+requirement published while the call applies, which each batch's commit reads again, and a
+namespace head that a removal the caller lacks hides, written over a readable one before the
+shadow's batch commits. There the 409 follows what that hidden head serves. The write checks
+each head again, under its fences on ClickHouse as the Postgres commit does. A live version
+written back over a head deleted after the apply read it, or a head protected since, has the
+batch written again from a fresh read on either authority, which leaves that key. Any other
+head written after that read refuses the batch with 503 `ADMISSION_CONTENDED` after the
+batches before it landed, whatever its label; the rollback sent again plans from the new
+head. In a name the caller reads whole, whose rows it all reads, the call writes over the
+head it reads.
 
 The keys whose head the caller does not read, those that come into its reads among them,
 are written once the call has answered, by `namespace_rollback.roll_back_apart`: a task of
