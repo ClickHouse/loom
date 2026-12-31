@@ -1304,11 +1304,16 @@ can select. The rows of `memory_usage_totals` and `memory_record_conflicts` carr
 column: a usage row is judged by the memory of its id, and a conflict row names a record
 key whose newest record can carry a removal written after the conflict. A report cannot
 test either, so it refuses those two tables to a caller whose scope leaves rows of the
-namespace out, by the scope alone and before any statement, with 422 `VALIDATION_FAILED`
-naming the table. A report over any of the four decides its store figures under that scope
-before its statement (`request_work.withhold_store_parts_under`). A report over the request
-ledger's views loads no scope: the ledger keeps no payload of a request that touched a
-labelled row ([the request ledger](#the-request-ledger-of-labelled-rows)).
+namespace out, by the scope alone and before any statement, with 422 `VALIDATION_FAILED`,
+`detail.reason` `labels_leave_rows_out` and the `table`. A report over any of the four
+decides its store figures under that scope before its statement
+(`request_work.withhold_store_parts_under`). Two channels still follow a hidden row: the
+response time, and near a cap the refusal for the row, time or memory cap. The analyst's
+`max_rows_to_read` counts the rows a statement reads before its condition, the hidden rows
+and their older versions included, since `reach_removed` is in no sort key, so a report
+close to that cap can be refused with a hidden row and answered without it. A report over
+the request ledger's views loads no scope: the ledger keeps no payload of a request that
+touched a labelled row ([the request ledger](#the-request-ledger-of-labelled-rows)).
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no

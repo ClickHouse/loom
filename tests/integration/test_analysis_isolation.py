@@ -167,6 +167,7 @@ def test_positive_control_reads_own_canary(control_plane_url: str, seed: _Seed) 
 
 def test_compiled_report_scopes_the_service_read(seed: _Seed, ch_client) -> None:
     """The service connection has no analyst policy. Only the plan scopes this count."""
+    from server.core.label_scope import LabelScope
     from server.insights.domain.report import parse
     from server.insights.store.report import statement
 
@@ -174,9 +175,76 @@ def test_compiled_report_scopes_the_service_read(seed: _Seed, ch_client) -> None
         "SELECT agent AS org, count() AS n FROM memory "
         "WHERE agent = 'canary' GROUP BY org ORDER BY n DESC LIMIT 2"
     )
-    sql, params = statement(plan, "loom", seed.org_a, seed.ns_a)
+    sql, params = statement(plan, "loom", seed.org_a, seed.ns_a, LabelScope(targets=(seed.ns_a,)))
     result = ch_client.query(sql, parameters=params)
     assert result.result_rows == [("canary", 1)]
+
+
+def test_the_label_term_runs_as_the_analyst(
+    seed: _Seed, ch_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The statement `insights.query` builds runs as `loom_analyst`, under its grant on
+    `reach_removed`, its signed row policy and its profile's `FINAL`. In a namespace of its
+    own, a row that carries a removal the caller does not hold counts and names nothing, and
+    a key whose newest version carries it is absent; a caller who holds the removal reads
+    both. The caller's scope comes from a stub label loader."""
+    import dataclasses
+
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+    from server.insights.api.models_analysis import InsightsQueryInput
+    from server.insights.domain.report import parse
+    from tests.integration import _in_process
+
+    ns = f"ns-l-{seed.nonce}"
+    removed = f"other-{seed.nonce}#1:everyone"
+    columns = [
+        "org", "namespace", "agent", "user_id", "session_id", "memory_key", "memory_id",
+        "value", "memory_type", "version", "status", "actor", "created_at", "reach_removed",
+    ]  # fmt: skip
+    written = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    newest = uuid.uuid4()
+    rows = [
+        (f"seen/{seed.nonce}", uuid.uuid4(), 1, []),
+        (f"hidden/{seed.nonce}", uuid.uuid4(), 1, [removed]),
+        (f"newest/{seed.nonce}", newest, 1, []),
+        (f"newest/{seed.nonce}", newest, 2, [removed]),
+    ]
+    ch_client.insert(
+        "loom.memory",
+        [
+            [seed.org_a, ns, "canary", "-", "-", key, mid, '"v"', "semantic", version,
+             "active", "human:canary", written, entries]
+            for key, mid, version, entries in rows
+        ],
+        column_names=columns,
+    )  # fmt: skip
+    monkeypatch.setattr(analysis, "_loaded", None)
+    monkeypatch.setattr(analysis, "_setting_names", None)
+
+    def report(scope: LabelScope, sql: str) -> list[list[object]]:
+        async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+            return dataclasses.replace(scope, targets=targets)
+
+        monkeypatch.setattr(label_scope, "_loader", load)
+
+        async def call() -> list[list[object]]:
+            await analysis.load_secrets(may_draw=False)
+            asked = InsightsQueryInput(org=seed.org_a, namespace=ns, sql=sql)
+            return (await analysis._run(asked, parse(sql))).rows
+
+        return _in_process.run(call)
+
+    holds = LabelScope(targets=(ns,))
+    lacks = LabelScope(targets=(ns,), unheld={ns: (removed,)})
+    keys = "SELECT memory_key, version FROM memory ORDER BY memory_key"
+    assert report(holds, keys) == [
+        [f"hidden/{seed.nonce}", 1],
+        [f"newest/{seed.nonce}", 2],
+        [f"seen/{seed.nonce}", 1],
+    ]
+    assert report(lacks, keys) == [[f"seen/{seed.nonce}", 1]]
+    assert report(lacks, "SELECT count() AS n FROM memory") == [[1]]
 
 
 _ESCAPES = [

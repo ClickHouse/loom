@@ -2025,7 +2025,8 @@ namespace's own rows, so a row a removal hides from the caller counts and names 
 and a key whose newest version it hides is absent. `memory_usage_totals` and
 `memory_record_conflicts` hold rows judged by rows of other tables, which a report cannot
 test, so a caller whose labels leave out rows of the namespace gets 422
-`VALIDATION_FAILED` for a report over either, decided before any statement runs. A report
+`VALIDATION_FAILED` with `detail.reason` `labels_leave_rows_out` for a report over either,
+decided before any statement runs. A report
 over one of these four tables holds back the `ch` part of `Server-Timing` and the ledger
 row's statement figures where they could follow a hidden row. The catalog notes of the
 two refused tables say so.

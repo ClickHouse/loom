@@ -24,8 +24,9 @@ from typing import Any
 
 import pytest
 
+from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import label_scope, request_work
-from server.core.errors import ValidationError
+from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
 from server.insights.api.models_analysis import InsightsQueryInput
@@ -234,8 +235,34 @@ async def test_a_judged_table_is_refused_where_the_scope_leaves_rows_out(
         return ["_r0"], ["UInt64"], [(0,)]
 
     monkeypatch.setattr(app.store, "run_statement", run_statement)
-    with pytest.raises(ValidationError, match=f"{table} .*labels leave out rows"):
+    with pytest.raises(ValidationError, match=f"{table} .*labels leave out rows") as refused:
         await app.handle_insights_query(_query(f"SELECT count() AS n FROM {table}"))
+    assert refused.value.extra == {"reason": "labels_leave_rows_out", "table": table}
+    assert sent == []
+
+
+@pytest.mark.parametrize("table", [*HEADS, *JUDGED])
+async def test_a_scope_that_cannot_be_loaded_refuses_before_any_statement(
+    table: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails open when a report whose rows a label can hide runs on the plain filter
+    after the caller's label state could not be read."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        raise LabelStateUnavailable()
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    sent: list[str] = []
+
+    async def run_statement(sql: str, **_: Any) -> Any:
+        sent.append(sql)
+        return ["_r0"], ["UInt64"], [(0,)]
+
+    monkeypatch.setattr(app.store, "run_statement", run_statement)
+    with pytest.raises(BackendUnavailableError) as refused:
+        await app.handle_insights_query(_query(f"SELECT count() AS n FROM {table}"))
+    assert refused.value.status_code == 503
+    assert refused.value.extra["reason"] == "label_state_unavailable"
     assert sent == []
 
 
