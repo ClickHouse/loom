@@ -30477,7 +30477,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       this order. Review checks the order and the other such reads; the mixed-version gate
       does not check this rule.
 
-1135. **A grant fold, a reader's contact rows, the alias reads and the other reads of
+1163. **A grant fold, a reader's contact rows, the alias reads and the other reads of
       every org's SSO links count in no request's work** (no migration, no setting, no
       wire field; no stored row changes shape). Inside an HTTP request, N runs as private
       work (`ch.uncounted_in_request`) the subject reads of `server.auth.aliases` and
