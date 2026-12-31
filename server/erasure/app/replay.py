@@ -527,6 +527,10 @@ _HELD_SCOPES = frozenset({"user_id", "namespace", "namespace_list"})
 # a user wrote, and a replay runs no census whose count would open it again.
 _USER_CACHE_STEP = "llm_response_cache.delete"
 
+# The step a saga checkpoints its census under. The completed row of a replay lists
+# the Loom steps alone.
+_CENSUS_STEP = "verify.residue"
+
 
 def _beside_holds(
     scope_type: str,
@@ -747,18 +751,28 @@ async def replay(
     return "completed"
 
 
-async def census(entry: Mapping[str, Any]) -> dict[str, int]:
+async def census(entry: Mapping[str, Any], point: datetime) -> dict[str, int] | None:
     """The residue census of a completed erasure `entry` that `replay` ran again on a
     restored ClickHouse, per table, counted as its saga's `verify.residue` counts the
     tables: a user's under each of their spellings and the person hashes its saga
     pinned, a namespace scope with its mirrors, a speaker's by its own census. It
-    is bounded as the replay's steps are, by the second the erasure was recorded in
-    (`recorded_scope`): what the user wrote after asking is not the erasure's to delete,
-    and counting it would find residue on every run. The document bucket is not counted: a
-    restore does not take it back, so it holds what the scope wrote after the erasure.
-    Only `loom reconcile` of a deployment with no other store calls it: over one that was
-    not restored, it would count the user's later writes too."""
+    counts under the second the erasure was recorded in (`recorded_scope`), as the
+    replay's steps run: a predicate that carries that bound (`*_UP_TO`) counts up to it,
+    every other table whatever the scope holds. None for an erasure whose saga completed
+    before `point`, and nothing is counted: the row a restore to `point` is trusted with
+    (`ledger.trusted_row`) reads completed and names the saga's census step, so its
+    deletes are in the restored copy and its own census counted none; what its scope
+    stored after it is not the erasure's to delete. A row the reconcile completed names
+    no census step, and that erasure is counted on every run. The document bucket is not
+    counted: a restore does not take it back, so it holds what the scope wrote after the
+    erasure. Only `loom reconcile` of a deployment with no other store calls it: over one
+    that was not restored, it would count the user's later writes too."""
     input, row = _request(entry)
+    trusted = await erasure_ledger.trusted_row(
+        input.org, str(entry["id"]), before=point, actor=REPLAY_ACTOR
+    )
+    if trusted is not None and trusted["status"] == "completed" and _CENSUS_STEP in trusted["done"]:
+        return None
     scope_type = census_scope_type(input.scope_type)
     with erasure_mutations.recorded_scope(row["requested_at"]):
         if scope_type == "speaker":
