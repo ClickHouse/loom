@@ -2030,6 +2030,12 @@ most 12,000 effective over MCP.
 
 `code.ask` uses `code_ask_token_budget` when the request omits a budget; the setting
 defaults to `0`. An explicit request value of `0` overrides a finite deployment cap.
+For a fresh synthesis, `context_tokens` estimates the evidence shown to the model.
+It counts code excerpts with their source labels after clipping and expansion, plus
+the history and memory records in the prompt. A cache hit, an abstention or a call
+without synthesis reports zero. The question, fixed instructions and output are
+separate. A provider's tokenizer can count the same text differently.
+
 Attached file lessons use `code_result_lessons_tokens`, also unlimited by default. A
 `code.search` call's `token_budget` caps its lessons too: they take at most what its page
 leaves of it, or over MCP, for a call that lists places (no `bodies: "auto"`), what its

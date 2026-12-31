@@ -30515,6 +30515,47 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_blacklist_sweep.py` and `tests/unit/test_pg_authority.py` check N's
       side; the mixed-version gate does not check this rule.
 
+1164. **A links read reads no finding record or decision at the end of a row its owner
+      check drops** (no migration, no setting, no wire field; no stored row changes
+      shape). N resolves the records and decisions that own a page's rows, those at the
+      ends of rows an item the read may read asserts (the seed, or an owner an earlier
+      page admitted) and a version of the decision that owns its row, read in that
+      decision's own statements (`item_links_read._read_first`), before the owner check,
+      and those at the other ends once the check keeps a row toward them
+      (`item_links_read._held_ends`), in a second round of the same reads. N-1 resolves
+      every end before the check, so a failed records read, a failed decisions read or the
+      check of a per-item decision whose plan cannot read its access lists names
+      `knowledge: finding_records_unread`, `knowledge: decisions_unread` or
+      `knowledge: mirror_unread` in `degraded`, and logs the failure, for the end of a row
+      the reader may not read too. While both serve, a request whose read fails that way
+      where only such a row names a record or a decision lists the note on N-1 and not on
+      N, unless the read of that row's owner fails; the links and items an answer serves
+      are the same on both. A rollback needs no step. `tests/unit/test_item_links_read.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
+1165. **A read of `loom.memory` by exact key narrows through a bloom filter index both
+      builds use** (migration `542_memory_key_bloom.sql`; no wire field, no stored row
+      changes shape): the migration adds the skip index `memory_key_bloom`, a
+      `bloom_filter(0.001)` on `memory_key`, and changes metadata only. No statement of
+      either build names it. Inserts and merges on either build write it into every new
+      part, and ClickHouse uses it in both builds' reads that filter by an exact key,
+      which read fewer granules of those parts and answer the same rows. A part stored
+      before the migration is read as before until the out-of-band build writes the index
+      into it ([upgrades](../operations/upgrades.md#exact-key-reads-of-memory)), which an
+      operator may run while either build serves. The build issues one mutation per
+      partition, and a mutation of `loom.memory` that either build issues meanwhile (an
+      erasure step, a decision purge, a redaction scrub, a retention recalculation)
+      changes that partition's parts only once the build ends. A stopped build leaves its
+      partition's mutation running, and the next run waits for it instead of issuing
+      another. N-1's page statement of `decision.review_queue`, which ignores
+      `memory_key_ngram` for its large set of keys, checks the new index as N's does, a
+      pass of about 10 ms at most for 75,000 keys. A rollback needs no step: the index
+      stays and N-1 reads through it, and a partition's build still running goes on, with
+      N-1's mutations of that partition waiting for it.
+      `tests/unit/test_memory_key_reads_cost.py` checks what a read by key reads, on a
+      table created with the index and on one migrated with rows stored before it; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

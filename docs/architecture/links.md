@@ -1618,22 +1618,22 @@ figures, and they carry no request id in `log_comment` (`ch.op_named`), so
 `cost.summary`'s compute CPU leaves them out. These reads read and fill copies of the
 request's memos and of those bound to its principal (`request_work.memos_apart`,
 `context.request_memos_apart`), so no later read of the request skips a statement for a
-fact they learned, such as the label scope of a namespace that a dropped row's decision
-end made them build. The links reads of a request share one set of those copies, since
-none of them counts: a label scope one builds serves the next. Their label scopes start
-empty, and their gate checks and item loads start from copies of what the request judged
-(`GateChecks.seeded`, `ItemMemo.seeded`), to which each links read adds what the request
-judged since the last (`GateChecks.take_answered`, `ItemMemo.take_newer`), never the other
-way: a scope they build again for a dropped row's decision end loads and checks no item
-set the request's own scopes judged before them or between them, so no check that fails
-only then marks the request, notes it degraded or leaves its per-item entry with no count,
-and no set is charged twice to the bound of item rows. A scope whose plan binds a mirror
-marks the request as one that read a mirror when it is prepared (`source_access.prepare`),
-before any of its reads runs, so no row its checks drop changes the mark. The rest of the
-request stays counted: a `code.search` whose history route reads the links that close an
-issue counts its ledger and index reads, and a read of the aliases of an item the reader
-was served counts as its caller's work. A check inside that could not verify still marks
-the answer the server's, whether the read answers or raises
+fact they learned, such as the label scope of a namespace that the decision asserting a
+dropped row made them build. The links reads of a request share one set of those copies,
+since none of them counts: a label scope one builds serves the next. Their label scopes
+start empty, and their gate checks and item loads start from copies of what the request
+judged (`GateChecks.seeded`, `ItemMemo.seeded`), to which each links read adds what the
+request judged since the last (`GateChecks.take_answered`, `ItemMemo.take_newer`), never
+the other way: a scope they build again for the decision asserting a dropped row loads and
+checks no item set the request's own scopes judged before them or between them, so no
+check that fails only then marks the request, notes it degraded or leaves its per-item
+entry with no count, and no set is charged twice to the bound of item rows. A scope whose
+plan binds a mirror marks the request as one that read a mirror when it is prepared
+(`source_access.prepare`), before any of its reads runs, so no row its checks drop changes
+the mark. The rest of the request stays counted: a `code.search` whose history route reads
+the links that close an issue counts its ledger and index reads, and a read of the aliases
+of an item the reader was served counts as its caller's work. A check inside that could
+not verify still marks the answer the server's, whether the read answers or raises
 (`fail_closed.noting_unverified_private`), the records it logs are logged once it ends,
 the metrics it records are dropped, and no span of it is recorded. Inside private work,
 and in a worker's pass that binds a work bag, their statements count as the work around
@@ -1763,21 +1763,39 @@ decision chain notes each item asserting a link it keeps that is no decision
 the item it governs from (`_decision_row`), so an answer that serves it, as an end or as
 the item asserting a link, and a chain that places or counts it, note that item as read.
 
-The reads that resolve the finding records and decisions at the ends and owners of a
-page's rows run before the owner check, so they also resolve the ends of rows it then
-drops. What they note for an answer stays off the request (`_unnoted`): no row or item
-served, no shadow their label scopes let in, no per-item row those scopes leave out, no
-platform grant that admitted a check and no check a repeat of the call must pass. Each
-namespace a record or a decision resolves in is one of the links read's scope, whose plan
-and label scope noted those when the scope was taken, before any row was read, and the
-mirror a per-item decision is stored in has no shadow a label scope reads. What still
-reaches the request, as from a step an audit page decides its rows in
-(`audit_pages.decided`): a check they could not verify marks the answer the server's, a
-count that failed marks the per-item entry, and a read that failed names its `degraded`
-entry and logs a line. So, unless a read or check of theirs fails, the run's record of the
-reads, the stored answer of an idempotent call, the `include_per_item` count and the
-`namespace.platform_access` audit rows are the same whether or not a row the reader may
-not read names a decision.
+The finding records and decisions that own a page's rows are resolved before the owner
+check, since resolving them is that check. So are those at the ends of rows an item the
+read may read asserts (the seed, or an owner an earlier page admitted), and a version of
+the decision that owns its row, as each `supersedes` row of a decision's lineage names:
+that decision's check reads its key in the same statements, to which the version adds the
+versions read, and a failure of that read fails the check with it (`_read_first`). Those
+at the other ends are resolved once the check has kept a row toward them (`_held_ends`):
+a second round of the same reads, which a page takes only when the check keeps a row
+toward a record or decision other than a version of the row's own decision, as a
+document asserting the seed's link to a decision does. So no record or decision is read
+at the end of a row the check drops but such a version. A row whose owner could not be
+checked is dropped, and the end it names is not read.
+
+What these reads note for an answer stays off the request (`_unnoted`): the check drops
+some of the rows whose owners they resolve, and an answer need not serve every row it
+keeps. They note no row or item served, no shadow their label scopes let in, no per-item
+row those scopes leave out, no platform grant that admitted a check and no check a repeat
+of the call must pass. Each namespace a record or a decision resolves in is one of the
+links read's scope, whose plan and label scope noted those when the scope was taken,
+before any row was read, and the mirror a per-item decision is stored in has no shadow a
+label scope reads. What still reaches the request, as from a step an audit page decides
+its rows in (`audit_pages.decided`): a check they could not verify marks the answer the
+server's, a count that failed marks the per-item entry, and a read that failed, or a
+check of a per-item decision whose plan cannot read the access lists it asks, names its
+`degraded` entry (`knowledge: finding_records_unread`, `knowledge: decisions_unread`,
+`knowledge: mirror_unread`) and logs a line. Those follow only an owner, whose row a
+failure cannot tell from one the reader may read, and the end of a row the check keeps.
+When the reads of both rounds fail, the line is logged once for each, and `degraded`
+lists the note once when both fail the same way.
+So the run's record of the reads, the stored answer of an idempotent call, the
+`include_per_item` count and the `namespace.platform_access` audit rows are the same
+whether or not a row the reader may not read names a record or a decision, and so are
+`degraded`, the log and those marks unless the read or check of such a row's owner fails.
 
 A finding's address, `record:<namespace>/<schema>/<key>`, resolves to its record rather
 than a document head, as an owner and as an other end (`findings.resolve_records`): one

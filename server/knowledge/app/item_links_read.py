@@ -10,16 +10,19 @@ to the reader; the items a read starts from are found by address (`seed_refs`). 
 entity end resolves to its records once an answer's links are served, in one
 `entity_read.resolve_links` call per answer, as the item of the node that lists its link
 mentions it, and a node one record answers carries that record's live call, which no
-read runs (`_with_entities`). Nothing counts a dropped row: no degree, remainder, cut
-or cursor tells that an unreadable link exists. A node's degree, cut and state count the
-links its read gathered, served or not, so an answer that lists the node notes their
-rows (`counted_rows`). `knowledge.get` with `links` walks its item's links, those of
-the items it names or those of the entity record it reads, hop by hop (`read_links`,
-`read_item_links`), with `links.derived` adds the links its namespace's derived rules
-compute from the item read (`links_derived`), fits the graph to what the reply budget
-leaves (`answer_graph`, `Room`), and retains the proof of each mirrored copy its answer
-serves, so access that ends before it is sent refuses it. A search with `expand` reads
-those of every hit it serves at once, at depth 1 (`expand`).
+read runs (`_with_entities`). Nothing counts a dropped row: no degree, remainder, cut or
+cursor tells that an unreadable link exists, and no finding record or decision at its
+other end is read but a version of the decision that asserts it, which that decision's
+check reads with it (`_read_first`), so no other failure to read one is noted or logged
+for it (`_held_ends`). A node's degree, cut and state count the links its read gathered,
+served or not, so an answer that lists the node notes their rows (`counted_rows`).
+`knowledge.get` with `links` walks its item's links, those of the items it names or
+those of the entity record it reads, hop by hop (`read_links`, `read_item_links`), with
+`links.derived` adds the links its namespace's derived rules compute from the item read
+(`links_derived`), fits the graph to what the reply budget leaves (`answer_graph`,
+`Room`), and retains the proof of each mirrored copy its answer serves, so access that
+ends before it is sent refuses it. A search with `expand` reads those of every hit it
+serves at once, at depth 1 (`expand`).
 
 The statements that read the items a read starts from (`seed_refs`), the item at an
 address a read names with no check (`address_keys`), the items a search's hits are stored
@@ -574,8 +577,9 @@ async def uncounted[T](work: Coroutine[Any, Any, T]) -> T:
     reader may not read, which its checks drop after the read. It reads and fills copies
     of the request's memos and of those bound to its principal (`request_work.memos_apart`,
     `context.request_memos_apart`), so no later read of the request skips a statement for
-    a fact it learned, such as a label scope a dropped row's decision end made it build.
-    Every such read of the request shares one set of those copies: none of them counts.
+    a fact it learned, such as a label scope the decision asserting a dropped row made it
+    build. Every such read of the request shares one set of those copies: none of them
+    counts.
     Its label scopes start empty, and their gate checks and item loads from what the
     request judged, to which each such read adds what the request judged since the last,
     so a scope it builds again loads and checks nothing the request judged before such
@@ -1059,38 +1063,18 @@ async def _resolve[K: Hashable](
     readable: Collection[Address] = (),
 ) -> tuple[dict[K, Resolved], dict[Address, Admitted | None], dict[Address, ServedRow]]:
     """`resolve`, with the row of each of `owners` the reader may read, as an answer that
-    serves a link it asserts notes it (`served_row`). The finding records and decisions are
-    resolved before any owner is checked, so what their reads note stays out of the request
-    (`_unnoted`): the answer notes the row of each it serves (`note_served`)."""
+    serves a link it asserts notes it (`served_row`). The finding records and decisions
+    among `owners` are resolved before any owner is checked, as are those at the ends
+    `_read_first` names; those at the other ends are resolved once the owner check kept a
+    row toward them, so no record or decision is read for a row it drops (`_held_ends`)."""
     org = scope.org
     out: dict[K, Resolved] = {}
-    items: dict[K, EndRef] = {}
     owners = set(owners)
-    # A finding's record is read under the reader's label scope. A decision's own label
-    # columns are not read: a namespace whose rows the scope may leave out shows none of
-    # its decisions.
-    decision_namespaces = [ns for ns in scope.namespaces if not scope.labels.leaves_out(ns)]
-    named = [*(e.address for e in ends.values()), *(u for _, u in owners)]
-    # A per-item decision lives in the mirror of the collection whose copies admit it.
-    homes = {m: ns for (m, _), ns in scope.plan.sources.items() if m in scope.mirrors}
-    with _unnoted():
-        records, decisions = await asyncio.gather(
-            findings.resolve_records(org, scope.namespaces, named),
-            decision_ends.resolve(org, decision_namespaces, named, mirrors=homes),
-        )
-    for k, end in ends.items():
-        if (entity := parse_entity(end.address)) is not None:
-            out[k] = Resolved(end.address, "", "", "", "unresolved", kind=entity.kind)
-        elif github_boards.board_at(end.address) is not None:
-            out[k] = Resolved(end.address, "", "", "", "unresolved", kind=github_boards.NODE_KIND)
-        elif end.address in records:
-            if (node := records[end.address]) is not None:
-                out[k] = _record_end(end.address, node)
-        elif end.address in decisions:
-            if (decision := decisions[end.address]) is not None:
-                out[k] = _decision_end(end.address, decision)
-        else:
-            items[k] = end
+    first = {
+        *(u for _, u in owners),
+        *(e.address for e in ends.values() if _read_first(e, readable, owners)),
+    }
+    records, decisions = await _held_ends(scope, sorted(first))
     # A finding's links are owned by its record, and a decision's lineage by the decision:
     # readable where the record or the decision is.
     held = {
@@ -1102,32 +1086,53 @@ async def _resolve[K: Hashable](
         (ns, uri): None for ns, uri in owners if held.get(uri) == ns
     }
     owners = {(ns, uri) for ns, uri in owners if uri not in records and uri not in decisions}
+    items: dict[K, EndRef] = {k: e for k, e in ends.items() if _names_document(e.address)}
     listing = [end for end in ends.values() if end.listed]
     # A per-item decision is stored in its mirror and served under its collection, with
     # the item it governs from (`_decision_row`).
     decided = {uri: _decision_row(node) for uri, node in decisions.items() if node is not None}
     record_rows = {(ns, uri): decided.get(uri) or ServedRow(ns) for ns, uri in record_owners}
-    if not items and not owners and not listing:
-        return out, record_owners, record_rows
     aliases: dict[int, list[Mapping[str, Any]]] = {}
-    keys = sorted(
-        {end.key for end in items.values()} | {k for end in listing for k, _ in end.listed}
-    )
-    for r in await store.alias_rows(org, keys, scope.owner_namespaces()):
-        if r["owner_uri"] or r["namespace"] not in scope.mirrors:
-            aliases.setdefault(int(r["alias_key"]), []).append(r)
-    wanted = {*owners, *_listed_forms(scope, listing)}
-    for end in items.values():
-        wanted.update(_forms(scope, end))
-    for of_key in aliases.values():
-        for alias in of_key:
-            wanted.update(_named(scope, alias))
-            if (owner := _alias_owner(alias)) is not None:
-                wanted.add(owner)
-    heads = await head_rows(org, wanted)
-    seen = await visible(org, scope, (), heads.values())
+    heads: dict[Address, HeadRow] = {}
+    seen: dict[Address, Admitted | None] = {}
+    if items or owners or listing:
+        keys = sorted(
+            {end.key for end in items.values()} | {k for end in listing for k, _ in end.listed}
+        )
+        for r in await store.alias_rows(org, keys, scope.owner_namespaces()):
+            if r["owner_uri"] or r["namespace"] not in scope.mirrors:
+                aliases.setdefault(int(r["alias_key"]), []).append(r)
+        wanted = {*owners, *_listed_forms(scope, listing)}
+        for end in items.values():
+            wanted.update(_forms(scope, end))
+        for of_key in aliases.values():
+            for alias in of_key:
+                wanted.update(_named(scope, alias))
+                if (owner := _alias_owner(alias)) is not None:
+                    wanted.add(owner)
+        heads = await head_rows(org, wanted)
+        seen = await visible(org, scope, (), heads.values())
     live = {a for a in seen if _live(heads[a])}
     asserting = {*readable, *record_owners, *(a for a in owners if a in live)}
+    later = {
+        e.address
+        for e in ends.values()
+        if e.address not in first and _held_end(e.address) and any(o in asserting for o in e.owners)
+    }
+    if later:
+        more_records, more_decisions = await _held_ends(scope, sorted(later))
+        records, decisions = records | more_records, decisions | more_decisions
+    for k, end in ends.items():
+        if (entity := parse_entity(end.address)) is not None:
+            out[k] = Resolved(end.address, "", "", "", "unresolved", kind=entity.kind)
+        elif github_boards.board_at(end.address) is not None:
+            out[k] = Resolved(end.address, "", "", "", "unresolved", kind=github_boards.NODE_KIND)
+        elif (node := records.get(end.address)) is not None:
+            out[k] = _record_end(end.address, node)
+        elif (decision := decisions.get(end.address)) is not None:
+            out[k] = _decision_end(end.address, decision)
+    if not items and not owners and not listing:
+        return out, record_owners, record_rows
     # Each key's alias: its first by rank whose asserter the reader may read.
     alias_of = {
         k: min(counted, key=_alias_rank)
@@ -1142,6 +1147,59 @@ async def _resolve[K: Hashable](
     owned = [a for a in owners if a in live]
     rows = record_rows | {a: served_row(scope, heads[a]) for a in owned}
     return out, record_owners | {a: seen[a] for a in owned}, rows
+
+
+async def _held_ends(
+    scope: LinkScope, named: Sequence[str]
+) -> tuple[dict[str, findings.RecordNode | None], dict[str, decision_ends.DecisionEnd | None]]:
+    """The finding record (`findings.resolve_records`) and the decision
+    (`decision_ends.resolve`) each of `named` names, as the reader reads them, with no read
+    for an address that names neither. What their reads note stays out of the request
+    (`_unnoted`): the answer notes the row of each it serves (`note_served`). A read that
+    fails, or whose check of a per-item decision cannot read the lists it asks, names the
+    failure in `degraded` and the log (`finding_records_unread`, `decisions_unread`,
+    `mirror_unread`) and resolves nothing, which drops the links of what it was to resolve.
+    `_resolve` names only the owners of the rows a page holds, whose check this read is,
+    with the version of a decision owner its row names, which that owner's check reads in
+    the same statements, and the ends of the rows the reader may read, so such a note and
+    log line follow only those rows and owners: no other end of a row the owner check
+    drops is read (`_read_first`)."""
+    # A finding's record is read under the reader's label scope. A decision's own label
+    # columns are not read: a namespace whose rows the scope may leave out shows none of
+    # its decisions.
+    decision_namespaces = [ns for ns in scope.namespaces if not scope.labels.leaves_out(ns)]
+    # A per-item decision lives in the mirror of the collection whose copies admit it.
+    homes = {m: ns for (m, _), ns in scope.plan.sources.items() if m in scope.mirrors}
+    with _unnoted():
+        return await asyncio.gather(
+            findings.resolve_records(scope.org, scope.namespaces, named),
+            decision_ends.resolve(scope.org, decision_namespaces, named, mirrors=homes),
+        )
+
+
+def _read_first(end: EndRef, readable: Container[Address], owners: Container[Address]) -> bool:
+    """Whether `_resolve` reads the record or decision at `end` before the owner check: an
+    end that names no owner (one its caller checked), one an item of `readable` asserts
+    (the seed, or an owner an earlier page admitted), and a version of a decision among
+    `owners` that asserts its row, as each `supersedes` row of a decision's lineage is.
+    That decision's check reads its key in the same statements (`decision_ends.resolve`),
+    to which the version adds only the versions read: a failure there is the owner's,
+    named whatever its row."""
+    if not end.owners or any(o in readable for o in end.owners):
+        return True
+    if (ref := parse_decision_address(end.address)) is None:
+        return False
+    return any(
+        o in owners
+        and (own := parse_decision_address(o[1])) is not None
+        and (own.namespace, own.memory_key) == (ref.namespace, ref.memory_key)
+        for o in end.owners
+    )
+
+
+def _held_end(address: str) -> bool:
+    """Whether `address` names a finding's record or a decision (`_held_ends`)."""
+    return parse_finding_address(address) is not None or parse_decision_address(address) is not None
 
 
 def _with_places(
@@ -1225,16 +1283,22 @@ def _unnoted() -> Iterator[None]:
     that clamped one (`per_item_scope.deciding`), no platform grant that admitted a check
     (`request_work.platform_access_held`, its set dropped) and no check a repeat of the
     call must pass (`request_work.handler_checks_unnoted`). For the reads that resolve the
-    finding records and decisions at the ends and owners of the rows a links read holds,
-    before the owner check drops some of them: an answer notes the row of each it serves
-    (`note_served`), a per-item decision's governing item among them (`_decision_row`).
+    finding records and decisions at the owners of the rows a links read holds and the
+    version of a decision owner its row names, before the owner check drops some of them,
+    and at the ends of the rows it may serve (`_held_ends`), not all of which an answer
+    serves: an answer notes the row of each it serves (`note_served`), a per-item
+    decision's governing item among them (`_decision_row`).
     What the checks and label scopes of a record or decision it serves would note is noted
     already: each namespace one resolves in is one of the links read's scope, whose plan
     and label scope were taken over it before any row was read (`_scope_of`), and the
     mirror a per-item decision is stored in has no shadow a label scope reads. What still
     reaches the request, as from `audit_pages.decided`: a check it could not verify marks
     the answer the server's, a count that failed marks the per-item entry, and a read that
-    failed names its `degraded` entry and logs a line.
+    failed names its `degraded` entry and logs a line. `_resolve` reads in it only the
+    owners of a page's rows, whose row such a failure cannot tell from one the reader may
+    read, with the version of a decision owner its row names, read in that owner's own
+    statements, and the ends of the rows the owner check keeps (`_held_ends`), so none of
+    these follows the end of a row it drops but as its owner's (`_read_first`).
 
     It binds no memo, so its reads take and fill the memos of the read around it: inside a
     links read's pages and a link audit's checks of its samples (`link_audits._readable`),
@@ -1593,8 +1657,7 @@ def _names_document(address: str) -> bool:
     return (
         parse_entity(address) is None
         and github_boards.board_at(address) is None
-        and parse_finding_address(address) is None
-        and parse_decision_address(address) is None
+        and not _held_end(address)
     )
 
 

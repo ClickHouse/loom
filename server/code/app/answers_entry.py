@@ -103,6 +103,7 @@ class AskResult:
     abstain_reason: str = ""
     retrieval: CodeSearchResult | None = None
     tokens_returned: int = 0
+    context_tokens: int = 0
     # Synthesizer's COVERAGE self-grade (full|partial|none); "" for cached
     # hits (grade belongs to the original synthesis) and abstains.
     coverage: str = ""
