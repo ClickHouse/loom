@@ -1207,8 +1207,11 @@ restores as any deleted one.
 ## A decision's version and digests
 
 `server/memory/app/decision_targets.py` is the one read of a decision key's state
-(`key_states`). It is the system's view, read over the whole namespace, and is never
-served as it is.
+(`key_states`). It is the system's view, read over the whole namespace unless a caller's
+read scope is given, and is never served as it is. A read scope bounds the rows, and so
+liveness, the departure, the successor, the last user, whether a team row is live and the
+versions the fingerprint covers. The key's records (the ordinal, the digests, the stage,
+`success`, and whether the history holds the key) are read whoever wrote them.
 
 | Field          | Meaning                                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1237,6 +1240,21 @@ A caller is served a decision's text (`reader_view`) only when it holds the view
 the namespace, a decision row at the key lies in its read scope, and the identity that
 wrote the record served lies in that scope too: a key's one active record may be another
 identity's than the row the reader holds, and no older text is served in its place.
+
+How a decision left and which decision superseded it come from the rows the caller reads.
+A document's Rests on list and a write's `decisions` warnings read them with
+`reader_states`: in a namespace where the caller holds the viewer role, the rows of its
+read scope that its label scope admits, under the request's per-item limits. A write
+judges whether a decision it names is live over the whole namespace's rows, its writer's
+among them (`resolve_refs`). When none of the writer's rows is live, it stores and answers
+`not_live` with the departure of those rows alone (`key_states` under the writer's scope)
+when one of them was ever live; otherwise `unknown`. Under a narrowed scope the
+namespace's read looks up no successor, which no answer takes: the writer's state, its
+successor included, is read over its own rows. The Rests on list words that stored
+departure only when the reader's own state names none. Another user's or session's row at
+the key, or a row the caller's labels leave out, changes neither the departure nor the
+successor, nor whether the successor's key is read. A scope that does not resolve, or a
+namespace without the grant, reads no state.
 
 Two reads find what changed in a namespace at the cost of its change rate, whatever number
 of its keys a caller follows:
@@ -1809,8 +1827,9 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   on the `search.query` memory section for each decision the fold admits, and on the other
   reads for each decision their check admits (`decision_mirror.admit`), a list's or a
   timeline's before the answer is cut, as a search notes the copies it ranked. A links
-  read resolves the ends of rows its owner check then drops, so its check notes nothing:
-  its answer notes each decision it serves by the item the decision's row carries
+  read resolves the decisions that assert its rows before its owner check drops some of
+  them, and keeps rows its answer need not serve, so its check notes nothing: its answer
+  notes each decision it serves by the item the decision's row carries
   (`item_links_read.ServedRow`). A later write of the reader is then attributed to that
   item (`labels.item_evidence`), so it is kept for its writer or stored for the readers
   every item's list admits, never for a reader of the namespace that list leaves out. The
@@ -1845,14 +1864,23 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   figures (`event_args.request_work_columns`): no statement count, rows, bytes, time or
   refusal of its ClickHouse or Postgres statements and no wait for a pooled connection,
   since an admin of the namespace reads the row through `erasure.export`. So a refused or
-  orphaned decision leaves the answer exactly as a key nobody holds leaves it. A request
-  cut to an audience, a request of no per-item scope and a failed read admit none, and a
-  list or timeline reads none of the mirror for the first two (`decision_mirror.read_leg`
-  prepares the plan before it reads), so their answer is the same whatever the mirror
-  holds. A failed read of the plan, or of its check, fails a list that folds (503), whose
-  pages would skip what it did not read; a timeline then serves the collection's events
-  alone and names `item_decisions_dropped` in `degraded`, and a list that only counts
-  serves its page with no count in `applied`.
+  orphaned decision leaves the answer exactly as a key nobody holds leaves it. In place
+  of those figures the row holds `store_parts_withheld = "true"`, and `cost.summary`
+  counts the CPU of the request's statements only for an org admin, with every call of
+  its operation under its request id (`usage_measures.compute_sql`), since the org's
+  viewers read compute. For other callers it counts no day before the org's ledger
+  retention allows (`cost._compute`): retention can drop the row while the query log
+  keeps the statements. That the org admin still reads it is accepted: they own the
+  org's bill, so their compute totals must add up to what the org spends, and a held
+  call's CPU seconds tell them no more than the response time of their own call, the
+  residual a held request already leaves.
+  A request cut to an audience, a request of no per-item scope and a failed read admit
+  none, and a list or timeline reads none of the mirror for the first two
+  (`decision_mirror.read_leg` prepares the plan before it reads), so their answer is the
+  same whatever the mirror holds. A failed read of the plan, or of its check, fails a
+  list that folds (503), whose pages would skip what it did not read; a timeline then
+  serves the collection's events alone and names `item_decisions_dropped` in `degraded`,
+  and a list that only counts serves its page with no count in `applied`.
 - **Words of the item alone.** A decision is served with the words of the item it governs
   from, the one document its check admitted the caller to, as a search hit is
   (`decision_mirror.said_in_item`): `memory.get` and `memory.get_by_id` serve its outcome

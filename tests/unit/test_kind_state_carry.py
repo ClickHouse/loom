@@ -166,7 +166,7 @@ class _Stored:
         self.tags: list[list[str]] = []
         record = write_mod.handle_memory_set
 
-        async def _set(inp: Any) -> Any:
+        async def _set(inp: Any, **kw: Any) -> Any:
             w = _SetWrite(
                 input=inp,
                 version=1,
@@ -177,7 +177,7 @@ class _Stored:
             )
             _set_build_memory_row(w)
             self.tags.append(w.memory_row["tags"])
-            return await record(inp)
+            return await record(inp, **kw)
 
         monkeypatch.setattr(write_mod, "handle_memory_set", _set)
 

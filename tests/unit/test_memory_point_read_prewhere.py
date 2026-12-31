@@ -113,4 +113,6 @@ async def test_get_by_id_merges_every_candidate_key_before_testing_the_current_i
     assert "(namespace = {ls_t0:String})" in where
     assert "memory_id = {mid:UUID}" in where and "tombstoned_at IS NULL" in where
     assert "created_at" not in where
-    assert "ORDER BY version DESC LIMIT 1" in " ".join(where.split())
+    # At one version of the namespace's row and its shadow's, the namespace's own: ordered
+    # by version alone, either could be the answer.
+    assert "ORDER BY version DESC, namespace LIMIT 1" in " ".join(where.split())
