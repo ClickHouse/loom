@@ -127,7 +127,8 @@ class LoginBusy(LoginThrottled):
 
 
 class SignInUnavailable(Exception):
-    """A sign-in could not read or write what it needs; retry later."""
+    """A sign-in could not read or write what it needs; retry later. Its text names the
+    cause, which the warning of the handler that catches it ends in."""
 
 
 @functools.cache
