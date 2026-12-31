@@ -575,6 +575,9 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
         scope=WHOLE_NAMESPACE,
     )
+    # a shadow's history, judged by its target's label scope
+    shadow = ident.model_copy(update={"namespace": f"{NS}~derived"})
+    await M.list_history(shadow, "k1", ch=ch, scope=WHOLE_NAMESPACE)
     await M.find_related_by_entities(ident, "k1", ch=ch, scope=WHOLE_NAMESPACE)
     # the head of each key that carries an id, and the consolidation run that names a
     # deleted id as a source at its tombstone's second

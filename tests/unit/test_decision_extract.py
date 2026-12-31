@@ -3729,6 +3729,34 @@ async def test_an_attested_row_the_document_contradicts_is_tagged_not_revised(mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("step", ["contradicted", "said-again", "gone"])
+async def test_each_tag_write_carries_the_label_derived_from_its_document(
+    monkeypatch, step: str
+) -> None:
+    """Fails when a tag the run writes on one of its rows (a `source-changed` flag set on
+    an attested row the document contradicts or on a pinned row it no longer states, or
+    one cleared on a row it states again) is written with no label: the tag is drawn from
+    the document, so the revision takes the label derived from it, joined with the row's
+    by the revision path, as the run's decision.record of the row takes it."""
+    c = _candidate()
+    world = _World(monkeypatch, [c] if step != "gone" else [])
+    world.label = LabelSet((), ("k#3:default_label",), "bot", "workload")
+    removals = list(world.label.reach_removed)
+    if step == "contradicted":
+        fields = {**_same_fields(c), "reasoning": "We keep a hash set."}
+        world.record(_key(c), fields, reach_removed=removals, **_ATTESTED)
+    elif step == "said-again":
+        tags = ["decision", "source-changed"]
+        world.record(
+            _key(c), _same_fields(c), files=[HEADER], pinned=True, tags=tags, reach_removed=removals
+        )
+    else:
+        world.record("decision:gone", {"reasoning": "gone"}, pinned=True)
+    await _run()
+    assert [u._label for u in world.updates] == [world.label]
+
+
+@pytest.mark.asyncio
 async def test_an_attested_row_found_gone_is_tagged_not_deleted(monkeypatch) -> None:
     world = _World(monkeypatch, [])
     world.record("decision:gone", {"reasoning": "gone"}, **_ATTESTED)

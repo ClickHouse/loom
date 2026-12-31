@@ -2426,7 +2426,13 @@ and which pages are checked and titled. So every statement of `derived_into`, th
 reads, the pages' checks and withheld-copies reads and their titles, counts in no part of
 the request (`item_links_read.uncounted`), and a page the reader may not read changes no
 figure of the request. A check keeps what it notes only for a namespace with a page kept
-(`link_targets.readable_rows`, as [links](links.md#resolution-and-visibility) describes).
+(`link_targets.readable_rows`, as [links](links.md#resolution-and-visibility) describes),
+and only for the pages of the live edges read up to the one that proves
+`derived_into_more`, by address, or every such page when none does
+(`link_targets.notes_held`): a read takes a fixed number of keys, so pages the reader may
+not read decide how far past that page it reaches. A page the reader may not read, or a
+key whose edge is gone, leaves no recorded check, audit row or audience cut
+([links](links.md#the-end-read)).
 
 **Confirm.** `link_confirm.confirm_sources` checks that the caller reads every
 `seen_source` before any part is looked up (a grant it could not read answers 503, not

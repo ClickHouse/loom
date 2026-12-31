@@ -827,10 +827,10 @@ async def test_the_scheduled_pass_counts_the_day_candidates_under_breadth_unread
     async def served_days(org: str, ns: str, **_: Any) -> list[dict[str, Any]]:
         return [{"id": i, "days": 3} for i in ids]
 
-    async def unpinned_ids(org: str, ns: str, asked: list[str], **_: Any) -> set[str]:
-        return set(asked)
+    async def unpinned_ids(org: str, ns: str, asked: list[str], **_: Any) -> set[tuple[str, str]]:
+        return {(ns, i) for i in asked}
 
-    async def served_days_of(org: str, ns: str, asked: list[str], **_: Any) -> dict[str, int]:
+    async def served_days_of(org: str, rows: list[tuple[str, str]], **_: Any) -> dict[str, int]:
         return {}
 
     async def refused(*_: Any, **__: Any) -> Any:
@@ -2213,7 +2213,7 @@ async def test_the_pass_row_counts_the_correction_step_in_codes_only(
     from server.memory.app import curator_corrections
 
     stepped: list[tuple[str, int]] = []
-    counted = {"prepared": 1, "waiting": 3, "target_changed": 1}
+    counted = {"prepared": 1, "waiting": 3, "target_changed": 1, "report_closed": 2}
 
     async def run_step(org: str, namespace: str, began: float) -> Any:
         return curator_opinions.ModelWork()
@@ -2250,6 +2250,11 @@ async def test_the_pass_row_counts_the_correction_step_in_codes_only(
     ).model_dump()["corrections"]
     assert served == [
         {"code": "prepared", "title": "A correction was prepared", "count": 1},
+        {
+            "code": "report_closed",
+            "title": "The report is not open or matches no served fact",
+            "count": 2,
+        },
         {"code": "waiting", "title": codes.CORRECTION_TITLES["waiting"], "count": 3},
         {"code": "target_changed", "title": "target_changed", "count": 1},
     ]

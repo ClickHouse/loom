@@ -51,6 +51,8 @@ from server.core.errors import (
     DerivationPendingError,
     LabelTooWideError,
     LoomServerError,
+    MemoryMovedError,
+    NotFoundError,
     PerItemLabelOverLimitError,
     ValidationError,
 )
@@ -61,8 +63,10 @@ from server.identity.app import readers
 from server.identity.app import request_scope as request_scope_mod
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory import store as mr
+from server.memory.api.models_change_requests import ChangeRequestDecideInput
 from server.memory.api.models_crud import (
     MemoryAmendInput,
+    MemoryApplyEverywhereInput,
     MemoryDeleteInput,
     MemoryGetInput,
     MemoryGetOutput,
@@ -73,9 +77,12 @@ from server.memory.api.models_crud import (
 from server.memory.api.models_move import CarriedEdge, MemoryMoveInput
 from server.memory.api.models_temporal import MemoryHistoryInput
 from server.memory.app import amend as amend_mod
+from server.memory.app import apply_everywhere as apply_mod
 from server.memory.app import (
+    change_requests,
     conflicts,
     curation,
+    decision_extract,
     handlers,
     labels,
     ops,
@@ -90,14 +97,23 @@ from server.memory.app import (
 from server.memory.app import move as mv
 from server.memory.app import update as update_mod
 from server.memory.app.key_supersession import same_key_victims
+from server.memory.domain import change_requests as change_domain
 from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.delete_marks import move_trace, moved_from
 from server.memory.domain.entity_sentinels import NONE_SENTINEL
-from server.memory.domain.labels import SUPERSEDED_TRACE, ItemEntry, ItemEvidence, LabelSet
-from server.memory.domain.run_reads import RunReads
+from server.memory.domain.labels import (
+    SUPERSEDED_TRACE,
+    ItemEntry,
+    ItemEvidence,
+    LabelSet,
+    principal_of,
+)
+from server.memory.domain.run_reads import BeginRow, RunReads
 from server.memory.domain.upstream import Edge, SameClaims, Version, changes, rows_at
+from server.memory.store import change_requests as change_store
 from server.memory.store import (
     graph_projections,
+    history,
     key_write_lock,
     lifecycle,
     operator_edges,
@@ -106,13 +122,16 @@ from server.memory.store import (
 )
 from server.memory.store import reads as memory_reads
 from server.memory.store import webhooks as webhook_store
+from server.memory.store.history import HistoryVersion
 from server.memory.store.pg_memory import ContendedBeforeCommitError
 from server.memory.store.rows import identity_key, version_time
-from server.observability import audit, metrics, run_context
+from server.observability import audit, invocation, metrics, run_context
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import gates
+from tests.unit.claims_fake import memory_claims
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.memory_store import MemoryStore, read_both_names, wire_memory_store
 
 ORG, NS, SHADOW = "acme", "c", "c~derived"
@@ -4679,3 +4698,581 @@ async def test_a_moves_dry_run_answers_a_hidden_row_at_the_new_key_as_none(
     hidden = await mv.handle_memory_move(_move(dry_run=True))
     assert hidden == empty
     assert reads == over_none
+
+
+# --- Revisions the server writes for a caller or for itself ------------------------------
+
+# A row kept for one session, which memory.apply_everywhere makes apply everywhere.
+SCOPED = ("freeze", "scope:session", "lineage:s1")
+# Its tags once applied everywhere: the scope tag dropped, the provenance kept.
+APPLIED = ("freeze", "lineage:s1")
+# What an accept changes of its row beside its label, and what an apply everywhere changes.
+ACCEPT_CHANGES = {"value", "content_sha256", "version", "updated_at"}
+APPLY_CHANGES = {"tags", "version", "updated_at"}
+# The decision miner's label for a document of a namespace whose default label every
+# write into it drops (`labels.derive_label`), and one that names a namespace.
+MINED = LabelSet((), DECLASSIFIED, "bot", "workload")
+MINED_NAMED = LabelSet(("r1#0",), (), "bot", "workload")
+# What the decision miner's tag write changes of its row beside its label.
+TAG_CHANGES = {"tags", "version", "updated_at"}
+ACCEPT = "memory.change_request_decide"
+# A text another request writes after a revision read its row.
+LATER = "Deploys freeze on Thursday."
+
+
+async def _read_head(store: MemoryStore, memory_id: str) -> mr.MemoryRow:
+    """The live head of `memory_id`, read as a handler reads the row it revises."""
+    (name,) = {
+        r["namespace"]
+        for r in store.final().values()
+        if r["memory_id"] == memory_id and r["tombstoned_at"] is None
+    }
+    head = await mr.get_by_id(memory_id, org=ORG, namespace=name, scope=WHOLE_NAMESPACE)
+    assert head is not None
+    return head
+
+
+def _accepting(
+    monkeypatch: pytest.MonkeyPatch, *entries: str, items: tuple[ItemRef, ...] = ()
+) -> None:
+    """A person deciding on a change request in their own call over HTTP, as only a
+    person may (`change_requests._decides`), in a namespace that labels people's writes
+    (`label_person_writes`). The request names a run the person began, whose reads, of
+    rows whose labels name `entries` and of the mirrored documents `items`, the label
+    reads (`_run_read`)."""
+    auth = dataclasses.replace(MOVER, first_party=True)
+    principal = principal_of(run_reads.claims_of(auth))
+    assert principal is not None
+    family = principal.family
+
+    async def labels_people(*_a: Any, **_kw: Any) -> bool:
+        return True
+
+    async def begun(org: str, run_id: str, **_: Any) -> BeginRow:
+        return BeginRow(family, datetime.now(UTC))
+
+    async def settling(org: str, namespace: str, ids: Any, **_: Any) -> dict[str, Any]:
+        # Each id's live head under each name of the key, newest first, as a change request
+        # is decided on (`reads.settling_heads_by_ids`).
+        found: dict[str, Any] = {}
+        for memory_id in ids:
+            names = naming.key_names(namespace)
+            heads = [
+                head
+                for name in names
+                if (head := await mr.get_by_id(memory_id, org=org, namespace=name)) is not None
+            ]
+            if heads:
+                found[memory_id] = sorted(heads, key=lambda h: -int(h.version))
+        return found
+
+    _signed_in(monkeypatch, auth)
+    _run_read(monkeypatch, *entries, items=items, reader=MOVER.subject)
+    monkeypatch.setattr(invocation, "call_transport", lambda: "http")
+    monkeypatch.setattr(namespace_labels, "label_person_writes", labels_people)
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "r-m")
+    monkeypatch.setattr(run_reads, "family_of_run", begun)
+    monkeypatch.setattr(memory_reads, "settling_heads_by_ids", settling)
+
+
+async def _accepted(store: MemoryStore, memory_id: str) -> None:
+    """An accept of a change of `memory_id` that asked for `REWRITTEN`, as the accepting
+    person's revision."""
+    head = await _read_head(store, memory_id)
+    decided = SimpleNamespace(
+        org=ORG, namespace=NS, memory_id=memory_id, if_version=int(head.version)
+    )
+    change = SimpleNamespace(action="text", memory_id=memory_id)
+    await change_requests._accept(decided, change, head, json.dumps(REWRITTEN))  # type: ignore[arg-type]
+
+
+async def _applied(memory_id: str, *, undo: bool = False) -> Any:
+    """memory.apply_everywhere of `memory_id`, or its undo, by id."""
+    return await apply_mod.handle_memory_apply_everywhere(
+        MemoryApplyEverywhereInput(org=ORG, memory_id=memory_id, undo=undo)
+    )
+
+
+async def test_an_accepted_change_takes_the_label_of_what_its_run_read(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, recorded: Recorded
+) -> None:
+    """Fails when an accepted change request stores the text under its row's label alone
+    after the accepting person's run read a row whose label set names `s`: the person
+    writes the version, as memory.update_by_id's writer does, so it stores the row's label
+    with theirs joined, that label's set first, counted under the op and named on its
+    receipt, as memory.update_by_id stores the same writer's revision."""
+    _accepting(monkeypatch, READ_S)
+    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=LABELLED, tags=SCOPED)
+    (before,) = _live(store, OLD).values()
+    recorded.labels.clear()
+    receipts = _receipts(monkeypatch)
+    counted: list[tuple[str, str]] = []
+    monkeypatch.setattr(labels, "count_stored", lambda o, label: counted.append((o, label)))
+    await _accepted(store, memory_id)
+    after = _live(store, OLD)
+    assert list(after) == [SHADOW]
+    entries = sorted({*LABELLED.entries, READ_S})
+    assert {c: after[SHADOW][c] for c in LABEL_COLUMNS} == {
+        "input_namespaces": entries,
+        "label_set_id": label_scope.label_identity(entries, 0),
+        "reach_removed": before["reach_removed"],
+        "derived_from_run": "",
+    }
+    relabelled = {"input_namespaces", "label_set_id"}
+    assert _changed(before, after[SHADOW]) == ACCEPT_CHANGES | relabelled
+    (stored,) = recorded.labels
+    assert (stored.entries, stored.writer_rule) == (tuple(entries), "person")
+    assert [o for o, _ in counted] == [ACCEPT]
+    assert _receipt(receipts, ACCEPT)["writer_rule"] == "person"
+
+
+@pytest.mark.parametrize("read", ["namespace", "item"])
+async def test_an_accepted_change_of_a_target_row_is_memory_sets_write(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, recorded: Recorded, read: str
+) -> None:
+    """Fails when an accepted change request of a row stored in its target itself, by a
+    person whose run read a row whose label set names `s` or a mirrored document, stores
+    the text there, served to every reader of the target, or is refused: only a row of the
+    derived shadow carries that label, so the revision is memory.set's write, as
+    memory.update_by_id's of the same writer is: the version in the shadow under the row's
+    memory id with the person's label, the target's version deleted as memory.set
+    supersedes it (`labels.SUPERSEDED_TRACE`)."""
+    if read == "namespace":
+        _accepting(monkeypatch, READ_S)
+    else:
+        _accepting(monkeypatch, items=(ITEM,))
+    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=None, tags=SCOPED)
+    recorded.labels.clear()
+    await _accepted(store, memory_id)
+    (stored,) = recorded.labels
+    if read == "namespace":
+        assert (stored.entries, stored.items) == ((READ_S,), ())
+    else:
+        assert (stored.entries, stored.items) == ((), (ITEM,))
+    heads = _key_heads(store)
+    retired, row = heads[NS], heads[SHADOW]
+    assert (retired["tombstoned_at"] is not None, retired["source_trace"]) == (
+        True,
+        labels.SUPERSEDED_TRACE,
+    )
+    assert (row["memory_id"], row["label_set_id"], row["tombstoned_at"]) == (
+        memory_id,
+        stored.label_set_id,
+        None,
+    )
+    assert (row["value"], row["tags"]) == (json.dumps(REWRITTEN), list(SCOPED))
+
+
+def _rewritten(head: dict[str, Any]) -> dict[str, Any]:
+    """Another request's revision of `head`'s text."""
+    return {**head, "version": int(head["version"]) + 1, "value": json.dumps(LATER)}
+
+
+def _retagged(head: dict[str, Any]) -> dict[str, Any]:
+    """Another request's tags-only revision of `head`: the same text, so the same hash."""
+    return {**head, "version": int(head["version"]) + 1, "tags": ["team:ops"]}
+
+
+@pytest.mark.parametrize("landed", [_rewritten, _retagged, _pinned], ids=["text", "tags", "pin"])
+async def test_an_accepted_change_that_memory_set_writes_holds_to_the_version_it_read(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, landed: Any
+) -> None:
+    """Fails when an accepted change request that memory.set writes into the shadow is
+    stored over a version that landed after the person read the row: a new text, or a
+    tags-only revision or a pin, which keep the text's hash. The accept is decided on the
+    version it read (`MemorySetInput._revises`), so memory.set, which takes the key's lock
+    afresh, refuses it, and the accept answers 409 `MEMORY_MOVED` with the memory as it is
+    now, which is kept, and nothing written to the shadow."""
+    _accepting(monkeypatch, READ_S)
+    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=None, tags=SCOPED)
+    (head,) = _live(store, OLD).values()
+    moved = landed(head)
+    _between_reads(monkeypatch, store, moved)
+    before = list(store.versions)
+    with pytest.raises(MemoryMovedError) as refused:
+        await _accepted(store, memory_id)
+    current = refused.value.to_detail()["current"]
+    assert current["version"] == int(moved["version"])
+    assert (store.versions, _live(store, OLD)) == ([*before, moved], {NS: moved})
+
+
+async def test_an_accepted_change_whose_run_cannot_be_read_is_refused_pending(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an accepted change request whose person's run record cannot be read
+    stores the text under its row's label, though the run may have read rows the row's
+    readers may not: it is refused 503 `derivation_pending`, as memory.update_by_id is,
+    with nothing stored."""
+    _accepting(monkeypatch)
+    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=LABELLED, tags=SCOPED)
+    _runs_unread(monkeypatch)
+    before = list(store.versions)
+    with pytest.raises(DerivationPendingError):
+        await _accepted(store, memory_id)
+    assert store.versions == before
+
+
+# The change a request asks of key `OLD`, by its fingerprint.
+ASKED = "f" * 64
+
+
+def _asked(monkeypatch: pytest.MonkeyPatch, memory_id: str) -> tuple[list[str], list[str]]:
+    """A change of `memory_id` to `REWRITTEN` an agent asked for, which waits until a
+    decision on it is stored. The states of the decisions stored and the audit events
+    emitted."""
+    decided: list[str] = []
+    events: list[str] = []
+    change = change_domain.Group(
+        memory_id=memory_id, memory_key=OLD, fingerprint=ASKED, action="text",
+        value_sha256="", base_version=1, base_sha256="", agent="a", user_id="-",
+        session_id="-", asked_by="", asked_agent="bot", asked=1, agents=1,
+        last_asked=datetime(2021, 5, 2), last_version=1,
+    )  # fmt: skip
+
+    async def ready(_migration: int) -> None:
+        return None
+
+    async def waiting(*_a: Any, **_kw: Any) -> Any:
+        return ([] if decided else [change]), {}
+
+    async def texts(*_a: Any, **_kw: Any) -> dict[Any, Any]:
+        return {(memory_id, ASKED): (json.dumps(REWRITTEN), "")}
+
+    async def put(rows: list[dict[str, Any]]) -> None:
+        decided.extend(r["state"] for r in rows)
+
+    async def emit(event_type: str, **_: Any) -> str:
+        events.append(event_type)
+        return ""
+
+    monkeypatch.setattr(change_requests, "require_fleet_cached", ready)
+    monkeypatch.setattr(change_requests, "_open_changes", waiting)
+    monkeypatch.setattr(change_store, "texts", texts)
+    monkeypatch.setattr(change_store, "put", put)
+    monkeypatch.setattr(audit, "emit", emit)
+    return decided, events
+
+
+async def test_an_accept_of_a_decision_its_label_would_store_apart_leaves_the_change_waiting(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, recorded: Recorded
+) -> None:
+    """Fails when an accepted change request of a decision stored in its target itself, by
+    a person whose run read a row whose label set names `s`, is stored, there or apart, or
+    settles the change: a decision's record is kept only beside a row of its namespace,
+    so the accept is refused as the person's memory.update_by_id of the text is, 422
+    `label_too_wide` with limit 0 and cause `record`, with no version, label set, decision
+    or audit event stored, and the change still waits, as a reject of it after shows."""
+    _accepting(monkeypatch, READ_S)
+    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=None, memory_type="decision")
+    head = await _read_head(store, memory_id)
+    decided, events = _asked(monkeypatch, memory_id)
+    before = list(store.versions)
+    recorded.labels.clear()
+    decision = ChangeRequestDecideInput(
+        org=ORG,
+        namespace=NS,
+        memory_id=memory_id,
+        fingerprint=ASKED,
+        decision="accept",
+        if_version=int(head.version),
+    )
+    with pytest.raises(LabelTooWideError) as refused:
+        await change_requests.decide(decision)
+    detail = refused.value.to_detail()
+    assert refused.value.status_code == 422
+    assert (detail["reason"], detail["cause"], detail["limit"], detail["namespaces"]) == (
+        "label_too_wide",
+        "record",
+        0,
+        ["s"],
+    )
+    assert refused.value.message == write.REVISION_KIND_LABEL_TEXT.format(names="s")
+    assert (store.versions, recorded.labels) == (before, [])
+    assert (decided, events) == ([], [])
+    # The change still waits: a reject of it is decided and recorded.
+    claims = memory_claims(monkeypatch)
+    said = await change_requests.decide(decision.model_copy(update={"decision": "reject"}))
+    assert (said.decided, said.state) == (True, "rejected")
+    assert (decided, events) == (["rejected"], ["memory.change_request"])
+    assert store.versions == before and not claims.held
+
+
+async def test_an_accept_memory_set_refuses_over_the_version_read_is_passed_on_waiting(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an accepted change request that memory.set writes into the shadow, which
+    memory.set refuses 503 while the memory is still the version the person read (a commit
+    contended, not a change since), is answered `MEMORY_MOVED` or not found, though the
+    memory did not move, or settles the change: the 503 is passed on, for a resend to read
+    again, with nothing stored, and the change still waits, as a reject of it after shows."""
+    _accepting(monkeypatch, READ_S)
+    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=None, tags=SCOPED)
+    head = await _read_head(store, memory_id)
+    decided, events = _asked(monkeypatch, memory_id)
+
+    async def contended(body: MemorySetInput, **_: Any) -> Any:
+        raise ContendedBeforeCommitError(f"{body.memory_key!r} changed while it was revised")
+
+    monkeypatch.setattr(update_mod, "handle_memory_set", contended)
+    before = list(store.versions)
+    decision = ChangeRequestDecideInput(
+        org=ORG,
+        namespace=NS,
+        memory_id=memory_id,
+        fingerprint=ASKED,
+        decision="accept",
+        if_version=int(head.version),
+    )
+    with pytest.raises(LoomServerError) as refused:
+        await change_requests.decide(decision)
+    _refused_contended(refused)
+    assert (store.versions, decided, events) == (before, [], [])
+    claims = memory_claims(monkeypatch)
+    said = await change_requests.decide(decision.model_copy(update={"decision": "reject"}))
+    assert (said.decided, said.state) == (True, "rejected")
+    assert (decided, events) == (["rejected"], ["memory.change_request"])
+    assert store.versions == before and not claims.held
+
+
+async def test_an_accept_whose_memory_was_deleted_since_the_read_answers_not_found(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an accepted change request that memory.set writes into the shadow, whose
+    memory another request deleted after the person read it, answers 503 or `MEMORY_MOVED`
+    with no memory to show, or stores the text: memory.set refuses it 503 over the deleted
+    version, which the accept answers as a memory no longer there, not found, with nothing
+    stored."""
+    _accepting(monkeypatch, READ_S)
+    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=None, tags=SCOPED)
+    (head,) = _live(store, OLD).values()
+    deleted = {
+        **head,
+        "version": int(head["version"]) + 1,
+        "tombstoned_at": datetime.now(UTC).replace(tzinfo=None),
+    }
+    _between_reads(monkeypatch, store, deleted)
+    before = list(store.versions)
+    with pytest.raises(NotFoundError):
+        await _accepted(store, memory_id)
+    assert (store.versions, _live(store, OLD)) == ([*before, deleted], {})
+
+
+def _runs_unread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No run record of the request can be read."""
+
+    async def unread(*_a: Any, **_kw: Any) -> RunReads:
+        raise run_reads.RunReadsUnavailable("the run's record could not be read")
+
+    monkeypatch.setattr(run_reads, "label_reads", unread)
+    monkeypatch.setattr(run_reads, "marked_reads", unread)
+
+
+@pytest.mark.parametrize("run", ["read-s", "unread"])
+@pytest.mark.parametrize("label", [LABELLED, None], ids=["shadow", "target"])
+async def test_apply_everywhere_keeps_its_rows_label_whatever_its_run_read(
+    store: MemoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+    recorded: Recorded,
+    label: LabelSet | None,
+    run: str,
+) -> None:
+    """Fails when memory.apply_everywhere labels its version with what the applier's run
+    read, or reads that run at all: it adds no text of its own, as memory.lock adds none,
+    so the version keeps the row's label where the row is stored, after a run that read a
+    row whose label set names `s` and when no run record can be read, and nothing is
+    counted or recorded for a label."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch, READ_S)
+    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=label, tags=SCOPED)
+    (where,) = _live(store, OLD)
+    before = _live(store, OLD)[where]
+    if run == "unread":
+        _runs_unread(monkeypatch)
+    recorded.labels.clear()
+    counted: list[str] = []
+    monkeypatch.setattr(labels, "count_stored", lambda o, _label: counted.append(o))
+    out = await _applied(memory_id)
+    assert (out.applied, out.scope_after) == (True, "everywhere")
+    after = _live(store, OLD)
+    assert list(after) == [where]
+    assert _changed(before, after[where]) == APPLY_CHANGES
+    assert after[where]["tags"] == list(APPLIED)
+    assert (recorded.labels, counted) == ([], [])
+
+
+async def test_apply_everywhere_of_a_target_row_and_its_undo_stay_in_the_target(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when memory.apply_everywhere of a row stored in its target itself, by a bot
+    whose run read a row whose label set names `s`, moves the memory into the derived
+    shadow, where the namespace's other readers lose it and the undo cannot give it back:
+    the version and the undo's both stay in the target, under the row's label, and the
+    undo writes the scope tags back."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch, READ_S)
+
+    async def list_history(
+        identity: mr.Identity, memory_key: str, *, scope: Any, limit: int = 100, **_: Any
+    ) -> list[HistoryVersion]:
+        # The key's versions under the identity: here a target's own rows, which every
+        # reader of the target reads.
+        rows = [
+            r
+            for r in store.versions
+            if r["memory_key"] == memory_key and r["namespace"] == identity.namespace
+        ]
+        newest = sorted(rows, key=lambda r: -int(r["version"]))[:limit]
+        return [HistoryVersion.from_row(r) for r in newest]
+
+    monkeypatch.setattr(mr, "list_history", list_history)
+    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=None, tags=SCOPED)
+    (before,) = _live(store, OLD).values()
+    assert (await _applied(memory_id)).applied is True
+    applied = _live(store, OLD)
+    assert list(applied) == [NS] and applied[NS]["tags"] == list(APPLIED)
+    out = await _applied(memory_id, undo=True)
+    assert (out.applied, out.reason, out.scope_after) == (True, "", "session")
+    undone = _live(store, OLD)
+    assert list(undone) == [NS] and undone[NS]["tags"] == list(SCOPED)
+    labelled = {c: undone[NS][c] for c in LABEL_COLUMNS}
+    assert labelled == {c: before[c] for c in LABEL_COLUMNS}
+
+
+async def _tagged(store: MemoryStore, memory_id: str, label: LabelSet | None) -> str:
+    """The decision miner's tag write of `memory_id`, flagged `source-changed`, from a
+    document it derived `label` for."""
+    head = await _read_head(store, memory_id)
+    tags = [*head.tags, "source-changed"]
+    return await decision_extract._set_tags(head, tags, label=label)
+
+
+@pytest.mark.parametrize("asking", [None, BOT], ids=["no-request", "bot-request"])
+async def test_the_miners_tag_write_stores_its_documents_removal_with_its_rows_label(
+    store: MemoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+    recorded: Recorded,
+    asking: AuthInfo | None,
+) -> None:
+    """Fails when the decision miner's tag write of a decision that lacks the removal of
+    the document it mines keeps the decision's label alone, served to readers the
+    document's label leaves out, though the flag is drawn from that document; or when it
+    takes a label from the reads of a request it runs in. The write stores the removal
+    joined with the row's label, in place, its label's set first, as the miner's own
+    decision.record of the row stores it."""
+    if asking is not None:
+        _signed_in(monkeypatch, asking)
+        _run_read(monkeypatch, READ_S)
+    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=None, memory_type="decision")
+    (before,) = _live(store, OLD).values()
+    recorded.labels.clear()
+    assert await _tagged(store, memory_id, MINED) == ""
+    after = _live(store, OLD)
+    assert list(after) == [NS]
+    (stored,) = recorded.labels
+    assert (stored.entries, stored.reach_removed) == ((), DECLASSIFIED)
+    assert {c: after[NS][c] for c in LABEL_COLUMNS} == labels.label_columns(stored)
+    assert _changed(before, after[NS]) == TAG_CHANGES | {"reach_removed"}
+
+
+@pytest.mark.parametrize("mined", [None, MINED], ids=["drops-nothing", "carried"])
+async def test_the_miners_tag_write_never_widens_its_rows_readers(
+    store: MemoryStore, recorded: Recorded, mined: LabelSet | None
+) -> None:
+    """Fails when the decision miner's tag write of a decision whose label drops what its
+    document drops stores another label than the row's, where the document's label drops
+    nothing or drops what the row drops already: a write the server makes for no request
+    leaves the row's readers as they are, unless its own label narrows them."""
+    memory_id = await _set(
+        "Deploys freeze on Friday.", key=OLD, label=MINED, memory_type="decision"
+    )
+    (before,) = _live(store, OLD).values()
+    assert {c: before[c] for c in LABEL_COLUMNS} == labels.label_columns(MINED)
+    recorded.labels.clear()
+    assert await _tagged(store, memory_id, mined) == ""
+    after = _live(store, OLD)
+    assert list(after) == [NS]
+    assert _changed(before, after[NS]) == TAG_CHANGES
+    assert recorded.labels == []
+
+
+async def test_the_miners_tag_write_its_row_cannot_carry_is_refused(
+    store: MemoryStore, recorded: Recorded
+) -> None:
+    """Fails when the decision miner's tag write, from a document whose label names a
+    namespace, stores the flag over a decision of the target itself, served to every
+    reader of the target: a decision's record is kept only beside a row of its
+    namespace, so the write is refused in a kind row's words, with nothing stored."""
+    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=None, memory_type="decision")
+    before = list(store.versions)
+    recorded.labels.clear()
+    with pytest.raises(LabelTooWideError) as refused:
+        await _tagged(store, memory_id, MINED_NAMED)
+    assert refused.value.to_detail()["cause"] == "record"
+    assert (store.versions, recorded.labels) == (before, [])
+
+
+needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+
+
+def _history_row(
+    namespace: str, memory_id: str, version: int, tags: tuple[str, ...], label: Any
+) -> str:
+    """One version of key `OLD` of agent `a` under `namespace`, as loom.memory_versions holds
+    it, with `label`'s columns (none for an unlabelled row)."""
+    entries = list(label.entries) if label is not None else []
+    set_id = label.label_set_id if label is not None else 0
+    return (
+        f"('{ORG}', '{namespace}', 'a', '-', '-', '{OLD}', 'semantic', 'v{version}', {version},"
+        f" '{memory_id}', {list(tags)}, '', {entries}, {set_id}, [], '{version:064d}')"
+    )
+
+
+@needs_clickhouse
+async def test_a_shadows_history_lists_only_the_versions_its_targets_scope_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `list_history` of a key of the derived shadow judges its versions by the
+    shadow's own name, whose scope holds none of its label sets and admits every version:
+    a version under a set the request does not read is listed, and an undo of
+    memory.apply_everywhere could write back its tags. The versions are judged by the
+    target's scope, as a read of the target judges its shadow's rows: the shadow's
+    versions the request reads, its own kept one included, are listed, and the target's
+    own rows of the key are not. A read of the target lists its rows and the shadow's
+    readable ones, as before."""
+    asked: list[tuple[str, ...] | None] = []
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        # The loader reads no label set for a reserved name, such as a shadow's.
+        asked.append(targets)
+        if targets is not None and any(naming.is_reserved_name(t) for t in targets):
+            return label_scope.LabelScope(targets=targets)
+        shadows = {SHADOW: tuple(SETS)}
+        return label_scope.LabelScope(targets=targets, shadows=shadows, kept={SHADOW: KEPT_SETS})
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    shadow_id, target_id = (
+        "00000000-0000-0000-0000-0000000000a1",
+        "00000000-0000-0000-0000-0000000000b2",
+    )
+    versions = ", ".join(
+        (
+            _history_row(SHADOW, shadow_id, 1, SCOPED, HIDDEN),
+            _history_row(SHADOW, shadow_id, 2, SCOPED, KEPT),
+            _history_row(SHADOW, shadow_id, 3, APPLIED, LABELLED),
+            _history_row(NS, target_id, 4, SCOPED, None),
+        )
+    )
+    ch = LocalCH(
+        ddl("memory"),
+        ddl("memory_versions"),
+        "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id,"
+        " memory_key, memory_type, value, version, memory_id, tags, source_class,"
+        f" input_namespaces, label_set_id, reach_removed, content_sha256) VALUES {versions}",
+    )
+    identity = mr.Identity(org=ORG, namespace=SHADOW, agent="a")
+    listed = await history.list_history(identity, OLD, scope=WHOLE_NAMESPACE, ch=ch)
+    assert [(v.namespace, v.version) for v in listed] == [(SHADOW, 3), (SHADOW, 2)]
+    assert asked == [(NS,)]
+    of_target = identity.model_copy(update={"namespace": NS})
+    listed = await history.list_history(of_target, OLD, scope=WHOLE_NAMESPACE, ch=ch)
+    assert [(v.namespace, v.version) for v in listed] == [(NS, 4), (SHADOW, 3), (SHADOW, 2)]

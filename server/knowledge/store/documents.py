@@ -424,7 +424,13 @@ async def get_many_by_uris(
     With `own_write` the read sees the caller's own acknowledged write on any replica
     (`_first_read`), and under the Postgres authority reads again, with sequential
     consistency, every source with no head and every row newer than its head
-    (`_unanswered`)."""
+    (`_unanswered`).
+
+    Inside a request those reads past the heads and ClickHouse's first statement (the
+    purge records, the text, a read with sequential consistency) run uncounted whatever
+    the head is (`_newest`): the read takes a head under every label and its caller judges
+    it after, so the statements a head in its state takes tell nothing of one the caller
+    is not served."""
     newest = await _newest(org, namespace, source_uris, include_superseded, ch, own_write=own_write)
     return [
         _hydrate(r) for r in newest.values() if include_superseded or r.get("superseded_at") is None
@@ -753,8 +759,8 @@ async def label_split(
     rows it keeps (`audit_label.note`): a row the condition keeps for this reader may carry
     a label another reader of the namespace does not read. `own_write` is as in
     `get_many_by_uris`. The shadow's rows are read uncounted in a request (`_newest`), the
-    target's counted, and the request's store figures are held back by the target's scope
-    first (`judged_scope`)."""
+    target's counted but for its confirm reads (`_confirm`), and the request's store
+    figures are held back by the target's scope first (`judged_scope`)."""
     scope = await judged_scope(org, namespace)
     if not source_uris:
         return {}, set()
@@ -997,15 +1003,19 @@ async def _newest(
     columns: tuple[str, ...] = (),
     own_write: bool = False,
 ) -> dict[str, dict[str, Any]]:
-    """Each source's newest row as `get_many_by_uris` finds it (`_newest_rows`). Inside a
-    request a derived shadow's is read uncounted (`ch.uncounted_in_request`): in no `ch` or
-    `pg` part of `Server-Timing`, the request's ledger row or its write trace, its
-    statements under the op in `log_comment`. Its rows are read under every label
-    and judged after the read, and what the read costs depends on what the shadow holds at
-    the addresses (the bytes of the first statement, and under the Postgres authority the
-    statements a head owed, unbacked or headless takes), so a row the caller's labels hide
-    there must add nothing to the request's counted work. A row the caller is served there
-    adds nothing either. A worker pass reads for no caller, and counts the read."""
+    """Each source's newest row as `get_many_by_uris` finds it (`_newest_rows`). Its rows
+    are read under every label and judged after the read, and what the read costs depends
+    on what the name holds at the addresses: the bytes of the first statement, and under
+    the Postgres authority the statements a head owed, unbacked or headless takes
+    (`_confirm`). Inside a request those statements run uncounted under either name
+    (`ch.uncounted_in_request`): in no `ch` or `pg` part of `Server-Timing`, the request's
+    ledger row or its write trace, its statements under the op in `log_comment`. A
+    target's read counts its head read and its first statement alone, whatever the
+    address holds, and its caller holds back the bytes that statement reads where a row it
+    is not served may be there (`request_work.withhold_store_parts_in`). A derived shadow's
+    read counts nothing, so a row the caller's labels hide there adds nothing to the
+    request's counted work. A row the caller is served adds nothing either. A worker pass
+    reads for no caller, and counts the read."""
     with uncounted_in_request(is_shadow(namespace)):
         return await _newest_rows(
             org, namespace, source_uris, include_superseded, ch, columns, own_write
@@ -1027,7 +1037,8 @@ async def _newest_rows(
     where an own-write read reads its source again, `_unanswered`) that a `purged`
     privacy removal record matches (`_of_purged_documents`) is confirmed with sequential
     consistency and, while ClickHouse holds no row of its address, is not served. No read
-    deletes a head."""
+    deletes a head. Inside a request every statement past the head read and the first
+    statement runs uncounted (`_confirm`)."""
     from server.core import pg
 
     if not source_uris:
@@ -1044,6 +1055,38 @@ async def _newest_rows(
     with _first_read(own_write, postgres=True):
         rows = await _read(org, namespace, source_uris, True, ch, columns)
     newest = {r["source_uri"]: r for r in rows}
+    # Past these two statements every one confirms a head or a row in its state, which a
+    # head the caller is not served takes as a served one does: none counts in a request.
+    with uncounted_in_request():
+        await _confirm(org, namespace, heads, newest, own_write, texts, ch, columns)
+    for uri, head in heads.items():
+        # At one version ClickHouse's copy answers: it differs only by a stamp made in
+        # place (an older build's erasure tombstone, an erased original), and by a name
+        # a user erasure replaced, which the head answers (`_erased_names`).
+        if uri not in newest or int(newest[uri]["version"]) < int(head.row["version"]):
+            newest[uri] = head.row
+        elif int(newest[uri]["version"]) == int(head.row["version"]):
+            newest[uri] = _erased_names(newest[uri], head.row)
+    return newest
+
+
+async def _confirm(
+    org: str,
+    namespace: str,
+    heads: dict[str, Any],
+    newest: dict[str, dict[str, Any]],
+    own_write: bool,
+    texts: list[str],
+    ch: _CHClient | None,
+    columns: tuple[str, ...],
+) -> None:
+    """`_newest_rows`'s statements past its head read and its first read of ClickHouse,
+    sent only for a head or a row in its state: the `purged` privacy removal records at
+    the address of a head still owed (`_of_purged_documents`), a read with sequential
+    consistency of a head that owes nothing above ClickHouse's row, of one such a record
+    matches and of a row an own-write read reads again (`_unanswered`), and the text of a
+    head newer than ClickHouse's row (`_head_texts`). `heads` loses each head left out,
+    and `newest` takes each row the confirming read found, or loses its source."""
     # A head that owes nothing is published: a replica showing nothing at its version is
     # behind, or ClickHouse holds no row of that version (one restored to an earlier
     # point, or erased by a build that keeps no heads, which leaves older writers' rows).
@@ -1100,15 +1143,6 @@ async def _newest_rows(
                 newest.pop(uri, None)
     if texts:
         await _head_texts(org, namespace, heads, newest, texts, ch, columns)
-    for uri, head in heads.items():
-        # At one version ClickHouse's copy answers: it differs only by a stamp made in
-        # place (an older build's erasure tombstone, an erased original), and by a name
-        # a user erasure replaced, which the head answers (`_erased_names`).
-        if uri not in newest or int(newest[uri]["version"]) < int(head.row["version"]):
-            newest[uri] = head.row
-        elif int(newest[uri]["version"]) == int(head.row["version"]):
-            newest[uri] = _erased_names(newest[uri], head.row)
-    return newest
 
 
 async def _head_texts(
@@ -2081,8 +2115,10 @@ async def document_heads(
     ClickHouse row answers, as in `revision_heads`, so a commit ClickHouse does not
     have yet counts, and Postgres reads the row of such a head alone. A head is not
     confirmed against ClickHouse here: one that owes nothing answers though ClickHouse
-    holds no row at its version. `own_write` is as in `get_many_by_uris`. Inside a request
-    a derived shadow's are read uncounted, as `_newest` reads them."""
+    holds no row at its version. `own_write` is as in `get_many_by_uris`, and the read
+    again of the live sources no head backs (`_headless`) runs uncounted inside a request
+    under either name, as `_newest`'s confirm reads do. Inside a request a derived
+    shadow's are read uncounted, as `_newest` reads them."""
     from server.core import pg
 
     if not source_uris:
@@ -2114,7 +2150,7 @@ async def document_heads(
             live = (u for u, head in newest.items() if not head.deleted)
             headless = _headless(own_write, live, heads)
             if headless:
-                with sequential_reads():
+                with uncounted_in_request(), sequential_reads():
                     confirmed = await _head_rows(ch, org, namespace, headless, True)
                 _adopt(newest, headless, confirmed)
     return {uri: head for uri, head in newest.items() if deleted or not head.deleted}

@@ -800,6 +800,7 @@ async def _pin(org: str, ns: str, limit: int) -> _Section:
             ns,
             window_days=codes.PIN_WINDOW_DAYS,
             min_days=codes.PIN_MIN_DAYS,
+            statuses=SERVED_STATUSES,
             limit=cap + 1,
         ),
         _broad_keys(org, ns, cap),
@@ -809,13 +810,14 @@ async def _pin(org: str, ns: str, limit: int) -> _Section:
     counted = None if broad is None else await _counted_rows(org, ns, broad, cap)
     days = {str(s["id"]): int(s["days"]) for s in served}
     by_row = counted or {}
-    wide = [i for i, (readers, _, _) in by_row.items() if readers >= codes.PIN_MIN_READERS]
-    candidates = await store.unpinned_ids(org, ns, sorted({*days, *wide}), statuses=SERVED_STATUSES)
+    wide = {i for i, (readers, _, _) in by_row.items() if readers >= codes.PIN_MIN_READERS}
+    # The served-days read returns candidates alone: live, not pinned, with a served status.
+    # The others are read by the name each is stored in, where its served days are too.
+    others = await store.unpinned_ids(org, ns, sorted(wide - set(days)), statuses=SERVED_STATUSES)
+    candidates = set(days) | {i for _name, i in others}
     # A fact that qualifies by its readers alone was served on fewer days than the day
     # rule reads, or on none the log holds.
-    days |= await store.served_days_of(
-        org, ns, sorted(candidates - set(days)), window_days=codes.PIN_WINDOW_DAYS
-    )
+    days |= await store.served_days_of(org, sorted(others), window_days=codes.PIN_WINDOW_DAYS)
     listed = []
     for i in candidates:
         readers, sessions, at_key = by_row.get(i, (None, None, None))
@@ -946,17 +948,22 @@ async def _primer(org: str, ns: str, pins: list[_Pin] | None) -> CuratorPrimer:
 async def _unpin(org: str, ns: str, pins: list[_Pin] | None, limit: int) -> _Section:
     """The pins with no `used` label in the window, in key order, then, while the pins
     left are over their startup budget, the least used of those first. Where no fact of
-    the namespace has a `used` label, a pin without one is not known to be unused, so
-    the section lists nothing and says why."""
+    the namespace the caller reads has a `used` label, a pin without one is not known to
+    be unused, so the section lists nothing and says why. A label on a pin answers that
+    already, so the namespace is probed only when no pin has one."""
     if pins is None:
         return _Section(unavailable=codes.TOO_LARGE)
     if not pins:
         return _Section()
-    if not await store.usage_labelled(org, ns):
-        return _Section(unavailable=codes.NO_USAGE_LABELS)
     used = await store.used_since(
-        org, ns, [p.memory_id for p in pins], days=codes.UNPIN_UNUSED_DAYS
+        org, [(p.stored_namespace, p.memory_id) for p in pins], days=codes.UNPIN_UNUSED_DAYS
     )
+    if not used and not await store.usage_labelled(org, ns):
+        return _Section(unavailable=codes.NO_USAGE_LABELS)
+    # Each pin counts the labels recorded under its own name and spends its own tokens: a
+    # person can hold two pins of one id, the shared row's and their kept version, so each
+    # is lifted with its own count.
+    uses = [(p, used.get((p.stored_namespace, p.memory_id), 0)) for p in pins]
     listed = [
         _Listed(
             p.memory_id,
@@ -965,20 +972,20 @@ async def _unpin(org: str, ns: str, pins: list[_Pin] | None, limit: int) -> _Sec
             at_key=p.at_key,
             stored_namespace=p.stored_namespace,
         )
-        for p in pins
-        if p.memory_id not in used
+        for p, n in uses
+        if not n
     ]
-    kept = [(p, p.tokens, used[p.memory_id]) for p in pins if p.memory_id in used]
+    kept = [((p, n), p.tokens, n) for p, n in uses if n]
     listed += [
         _Listed(
             p.memory_id,
             codes.OVER_BUDGET_PIN,
-            count=used[p.memory_id],
+            count=n,
             version=p.version,
             at_key=p.at_key,
             stored_namespace=p.stored_namespace,
         )
-        for p in codes.over_budget(kept)
+        for p, n in codes.over_budget(kept)
     ]
     return _Section(tuple(listed[:limit]))
 
