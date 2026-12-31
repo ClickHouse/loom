@@ -174,7 +174,7 @@ def publish_spending(path, summary):
 
 def check_spend_cap(meter, output, cap):
     """Before each live attempt and blind judgment: stop when the spend so far plus one more
-    at the high figure could pass the cap. A finished attempt or pair whose cost is
+    at the high figure could pass the cap. A finished attempt or judgment whose cost is
     unknown counts at the high figure."""
     summary = spending_summary(meter, output)
     gateway, solver = summary["metered_setup_and_loom"], summary["native_solver"]

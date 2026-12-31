@@ -62,7 +62,7 @@ status 3 and does not resume: `resume` refuses its unfinished live phase. The
 corrections study stops between attempts with its own repeat rule.
 
 A primary run writes its totals to `spending-summary.json` in the output directory
-before any provider request, at the start of the live job and after each attempt and
+before any paid request, at the start of the live job and after each attempt and
 judgment. The launching user can read that file, while the study folder beside it
 stays the controller's alone, so an operator can watch the spend during the run.
 
