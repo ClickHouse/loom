@@ -110,12 +110,31 @@ def _asks_for_callers(question: str, name: str) -> bool:
         re.IGNORECASE,
     ):
         return True
-    # "Which functions call f()" needs the caller. "I call f()" describes an input.
+    return asks_for_named_callers(question, name)
+
+
+def asks_for_named_callers(question: str, name: str) -> bool:
+    """Distinguish a request for call sites from setup like "I call f()"."""
+    if re.search(
+        r"\b(?:who|callers|callees?|call ?(?:sites?|paths?|chains?)|usages|references|"
+        r"(?:caller|usage) of)\b",
+        question,
+        re.IGNORECASE,
+    ):
+        return True
+    # "When is f called?" asks for the caller. "When is the callback
+    # called?" can ask about the behavior of f itself.
+    target = re.escape(name)
     return bool(
         re.search(
-            r"(?<!\bi )(?<!\bwe )\b(?:call|uses?)\s+['`\"]?(?:\w+(?:\.|::|->))*"
-            + re.escape(name)
-            + r"\b",
+            r"(?<!\bi )(?<!\bwe )\b(?:calls?|uses?|invokes?|references?)\s+['`\"]?"
+            r"(?:\w+(?:\.|::|->))*" + target + r"\b",
+            question,
+            re.IGNORECASE,
+        )
+        or re.search(
+            r"\b" + target + r"\b(?:\([^()]*\))?['`\"]?\s+"
+            r"(?:(?:is|was|gets)\s+)?(?:called|used|invoked|referenced)\b",
             question,
             re.IGNORECASE,
         )
@@ -201,7 +220,9 @@ _RECEIVERLESS_CALL = re.compile(r"(?<!\w)\.\s*([A-Za-z_]\w*)\s*\(")
 def named_targets(
     question: str, symbols: list[str], *, require_all_within: int | None = None
 ) -> dict[str, set[str]]:
-    """Prefer the longest written scope on this page. An empty set allows re-exports."""
+    """Prefer the longest written scope. Search requires the entire written owner,
+    while an answer can consider re-exports when the owner does not match.
+    """
     limit = _MAX_CONTEXT_UNITS if require_all_within is None else require_all_within + 1
     parts, pasted = spelled_names(question, limit)
     # A partial list cannot tell whether the question names just one result.
@@ -216,6 +237,8 @@ def named_targets(
             continue
         sizes = {symbol: _suffix_length(path, symbol) for symbol in symbols}
         best = max(sizes.values(), default=0)
+        if require_all_within is not None and 0 < best < len(path):
+            return {}
         if best > 1:
             names.update(name for name, size in sizes.items() if size == best)
     # A leading dot in a method example has no written receiver.
@@ -350,7 +373,7 @@ def _field_calls(method: CodeUnit, member: tuple[str, ...]) -> set[str] | None:
     first, _, params = lines[0].strip().partition("(")
     if first.split()[-1:] == [_leaf(method)] and ")" in params and params.endswith("{"):
         lines[0] = params + "\n"
-    return _called_names("".join(lines))
+    return called_names("".join(lines))
 
 
 def _method_for_field(
@@ -387,7 +410,8 @@ def _method_for_field(
     return None
 
 
-def _called_names(text: str) -> set[str]:
+def called_names(text: str) -> set[str]:
+    """Names in call position. The spelling alone cannot establish a call edge."""
     # A method can delegate to a namesake. Skip only an explicit declaration.
     return {
         name
@@ -509,7 +533,7 @@ def related_pair(
         if len(matches) != 1:
             return []
     # Either function can delegate the requested behavior to a visible helper.
-    called = _called_names(head.body) | _called_names(other.body)
+    called = called_names(head.body) | called_names(other.body)
     if any(
         u.body and u.unit_id not in (head.unit_id, other.unit_id) and _leaf(u) in called
         for u in page

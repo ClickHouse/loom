@@ -6,7 +6,7 @@ import re
 from io import StringIO
 from typing import Any
 
-from server.code.app.answer_excerpts import named_targets
+from server.code.app.answer_excerpts import asks_for_named_callers, called_names, named_targets
 from server.code.app.search.priors import asks_for_implementation
 from server.code.domain.anchor import bare_name
 from server.code.domain.definition_header import PYTHON_SUFFIXES, python_definition_header
@@ -145,6 +145,11 @@ def _named_function(rows: list[dict[str, Any]], query: str) -> int | None:
     ]
     if len(matches) != 1 or rows[matches[0]].get("kind") != "function":
         return None
+    name = bare_name(symbols[matches[0]])
+    # "My client calls f. What will it return?" describes the inputs.
+    requests = [s for s in re.split(r"(?<=[.?!])\s+", query.strip()) if s.endswith("?")]
+    if any(asks_for_named_callers(s, name) for s in requests or [query]):
+        return None
     return matches[0]
 
 
@@ -191,9 +196,7 @@ def _statement_window(
     lines = [line.rstrip("\r\n") for line in physical]
     hits = _hits(lines, words)
     kept = {
-        i: lines[i] if len(lines[i]) <= PLACE_LINE_CHARS else lines[i].strip()[:PLACE_LINE_CHARS]
-        for _, i, _ in hits[:PLACE_MATCHING_LINES]
-        if i >= prefix
+        i: lines[i][:PLACE_LINE_CHARS] for _, i, _ in hits[:PLACE_MATCHING_LINES] if i >= prefix
     }
     centers = [
         i
@@ -238,6 +241,7 @@ def _related_matches(
         row, old, place = rows[i], places[i], focused[i]
         if (
             "lines" not in old
+            or "lines" in place
             or row.get("kind") == "class_skeleton"
             or bare_name(row.get("symbol") or "") == name
         ):
@@ -269,7 +273,17 @@ def focus_named_function(
     if prefix is None or any(_CHUNK_MARKER.match(line.strip()) for line in lines):
         return places
     budget = estimate_json_tokens(places)
-    focused = [{k: v for k, v in place.items() if k != "lines"} for place in places]
+    # A wrapper can contain only a call. Reserve matches in its possible helpers
+    # before spending any of their space on the wrapper.
+    helpers = called_names("".join(lines[prefix:]))
+    focused = [p.copy() for p in places]
+    for i, item in enumerate(focused):
+        if (
+            i == target
+            or rows[i].get("kind") != "function"
+            or bare_name(rows[i].get("symbol") or "") not in helpers
+        ):
+            item.pop("lines", None)
     place = focused[target]
     if len(lines) - prefix <= settings.code_search_places_source_max_lines:
         place["body"] = "".join(lines[prefix:])

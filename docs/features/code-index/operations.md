@@ -1135,13 +1135,16 @@ It normally shows up to two matching `lines` of at most 120 characters each.
   MCP adds matching lines.
 - A question about one function's behavior, such as `How does Account.apply_quota reject a request?`,
   can use the space for matching lines to show more of that function. The name
-  must pick out one result. A class name can distinguish two methods. MCP keeps
-  the locations in order and tries the whole function first, up to 30 lines.
-  Otherwise it can show up to 14 numbered `lines` around a matching branch,
+  must pick out one result and any written owner must match. A class name can
+  distinguish two methods. MCP keeps the locations in order and tries the
+  indexed source span first, up to 30 lines. A large definition can span chunks.
+  If the span does not fit, MCP can show up to 14 numbered `lines` around a matching branch,
   assignment or return. A separate option or comment can bring its neighbors too.
   The lines keep their indentation and source order. A jump in numbers means
   lines were omitted. Use `code.read` for the surrounding code.
-- Other results can still show matching lines that mention the function by name.
+- Caller questions keep the ordinary matches. For a behavior question, MCP
+  reserves matching lines in possible helpers before expanding the source.
+  Other results can still show matching lines that mention the function by name.
   A mention alone does not establish a call.
 - This choice fits within the ordinary page's estimated cost. It applies only
   with a finite budget, one namespace in the results and no `cursor` or `bodies`

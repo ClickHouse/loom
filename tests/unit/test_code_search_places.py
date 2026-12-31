@@ -448,6 +448,86 @@ def test_the_written_owner_can_pick_a_later_definition_without_moving_it() -> No
     assert _served(query, rows)["results"] == _served({**query, "token_budget": 0}, rows)["results"]
 
 
+def test_a_different_owner_cannot_take_the_space_for_the_named_class() -> None:
+    rows = _quota_places("def apply_quota(self, request):\n    return request.quota > 0\n")
+    rows[0]["symbol"] = "rate::Fallback::apply_quota"
+    rows[1] = _unit(
+        "account.py",
+        "class Account:\n    def apply_quota(self, request): ...\n",
+        kind="class_skeleton",
+        symbol="users::Account",
+    )
+    query = {"query": "When does Account.apply_quota accept a request?"}
+    assert _served(query, rows)["results"] == _served({**query, "token_budget": 0}, rows)["results"]
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Which functions call apply_quota?",
+        "When is apply_quota called?",
+        "Which clients use apply_quota?",
+        "Here is an example. When is Rate.apply_quota() called?",
+        "Who references apply_quota? What happens when the request is blocked?",
+    ],
+)
+def test_a_caller_question_keeps_the_calls(question: str) -> None:
+    rows = _quota_places(
+        "def apply_quota(request):\n" + "    record(request)\n" * 7 + "    return True\n"
+    )
+    for i in range(1, len(rows)):
+        rows[i] = _unit(
+            f"{i}.py",
+            f"def submit_{i}(request):\n    return apply_quota(request)\n",
+            symbol=f"m::submit_{i}",
+        )
+    places = _served({"query": question}, rows)["results"]
+    assert all("11: return apply_quota(request)" in row["lines"] for row in places[1:])
+
+
+def test_a_call_in_the_setup_does_not_ask_for_callers() -> None:
+    source = "def apply_quota(request):\n    return request.quota > 0\n"
+    rows = _quota_places(source)
+    query = {"query": "My client calls apply_quota(request). What does it return for quota zero?"}
+    assert _served(query, rows)["results"][0]["body"] == source
+
+
+@pytest.mark.parametrize("call", ["allowed", "self.allowed"])
+def test_a_wrapper_cannot_displace_the_answer_from_its_helper(call: str) -> None:
+    rows = [
+        _unit(
+            "rate.py",
+            f"def apply_quota(request):\n    return {call}(request)\n",
+            symbol="rate::apply_quota",
+        ),
+        _unit(
+            "check.py",
+            "def allowed(request):\n    return request.quota > 0 and not request.suspended\n",
+            symbol="check::allowed",
+        ),
+    ]
+    query = {"query": "How does apply_quota decide whether to accept a suspended request?"}
+    places = _served(query, rows)["results"]
+    assert "11: return request.quota > 0 and not request.suspended" in places[1]["lines"]
+    assert estimate_json_tokens(places) <= estimate_json_tokens(
+        _served({**query, "token_budget": 0}, rows)["results"]
+    )
+
+
+def test_a_clipped_match_keeps_its_indentation_inside_a_branch() -> None:
+    long_line = "        return reject(request, 'at its limit' + '" + "x" * 130 + "')"
+    rows = _quota_places(
+        "def apply_quota(request):\n    if request.quota <= 0:\n"
+        + long_line
+        + "\n    return True\n"
+        + "    record_event()\n" * 36
+    )
+    query = {"query": "How does apply_quota reject a request at its limit?"}
+    lines = _served(query, rows)["results"][0]["lines"]
+    assert "12: " + long_line[:120] in lines
+    assert "13:     return True" in lines
+
+
 def test_a_statement_in_a_docstring_cannot_center_the_excerpt() -> None:
     rows = _quota_places(
         "def apply_quota(request):\n"
