@@ -1082,9 +1082,17 @@ async def active_decision_records(
 ) -> list[DecisionRecord]:
     """The newest active decision record per key and writer, with its stored version,
     where it is stored and its label columns. Bind keys a slice at a time. Postgres reads
-    the heads the namespace itself holds, without their label columns (None). With
-    `own_rows`, read only the namespace's own records and exclude its derived shadow
-    (`label_scope.without_shadows`), as `scoped_record_rows` does."""
+    the heads the namespace itself holds, each with the label columns of its writer's
+    memory row, which the head is judged by. With `own_rows`, read only the namespace's
+    own records and exclude its derived shadow (`label_scope.without_shadows`), as
+    `scoped_record_rows` does. The condition is applied after the merge, so the read holds
+    the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
+    scope = await label_scope.scope(org, [namespace])
+    if own_rows:
+        scope = label_scope.without_shadows(scope)
+    await request_work.withhold_store_parts_under(org, scope)
+    scope = label_scope.without_requested(scope)
     if pg.enabled():
         rows = await pg_records.kind_heads(org, namespace, SCHEMA_NAME, keys, tag=PROPOSED_TAG)
     else:
@@ -1094,9 +1102,6 @@ async def active_decision_records(
             "keys": keys,
             "proposed": PROPOSED_TAG,
         }
-        scope = label_scope.without_requested(await label_scope.scope(org, [namespace]))
-        if own_rows:
-            scope = label_scope.without_shadows(scope)
         rows_label = label_scope.namespaces_sql(scope, params, prefix="lw", table="loom.memory")
         sql = label_scope.fill(
             _ACTIVE_DECISION_RECORDS.replace("/*rows_label*/", rows_label),
@@ -1309,10 +1314,15 @@ async def _run_records(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The run-id field rows of `run_ids`' decision records, then those records' states.
     Under Postgres a record is current when a head holds it, and `departed` reads the keys
-    and made times of the others from ClickHouse."""
+    and made times of the others from ClickHouse. The field rows are read by the names
+    alone and name a record the request may not read too, whose state is then read and
+    dropped, so the read holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     params: dict[str, Any] = {"org": org, "schema": SCHEMA_NAME}
     rids = list(run_ids)
-    fields_sql = await label_scope.filled(_RUN_FIELD_ROWS, params, org=org, targets=[namespace])
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
+    fields_sql = label_scope.fill(_RUN_FIELD_ROWS, label, params)
     fields = await query_all_sliced(
         ch, fields_sql, params | {"rids": rids, "lim": RUN_RECORDS_MAX * len(rids)}, "rids"
     )
@@ -1320,7 +1330,7 @@ async def _run_records(
     if not pg.enabled():
         states = await query_all_sliced(
             ch,
-            await label_scope.filled(_RECORD_STATES, params, org=org, targets=[namespace]),
+            label_scope.fill(_RECORD_STATES, label, params),
             params | {"ids": ids, "lim": len(ids)},
             "ids",
         )
@@ -1334,7 +1344,7 @@ async def _run_records(
     if departed and gone:
         states += await query_all_sliced(
             ch,
-            await label_scope.filled(_DEPARTED_STATES, params, org=org, targets=[namespace]),
+            label_scope.fill(_DEPARTED_STATES, label, params),
             params | {"ids": gone, "lim": len(gone)},
             "ids",
         )
@@ -1528,7 +1538,9 @@ async def _in_scope(
     sql: str, org: str, namespace: str, keys: Sequence[str], scope: ReadFilters
 ) -> tuple[str, dict[str, Any]]:
     """A read of the decision rows at `keys` inside `scope` that the request's label scope
-    admits, and its parameters."""
+    admits, and its parameters. The condition is applied after the merge, so the read
+    holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     params: dict[str, Any] = {
         "org": org,
         "schema": SCHEMA_NAME,
@@ -1537,10 +1549,11 @@ async def _in_scope(
         "anon_reason": ANONYMIZED_REASON,
     }
     sql = sql.replace("/*scope*/", scope_and(scope, params))
-    filled = await label_scope.filled(
-        sql, params, org=org, targets=[namespace], table="loom.memory", requested=False
-    )
-    return filled, params
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
+    return label_scope.fill(
+        sql, label_scope.without_requested(label), params, table="loom.memory"
+    ), params
 
 
 async def decision_namespaces(org: str, *, ch: _CHClient | None = None) -> list[str]:

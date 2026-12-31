@@ -43,7 +43,7 @@ from server.auth.context import current_auth
 from server.auth.machines import fleet_at
 from server.auth.own_namespace import person_behind
 from server.auth.single_user import acting_subject, single_user_subject
-from server.core import audit_label, label_scope, leases, naming, org_quota
+from server.core import audit_label, label_scope, leases, naming, org_quota, request_work
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.errors import (
@@ -971,7 +971,9 @@ async def _evaluate(
         keys = [row.memory_key for row, why in zip(rows, excluded, strict=True) if why is None]
         # A labelled copy is stored in the destination's shadow: a key held under
         # either name is the destination's. Every row decides; each says whether the
-        # caller reads it, for the answer.
+        # caller reads it, for the answer. rows_at_keys holds the figures back too, but
+        # not for an empty list; repo.copies below reads every row of both names.
+        await request_work.withhold_store_parts_in(org)
         held = await memory_repo.rows_at_keys(
             org,
             namespace,
