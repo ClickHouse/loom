@@ -21,7 +21,7 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 import server.auth.authz as authz
-from server.auth import reach
+from server.auth import fail_closed, reach
 from server.auth.authz import Role, check_authorized
 from server.auth.jwt import AuthInfo
 from server.core import instances, leases, request_work, rmt_carry
@@ -592,6 +592,48 @@ def test_a_source_read_narrowed_to_an_audience_is_no_administrator_s(
     assert asked == []
     assert asyncio.run(viewer.admin_in(ORG, NS)) is True
     assert asked == [(ORG, NS, Role.ADMIN, {"hides_answer": False})]
+
+
+@pytest.mark.parametrize("verdict", [True, False, None])
+def test_list_shows_an_admin_s_fields_on_a_verified_grant_alone_and_marks_an_unverified_one(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, verdict: bool | None
+) -> None:
+    """Fails when knowledge.source.list shows a field only a namespace admin is shown to a
+    caller whose admin grant is refused or could not be verified, when it does not count
+    an unverified grant as the server's failure, as `live.source.list` does, or counts a
+    refused one so, or when whether it does depends on what the namespace holds. A
+    request narrowed to an audience asks no grant and is not marked."""
+    src = _purged_source(fake)
+    done = fake.revocations[src.source_id]
+    # A source the list does not hold, whose pending purge only an admin is shown.
+    fake.revocations["s-stopped"] = dataclasses.replace(
+        done, name="old-drive", source_id="s-stopped", state="pending", done_at=None
+    )
+
+    async def row_reach(org: str, ns: str, role: Role = Role.VIEWER) -> bool | None:
+        return verdict if role is Role.ADMIN else True
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+
+    async def listed(namespace: str = NS) -> tuple[Any, bool]:
+        request_work.begin()
+        out = await app.handle_knowledge_source_list(
+            KnowledgeSourceListInput(org=ORG, namespace=namespace)
+        )
+        return out, fail_closed.answered_unverified()
+
+    out, marked = asyncio.run(listed())
+    assert out.sources[0].sync.revocation.hold_ids == (["H-3"] if verdict else None)
+    assert [r.name for r in out.revoked_sources] == (["old-drive"] if verdict else [])
+    # A verdict the grants could not decide is the server's failure, not the caller's.
+    assert marked is (verdict is None)
+    with _narrowed():
+        narrowed, marked = asyncio.run(listed())
+    assert narrowed.sources[0].sync.revocation.hold_ids is None and not marked
+    # Whatever the namespace holds: here no source and no purge asks for the grant.
+    fake.revocations.clear()
+    empty, marked = asyncio.run(listed("empty"))
+    assert (empty.sources, empty.revoked_sources, marked) == ([], [], verdict is None)
 
 
 def test_list_and_inspect_narrowed_to_an_audience_answer_a_revocation_purge_as_to_a_reader(
