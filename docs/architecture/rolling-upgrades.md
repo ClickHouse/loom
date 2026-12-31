@@ -29867,7 +29867,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_evidence_support_readable.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1135. **A read of a document by address holds the request's store figures back under a scope
+1144. **A read of a document by address holds the request's store figures back under a scope
       whose condition reads a label column, and under the plain filter where the org may hold
       a labelled row** (no migration, no setting, no stored form, no wire field;
       `source_claims.served_document`, `served_heads` and `served_documents` call
