@@ -2587,8 +2587,8 @@ HELD_REMEDY = (
     "served no labelled version of the key."
 )
 HELD_MOVE_REMEDY = (
-    "Nothing was written. The moved row is stored under a label of its own, which a move "
-    "keeps whatever the call reads, so move the row to another key."
+    "Nothing was written. The row you move is stored apart under its own label, which a "
+    "move keeps whatever the call reads, so move it to another key."
 )
 ELSEWHERE = "deploy/elsewhere"
 # What a restatement changes of the row it reinforces.

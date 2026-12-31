@@ -37,14 +37,15 @@ ORG, NS, SHADOW, KEY = "acme", "c", "c~derived", "k"
 # How a refusal of a kind's row stored apart says to save the text instead.
 _NO_KIND = "under a type of no kind and without the `decision` tag."
 # What a refusal of a held restatement of a kind's row says to do: it keeps the held row's
-# type whatever type it sends, and a move keeps its source's label whatever the call reads.
+# type whatever type it sends, and a move of a row stored apart keeps that row's label
+# whatever the call reads.
 _HELD_REMEDY = (
     "Nothing was written. Write the key from a call that reads none of the label and is "
     "served no labelled version of the key."
 )
 _HELD_MOVE_REMEDY = (
-    "Nothing was written. The moved row is stored under a label of its own, which a move "
-    "keeps whatever the call reads, so move the row to another key."
+    "Nothing was written. The row you move is stored apart under its own label, which a "
+    "move keeps whatever the call reads, so move it to another key."
 )
 WHO = {"agent": "a", "user_id": "-", "session_id": "-"}
 LABELLED = LabelSet(("r1#0",), (), "bot", "agent")
@@ -1023,9 +1024,10 @@ def _changed(before: dict[str, Any], after: dict[str, Any]) -> set[str]:
     return {c for c in after if after[c] != before[c]}
 
 
-def _batch_in(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> list[tuple[str, ...]]:
-    """memory.bulk_set's batch path reads and writes `store`, as memory.set does; the usage
-    events it records, as (namespace, memory id, event type), go on the list returned."""
+def _batch_in(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
+    """memory.bulk_set's batch path runs on the client `wire_memory_store` wired, as
+    memory.set does; the usage events it records, as (namespace, memory id, event type),
+    go on the list returned."""
     from server.core import ch
     from server.memory.app import bulk_set
     from server.memory.store import usage
@@ -1286,7 +1288,7 @@ async def test_a_held_restatement_of_a_kind_row_under_a_label_stored_apart_is_re
     if op == "bulk_set":
         # The batch path says a restatement again as an `evidence` event on its row and
         # rewrites no row.
-        evidence = _batch_in(monkeypatch, store)
+        evidence = _batch_in(monkeypatch)
         (result,) = (await bulk_labels.handle_memory_bulk_set_op(sent)).written
         assert (result.conflict_verdict, result.version) == ("", 0)
         assert evidence == [(NS, held["memory_id"], "evidence")]

@@ -149,8 +149,8 @@ _KIND_ROW_HELD_MOVE: Final = (
     labels.KIND_ROW_STORED + " This move restates a protected row of the new key, so it "
     "keeps that row's type whatever type it sends, and its row would be stored under a "
     "label, its own or that of the version of the key it replaces, that {what}. Nothing "
-    "was written. The moved row is stored under a label of its own, which a move keeps "
-    "whatever the call reads, so move the row to another key."
+    "was written. The row you move is stored apart under its own label, which a move keeps "
+    "whatever the call reads, so move it to another key."
 )
 
 
