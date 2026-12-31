@@ -1144,7 +1144,7 @@ async def held_by_loom_principal(org: str, email: str, *, ch: object | None = No
             return True
         # `str.lower()` keeps a capital `lowerUTF8` lowers (U+A7DC), and the person terms
         # fold with `lowerUTF8`: a name read back that folds so to the address holds it.
-        held, more = ch_params.spelled_in("{e:String}", names, "heads")
+        held, more = ch_params.spelled_in("{e:String}", sorted(set(names)), "heads")
         heads = f"""
             SELECT 1 WHERE {held}
             UNION ALL"""
@@ -1178,7 +1178,7 @@ async def _account_candidates(org: str, low: str) -> list[str]:
 
     await mode_steps.ready(pg_sso_links.STEP)
     rows = await pg.fetch_rows(
-        f"SELECT n.owner_email, n.contact_email, {pg_grants.VERIFIED_EMAIL} AS verified"
+        f"SELECT DISTINCT n.owner_email, n.contact_email, {pg_grants.VERIFIED_EMAIL} AS verified"
         " FROM loom.namespaces AS n WHERE n.org = $1"
         f" AND ({folded_or_wide('n.owner_email', '$2')}"
         f" OR (n.contact_email <> '' AND {folded_or_wide('n.contact_email', '$2')}))",
