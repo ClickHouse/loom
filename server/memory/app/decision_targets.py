@@ -18,7 +18,9 @@ their history are read from ClickHouse under both authorities.
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
+import logging
 from collections.abc import (
     Awaitable,
     Callable,
@@ -38,7 +40,9 @@ from server.auth.fail_closed import noting_unverified_private
 from server.core import request_work
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.datetimes import as_aware_utc, to_naive_utc, utc_now
+from server.core.error_summary import error_summary
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
+from server.core.logging_config import log_value
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.memory.app import decisions as svc
@@ -64,6 +68,8 @@ from server.memory.store.past_time import KeyId
 from server.memory.store.records import DecisionRecord, RecordHistory, ScopedRow
 from server.operations.base import Role
 
+log = logging.getLogger(__name__)
+
 Ref = tuple[str, str]  # (namespace, decision key)
 Departure = Literal["superseded", "retired", "expired"]
 KeyStage = Stage | Literal[""]  # '' with no current record
@@ -72,8 +78,10 @@ FINGERPRINT_HEX: Final = 16  # not a setting: hex of a key's version fingerprint
 ELSEWHERE_MAX: Final = 3  # not a setting: the other namespaces a bare key's hint names
 # not a setting: the holders a hint walks per key, in name order; past them it names none
 _HINT_HOLDERS_MAX: Final = 100
-_HINT_HOLDERS_AT_ONCE: Final = 8  # not a setting: the holders a hint checks concurrently
-_HINT_KEYS_AT_ONCE: Final = 4  # not a setting: the keys a hint checks concurrently
+# not a setting: the keys a hint checks concurrently, and the holders of each, 16 checks at
+# once in all, as `authz.REACH_CHECKS_AT_ONCE` bounds one request's reach checks
+_HINT_KEYS_AT_ONCE: Final = 4
+_HINT_HOLDERS_AT_ONCE: Final = 4
 # The names the hint passes of a request keep their copies of its memos under: the lookups
 # and the namespaces named, and apart from them the walk of the holders.
 _HINTS: Final = "decision_targets.hints"
@@ -500,7 +508,10 @@ async def namespace_hints(
     pass ends (`fail_closed.noting_unverified_private`); a namespace that read finds no live
     row in is not named. The reach check the callers pass
     (`decision_mark_reads.reads_namespace`) counts a grant it could not read as no and marks
-    nothing. A failed read fails the pass.
+    nothing. A failed lookup, or a failed check or read of a namespace the walk named,
+    fails the pass; a holder whose check or read fails in the walk is left out, as one with
+    no live row in scope, and logged with no request id (`_log_unread`), so the answer does
+    not change with a failure at a holder the caller may not read.
 
     Once the pass ends, the run's record takes what each namespace a hint names rests on,
     as a read of those rows notes them (`_note_named`): each live row in scope that named
@@ -523,38 +534,57 @@ async def namespace_hints(
         held = await records.namespaces_holding(org, key, limit=_HINT_HOLDERS_MAX + 1)
         return [ns for ns in held if ns != home_ns][:_HINT_HOLDERS_MAX]
 
+    async def walked(key: str, ns: str) -> _Named | None:
+        try:
+            return await named(key, ns)
+        except Exception as e:  # noqa: BLE001 — a holder the walk cannot read is left out of the hint, never named
+            _log_unread(org, ns, e)
+            return None
+
     async def walk(key: str, held: list[str]) -> list[str]:
         found: list[str] = []
         for part in batched(held, _HINT_HOLDERS_AT_ONCE):
-            checked = await gather_or_cancel(*(named(key, ns) for ns in part))
+            checked = await gather_or_cancel(*(walked(key, ns) for ns in part))
             found += [h.namespace for h in checked if h is not None]
             if len(found) >= ELSEWHERE_MAX:
                 break
         return found[:ELSEWHERE_MAX]
 
-    async def again(key: str, walked: list[str]) -> list[_Named]:
-        checked = await gather_or_cancel(*(named(key, ns) for ns in walked))
+    async def again(key: str, first: list[str]) -> list[_Named]:
+        checked = await gather_or_cancel(*(named(key, ns) for ns in first))
         return [h for h in checked if h is not None]
 
     def kept[T](work: Coroutine[Any, Any, T]) -> Coroutine[Any, Any, T]:
         return noting_unverified_private(work, *apart_blocks(scopes=False, shared=_HINTS))
 
-    found = await kept(bounded_gather(_HINT_KEYS_AT_ONCE, (holders(k) for k in wanted)))
-    walked = await apart_read(
-        bounded_gather(
-            _HINT_KEYS_AT_ONCE, (walk(k, h) for k, h in zip(wanted, found, strict=True))
-        ),
+    held = await kept(bounded_gather(_HINT_KEYS_AT_ONCE, (holders(k) for k in wanted)))
+    named_first = await apart_read(
+        bounded_gather(_HINT_KEYS_AT_ONCE, (walk(k, h) for k, h in zip(wanted, held, strict=True))),
         shared=_HINT_WALK,
     )
     hints = await kept(
         bounded_gather(
-            _HINT_KEYS_AT_ONCE, (again(k, w) for k, w in zip(wanted, walked, strict=True))
+            _HINT_KEYS_AT_ONCE, (again(k, w) for k, w in zip(wanted, named_first, strict=True))
         )
     )
     for named_at in hints:
         for holder in named_at:
             _note_named(holder)
     return {k: tuple(h.namespace for h in at) for k, at in zip(wanted, hints, strict=True)}
+
+
+def _log_unread(org: str, namespace: str, error: Exception) -> None:
+    """Log that the walk of a hint could not check or read `namespace`, in an empty
+    context: the record carries no request id, so no line of the request's log tells a
+    failure at a holder the caller may not read, and it is logged although the walk runs as
+    private work, which drops the request's records."""
+    contextvars.Context().run(
+        log.warning,
+        "namespace hint: holder %s of org %s left out, its check or read failed: %s",
+        log_value(namespace),
+        log_value(org),
+        error_summary(error),
+    )
 
 
 class _Named(NamedTuple):

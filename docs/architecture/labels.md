@@ -1097,13 +1097,13 @@ records under ClickHouse, and under Postgres the heads, a mirror's, a code store
 derived shadow's left out and each judged by its writer's memory head at the key, as every
 other read of the heads is (`pg_records.namespaces_holding`). Its rows and bytes grow with
 such records in namespaces the caller does not read. The walk of the first 100 holders in
-name order follows it, 8 at a time (`_HINT_HOLDERS_MAX`, `_HINT_HOLDERS_AT_ONCE`): the reach
+name order follows it, 4 at a time (`_HINT_HOLDERS_MAX`, `_HINT_HOLDERS_AT_ONCE`): the reach
 check of each, which reads that namespace's grant rows where the caller holds none, and the
 read of the key's rows in each one the caller reaches, under that namespace's label scope.
 It stops once it has named 3, so a holder it does not name, one the caller cannot reach or
 one with no live row at the key in the caller's read scope, takes the place of none it
-names. Past the 100th holder it names no namespace: only more than 100 holders it does not
-name, sorting before one the caller reads, keep a hint from naming that one.
+names. Past the 100th holder it names no namespace: 100 holders sorting before a namespace
+the caller reads, fewer than 3 of them named, keep the hint from naming it.
 
 So the whole hint pass runs apart from the request, under either authority. Its statements
 count in none of the request's figures (`ch.uncounted_in_request`), and the reads above hold
@@ -1137,8 +1137,12 @@ parse record's keys beside its other reads, before it knows whether it serves th
 list (a record of its text) and which entries a cut frontmatter keeps, so a hint it does not
 serve notes its namespace too: more than the answer rests on, never less. The reach check a
 knowledge read passes (`decision_mark_reads.reads_namespace`) counts a grant it could not
-read as no and marks nothing. A failed read fails the pass and names no namespace: a
-knowledge get then shows its generic hint (`decision_hints_unread`).
+read as no and marks nothing. A holder whose check or read fails in the walk is left out of
+the hint, as one the caller cannot read is, and logged apart with no request id
+(`decision_targets._log_unread`), so the answer does not turn on a failure at a holder the
+caller cannot read. A failed lookup, or a failed check or read of a namespace the walk
+named, fails the pass and names no namespace: a knowledge get then shows its generic hint
+(`decision_hints_unread`).
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no

@@ -29,6 +29,7 @@ anything but the error.
 from __future__ import annotations
 
 import dataclasses
+import logging
 import re
 import tempfile
 from collections.abc import Awaitable, Callable, Iterator
@@ -43,6 +44,7 @@ from server.auth import authz, context, fail_closed, namespace_labels
 from server.auth.jwt import AuthInfo
 from server.core import grant_cache, label_scope, per_item_scope, pg, request_work
 from server.core.label_scope import ItemRef
+from server.core.logging_config import request_id_var
 from server.core.naming import shadow_of
 from server.core.ttl_cache import clear_all
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -297,10 +299,10 @@ async def test_a_check_a_reached_holders_read_could_not_verify_marks_the_request
     held: Holders, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The read of PEER's rows, a holder the caller reaches and the hint names, takes PEER's
-    label scope, whose build could not verify a check. Inside the pass that marks nothing, as private work
-    hides the request's bag, so the request is marked answered unverified once the pass
-    ends, as the read would mark it outside the pass. The hint stands on what the read
-    answered."""
+    label scope, whose build could not verify a check. Inside the pass that marks nothing,
+    as private work hides the request's bag, so the request is marked answered unverified
+    once the pass ends, as the read would mark it outside the pass. The hint stands on what
+    the read answered."""
     held([APART, PEER, NS])
 
     async def rows(org: str, namespace: str, keys: list[str], **_: Any) -> Any:
@@ -728,3 +730,66 @@ async def test_a_holder_the_hint_does_not_name_leaves_no_note_on_the_request(
     assert (hints, checks, unverified) == ({KEY: (PEER,)}, {(ORG, PEER): ("viewer", 1)}, False)
     assert platform == {(ORG, PEER), (ORG, f"gate-of-{PEER}")}
     assert degraded and all(f"read_{PEER}" in note for note in degraded)
+
+
+class _Logged(logging.Handler):
+    """The message of each record a handler of the root logger takes, with the request id
+    bound when it was emitted."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.seen: list[tuple[str, str | None]] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.seen.append((record.getMessage(), request_id_var.get()))
+
+
+async def test_a_holder_whose_read_fails_in_the_walk_is_left_out(
+    held: Holders, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OTHER, which the caller reaches, holds an active record at the key, and the walk's
+    read of its rows fails. The hint names PEER, as with no record at OTHER, and the
+    failure is logged once, with no request id, although the walk runs as private work.
+    When the read of PEER, which the walk named, fails as the pass reads it again, the pass
+    fails."""
+    reads: dict[str, int] = {}
+    fails_again = False
+
+    async def rows(org: str, namespace: str, keys: list[str], **_: Any) -> Any:
+        reads[namespace] = reads.get(namespace, 0) + 1
+        if namespace == OTHER or (namespace == PEER and fails_again and reads[PEER] > 1):
+            raise ConnectionError("rows unreachable")
+        return {k: [ScopedRow("-", "-", "human:ann", 1, True)] for k in keys}
+
+    async def reaches(namespace: str) -> bool:
+        return namespace != APART
+
+    async def hinted() -> Hints:
+        token = request_id_var.set("req-1")
+        try:
+            with _request():
+                return await decision_targets.namespace_hints(
+                    ORG, [KEY], home_ns=NS, may_read_ns=reaches, scope=WHOLE_NAMESPACE
+                )
+        finally:
+            request_id_var.reset(token)
+
+    logged = _Logged()
+    logging.getLogger().addHandler(logged)
+    try:
+        got = {}
+        for case, holders in {
+            "alone": [APART, PEER, NS],
+            "beside": [APART, OTHER, PEER, NS],
+        }.items():
+            held(holders)
+            monkeypatch.setattr(records, "decision_rows_in_scope", rows)
+            got[case] = await hinted()
+        seen = list(logged.seen)
+        fails_again, reads[PEER] = True, 0
+        with pytest.raises(ConnectionError, match="rows unreachable"):
+            await hinted()
+    finally:
+        logging.getLogger().removeHandler(logged)
+    assert got["beside"] == got["alone"] == {KEY: (PEER,)}
+    assert [(OTHER in message, rid) for message, rid in seen] == [(True, None)]

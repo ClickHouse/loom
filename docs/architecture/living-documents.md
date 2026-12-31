@@ -839,7 +839,7 @@ two reads the namespaces the first five unknown bare keys of the parse record ma
 named in (`decision_mark_reads.namespace_hints`). Two kinds of entry read past round
 two: a key that left superseded reads its successor's key and then the successor's view,
 one after the other, and an unknown bare key reads the namespaces that hold it, then
-checks up to 100 of them in name order, 8 at a time, until it has named 3, and checks
+checks up to 100 of them in name order, 4 at a time, until it has named 3, and checks
 each it named again. A get whose answer cuts its frontmatter makes a third read after
 round two when one of the first five unknown bare keys the frontmatter it serves
 declares is not among those round two looked up, as when the cut text declares one of

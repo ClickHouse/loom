@@ -478,14 +478,33 @@ async def test_a_hint_walks_its_holders_past_the_home_namespace_up_to_its_bound(
     assert found == {D: (held[dt._HINT_HOLDERS_MAX - 1],)}
 
 
+async def test_a_hint_stops_walking_once_it_has_named_three(store: Store) -> None:
+    """The walk's first batch names 3 holders, so it walks no further: the holder at place 9,
+    two batches later, is never checked, though it holds a live row the caller reads."""
+    held = [f"n{i:02}" for i in range(1, 3 * dt._HINT_HOLDERS_AT_ONCE + 1)]
+    late = held[2 * dt._HINT_HOLDERS_AT_ONCE]
+    store.holders[D] = held
+    store.rows = {ns: {D: [ScopedRow("-", "-", "human:ann", 1, True)]} for ns in [*held[:3], late]}
+    asked: list[str] = []
+
+    async def reads(ns: str) -> bool:
+        asked.append(ns)
+        return True
+
+    found = await dt.namespace_hints("o", [D], home_ns=NS, may_read_ns=reads)
+    assert found == {D: tuple(held[:3])}
+    assert late == "n09" and late not in asked
+
+
 @pytest.mark.parametrize("hidden_by", ["reach", "read scope"])
 async def test_holders_a_hint_does_not_name_take_no_place_of_one_it_names(
     store: Store, hidden_by: str
 ) -> None:
-    """More holders than a hint names at once sort before PEER, each a namespace the caller
-    cannot reach or one whose only row at the key is another user's, outside the caller's
-    read scope. The hint names PEER past them, as it does with none of them: no row the
-    caller cannot read keeps it from naming a namespace it reads."""
+    """12 holders sort before PEER, more than a walk of the first 10 would check, over three
+    of the walk's batches: each a namespace the caller cannot reach or one whose only row
+    at the key is another user's, outside the caller's read scope. The hint names PEER past
+    them, as it does with none of them: no row the caller cannot read keeps it from naming
+    a namespace it reads."""
     peer, hidden = "peer", [f"a{i:03}" for i in range(12)]
     store.rows[peer] = {D: [ScopedRow("A", "-", "human:ann", 1, True)]}
     for ns in hidden:
