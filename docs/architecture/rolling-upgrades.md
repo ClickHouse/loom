@@ -30533,6 +30533,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       are the same on both. A rollback needs no step. `tests/unit/test_item_links_read.py`
       checks N's side; the mixed-version gate does not check this rule.
 
+1165. **A read of `loom.memory` by exact key narrows through a bloom filter index both
+      builds use** (migration `542_memory_key_bloom.sql`; no wire field, no stored row
+      changes shape): the migration adds the skip index `memory_key_bloom`, a
+      `bloom_filter(0.001)` on `memory_key`, and changes metadata only. No statement of
+      either build names it. Inserts and merges on either build write it into every new
+      part, and ClickHouse uses it in both builds' reads that filter by an exact key,
+      which read fewer granules of those parts and answer the same rows. A part stored
+      before the migration is read as before until the out-of-band build writes the index
+      into it ([upgrades](../operations/upgrades.md#exact-key-reads-of-memory)), which an
+      operator may run while either build serves. The build issues one mutation per
+      partition, and a mutation of `loom.memory` that either build issues meanwhile (an
+      erasure step, a decision purge, a redaction scrub, a retention recalculation)
+      changes that partition's parts only once the build ends. A stopped build leaves its
+      partition's mutation running, and the next run waits for it instead of issuing
+      another. N-1's page statement of `decision.review_queue`, which ignores
+      `memory_key_ngram` for its large set of keys, checks the new index as N's does, a
+      pass of about 10 ms at most for 75,000 keys. A rollback needs no step: the index
+      stays and N-1 reads through it, and a partition's build still running goes on, with
+      N-1's mutations of that partition waiting for it.
+      `tests/unit/test_memory_key_reads_cost.py` checks what a read by key reads, on a
+      table created with the index and on one migrated with rows stored before it; the
+      mixed-version gate does not check this rule.
+
 1165. **A grant fold, a reader's contact rows, the alias reads and the other reads of
       every org's SSO links count in no request's work** (no migration, no setting, no
       wire field; no stored row changes shape). Inside an HTTP request, N runs as private
