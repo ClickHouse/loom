@@ -1152,6 +1152,12 @@ It normally shows up to two matching `lines` of at most 120 characters each.
 - When a short Python method takes its result from another method on `self`,
   MCP can include that method's body too. It must already appear later in the
   results under the same class and in the same file. Both bodies must fit.
+- For a Python spelling such as `client.message`, Loom can follow explicit
+  imports through up to two package initializers to a function already on the
+  page. It checks the package files and definition against the indexed commit
+  in the local mirror. This check needs a whole-repository index and an
+  unfiltered search. A wildcard, conflicting binding or unavailable source
+  leaves the ordinary matches in place.
 - This choice fits within the ordinary page's estimated cost. It applies only
   with a finite budget, one namespace in the results and no `cursor` or `bodies`
   option. `LOOM_CODE_SEARCH_PLACES_SOURCE_MAX_LINES` caps both forms of extra source.
