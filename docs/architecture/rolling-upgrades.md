@@ -30017,7 +30017,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       mixed-version gate does not check this rule.
 
 1148. **A single write over a document its writer is not served that stores its row
-      sends, but for the Postgres confirm reads (rule 1185), the statements a write at an
+      sends, but for the Postgres confirm reads (rule 1243), the statements a write at an
       empty address sends, and `knowledge.bulk_add` answers no store part in an org that may
       hold a labelled row** (no migration, no setting, no wire field;
       `writes._head_after_removing_unserved`, `writes._prior_counts`,
@@ -32670,7 +32670,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_shadow_mark_reads_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1185. **A document read by address counts no confirm read of a head in a request** (no
+1243. **A document read by address counts no confirm read of a head in a request** (no
       migration, no setting, no stored form, no wire field; `documents._confirm`,
       `documents.document_heads`, `ch.uncounted_in_request`). Under the Postgres
       authority, inside a request, N runs as private work every statement a read of a
