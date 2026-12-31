@@ -1,7 +1,10 @@
 """Each per-person read of the registry's and the grants' heads stays on its index and under
 BUFFERS shared buffers (the grant map under GRANT_MAP_BUFFERS) however large the org, under
 the custom and the generic plan, on a real Postgres (LOOM_PG_DSN), each test in a database
-of its own."""
+of its own. One read has a form that no index keys, which no case here plans: the read of
+the handles that are a name in any case (`aliases.account_handles`), where another capital
+beyond ASCII than the Kelvin sign lowers into the name. Its statement lowers each handle by
+a translation it binds as parameters, so it reads every row of the org."""
 
 from __future__ import annotations
 

@@ -26,6 +26,7 @@ import pytest
 
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value_json
+from server.llm.embedding_route import Stored
 from server.memory import store as memory_repo
 from server.memory.app import conflicts as cf
 from server.memory.app import conflicts_ops, restates, set_commit, update
@@ -346,10 +347,16 @@ async def test_embed_with_retired_is_one_provider_request() -> None:
             calls.append(list(texts))
             return [[float(i), 1.0] for i in range(len(texts))]
 
-    vectors, retired = await restates.embed_with_retired(Embedder(), ["value", "key"], "old")
+    stored = Stored("o", "ns")
+    vectors, retired = await restates.embed_with_retired(
+        Embedder(), ["value", "key"], "old", stored=stored
+    )
     assert calls == [["value", "key", "old"]]
     assert (vectors, retired) == ([[0.0, 1.0], [1.0, 1.0]], [2.0, 1.0])
-    assert await restates.embed_with_retired(Embedder(), ["value"], "") == ([[0.0, 1.0]], [])
+    assert await restates.embed_with_retired(Embedder(), ["value"], "", stored=stored) == (
+        [[0.0, 1.0]],
+        [],
+    )
     assert calls[-1] == ["value"]
 
 
@@ -929,13 +936,20 @@ async def test_a_set_over_a_row_past_its_end_embeds_and_probes_nothing(
     """The new row is live either way: the end of the row it replaces decides."""
     old = _row(S, "staging_deploy_day", OLD, **{end: naive_utc_now() + timedelta(days=days)})
     successor = {"value": _stored(NEW), "expires_at": None, "valid_to": None}
-    request = {"memory_type": "semantic", "value": NEW, "memory_key": old.memory_key}
+    request = {
+        "org": old.org,
+        "memory_type": "semantic",
+        "value": NEW,
+        "memory_key": old.memory_key,
+    }
     write: Any = NS(
         input=NS(**request, dry_run=False, proposed=False),
         serialized_value=_stored(NEW),
         existing=old,
         memory_row=memory_repo.build_memory_version_row(old, **successor),
         stored_apart=False,
+        stored_in=old.namespace,
+        label=None,
     )
     embedder = _Embedder()
     await set_commit._set_embed(write, embedder)

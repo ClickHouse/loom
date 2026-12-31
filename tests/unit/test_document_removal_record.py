@@ -14,7 +14,6 @@ import pytest
 
 from server.core.errors import ErasureUnfinished, HoldsUnreadableError, LegalHoldError
 from server.core.store import governance_outbox
-from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput
 from server.knowledge.app import move, writes
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.legal_holds import HeldSet
@@ -103,10 +102,8 @@ async def _bulk_delete(monkeypatch: pytest.MonkeyPatch) -> None:
         return {URI: 1}
 
     monkeypatch.setattr(chunks, "count_active_by_uri", counts)
-    doc = _doc()
-    body = KnowledgeBulkDeleteInput(org=ORG, namespace=NS, source_uris=[URI])
     async with writes._removal("knowledge.bulk_delete", ORG, NS, [URI]):
-        await writes._bulk_delete_judged(body, [URI], [doc], [doc])
+        await writes._delete_stored(ORG, NS, [URI], [_doc()])
 
 
 async def _move_source(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -213,10 +210,8 @@ async def test_a_record_written_before_a_refused_tombstone_stays(
 
     monkeypatch.setattr(chunks, "count_active_by_uri", counts)
     monkeypatch.setattr(writes, "_retire_orphans", retire_orphans)
-    doc = _doc()
-    body = KnowledgeBulkDeleteInput(org=ORG, namespace=NS, source_uris=[URI, orphan])
     with pytest.raises(LegalHoldError):
         async with writes._removal("knowledge.bulk_delete", ORG, NS, [URI, orphan]):
-            await writes._bulk_delete_judged(body, [URI, orphan], [doc], [doc])
+            await writes._delete_stored(ORG, NS, [URI, orphan], [_doc()])
     assert [kind for kind, _ in log] == ["record", "retire"]
     assert log[1][1] == [orphan]

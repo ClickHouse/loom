@@ -400,6 +400,17 @@ MOVED: dict[str, dict[str, str]] = {
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },
+    "org_embedding_endpoints": {
+        # TABLE, which only the ClickHouse insert and the copy load.
+        "server/core/embedding_routes.py:<module>": "ch_only",
+        "server/core/embedding_routes.py:write": "pg:server.core.pg_embedding_routes.write",
+        "server/core/embedding_routes.py:get": "pg:server.core.pg_embedding_routes.row",
+        "server/core/embedding_routes.py:all_rows": "pg:server.core.pg_embedding_routes.routes",
+        "server/boot.py:_copy_embedding_routes": "copy",
+        "server/core/sealed_columns.py:<module>": "classification",
+        "server/erasure/store/census.py:<module>": "classification",
+        "server/erasure/store/org_scope.py:<module>": "classification",
+    },
     "sso_links": {
         # TABLE and _UNLINKED, which only the ClickHouse statements and the copy load.
         "server/auth/sso_links.py:<module>": "ch_only",

@@ -273,7 +273,17 @@ def no_claims(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(source_claims, "holding_sources", never)
 
 
-def test_delete_and_bulk_delete_refuse_first(held: HoldsWorld, no_claims: None) -> None:
+BULK_DELETES = pytest.mark.parametrize(
+    "bulk_delete",
+    [writes.handle_knowledge_bulk_delete, writes.handle_knowledge_bulk_delete_op],
+    ids=["in-process", "op"],
+)
+
+
+@BULK_DELETES
+def test_delete_and_bulk_delete_refuse_first(
+    held: HoldsWorld, no_claims: None, bulk_delete: Any
+) -> None:
     with pytest.raises(LegalHoldError):
         asyncio.run(
             writes.handle_knowledge_delete(
@@ -282,7 +292,7 @@ def test_delete_and_bulk_delete_refuse_first(held: HoldsWorld, no_claims: None) 
         )
     with pytest.raises(LegalHoldError) as e:
         asyncio.run(
-            writes.handle_knowledge_bulk_delete(
+            bulk_delete(
                 KnowledgeBulkDeleteInput(
                     org=ORG, namespace=NS, source_uris=["docs://free", "docs://a/2", "docs://a/2"]
                 )
@@ -320,16 +330,15 @@ def test_a_document_held_by_its_second_source_tag_is_refused(
     assert e.value.status_code == 423 and e.value.extra["hold_ids"] == ["H-9"]
 
 
-def test_a_bulk_delete_names_every_held_address(world: HoldsWorld, no_claims: None) -> None:
+@BULK_DELETES
+def test_a_bulk_delete_names_every_held_address(
+    world: HoldsWorld, no_claims: None, bulk_delete: Any
+) -> None:
     uris = [f"docs://n/{i:03}" for i in range(500)]
     held_uris = uris[::13][:37]
     world.seed(3, *(("document", u) for u in held_uris))
     with pytest.raises(LegalHoldError) as e:
-        asyncio.run(
-            writes.handle_knowledge_bulk_delete(
-                KnowledgeBulkDeleteInput(org=ORG, namespace=NS, source_uris=uris)
-            )
-        )
+        asyncio.run(bulk_delete(KnowledgeBulkDeleteInput(org=ORG, namespace=NS, source_uris=uris)))
     assert e.value.extra["held"] == held_uris and e.value.extra["held_count"] == 37
     assert e.value.message == (
         "37 of these 500 documents are on legal hold (H-3), so nothing was deleted."
