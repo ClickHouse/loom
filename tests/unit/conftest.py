@@ -439,12 +439,12 @@ def _person_identities_closed() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _decision_marks_unset() -> Iterator[tuple[Callable[[], Awaitable[bool]], ...]]:
-    """The decision lineage, people, revision, maker backfill, versions, links and removals
-    marks read unset, with no fleet read; a test of a write after them sets them with
-    `monkeypatch.setattr(decision_gates, ...)`. Yields the real `lineage_ready`,
+    """The decision lineage, people, revision, maker backfill, versions, links, removals and
+    narrowing keys marks read unset, with no fleet read; a test of a write after them sets
+    them with `monkeypatch.setattr(decision_gates, ...)`. Yields the real `lineage_ready`,
     `people_ready`, `revision_ready`, `maker_backfill_ready`, `versions_ready`,
-    `links_ready` and `removals_ready`, for the test of the gates themselves. (Not
-    `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    `links_ready`, `removals_ready` and `narrowing_keys_ready`, for the test of the gates
+    themselves. (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
     from server.memory.app import decision_gates
 
     async def unset() -> bool:
@@ -458,6 +458,7 @@ def _decision_marks_unset() -> Iterator[tuple[Callable[[], Awaitable[bool]], ...
         "versions_ready",
         "links_ready",
         "removals_ready",
+        "narrowing_keys_ready",
     )
     real = tuple(getattr(decision_gates, name) for name in names)
     for name in names:
@@ -1830,19 +1831,18 @@ async def pg_clock(
     drain it bounds has started. `pg`, `pg_migrate`, `cell_control` and `provider_barrier`
     read it.
 
-    It drives the test's own loop, so a test that uses it runs on a function loop
-    (`pytest.mark.asyncio(loop_scope="function")`): on the session loop those clocks would
-    never move. A task the test leaves on that loop is cancelled and fails the test."""
-    marker = request.node.get_closest_marker("asyncio")
-    if marker is None or marker.kwargs.get("loop_scope") != "function":
-        pytest.fail("pg_clock needs pytest.mark.asyncio(loop_scope='function')")
+    It drives the test's own loop, so a test that uses it is a coroutine function on a
+    function loop (`pytest.mark.asyncio(loop_scope="function")`): on the session loop, or
+    in a plain function under that mark, those clocks would never move. A task the test
+    leaves on that loop is cancelled and fails the test."""
+    # Not imported at module level: the import-binding guard's tests import it first.
+    from tests.unit.clock_fake import ManualClock, idle_time, needs_function_loop
+
+    needs_function_loop(request)
     from server.cli import cell_control
     from server.core import pg
     from server.core.schema import pg_migrate
     from server.insights.app import provider_barrier
-
-    # Not imported at module level: the import-binding guard's tests import it first.
-    from tests.unit.clock_fake import ManualClock, idle_time
 
     # Not 0: a deadline read before any wait must not be falsy (`end or default`).
     clock = ManualClock(t=1000.0)
@@ -2447,16 +2447,18 @@ def _no_label_state(request: pytest.FixtureRequest) -> Iterator[None]:
         namespace_labels._load = _none  # type: ignore[assignment]
         namespace_labels._load_removals = _no_removals  # type: ignore[assignment]
         namespace_labels._load_any_set = _no_set  # type: ignore[assignment]
-    # A test that boots the token state installs the label scope loader and its bot
-    # resolver; the next one starts without them.
-    loader, bot_of = label_scope._loader, namespace_labels._bot_of
+    # A test that boots the token state installs the label scope loader, with its check of
+    # an org's labelled rows, and its bot resolver; the next one starts without them.
+    loader, possible = label_scope._loader, label_scope._labels_possible
+    bot_of = namespace_labels._bot_of
     yield
     namespace_labels._load = before  # type: ignore[assignment]
     namespace_labels._load_removals = removals  # type: ignore[assignment]
     namespace_labels._load_any_set = any_set  # type: ignore[assignment]
     namespace_labels._unread_at.clear()
     namespace_labels._sets_unread_at.clear()
-    label_scope._loader, namespace_labels._bot_of = loader, bot_of
+    label_scope._loader, label_scope._labels_possible = loader, possible
+    namespace_labels._bot_of = bot_of
 
 
 @pytest.fixture(autouse=True)
@@ -2616,7 +2618,7 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
         return []
 
     async def _ended(*_a: object, **_k: object) -> document_effects.EndedLineage:
-        return document_effects.NOTHING_ENDED
+        return document_effects.EndedLineage()
 
     original = (
         document_effects.after_publish_many,
@@ -3523,8 +3525,8 @@ def codes_first_reads(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _revocation_snapshot_loaded() -> Iterator[None]:
     """A unit test models a booted process: the revocation snapshot, the
-    signing keyring, the model-call switch and the extraction policies have
-    been read just now (all empty), and no creator's account state or
+    signing keyring, the model-call switch, the extraction policies and the
+    embedding routes have been read just now (all empty), and no creator's account state or
     service-account row is cached yet. Tests of the not-yet-loaded state set
     them back to not loaded. Saved and restored by hand, not through
     `monkeypatch`: requesting it here would set it up before
@@ -3536,6 +3538,8 @@ def _revocation_snapshot_loaded() -> Iterator[None]:
     from tests.unit.switch_state import (
         policies_read_now,
         policies_unread,
+        routes_read_now,
+        routes_unread,
         switch_off,
         switch_unread,
     )
@@ -3545,12 +3549,14 @@ def _revocation_snapshot_loaded() -> Iterator[None]:
     keyring._view = keyring._View(read_at=keyring.time.monotonic(), loaded=True)
     switch_off()
     policies_read_now({})
+    routes_read_now({})
     delegation._account_active.clear()
     service_accounts._creators.clear()
     yield
     rev._loaded, rev._loaded_at, keyring._view = saved
     switch_unread()
     policies_unread()
+    routes_unread()
 
 
 # The scalar repository the code-plane fixtures model, with its repository-shaped

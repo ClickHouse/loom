@@ -436,6 +436,29 @@ async def test_named_uuid_outside_read_scope_is_not_found(world: World) -> None:
     assert [r.reason for r in out.refused] == ["not_found"]
 
 
+async def test_a_memory_named_by_id_in_a_shadow_the_request_reads_is_named(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A labelled write stored the memory in the derived shadow of the plan's namespace,
+    where the locate did not find it. Fails when a memory named by its full id is read by
+    id in the namespace alone: the plan refuses as `not_found` a memory the request reads.
+    Under a set the request does not read it stays `not_found`."""
+    world.memory(1, ns=SHADOW, located=False, label_set_id=1)
+
+    async def stored(org: str, ids: Any, names: str, params: Any, **_: Any) -> list[Any]:
+        held = world.heads.values()
+        return [r for r in held if r.memory_id in ids and r.namespace in params["lk_n"]]
+
+    monkeypatch.setattr(instructions_plan, "heads_by_ids", reads.heads_by_ids)
+    monkeypatch.setattr(reads, "_clickhouse_rows_by_ids", stored)
+    _label_scope(monkeypatch, shadows={SHADOW: (1,)})
+    out = await plan(memory_ids=[mid(1)])
+    assert (out.refused, added_ids(out)) == ([], [mid(1)])
+    _label_scope(monkeypatch, shadows={SHADOW: (2,)})
+    out = await plan(memory_ids=[mid(1)])
+    assert [(r.memory_id, r.reason) for r in out.refused] == [(mid(1), "not_found")]
+
+
 async def test_named_untagged_refused(world: World) -> None:
     world.memory(1, tags=("source_role:user",), located=False)
     out = await plan(memory_ids=[mid(1)])

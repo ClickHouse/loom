@@ -776,28 +776,46 @@ class FilesMixin(CodeRepoBase):
         return False
 
     async def chunk_tag_owners(
-        self, org: str, ns: str, ids: list[str], embedding_model: str
+        self,
+        org: str,
+        ns: str,
+        ids: list[str],
+        embedding_model: str,
+        *,
+        with_function: bool = False,
     ) -> list[dict[str, Any]]:
-        """One witness per path and revision, including paths outside a listing.
+        """Check path and revision witnesses, including paths outside a listing.
 
         The symbol table can collapse two owners with the same qualified name
         and signature. The chunk key contains the path. One extra witness
-        suffices to reject a batch that cannot have one owner per id.
+        suffices to reject a batch of direct owners. With optional parents,
+        two witnesses prove a conflict for one id without crowding out others.
         """
         if not ids:
             return []
+        # A split function can have a gap between its first and last chunk.
+        # Only one whole function can witness an untagged nested caller.
+        function = (
+            """, if(count() = 1 AND any(kind = 'function' AND length(symbol_ids) = 1),
+                    any((scope, start_line, end_line)), ('', 0, 0)) AS function_chunk"""
+            if with_function
+            else ""
+        )
+        per_id = "LIMIT 2 BY symbol_id" if with_function else ""
+        limit = 2 * len(ids) if with_function else len(ids) + 1
         return await self._ch.query_all(
             f"""
             SELECT arrayJoin(arrayIntersect(symbol_ids, {{ids:Array(String)}})) AS symbol_id,
-                   path, indexed_commit
+                   path, indexed_commit{function}
             FROM {_chunk_table(embedding_model)} FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND embedding_model = {{model:String}} AND tombstoned_at IS NULL
               AND hasAny(symbol_ids, {{ids:Array(String)}})
             GROUP BY symbol_id, path, indexed_commit
+            {per_id}
             LIMIT {{limit:UInt32}}
             """,
-            {"org": org, "ns": ns, "ids": ids, "model": embedding_model, "limit": len(ids) + 1},
+            {"org": org, "ns": ns, "ids": ids, "model": embedding_model, "limit": limit},
         )
 
     async def definition_fingerprints(
@@ -1188,12 +1206,14 @@ class FilesMixin(CodeRepoBase):
         paths: list[str],
         *,
         per_path: int = 2,
+        source_only: bool = False,
     ) -> list[dict[str, Any]]:
         """Up to `per_path` live chunk rows per path in the shape the fusion
         consumes (unit_from_chunk), skeleton-level units first — the file
         header / class skeleton is the unit a file-level vote stands for,
         then by line; the chunk id decides between chunks that start on one
-        line. No vector column."""
+        line. Source reads skip skeletons before the limit so long lists
+        of declarations cannot crowd out every body. No vector column."""
         if not paths:
             return []
         return await self._ch.query_all(
@@ -1204,6 +1224,7 @@ class FilesMixin(CodeRepoBase):
             WHERE org = {org:String} AND namespace = {ns:String}
               AND embedding_model = {model:String} AND tombstoned_at IS NULL
               AND path IN {paths:Array(String)}
+              AND (NOT {source_only:Bool} OR kind != 'class_skeleton')
             ORDER BY path, kind = 'class_skeleton' DESC, start_line, chunk_id
             LIMIT {per_path:UInt32} BY path
             """,
@@ -1212,6 +1233,7 @@ class FilesMixin(CodeRepoBase):
                 "ns": ns,
                 "model": model,
                 "paths": paths[:50],
+                "source_only": source_only,
                 "per_path": max(1, int(per_path)),
             },
         )

@@ -667,6 +667,13 @@ def test_the_journal_files() -> None:
         "531_project_lesson_routing_gate.sql",
         "532_org_delete_schedule.sql",
         "533_import_chunks_apart_gate.sql",
+        "534_decision_narrowing_keys_gate.sql",
+        "535_decision_review_version.sql",
+        "536_org_embedding_endpoints.sql",
+        "537_ledger_reserved_namespace_index.sql",
+        "538_namespace_embedding_route_host.sql",
+        "539_document_mark_labels.sql",
+        "540_held_item_labels.sql",
     ]
 
 

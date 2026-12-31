@@ -2632,7 +2632,7 @@ async def test_a_wait_for_the_memory_row_alone_leaves_the_write_for_a_whole_wait
     monkeypatch.setattr(settings, "pg_delivery_enabled", True)
     monkeypatch.setattr(pg_memory, "owing", owing)
     monkeypatch.setattr(pg_publish, "asyncio", SimpleNamespace(sleep=sleep))
-    committed = SimpleNamespace(seqs=[("o", "n", 1)], deadline=time.monotonic() + 60)
+    committed = SimpleNamespace(seqs=[("o", "n", 1)], deadline=time.monotonic() + 60, due=0.0)
     await pg_publish.publish(committed, wait=False)
     await pg_publish.own_write_published(pg_memory.MEMORY_ROW)
     assert read == [pg_memory.MEMORY_ROW]
@@ -2674,6 +2674,42 @@ async def test_a_writers_first_read_comes_a_poll_after_its_deliveries_come_due(
         due=pg_memory.DUE_AFTER_S,
     )
     await pg_publish.publish(committed)
+    assert paused_before_read == [pytest.approx([first_pause])]
+
+
+@pytest.mark.parametrize(("waits_at", "first_pause"), [(0.02, 0.055), (0.2, 0.0)])
+async def test_a_wait_for_an_own_write_reads_first_a_poll_after_it_comes_due(
+    monkeypatch: pytest.MonkeyPatch, waits_at: float, first_pause: float
+) -> None:
+    """A write that answered at its commit and waits for its publication later reads from
+    `POLL_S` after its deliveries come due, as a writer at its commit does, or at once when
+    that time has passed: a read before it finds them owed."""
+    from server.memory.store import pg_publish
+    from server.settings import settings
+    from tests.unit.clock_fake import ManualClock
+
+    clock = ManualClock(t=0.01)  # its transaction began at 0
+    paused_before_read: list[list[float]] = []
+
+    async def owing(seqs: Any, owed: int) -> bool:
+        paused_before_read.append(list(clock.sleeps))
+        return False
+
+    monkeypatch.setattr(settings, "pg_delivery_enabled", True)
+    monkeypatch.setattr(pg_memory, "owing", owing)
+    monkeypatch.setattr(pg_publish, "asyncio", SimpleNamespace(sleep=clock.async_sleep))
+    monkeypatch.setattr(pg_publish, "time", SimpleNamespace(monotonic=clock.monotonic))
+    committed = pg_memory.Committed(
+        rows=[],
+        audits=[],
+        seqs=[("o", "n", 1)],
+        targets=[3],
+        deadline=60.0,
+        due=pg_memory.DUE_AFTER_S,
+    )
+    await pg_publish.publish(committed, wait=False)
+    clock.advance(waits_at - clock.t)
+    await pg_publish.own_write_published(pg_memory.MEMORY_ROW)
     assert paused_before_read == [pytest.approx([first_pause])]
 
 

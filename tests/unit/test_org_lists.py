@@ -883,7 +883,7 @@ async def test_a_masking_run_with_nothing_to_stage_still_sums_and_retires(
     async def no_marks(*_: Any, **__: Any) -> dict[Any, Any]:
         return {}
 
-    async def placements(c: Any, *, pooled: bool) -> content_masking.Placements:
+    async def placements(c: Any, _shard_id: int, *, pooled: bool) -> content_masking.Placements:
         return content_masking.Placements([_entry(NS, ("m",))], [])
 
     async def get_shard(shard_id: int) -> content_directory.Shard:
@@ -1355,6 +1355,37 @@ async def test_a_writer_starts_its_orgs_check_at_most_once_an_interval(
         app.start_check(entry)
     await asyncio.sleep(0)
     assert started == [("o", ORG), ("o", ORG + 1)]
+
+
+async def test_an_orgs_check_runs_as_the_orgs_own_and_not_the_writers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check belongs to no batch, so its statements carry their own tag and the org's
+    tenant key, and the batch that started it keeps its own. They send no quota key: a
+    content shard meters a select with one as that org's search CPU. Fails when the
+    check counts under the `-` tenant key: the checks of every org would then share the
+    slots the tenant reserve leaves one key."""
+    from server.core import tenant_pool
+
+    seen: list[tuple[str, str, str]] = []
+    checked = asyncio.Event()
+
+    async def take(name: str, **_kw: Any) -> None:
+        seen.append((ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()))
+        checked.set()
+
+    monkeypatch.setattr(app.leases, "take", take)
+    team = Entry("o", "team", ORG, NS, (), "active", generation=1, writer_buckets=1)
+
+    async def batch() -> tuple[str, str, str]:
+        ch.set_query_tag("knowledge.write req-1")
+        ch.set_quota_key("o:alice")
+        app.start_check(team)
+        await checked.wait()
+        return ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()
+
+    assert await asyncio.create_task(batch()) == ("knowledge.write req-1", "o:alice", "-")
+    assert seen == [("content_org_lists", "", "o")]
 
 
 def _shards() -> dict[int, content_search._Shard]:

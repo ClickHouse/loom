@@ -18,9 +18,10 @@ score (`code_records`).
 The exact hybrid truth (`hybrid_truth`) scores every row a caller reads in a scope by both
 legs exactly: the int8 dot product, and BM25 over every query term with the scope's term
 statistics as the server keeps them, which count a namespace-wide document's chunks alone,
-then fuses them as the search does (`content_search.fuse`, the catalog's fusion depth, k and
-weights), equal scores in each leg and in the fusion ordered by key. It streams the corpus
-in batches and keeps each case's best rows, so the corpus never sits in memory whole.
+then fuses them as the search does (`content_search.fuse`, the search's fusion depth for a
+page of `TOP`, the catalog's k and weights), equal scores in each leg and in the fusion
+ordered by key. It streams the corpus in batches and keeps each case's best rows, so the
+corpus never sits in memory whole.
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ import numpy as np
 from bench.content_scale_fit import CODE_TOPS
 from server.core import bm25
 from server.core.vectors.index import ivf
-from server.knowledge.app.search_legs import read_fusion
+from server.knowledge.app.search_legs import fused_rows, read_fusion
 from server.knowledge.domain import content_postings, content_vectors, vector_lists
 from server.knowledge.domain import content_search as search_domain
 from server.settings import settings
@@ -396,10 +397,10 @@ def hybrid_truth(
 ) -> dict[str, list[list[int]]]:
     """Each case's exact hybrid top 10 chunk ids for each query: on every row the case
     reads in its scope, the int8 dot product and BM25 over every query term with the
-    scope's `stats`, each leg's best `knowledge_content_fusion_depth` fused as the search
-    fuses them, equal scores by key. `batches` streams the chunks; only each case's leg
-    tops are kept, each row with its id and key."""
-    depth = settings.knowledge_content_fusion_depth
+    scope's `stats`, each leg's best `content_search.fusion_depth(TOP)`, the rule applied
+    inline, fused as the search fuses them, equal scores by key. `batches` streams the
+    chunks; only each case's leg tops are kept, each row with its id and key."""
+    depth = max(settings.knowledge_content_fusion_depth, fused_rows(TOP))
     fusion = read_fusion(1.0)
     qv = np.asarray([q for q, _ in queries], dtype=np.float32)
     terms = [query_terms(t) for _, t in queries]

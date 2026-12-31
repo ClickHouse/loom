@@ -490,11 +490,13 @@ async def test_entries_are_written_alone_at_once_and_answered_in_place(
 async def test_the_entries_written_alone_read_the_target_holds_once_before_any_write(
     calls: Calls, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the entries written alone read the target's holds each, or only over a
-    document at their address that the caller is not served: every one decides over them
-    (`writes._target_holds`), and they run at once, so the call reads them once, before
-    any write. Holds it cannot read refuse the whole call before the batch or any entry
-    is written, as every entry written alone would answer them."""
+    """Fails when the entries written alone read the target's holds each before their
+    claims, or only over a document at their address that the caller is not served: every
+    one decides over them before its claim (`writes._target_holds`), and they run at once,
+    so the call reads them once before any write. The writes are faked, so the read under
+    each entry's claim, which an entry that reaches its commit makes, is not among these.
+    Holds it cannot read refuse the whole call before the batch or any entry is written,
+    as every entry written alone would answer them."""
     from server.core import request_work
     from server.core.errors import HoldsUnreadableError
     from server.knowledge.domain.legal_holds import EMPTY, HeldSet, HoldsUnreadable
