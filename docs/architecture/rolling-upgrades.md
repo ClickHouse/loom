@@ -33904,7 +33904,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `source_worker/tests/test_sync_qualify_turn.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1123. **`namespace.rollback` sets a key of the derived shadow back to its version then
+1289. **`namespace.rollback` sets a key of the derived shadow back to its version then
       only over the head its plan read** (no migration, no setting, no wire field; no
       stored row changes shape). On N the call leaves as it is a key of the shadow whose
       head was written since the plan read it, whatever that head's label, counts it under
@@ -33935,7 +33935,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_rollback_readable_totals.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1124. **`namespace.rollback` reads the namespace's own rows a removal hides from its caller
+1290. **`namespace.rollback` reads the namespace's own rows a removal hides from its caller
       as it reads the derived shadow's** (no migration, no setting, no wire field; no stored
       row changes shape). On N, for a caller whose label scope leaves out rows of the
       namespace itself (a removal entry it does not hold lapsed there, the removals could
@@ -33967,7 +33967,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_rollback_removal_entries.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1125. **`namespace.rollback` refuses a caller whose label scope is past a bound no read
+1291. **`namespace.rollback` refuses a caller whose label scope is past a bound no read
       again clears** (no migration, no setting, no wire field; no stored row changes shape).
       On N a dry run and an applied rollback alike answer 503 `label_state_unavailable`,
       naming the bound and what lifts it, before they wait for publication or read a row,
