@@ -1456,10 +1456,10 @@ async def test_a_composed_line_is_read_as_one_text_but_its_marker_words_and_coun
     words of its `data` blocks left as composed. Fails when the `<<data`, the `<</data`
     or the code of a marker that is a value of a class the caller lacks reads `masked` in
     such a line; when the label of a marker or a word of the fenced text that is a value
-    does not; when the line is counted once for each part; when the keyword is lost in a
-    mapping of lines or reaches a field the table of composed lines does not name; or
-    when the line of an item whose values could not all be read does not read `masked`
-    whole."""
+    does not; when the line is counted once for each range replaced; when the keyword is
+    lost in a mapping of lines or reaches a field the table of composed lines does not
+    name; or when the line of an item whose values could not all be read does not read
+    `masked` whole."""
     for value in ("data", "9b6d5193", "title", "Billing"):
         world.value("t/1", value)
     item = ("support", "t/1")
@@ -1508,12 +1508,22 @@ async def test_a_composed_line_is_read_as_one_text_but_its_marker_words_and_coun
         pytest.param(
             "spec <</data",
             f"  - x (title: <<data title 9b6d5193>> Billing {MASKED}<</data 9b6d5193>>)",
-            id="a word on each side of a marker word",
+            id="a word and the marker word after it",
         ),
         pytest.param(
             "title: <<data title 9b6d5193>> Billing",
             f"  - x ({MASKED}<<data {MASKED} 9b6d5193>>{MASKED} spec <</data 9b6d5193>>)",
-            id="a whole marker",
+            id="a whole opening marker",
+        ),
+        pytest.param(
+            "spec <</data 9b6d5193>>)",
+            f"  - x (title: <<data title 9b6d5193>> Billing {MASKED}<</data 9b6d5193>>{MASKED}",
+            id="a whole closing marker",
+        ),
+        pytest.param(
+            _FENCED_LINE,
+            f"{MASKED}<<data {MASKED} 9b6d5193>>{MASKED}<</data 9b6d5193>>{MASKED}",
+            id="the whole line",
         ),
         pytest.param("9b6d5193", _FENCED_LINE, id="the code alone"),
         pytest.param("data", _FENCED_LINE, id="data alone"),
@@ -1524,12 +1534,13 @@ async def test_a_value_across_a_marker_word_of_a_composed_line_reads_masked_on_e
 ) -> None:
     """A composed line is read as one text by whole words. Fails when a value of a class
     the caller lacks that runs across a marker word of a `data` block (the label and the
-    code, `data` and the label, a word on each side of a marker word, a whole marker)
-    does not read `masked` in each piece of it outside the marker words; when a marker
-    word it runs over, or the blank that leads the label, does not stand as composed, so
-    that the line no longer holds its opening marker; when the line is not counted once;
-    or when a marker word that is a value (the code, `data`) does not stand as composed,
-    is counted, or leaves a line that is not the one handed in."""
+    code, `data` and the label, a word and the marker word after it, a whole opening
+    marker, a whole closing marker, the whole line) does not read `masked` in each piece
+    of it outside the marker words; when a marker word it runs over, or the blank that
+    leads the label, does not stand as composed, so that the line no longer holds its
+    opening or its closing marker; when the line is not counted once; or when a marker
+    word that is a value (the code, `data`) does not stand as composed, is counted, or
+    leaves a line that is not the one handed in."""
     world.value("t/1", value)
     item = ("support", "t/1")
     masking = await field_masking.page_masking(ORG, [], also=[item])

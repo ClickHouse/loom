@@ -32,9 +32,11 @@ import logging
 import math
 import re
 import unicodedata
+from bisect import bisect_left
 from collections import Counter
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from operator import itemgetter
 from typing import Any, Final
 
 from pydantic import BaseModel
@@ -388,11 +390,11 @@ class ItemMasking:
         (`prompt_fence.data_marker_words`) left as composed: the `<<data` or `<</data`
         and the code of each marker stand, and the label between them is read like the
         text around the block. A range of that read that lies inside one marker word
-        replaces nothing. Any other reads MASKED in each piece of it outside the
-        marker words (`_pieces`), so one that runs across a marker word reads MASKED
-        on each side of it. The line is counted once, under the classes of the ranges
-        that replaced something, and is returned itself when none did. A line of an
-        item whose values could not all be read reads MASKED whole, markers included."""
+        replaces nothing. Any other reads MASKED in each piece of it outside the marker
+        words (`_pieces`), so one that runs across a marker word reads MASKED on each
+        side of it. The line is counted once, under the classes of the ranges that
+        replaced something, and is returned itself when none did. A line of an item
+        whose values could not all be read reads MASKED whole, markers included."""
         if self.terms.whole or not self.terms.spellings:
             return self.text(line)
         words = prompt_fence.data_marker_words(line)
@@ -434,9 +436,13 @@ def _pieces(words: Sequence[tuple[int, int]], start: int, stop: int) -> list[tup
     its block (`prompt_fence.has_fence`)."""
     pieces: list[tuple[int, int]] = []
     at = start
-    for n, (word_start, word_stop) in enumerate(words):
-        if word_stop < at or word_start >= stop:
-            continue
+    # The words are in order and share no character: the first the range can touch is
+    # the first that ends at or after `start`, and none after the first that begins at
+    # or after `stop` is read.
+    for n in range(bisect_left(words, start, key=itemgetter(1)), len(words)):
+        word_start, word_stop = words[n]
+        if word_start >= stop:
+            break
         if word_start > at:
             pieces.append((at, word_start))
         # A label stands between the two words of its marker, after one blank.
