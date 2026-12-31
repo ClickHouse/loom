@@ -1462,13 +1462,17 @@ version it was written over, and the rollback's audit row names who rolled back
   writes that version back.
 - In the shadow, and in the namespace when the caller's reads of it leave rows out, the
   call writes a key, to delete or to set back, only over the live row it read: a live row
-  written since, whatever its label, is left and counts under `skipped_already_gone`.
-  Under the Postgres authority that covers a write committed before the call that
-  ClickHouse did not hold yet when the call read the history. A live row written after the
-  call read it again stops the write with 503 `ADMISSION_CONTENDED` after its earlier
-  batches landed: send the same rollback again to finish it. A key whose live row was
-  protected since that read, or, for a set-back, deleted since, is left instead, and the
-  call goes on.
+  written since, whatever its label, is left and counts under `skipped_already_gone`;
+  `sample` and `held` do not name the key; and no required suite, blacklist pattern or
+  deletion check judges the key by it. Under the Postgres authority that covers a write
+  committed before the call that ClickHouse did not hold yet when the call read the
+  history. A live row written while the call writes its batch, protected since that read
+  or, for a set-back, deleted since, is left the same way: the batch reads its live rows
+  again and leaves that key, and the call goes on. When a batch's live rows keep changing
+  past `LOOM_PG_ADMISSION_ROUNDS` reads, or, under the Postgres authority, when the
+  organisation's blacklist or grants change while a batch is written, the call stops with
+  503 `ADMISSION_CONTENDED`: the batches before it stay, the audit row records what was
+  written with `completed: false`, and the same rollback can be sent again to finish it.
 - A key whose live row the caller reads is a delete over a version at `as_of` it does not
   read is gone already, as a key created after `as_of` and deleted since is: it counts
   under `skipped_already_gone`, takes no place in `max_keys` and is not written.
@@ -1495,23 +1499,23 @@ version it was written over, and the rollback's audit row names who rolled back
   reads is written as a delete of its live row, under that row's label, so the caller is
   listed nothing of a key it was not told of. A key that a required suite holds, that a
   blacklist pattern or a deletion refuses, or whose live row only a person may change is
-  left as it is, and so is a batch whose write fails; the call answers and audits the
-  same, and a key that comes into the caller's reads is counted as planned. These writes
-  leave an audit row of their own, with `apart: true`, that counts the keys written, those
-  a check `left` and those whose live row turned protected since (`skipped_protected`),
-  says whether the pass read every key and wrote every page it read (`completed`), and
-  carries the label of every row written, left or kept and every row under them, so only a
-  reader who reads all of them is served it. When they stop before they count any key,
-  because a read failed, every batch failed, the writes of a later rollback of the whole
-  namespace started first, the server shut down or, under Postgres, their wait for
-  publication (below) ran out, the server logs it and their audit row says
-  `completed: false` with every count 0, a row no reader is served, since what stopped
-  them can turn on rows the caller may not read. A server that shuts down while they run
-  stops them after a few seconds and logs the namespace and the instant: send the same
-  rollback again to write the keys left. Sending the same rollback again writes no key
-  twice: a key already at its version as of the instant is not planned again. A key whose
-  rows the caller stops reading between the plan and the answer is counted and not named,
-  in `sample`, `held` or a refusal.
+  left as it is, and a write that fails leaves the rest of its page, the keys it did not
+  write, as they are; the call answers and audits the same, and a key that comes into the
+  caller's reads is counted as planned. These writes leave an audit row of their own, with
+  `apart: true`, that counts the keys written, those a check `left` and those whose live
+  row turned protected since (`skipped_protected`), says whether the pass read every key
+  and wrote every page it read (`completed`), and carries the label of every row written,
+  left or kept and every row under them, so only a reader who reads all of them is served
+  it. When they stop before they count any key, because a read failed, every batch failed,
+  the writes of a later rollback of the whole namespace started first, the server shut
+  down or, under Postgres, their wait for publication (below) ran out, the server logs it
+  and their audit row says `completed: false` with every count 0, a row no reader is
+  served, since what stopped them can turn on rows the caller may not read. A server that
+  shuts down while they run stops them after a few seconds and logs the namespace and the
+  instant: send the same rollback again to write the keys left. Sending the same rollback
+  again writes no key twice: a key already at its version as of the instant is not planned
+  again. A key whose rows the caller stops reading between the plan and the answer is
+  counted and not named, in `sample`, `held` or a refusal.
 - Under the [Postgres authority](../../architecture/storage-authority.md) the call first
   waits until ClickHouse holds the committed writes it reads, within one wait for the
   namespace and its shadow together, and answers 503 `PROJECTION_BEHIND` when they are not
