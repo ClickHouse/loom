@@ -273,7 +273,7 @@ _ANSWERS = {
 def _wait_for_answer(
     waiting: selectors.BaseSelector, child: subprocess.Popen[bytes], budget: float, memory: int
 ) -> bool:
-    """Wait for an answer or EOF under one wall deadline, including process startup."""
+    """After sending the request, wait for the limit and answer or EOF under one deadline."""
     if sys.platform != "darwin":
         return bool(waiting.select(_wall_bound(budget)))
     deadline = time.monotonic() + _wall_bound(budget)
