@@ -10,20 +10,19 @@ proposed revision (`proposed_revision`), and how to use it (`use_guidance`,
 gone has no source to check. A read that serves the people fields (who decided, who owns
 it, when it is due, each with its basis) or the review actions reads the active records of
 the page's decisions, one statement per namespace; one that serves the people fields alone
-reads nothing else but the head of a kept version's shared row beside them.
+reads nothing else but the heads a row that waits for its shared row is told by.
 
 A page is read in rounds, never per row: the edges of the extractor's rows, the review
 records of every decision, the active records, for a quote's link the facts of the
-documents they cite, and for a person's kept version the head of the shared row beside it,
-side by side, a kept version keeping the lineage and active record read for it only while
-the request is served that shared row (`_shared_served`); then, when an edge names the
-versions it supports, the active records and proposals that tell which edge speaks
-(`_versions_round`); then the facts of a document a speaking edge quotes that no row
-cites. A document in another namespace than the decision's serves its facts and links only
-to a caller who may read that namespace; its recorded participant emails and person keys
-decide only whether the caller took part, and are never served. Nothing here raises: a
-read that fails leaves its fields at their defaults and names itself in `degraded`
-(`decision_trust: …`).
+documents they cite, and the heads a row that waits for its shared row is told by, side by
+side, such a row keeping the lineage and active record read for it only as those heads
+find (`_shared_served`); then, when an edge names the versions it supports, the active
+records and proposals that tell which edge speaks (`_versions_round`); then the facts of a
+document a speaking edge quotes that no row cites. A document in another namespace than
+the decision's serves its facts and links only to a caller who may read that namespace;
+its recorded participant emails and person keys decide only whether the caller took part,
+and are never served. Nothing here raises: a read that fails leaves its fields at their
+defaults and names itself in `degraded` (`decision_trust: …`).
 """
 
 from __future__ import annotations
@@ -660,11 +659,11 @@ def _key(row: Row) -> MemoryKey:
 def _stored_key(row: Row) -> MemoryKey:
     """The key a decision's edges, active record, re-derivations and proposals are stored
     under: its namespace's, whichever name holds its row, since a labelled write moves the
-    row into the derived shadow and back and the extractor writes under the namespace
-    alone (`decision_proposals.stored_key`). A live row under each name shares them, save
-    one that waits for its shared row (`_waits_for_shared`), which takes them only as
-    `_shared_served` finds: a kept version beside a shared row of another id, or of none
-    the request may read, takes none of them."""
+    row into the derived shadow and back and the extractor writes under the namespace alone
+    (`decision_proposals.stored_key`). A live row under each name shares them, save one that
+    waits for its shared row (`_waits_for_shared`), which takes them only as
+    `_shared_served` finds: a kept version beside a shared row of another id, or beside one
+    the request may not read, takes none of them."""
     return decision_proposals.stored_key(_key(row))
 
 
@@ -701,19 +700,19 @@ async def _shared_served(
     org: str, waiting: Mapping[str, Row], *, timeout_s: float | None
 ) -> dict[str, Row]:
     """Those of `waiting` (memory id -> a row that `_waits_for_shared`) that take what is
-    stored under the namespace's key (`_stored_key`): a mined row's lineage, and the
-    active record a row's lead and people come from (`_records_round`). A person's kept
-    version takes them only while the request is served the shared row beside it, the live
-    head of its id at its identity in the namespace: they are the shared row's, the record
-    is its writer's at the key whatever id holds it, and a later revision of that row adds
-    its evidence's removals, which a kept version, never revised by it, does not carry. So
-    a kept version beside a shared row of another id, or one the request may not read,
-    takes none of them, as one beside no shared row, and no read after it depends on that
-    row's edges (`_lineage_round`) or record. A row that carries no label entries is told
-    by its own head: a labelled shared version, not kept, takes them as its own. One head
-    read per trust call whose rows hold such a row (`reads.served_live_heads`). A read
-    that fails, or runs past `timeout_s`, takes none of them and names
-    `decision_trust: shared_rows_unread` in `degraded`."""
+    stored under the namespace's key (`_stored_key`): a mined row's lineage, and the active
+    record a row's lead and people come from (`_records_round`). A person's kept version
+    takes them only while the request is served the shared row beside it, the live head of
+    its id at its identity in the namespace: they are the shared row's, the record is its
+    writer's at the key whatever id holds it, and a later revision of that row adds its
+    evidence's removals, which a kept version, never revised by it, does not carry. So a
+    kept version beside a shared row of another id, or one the request may not read, takes
+    none of them, as one beside no shared row, and no read after it depends on that row's
+    edges (`_lineage_round`) or record. A row that carries no label entries is told by its
+    own head: a labelled shared version, not kept, takes them as its own. At most one head
+    read per trust call, made when it reads the lineage or record of such a row
+    (`reads.served_live_heads`). A read that fails, or runs past `timeout_s`, takes none of
+    them and names `decision_trust: shared_rows_unread` in `degraded`."""
     if not waiting:
         return {}
     shared = {mid: (org, *_stored_key(r)) for mid, r in waiting.items()}
@@ -1626,16 +1625,15 @@ async def _records_round(
     (`_stored_key`): a record is stored in its namespace, and the read runs under that
     namespace's label scope, as `label_scope.where_stored` scopes a read at stored names. A
     scope built for a derived shadow's own name holds none of its label sets and admits
-    every row of it. The record found at a key and writer is that writer's live row's at
-    the key, whatever its id, so a row takes it only when the record is its own: a row that
+    every row of it. The record found at a key and writer is that writer's live row's at the
+    key, whatever its id, so a row takes it only when the record is its own: a row that
     waits for its shared row (`_waits_for_shared`) takes it only where the head read
     `served` awaits, beside the record reads, finds it may (`_shared_served`), and a record
-    no row takes serves no address lookup or owner check. A
-    decision whose record was not found or not taken is absent. A record read that fails,
-    or runs past its bound, finds none and names `decision_trust: people_unread` in
-    `degraded`; an address lookup that does serves no address
-    (`decision_people: person_unread`). A per-item decision, read in a mirror, serves as a
-    name alone an owner the list of its item no longer admits
+    no row takes serves no address lookup or owner check. A decision whose record was not
+    found or not taken is absent. A record read that fails, or runs past its bound, finds
+    none and names `decision_trust: people_unread` in `degraded`; an address lookup that
+    does serves no address (`decision_people: person_unread`). A per-item decision, read in
+    a mirror, serves as a name alone an owner the list of its item no longer admits
     (`decision_review_rights.served_owners`)."""
     deadline = None if timeout_s is None else time.monotonic() + timeout_s
     by_ns: dict[str, dict[tuple[str, str, str, str], list[str]]] = {}

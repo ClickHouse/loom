@@ -1760,7 +1760,7 @@ async def test_a_meeting_that_restates_a_chat_serves_its_quote_flags_alone(reads
 def _kept(
     reads: Any, row: dict[str, Any], *, served: bool = True, labelled: bool = True
 ) -> dict[str, Any]:
-    """A person's kept version of the mined decision `row` in the derived shadow, with its
+    """A person's kept version of the decision `row` in the derived shadow, with its
     identity and id; with `served`, the caller is served `row`, the shared row beside it
     (`reads.shared`). `labelled` gives it its label entries, as a memory row carries them;
     without them, as a listing's row comes, its own head names them."""

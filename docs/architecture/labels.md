@@ -3586,23 +3586,23 @@ namespace's key whichever name holds its row, and are read there
 the record under the namespace's label scope: a scope built for a shadow's own name would
 admit every record stored there. A decision's people and its people lead come from that
 record, and a person's kept version, its person's own, waits for no review kind
-(`decision_trust._kept`). A live row under each name takes them, save one that waits for its
-shared row: a kept version, or a row in the shadow that carries no label entries, as a
-listed row does, which takes them only as one head read finds
-(`decision_trust._shared_served`, one per trust call whose rows hold such a row, a read of
-the people fields alone included). A kept version takes them only while the request is
-served the shared row beside it, the live head of its id at its identity in the namespace:
-the record found at a key and writer is that writer's live row's, whatever its id, and a
-later revision of the shared row adds its evidence's removals, which the kept version does
-not carry. So a kept version beside a shared row of another id, or one the request may not
-read, takes none of its lineage, people or lead, as one beside no shared row, and its record
-serves no address lookup (`decision_trust._records_round`). Its edges and re-derivations are
-read beside that head read, whatever it finds, and dropped when it does not take them,
-before any read that follows from an edge (`decision_trust._lineage_round`): that round
-sends the same statements whether the shared row is served, hidden or absent, and the call
-sends the same statements for a hidden shared row as for an absent one. A row that carries
-no label entries is told by its own head in the same read: a labelled shared version, not
-kept, takes the lineage and record as its own, and a kept version waits as above.
+(`decision_trust._kept`). A live row under each name takes its edges, re-derivations and
+record, save one that waits for its shared row: a kept version, or a row in the shadow that
+carries no label entries, as a listed row does, which takes them only as one head read finds
+(`decision_trust._shared_served`, at most one per trust call, made when it reads the lineage
+or record of such a row, a read of the people fields alone included). A kept version takes
+them only while the request is served the shared row beside it, the live head of its id at
+its identity in the namespace: the record found at a key and writer is that writer's live
+row's, whatever its id, and a later revision of the shared row adds its evidence's removals,
+which the kept version does not carry. So a kept version beside a shared row of another id,
+or one the request may not read, takes none of its lineage, people or lead, as one beside no
+shared row, and its record serves no address lookup (`decision_trust._records_round`). Its
+edges and re-derivations are read beside that head read, whatever it finds, and dropped when
+it does not take them, before any read that follows from an edge
+(`decision_trust._lineage_round`): that round sends the same statements whether the shared
+row is served, hidden or absent, and the call sends the same statements for a hidden shared
+row as for an absent one. A row that carries no label entries is told by its own head in the
+same read: a labelled shared version, not kept, takes the lineage and record as its own.
 Its review records are kept by the name the row is stored under and its id, in a table that
 holds no label, while a row key in a shadow holds the versions of one label set after
 another (a person's kept version, then their labelled revision of it, which a share or a
