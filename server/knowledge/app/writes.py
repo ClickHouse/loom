@@ -940,6 +940,26 @@ async def _holds_kept(
     )
 
 
+async def refuse_unserved_held(org: str, namespace: str, source_uri: str) -> None:
+    """Raise the 422 `row_key_held` a write at `source_uri` of `namespace` answers over the
+    live document under the target's name that its request is not served and a hold of the
+    target covers, when the request is served no document at the address under either name
+    (`_labelled`): stored under either name, the write would remove that document. Decided
+    before the write's label is known, so a write its label would keep as a person's own
+    version, which removes no document, is refused here too. The address and the target's
+    holds are read as the write reads them before its claim (`source_claims.document_pair`,
+    `_target_holds`, once per request), whatever they hold."""
+    pair, held = await asyncio.gather(
+        source_claims.document_pair(org, namespace, source_uri),
+        _target_holds(org, naming.target_of(namespace)),
+    )
+    if pair.served is not None:
+        return
+    target = naming.target_of(namespace)
+    if any(doc.namespace == target and _covers(held, doc) for doc in pair.live):
+        raise _row_key_held()
+
+
 def _row_key_held() -> ValidationError:
     """422 `row_key_held`: the address holds a version of the document that the caller
     does not read and the write may not land on or remove, as for a hidden kept version

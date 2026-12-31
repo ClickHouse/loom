@@ -452,8 +452,10 @@ async def _one(call: _Call, sf: ScopeFiles, *, tree_root: str) -> DraftDocRow:
     cost = 0.0
     if purpose_from == "model":
         assert call.model is not None
-        # A write the protection refuses is refused whatever its text: ask no model for it.
+        # A write the protection or a hold refuses is refused whatever its text: ask no
+        # model for it.
         await code_drafts.refuse_protected(call.org, call.target, uri)
+        await code_drafts.refuse_held(call.org, call.target, uri)
         asked: ModelPurpose | None = None
         if await namespace_over_cap(call.org, call.target):  # read only for a write
             call.degrade("purpose_model_skipped")

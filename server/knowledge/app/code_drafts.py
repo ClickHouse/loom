@@ -1,7 +1,7 @@
 """The code drafter's writes and reads of the knowledge plane: a document drafted from
 code is stored only through `write_code_draft`, which holds it as a draft for any caller
-(route `internal:code_draft`), and what to write is decided from `code_draft_states`
-and `refuse_protected`."""
+(route `internal:code_draft`), and what to write is decided from `code_draft_states`,
+`refuse_protected` and `refuse_held`."""
 
 from __future__ import annotations
 
@@ -161,6 +161,19 @@ async def refuse_protected(org: str, namespace: str, source_uri: str) -> None:
     await document_rules.judge(
         ROUTE, org=org, namespace=namespace, uri=source_uri, actor=actor, prior=prior
     )
+
+
+async def refuse_held(org: str, namespace: str, source_uri: str) -> None:
+    """Raise the 422 `row_key_held` `write_code_draft` would answer the caller at
+    `source_uri` before any text is made for it, as `refuse_protected` raises the 423: the
+    caller is served no document at the address, and a hold of the target covers its live
+    document there, which the draft would remove whatever its text
+    (`writes.refuse_unserved_held`). A caller whose label scope leaves out no row of the
+    namespace is served that document and reads nothing more; any other reads the address
+    and the target's holds whatever they hold."""
+    scope = await documents_repo.judged_scope(org, namespace)
+    if scope.leaves_out(namespace):
+        await writes.refuse_unserved_held(org, namespace, source_uri)
 
 
 async def code_draft_states(

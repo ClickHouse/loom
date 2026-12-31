@@ -3,7 +3,8 @@ the route that holds it as a draft, stamped as Loom's at the caller's request, a
 to report a publish; `code_draft_states` tells what waits, what is live and what a person
 rejected at each address, from three reads; `purpose_lines` gives an index page each
 module's purpose line, seeing the call's own drafts; `refuse_protected` refuses an agent
-on a protected address as the write does, before any text is made."""
+on a protected address as the write does, before any text is made, and `refuse_held` a
+caller whose draft would remove a held document it is not served."""
 
 from __future__ import annotations
 
@@ -16,9 +17,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.code.domain import draft_doc as dd
-from server.core import label_scope
+from server.core import label_scope, naming
 from server.core.ch import sequential_reads_active
-from server.core.errors import DocumentLockedError
+from server.core.errors import DocumentLockedError, ValidationError
 from server.core.label_scope import LabelScope
 from server.knowledge.api.models_knowledge import KnowledgeUpsertOutput
 from server.knowledge.app import code_drafts, document_rules
@@ -27,8 +28,10 @@ from server.knowledge.domain import drafts
 from server.knowledge.domain.code_doc_meta import META_KEY, CodeDocMeta, meta_json
 from server.knowledge.domain.document_review import ProtectedPrefix, ReviewRules
 from server.knowledge.domain.drafts import DraftRow, Live
+from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.store import document_drafts as store
 from server.knowledge.store.documents import DocumentRow
+from server.memory.domain.labels import Pair
 
 AT = datetime(2026, 3, 4, 5, 6, 7)
 URI = "code-doc:src"
@@ -718,3 +721,61 @@ async def test_refuse_protected_judges_an_agent_as_the_write_does(
         assert refused.value.extra["prefix"] == prefix
     await code_drafts.refuse_protected("o", "ns", "code-doc:other")
     assert read == ["code-doc:svc/a", "code-doc:lib", "code-doc:other"]
+
+
+async def test_refuse_held_refuses_before_any_text_a_draft_that_would_remove_a_held_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Before any text is made: a caller served no document at the address, whose live
+    document under the target's name a hold covers, is refused with the write's 422
+    `row_key_held`, since a draft stored under either name removes it. Fails when it
+    passes, or when it refuses at an address where the caller is served a document, where
+    only the shadow's document is held (the write decides that one by the label it
+    computes), where no hold covers the document, or that holds none; or when the reads
+    differ between those. A caller whose label scope leaves out no row of the namespace
+    is served the target's document and reads nothing."""
+
+    def doc(ns: str, uri: str) -> DocumentRow:
+        return DocumentRow(
+            org="o",
+            namespace=ns,
+            source_uri=uri,
+            doc_id=uri,
+            content="# x",
+            version=1,
+            ingested_at=AT,
+        )
+
+    shadow = naming.shadow_of("ns")
+    pairs: dict[str, Pair[DocumentRow]] = {"code-doc:empty": Pair(None, (), ())}
+    for uri in ("code-doc:held", "code-doc:free"):
+        hidden = doc("ns", uri)
+        pairs[uri] = Pair(None, (hidden,), (hidden,))
+    hidden, served = doc("ns", "code-doc:beside"), doc(shadow, "code-doc:beside")
+    pairs["code-doc:beside"] = Pair(served, (hidden,), (hidden, served))
+    in_shadow = doc(shadow, "code-doc:shadow")
+    pairs["code-doc:shadow"] = Pair(None, (in_shadow,), (in_shadow,))
+    holds = HeldSet(sources={}, docs=dict.fromkeys(set(pairs) - {"code-doc:free"}, (1,)))
+    read: list[str] = []
+
+    async def document_pair(_org: str, namespace: str, uri: str) -> Pair[DocumentRow]:
+        read.append(f"{namespace} {uri}")
+        return pairs[uri]
+
+    async def target_holds(_org: str, target: str) -> HeldSet:
+        read.append(f"holds {target}")
+        return holds
+
+    monkeypatch.setattr(code_drafts.writes.source_claims, "document_pair", document_pair)
+    monkeypatch.setattr(code_drafts.writes, "_target_holds", target_holds)
+    _leaving_out(False)
+    await code_drafts.refuse_held("o", "ns", "code-doc:held")
+    assert read == []
+    _leaving_out(True)
+    with pytest.raises(ValidationError) as refused:
+        await code_drafts.refuse_held("o", "ns", "code-doc:held")
+    assert refused.value.extra["reason"] == "row_key_held"
+    for uri in ("code-doc:beside", "code-doc:shadow", "code-doc:free", "code-doc:empty"):
+        await code_drafts.refuse_held("o", "ns", uri)
+    uris = ("held", "beside", "shadow", "free", "empty")
+    assert read == [line for u in uris for line in (f"ns code-doc:{u}", "holds ns")]
