@@ -34790,7 +34790,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_draft_author_label.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1303. **A write is judged beside no row that carries a lapsed removal entry** (no
+1320. **A write is judged beside no row that carries a lapsed removal entry** (no
       migration, setting, stored form or wire field; `label_scope.beside_write`, with
       `LabelScope.lapsed_held` from `namespace_labels._scope`, `pg_admission.absorb` and
       `bulk_set._bulk_identity_dupes`). A write whose writer holds a removal entry that
