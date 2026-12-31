@@ -17,7 +17,7 @@ from typing import Any, Final, Literal, NamedTuple, TypedDict
 
 from fastapi import HTTPException
 
-from server.auth.context import current_auth
+from server.auth.context import caller_in, current_auth
 from server.core import (
     audit_label,
     label_scope,
@@ -36,7 +36,6 @@ from server.core.errors import ValidationError
 from server.core.logging_config import log_value
 from server.core.past_time import Instants
 from server.core.per_item_scope import OwnKept
-from server.core.principals import subject_in
 from server.core.read_envelope import Applied, Coverage, continues
 from server.core.secrets_at_rest import open_sealed, seal_handle
 from server.core.tag_sql import TagFilter, list_tag_filter, tag_where
@@ -444,28 +443,29 @@ async def _hidden_under_prefix(
     }
 
 
-def _moves_with_time(input: MemoryListInput, decision_filter: DecisionFilter | None) -> bool:
-    """Whether the rows a list matches change with no write: a session or branch ends, a
-    row expires, a lineage edge an origin filter reads changes state. The namespace version
-    then says nothing about the answer."""
+def _moves_with_no_write(input: MemoryListInput, decision_filter: DecisionFilter | None) -> bool:
+    """Whether the rows a list matches change with no write to the namespace: a session or
+    branch ends, a row expires, a lineage edge an origin filter reads changes state, or a
+    sync, which writes the refs and no version of the namespace, changes the ids an
+    `instruction_state` filter matches. The namespace version then says nothing about the
+    answer: a `known_version` poll reads the page (`_version_misses`) and no count is
+    remembered (`_list_counts`)."""
     return (
         input.applies == "ended"
         or input.deleted_only
+        or bool(input.instruction_state)
         or (decision_filter is not None and bool(decision_filter.origin))
     )
 
 
 def _version_misses(input: MemoryListInput, decision_filter: DecisionFilter | None) -> bool:
     """Whether a list's answer can change while the namespace version stands still, so a
-    `known_version` poll reads the page: its rows move with no write (`_moves_with_time`),
-    the ids an `instruction_state` filter matches do with a sync, which writes the refs
-    and no version of the namespace, or a person filter's keys do, which the person's
-    records and grants in other namespaces and their account give. The counts stay cached
-    under a person filter: their key holds the keys the person resolved to."""
-    return (
-        _moves_with_time(input, decision_filter)
-        or bool(input.instruction_state)
-        or (decision_filter is not None and bool(decision_filter.tag_groups))
+    `known_version` poll reads the page: its rows move with no write to the namespace
+    (`_moves_with_no_write`), or a person filter's keys do, which the person's records and
+    grants in other namespaces and their account give. The counts stay cached under a
+    person filter: their key holds the keys the person resolved to."""
+    return _moves_with_no_write(input, decision_filter) or (
+        decision_filter is not None and bool(decision_filter.tag_groups)
     )
 
 
@@ -505,9 +505,11 @@ async def _change_watermark(input: MemoryListInput) -> _Watermark:
         kept = await kept_count.kept_list_sets(input.org, input.namespace)
         if not kept:
             return _Watermark(0, 0)
-    else:
-        own = await memory_repo.namespace_version(input.org, input.namespace)
     label = await label_scope.scope(input.org, [input.namespace])
+    # Both statements read every row at the names, a hidden one too.
+    await request_work.withhold_store_parts_under(input.org, label)
+    if not input.kept_only:
+        own = await memory_repo.namespace_version(input.org, input.namespace)
     if not label_scope.reads_shadows(label, [input.namespace], table="loom.memory"):
         return _Watermark(own, 0)
     return _Watermark(
@@ -869,10 +871,10 @@ async def _list_counts(
     """The total and today counts, the second 0 for a list that skips it (`_count_today`).
     A list that names a watermark remembers them under the key the comment of
     `_list_counts_cache` lists, so a changed page counts under FINAL once and not on every
-    poll that saw the change; a list that names none counts on every call. So does a list
-    under an `instruction_state` filter: a sync changes the ids it matches and leaves the
-    watermark as it was; and one whose matched rows move with no write
-    (`_moves_with_time`), an origin filter's lineage edges among them."""
+    poll that saw the change; a list that names none counts on every call. So does one
+    whose matched rows move with no write to the namespace (`_moves_with_no_write`), the
+    ids an `instruction_state` filter matches and an origin filter's lineage edges among
+    them: such a change leaves the watermark as it was."""
     import server.memory.store as memory_repo
 
     _today_start = naive_utc_now().replace(hour=0, minute=0, second=0, microsecond=0)
@@ -905,11 +907,7 @@ async def _list_counts(
         input._count_today,
         decision_filter,
     )
-    remembered = (
-        bool(mark.served)
-        and ids["ref_states"] is None
-        and not _moves_with_time(input, decision_filter)
-    )
+    remembered = bool(mark.served) and not _moves_with_no_write(input, decision_filter)
     count_key = (
         input.org,
         input.namespace,
@@ -958,12 +956,15 @@ async def _shadow_version(input: MemoryListInput, label: label_scope.LabelScope)
     change watermark as it was (`_change_watermark`) and can still change its counts: a
     revision that adds an entry the request does not hold takes the row out of its list.
     So the counts are remembered under both. 0 for a list that reads no row of the shadow,
-    which no such write changes."""
+    which no such write changes. The read takes every version of the shadow, those of the
+    sets the request does not read too, so the request holds its store figures back under
+    `label` first (`request_work.withhold_store_parts_under`)."""
     import server.memory.store as memory_repo
 
     shadows = label_scope.reads_shadows(label, [input.namespace], table="loom.memory")
     if not shadows:
         return 0
+    await request_work.withhold_store_parts_under(input.org, label)
     return await memory_repo.namespace_version(input.org, shadows[0])
 
 
@@ -1290,11 +1291,8 @@ def _mirror_scope(input: MemoryListInput) -> tuple[str, str, str]:
     tell how many rows they matched, refused ones included. A field at its default
     chooses as an unsent one does, so a build that adds a field with a default reads the
     cursors of the build before it, and they read its own."""
-    auth = current_auth()
     chosen = input.model_dump(mode="json", exclude=set(_UNBOUND_FIELDS), exclude_defaults=True)
-    # The caller as the org spells it: in another org an operator is `platform:<subject>`.
-    caller = subject_in(auth, input.org) if auth else ""
-    return ("memory.list mirror", caller, filters_digest(chosen))
+    return ("memory.list mirror", caller_in(input.org), filters_digest(chosen))
 
 
 def _mirror_cursor(input: MemoryListInput, position: int) -> str:
@@ -1409,6 +1407,8 @@ async def _list_by_score(
     # The writer columns are selected so a wildcard read can tell whose row each entry is,
     # as the recency entries do, and the label columns whose per-item row it is.
     label = await label_scope.scope(input.org, [input.namespace])
+    # The page and its total read the namespace by its names and judge each row after.
+    await request_work.withhold_store_parts_under(input.org, label)
     writer, statement, sessions, own_kept = _score_identity(input, params, label)
     terms = ["tombstoned_at IS NULL", "status != 'rejected'", *statement, *sessions]
 
@@ -1530,6 +1530,7 @@ async def _note_score_left_out(
 
     async def every_total() -> int:
         every = await label_scope.scope(input.org, [input.namespace])
+        await request_work.withhold_store_parts_under(input.org, every)
         bound = dict(params)
         names = label_scope.namespaces_sql(every, bound, prefix="le", table="loom.memory")
         where = where_under(every, names, bound)
@@ -2062,7 +2063,8 @@ async def _bulk_get(input: MemoryBulkGetInput) -> MemoryBulkGetOutput:
 async def handle_memory_statuses(input: MemoryStatusesInput) -> MemoryStatusesOutput:
     """memory.statuses: each id's current status in the namespace, inside the request's
     read scope. An id that is not a UUID, or that the namespace does not hold, is left
-    out, as one the caller may not read is."""
+    out, as one the caller may not read is. A superseded row names its successor's id only
+    while the caller reads that row (`shown_successors`), as memory.get does."""
     import server.memory.store as memory_repo
 
     ids: list[str] = []
@@ -2074,10 +2076,16 @@ async def handle_memory_statuses(input: MemoryStatusesInput) -> MemoryStatusesOu
     ids = list(dict.fromkeys(ids))  # an id asked twice is read once
     if not ids:
         return MemoryStatusesOutput()
-    rows = await memory_repo.statuses_by_ids(
-        input.org, input.namespace, ids, scope=request_scope(), ch=get_client()
-    )
-    return MemoryStatusesOutput(rows=[MemoryStatus(**r) for r in rows])
+    rows = [
+        MemoryStatus(**r)
+        for r in await memory_repo.statuses_by_ids(
+            input.org, input.namespace, ids, scope=request_scope(), ch=get_client()
+        )
+    ]
+    shown = await shown_successors(input.org, input.namespace, rows)
+    for r in rows:
+        r.superseded_by = shown[r.memory_id]
+    return MemoryStatusesOutput(rows=rows)
 
 
 async def handle_memory_keys(input: MemoryKeysInput) -> MemoryKeysOutput:

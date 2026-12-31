@@ -6,7 +6,7 @@ export const siteDescription =
 // The docs bundle cannot read server.json: Vite treats a relative URL import as
 // an asset and the prerender then looks for it under dist. The catalog test
 // checks this version against server.json.
-export const softwareVersion = "1.4.1";
+export const softwareVersion = "1.5.0";
 
 export const application = {
   "@type": "SoftwareApplication",

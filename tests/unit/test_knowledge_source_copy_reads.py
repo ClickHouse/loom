@@ -115,7 +115,7 @@ def test_a_turn_s_copy_read_is_sent_naming_its_turn_of_its_source(
         asyncio.run(source_sync.run_sync(full=True))
     [(comment, turn)] = comments
     assert turn is not None and turn.source_id == world.sources[0].source_id
-    assert comment == f"worker.{worker}.turn {turn.turn_id}"
+    assert comment == f"worker.{worker}.turn {turn.turn_id} {turn.call_tag}"
 
 
 @pytest.fixture

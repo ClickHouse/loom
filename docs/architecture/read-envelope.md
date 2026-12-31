@@ -136,8 +136,8 @@ synchronously and with no query, so a synchronous caller can afford it on every 
   a delegation token reads as its subject for (`act`);
 - the reach pairs are the token's per-namespace roles, or else its namespaces;
 - the read claims are what else in the token changes which rows it reads: the roles it
-  wields (`wielded_roles`, so a `platform_admin` a third-party client's session holds
-  counts as `writer`, and on an org host as `org_admin`), whether its principal uses it
+  wields (`wielded_roles`: no `platform_admin` the token does not wield, such as a
+  third-party client's session's, and none on an org host), whether its principal uses it
   itself (`principal_own`, which an org admin's reach past its claim needs), the person
   it reads mirrored documents as (`reader_identity.reader_subject`: a personal token's
   creator, a sign-in session's subject), an answer token's mirror admission,

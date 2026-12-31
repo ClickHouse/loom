@@ -2167,15 +2167,16 @@ namespace. `curator.status` says how each question ended in the `questions` of i
 `last_pass`, and whether drafts wait in the `under_draft_cap` entry of `setup`
 ([the draft step](../../architecture/curator.md#the-draft-step)).
 
-The `drafts` section of `curator.status` lists the drafts that wait, each with the
-question it answers, the document and revision it cites, who wrote that document, and
-the quote check's verdict with the passage around the quotes
+The `drafts` section of `curator.status` counts the drafts that wait and lists those
+whose cited document the request's label condition keeps, each with the question it
+answers, the document and revision it cites, who wrote that document, and the quote
+check's verdict with the passage around the quotes
 ([the section](../../architecture/curator.md#drafts)). The check runs on the call, under
 the caller's token, so it states the document as it is now: a draft whose document
-changed reads `unchecked` with the reason `superseded`, and one whose document is gone
-or whose quote left it has no passage. The section does not hold the drafted answer,
-which `learnings.list` serves with its hash. In the dashboard an admin reads all of it in
-the draft's review on the **Review queue**'s
+changed reads `unchecked` with the reason `superseded`, and one whose document is gone or
+whose quote left it has no passage. The section does not hold the drafted answer, which
+`learnings.list` serves with its hash. In the dashboard an admin reads all of it in the
+draft's review on the **Review queue**'s
 [Learnings tab](../../architecture/curator.md#the-review-in-the-dashboard).
 
 The check proves that each quote stands in the document, not that the answer follows
@@ -2227,7 +2228,10 @@ They answer predicate questions without parsing text.
   `2024年度`, `№`, `℃`) keys on those characters alone, so two values that differ only in
   their other characters share one key. Any other field with no letter or digit
   (punctuation, symbols or marks alone) is refused with 400 `MISSING_IDENTITY_FIELD`.
-- Each field value carries a `state` (`value`, `unknown`, `rejected`, `absent`).
+- Each field value carries a `state` (`value`, `unknown`, `rejected`, `absent`). A field
+  in a state other than `value` stores no value in its field row. A value sent with it is
+  in the record's JSON, as `memory.record.query` serves it, so it is judged as a value
+  sent with `value`; a field with no value or a blank text is not judged.
 - A `number` or `integer` value is a finite number: an infinity, a NaN and an integer past
   a float's range are refused (400 `BAD_FIELD_VALUE`), sent as a number or as its text. A
   `string` field stores an infinity or a NaN as its text (`inf`, `-inf`, `nan`), in the
@@ -2235,6 +2239,14 @@ They answer predicate questions without parsing text.
   with the same code.
 - A `memory.record.write` that a field's type, enum or constraint refuses stores no record
   and supersedes none.
+- A write of a key supersedes the key's active record and folds onto it (the answer's
+  `fold`): a field the write leaves empty keeps that record's value, a list joins its
+  list, and a value that differs replaces the old one and is recorded as a conflict. A
+  write keeps no value of a record filed under another `user_id`: that user's erasure
+  deletes only the records filed under them, so a kept value would outlive it. Over such
+  a record the new one holds the fields the write sends, a field it leaves empty stays
+  empty, and `memory.record.history` keeps the superseded one. A decision, requirement,
+  hypothesis or experiment record keeps no value of the record it supersedes.
 - A record holds until its `valid_to`. For state a workflow keeps only for a while, such
   as a hand-off key or a dedup marker, `ttl_seconds` (60 seconds to ten years, not with
   `valid_to`) stores `valid_to` as the write time plus that many seconds.
@@ -2249,7 +2261,20 @@ They answer predicate questions without parsing text.
   `external` or `imported` the write declares. A read names the class of a copied record,
   whose text the fence passes to a model as data
   ([provenance](../provenance.md#copied-text-reaching-a-model)).
+- A person erasure, or a source removal that keeps a decision, rewrites a record it keeps
+  and deletes the record's earlier versions, which may hold what it removes. From then on
+  `memory.record.history` lists the rewritten version and, below it, a row at the
+  `version` the record was first written at: it holds the rewrite's values and was
+  recorded when the rewrite ran (its `updated_at`). That row keeps the stamp by which a
+  redaction pairs the record with the memory version it was written with
+  ([scrubbing history](history-and-provenance.md#scrubbing-history-memoryredact),
+  [decisions version by version](../../architecture/speaker-erasure.md#decisions-version-by-version)).
 - `memory.set_from_messages` with `record_schema` and `memory_key` extracts one record.
+- `memory.record.query` serves the most recently updated records first, and records
+  updated in the same second in a fixed order of their ids, on every call and under
+  either storage authority: the answer to a smaller `limit` starts the answer to a larger
+  one, and a reply cut to its budget goes on from the record after the last one it
+  served.
 - Under an audience, `memory.record.query` and `memory.record.history` serve the records
   written for no one user (`user_id` `-`) that both the caller and the audience read, and
   count under `coverage.withheld.label` those a label kept from the audience. A query with

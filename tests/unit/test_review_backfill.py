@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 from dataclasses import replace
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -17,7 +18,23 @@ from server.memory.app import verify as mv
 from server.memory.app.log_once import LogOnce
 from server.memory.domain.lineage import LineageEdge
 from server.memory.store import MemoryRow
-from tests.unit.test_decision_review import MID, SHA, T0, _decision, _World
+from server.memory.store import decision_reviews as store
+from tests.unit.clickhouse_local import CLICKHOUSE
+from tests.unit.test_decision_review import (
+    ANA,
+    BEN,
+    CARL,
+    HIDDEN,
+    MID,
+    SHA,
+    T0,
+    _decision,
+    _hidden_world,
+    _record_on,
+    _World,
+    past_the_limit,
+    shadow_decision,
+)
 
 OTHER = "33333333-3333-4333-8333-333333333333"
 
@@ -286,6 +303,73 @@ async def test_a_decision_past_the_record_limit_is_neither_repaired_nor_pending(
     assert leg.writes == [] and leg.state["pending"] == []
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("hidden", HIDDEN)
+async def test_the_leg_projects_no_confirm_the_head_s_readers_do_not_read(
+    leg: _Leg, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hidden: str
+) -> None:
+    """Ben confirmed the content of a shadow-stored decision where no reader of its head
+    reads that confirm (`_hidden_world`), and Ana confirmed version 200 later, which the
+    head's attestation names. The leg finds the head agreeing with its records and writes
+    nothing, as with no record of Ben's. Fails when the leg folds every record of the id,
+    which projects Ben, the earlier confirmer, and writes him into the head's
+    `verified_by`."""
+    later = T0 + timedelta(hours=1)
+    head, _kept = await _hidden_world(monkeypatch, tmp_path, hidden, (200, ANA, "confirm", later))
+    attested = {"verified_by": ANA, "verified_sha256": SHA, "verified_at": later}
+    leg.heads[(head.namespace, MID)] = head.model_copy(update=attested)
+    leg.reviewed = [(head.namespace, MID)]
+    assert (await leg.run()).reconciled == 0
+    assert leg.writes == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_leg_projects_a_confirm_of_another_version_under_the_head_s_label_set(
+    leg: _Leg, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Ana confirmed version 150 of a shadow-stored decision, under the label set of version
+    200, its head, and carrying no removal entry the head does not: every reader of the
+    head reads that confirm, and the head's attestation names her. The leg finds the head
+    agreeing with its records and writes nothing. Fails when the projection folds only the
+    records made on the version served, which projects nobody and empties the head's
+    `verified_by`."""
+    head, kept = await shadow_decision(monkeypatch, tmp_path)
+    await _record_on(kept, head, 150, ANA, "confirm")
+    attested = {"verified_by": ANA, "verified_sha256": SHA, "verified_at": T0}
+    leg.heads[(head.namespace, MID)] = head.model_copy(update=attested)
+    leg.reviewed = [(head.namespace, MID)]
+    assert (await leg.run()).reconciled == 0
+    assert leg.writes == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("hidden", [False, True], ids=["none", "past_the_limit"])
+async def test_the_leg_converges_a_shadow_decision_past_the_limit_over_its_head_s_records(
+    leg: _Leg, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hidden: bool
+) -> None:
+    """A shadow-stored decision holds Carl's confirm of version 200, which its empty
+    attestation columns do not name yet (a projection a review left behind), and, past the
+    record limit (2 here), records of version 100, under another label set. The leg
+    projects Carl onto the head from the records every reader of it reads, as a review of
+    it folds them, and as with no record of version 100. Fails when the leg skips a
+    decision past the limit among every record of its id, which leaves the projection
+    behind for good."""
+    monkeypatch.setattr(store, "MAX_RECORDS_PER_DECISION", 2)
+    unread = (
+        [(100, BEN, "confirm", T0), (100, BEN, "withdraw", T0, {"withdraws": "confirm-100"})]
+        if hidden
+        else []
+    )
+    later = T0 + timedelta(hours=1)
+    head, _kept = await shadow_decision(
+        monkeypatch, tmp_path, *unread, (200, CARL, "confirm", later)
+    )
+    leg.heads[(head.namespace, MID)] = head
+    leg.reviewed = [(head.namespace, MID)]
+    assert (await leg.run()).reconciled == 1
+    assert [w["actor"] for w in leg.writes] == [CARL]
+
+
 async def test_the_reconcile_pages_by_keyset_across_passes(
     leg: _Leg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -505,6 +589,42 @@ def _reconciles(leg: _Leg) -> list[dict[str, Any]]:
 
 def _states(leg: _Leg) -> dict[str, tuple[str, str]]:
     return {e.source_uri: (e.state, e.cause) for e in leg.edges[KEY]}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("status", ["rejected", "active"])
+@pytest.mark.parametrize("past", [False, True], ids=["within_the_limit", "past_the_limit"])
+async def test_the_leg_reopens_nothing_past_the_limit_where_a_hidden_mark_may_stand(
+    leg: _Leg, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, status: str, past: bool
+) -> None:
+    """Ana marked version 200 of a shadow-stored decision wrong and withdrew that mark after
+    its status write, and Ben marked version 100 wrong, under another label set than the
+    head's. The decision is rejected, or active with a refused edge (a reopen whose edge
+    write was cut short). Ben's mark stands among every record of the id: the leg leaves
+    the rejected decision and rejects the active one. Past the record limit among every
+    record (`past_the_limit`), no mark stands in the records every reader of the head
+    reads, and the leg reopens nothing and moves no edge back to live, since Ben's may
+    stand. Fails when past the limit the leg reopens the rejected decision or moves the
+    active one's edge to live over those records."""
+    t1, t2 = T0 + timedelta(minutes=10), T0 + timedelta(minutes=20)
+    head, kept = await shadow_decision(
+        monkeypatch,
+        tmp_path,
+        (200, ANA, "reject", T0),
+        (200, ANA, "withdraw", t1, {"withdraws": "reject-200"}),
+        (100, BEN, "reject", t2),
+    )
+    if past:
+        await past_the_limit(kept, head)
+    updated = T0 + timedelta(minutes=5) if status == "rejected" else t2 + timedelta(minutes=5)
+    leg.heads[(head.namespace, MID)] = head.model_copy(
+        update={"status": status, "updated_at": updated}
+    )
+    leg.edges[KEY] = [_edge("refused", "zoom://a")]
+    leg.reviewed = [(head.namespace, MID)]
+    await leg.run()
+    rejects = [] if past or status == "rejected" else [(MID, "rejected")]
+    assert (leg.status_writes, leg.edge_writes) == (rejects, [])
 
 
 async def test_a_standing_mark_on_an_active_decision_is_applied_with_its_edges(leg: _Leg) -> None:

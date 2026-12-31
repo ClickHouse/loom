@@ -72,8 +72,8 @@ from server.memory.api.models_crud import (
 )
 from server.memory.api.models_move import CarriedEdge, MemoryMoveInput
 from server.memory.api.models_temporal import MemoryHistoryInput
-from server.memory.app import amend as amend_mod
 from server.memory.app import (
+    after_write,
     conflicts,
     curation,
     handlers,
@@ -87,6 +87,7 @@ from server.memory.app import (
     webhooks,
     write,
 )
+from server.memory.app import amend as amend_mod
 from server.memory.app import move as mv
 from server.memory.app import update as update_mod
 from server.memory.app.key_supersession import same_key_victims
@@ -113,7 +114,7 @@ from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import gates
-from tests.unit.memory_store import MemoryStore, wire_memory_store
+from tests.unit.memory_store import MemoryStore, read_both_names, wire_memory_store
 
 ORG, NS, SHADOW = "acme", "c", "c~derived"
 OLD, NEW, UP = "deploy/old", "deploy/new", "assumption/freeze"
@@ -268,19 +269,6 @@ def store(monkeypatch: pytest.MonkeyPatch, recorded: Recorded) -> MemoryStore:
         request_work.note_admitted(shadows, {})
         return label_scope.LabelScope(targets=targets, shadows=shadows, kept={SHADOW: KEPT_SETS})
 
-    async def get_by_key(identity: mr.Identity, memory_key: str, **kw: Any) -> Any:
-        # The key read over the target and the shadow rows the request may read.
-        held = await label_scope.scope(identity.org, [naming.target_of(identity.namespace)])
-        found = [
-            row
-            for name in naming.key_names(identity.namespace)
-            if (
-                row := await read(identity.model_copy(update={"namespace": name}), memory_key, **kw)
-            )
-            and label_scope.admits(row, held)
-        ]
-        return max(found, key=lambda r: (r.tombstoned_at is None, r.version), default=None)
-
     async def ready() -> bool:
         return True
 
@@ -310,10 +298,9 @@ def store(monkeypatch: pytest.MonkeyPatch, recorded: Recorded) -> MemoryStore:
         ]
         return sorted(rows, key=lambda r: -int(r["version"]))
 
-    read = store.get_by_key
     monkeypatch.setattr(labels, "items_of_set", items_of_set)
     monkeypatch.setattr(label_scope, "_loader", loader)
-    monkeypatch.setattr(mr, "get_by_key", get_by_key)
+    read_both_names(monkeypatch, store)
     monkeypatch.setattr(labels, "per_item_ready", ready)
     monkeypatch.setattr(labels, "item_set_for", item_set)
     monkeypatch.setattr(namespace_labels, "label_person_writes", no)
@@ -2778,6 +2765,8 @@ async def test_a_fact_stored_apart_over_a_kind_row_is_judged_only_where_its_call
         assert store.versions == before
         return
     await _set("we chose the log", key=OLD, label=LABELLED)
+    # The hidden version under the other name goes after the answer.
+    await after_write.drain()
     live = _live(store, OLD)
     assert {ns: r["memory_type"] for ns, r in live.items()} == {SHADOW: "semantic"}
     (tomb,) = [r for r in store.history(str(decision["memory_id"])) if r["tombstoned_at"]]

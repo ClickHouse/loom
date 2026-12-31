@@ -25,9 +25,8 @@ and the write it sends next is kept for the agent's person, as that row is.
 naming `--include-per-item`, which lists them. LangChain's memory retriever, which needs
 its extra, reads the same way. So do the recalls of a client outside the test's event loop,
 at each setting and under the limits, which reach this process's server on a loopback
-port: CrewAI's, through a `SyncAgent` that runs its own loop on its own thread; AutoGen's,
-in an interpreter whose path holds its extra and the standard library alone; and the
-TypeScript ones (`sdk/typescript/test/integ/memory-recall-per-item.test.ts`), in node."""
+port. CrewAI and AutoGen each run with their own dependencies, and the TypeScript clients
+run in node (`sdk/typescript/test/integ/memory-recall-per-item.test.ts`)."""
 
 from __future__ import annotations
 
@@ -40,7 +39,7 @@ import sys
 import warnings
 from asyncio.subprocess import PIPE, STDOUT
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -743,9 +742,8 @@ async def test_a_memory_retriever_reads_as_the_client_asks(
 
 
 # --- The recalls of a client outside the test's event loop, which reach this process's server
-# on a loopback port, each setting on a new token of x's agent: CrewAI's, whose `SyncAgent`
-# runs a loop of its own on its own thread, and AutoGen's and the TypeScript ones, in another
-# process. Each reads as the core case: at `"own"` B alone, no answer marked, and the next
+# on a loopback port, each setting on a new token of x's agent. Each reads as the core
+# case: at `"own"` B alone, no answer marked, and the next
 # write kept for x; at `False` none, and the next write stored in `eng`; at `True` all three,
 # an answer marked, and the next write kept for x; under `eng`'s limits at `off`, B alone,
 # while the application's own search serves all three.
@@ -782,27 +780,6 @@ class _Sent:
     per_item: Any
     mirrored: bool
     ignored: Sequence[str]
-
-
-def _recording(sent: list[_Sent]) -> Callable[[httpx.Response], Awaitable[None]]:
-    """A response hook for an SDK client's `httpx` client that records in `sent` each request
-    the client sent."""
-    from loom.per_item import FIELD, READ_HEADER
-
-    async def heard(response: httpx.Response) -> None:
-        await response.aread()
-        request, answer = response.request, response.json()
-        sent.append(
-            _Sent(
-                op=request.url.path.removeprefix("/v1/"),
-                read=request.headers.get(READ_HEADER),
-                per_item=json.loads(request.content).get(FIELD, "-"),
-                mirrored=answer.get("mirrored") is True,
-                ignored=answer.get("ignored_args") or (),
-            )
-        )
-
-    return heard
 
 
 def _check_recall(
@@ -862,39 +839,49 @@ async def _each_phase(
             await _then_kept_or_stored(made, token, setting, f"after-{label}-{n}")
 
 
-def _crew_recall(
-    url: str, org: str, token: str, setting: bool | str, families: Path | None
+async def _client_recall(
+    framework: str,
+    target: str | None,
+    url: str,
+    org: str,
+    token: str,
+    setting: bool | str,
+    families: Path,
+    *,
+    automatic: bool = True,
 ) -> tuple[set[str], list[_Sent]]:
-    """CrewAI's recall over a `SyncAgent` of `eng` at `url` on `token` at `setting`, one
-    recall of a new memory for each row's text: the rows of `TEXTS` it served and the
-    requests it sent. Inside automatic work when `families` names a directory, each recall
-    a new conversation's family there, since a family an answer marked stops its later
-    automatic reads. It blocks, so the test runs it off its loop, which serves the requests."""
-    from loom import SyncAgent
-    from loom.integrations.crewai import LoomCrewMemory
-    from loom.session_protection import SessionProtection
+    """Run the client apart from the server. With a private target only that directory
+    and the standard library are on the interpreter's path."""
+    asked = {"base_url": url, "org": org, "namespace": ENG, "token": token, "setting": setting}
+    request = json.dumps(
+        {**asked, "families": str(families), "automatic": automatic, "texts": [*TEXTS.values()]}
+    )
+    script = Path(__file__).with_name("_framework_recall.py")
+    child = await asyncio.create_subprocess_exec(
+        sys.executable,
+        *(["-S", "-P"] if target else []),
+        str(script),
+        framework,
+        stdin=PIPE,
+        stdout=PIPE,
+        stderr=PIPE,
+        env={**os.environ, "PYTHONPATH": target} if target else None,
+    )
+    try:
+        out, err = await asyncio.wait_for(child.communicate(request.encode()), timeout=120)
+    finally:
+        if child.returncode is None:
+            with suppress(ProcessLookupError):
+                child.kill()
+            await child.communicate()
+    assert child.returncode == 0, err.decode()[-4000:]
+    answer = json.loads(out)
+    return set(answer["found"]) & RECALLED, [_Sent(**s) for s in answer["sent"]]
 
-    found: set[str] = set()
-    sent: list[_Sent] = []
-    with SyncAgent(
-        org,
-        ENG,
-        "recaller",
-        base_url=url,
-        api_key=token,
-        auto_run=False,
-        automatic_per_item=setting,
-    ) as agent:
-        agent.transport._client.event_hooks["response"].append(_recording(sent))
-        for text in TEXTS.values():
-            memory = LoomCrewMemory(agent=agent, honour_abstain=False)
-            family = SessionProtection.create(base=families) if families else None
-            with family.automatic() if family else nullcontext():
-                found |= {match.record.id for match in memory.recall(text, limit=10)}
-    return found & RECALLED, sent
 
-
-@pytest.mark.skipif(_missing("crewai"), reason="needs the crewai extra")
+@pytest.mark.skipif(
+    not os.environ.get("LOOM_CREWAI_CLIENT") and _missing("crewai"), reason="needs the crewai extra"
+)
 @pytest.mark.usefixtures("recorded")
 async def test_a_crew_s_memory_recall_reads_as_the_client_asks(
     writes: Writes,  # noqa: F811
@@ -903,44 +890,25 @@ async def test_a_crew_s_memory_recall_reads_as_the_client_asks(
 ) -> None:
     """CrewAI's recall over a `SyncAgent`, outside automatic work and inside it, at each
     setting. Fails as `_check_recall` and `_each_phase` say."""
+    target = os.environ.get("LOOM_CREWAI_CLIENT")
     w = await _memory_rows(writes)
     async with on_port(w.http._transport.app) as url:
 
         async def recall(token: str, setting: bool | str, clamped: bool) -> None:
-            for families in (None, tmp_path / "families"):
-                found, sent = await asyncio.to_thread(
-                    _crew_recall, url, w.org, token, setting, families
+            for automatic in (False, True):
+                found, sent = await _client_recall(
+                    "crewai",
+                    target,
+                    url,
+                    w.org,
+                    token,
+                    setting,
+                    tmp_path / "families",
+                    automatic=automatic,
                 )
                 _check_recall(found, sent, setting, clamped)
 
         await _each_phase(writes, monkeypatch, "crew", recall)
-
-
-async def _autogen_recall(
-    target: str, url: str, org: str, token: str, setting: bool | str, families: Path
-) -> tuple[set[str], list[_Sent]]:
-    """`_autogen_recall.py` run against `url` on `token` at `setting` by this interpreter
-    with `-S -P`, whose path then holds `target` and the standard library alone: the rows of
-    `TEXTS` it served and the requests it sent. Each text is read by a client of its own,
-    which binds a new session protection family under `families` and declares it, since a
-    family an answer marked stops its later automatic reads."""
-    asked = {"base_url": url, "org": org, "namespace": ENG, "token": token, "setting": setting}
-    request = json.dumps({**asked, "families": str(families), "texts": [*TEXTS.values()]})
-    script = Path(__file__).with_name("_autogen_recall.py")
-    child = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-S",
-        "-P",
-        str(script),
-        stdin=PIPE,
-        stdout=PIPE,
-        stderr=PIPE,
-        env={**os.environ, "PYTHONPATH": target},
-    )
-    out, err = await child.communicate(request.encode())
-    assert child.returncode == 0, err.decode()[-4000:]
-    answer = json.loads(out)
-    return set(answer["found"]) & RECALLED, [_Sent(**s) for s in answer["sent"]]
 
 
 @pytest.mark.usefixtures("recorded")
@@ -962,7 +930,9 @@ async def test_autogen_s_memory_recall_reads_as_the_client_asks(
 
         async def recall(token: str, setting: bool | str, clamped: bool) -> None:
             families = tmp_path / "families"
-            found, sent = await _autogen_recall(target, url, w.org, token, setting, families)
+            found, sent = await _client_recall(
+                "autogen", target, url, w.org, token, setting, families
+            )
             _check_recall(found, sent, setting, clamped)
 
         await _each_phase(writes, monkeypatch, "autogen", recall)

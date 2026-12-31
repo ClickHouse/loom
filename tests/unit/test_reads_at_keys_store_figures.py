@@ -1,20 +1,22 @@
 """The keyed reads beside the point reads of `test_keyed_read_store_figures.py`: reads at
 keys, ids or a block's identity that prune by the names alone and judge the rows after, over
 memory (`reads.kind_heads`, `rows_at_keys`, `heads_at_keys`, `actors_by_key` and the others
-below), its history (`history.list_history`, `versions_by_hashes`, `key_versions`) and at a
-past time (`past_time.scope_filled`, `heads_filled`, `ladder`, `holders_at`, `key_of_id`,
+below), its history (`history.list_history`, `versions_by_hashes`, `key_versions`), the
+links of a key's memories (`evidence_support.key_support_count`) and at a past time
+(`past_time.scope_filled`, `heads_filled`, `ladder`, `holders_at`, `key_of_id`,
 `_authority_heads`), the upstream rule's ladder and change reads (`upstream_reads._ladder`,
 `pg_head_versions`, `changed_upstreams`), decision rows, records and run records
-(`records._in_scope`, `active_decision_records`, `_run_records`), working memory
-(`working_memory._block_rows`, `_render_rows`, `_pg_write`) and a knowledge write's pair
-(`source_claims.document_pair`). The rows and bytes such a read takes grow with a row at the
-key its caller is not served, so a request whose label scope reads a label column holds its
-store figures back (`request_work.withhold_store_parts_under`). Under the plain filter the
-request holds them back in an org that may hold a labelled row
-(`request_work.withhold_store_parts_in`): a table sorts by namespace name, so once the parts
-merge, a granule at the edge of a namespace's rows can hold rows of a derived shadow sorted
-beside it, which a read at any key there reads too. A read or a write that takes the rows
-whatever its caller reads, both names among them, holds them back in such an org as well.
+(`records._in_scope`, `active_decision_records`, `decision_record_versions`,
+`_run_records`), working memory (`working_memory._block_rows`, `_render_rows`, `_pg_write`)
+and a knowledge write's pair (`source_claims.document_pair`). The rows and bytes such a read
+takes grow with a row at the key its caller is not served, so a request whose label scope
+reads a label column holds its store figures back
+(`request_work.withhold_store_parts_under`). Under the plain filter the request holds them
+back in an org that may hold a labelled row (`request_work.withhold_store_parts_in`): a
+table sorts by namespace name, so once the parts merge, a granule at the edge of a
+namespace's rows can hold rows of a derived shadow sorted beside it, which a read at any key
+there reads too. A read or a write that takes the rows whatever its caller reads, both names
+among them, holds them back in such an org as well.
 
 A defect these fail on: any of these reads whose request keeps its `ch` or `pg` figures
 under a scope that reads a label set of the shadow or leaves rows of the namespace out by
@@ -53,6 +55,7 @@ from server.memory.app import (
     pr_block,
     working_memory,
 )
+from server.memory.app.search import evidence_support
 from server.memory.domain.copy_rules import CopyRuleConditions
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.record_identity import KEY_HEX
@@ -166,6 +169,9 @@ SERVED: dict[str, Read] = {
     "records active_decision_records": lambda ch: records.active_decision_records(
         ORG, NS, [DECISION_KEY], ch=ch
     ),
+    "records decision_record_versions": lambda ch: records.decision_record_versions(
+        ORG, NS, [(DECISION_KEY, MID)], ch=ch
+    ),
     "records run_decision_keys": lambda ch: records.run_decision_keys(
         ORG, NS, ["run"], per_run=5, ch=ch
     ),
@@ -197,6 +203,9 @@ SERVED: dict[str, Read] = {
     ),
     "past key_of_id": lambda ch: past_time.key_of_id(ORG, NS, MID, scope=WHOLE_NAMESPACE, ch=ch),
     "working memory render": lambda ch: working_memory._render_rows(BLOCK),
+    "backlinks key_support_count": lambda ch: evidence_support.key_support_count(
+        ORG, NS, "k", ch=ch
+    ),
 }
 
 # Each read under the request's label scope that only the Postgres authority sends.
@@ -361,6 +370,7 @@ def _copy_rule(monkeypatch: pytest.MonkeyPatch) -> Read:
         conditions,
         dry_run=True,
         scope=WHOLE_NAMESPACE,
+        owner_label=None,
         now=datetime.now(UTC),
         ch=ch,
     )
@@ -699,6 +709,12 @@ def _block(namespace: str, label_set: int, content: str, version: int) -> str:
     )
 
 
+def _one(inserts: list[str]) -> str:
+    """The single-row inserts as one insert of their rows."""
+    head = inserts[0].split(" VALUES ", 1)[0]
+    return f"{head} VALUES " + ", ".join(i.split(" VALUES ", 1)[1] for i in inserts)
+
+
 HIDDEN = "hidden " + "h" * 4000
 # Each statement, the tables it reads, and the row its caller is served beside the
 # shadow's row of another label set at the same key.
@@ -741,7 +757,11 @@ async def test_a_hidden_row_at_the_key_grows_the_rows_the_read_reads(
 ) -> None:
     """Why the figures are held back: each statement, run on clickhouse-local over the
     production table, reads one more row with the shadow's row of another label set at the
-    key, each insert a part of its own, than with the served row alone."""
+    key than with the served row alone. The two rows are written in one insert, so in
+    `loom.memory` and `loom.memory_versions` they share the granule the read keeps; in a part
+    of its own, `loom.memory`'s reserved-namespace index rules out the namespace's term and
+    its label-set index the shadow's set, and the read skips the row. `loom.working_memory`
+    is partitioned by namespace, and its block read takes the hidden row in its answer."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
     scope_of(READS_A_SET)
     read, tables, row = STATEMENTS[name]
@@ -754,7 +774,7 @@ async def test_a_hidden_row_at_the_key_grows_the_rows_the_read_reads(
     for case, rows in {"alone": [served], "beside a hidden row": [served, hidden]}.items():
         with tempfile.TemporaryDirectory() as path:
             answer, read_rows[case] = rows_read(
-                call.sql, call.params, path=Path(path), setup=[*map(ddl, tables), *rows]
+                call.sql, call.params, path=Path(path), setup=[*map(ddl, tables), _one(rows)]
             )
         assert answer, case
     assert read_rows["beside a hidden row"] > read_rows["alone"], read_rows
