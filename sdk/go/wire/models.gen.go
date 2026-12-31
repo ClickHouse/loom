@@ -31068,11 +31068,12 @@ type SkillEvidence struct {
 
 // SkillEvidenceEntry is a model used by Loom operations.
 type SkillEvidenceEntry struct {
-	Position  int64  `json:"position"`
-	Kind      string `json:"kind"`
-	Namespace string `json:"namespace"`
-	ID        string `json:"id"`
-	Available bool   `json:"available"`
+	Position  int64   `json:"position"`
+	Kind      string  `json:"kind"`
+	Namespace string  `json:"namespace"`
+	ID        string  `json:"id"`
+	Available bool    `json:"available"`
+	State     *string `json:"state,omitempty"`
 }
 
 // SkillFetchSubject is a model used by Loom operations.
@@ -31395,14 +31396,16 @@ type SkillSource struct {
 
 // SkillUsage is a model used by Loom operations.
 type SkillUsage struct {
-	Namespace         string               `json:"namespace"`
-	Name              string               `json:"name"`
-	PublishedRevision *int64               `json:"published_revision,omitempty"`
-	PublishedAt       Optional[string]     `json:"published_at,omitempty"`
-	Fetches           *[]SkillFetches      `json:"fetches,omitempty"`
-	Stale             *[]string            `json:"stale,omitempty"`
-	Statement         *string              `json:"statement,omitempty"`
-	Subjects          *[]SkillFetchSubject `json:"subjects,omitempty"`
+	Namespace                         string               `json:"namespace"`
+	Name                              string               `json:"name"`
+	PublishedRevision                 *int64               `json:"published_revision,omitempty"`
+	PublishedAt                       Optional[string]     `json:"published_at,omitempty"`
+	Fetches                           *[]SkillFetches      `json:"fetches,omitempty"`
+	Stale                             *[]string            `json:"stale,omitempty"`
+	PublishedEvidenceChangedCount     *int64               `json:"published_evidence_changed_count,omitempty"`
+	PublishedEvidenceChangedPositions *[]int64             `json:"published_evidence_changed_positions,omitempty"`
+	Statement                         *string              `json:"statement,omitempty"`
+	Subjects                          *[]SkillFetchSubject `json:"subjects,omitempty"`
 }
 
 // SkillUsageInput is the request to skill.usage.

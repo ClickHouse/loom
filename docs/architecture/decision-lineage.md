@@ -757,8 +757,42 @@ while its document is gone is kept with `kept_by = restored`.
 `knowledge.inspect` `decisions_of` previews what removing up to 50 addresses would do:
 per address, the served decisions mined from it alone that a removal would retire or
 delete (`decisions_unfrozen`) and those it would keep (`decisions_frozen`). The
-namespace report's `cascade` and `knowledge.source.inspect`'s `cascade` and `decisions`
-count the cascade's edges by state.
+namespace report's `cascade`, `knowledge.source.inspect`'s `cascade` and `decisions`, and
+`knowledge.source.list`'s `cascade` count the cascade's edges by state.
+
+`cascade` takes an edge only while the caller is served its decision's row, read by key
+and id under the caller's scope of the namespace: an edge is served only with that row,
+so counting it serves it ([cascade counts](labels.md#mined-decisions)). A caller whose
+scope leaves no row of the namespace out counts every edge. For a caller whose scope
+leaves rows out, an edge whose decision row carries a
+[removal entry](labels.md#reading-labelled-rows) it does not hold counts as no edge, and
+so does an edge whose decision has no row to judge: a purged decision's `deleted` edge,
+an earlier incarnation's at a key a later decision holds, or one whose row the memory
+retention window removed. `deleted` then reads 0. The scope alone decides the form of a
+`cascade` statement. `decisions` has one form for every caller: a live edge counts only
+while its decision's live, decidable row is one the caller's scope admits. A read of the
+decision rows takes a row before the condition leaves it out, so the scope and the org
+decide before each of these counts whether the request holds its store figures back.
+
+The preview, the source and legal hold previews that share it, and the deleted document
+list's `decisions_retired`, `decisions_restorable`, `decisions_restorable_until` and
+`decisions_restorable_ids` count a decision only in a namespace the caller may read, and
+only when the caller is served its row: a row that carries a
+[removal entry](labels.md#reading-labelled-rows) the caller does not hold counts as a
+key with no row (`decision_lineage._admitted_heads`), so no read after the heads asks
+for it. The other documents that keep a decision live are read as the caller is served
+them too (`document_state.admitted_head_facts`): one the caller is not served reads as
+an address with no row. Both reads, and the heads read of `knowledge.restore` above,
+take a row before it is judged, so in each of these calls that reads decision heads the
+caller's scope and the org decide before the read whether the request holds its store
+figures back ([reading labelled rows](labels.md#reading-labelled-rows)). A count
+therefore says what the removal does as far as the documents the caller reads tell: a
+decision that a document the caller is not served keeps live counts as one the removal
+retires or deletes, while the cascade keeps it. That happens only while the decision's
+row lacks a removal entry that document carries, as after the document gained it since
+the decision was last mined ([mined decisions](labels.md#mined-decisions)): a decision
+carries the removal entries of the documents it is mined from, so a caller not served
+such a document is otherwise not served the decision either.
 
 The preview, the source and legal hold previews that share it, and the deleted document
 list's `decisions_retired`, `decisions_restorable`, `decisions_restorable_until` and

@@ -164574,6 +164574,8 @@ pub struct SkillEvidenceEntry {
     pub namespace: String,
     pub id: String,
     pub available: bool,
+    #[serde(default = "default_skill_evidence_entry_state")]
+    pub state: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -165637,6 +165639,10 @@ pub struct SkillUsage {
     pub fetches: Vec<SkillFetches>,
     #[serde(default = "default_skill_usage_stale")]
     pub stale: Vec<String>,
+    #[serde(default = "default_skill_usage_published_evidence_changed_count")]
+    pub published_evidence_changed_count: Integer,
+    #[serde(default = "default_skill_usage_published_evidence_changed_positions")]
+    pub published_evidence_changed_positions: Vec<Integer>,
     #[serde(default = "default_skill_usage_statement")]
     pub statement: String,
     #[serde(default = "default_skill_usage_subjects")]

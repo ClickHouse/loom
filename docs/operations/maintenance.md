@@ -48,8 +48,9 @@ before ClickHouse applies it; watch `system.mutations`.
     each table once, as its statement starts, so run it while nothing redacts or erases.
 - **`memory.reindex`** is an operation, not a subcommand: call it with an admin session,
   `loom call memory.reindex --org <org> --namespace <ns> [force:=true] [cursor=<next_cursor>]`
-  ([session commands](../reference/cli.md)). It re-embeds one namespace's memories from
-  their stored values: those with no vector of the configured model (another model's, or
+  ([session commands](../reference/cli.md)). It re-embeds one namespace's memories that
+  the calling session is served from their stored values: those with no vector of the
+  configured model (another model's, or
   a stub still waiting or marked `embed_failed_at` after its attempts ran out), or every
   one with `force:=true`, newest first; then, in key order, the memories and shared copies
   whose vector of that model embeds an excerpt that holds a non-ASCII character as its

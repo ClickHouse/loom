@@ -286,13 +286,15 @@ async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutpu
 
     ch = _get_client()
     base = {"o": input.org, "n": input.namespace}
+    # The rows by type, the digests and the profile prune by the names and apply the label
+    # condition to the rows they read: the scope and the org decide the store figures first.
+    label = await request_work.scope_and_withhold(input.org, [input.namespace])
     rows_by_type = await _outline_rows_by_type(ch, input.org, input.namespace)
     sessions: list[_OutlineSession] = []
     sessions_total = 0
     if int(input.sessions_limit) > 0:
         from server.memory.store.summary_pages import verified_summary_page
 
-        label = await label_scope.scope(input.org, [input.namespace])
         digests = await verified_summary_page(
             ch,
             org=input.org,

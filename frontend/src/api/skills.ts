@@ -198,6 +198,9 @@ export interface SkillEvidenceEntry extends SkillEvidence {
   position: number;
   /** Whether the row still exists, as a publish reads it. */
   available: boolean;
+  /** Per-entry state: `available`, `superseded`, `expired`, `set_aside`, `contradicted`,
+   *  `upstream_changed`, `out_of_date`, or `gone`. Absent on a server a release behind. */
+  state?: string;
 }
 
 export interface SkillDetail {
@@ -698,9 +701,15 @@ export interface SkillUsage {
   published_at: string | null;
   /** One entry for each revision fetched in the window, highest revision first. */
   fetches: SkillFetches[];
-  /** What needs attention: `draft_waiting`, `draft_evidence_gone`, `unknown_operation`, for a
-   *  fork `fork_original_changed` or `fork_original_gone`, or a code a later build answers. */
+  /** What needs attention: `draft_waiting`, `draft_evidence_gone`, `published_evidence_changed`,
+   *  `unknown_operation`, for a fork `fork_original_changed` or `fork_original_gone`, or a code
+   *  a later build answers. */
   stale: string[];
+  /** How many cited evidence entries on the served revision have changed or are gone. */
+  published_evidence_changed_count?: number;
+  /** 1-based positions of changed entries on the served revision in namespaces the caller can
+   *  read (positions only: never a namespace or an id). */
+  published_evidence_changed_positions?: number[];
   /** The counts in the server's words. */
   statement: string;
   /** Who read each revision; answered only to a read that asked `bySubject`. */

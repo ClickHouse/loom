@@ -219,7 +219,9 @@ row's `on_expire` and `expire_reason` with it, and so does a `memory.restore` of
 memory. With `memory_keys`, an agent's touch leaves each
 [protected memory](conflicts-and-refusal.md#protected-memories) it would end sooner, and
 lists it in `skipped_protected`. `memory.sweep_expired` (admin) runs one sweep for a
-namespace on demand, with `dry_run`. An edit to other fields keeps a live expiry.
+namespace on demand, with `dry_run`, over the namespace's rows its caller is served: a row
+a removal entry hides from the caller waits for the `memory_expiry_sweep` worker, and the
+answer neither counts nor names it. An edit to other fields keeps a live expiry.
 
 `memory.apply` previews an expiry of every row a filter selects, up to `limit`, and then
 expires the previewed rows. Its dry run marks each row that is pinned, verified or carries

@@ -11,7 +11,7 @@ import string
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import audit_label, label_scope, usage_counters, write_deadline
+from server.core import audit_label, label_scope, request_work, usage_counters, write_deadline
 from server.core.ch import own_write_reads
 from server.core.datetimes import end_of_second, naive_utc_now
 from server.core.errors import RequestDeadlineError, SelfLinkError, ValidationError
@@ -516,7 +516,14 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
     """Re-embed a namespace's memories with no vector of the current model (all of them with
     `force`), then the memories and shared copies whose search text holds JSON escapes, a page
     a call. Such an escape is a non-ASCII character as `\\uXXXX`. A memory without a vector of
-    the model holds another model's, or a stub waiting or marked failed."""
+    the model holds another model's, or a stub waiting or marked failed.
+
+    It walks the namespace's own rows the caller is served, so its counts take no other
+    row; a page's end and `next_cursor` can still follow a vector row of a hidden key that
+    does not carry the key's removal, such as an older version until its merge
+    (`sweeps.find_memories_to_reindex`). Its reads prune by the namespace's name and apply
+    the caller's removal entries to the rows they read: the store figures are held back
+    first, by the scope and the org (`request_work.withhold_store_parts_under`)."""
     import server.memory.store as memory_repo
     from server.core.ch import get_client
     from server.embedding import get_embedder
@@ -524,6 +531,8 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
     embedder = get_embedder()
     ch = get_client()
     target_model = embedder.model_name
+    label = label_scope.without_requested(await label_scope.scope(input.org, [input.namespace]))
+    await request_work.withhold_store_parts_under(input.org, label)
     # A walk reads under one `force`: a cursor read back under the other would skip rows.
     scope = ("memory.reindex", input.org, input.namespace, "force" if input.force else "fill")
     rows, position = await memory_repo.find_memories_to_reindex(
@@ -532,6 +541,7 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
         embedding_model=target_model,
         force=input.force,
         limit=input.limit,
+        label=label,
         after=_reindex_position(input.cursor, scope) if input.cursor else None,
         ch=ch,
     )

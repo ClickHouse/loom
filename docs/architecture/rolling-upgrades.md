@@ -28164,7 +28164,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       quotes, as its leg read them: a chunk's parent memory (`parent_memory_key`), the
       memories a session digest compressed, the memory a current-state observation
       repeats, the memories whose derived facts a derived aggregate lists and the memories
-      the note on code that moved, changed or went names (`derived_from`); rule 1182 adds
+      the note on code that moved, changed or went names (`derived_from`); rule 1186 adds
       the row that replaced a superseded row. A derived aggregate is a count, a sum or a
       date span over derived facts, and lists the object, amount and date of up to eight
       of them; a sum also prints the unit of the first fact that carries one, and names
@@ -31087,7 +31087,109 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_memory_record_write_validation.py` check N's side; the
       mixed-version gate does not check this rule.
 
-1182. **A cached `memory.ask` response and a precedent list the row that replaced a
+1182. **A decision count of a removal or a restore leaves out a decision its caller is
+      not served** (no migration, no setting, no stored form, no wire field;
+      `decision_lineage.removal_effects`, `decision_lineage.restorable_counts`,
+      `decision_lineage.restore_for_document`, `decision_lineage._admitted_heads`,
+      `document_state.admitted_head_facts`). On N, `knowledge.inspect` `decisions_of`,
+      the source and legal hold previews that count decisions, and `knowledge.list`
+      `deleted_only`'s `decisions_retired`, `decisions_restorable`,
+      `decisions_restorable_until` and `decisions_restorable_ids` count and name a
+      decision only when the caller's label scope of its target admits its row, and
+      judge the other documents that keep a decision live by the same condition: a row
+      or a document that carries a removal entry the caller does not hold counts as one
+      with no row, and no read after the heads asks for it. `knowledge.restore` on N
+      counts such a decision `replaced` without reading its writer record or asking
+      memory.restore for it. N holds back the store figures of each of these calls that
+      reads decision heads (`Server-Timing` has no `ch` and no `pg` part, and the ledger
+      row carries no statement count, rows or bytes read) where the caller's scope reads
+      a label column or the org may hold a labelled row; a preview whose addresses lead
+      to no decision in a namespace the caller reads, and a restore with no retired
+      decision, keep theirs. N-1 judges the namespace alone: it counts such a decision,
+      names its id, lets a document the caller is not served keep a decision live, and
+      asks memory.restore for the decision, which restores none of it and answers
+      `replaced` too. N-1 sends the figures of the previews and the deleted list, and of
+      a restore that asks memory.restore for no decision; memory.restore's own head read
+      holds them by its scope. While both serve, one preview can count differently by
+      the replica that answers it. Both builds restore the same decisions and write the
+      same rows, so a rollback needs no step, and no operator step is needed.
+      `tests/unit/test_decision_lineage_labels.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1183. **The cascade's counts leave out the edges of a decision its caller is not
+      served** (no migration, no setting, no stored form, no wire field;
+      `decision_sources.cascade_counts`, `decision_sources.cascade_by_sources`,
+      `decision_sources.source_decisions`, `decision_lineage._counted_scope`). On N,
+      `knowledge.inspect`'s `cascade` and `knowledge.source.inspect`'s and
+      `knowledge.source.list`'s `cascade` count an edge, for a caller whose label scope
+      leaves rows of the namespace out, only while that scope admits its decision's row
+      by key and id; an edge whose decision has no row (a purged decision's `deleted`
+      edge, an earlier incarnation's) counts for no such caller. A caller whose scope
+      leaves no row out counts every edge on both builds. N holds back the store
+      figures of these counts and of a source's `decisions` (`Server-Timing` has no `ch`
+      and no `pg` part, and the ledger row carries no statement count, rows or bytes
+      read) where the caller's scope reads a label column or the org may hold a
+      labelled row. N-1 counts every edge for every caller and sends the figures of the
+      counts and of a source's `decisions`. While both serve, one report can count
+      differently by the replica that answers it. Neither build writes anything for a
+      count, so a rollback needs no step, and no operator step is needed.
+      `tests/unit/test_cascade_counts_labels.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1184. **`knowledge.dataset_approve` answers a document its caller is not served as a missing
+      one, and holds the request's store figures back** (no migration, no setting, no stored
+      form, no wire field; `datasets._approve` and `datasets._switch`). On N an approval of a
+      document of the target that the caller's label scope leaves out (one that carries a
+      removal the caller does not hold, or any removal while the caller's removals cannot be
+      read) answers `found: false`. Hidden at the first read, the approval reads nothing
+      further, judges no rule, refuses no stale snapshot or unknown column, and writes
+      nothing. Hidden only under the source's claim, it answers as for a document deleted
+      there: it writes no catalog row, and a retype's rows, written before the claim, are
+      deleted. N-1 reads the document under no label condition: it approves or retypes the
+      dataset and answers it, or refuses a stale snapshot (409) or an unknown column (422) of
+      it. N holds back the request's statement count, rows and bytes read under a scope
+      whose condition reads a label column, and under the plain filter
+      where the org may hold a labelled row, so its `Server-Timing` carries no `ch` or `pg`
+      part and its ledger row no `out_ch_*` or `out_pg_*` figures; N-1 counts them. N's audit
+      row of an approval of a document its caller is served carries that document's label
+      (`row_labels`); N-1's carries none, and every reader of the namespace is served it.
+      While both serve, one call can approve on N-1 and answer `found: false` on N, and a
+      catalog row N-1 wrote is served by both builds. Both builds read and write rows of the
+      same shapes, so a rollback needs no step, and no operator step is needed.
+      `tests/unit/test_knowledge_datasets.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
+1185. **A sweep or reindex an admin asks of a namespace reads only the rows its caller is
+      served, and the namespace scans that report on rows hold the request's store figures
+      back** (no migration, no setting, no stored form, no wire field;
+      `label_scope.removals_and`, `request_work.withhold_store_parts_under` and
+      `withhold_store_parts_in`). N's `memory.sweep_expired` and `memory.reindex` leave out
+      the namespace's rows a removal entry hides from the caller, and N's sweep, under the
+      Postgres authority, a candidate whose head there is a newer version the caller's scope
+      leaves out: the sweep's counts and sample, and the rows a reindex walks, take only
+      rows the caller is served. Under the Postgres authority a reindex reads ClickHouse's
+      rows, so it can still walk a key's earlier version while a newer head that carries a
+      removal the caller lacks waits for its publication. A reindex page's boundaries and
+      `next_cursor` can still follow a vector row of a hidden key that does not carry the
+      key's removal, an older version until its merge or a head vector without it; the set
+      of rows walked does not. N-1 sweeps, counts, names and re-embeds a row a removal hides
+      from the caller too. N's `namespace.audit` does not run its scan-ceiling check for a
+      caller whose scope leaves rows of the namespace out, and names it in `skipped` as
+      `label_scoped`; N-1 runs it and counts every vector row. N decides the figures of
+      `memory.sweep_expired`, `memory.reindex`, `memory.inspect`, `memory.outline`,
+      `namespace.audit` and `namespace.validate` by the request's scope and the org before
+      their first read, and of `governance.declassify`'s selection by the org: under a scope
+      that can leave a row out, and in an org that may hold a labelled row, such a request
+      carries no `ch` or `pg` part in `Server-Timing` and no `out_ch_*`,
+      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms` in its ledger row. N-1
+      reports them. While both builds serve, a sweep, reindex or audit that N-1 answers can
+      still count or name a row the caller is not served, and the figures N-1 reports still
+      follow such a row. A reindex walk started on one build and continued on the other with
+      its cursor is walked by each build's rule for the pages it serves. A rollback needs no
+      step. `tests/unit/test_label_blind_scan_store_figures.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1186. **A cached `memory.ask` response and a precedent list the row that replaced a
       superseded row they rank, and a `memory.ask` stores no precedent over a superseded
       hit that names a row whose key no hit of its window has** (no migration, setting or
       wire field; a cache row and a precedent row keep their shape, and neither a call's

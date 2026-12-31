@@ -493,6 +493,20 @@ async def test_head_by_id_gives_a_version_tie_to_the_namespaces_own_head(fake: _
     assert " ORDER BY version DESC, namespace LIMIT 1) c " in sql
 
 
+# Fails when the read of a conflict's target and its peers orders the heads of an id under
+# the namespace and its derived shadow by version alone, in the target's pick or in the pick
+# of one head an id: at one version Postgres may answer either, where `head_by_id` answers
+# the namespace's own.
+@pytest.mark.asyncio
+async def test_revision_heads_give_a_version_tie_to_the_namespaces_own_head(fake: _PG) -> None:
+    mid = str(uuid.uuid4())
+    assert await pg_memory.revision_heads("o", "n", mid, peer_id=None, scope=OWN_USER) == []
+    sql, _ = fake.only()
+    flat = " ".join(sql.split())
+    assert " ORDER BY version DESC, namespace LIMIT 1 ), wanted AS (" in flat
+    assert " ORDER BY memory_id, version DESC, namespace ) c ORDER BY c.memory_id = $1 " in flat
+
+
 @pytest.mark.asyncio
 async def test_an_id_read_for_a_key_matches_both_the_key_and_the_callers_scope(fake: _PG) -> None:
     mid = str(uuid.uuid4())
@@ -803,7 +817,11 @@ async def test_live_versions_by_ids_reads_the_scoped_live_heads(fake: _PG) -> No
     assert "SELECT DISTINCT ON (memory_id) memory_id, version," in sql
     assert "WHERE memory_id = ANY($1::uuid[]) AND org = $2 AND (namespace = ANY($3::text[]))" in sql
     assert "AND user_id = $4 AND session_id = $5" in sql
-    assert "tombstoned_at' IS NULL" in sql and "ORDER BY memory_id, version DESC" in sql
+    assert "tombstoned_at' IS NULL" in sql
+    # The head `head_by_id` picks: at one version of the namespace's head and its derived
+    # shadow's, the namespace's own. Ordered by version alone, the other's could answer
+    # for a lapsed head.
+    assert sql.endswith(" ORDER BY memory_id, version DESC, namespace")
     assert "JOIN" not in sql  # only the version is read: no counter row
 
 

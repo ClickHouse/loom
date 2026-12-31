@@ -5174,8 +5174,10 @@ the audit verifier's walk (a window it closes holds every row Postgres published
 the pass; [audit](../features/observability/audit.md#the-verifier-worker)), the facet read
 of a `knowledge.get` that explains its facets or may leave text out (the item's derivation
 record, then its facet values, which a derive writes before the record;
-[links](links.md#facets)), a knowledge delete's read after a restore and, under the
-Postgres authority, five more: the read that confirms a knowledge head ClickHouse does
+[links](links.md#facets)), a knowledge delete's read after a restore, under the
+ClickHouse authority the read that settles whether a failed text write's document row
+landed ([knowledge](../features/knowledge.md#concurrent-edits)) and, under the Postgres
+authority, five more: the read that confirms a knowledge head ClickHouse does
 not hold, the erasure's read of the document ids it refuses afterwards, a publication's
 read of the privacy removal records in state `purged` at the addresses it claimed, which
 decides the deliveries it sends
@@ -5193,7 +5195,9 @@ process to one replica, which covers each of them, the facet read included;
 `loom.auth_attempts`, `loom.signing_keys` or `loom.chunk_vector_state`, and under the
 Postgres authority `loom.conversation_states`, has more than one. A save's tombstone
 check does not rest on this: on such a cluster it asks every replica and refuses the save
-when one does not answer.
+when one does not answer. Nor does a text write's settle: on such a cluster it asks every
+replica `LOOM_CH_CLUSTER` lists, finds the row absent only when none holds it, and keeps
+the write's chunks when one does not answer.
 
 **A delete that empties the last quorum part.** On ReplicatedMergeTree, Keeper names the
 last part an insert with `insert_quorum_parallel = 0` wrote to each partition, and a

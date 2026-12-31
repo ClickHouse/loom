@@ -393,6 +393,10 @@ class SkillEvidenceEntry(BaseModel):
     # consolidation into a summary that exists is available; a deleted, rejected or
     # redacted one is not.
     available: bool
+    # Per-entry state: `available`, `superseded`, `expired`, `set_aside`,
+    # `contradicted`, `upstream_changed`, `out_of_date`, or `gone`. Empty on a server
+    # one release behind.
+    state: str = ""
 
 
 class SkillApproval(BaseModel):
@@ -879,14 +883,24 @@ class SkillUsage(BaseModel):
     # open draft has waited more than 14 days; answered to a caller who may write to
     # the namespace), `draft_evidence_gone` (the open draft names evidence that no
     # longer exists, so it cannot be published; answered to a caller who may write to
-    # the namespace) and `unknown_operation` (the published revision names an operation
-    # this build does not serve). For a fork: `fork_original_changed` (the skill it was
-    # forked from serves a text that is neither the one forked nor this skill's) and
-    # `fork_original_gone` (that skill serves nothing), answered only to a caller who
-    # may read the original's namespace; the report's `statement` counts the forks it
-    # did not compare. A later build may answer a code not named here. A skill nobody
-    # fetched has no code for that.
+    # the namespace), `published_evidence_changed` (the published revision names
+    # evidence that is gone, superseded, expired, set aside, contradicted, upstream
+    # changed or out of date) and `unknown_operation` (the published revision names an
+    # operation this build does not serve). For a fork: `fork_original_changed` (the
+    # skill it was forked from serves a text that is neither the one forked nor this
+    # skill's) and `fork_original_gone` (that skill serves nothing), answered only to a
+    # caller who may read the original's namespace; the report's `statement` counts the
+    # forks it did not compare. A later build may answer a code not named here. A skill
+    # nobody fetched has no code for that.
     stale: list[str] = Field(default_factory=list)
+    # For `published_evidence_changed`: how many evidence entries cited by the served
+    # revision have changed or are gone; 0 when none or not checked.
+    published_evidence_changed_count: int = 0
+    # For `published_evidence_changed`: the 1-based positions of changed entries in
+    # namespaces the caller holds `viewer` on, in stored order (positions only: never
+    # a namespace or an id). Entries in namespaces the caller cannot read are counted
+    # in `published_evidence_changed_count` and omitted here.
+    published_evidence_changed_positions: list[int] = Field(default_factory=list)
     # The counts in words: a sentence for each fetched revision, or that the skill was
     # not fetched in the window (when the ledger read was cut, for a skill with a
     # revision that is or was published, that no fetch is among the rows read), then a
