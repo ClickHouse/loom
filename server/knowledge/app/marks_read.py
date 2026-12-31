@@ -34,6 +34,7 @@ from typing import Literal, cast
 
 from server.auth.authz import CachedGate, readable_among
 from server.auth.context import current_auth
+from server.auth.fail_closed import keeping_unverified
 from server.code.app.repo_scope import shown_reference
 from server.code.domain.index.repos import derived_once
 from server.core import naming
@@ -1121,6 +1122,7 @@ def _namespace_reader(org: str) -> Callable[[list[str]], Awaitable[list[str]]]:
     gate = CachedGate(auth, org, unverified="mark_namespaces_unverified")
 
     async def readable(page: list[str]) -> list[str]:
-        return [ns for ns in page if await gate.admits(ns, Role.VIEWER)]
+        with keeping_unverified():
+            return [ns for ns in page if await gate.admits(ns, Role.VIEWER)]
 
     return readable

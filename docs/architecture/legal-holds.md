@@ -1342,7 +1342,9 @@ when the rows it read last held one no hold names, as those after them may. A ho
 namespace that is not active, a walk cut over rows a hold still names, and a failure that
 stops either step, do not: each can last, and the worker would otherwise run every leg at
 the shorter interval for as long as it does. A full page counts whatever became of its
-holds, so a page or more of holds that stay in place keeps the pass at that interval.
+holds, so a page or more of holds that stay in place keeps the pass at that interval. While
+the cell gate is shut, the leg lets go of no hold and runs no wait, and the walk it ends
+does not mark the pass behind ([moving an org](cells.md#content-shards)).
 
 **A content restore** replays the batch logs, which carry the `held_keys` and waiting rows
 but no `erased` head of the rule, so it applies the rule again to each namespace it brings

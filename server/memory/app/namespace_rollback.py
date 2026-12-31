@@ -28,7 +28,9 @@ delete under a live version), makes the batch read its heads again, which leaves
 answer, apart and as private work too, page by page to the last, and nothing the call
 answers, counts or audits for its caller depends on what is checked or found there
 (`roll_back_apart`). Under Postgres the call waits for the publication of what the caller
-reads alone, and the pass for the rest (`wait_published`)."""
+reads alone, and the pass for the rest (`wait_published`). A scope that hides rows the
+caller may read refuses the rollback before any read (`refuse_short_scope`), so every key
+the pass writes is one whose head the caller does not read."""
 
 from __future__ import annotations
 
@@ -93,6 +95,29 @@ async def leaves_out(org: str, name: str) -> bool:
     return (await reads_scope(org, name)).leaves_out(name)
 
 
+# What a rollback past each bound (`refuse_short_scope`) is refused with: the bound, and
+# what lifts it.
+_PAST_REMOVALS: Final = (
+    "The organization holds more label removal entries than LOOM_LABEL_REMOVALS_MAX, so rows"
+    " the caller may read can be hidden; nothing was planned or written. It is refused again"
+    " until the organization holds fewer entries, or an operator raises"
+    " LOOM_LABEL_REMOVALS_MAX above them."
+)
+_PAST_ITEMS: Final = (
+    "The namespace's derived shadow holds more label sets that carry items than one request"
+    f" checks ({label_scope.SHADOW_IDS_BOUND_MAX:,}), or they hold more item rows"
+    f" ({label_scope.LABEL_ITEM_ROWS_LOADED_MAX:,}), so rows the caller may read can be"
+    " hidden; nothing was planned or written. It is refused again until the shadow holds"
+    " fewer; no setting raises this bound."
+)
+_PAST_SETS: Final = (
+    "The namespace's derived shadow holds more label sets than one read loads"
+    f" ({namespace_labels.SETS_READ_MAX:,}), so rows the caller may read can be hidden;"
+    " nothing was planned or written. It is refused again until the shadow holds fewer; no"
+    " setting raises this bound."
+)
+
+
 async def refuse_short_scope(org: str, namespace: str) -> None:
     """Refuse a rollback, a dry run as an applied one, 503 `label_state_unavailable`, while
     the caller's scope of `namespace` hides rows the caller may read. Either a failure a
@@ -109,9 +134,15 @@ async def refuse_short_scope(org: str, namespace: str) -> None:
     takes, `label_scope.SHADOW_IDS_BOUND_MAX`, or more item rows than it loads,
     `label_scope.LABEL_ITEM_ROWS_LOADED_MAX`). Under such a scope the plan reads a key
     whose version then is one of those rows as one with no version the caller reads, so it
-    would delete a key that a whole read sets back. Decided before any memory row is read,
-    from the label state alone: rows the caller does not read move it only by the label
-    sets they add to a bound's count."""
+    would delete a key that a whole read sets back, and a key whose head is one of them
+    would be the pass's (`roll_back_apart`), set back to a version the caller may not read.
+    Decided before any memory row is read, from the label state alone: rows the caller does
+    not read move it only by the label sets they add to a bound's count. The flags of a
+    short read are read first, so a scope also past a bound is refused as a resend may pass;
+    past a bound the message names the bound and what lifts it. The rollback reads under the
+    `admitted` per-item mode with no clamp and for no audience (no census class, no
+    `include_per_item`, no content in its answer), so no per-item mode, collection limit or
+    audience leaves out a row the caller may read."""
     scope = await reads_scope(org, namespace)
     # Both are raised before the rollback ran, so a resend is safe though it is not idempotent.
     if scope.removals_unverified or scope.shadows_unread or scope.items_unchecked:
@@ -120,13 +151,13 @@ async def refuse_short_scope(org: str, namespace: str) -> None:
             " written.",
             retryable=True,
         )
-    if scope.summary_unread or scope.capped or scope.items_past_bound:
-        raise namespace_labels.LabelSetsPastBound(
-            "The label state of the namespace holds more than one read takes; nothing was"
-            " planned or written. It is refused again until the organization holds less; past"
-            " its removal-entry bound, an operator can raise LOOM_LABEL_REMOVALS_MAX.",
-            retryable=True,
-        )
+    # With the removals read, an unread summary is past `label_removals_max`.
+    if scope.summary_unread:
+        raise namespace_labels.LabelSetsPastBound(_PAST_REMOVALS, retryable=True)
+    if scope.items_past_bound:
+        raise namespace_labels.LabelSetsPastBound(_PAST_ITEMS, retryable=True)
+    if scope.capped:
+        raise namespace_labels.LabelSetsPastBound(_PAST_SETS, retryable=True)
 
 
 async def wait_published(org: str, namespace: str, *, documents: bool) -> None:

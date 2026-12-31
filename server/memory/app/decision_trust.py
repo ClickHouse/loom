@@ -47,6 +47,7 @@ from pydantic import BaseModel
 
 from server.auth import aliases as auth_aliases
 from server.auth.authz import row_reach
+from server.auth.fail_closed import keeping_unverified
 from server.core import label_scope, request_work
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc
@@ -946,7 +947,8 @@ async def _bounded[T](read: Awaitable[T], timeout_s: float | None) -> T:
 
 
 async def _reads(org: str, ns: str) -> bool:
-    reach = await row_reach(org, ns, Role.VIEWER)
+    with keeping_unverified():
+        reach = await row_reach(org, ns, Role.VIEWER)
     if reach is None:
         degradations.partial("identity", "decision_source_unverified")
     return bool(reach)
@@ -2142,9 +2144,10 @@ async def _roles(
         return await asyncio.gather(*(row_reach(org, ns, role) for ns in homes))
 
     not_admin: list[bool | None] = [False] * len(namespaces)
-    writes, admins = await asyncio.gather(
-        reach(Role.WRITER), reach(Role.ADMIN) if admin else skipped(not_admin)
-    )
+    with keeping_unverified():
+        writes, admins = await asyncio.gather(
+            reach(Role.WRITER), reach(Role.ADMIN) if admin else skipped(not_admin)
+        )
     unread = None in writes or None in admins
     if unread:
         degradations.partial("decision_trust", "roles_unread")
