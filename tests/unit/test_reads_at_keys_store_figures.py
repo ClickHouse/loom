@@ -366,6 +366,7 @@ def _copy_rule(monkeypatch: pytest.MonkeyPatch) -> Read:
         conditions,
         dry_run=True,
         scope=WHOLE_NAMESPACE,
+        owner_label=None,
         now=datetime.now(UTC),
         ch=ch,
     )

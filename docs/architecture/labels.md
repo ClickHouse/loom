@@ -80,18 +80,29 @@ destination namespace). `memory.copy_to`, `memory.cross_promote` and a copy rule
 a labelled row: they compute a label of their own for the copy ([lapsed
 removals](#lapsed-removals)).
 
-A copy rule's candidates are the source's own rows, read in the call's label scope: a row
-whose removal lapsed for the caller is no candidate, as for a missing row, so a preview
-never names it. A row of the source's shadow is never one, since a rule never copies it, so
-an owner's run and the worker's scheduled run, which has no caller and reads no shadow,
-count the same rows toward the bound of 1,000 candidates. A run's write reads its source
-again: a read that finds another row under the key than the one evaluated, such as a newer
-row of the shadow at the same identity, is `refused`, reason `changed`.
-`memory.move_to_team` refuses a note stored in the home's derived shadow that the caller is
-served, where its read of the home alone would answer it as missing; one the caller is not
-served answers as missing. A row whose only label column is `derived_from_run` is copied
-with that column cleared, since no read checks it, so the destination's snapshot takes the
-copy.
+A copy rule's candidates are the source's own rows, read in the run's label scope. A
+preview and an owner's run read in the caller's: a row whose removal lapsed for the caller
+is no candidate, as for a missing row, so a preview never names it. A run with nobody
+present reads in its owner's (`copy_rule_standing.owner_scope`, through
+`namespace_labels.principal_scope`): a row whose removal lapsed is a candidate only where
+`_gate_reads` admits one of the owner's kept claims to the removed namespace now, and
+while the org's removals are past their bound no row that carries one is, so the run
+copies no row its owner does not read. A scope whose removals went unread or whose gate
+check could not be verified (`removals_unverified`) ends the run `failed`,
+`standing_unverified`, before a row is read. A run a service account requests reads in the
+requester's label scope too. Under the Postgres memory authority a newer head the scope
+does not admit is no candidate either. A row of the source's shadow is never one, since a
+rule never copies it. The `memory.copy_rule.run` row of every call counts the candidates
+without naming them, so its counts over the source are answered only to a reader of the
+source who holds every removal entry of it ([copy
+rules](copy-rules.md#who-reads-a-runs-record)). A run's write reads its source again in
+the run's label scope: a read that finds no row there, or another row under the key than
+the one evaluated, such as a newer row of the shadow at the same identity, is `refused`,
+reason `changed`. `memory.move_to_team` refuses a note stored in the home's derived shadow
+that the caller is served, where its read of the home alone would answer it as missing;
+one the caller is not served answers as missing. A row whose only label column is
+`derived_from_run` is copied with that column cleared, since no read checks it, so the
+destination's snapshot takes the copy.
 
 `knowledge.move` copies a document's row, chunks and tables with every column
 (`build_document_row`, `chunks.copy_revision`), so it moves no labelled document either. A
@@ -596,18 +607,21 @@ forked or moved out of a namespace with a default label into another one
 `knowledge.move` refuse such a source with 422 `VALIDATION_FAILED`, reason
 `source_labelled`. A copy computes its own label, which carries the source's default label
 ([lapsed removals](#lapsed-removals)): `memory.copy_to`, `memory.cross_promote` and a copy
-rule copy out of such a namespace, and a copy rule from one stands as any other
-([copy rules](copy-rules.md#the-owners-standing)). One that stays in the namespace stays
-behind its label and is made. With auth off nothing is refused.
+rule copy out of such a namespace, and a copy rule from or into one stands only while its
+owner holds viewer on each namespace the label names, as the gate's label step asks of any
+caller at any role ([copy rules](copy-rules.md#the-owners-standing)). One that stays in
+the namespace stays behind its label and is made. With auth off nothing is refused.
 
-`authz.claims_reach` does not take the label step. The step asks it of the request's
-caller for each namespace a label names; `namespace_labels._gate_reads` asks it of a
-lapsed removal entry's namespace and then applies the label step itself; a copy rule asks
-it of its owner's kept claims ([copy rules](copy-rules.md#the-owners-standing)). An org
-admin's erasure takes the label step: its org-wide view admits a namespace only where
-`namespace_labels.admits` does (`handlers._refuse_hidden_namespace`), and a speaker
-erasure's own check refuses one whose default label the admin does not hold
-([security](security.md)).
+`authz.claims_reach` does not take the label step. The step asks it of the request's caller
+for each namespace a label names; `namespace_labels._gate_reads` asks it of a lapsed
+removal entry's namespace and then applies the label step itself; a copy rule's standing
+asks it of its owner's kept claims for the source, the destination and each namespace the
+default label of either names, and a run with nobody present reads its source through
+`_gate_reads` of those claims (`namespace_labels.principal_scope`) ([copy
+rules](copy-rules.md#the-owners-standing)). An org admin's erasure takes the label step:
+its org-wide view admits a namespace only where `namespace_labels.admits` does
+(`handlers._refuse_hidden_namespace`), and a speaker erasure's own check refuses one whose
+default label the admin does not hold ([security](security.md)).
 
 A namespace taken out of the label leaves the removal entries its rows carry in place.
 They lapse at read (`label_scope.lapsed`), so a reader who does not read the removed
@@ -4198,32 +4212,33 @@ stored in the derived shadow, takes no credit.
 ### Audit rows of labelled rows
 
 An audit row is filed under the namespace its op names, the target for a shadow row, and
-every reader of that namespace lists it. So the audit row of a write, a removal or a read of
-a row stored in a shadow, or of one that carries a removal, holds the row's label in its
-subject under `row_labels`: the name the row is stored under and its `input_namespaces`,
-`label_set_id` and `reach_removed`, one entry for each such row it names
-(`server/core/audit_label.py`). A row with a label set is named by its shadow, whatever name
-a read presented it under. A receipt that names its rows sets the entries itself:
-`memory.set`'s, `memory.set.verdict`'s (the row and each peer it names), the
+every reader of that namespace lists it. So the audit row of a write, a removal or a read
+of a row stored in a shadow, or of one that carries a removal, holds the row's label in
+its subject under `row_labels`: the name the row is stored under and its
+`input_namespaces`, `label_set_id` and `reach_removed`, one entry for each such row it
+names (`server/core/audit_label.py`). A row with a label set is named by its shadow,
+whatever name a read presented it under. A receipt that names its rows sets the entries
+itself: `memory.set`'s, `memory.set.verdict`'s (the row and each peer it names), the
 `knowledge.upsert` row, `memory.bulk_set`'s, a revision's (`memory.update`,
 `memory.update_by_id`, and the `memory.revision` row of a Postgres commit),
 `memory.unsupersede`'s, `knowledge.restore`'s, the `memory.proposal_accept`,
 `memory.proposal_reject` and `memory.proposal_reopen` rows of every decision on a proposal
 (`memory.proposal_decide`, capture review, the curator's publication and the owner's rules
 under `run.grade`), a document's protection and hidden-text rows, and the
-`memory.sensitive_read` row of a key, version, history, evidence or chunk read or of
-an export. The `memory.copy_rule.run` row of a preview or run carries the entry of each
+`memory.sensitive_read` row of a key, version, history, evidence or chunk read or of an
+export. The `memory.copy_rule.run` row of a preview or run carries the entry of each
 labelled copy whose state it counts, beside those the request noted of the proposals it
-wrote. The row of a preview, the owner's run or a requested run counts what its caller was
-answered. A scheduled run's row, which has no caller, counts what each copy at a
-candidate's key decided, a copy no request reads included. Its count of stopped copies
-covers those under the destination's own name. Either row's `pending` counts only the
-undecided proposals every reader of the destination reads, which carry no label
-([copy rules](copy-rules.md#answer)).
-`erasure.export` reads no shadow (every export read leaves the reserved names out), but it
-reads the label columns of the memory rows it exports, so its row carries the entry of each
-`high` row there that carries a removal. A subject whose rows carry no label stores no
-`row_labels`.
+wrote. It carries no candidate's entry: its counts over the source are answered only to a
+reader of the source who holds every removal entry of it ([copy
+rules](copy-rules.md#who-reads-a-runs-record)). The row of a preview, the owner's run or a
+requested run counts what its caller was answered. A scheduled run's row, which has no
+caller, counts what each copy at a candidate's key decided, a copy no request reads
+included. Its count of stopped copies covers those under the destination's own name.
+Either row's `pending` counts only the undecided proposals every reader of the destination
+reads, which carry no label ([copy rules](copy-rules.md#answer)). `erasure.export` reads
+no shadow (every export read leaves the reserved names out), but it reads the label
+columns of the memory rows it exports, so its row carries the entry of each `high` row
+there that carries a removal. A subject whose rows carry no label stores no `row_labels`.
 
 A per-item decision is stored in its collection's mirror with no label, and only a reader
 the current list of the item it governs from admits reads it
