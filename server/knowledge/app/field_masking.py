@@ -716,10 +716,9 @@ async def _page(
         _refs(m, refs, places)
     counts: Counter[str] = Counter()
     # A place a nested model records is where an item is stored: it names that item,
-    # and no copy an answer shows at the same address. Not kept through private work: an
-    # edge is masked under items a link read found past rows the caller may not read (the
-    # items asserting it), so a mark here would turn on whether such a row exists.
-    items = await _items(org, {stored.get(k, k) for k in refs} | places, counts)
+    # and no copy an answer shows at the same address.
+    with keeping_unverified():
+        items = await _items(org, {stored.get(k, k) for k in refs} | places, counts)
     return _Walk(items, counts, stored) if items else None
 
 

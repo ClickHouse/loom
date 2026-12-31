@@ -1,11 +1,9 @@
 """The gate's label step marks the answer the server's when it could not read the caller's
 reach on a label's namespace (`namespace_labels._held`). The checks of the namespaces a
 read names or covers (`readable._gated`) and the role checks that decide which field
-classes a read shows of namespaces the caller names or is served (`field_access.held`,
+classes a read shows of the namespaces it names, serves or reads (`field_access.held`,
 through `field_masking.masking_for`) keep that mark through the private work a request
-with a mirror runs its page reads in (`fail_closed.keeping_unverified`). The masking of
-an answer's nested models and edges (`field_masking._page`) leaves it dropped there: an
-edge is masked under items a link read found past rows the caller may not read."""
+with a mirror runs its page reads in (`fail_closed.keeping_unverified`)."""
 
 from __future__ import annotations
 
@@ -178,6 +176,48 @@ async def _link_graph_markdown(mp: pytest.MonkeyPatch) -> None:
     assert await link_graph._markdown(ORG, [cast(Any, hit)]) == {(HIDDEN, "t/1"): []}
 
 
+async def _search_hits(mp: pytest.MonkeyPatch) -> None:
+    from server.knowledge.api.models_knowledge import _SearchHit
+    from server.knowledge.app import field_masking
+
+    _classed(mp)
+    hit = _SearchHit(
+        source_uri="t/1",
+        chunk_idx=0,
+        content="a ticket",
+        tags=[],
+        distance=0.1,
+        similarity=0.9,
+        namespace=HIDDEN,
+    )
+    await field_masking.mask_search_hits(ORG, [hit])
+    assert hit.content == "a ticket"
+
+
+async def _linked_edge(mp: pytest.MonkeyPatch) -> None:
+    from server.knowledge.api.models_links import GraphEdge
+    from server.knowledge.app import field_masking
+
+    _classed(mp)
+    edge = GraphEdge.model_validate(
+        {
+            "from": "t/1",
+            "to": "t/2",
+            "relation": "mentions",
+            "direction": "out",
+            "authority": "strong",
+            "basis": "stated",
+            "asserters": ["stated:text"],
+            "attributes": {"note": "a ticket"},
+            "hop": 1,
+        }
+    )
+    # The link's other end, which the reader reads, is stored in `HIDDEN`.
+    edge._masked_under = (("team", "t/1"), (HIDDEN, "t/2"))
+    await field_masking.mask_answers(ORG, [(("team", "t/1"), edge)], "search")
+    assert edge.attributes == {"note": "a ticket"}
+
+
 _KEPT: dict[str, Callable[[pytest.MonkeyPatch], Awaitable[None]]] = {
     "named_lenient": _named_lenient,
     "named_strict": _named_strict,
@@ -188,6 +228,8 @@ _KEPT: dict[str, Callable[[pytest.MonkeyPatch], Awaitable[None]]] = {
     "masked_texts": _masked_texts,
     "live_results": _live_results,
     "link_graph_markdown": _link_graph_markdown,
+    "search_hits": _search_hits,
+    "linked_edge": _linked_edge,
 }
 
 
@@ -196,41 +238,9 @@ async def test_a_label_step_unverified_over_a_named_or_served_namespace_marks_th
     work: request_work.RequestWork, monkeypatch: pytest.MonkeyPatch, site: str
 ) -> None:
     """Fails when the private work a mirrored request runs its page reads in drops the
-    label step's mark of a check over a namespace the read names or serves: the read left
-    a name out, refused it, or showed a field class masked, and the ledger would count
-    that answer as whole."""
+    label step's mark of a check over a namespace the read names, serves or reads: the
+    read left a name out, refused it, or showed a field class masked, and the ledger would
+    count that answer as whole."""
     with private_work():
         await _KEPT[site](monkeypatch)
     assert work.answered_unverified
-
-
-@pytest.mark.parametrize("hidden_asserter", [True, False])
-async def test_an_edge_masked_under_a_found_item_leaves_the_request_unmarked_whether_it_exists(
-    work: request_work.RequestWork, monkeypatch: pytest.MonkeyPatch, hidden_asserter: bool
-) -> None:
-    """`field_masking._page` masks an edge under the items asserting its link, which a
-    link read found past rows the caller may not read. One stored in a namespace whose
-    label's reach could not be read leaves the answer as it reads without it, and the
-    request unmarked under private work, so neither tells whether such an item exists."""
-    from server.knowledge.api.models_links import GraphEdge
-    from server.knowledge.app import field_masking
-
-    _classed(monkeypatch)
-    edge = GraphEdge.model_validate(
-        {
-            "from": "t/1",
-            "to": "t/2",
-            "relation": "mentions",
-            "direction": "out",
-            "authority": "strong",
-            "basis": "stated",
-            "asserters": ["stated:text"],
-            "attributes": {"note": "ACME-7 called"},
-            "hop": 1,
-        }
-    )
-    edge._masked_under = (("team", "t/1"), *([(HIDDEN, "t/9")] if hidden_asserter else []))
-    with private_work():
-        await field_masking.mask_answers(ORG, [(("team", "t/1"), edge)], "search")
-    assert edge.attributes == {"note": "ACME-7 called"}
-    assert not work.answered_unverified
