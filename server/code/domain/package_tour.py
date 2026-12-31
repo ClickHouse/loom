@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import re
 import tokenize
+import tomllib
 from collections import Counter
 from typing import NamedTuple
 
@@ -114,16 +115,61 @@ class Command(NamedTuple):
 
 
 def _setup_text(text: str) -> str:
-    """Keep the citation lines while hiding disabled scripts from the manifest parser."""
-    lines = text.split("\n")
+    """Only expose script groups inside a literal setup(entry_points=...) argument.
+
+    Keep package roots and line numbers for the shared manifest parser.
+    """
+    tokens: list[tokenize.TokenInfo] = []
+    stack: list[str] = []
+    prev = before = ""
     try:
         for token in tokenize.generate_tokens(io.StringIO(text).readline):
-            if token.type == tokenize.COMMENT:
-                line, column = token.start
-                lines[line - 1] = lines[line - 1][:column]
-    except (SyntaxError, tokenize.TokenError):
+            word = token.string
+            if token.type in (tokenize.COMMENT, tokenize.NL):
+                if token.type == tokenize.NL:
+                    tokens.append(token)
+                continue
+            if token.type == tokenize.OP:
+                if word in ("(", "[", "{"):
+                    if word == "(" and prev == "setup":
+                        stack.append("setup")
+                    elif (
+                        stack
+                        and stack[-1] == "setup"
+                        and (before, prev, word) == ("entry_points", "=", "{")
+                    ):
+                        stack.append("scripts")
+                    else:
+                        stack.append("")
+                elif word in (")", "]", "}") and stack:
+                    stack.pop()
+            # A string containing a sample dictionary or a stale group in an
+            # unrelated dictionary cannot establish a command.
+            if token.type == tokenize.STRING and not (stack and stack[-1] == "scripts"):
+                word = word.replace("console_scripts", " " * 15).replace("gui_scripts", " " * 11)
+                token = token._replace(string=word)
+            tokens.append(token)
+            before, prev = prev, word
+        return tokenize.untokenize(tokens)
+    except (SyntaxError, tokenize.TokenError, ValueError):
         return ""
-    return "\n".join(lines)
+
+
+def _project_scripts(text: str) -> set[tuple[str, str, str]]:
+    """Confirm the line parser's candidates against actual TOML tables."""
+    try:
+        project = tomllib.loads(text).get("project")
+    except (ValueError, RecursionError):
+        return set()
+    if not isinstance(project, dict):
+        return set()
+    return {
+        (group, name, "".join(value.partition("[")[0].split()))
+        for key, group in (("scripts", "console_scripts"), ("gui-scripts", "gui_scripts"))
+        if isinstance(entries := project.get(key), dict)
+        for name, value in entries.items()
+        if isinstance(value, str)
+    }
 
 
 def _cfg_script_lines(text: str) -> set[int]:
@@ -162,7 +208,13 @@ def python_scripts(manifests: dict[str, str]) -> list[Command]:
     for base, files in sorted(projects.items(), key=lambda item: (item[0].count("/"), item[0])):
         layout = py_layouts.layout_from_texts(files, ())
         cfg_lines = {p: _cfg_script_lines(t) for p, t in files.items() if p.endswith("setup.cfg")}
+        tables = {p: _project_scripts(t) for p, t in files.items() if p.endswith("pyproject.toml")}
         for ep in layout.entry_points[:24]:
+            if (
+                ep.manifest in tables
+                and (ep.group, ep.name, f"{ep.module}:{ep.attr}") not in tables[ep.manifest]
+            ):
+                continue
             if ep.manifest in cfg_lines and ep.line not in cfg_lines[ep.manifest]:
                 continue
             if not ep.attr or ep.group not in ("console_scripts", "gui_scripts"):

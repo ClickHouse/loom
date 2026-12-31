@@ -359,3 +359,17 @@ def test_parent_package_root_matches_repo_relative_paths() -> None:
     assert package.resolved_scripts(commands, {"parcel/cli.py"}) == {
         "parcel/cli.py": {"parcel.cli::send": "packaging/pyproject.toml:2"}
     }
+
+
+def test_doc_examples_and_unused_groups_cannot_supply_command_locations() -> None:
+    commands = package.python_scripts(
+        {
+            "pyproject.toml": "[project]\ndescription = '''\n[project.scripts]\n"
+            'old = "parcel.cli:send"\n\'\'\'\n[project.gui-scripts]\nui = "parcel.cli:view"',
+            "setup.py": 'old = {"console_scripts": ["old = parcel.cli:send"]}\n'
+            'setup(name="parcel", entry_points={"console_scripts": ["live = parcel.cli:run"]})',
+        }
+    )
+    assert package.resolved_scripts(commands, {"parcel/cli.py"}) == {
+        "parcel/cli.py": {"parcel.cli::view": "pyproject.toml:7", "parcel.cli::run": "setup.py:2"}
+    }
