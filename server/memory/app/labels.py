@@ -2117,8 +2117,8 @@ def _refused(out: Refusal, limit: int) -> ValidationError:
 
 
 # Why a kind's or a decision's row is never stored apart, the first sentence of each
-# refusal of one (`write._KIND_ROW_APART` and its held forms, `KIND_ROW_SHADOW_TEXT`,
-# `KIND_COPY_APART_TEXT`).
+# refusal of one (`write._KIND_ROW_APART`, its held forms and its move form,
+# `KIND_ROW_SHADOW_TEXT`, `KIND_COPY_APART_TEXT`, `KIND_COPY_OVER_TEXT`).
 KIND_ROW_STORED: Final = (
     "A decision's, requirement's, hypothesis's or experiment's row is stored in its "
     "namespace, beside the typed record written with it, which a redaction pairs with the "
@@ -2150,6 +2150,14 @@ KIND_COPY_APART_TEXT: Final = (
     "Nothing was copied. Save the content there with memory.set under a type of no kind "
     "and without the `decision` tag."
 )
+# A copy whose label stores it apart over such a row of the destination at its key
+# (`retires_kind_row`).
+KIND_COPY_OVER_TEXT: Final = (
+    KIND_ROW_STORED + " Such a row holds this copy's key in the destination, and this "
+    "copy's label names namespaces or a person not every reader there reads: {names}, so "
+    "the copy would be stored apart and supersede that row. Nothing was copied. Copy it "
+    "under another target_key, one that holds no such row."
+)
 
 
 def is_kind_row(memory_type: str, tags: Collection[str]) -> bool:
@@ -2164,6 +2172,23 @@ def kind_row_apart(label: LabelSet, memory_type: str, tags: Collection[str]) -> 
     beside no typed record: a copy refuses it (`_copied_kind_row`) and a namespace.restore
     leaves it out (`snapshot_rows.restore_plan`)."""
     return label.stored_apart and is_kind_row(memory_type, tags)
+
+
+def retires_kind_row(pair: Pair[Any], stored_in: str, label: LabelSet) -> bool:
+    """Whether a keyed write of `label` whose row lands in `stored_in` supersedes a kind row
+    of the namespace itself (`is_kind_row`) that the request reads: when `label` stores the
+    row apart, one of the key's versions under the target that go with it (`Pair.others`,
+    which a memory.set and a copy tombstone once the row is in), whatever type and tags
+    the row has. That row's record would stay paired with a version no reader is served.
+    A kept row supersedes none, and a version the request does not read is never judged,
+    as it is never compared: it is superseded as any such version is."""
+    if not label.stored_apart:
+        return False
+    retired = pair.admitted(pair.others(stored_in, kept=is_kept(label)))
+    return any(
+        is_kind_row(str(rules.column(r, "memory_type", "")), rules.column(r, "tags") or ())
+        for r in retired
+    )
 
 
 def refuse_kind_row_in_shadow(
@@ -2934,14 +2959,17 @@ async def pair_versions[R](
 
 
 async def served_by[K, R](
-    org: str, groups: Mapping[K, Sequence[R]], scope: LabelScope
+    org: str, groups: Mapping[K, Sequence[R]], scope: LabelScope, *, table: str = ""
 ) -> dict[K, R | None]:
     """The version of each of `groups`, one key's or address's live versions, that the
     request is served, as `key_pair` serves one (a person's kept version to that person
     alone, never under the per-item mode `none`), or None: for a read that compares
-    against it and removes nothing. A capped shadow's unknown sets take one read for every
-    group (`_split_all`)."""
-    return {k: pair.served for k, pair in (await _split_all(org, groups, scope)).items()}
+    against it and removes nothing. Versions of `table`, a table that names its writer
+    (`label_scope.OWN_ACTOR_COLUMNS`), carry it, and the request is served its own of a set
+    it reads on its own rows alone (`LabelScope.own_only`), as `key_pairs` serves them. A
+    capped shadow's unknown sets take one read for every group (`_split_all`)."""
+    split = await _split_all(org, groups, scope, table=table)
+    return {k: pair.served for k, pair in split.items()}
 
 
 async def serves(org: str, row: Any) -> bool:
@@ -3099,12 +3127,19 @@ def _unserved_apart() -> Iterator[None]:
             yield
 
 
+# What `remove_unserved` logs of a failure where the request's diagnostics withhold lines.
+_UNSERVED_LEFT_WITHHELD = (
+    "a removal of rows a request is not served failed, and they stay for the next write or delete"
+)
+
+
 async def remove_unserved(
     op: str,
     count: int,
     work: Callable[[], Awaitable[Any]],
     *,
     left: str | Callable[[], str] = "",
+    withheld: str = _UNSERVED_LEFT_WITHHELD,
 ) -> None:
     """Run `work()`, the removal of `count` rows that a write or delete by `op` leaves and
     that its request is not served (a version or a document under the other name, a key's
@@ -3120,8 +3155,11 @@ async def remove_unserved(
     request runs fewer statements for it. The request's time still includes it. A failure
     leaves what was not removed, for the key's next write or delete, and is logged for the
     operator from no request (`diagnostics.log_apart`), as `left` says, or as what it
-    returns once the work stopped (by default, that `count` rows stay). Outside a request (a
-    worker's pass, the CLI) it runs as written, for no caller."""
+    returns once the work stopped (by default, that `count` rows stay), with the op and
+    the error. Where the request's diagnostics withhold lines (other private work, a
+    request a mirror leg marked), what the work logs is dropped and the failure is the
+    fixed text `withheld` alone. Outside a request (a worker's pass, the CLI) it runs as
+    written, for no caller."""
     if not count:
         return
     try:
@@ -3130,7 +3168,7 @@ async def remove_unserved(
     except Exception as e:  # noqa: BLE001 — the caller's own work stands; the rows stay
         said = left() if callable(left) else left
         stays = said or f"{count} row(s) the request is not served stay"
-        log_apart(log, logging.WARNING, "%s: %s: %s", op, stays, error_summary(e))
+        log_apart(log, logging.WARNING, withheld, "%s: %s: %s", op, stays, error_summary(e))
 
 
 async def supersede_unserved(rows: Sequence[MemoryRow], op: str) -> None:

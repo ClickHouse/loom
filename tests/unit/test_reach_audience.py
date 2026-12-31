@@ -690,6 +690,43 @@ def test_a_held_cut_stays_in_its_block_and_one_noted_apart_stays_apart() -> None
         assert reach.withheld_namespaces() == {"col-k"}
 
 
+def test_a_seen_cut_is_noted_for_the_request_too_and_another_request_takes_it() -> None:
+    """A cut noted inside `cuts_seen` is noted for the request, so what the block decides
+    from it stands, and kept in the `Cuts` it yields, which `note_cuts` notes for another
+    request; a cut a `withheld_held` or `noted_apart` block keeps is not the request's and
+    is not seen, by a block opened inside `noted_apart` too. A block inside another, as a
+    label scope's build inside a shared read, passes what it saw to the outer one. Fails
+    when a shared read's cuts reach only the request it ran under, or when one a block
+    kept to itself reaches another request."""
+    with reach.bound(_group()), reach.cuts_seen() as seen:
+        with reach.cuts_seen() as inner:
+            reach.note_withheld("col-a", "labelled_namespace")
+        assert inner.withheld == {"col-a": "labelled_namespace"} and not inner.unlisted
+        with reach.withheld_held():
+            reach.note_withheld("col-held")
+        with reach.noted_apart():
+            reach.note_withheld("col-apart")
+            reach.note_unlisted()
+            # A block opened inside one apart sees none of its cuts either.
+            with reach.cuts_seen() as apart:
+                reach.note_withheld("col-apart-seen")
+                reach.note_unlisted()
+            assert reach.in_noted_apart() and (apart.withheld, apart.unlisted) == ({}, False)
+        assert not reach.in_noted_apart()
+        assert reach.withheld_namespaces() == {"col-a"} and not seen.unlisted
+        reach.note_unlisted()
+    assert (seen.withheld, seen.unlisted) == ({"col-a": "labelled_namespace"}, True)
+    with reach.bound(_group()):
+        reach.note_cuts(seen)
+        assert reach.withheld_counts() == {"labelled_namespace": 1}
+        assert reach.withheld_namespaces("labelled_namespace") == {"col-a"}
+    # An unnamed cut alone is a cut too.
+    with reach.bound(_group()):
+        assert not reach.audience_cut()
+        reach.note_cuts(reach.Cuts(unlisted=True))
+        assert reach.audience_cut() and reach.withheld_namespaces() == frozenset()
+
+
 def _ticks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     from server.observability import metrics
 

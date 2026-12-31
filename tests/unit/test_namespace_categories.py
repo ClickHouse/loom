@@ -1,7 +1,8 @@
 """Namespace categories: a registration takes the category's lease and a version
 above the row it replaces, a guarded one is refused when the category it read is
 no longer the live one, a removal writes a row without text for a category no memory
-is filed under, and namespace.search_categories answers nearest first.
+is filed under, extraction offers no removed category, and
+namespace.search_categories answers nearest first.
 
 `loom.categories` is a ReplacingMergeTree on `version` keyed by `(org,
 namespace, name)`, so the highest version of a name is the live category
@@ -27,8 +28,10 @@ from server.identity.api.models_namespace_catalog import (
     NamespaceSearchCategoriesInput,
 )
 from server.identity.app import namespace_catalog as catalog
+from server.memory.app import pipeline
+from server.memory.app.pipeline_state import WorkflowState
 from tests.unit.ch_fake import RecordingCH
-from tests.unit.clickhouse_local import CLICKHOUSE, VECTOR, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, VECTOR, LocalCH, ddl, ddl_less_vector_codec
 
 # ClickHouse's clock in the fake, in nanoseconds.
 _CLOCK = 1_700_000_000_000_000_000
@@ -694,6 +697,34 @@ def test_the_audit_row_of_a_removal_records_what_the_call_removed(ch: _CH) -> No
         {**named, "removed": False, "category_id": ""},
     ]
     assert _sha("invoices") not in str(subjects) and "invoices" not in str(subjects)
+
+
+def _category_row(name: str, description: str, version: int, removed: str = "NULL") -> str:
+    return (
+        "INSERT INTO loom.categories (org, namespace, category_id, name, description, summary, "
+        f"version, tombstoned_at) VALUES ('org-a', 'a', 'id-{name}', '{name}', '{description}', "
+        f"'', {version}, {removed})"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_extraction_offers_no_removed_category(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The step that offers a namespace's categories to the extraction prompt, over a name
+    whose removal row stands above its live row and a name that stays. Fails when the
+    removed name is offered, by its live row or by its removal row. The name that stays
+    shows the read answered: the step offers nothing when its read fails."""
+    ch = LocalCH(
+        ddl_less_vector_codec("categories"),
+        _category_row("billing", "invoices", 1),
+        _category_row("billing", "", 2, removed="now()"),
+        _category_row("support", "tickets", 1),
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    state = WorkflowState(org="org-a", namespace="a")
+    asyncio.run(pipeline._step_fetch_namespace_categories(state, {}))
+    assert state.namespace_categories == [
+        {"name": "support", "description": "tickets", "summary": ""}
+    ]
 
 
 def test_search_categories_answers_nearest_first_with_a_similarity(ch: _CH) -> None:

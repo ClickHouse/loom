@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from datetime import date, datetime
@@ -304,6 +305,19 @@ async def _decision_rows(
     return rows
 
 
+def _confidence(value: Any) -> float | None:
+    """The confidence a read serves of the stored `value`: a finite number as a float, and
+    none of any other value. A boolean, an integer past a float's range, an infinity and a
+    NaN, each of which the `number` field refuses, read as no confidence."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
+
+
 def _row(
     key: str,
     rec: dict[str, Any],
@@ -316,7 +330,6 @@ def _row(
     """The decision read from `rec`, a record read in `namespace` with its writer's
     identity, its people fields as `read_people` serves them (`people`, when the caller
     read them already) with the reader's `addresses` of its persons."""
-    conf = rec.get("confidence")
     succ = rec.get("success")
     row = DecisionRow(
         memory_key=key,
@@ -326,7 +339,7 @@ def _row(
         reasoning=str(rec.get("reasoning") or ""),
         outcome=str(rec.get("outcome") or ""),
         alternatives=alternatives(rec),
-        confidence=float(conf) if isinstance(conf, (int, float)) else None,
+        confidence=_confidence(rec.get("confidence")),
         run_id=str(rec.get("run_id") or ""),
         realized_outcome=str(rec.get("realized_outcome") or ""),
         success=bool(succ) if isinstance(succ, bool) else None,
@@ -1077,6 +1090,7 @@ async def handle_decision_record(
     key: str | None = None,
     scope: Scope | None = None,
     origin_item: str = "",
+    on_row: Callable[[Mapping[str, Any]], object] = lambda _row: None,
 ) -> DecisionRecordOutput:
     """Record a decision. The transport passes `input` alone, and the server works out how
     the answer came from the call (`record_provenance`) and how each people field it
@@ -1089,8 +1103,9 @@ async def handle_decision_record(
     that derived the decision from stored rows for no request passes the `label` it
     computed for them (`_write_decision`). The extractor passes the `key` it derived for
     the decision, its `scope` (a per-item document's list origin in the namespace's mirror)
-    and, for a per-item decision, the item it was mined from (`origin_item`); none is a
-    wire field. A new per-item decision whose key the collection holds takes a
+    and, for a per-item decision, the item it was mined from (`origin_item`), and takes
+    the memory row the write stored (`on_row`) for the audit row it writes itself; none is
+    a wire field. A new per-item decision whose key the collection holds takes a
     disambiguated one, where a later record of it revises it (`recorded_key`); a decision
     of the whole collection, as every wire call's is, takes its key whatever a mirror
     holds."""
@@ -1163,6 +1178,7 @@ async def handle_decision_record(
         op="decision.record",
     )
     written = await _record(input, key, payload, tags, entities, label, prior)
+    on_row(written.row)
     # Decided before a step that can fail: the same call sent again finds these claims stored.
     revised = [key] if prior is not None and prior_claims != claims_digest(payload) else []
     failed = await link_structural(

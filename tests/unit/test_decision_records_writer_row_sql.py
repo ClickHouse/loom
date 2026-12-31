@@ -216,6 +216,36 @@ async def test_the_record_a_key_is_judged_by_carries_its_writer_rows_label_and_i
     }
 
 
+async def _mentor_count(unheld: tuple[str, ...], setup: tuple[str, ...] = SETUP) -> int:
+    """The insights mentor's count of the namespace's active records
+    (`ProfileReads.active_records`) for a reader whose label condition does not hold
+    `unheld`."""
+    from server.insights.store.mentor import ProfileReads
+
+    reads = ProfileReads(
+        ORG,
+        NS,
+        "bot",
+        86400,
+        ops=dict.fromkeys(("sets", "gets", "searches", "packs", "reads"), ()),
+        limits=dict.fromkeys(("ttl", "large", "huge", "advisory", "clip", "episodic_chars"), 1),
+        scope=LabelScope(targets=(NS,), unheld={NS: unheld} if unheld else {}),
+        ch=LocalCH(*setup),  # type: ignore[arg-type]
+    )
+    return await reads.active_records()
+
+
+@needs_clickhouse
+async def test_the_mentor_counts_no_record_whose_writer_row_the_reader_does_not_read() -> None:
+    """Fails while the mentor's count judges a record by its own label alone: the reader
+    would count Alice's record at k1 and Erin's at k5, whose rows it is not served, and the
+    count would tell their rows from no rows. It answers as a world without those rows and
+    their records answers; a reader that holds the removal counts every active record."""
+    assert await _mentor_count((ENTRY,)) == 3
+    assert await _mentor_count((ENTRY,), _setup(without=(ALICE, ERIN))) == 3
+    assert await _mentor_count(()) == len(RECORDS)
+
+
 @needs_clickhouse
 async def test_a_reader_who_holds_the_removal_reads_every_record(
     monkeypatch: pytest.MonkeyPatch,
