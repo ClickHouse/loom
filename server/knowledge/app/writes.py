@@ -6802,9 +6802,11 @@ async def handle_knowledge_bulk_delete_op(
     (its leftover chunks and datasets stay), and the namespace's chunks at the address
     are not taken for orphans when such a head under the namespace, live or deleted,
     holds them. Under the Postgres authority a head ClickHouse does not hold that the
-    caller is not served refuses nothing at such an address (`_bulk_delete_served`). In
-    an org that may hold a labelled row the request holds its store figures back from
-    its first statement (`request_work.withhold_store_parts_in`), as
+    caller is not served refuses nothing at such an address, which goes as it goes
+    without that head: where ClickHouse holds no row there, the chunks there are taken
+    for orphans (`_bulk_delete_served`). In an org that may hold a labelled row the
+    request holds its store figures back from its first statement
+    (`request_work.withhold_store_parts_in`), as
     `knowledge.bulk_add`'s does: the hold check before the claims and the namespace's
     read under them take each address's head whatever label columns it carries, counted
     in the request, and the decision rests on the org alone. The namespace's legal holds
