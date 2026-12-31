@@ -618,10 +618,10 @@ async def write_derived_facts(
     fail-open, async insert. Empty `derived` produces zero rows. Each row carries the
     content hash of the memory row its entry wrote, as the row builder stores it
     (`sha256_value` of the entry's value), by which a redaction of that text at the key
-    deletes it (`redaction.derived_fact_scrub`). A result names a memory row only with
-    both an id and a version above 0 (`_BulkSetResult.memory_id` and `version`): the
-    facts of any other result carry no hash, and a redaction of any version of their key
-    deletes them, unless the key's live head still holds the redacted text.
+    deletes it (`redaction.derived_fact_scrub`). `memory.bulk_set` passes the results
+    that wrote a row (`bulk_set._projected`). A result that names none (no id, or no
+    version above 0) stamps no hash, so its facts are tied to no text and go with a
+    redaction of any version of their key.
     """
     from server.memory.app.extract import MAX_DERIVED_PER_FACT
     from server.memory.domain.graph_quality import canonical_entity_text
@@ -638,9 +638,6 @@ async def write_derived_facts(
         if not derived:
             continue
         _conf = float(getattr(entry, "confidence", 1.0) or 1.0)
-        # The hash of the row the entry wrote, or none for a result that names no row: a
-        # fact that names no text goes with any redaction of its key, unless the key's
-        # live head still holds the redacted text.
         wrote = bool(result.memory_id) and result.version > 0
         content_sha256 = sha256_value(entry.value) if wrote else ""
         kept = 0

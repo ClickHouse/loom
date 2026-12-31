@@ -378,8 +378,9 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(
 ) -> None:
     """The live head holds other text, or (after a pin or a touch) the text of the version
     redacted, or both were stored without a content hash and hold the same placeholder
-    for one. Fails when the operands or the suggestions go while the head still serves
-    their text, or stay because two placeholders compare equal: those name no text."""
+    for one. Fails when the operands, the suggestions or the drafts go while the head
+    still serves their text, or stay because two placeholders compare equal: those name
+    no text."""
     from server.memory.app import curation as cur
 
     target = {
@@ -438,8 +439,9 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(
     facts: list[tuple[Any, ...]] = []
 
     async def _facts(key, sha, *, ch=None):
-        # with the deletes made before it
-        facts.append((key, sha, len(deleted)))
+        # with the versions stamped and the deletes made before it
+        facts.append((key, sha, len(redacted) + len(deleted)))
+        return 1
 
     async def _cache(org, key, *, namespace, ch=None):
         deleted.append(("cache", org, key))
@@ -539,16 +541,17 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(
     key = ("o", "n", "a", "u", "s", "user_employer")
     assert redacted == [(key, inp.memory_id, 7, (_MEMORY, 9))]
     # The operands stated beside the redacted text at the key go too, by the hash of the
-    # version redacted. They go after the three deletes of what quotes the key, the last
-    # derived rows the scrub deletes in ClickHouse. A head that still holds the text
-    # keeps them: they are its operands. So do the suggestions bound to the version.
+    # version redacted. They go first, before a version is stamped and before the
+    # deletes of what quotes the key. A head that still holds the text keeps them: they
+    # are its operands. So do the suggestions bound to the version.
     same_text = target_sha == head_sha == "c" * 64
-    assert facts == ([] if same_text else [(key, target_sha, 3)])
+    assert facts == ([] if same_text else [(key, target_sha, 0)])
     bound = ("o", "n", "user_employer", inp.memory_id, target_sha)
     assert suggested == ([] if same_text else [bound])
-    # The copy's trace, for a plan item: not read while the head's hash is the redacted
-    # version's, whose drafts stay too.
-    assert traced == ([] if target_sha == head_sha else [(key, inp.memory_id, 12, 12)])
+    # The copy's trace, for a plan item: not read while the head holds the redacted
+    # version's text, whose drafts stay too. Two versions stored without a content hash
+    # hold no common text.
+    assert traced == ([] if same_text else [(key, inp.memory_id, 12, 12)])
     assert announced == [("memory.redacted", 7), ("memory.redacted", 12)]
     # The stamp that bounds the search-row purge is taken before the head is read.
     assert events[:2] == ["stamp", "read"]

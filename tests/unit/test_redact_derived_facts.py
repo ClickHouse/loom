@@ -179,8 +179,8 @@ _MEMORY_ROWS = (
 def _head_at(
     monkeypatch: pytest.MonkeyPatch, version: int, sha: str, memory_id: str = _MID
 ) -> None:
-    """`spend` read at its live head: `version` of the memory `memory_id`, whose content
-    hash is `sha`."""
+    """`spend` read at its live head, with the refusals and again after the versions are
+    stamped: `version` of the memory `memory_id`, whose content hash is `sha`."""
     import server.memory.store as memory_repo
 
     class _LiveHead(_Head):
@@ -193,6 +193,10 @@ def _head_at(
     async def head(*_a: Any, **_k: Any) -> _LiveHead:
         return _LiveHead()
 
+    async def heads(*_a: Any, **_k: Any) -> list[_LiveHead]:
+        return [_LiveHead()]  # the key's head under its own name alone
+
+    monkeypatch.setattr(memory_repo, "live_heads_of_key", heads)
     monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
 
 
@@ -421,6 +425,62 @@ async def test_a_version_with_no_content_hash_deletes_the_facts_of_no_row_under_
     [(_sql, bound)] = sent
     assert sorted(bound) == sorted(("org", "ns", "a", "u", "s", "k"))
     assert await _left(ch) == ["helmet"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_failed_delete_of_the_facts_stamps_no_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The facts go before a version is stamped, so a version that carries `redacted_at`
+    has had its facts deleted. A redaction whose delete of the facts fails raises with
+    no version stamped. Fails when the stamp is made first: version 2 reads as redacted
+    with its facts left."""
+    import server.memory.store as memory_repo
+
+    ch, _rows = await _ready(monkeypatch)
+
+    async def failing(*_a: Any, **_k: Any) -> int:
+        raise RuntimeError("the delete of the facts failed")
+
+    monkeypatch.setattr(memory_repo, "purge_derived_facts", failing)
+    with pytest.raises(RuntimeError, match="the delete of the facts failed"):
+        await curation.handle_memory_redact(_redact(2))
+
+    stamped = await ch.query_all(
+        "SELECT version FROM loom.memory_versions WHERE redacted_at IS NOT NULL"
+    )
+    assert stamped == []
+    assert await _left(ch) == sorted(f.object for f in _FACTS)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_version_stored_under_the_labels_name_deletes_no_fact_of_the_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A labelled row is stored under the key's other name, its label's shadow, and
+    writes no fact, so the key's facts are under the name its unlabelled versions are
+    stored under. A redaction of a version stored in the shadow counts the facts at that
+    name, finds none and sends no delete: the facts stated under the target stay, those
+    beside the same text too. Fails when the purge reads the facts under the target for
+    a version it does not hold."""
+    labelled = _memory_row("memory_versions", {}, "spend", _OTHER_MID, 6, _TEXT)
+    under_target = "('o', 'n', "
+    assert labelled.count(under_target) == 1
+    ch, _rows = await _ready(
+        monkeypatch,
+        memory_rows=[*_MEMORY_ROWS, labelled.replace(under_target, "('o', 'n~derived', ")],
+    )
+    sent = _fact_deletes(monkeypatch, ch)
+
+    # The caller reads no row of the label, so the scrub is answered as a missing version.
+    await curation.handle_memory_redact(_redact(6, _OTHER_MID))
+
+    stamped = await ch.query_all(
+        "SELECT namespace, version FROM loom.memory_versions WHERE redacted_at IS NOT NULL"
+    )
+    assert [(r["namespace"], int(r["version"])) for r in stamped] == [("n~derived", 6)]
+    assert sent == []
+    assert await _left(ch) == sorted(f.object for f in _FACTS)
 
 
 def _facts_at(facts: Sequence[tuple[str, ...]]) -> list[str]:

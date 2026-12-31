@@ -1277,11 +1277,12 @@ other text, a redaction of the copy that is left deletes them. An operand stored
 hash, as a server one release behind writes it, is deleted with any redaction of its key
 that deletes operands, one the live head stated included, since no column names the text
 it was stated beside. It is stored again only by a `memory.bulk_set` entry that writes a
-version of the key: an entry that restates the stored row unchanged writes none. A version
-that an earlier build redacted keeps its operands
-([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)) until the redaction
-is made again: a repeat of `memory.redact` on the same `(memory_id, version)` deletes
-them.
+version of the key: an entry that restates the stored row unchanged writes none. The
+operands are deleted before the version is stamped, so a version that reads as redacted
+has had them deleted, and a redaction that fails there stamps nothing. After an upgrade
+from a server that stored no hash, an operator repeats `memory.redact` on each
+`(memory_id, version)` that carries `redacted_at`, which deletes the operands of its text
+([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)).
 
 A reviewer's reason can quote the value it rejects, so a rejected version that is scrubbed
 loses its `rejection_reason` and stays `rejected`. That holds for the version the call
@@ -1367,10 +1368,12 @@ A write that races the redaction of a decision's record: a `decision.record` of 
 key that lands while the purge runs can copy the record being deleted, as the superseded
 row it leaves behind. A repeat of the redaction deletes that copy.
 
-A write that races the redaction of a version's operands: `memory.bulk_set` stores an
-entry's operands after its memory row, without waiting for the table to take them. An
-operand of a version that is replaced and redacted before then lands after the purge and
-is counted while its key holds a live memory. A repeat of the redaction deletes it.
+A redaction deletes the operands the table holds when it runs, judged by the live head
+it read first. `memory.bulk_set` stores an entry's operands after its memory row, without
+waiting for the table to take them: a repeat of the redaction deletes an operand stored
+after it. An entry that writes the redacted text at the key again while the redaction
+runs is not the head it read, so its operands go with the older copies'; writing the
+entry again stores them.
 
 A copy that a later promotion of its key replaced, and that `loom.shared` has since merged
 away, is found in `loom.shared_versions`, the history of shared copies, and scrubbed

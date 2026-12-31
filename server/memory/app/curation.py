@@ -1145,10 +1145,11 @@ async def handle_memory_redact(input: MemoryRedactInput) -> MemoryRedactOutput:
     """Scrub the text of a historical memory version in place, and every
     derived copy of it (see `memory_repo.redaction` for the columns).
 
-    Refuses the live head — the caller must memory.delete first, so this
-    audit-time op can't silently lose live data. The key's operands stored with no row
-    named go with any redaction of it, those its live head stated among them, unless the
-    live head still holds the redacted text (`redaction.derived_fact_scrub`). A lock on
+    Refuses the live head: the caller must memory.delete first, so this audit-time op
+    scrubs no live version. It deletes the operands stated beside the redacted text at
+    the key and those stored with no content hash, the live head's among the latter,
+    unless the live head still holds the redacted text (`redaction.derived_fact_scrub`),
+    and logs how many. A lock on
     the memory's key, under either of its names, or on a profile key built from it,
     refuses the whole redact. A version the caller's label scope of its target does not
     admit is scrubbed all the same and answered as a missing one, with no announcement.
@@ -1374,6 +1375,22 @@ async def _scrub_version(
         target.session_id,
         target.memory_key,
     )
+    # The operands stated beside the redacted text go first (`derived_fact_scrub`),
+    # unless the head read with the refusals still serves that text, whose operands they
+    # then are. A version that carries `redacted_at` has had this delete, so a caller
+    # that passes over a stamped version has none left to make, and no answer cached
+    # after the deletes below reads an operand. A failure here stamps nothing.
+    if not _head_holds_text(target, heads.by_name().get(target.namespace)):
+        facts = await memory_repo.purge_derived_facts(at_key, target.content_sha256)
+        if facts:
+            log.info(
+                "memory.redact deleted %d derived facts of memory %s version %d in %s/%s",
+                facts,
+                memory_id,
+                version,
+                org,
+                target.namespace,
+            )
     # The named version, its copies on the key and every profile version built from it go
     # in one call: two mutations. A failure after them is reported, and a retry reaches
     # the same rows, since the lookups count redacted versions too.
@@ -1456,19 +1473,6 @@ async def _scrub_version(
         cache_rows += await memory_repo.delete_llm_response_cache_by_key(org, key, namespace=ns)
         cache_rows += await memory_repo.delete_code_answers_by_key(org, key, namespace=ns)
         precedent_rows += await memory_repo.delete_ask_precedents_by_key(org, key, namespace=ns)
-    # The operands stated beside the redacted text at the key, by the content hash each
-    # fact carries, under whichever memory of the key and whichever version, and the
-    # key's facts that name no row, unless the live head still serves that text: a pin,
-    # a touch, a kind adoption or a write of the key after a delete put it there, so the
-    # operands are the head's, and a redaction of the copy that is left deletes them. A
-    # profile key holds none: the profile worker writes its versions, and only
-    # `memory.bulk_set` writes facts. Neither does a version stored under the key's other
-    # name, its label's shadow: a labelled row writes no fact (`bulk_set._projected`), so
-    # the facts are under the name an unlabelled version is stored under, as is the head
-    # read here. The scrub's last delete in ClickHouse: it reads every fact of the
-    # namespace, and a repeat of the redaction reaches the same facts.
-    if not _head_holds_text(target, head_now):
-        await memory_repo.purge_derived_facts(at_key, target.content_sha256)
     # Receivers hear of each version scrubbed, the later copies on the key included,
     # and of the newest one of each profile key built from the memory.
     if announce:

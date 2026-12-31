@@ -693,24 +693,24 @@ beside the text it scrubs, matched at the key by the content hash each fact carr
 (`content_sha256`, the hash of the memory row its entry wrote), under whichever memory
 of the key and whichever version they were stated, and rebuilds none (no column tells a
 stated operand from an extracted one, and extraction reads the messages, not the
-version). The facts stated beside any other text of the key stay. A fact that names no
-row (an empty `content_sha256`, as a build one release behind writes it) is deleted with
-any redaction of its key, a fact written from the live head included; only an entry that
-writes a version of the key stores it again. No fact is deleted while the key's live
-head still holds the redacted text; once the head holds other text, a redaction of the
-copy that is left deletes them. The delete (`derived_fact_scrub` in
-`server/memory/store/redaction.py`) names no column of the table's sort key past the
-namespace, so it reads every row of the namespace in the columns it names. A redaction
-scrubs a memory version's text wherever a copy of it lives in Postgres: the version's
-journal row, `memory_current` (the key's own head when it holds the text, and the
-profile heads folded from the memory, as `pg_memory.redact` does today),
-`shared_current` when a promotion copied the text, and job payloads (above). A redaction
-of a version that wrote a typed record (a decision, requirement, hypothesis or
-experiment) deletes that record's head from `records`, its `record_fields` going with
-it, and scrubs its rows from every `record.publish` job by record id, in one transaction
-under the key's record lock, then waits out the sends of those jobs before its
-ClickHouse purges (`pg_records.purge_records`); a redaction that reaches
-`shared_current` also scrubs or republishes the ClickHouse `shared` rows and the
+version). The facts stated beside any other text of the key stay. A fact stored with no
+hash (an empty `content_sha256`, as a build one release behind writes it) is deleted
+with any redaction of its key, a fact written from the live head included; only an entry
+that writes a version of the key stores it again. No fact is deleted while the key's
+live head still holds the redacted text; once the head holds other text, a redaction of
+the copy that is left deletes them. The delete (`derived_fact_scrub` in
+`server/memory/store/redaction.py`) runs before the version is stamped and names no
+column of the table's sort key past the namespace, so it reads every row of the
+namespace in the columns it names. A redaction scrubs a memory version's text wherever a
+copy of it lives in Postgres: the version's journal row, `memory_current` (the key's own
+head when it holds the text, and the profile heads folded from the memory, as
+`pg_memory.redact` does today), `shared_current` when a promotion copied the text, and
+job payloads (above). A redaction of a version that wrote a typed record (a decision,
+requirement, hypothesis or experiment) deletes that record's head from `records`, its
+`record_fields` going with it, and scrubs its rows from every `record.publish` job by
+record id, in one transaction under the key's record lock, then waits out the sends of
+those jobs before its ClickHouse purges (`pg_records.purge_records`); a redaction that
+reaches `shared_current` also scrubs or republishes the ClickHouse `shared` rows and the
 shared-scope `memory_embeddings` rows of that version. A replay answer in `idempotency`
 that quotes the text is deleted. Redaction finds it through
 `idempotency_revisions (org, key_hash, namespace, seq)`, a typed index of the revisions

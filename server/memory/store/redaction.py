@@ -39,12 +39,13 @@ the text of a version, and what this module scrubs:
     value (`derived`), each stamped with the content hash of the memory row it was
     stated beside. The facts of the key stamped with the redacted version's hash are
     deleted, under whichever memory of the key and whichever version they were stated,
-    and those stamped with none, whose writer named no row: such a fact goes with any
-    redaction of its key, one written from the live head too, and only an entry that
-    writes a version of the key stores it again. The facts stated beside any other text
-    of the key stay. No fact goes while the key's live head still holds the redacted
-    text; a redaction of the copy that is left deletes them. Nothing is rebuilt, since
-    no column tells a stated operand from an extracted one (`derived_fact_scrub`).
+    and those stamped with none, as a build that does not name the column stores them:
+    such a fact goes with any redaction of its key, one written from the live head too,
+    and only an entry that writes a version of the key stores it again. The facts stated
+    beside any other text of the key stay. No fact goes while the key's live head still
+    holds the redacted text; a redaction of the copy that is left deletes them. Nothing
+    is rebuilt, since no column tells a stated operand from an extracted one
+    (`derived_fact_scrub`).
   loom.shared and loom.shared_versions, a copy promoted from the key: every version
     whose `value` is the redacted text is scrubbed in both tables and the key's search
     rows (scope 'shared') below the next shared version after the copy, or all of them
@@ -922,12 +923,13 @@ def derived_fact_scrub(key: IdentityKey, sha: str) -> Scrub:
     """The purge of the derived facts stated beside the redacted text on `key`: the rows
     of `loom.derived_facts` at the key stamped with `sha`, the redacted version's content
     hash, under whichever memory of the key and whichever version they were stated, and
-    those stamped with none, whose writer named no row. A fact stated beside any other
-    text of the key stays, the live head's among them. A `sha` that is not a real content
-    hash (`is_content_hash`) names no text: it is not bound, and only the facts of no row
-    go. The table sorts by (org, namespace, subject, predicate, category), so the count
-    and the delete each read every row of the namespace in the columns they name; the
-    delete is sent only when the count finds a fact (`run_scrubs`)."""
+    those stamped with none, as a build that does not name the column stores them. A fact
+    stated beside any other text of the key stays, the live head's among them. A `sha`
+    that is not a real content hash (`is_content_hash`) names no text: it is not bound,
+    and only the facts stamped with none go. The table sorts by (org, namespace, subject,
+    predicate, category), so the count and the delete each read every row of the
+    namespace in the columns they name; the delete is sent only when the count finds a
+    fact (`run_scrubs`)."""
     org, namespace, agent, user_id, session_id, memory_key = key
     stated = "content_sha256 = ''"
     params = {
@@ -951,16 +953,16 @@ def derived_fact_scrub(key: IdentityKey, sha: str) -> Scrub:
     )
 
 
-async def purge_derived_facts(key: IdentityKey, sha: str, *, ch: _CHClient | None = None) -> None:
+async def purge_derived_facts(key: IdentityKey, sha: str, *, ch: _CHClient | None = None) -> int:
     """Delete the derived facts stated beside the text of content hash `sha` on `key` and
-    those of the key that name no row (`derived_fact_scrub`). The count that decides
-    whether the delete runs reads sequentially, as the module's other counts do. It sees
-    no fact still in the insert buffer or not yet on the replica it reads:
-    `write_derived_facts` does not wait for its rows to reach the table, so a fact of a
-    version redacted before they do lands after the purge and stays until the redaction
-    is made again."""
+    those of the key stored with no hash (`derived_fact_scrub`); returns how many the
+    count found. The count, which decides whether the delete runs, reads sequentially, as
+    `delete_code_answers_by_key` does. It finds the facts the table holds on the replica
+    it reads: `write_derived_facts` does not wait for its rows to reach the table, and a
+    repeat of the redaction deletes a fact stored later."""
     with sequential_reads():
-        await run_scrubs([derived_fact_scrub(key, sha)], apply=True, ch=ch)
+        counts = await run_scrubs([derived_fact_scrub(key, sha)], apply=True, ch=ch)
+    return counts["loom.derived_facts"]
 
 
 class SharedCopy(NamedTuple):
