@@ -39,25 +39,23 @@ _MAX_SECONDS = 0.15  # not a setting: limit the share an optional check takes of
 
 
 def _changes_method(tree: ast.Module, owner: str, method: str) -> bool:
-    # The class symbol table does not see assignments such as Queue.send = other.
-    # A package initializer can make the same change after importing the class.
+    # A qualified write can replace the class on a module or the method on an
+    # alias of the class. Decline either name without guessing the receiver.
+    names = {owner, method}
     for node in ast.walk(tree):
         if (
             isinstance(node, ast.Attribute)
             and isinstance(node.ctx, (ast.Store, ast.Del))
-            and isinstance(node.value, ast.Name)
-            and node.value.id == owner
-            and node.attr == method
+            and node.attr in names
         ):
             return True
         if (
             isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id in ("setattr", "delattr")
+            and isinstance(node.func, (ast.Name, ast.Attribute))
+            and (node.func.id if isinstance(node.func, ast.Name) else node.func.attr)
+            in ("setattr", "delattr")
             and len(node.args) >= 2
-            and isinstance(node.args[0], ast.Name)
-            and node.args[0].id == owner
-            and (not isinstance(node.args[1], ast.Constant) or node.args[1].value == method)
+            and (not isinstance(node.args[1], ast.Constant) or node.args[1].value in names)
         ):
             return True
     return False
@@ -141,13 +139,19 @@ def imported_function(
 ) -> str | None:
     """Follow at most two package initializers to a module on this page."""
     present = set(texts) | modules
+    visited = set()
     for _ in range(2):
         if entry not in texts or not (spec := _explicit_module(entry, texts[entry], name, method)):
             return None
         if first_present_candidate(entry, join_spec(spec, name), present):
             return None
+        visited.add(entry)
         entry = first_present_candidate(entry, spec, present)
         if entry in modules:
+            # A dotted import can skip an initializer that still runs and
+            # changes the class. Only use a method after checking every one.
+            if method and visited != texts.keys():
+                return None
             return entry
     return None
 

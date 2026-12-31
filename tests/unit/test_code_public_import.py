@@ -209,6 +209,17 @@ def _method_sources(case: str, out: CodeSearchOutput) -> dict[str, bytes]:
         sources[PUBLIC] += b"Queue.message = lambda self, request: None\n"
     if case == "initializer_deletes":
         sources["src/client/channels/__init__.py"] += b"delattr(Queue, 'message')\n"
+    if case == "intermediate":
+        sources[PUBLIC] = b"from .channels._queue import Queue\n"
+        sources["src/client/channels/__init__.py"] += b"Queue.message = other\n"
+    if case == "qualified":
+        sources[PUBLIC] += b"from . import channels\nchannels.Queue.message = other\n"
+    if case == "module_binding":
+        sources[PUBLIC] = b"from . import channels\nchannels.Queue = Other\n" + sources[PUBLIC]
+    if case == "alias":
+        sources[PUBLIC] += b"Alias = Queue\nAlias.message = other\n"
+    if case == "aliased_import":
+        sources[PUBLIC] += b"from .channels import Queue as Q\nsetattr(Q, 'message', other)\n"
     if case == "wrong_owner":
         sources[path] = b"class Other:\n" + _METHOD.encode()
     if case == "wrong_extent":
@@ -238,6 +249,11 @@ def _method_sources(case: str, out: CodeSearchOutput) -> dict[str, bytes]:
         "missing_init",
         "import_replaces",
         "initializer_deletes",
+        "intermediate",
+        "qualified",
+        "module_binding",
+        "alias",
+        "aliased_import",
         "other_module",
         "wrong_owner",
         "wrong_extent",
@@ -304,6 +320,9 @@ async def test_public_method_needs_a_matching_class_and_definition(
         "del Queue.message\n",
         "setattr(Queue, 'message', other)\n",
         "delattr(Queue, name)\n",
+        "Alias = Queue\ndel Alias.message\n",
+        "Alias = Queue\nsetattr(Alias, 'message', other)\n",
+        "import builtins\nbuiltins.setattr(Queue, 'message', other)\n",
     ],
 )
 def test_a_rebound_class_or_method_cannot_prove_a_public_export(tail: str) -> None:
