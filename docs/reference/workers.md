@@ -45,17 +45,11 @@ starts one asyncio task per enabled spec and owns its loop:
   start. A wait no longer than the interval the pass ran with counts at most the
   current interval, and a longer one at most the current idle interval (for a
   worker with none, its interval or behind wait, whichever is longer). A setting
-  lowered before the restart applies to the first pass only where it is that
-  bound: the interval; the idle interval, for a wait longer than the interval
-  the pass ran with; and, for a worker with no idle interval, a behind wait
-  still longer than the current interval. An idle wait chosen under an idle
-  interval shorter than the interval is no longer than the interval, so lowering
-  the idle interval does not shorten it. Any other lowered setting (a behind
-  wait in any other case, the failed leg retry, the backoff), and any raised
-  one, applies from the pass after it. The last pass is the newest any process
-  of this deployment ran; a sharded worker on a workers pod takes its own pod's
-  when it has one. A pass an operator ran (`trigger = 'manual'`) sets no due
-  time.
+  changed before the restart reaches the first pass only through that bound, so
+  a changed failed leg retry or backoff applies from the pass after it. The last
+  pass is the newest any process of this deployment ran; a sharded worker on a
+  workers pod takes its own pod's when it has one. A pass an operator ran
+  (`trigger = 'manual'`) sets no due time.
 - **A pass a stop cut.** Its row records no wait, so the next pass is due at
   once, plus the same name phase, and resumes from its cursor; a sharded worker
   on a workers pod with no cursor of its own starts over. A rerun a stop cuts

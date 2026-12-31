@@ -270,6 +270,16 @@ async def test_the_first_pass_waits_the_wait_the_last_pass_chose(
             200.0,
             "interval",
         ),
+        # A behind wait lowered from 600 to 30, below the interval, leaves the interval as
+        # the bound, so the pass is due.
+        (
+            WorkerSpec("w", 60.0, AsyncMock(), behind_interval_seconds=30.0),
+            60.0,
+            600.0,
+            100.0,
+            0.0,
+            "overdue",
+        ),
         # An idle wait under an idle interval shorter than the interval is within the
         # interval, so the interval bounds it, not the idle interval lowered from 30 to 10.
         (
@@ -290,6 +300,7 @@ async def test_the_first_pass_waits_the_wait_the_last_pass_chose(
         "behind-kept",
         "behind-lowered",
         "behind-lowered-longer-than-the-interval",
+        "behind-lowered-below-the-interval",
         "idle-below-the-interval-lowered",
     ],
 )
@@ -303,12 +314,10 @@ async def test_a_setting_lowered_before_the_restart_bounds_the_wait(
     left: float,
     trigger: str,
 ) -> None:
-    """The last pass ran with `interval`. Fails when the first pass waits a wait its last
-    pass chose under a setting since lowered that bounds it (the interval, the idle interval
-    for a longer wait, a behind wait still longer than the interval), or when a lowered
-    setting that does not bound it cuts it: an interval lowered from a day to an hour would
-    hold the first pass up to a day after the restart, also on a worker whose idle wait is
-    longer than its interval."""
+    """The last pass ran with `interval`. Fails when the first pass waits past the bound the
+    current settings give, or less than the wait its last pass chose within that bound: an
+    interval lowered from a day to an hour would hold the first pass up to a day after the
+    restart."""
     finished = datetime.fromtimestamp(NOW - seconds_ago, UTC)
     delay, got = await _begin(monkeypatch, spec, finished, wait=wait, interval=interval)
     assert got == trigger and delay == pytest.approx(left + _phase(spec))
