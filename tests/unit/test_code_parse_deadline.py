@@ -114,7 +114,7 @@ def test_a_file_parsed_in_time_keeps_its_symbols() -> None:
 
 
 def test_worker_parses_two_files_with_an_address_space_budget() -> None:
-    from server.code.domain.extract.parse_child import DONE, HEADER
+    from server.code.domain.extract.parse_child import DONE, HEADER, RESIDENT_LIMIT
 
     grammar = b"tree_sitter_python:language"
     source = b"def sample():\n    return 1\n"
@@ -126,7 +126,14 @@ def test_worker_parses_two_files_with_an_address_space_budget() -> None:
         timeout=30,
     )
     assert result.returncode == 0, result.stderr.decode()
-    assert result.stdout.lower() == DONE * 2
+    replies = result.stdout
+    if sys.platform == "darwin":
+        size = RESIDENT_LIMIT.size
+        assert len(replies) == 2 * (size + 1)
+        for offset in (0, size + 1):
+            assert RESIDENT_LIMIT.unpack_from(replies, offset)[0] > 512 << 20
+        replies = replies[size :: size + 1]
+    assert replies.lower() == DONE * 2
 
 
 def test_a_host_file_whose_shell_parse_stops_keeps_its_chunks(
@@ -452,10 +459,12 @@ def test_the_round_does_not_parse_a_timed_out_host_shell_again(
 
 def test_callee_targets_run_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     import threading
+    from unittest.mock import AsyncMock
 
     from server.code.app.index import ingest_edges
     from server.code.domain.extract import edges_treesitter
     from server.code.domain.extract.treesitter import ParsedFile
+    from server.code.store.index import CodeRepo
 
     threads: list[bool] = []
 
@@ -463,25 +472,19 @@ def test_callee_targets_run_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) 
         threads.append(threading.current_thread() is threading.main_thread())
         return {"f": "m::f"}
 
-    class Repo:
-        async def return_types_for_qualified(self, org: str, ns: str, names: list[str]) -> dict:
-            return {"m::f": "m::T"}
-
+    repo = CodeRepo()
+    monkeypatch.setattr(
+        repo, "return_types_for_qualified", AsyncMock(return_value={"m::f": "m::T"})
+    )
     monkeypatch.setattr(edges_treesitter, "callee_targets", targets)
     pf = ParsedFile(path="a.py", lang="python", source=b"")
-    asyncio.run(ingest_edges._ts_callee_returns(Repo(), "o", "ns", pf, {}, None))
+    asyncio.run(ingest_edges._ts_callee_returns(repo, "o", "ns", pf, {}, None))
     assert threads == [False, False]  # both rounds, and neither on the loop's thread
 
 
-# macOS reserves more than 1 GiB of virtual space before Python starts. Keep the
-# guard on further growth there and the absolute ceiling on Linux.
 _MEMORY_GUARD = """
-import resource, sys
-limit = 1 << 30
-if sys.platform == "darwin":
-    from server.code.domain.extract.parse_child import _address_space
-    limit += _address_space()
-resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+from tests.unit.code_fixtures import set_parse_memory_guard
+set_parse_memory_guard(1 << 30)
 """
 
 # Inputs some grammars parse in quadratic memory: each needs gigabytes unbounded
@@ -722,6 +725,41 @@ def test_resident_growth_is_counted_during_and_after_reads(
         parse_child._parse(Grows(), b"ab", 1.0, peak_limit=100)
 
 
+@pytest.mark.usefixtures("fresh_child")
+def test_a_child_that_grows_without_another_read_is_ended_without_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import signal
+    from types import SimpleNamespace
+
+    from server.code.domain.extract import bounded_parse, parse_child
+
+    started: list[Any] = []
+    budget = 128 << 20
+    sizes = iter([budget + 100, budget + 101])
+
+    def start() -> Any:
+        # Advertise a limit, then block until EOF without answering.
+        header = parse_child.RESIDENT_LIMIT.pack(budget + 100)
+        child = _ended_child(f"import os, sys\nos.write(1, {header!r})\nsys.stdin.buffer.read()")
+        started.append(child)
+        return child
+
+    def info(pid: int) -> Any:
+        assert pid == started[0].pid
+        return SimpleNamespace(resident_size=next(sizes))
+
+    monkeypatch.setattr(bounded_parse, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(bounded_parse, "_start", start)
+    monkeypatch.setattr(parse_child, "task_info", info)
+    with pytest.raises(bounded_parse.ParseTimeout, match="resident") as failure:
+        bounded_parse._check_in_child("tree_sitter_go:language", b"package x", 0.1, budget)
+    assert bounded_parse.ran_here(failure.value)
+    assert next(sizes, None) is None  # exactly at the limit was allowed
+    assert len(started) == 1 and started[0].returncode == -signal.SIGKILL
+    assert bounded_parse._idle is None
+
+
 def test_a_long_stretch_between_two_reads_is_refused() -> None:
     from server.code.domain.extract import parse_child
 
@@ -916,6 +954,8 @@ def test_a_parse_whose_processes_ended_before_reading_could_not_run(
 def test_a_grammar_loaded_from_outside_the_interpreters_site_packages_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import site
+
     import tree_sitter
     import tree_sitter_go
 
@@ -925,7 +965,7 @@ def test_a_grammar_loaded_from_outside_the_interpreters_site_packages_is_refused
     bounded_parse._grammar.cache_clear()
     try:
         with monkeypatch.context() as m:  # tree_sitter itself from elsewhere
-            m.setattr(bounded_parse.site, "getsitepackages", lambda: ["/nonexistent"])
+            m.setattr(site, "getsitepackages", lambda: ["/nonexistent"])
             with pytest.raises(LookupError, match="tree_sitter is loaded from outside") as e:
                 bounded_parse._grammar(language)
             assert not bounded_parse.ran_here(e.value)  # the install's, not the source's

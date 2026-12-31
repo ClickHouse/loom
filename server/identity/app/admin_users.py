@@ -210,9 +210,10 @@ async def _contacts(ch: CHClient, org: str, subjects: list[str]) -> list[dict[st
     """Each subject's contact email, verified email, password presence and whether it is a
     person by its namespace rows (`_PERSON_ROW`). Under Postgres from the registry's head
     within the org, with the links' head read by key, and counted. Under ClickHouse-only one
-    statement that reads every org's SSO links (`VERIFIED_EMAIL_SQL`) beside the subjects'
-    accounts, so inside a request it is private work and the request counts none of it,
-    the org's own rows included, as with a grant fold; a failure still raises."""
+    statement that reads every account of the org and the org's SSO links, with the rest of
+    their granules (`VERIFIED_EMAIL_SQL`), so inside a request it is private work and the
+    request counts none of it, the org's own rows included, as with a grant fold; a failure
+    still raises."""
     if pg.enabled():
         return await pg.fetch_rows(
             """

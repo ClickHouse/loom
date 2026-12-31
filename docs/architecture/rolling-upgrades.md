@@ -29931,20 +29931,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       as well, even when it ran no statement; a `cost.summary` that reads compute is
       such a request on N and not on N-1, whose summary still shows its store figures
       and counts in a viewer's compute. For a caller who is no org admin of the
-      org on a token it uses itself, N's `cost.summary` compute read leaves out every
-      call (operation and request id) of which any row of the org is marked or carries
-      that key, from a day before the first day it counts to a day after the window, the
-      namespace-day totals included, and counts no day before the org's ledger retention
-      allows, which its `compute_from` names. N-1 leaves out the marked rows alone, and
-      none in the namespace-day totals, and counts from the query log's first day. A call
-      sent under the same request id as such a call, in any namespace, is left out with
-      it, since its statements carry the same tag. N-1 writes no such entry, so N counts
-      the compute of a held request N-1 served, as N-1 does, until the window passes it;
-      and N-1 reads no entry, so a summary N-1 answers counts the compute of a held
-      request N served, of a call sent under a marked call's id, and of marked calls in
-      the namespace-day totals. A viewer's compute figure can differ by the build that
-      answers while both serve. An org admin's figure is the same on both builds. A
-      rollback needs no step: the entry stays on the rows N wrote and N-1 ignores it.
+      org on a token it uses itself, N's `cost.summary` compute read joins no statement
+      to a row that is marked or carries that key, the namespace-day totals included.
+      N-1 leaves out the marked rows alone, and none in the namespace-day totals. N-1
+      writes no such entry and no call tag, so N counts no compute for a call N-1
+      served, held or not, for any caller (the call-tag rule below); and N-1 reads no
+      entry and joins by request id, so a summary N-1 answers counts the compute of a
+      held request N served, with every call sent under its request id, and of marked
+      calls in the namespace-day totals. A compute figure, a viewer's or an org admin's,
+      can differ by the build that answers while both serve. A rollback needs no step:
+      the entry stays on the rows N wrote and N-1 ignores it.
       `tests/unit/test_usage_measures.py`, `tests/unit/test_cost_summary_measures.py`,
       `tests/unit/test_request_ch_cost.py`, `tests/unit/test_server_timing.py` and
       `tests/unit/test_marked_request_event_writer.py` check N's side; the mixed-version
@@ -30561,7 +30557,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       mixed-version gate does not check this rule.
 
 1166. **A grant fold, a reader's contact rows, the alias reads and the other reads of
-      every org's SSO links count in no request's work** (no migration, no setting, no
+      an org's SSO links count in no request's work** (no migration, no setting, no
       wire field; no stored row changes shape). Inside an HTTP request, N runs as private
       work (`ch.uncounted_in_request`) the subject reads of `server.auth.aliases` and
       every read in `server.auth.alias_rows`, the statement that folds each spelling
@@ -30581,7 +30577,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       ClickHouse-only a read of accounts or aliases takes in every account or alias of the
       org; a grant fold's statement also reads the namespace's grants, and the principal
       check the org's ledger; a read that checks a verified email, joins a link or reads a
-      namespace's links reads every org's SSO links (`grant_sql.VERIFIED_EMAIL_SQL`); and
+      namespace's links reads the org's SSO links (`grant_sql.VERIFIED_EMAIL_SQL`); and
       a read of one email's links, by email or by key, reads the rest of the email's
       granule. Their statements count in no `ch` or `pg` part of `Server-Timing` and in
       none of the ledger row's statement figures, and carry the op alone in `log_comment`
@@ -30984,6 +30980,95 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       side, and the `integration-postgres` job runs N's statements
       (`tests/integration/test_pg_delivery_barrier.py`); the mixed-version gate does not
       check this rule.
+
+1179. **`cost.summary` joins a call's compute by the call tag the server minted for it**
+      (migration 544: `call_tag` on `loom.agent_events` and
+      `loom.agent_events_private`, a `UUID` that reads the zero UUID where no tag was
+      written; no wire field): N mints a call tag of 128 random bits for each call and
+      each source turn, sends it as 32 hex digits, the third word of every statement's
+      `log_comment` (`<op> <request_id> <call tag>`, and
+      `worker.<name>.turn st_<id> <call tag>` for a sync turn), and records it on the
+      call's ledger rows. N's compute read joins a row to the statements of its
+      operation and call tag, and a row with the zero UUID to none. N-1 writes no call
+      tag on its rows or its statements, so N counts no compute for a call N-1 served,
+      for any caller: N's figure is low by what N-1 served until the window passes it,
+      and never counts work a caller may not read. N-1 joins by the first two words,
+      which N's statements keep, so a summary N-1 answers counts the calls N served as
+      before, with the statements of every call sent under one request id in each of
+      their rows. N-1 runs on N's schema without the column in its inserts, which take
+      its default. `compute_from` is the query log's first day on both builds. A
+      rollback needs no step: the column stays, N-1 neither writes nor reads it, and the
+      rows N wrote keep their tag. `tests/unit/test_usage_measures.py`,
+      `tests/unit/test_request_id_binding.py`, `tests/unit/test_source_context.py` and
+      `tests/unit/test_schema_baseline.py` check N's side; the mixed-version gate does
+      not check this rule.
+
+1180. **A read of an org's SSO links reads that org's links** (migration
+      `545_sso_links_by_org.sql`: the projection `by_org` on `loom.sso_links`, which holds
+      the link columns those reads take sorted by `(org, namespace, email)`). It adds no
+      column, no setting and no statement to a write: the table already carries the two
+      settings a projection needs (rule 189), and ClickHouse writes the projection with
+      every part, whichever build inserts. Under ClickHouse-only N reads an org's links
+      from the projection and keeps each account's newest row itself
+      (`grant_sql.org_links_sql`), since a FINAL read takes no projection: the verified-email
+      check (`grant_sql.VERIFIED_EMAIL_SQL`), a reader's contact rows and `person.remove`'s
+      read of a released account's links. A sign-in's read of an email's unlinked accounts
+      (`sso_links.unlinked_accounts`) reads the email's links on the table's key. N-1 reads
+      every org's links with FINAL. Both answer alike, but for two rows of one account
+      stored at the same version while they are in separate parts: of a link and an unlink
+      N answers the unlink and N-1 the row written last, and of two links with a different
+      `hosted_domain` or `issuer` N may take either row's and N-1 the one written last. A
+      merge keeps the row written last, as FINAL answers, and N answers it from then. Two
+      writes on one email take one version when they run at once while the email's newest
+      version plus one is ahead of the server's clock (`versions.next_version`: a replica
+      whose clock ran ahead wrote it, or an imported or absorbed link carries another
+      deployment's version), and otherwise only in the same nanosecond.
+      `MATERIALIZE PROJECTION` is a mutation that writes the sorted copy into each
+      stored part in the background, and the migration waits for it as rule 124 says; a
+      part that does not hold the projection yet is read in the table's order, so it
+      changes the rows a read takes and never its answer. After a rollback the projection
+      stays and N-1 keeps writing through it. Under the Postgres authority nothing changes:
+      the links' primary key leads with `org`. No gate holds the rollout.
+      `tests/unit/test_sso_links_org_reads.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
+1181. **A decision write judges the values it sets before it writes the row and tells a
+      value its caller sent from one it keeps by the field's name, a decision write that
+      builds a success, failure or category tag builds it only for a value its record
+      stores, and a record write judges a value sent with a state other than `value`** (no
+      migration, setting or wire field; the answer to such a write and the tags of a
+      decision row differ by build). N answers the 400 a record write answers for the
+      value (`BAD_FIELD_VALUE`, or `ENUM_VIOLATION` for one outside its enumeration), with
+      neither row nor record stored, to a `decision.record`, a `decision.outcome`, a
+      `decision.review` correction or a version a source states that sends a value its
+      field refuses, also when the value equals the one the stored record holds, where N-1
+      leaves a sent value that equals the stored one out and stores the version with the
+      field `absent`, or answers an error after the version is written, and for any other
+      refused value writes the memory row and then answers the refusal or an error. A
+      write the row write refuses too, such as one whose label is stored apart (422
+      `label_too_wide`), answers the value's refusal on N and the row write's on N-1, and
+      stores nothing on either. N judges the record of a proposal the same way before it
+      stores the proposal, where N-1 stores it. A decision row a `decision.record`, a
+      `decision.outcome` or a version a source states writes on N over a stored record
+      whose `success` or `category` its field refuses carries no success, failure or
+      category tag of that value, where N-1 tags the row from the stored value or answers
+      an error for the tag; a correction, an accept and a narrowing's copy keep the
+      success, failure and category tags of the row they read on both builds; a row either
+      build writes this way is an ordinary row to the other. N answers the 400 it answers
+      for the value sent with `value` (`BAD_FIELD_VALUE`, `ENUM_VIOLATION` or
+      `CONSTRAINT_VIOLATION`), with nothing stored, to a `memory.record.write` whose field
+      in state `unknown`, `rejected` or `absent` carries a value the field's type,
+      enumeration, constraints or encoding refuse, where N-1 stores the value in the
+      record's JSON; a field in such a state with no value or a blank text is stored by
+      both builds, and a record N-1 stored this way is read and rewritten by N as any
+      stored record is. Under the ClickHouse authority a `memory.record.write` whose read
+      of the field rows it keeps fails writes nothing on N, where N-1 has written the
+      record's row by then. `tests/unit/test_decision_restated_values.py`,
+      `tests/unit/test_decision_revision.py`,
+      `tests/unit/test_decision_review_revisions.py`,
+      `tests/unit/test_decision_narrowing.py`, `tests/unit/test_decision_lineage_write.py`
+      and `tests/unit/test_memory_record_write_validation.py` check N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

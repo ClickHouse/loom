@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -79,7 +80,8 @@ from server.settings import settings
 from tests.unit.test_source_conformance import DIGEST, NOW, _report
 
 ORG, NS, MIRROR = "acme", "docs", "docs-mirror"
-# The tag the transport binds for the call: the op and its request id.
+# The tag the transport binds for the call: the op and its request id, then the call tag
+# the server mints.
 CALL_TAG = "knowledge.source.locate req-1"
 WIKI_ID = "11111111-1111-4111-8111-111111111111"
 DRIVE_ID = "22222222-2222-4222-8222-222222222222"
@@ -1250,7 +1252,8 @@ def test_every_read_carries_the_tag_the_transport_bound(stores: Stores) -> None:
     assert states(by_link) == [("indexed", "drive", copy("doc"), "")]
     assert states(placed) == [("indexed", "drive", copy("placed"), "")]
     assert len(stores.plan.checked) == 2  # type: ignore[union-attr]
-    assert "holders" in stores.reads and set(stores.tags) == {CALL_TAG}
+    [tag] = set(stores.tags)
+    assert "holders" in stores.reads and re.fullmatch(f"{CALL_TAG} [0-9a-f]{{32}}", tag)
 
 
 @pytest.mark.parametrize(
