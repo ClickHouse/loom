@@ -2370,20 +2370,21 @@ The other labelled tables follow the same placement:
   since it reads the rows the condition refuses to find these keys. Only a key with a
   hidden version counted at the bound can be such a key, so the statement groups by name
   and key those keys alone, found in the partitions written by the settle window after the
-  bound. It reads the history's range three times, the third time only those partitions,
-  and the heads twice: the heads of the grouped keys, which it judges by key, and every
-  head of the range. It holds the set of the history's keys, one row a grouped name and
-  key and one a grouped key, the heads of the grouped keys, and the first 1,000 heads it
-  returns, with the rest of the last key's. Beside the fence, four counts and one read of
-  a page still differ from that namespace's. A key so counted takes no place among the
-  1,000 keys a page judges without listing, where that namespace names and judges it, and
-  its heads take places among the 1,000 heads the statement reads, which bound the keys it
-  counts, where that namespace counts it beside them. Where the head a read by key serves
-  today is one the head check serves, the page counts such a key only as `pending`, once,
-  for another name's head above that name's history whose life began by the bound, though
-  when no name serves a version at the bound a read by key can answer another name's
-  `pending` or `not_retained` (`app.past_time._picked`), as that namespace counts it.
-  Under a per-item scope the statement keeps each head by its label columns (`keeps`)
+  bound. It reads the history's range three times, the second time only the granules of
+  those keys where the range holds at most 10,000 of them, the third time only those
+  partitions, and the heads twice: the heads of the grouped keys, which it judges by key,
+  and every head of the range. It holds the set of the history's keys, one row a grouped
+  name and key and one a grouped key, the heads of the grouped keys, and the first 1,000
+  heads it returns, with the rest of the last key's. Beside the fence, four counts and one
+  read of a page still differ from that namespace's. A key so counted takes no place among
+  the 1,000 keys a page judges without listing, where that namespace names and judges it,
+  and its heads take places among the 1,000 heads the statement reads, which bound the
+  keys it counts, where that namespace counts it beside them. Where the head a read by key
+  serves today is one the head check serves, the page counts such a key only as `pending`,
+  once, for another name's head above that name's history whose life began by the bound,
+  though when no name serves a version at the bound a read by key can answer another
+  name's `pending` or `not_retained` (`app.past_time._picked`), as that namespace counts
+  it. Under a per-item scope the statement keeps each head by its label columns (`keeps`)
   before the page picks the one a read by key serves today, where that namespace's page
   judges the key by its newest readable version at the bound (`lists`), which differ when
   the key's label set changed between the two. A page that counts such a key reads the
@@ -2429,18 +2430,18 @@ The other labelled tables follow the same placement:
   and its derived shadow: of a name it reads whole every version stored under it, read by
   that name with no label condition (`history.earliest_version_in_namespace`), and of a
   name whose rows it may not read each version the condition admits
-  (`history.earliest_readable_version`).
-  The upstream notes and the marks of a replaced decision read a served shadow row under
-  the shadow's target (`upstream.RowRef.under_target`): a condition whose target is the
-  shadow holds none of its label sets and reads every row of it, and the row's edges are
-  stored under the target. Each row is still answered under the name it was served from,
-  with the marks of its own text, so a kept version and the shared one at its key are
-  marked apart. They are dated together: a kept version stored under the identity of the
-  shared one keeps its `memory_id`, so the confirmation reads both as one memory's
-  versions, and a mark is dated by the newest of them the caller may read. One it may not
-  read answers as missing, as in the ladder above: the shared one is dated by its own
-  versions. The list of replaced decisions a process keeps for every reader of a namespace
-  holds the target's decisions alone, so a decision stored in the shadow marks no memory.
+  (`history.earliest_readable_version`). The upstream notes and the marks of a replaced
+  decision read a served shadow row under the shadow's target
+  (`upstream.RowRef.under_target`): a condition whose target is the shadow holds none of
+  its label sets and reads every row of it, and the row's edges are stored under the
+  target. Each row is still answered under the name it was served from, with the marks of
+  its own text, so a kept version and the shared one at its key are marked apart. They are
+  dated together: a kept version stored under the identity of the shared one keeps its
+  `memory_id`, so the confirmation reads both as one memory's versions, and a mark is
+  dated by the newest of them the caller may read. One it may not read answers as missing,
+  as in the ladder above: the shared one is dated by its own versions. The list of
+  replaced decisions a process keeps for every reader of a namespace holds the target's
+  decisions alone, so a decision stored in the shadow marks no memory.
 - At a past time, `memory.get`, `memory.list`, `memory.history`, `memory.search`,
   `memory.changes` and `namespace.history_coverage` leave out the rows of the shadow's
   kept sets the request does not read (`label_scope.unkept_and`) where they read a key's

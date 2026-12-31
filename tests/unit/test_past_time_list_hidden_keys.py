@@ -64,7 +64,7 @@ _AFTER_2106 = datetime(2106, 3, 1, tzinfo=UTC)
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, memory_type, value, version,"
     " label_set_id, input_namespaces, reach_removed, created_at, updated_at, memory_id,"
-    " valid_at, valid_to, expires_at, tombstoned_at, source_trace, status, tags"
+    " valid_at, valid_to, expires_at, tombstoned_at, source_trace, status, tags, sensitivity"
 )
 
 
@@ -89,11 +89,13 @@ def _values(
     version: int | None = None,
     tags: tuple[str, ...] = (),
     session: str = "-",
+    sensitivity: str = "",
 ) -> str:
     """A version of `key` in `namespace` recorded at `at`, stamped `version` when given,
     of a life first written at `first`, under an id of its key's own, stated to hold
     from `valid_at` until `valid_to` and to expire at `expires_at`, a delete when
-    `deleted`, written from `trace`, in `status`, with `tags` in `session`."""
+    `deleted`, written from `trace`, in `status`, with `tags` in `session`, labelled
+    `sensitivity`."""
     set_id, entries = label
     stamp = record_bound_ns(at) if version is None else version
     return (
@@ -101,7 +103,7 @@ def _values(
         f" {stamp}, {set_id}, {list(entries)}, {list(removed)},"
         f" {_at(first)}, {_at(at)}, '{uuid.uuid5(uuid.NAMESPACE_URL, key)}',"
         f" {_at(valid_at)}, {_at(valid_to)}, {_at(expires_at)}, {_at(at if deleted else None)},"
-        f" '{trace}', '{status}', {list(tags)})"
+        f" '{trace}', '{status}', {list(tags)}, '{sensitivity}')"
     )
 
 
@@ -221,20 +223,20 @@ def _asked(world: datetime | None, **fields: Any) -> MemoryListInput:
     return MemoryListInput(org=ORG, namespace=NS, agent="a", **times, **fields)
 
 
-async def _pages(world: datetime | None, limit: int) -> list[tuple[Any, Any]]:
-    """Every page of the list, each as its answer less its cursor, and the key the cursor
-    continues after: a cursor is sealed afresh on each page."""
+async def _pages(world: datetime | None, limit: int, **fields: Any) -> list[tuple[Any, Any]]:
+    """Every page of the list with the input `fields`, each as its answer less its cursor,
+    and the key the cursor continues after: a cursor is sealed afresh on each page."""
     pages: list[tuple[Any, Any]] = []
     cursor: str | None = None
     while True:
-        input = _asked(world, limit=limit, cursor=cursor)
+        input = _asked(world, limit=limit, cursor=cursor, **fields)
         asked = past_time_list.asked(input)
         assert asked is not None
         out = await past_time_list.list_at(input, *asked)
         cursor = out.next_cursor
         after = None
         if cursor is not None:
-            again = past_time_list.asked(_asked(world, limit=limit, cursor=cursor))
+            again = past_time_list.asked(_asked(world, limit=limit, cursor=cursor, **fields))
             assert again is not None
             after = again[1]
         pages.append((out.model_dump(exclude={"next_cursor"}), after))
@@ -247,15 +249,20 @@ def _listed(pages: list[tuple[Any, Any]]) -> list[str]:
 
 
 async def _list(
-    clickhouse: Any, setup: list[str], *, world_time: bool | datetime, limit: int
+    clickhouse: Any,
+    setup: list[str],
+    *,
+    world_time: bool | datetime,
+    limit: int,
+    **fields: Any,
 ) -> tuple[list[tuple[Any, Any]], list[tuple[str, dict[str, Any]]]]:
-    """Every page of the list over a namespace `setup` makes, and the statements the
-    request counted: about the time asked as a world time too with `world_time`, or
-    about the world time it names."""
+    """Every page of the list with the input `fields` over a namespace `setup` makes, and
+    the statements the request counted: about the time asked as a world time too with
+    `world_time`, or about the world time it names."""
     ch = clickhouse(setup)
     about = world_time if isinstance(world_time, datetime) else _ASKED if world_time else None
     with request_work.http_owner({}):
-        pages = await _pages(about, limit)
+        pages = await _pages(about, limit, **fields)
     return pages, ch.counted()
 
 
@@ -1170,7 +1177,7 @@ async def test_the_heads_cap_takes_every_head_of_the_last_key_read_for_a_hidden_
 async def test_the_heads_cap_leaves_out_the_head_past_it_of_another_key(
     clickhouse: Any, monkeypatch: pytest.MonkeyPatch, world_time: bool
 ) -> None:
-    """With room for one head, of two keys whose one head the history lacks the
+    """With room for one head, of two keys, each with one head the history lacks, the
     statement returns the first alone, and the page counts it once as `pending`: the
     statement asks for one head past the cap, which it keeps only beside the other head
     of its own key. Fails when the head past the cap is kept: both keys come back, and
@@ -1214,6 +1221,79 @@ async def test_a_key_left_out_for_a_hidden_version_counts_pending_once_when_its_
     assert _listed(pages_without) == ["a", "m", "z"]
     assert _behind(pages_without) == [("pending", 1)]
     assert _behind(pages) == _behind(pages_without)
+
+
+# A tag that names a person, and one that names none.
+_PEOPLE_TAG, _PLAIN_TAG = "decision:owner:k1", "deploy"
+# Where a key's `high` version is: the hidden one, or the one the reader reads.
+_HIGH_IN = ("hidden", "readable")
+
+
+@pytest.mark.parametrize("high", _HIGH_IN)
+async def test_a_key_left_out_for_a_hidden_version_counts_no_gap_under_a_people_tag_if_high(
+    clickhouse: Any, high: str
+) -> None:
+    """Under a tag filter that names a people tag, a list about the record alone, where
+    the statement that names the keys tests each head, counts in no gap a key with a
+    version the reader reads that carries the tag and a hidden one above it, the head at
+    the time asked, below a head today the reader reads and the history lacks, all under
+    one name, when one of its versions is `high`, the hidden one or the one the reader
+    reads: that statement names no key under a name with a `high` version under such a
+    filter, and a read by key holds the key `high` whichever version is. Under a filter
+    that names no people tag the same key counts `pending`. Fails when the heads
+    statement reads such a key for its hidden deciding version under a people tag:
+    `pending` counts it."""
+    way, tags = "under-a-removal", (_PEOPLE_TAG, _PLAIN_TAG)
+    labelled = {name: {"sensitivity": "high"} if high == name else {} for name in _HIGH_IN}
+    readable = _readable(way, tags=tags, **labelled["readable"])
+    hidden = _hidden(way, at=_BETWEEN, tags=tags, **labelled["hidden"])
+    setup = _setup(*_READABLE, readable, hidden, heads=(*_READABLE, _readable(way, at=_LATER)))
+    counted = {}
+    for tag in (_PEOPLE_TAG, _PLAIN_TAG):
+        pages, _ = await _list(clickhouse, setup, world_time=False, limit=10, tags=[tag])
+        assert _listed(pages) == []
+        counted[tag] = _behind(pages)
+    assert counted == {_PEOPLE_TAG: [], _PLAIN_TAG: [("pending", 1)]}
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("high", [*_HIGH_IN, None])
+async def test_a_key_left_out_for_a_hidden_version_counts_no_gap_if_high_and_expired_today(
+    clickhouse: Any, high: str | None, world_time: bool
+) -> None:
+    """A key with a version the reader reads and a hidden one above it under the
+    namespace, the head there at the time asked, below a head today the reader reads and
+    the history holds, and under the shadow a head today the reader reads and the history
+    lacks, older than the first, both heads past their own expiry, counts in no gap when
+    one of its versions is `high`, the hidden one or the one the reader reads, as a read
+    by key answers: the namespace's head is the one served today, which the head check
+    drops for a `high` key past its expiry, so the shadow's `pending` does not answer for
+    the key. With no `high` version the check serves that head and the key counts
+    `pending` for the shadow's, as a read by key adds it. Fails when the heads statement
+    judges the key it reads for a hidden version as one with no `high` version: the key
+    counts `pending`."""
+    way = "under-a-removal"
+    labelled = {name: {"sensitivity": "high"} if high == name else {} for name in _HIGH_IN}
+    expired = {"expires_at": _ASKED + timedelta(hours=3)}
+    today = _readable(way, at=_ASKED + timedelta(hours=2), **expired)
+    shadow_today = _readable(way, across=True, at=_ASKED + timedelta(hours=1), **expired)
+    history = (
+        _readable(way, **labelled["readable"]),
+        _hidden(way, at=_BETWEEN, **labelled["hidden"]),
+        today,
+    )
+    world = _ASKED if world_time else None
+    read, _ = await _read_key(clickhouse, history, (today, shadow_today), _ASKED, world)
+    pages, _ = await _list(
+        clickhouse,
+        _setup(*_READABLE, *history, heads=(*_READABLE, today, shadow_today)),
+        world_time=world_time,
+        limit=10,
+    )
+    assert _listed(pages) == ["a", "z"]
+    expected = [] if high else [("pending", 1)]
+    assert _behind(pages) == expected
+    assert ("pending" in read[5]) == bool(expected)
 
 
 @pytest.mark.parametrize("way", _HIDDEN)
