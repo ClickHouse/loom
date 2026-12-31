@@ -356,9 +356,11 @@ def _evidence_under(
     scope: Any,
     rows: list[dict[str, Any]] = _SHADOW_ROWS,
     idents: list[tuple[str, str]] = _SHADOW_IDENTS,
+    *,
+    hold_unattested: bool = False,
 ) -> Evidence:
     """`evidence_for` of `idents` on clickhouse-local over `rows`, under the label scope
-    `scope`."""
+    `scope`, with the probation hold when `hold_unattested`."""
     from server.core import label_scope
     from tests.unit.item_link_rows import insert_sql
 
@@ -368,7 +370,7 @@ def _evidence_under(
     monkeypatch.setattr(label_scope, "scope", loaded)
     ddl = clickhouse_local.ddl("memory")
     ch = clickhouse_local.LocalCH(ddl, insert_sql("loom.memory", rows))
-    return asyncio.run(repo.evidence_for("o", idents, ch=ch))  # type: ignore[arg-type]
+    return asyncio.run(repo.evidence_for("o", idents, hold_unattested=hold_unattested, ch=ch))  # type: ignore[arg-type]
 
 
 @needs_clickhouse
@@ -466,6 +468,30 @@ def test_evidence_for_reads_a_rows_state_and_time_from_its_columns(
         ("n", "older"): pure.row_sha256(H1, " 2026-02-03"),
         ("n", "timed"): H2,
     }
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("column", ["valid_to", "expires_at"])
+def test_evidence_for_reads_a_held_row_past_its_time_under_the_hold_alone(
+    monkeypatch: pytest.MonkeyPatch, column: str
+) -> None:
+    """The key `k0` holds a row of each of two identities: the row of `u1` is one
+    probation holds (`external`, no attestation) and is past its `valid_to` or its
+    `expires_at`, and the row of `u2` is inside its time. With `hold_unattested` the
+    read answers no pair, and without it the pair under the content hash of the row of
+    `u2`. Fails when the statement tests the time of a row probation holds under the
+    hold, or reads a row past its time without the hold."""
+    from server.core.label_scope import LabelScope
+
+    past = "2020-01-01 00:00:00"
+    rows = [
+        _timed_row("k0", H1, n=1, user_id="u1", source_class="external", **{column: past}),
+        _timed_row("k0", H2, n=2, user_id="u2", source_class="asserted"),
+    ]
+    scope, idents = LabelScope(targets=("n",)), [("n", "k0")]
+    held = _evidence_under(monkeypatch, scope, rows, idents, hold_unattested=True)
+    assert held.hashes == {}
+    assert _evidence_under(monkeypatch, scope, rows, idents).hashes == {("n", "k0"): H2}
 
 
 def test_lookup_store_and_touch_round_trip_through_the_row_shape() -> None:

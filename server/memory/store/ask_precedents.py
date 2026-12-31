@@ -42,10 +42,11 @@ async def evidence_for(
     label sets the request holds, and the request's own rows of a set it reads on its own
     rows alone (`LabelScope.own_only`, per-item `own`), but no version an open publication
     request lets in, which no search serves. With `hold_unattested`, a pair one of whose
-    live rows memory.ask's probation holds out (`probationary_sql`, read in the same
-    statement) is absent too, whatever the pair's other rows hold: the pair names a key,
-    not one identity's row at it, so a window that held one such row cannot be told from
-    one that read another identity's row there."""
+    rows memory.ask's probation holds out (`probationary_sql`, read in the same statement,
+    for a row past its expiry or its stated validity too) is absent too, whatever the
+    pair's other rows hold: the pair names a key, not one identity's row at it, so a
+    window that held one such row cannot be told from one that read another identity's row
+    there."""
     if not idents:
         return Evidence({})
     ch = ch or _default_client()
@@ -54,6 +55,10 @@ async def evidence_for(
     names = await label_scope.where(
         params, org=org, targets=namespaces, table="loom.memory", requested=False
     )
+    # Under the hold a row probation holds is read whatever its time: its pair is absent.
+    in_time = f"({CURRENT_ROWS})"
+    if hold_unattested:
+        in_time = f"({in_time} OR {probationary_sql()})"
     rows = await ch.query_all(
         f"""
         SELECT namespace, memory_key, content_sha256, {probationary_sql()} AS held,
@@ -65,7 +70,7 @@ async def evidence_for(
           AND memory_key IN {{keys:Array(String)}}
           AND tombstoned_at IS NULL
           AND redacted_at IS NULL
-          AND {CURRENT_ROWS}
+          AND {in_time}
         """,
         params=params,
     )
