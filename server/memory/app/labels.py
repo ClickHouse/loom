@@ -2076,6 +2076,14 @@ def is_kind_row(memory_type: str, tags: Collection[str]) -> bool:
     return memory_type in KIND_TYPES or is_decision(memory_type, tags)
 
 
+def kind_row_apart(label: LabelSet, memory_type: str, tags: Collection[str]) -> bool:
+    """Whether a row of `memory_type` and `tags` written with `label` would be a kind's or
+    a decision's row (`is_kind_row`) in its target's derived shadow (`stored_apart`),
+    beside no typed record: a copy refuses it (`_copied_kind_row`) and a namespace.restore
+    leaves it out (`snapshot_rows.restore_plan`)."""
+    return label.stored_apart and is_kind_row(memory_type, tags)
+
+
 def refuse_kind_row_in_shadow(
     op: str,
     namespace: str,
@@ -2086,9 +2094,9 @@ def refuse_kind_row_in_shadow(
 ) -> None:
     """Refuse 422 `label_too_wide`, cause `record`, a revision, an amend or a restore of a
     kind's or a decision's row stored in a derived shadow (`naming.is_shadow`): one a
-    previous build stored there, or a memory.consolidate summary or namespace.restore, which
-    judge no kind's row, in `text` (`KIND_ROW_AMEND_TEXT` for an amend). The refusal names
-    none of its label, which the caller may not read."""
+    previous build stored there, or a memory.consolidate summary, which judges no kind's
+    row, in `text` (`KIND_ROW_AMEND_TEXT` for an amend). The refusal names none of its
+    label, which the caller may not read."""
     if naming.is_shadow(namespace) and is_kind_row(memory_type, tags):
         raise not_carried(text.replace("{op}", op), (), cause="record")
 
@@ -2101,7 +2109,7 @@ def _copied_kind_row(src: Any, label: LabelSet) -> LabelSet:
     by the source row the caller is served and the label its copy computes, whose
     namespaces the refusal names, before the destination is read, so it says nothing of a
     row the caller is not served."""
-    if label.stored_apart and is_kind_row(src.memory_type, src.tags):
+    if kind_row_apart(label, src.memory_type, src.tags):
         raise not_carried(KIND_COPY_APART_TEXT, label.names, cause="record")
     return label
 

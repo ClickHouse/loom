@@ -1760,6 +1760,30 @@ find no hit, and a read of an address whose copy is withheld, reach no head read
 still hold the figures back where the scope or the org decides. In an org with no labelled
 row, under the plain filter, those reads keep their figures.
 
+Three reads scan a namespace by its names, with no key, or with a key whose writer they do
+not name, which is no prefix of the sort key past the namespace. By the same sort as the
+reads at keys, once parts merge the granule at the edge of the namespace's rows can hold
+its shadow's first rows, so what each reads grows with a row the caller is not served.
+`namespace.worklist` reads the namespace's rows by its names: the ranking statement
+(`worklist.ranked`), the curator's citing rows, the open-conflict count and the listers'
+reads of the other tables that store a shadow's rows beside its target's. Its handler
+decides once, before its first statement, under the request's scope of the namespace
+(`request_work.withhold_store_parts_under`), whichever kinds the call counts or lists. The
+scope it takes to decide notes no shadow set on the run's record
+(`request_work.uncollected`), and each read that serves a row takes the scope again. The
+recall-echo check of an extraction (`pipeline._existing_keys_named`) looks up the keys a
+fact names across the namespace's writers, and decides under the request's scope before it
+reads. It takes the scope's condition too, so a fact is dropped as an echo only for a key
+the caller is served a row at: a target row that carries a removal they do not hold, or a
+shadow row of a set they do not read, keeps the fact, as no row at the key does. It serves
+no row, so its scope notes no shadow set on the run's record either. Capture expiry's read
+of the writer's waiting captures (`proposals.capture_queue`), which a
+`memory.set_from_messages` extracted in its request makes before the capture writes, takes
+the namespace's proposals by their writer whatever its caller reads, so it holds the
+figures back where the org may hold a labelled row
+(`request_work.withhold_store_parts_in`). In an org that holds no labelled row each keeps
+its figures. A queued extraction's replay runs in no request, so nothing of it is counted.
+
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only
 beside the rows it names, with nothing that says it left one out, and `memory.backlinks`
@@ -2921,9 +2945,11 @@ it, so the write stores only what such a record can carry:
   them (`labels.label_for_copy`). It is judged by the source row the caller is served and
   the label the copy computes, before the destination is read, so the refusal says nothing
   of what the destination holds; a copy rule's run reports the row `refused` with
-  `kind_row_apart` ([copy rules](./copy-rules.md#refusals-and-failures)). A correction
-  plan's item and a disclosure write under their row's type and tags: the plan's check
-  refuses the plan, and its accept records the item `refused`
+  `kind_row_apart` ([copy rules](./copy-rules.md#refusals-and-failures)). A
+  `namespace.restore` leaves out each kind's row of its payload whose planned label stores
+  it apart, counts it in `skipped_kind_row_apart` (`labels.kind_row_apart`), and restores
+  the rest. A correction plan's item and a disclosure write under their row's type and
+  tags: the plan's check refuses the plan, and its accept records the item `refused`
   ([corrections](corrections.md#checks-at-submission)); the disclosure's preview and confirm
   are refused, a kept row's copy and a labelled row rewritten in place alike, and so is a
   request for a kept row's publication ([disclosure](#disclosure)). Which applies turns on
@@ -2936,10 +2962,9 @@ it, so the write stores only what such a record can carry:
   its caller the type of a row it may not read. A curator draft's promotion and rewrite
   write a `semantic` row only where the reviewer is served no live row, so they store no
   kind's row. `memory.consolidate` stores a summary under its last member's type and its
-  members' tags, in the shadow when a member is labelled, and `namespace.restore` writes a
-  snapshot's rows under the names they were stored under: neither judges a kind's row, so
-  each can store one there, as a previous build's `memory.move` did, under the source's
-  type or the one the call named. Such a row pairs with no record, and the key's records
+  members' tags, in the shadow when a member is labelled: it judges no kind's row, so it
+  can store one there, as a previous build's `memory.move` did, under the source's type or
+  the one the call named. Such a row pairs with no record, and the key's records
   stay paired with its versions under the target, so a redaction of the target version a
   record was written with purges the record even while the row in the shadow states its
   text.
@@ -3648,6 +3673,16 @@ label before its first write (`snapshot_rows.restore_plan`):
    person entry that names anyone else (`labels.held_by_writer`) is not written, since it
    would be stored in that person's scope. A kept or labelled row is tagged
    `restored:<snapshot_id>`.
+
+A decision's or another kind's row whose label from any of the three is stored apart is
+not written and is counted in `skipped_kind_row_apart` (`labels.kind_row_apart`): it would
+lie in the target's derived shadow, beside no typed record. The count is of the payload's
+own rows, judged by each row's type and tags. Such a row that matches a stored version
+the caller is not served (`labels.served_by`, under the caller's label scope of the
+version's namespace) is left out and counted whatever that version's label, so the count
+says nothing of where such a version lies, in the shadow or in the namespace behind a
+removal entry, only what a read of it already answers. Such a row matched to a version
+the caller is served, and every other such row, is judged by the label the plan gave it.
 
 `namespace.rollback` plans and applies the namespace and its shadow, each by its own
 history and within one `max_keys` bound, so a reinstated version carries the label it was

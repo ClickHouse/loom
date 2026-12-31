@@ -8,13 +8,14 @@ from collections.abc import Iterator
 from io import StringIO
 from typing import Any
 
-from server.code.app.answer_excerpts import asks_for_named_callers, called_names, named_targets
-from server.code.app.search.priors import asks_for_implementation, query_names_file
+from server.code.app.answer_excerpts import called_names
+from server.code.app.search import go_delegation
+from server.code.app.search.function_question import named_function
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.definition_header import PYTHON_SUFFIXES, python_definition_header
 from server.code.domain.extract.lang_reference import is_reference_path
 from server.code.domain.idents import spelled_names
-from server.code.domain.index.question_kind import QUESTION_STOPWORDS, asks_about_behavior
+from server.code.domain.index.question_kind import QUESTION_STOPWORDS
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import estimate_json_tokens
 from server.settings import settings
@@ -44,20 +45,7 @@ _STATEMENT = re.compile(
 # Not a setting: `code_search_places_source_max_lines` is the operator's bound on the
 # source of a place. Under it, the lines kept around a statement stop at this many.
 _WINDOW_LINES = 14
-_RESULT_QUESTION = re.compile(r"(?:^|[.?!]\s+)(?:what|which|does|do|will|would|can)\b", re.I)
-_LOOKUP = re.compile(
-    r"\b(?:where|files?|paths?|locate|find|(?:define|declare|export)[ds]?|"
-    r"callers?|references?|signatures?)\b",
-    re.I,
-)
 _QUOTED_WORD = re.compile(r"""["'](\w{3,})["']""")
-_QUALIFIED_CALL = re.compile(r"(?<![\w.:])(?:\w+(?:\.|::))+(\w+)\s*\(")
-_TEST_CONTEXT = re.compile(r"\b(?:test|testing)\b", re.I)
-_TEST_REQUEST = re.compile(
-    r"\b(?:write|writing|list|show|find|locate|add|create|update|provide|generate)\s+"
-    r"(?:\w+\s+){0,3}tests?\b",
-    re.I,
-)
 
 
 def _source_lines(row: dict[str, Any]) -> tuple[list[str], int | None]:
@@ -139,79 +127,6 @@ def top_source(rows: list[dict[str, Any]]) -> bool:
     )
 
 
-def _test_scenario(query: str) -> tuple[str, str] | None:
-    """A test can supply the inputs to a later question about a method."""
-    parts = re.split(r"(?<=[.?!])\s+", query.strip())
-    boundary = next((i for i, part in enumerate(parts) if "?" in part), 0)
-    if not boundary or not parts[-1].endswith("?"):
-        return None
-    setup, request = " ".join(parts[:boundary]), " ".join(parts[boundary:])
-    call = _QUALIFIED_CALL.search(setup)
-    # Infer the target from setup only when the question leaves it implicit.
-    # An explicit target may be absent from the returned page.
-    if not call or called_names(_QUALIFIED_CALL.sub(" ", query, count=1)):
-        return None
-    if any(spelled_names(s, 1)[0] for s in parts[boundary:] if s.endswith("?")):
-        return None
-    # A class name like TestConnection can itself imply test intent. Keep
-    # file names, docs requests and other explicit targets in the guard.
-    rest = _TEST_CONTEXT.sub("", _QUALIFIED_CALL.sub("(", setup))
-    if (
-        not re.search(r"\b(?:my|our|I|we)\b", setup, re.I)
-        or not _TEST_CONTEXT.search(setup)
-        or _TEST_REQUEST.search(setup)
-        or query_names_file(setup)
-        or re.search(r"\b(?:assert(?:s|ed|ing)?|assertions?)\b", request, re.I)
-        or not asks_for_implementation(rest)
-        or _LOOKUP.search(re.sub(r"\b\w+\s*=(?!=)", "", rest))
-        or not asks_for_implementation(request)
-        or _LOOKUP.search(request)
-    ):
-        return None
-    # The setup names the method. A later request for its callers may
-    # refer to it by a pronoun or simply ask to list call sites.
-    intent = re.sub(
-        r"\b(?:this|that|the)\s+(?:method|function|call)\b", "it", f"{rest} {request}", flags=re.I
-    )
-    if asks_for_named_callers(intent, "it"):
-        return None
-    return request, call[1]
-
-
-def _named_function(symbols: list[str], query: str) -> int | None:
-    question, tested = query, ""
-    if not asks_for_implementation(query):
-        if not (scenario := _test_scenario(query)):
-            return None
-        question, tested = scenario
-    if not asks_about_behavior(question) and (
-        not _RESULT_QUESTION.search(question.rpartition("?")[0]) or _LOOKUP.search(question)
-    ):
-        return None
-    names = named_targets(
-        query, symbols, require_all_within=settings.code_search_places_query_max_words
-    )
-    matches = [
-        i
-        for i, symbol in enumerate(symbols)
-        if (owners := names.get(bare_name(symbol))) is not None and (not owners or symbol in owners)
-    ]
-    if len(matches) != 1:
-        return None
-    name = bare_name(symbols[matches[0]])
-    if tested and (tested != name or not names[name]):
-        return None
-    # "My client calls f. What will it return?" describes the inputs.
-    requests = [
-        s
-        for s in re.split(r"(?<=[.?!])\s+", question.strip())
-        if s.endswith("?") or _LOOKUP.search(s)
-    ]
-    if any(asks_for_named_callers(s, name) for s in requests or [query]):
-        return None
-    return matches[0]
-
-
 def public_spelling(query: str) -> tuple[str, str] | None:
     """Only look up an import if its spelling could focus this question."""
     if "." not in query or "?" not in query or not settings.code_search_places_source_max_lines:
@@ -229,7 +144,7 @@ def public_spelling(query: str) -> tuple[str, str] | None:
         rf"(?<![\w.:>]){re.escape(spelling)}(?!\w|\.\w|::|->)", query
     ):
         return None
-    if _named_function([spelling], query) is None:
+    if named_function([spelling], query) is None:
         return None
     return package, name
 
@@ -440,35 +355,63 @@ def _helper_source(
 ) -> None:
     """A short wrapper can leave room for the method that supplies its result."""
     place = places[target]
-    if "body" not in place or not place["path"].endswith(PYTHON_SUFFIXES):
+    if "body" not in place:
         return
     owner, _, name = rows[target]["symbol"].rpartition("::")
-    helper = _returned_method(place["body"], name)
-    if "::" not in owner or not helper or helper == name:
-        return
-    symbol = f"{owner}::{helper}"
-    hits = [
-        i
-        for i, row in enumerate(rows)
-        if row.get("path") == place["path"] and unnumbered(row.get("symbol") or "") == symbol
-    ]
-    if len(hits) != 1 or not target < (i := hits[0]) < len(places):
+    go = place["path"].endswith(".go")
+    if go:
+        symbols = [row.get("symbol") or "" for row in rows]
+        index = go_delegation.helper_index(symbols, symbols[target], place["body"])
+        if index is None or index >= len(places) or rows[index].get("path") != place["path"]:
+            return
+        i = index
+        symbol = symbols[i]
+    elif place["path"].endswith(PYTHON_SUFFIXES):
+        helper = _returned_method(place["body"], name)
+        if "::" not in owner or not helper or helper == name:
+            return
+        symbol = f"{owner}::{helper}"
+        hits = [
+            i
+            for i, row in enumerate(rows)
+            if row.get("path") == place["path"] and unnumbered(row.get("symbol") or "") == symbol
+        ]
+        if len(hits) != 1 or not target < (i := hits[0]) < len(places):
+            return
+    else:
         return
     if rows[i].get("kind") != "function" or rows[i].get("symbol") != symbol:
         return
     lines, prefix = _source_lines(rows[i])
     if (
-        prefix != 0
-        or len(lines) > settings.code_search_places_source_max_lines
-        or not _instance_method(lines, helper)
+        prefix is None
+        or len(lines) - prefix > settings.code_search_places_source_max_lines
         or any(_CHUNK_MARKER.match(line.strip()) for line in lines)
     ):
         return
+    body = "".join(lines[prefix:])
+    if go:
+        if (
+            rows[i]["start_line"] <= place["end_line"]
+            and rows[i]["end_line"] >= place["start_line"]
+        ):
+            return
+        if not go_delegation.declares_method(symbol, body):
+            return
+    elif prefix or not _instance_method(lines, bare_name(symbol)):
+        return
     prior = places[i]
-    places[i] = {**prior, "body": rows[i]["body"]}
+    places[i] = {**prior, "body": body}
     places[i].pop("lines", None)
     if estimate_json_tokens(places) > budget:
         places[i] = prior
+    elif go:
+        note = f"called by {name} at line {place['start_line'] + 1}"
+        reason = prior.get("reason")
+        linked = {**places[i], "reason": f"{reason}, {note}" if reason else note}
+        plain, places[i] = places[i], linked
+        if estimate_json_tokens(places) > budget:
+            places[i] = plain
 
 
 def focus_named_function(
@@ -493,7 +436,7 @@ def focus_named_function(
         # Match on the public spelling. Keep the defining symbol in the answer.
         owner, public = public_import
         symbols = [public if symbol == owner else symbol for symbol in symbols]
-    target = _named_function(symbols, query)
+    target = named_function(symbols, query)
     if (
         target is None
         or target >= len(places)
