@@ -169,6 +169,12 @@ class AdminRoutes:
             "POST", "/v1/admin/credentials.list", json=body or {}
         )
 
+    async def embedding_endpoint_set(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/embedding_endpoint.set` (platform_admin). An org's embedding route as the operator changes it: admit a host for the org (a private one with the address ranges approved for it), hold the route or lift the hold, or clear it, so its calls go to the deployment's embedding provider."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/embedding_endpoint.set", json=body or {}
+        )
+
     async def events_tail(self, body: dict[str, Any] | None = None) -> Any:
         """`POST /v1/admin/events.tail` (platform_admin). Recent rows from `loom.agent_events` for live debugging, of the orgs and namespaces the caller may read."""
         return await self._agent.transport.request_json(

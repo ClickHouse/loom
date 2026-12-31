@@ -400,7 +400,7 @@ async def test_update_copy_and_restore_beside_a_pin_are_refused(mint_test_token)
         },
     )
 
-    _post(base, "/v1/memory.set", tok, {**second, "value": _OTHER})
+    _post(base, "/v1/memory.set", tok, {**second, "value": _OTHER, "labels": []})
     pin = _post(
         base, "/v1/memory.pin", tok, {**key, "agent": "first", "value": _PINNED, "labels": []}
     )
@@ -409,10 +409,12 @@ async def test_update_copy_and_restore_beside_a_pin_are_refused(mint_test_token)
     _refused(_send(base, "/v1/memory.restore", tok, second), *blocker)
 
     # A row that repeats the pinned text may stand beside it, and take tags, but no new text.
-    _post(base, "/v1/memory.set", tok, {**second, "value": _PINNED})
+    _post(base, "/v1/memory.set", tok, {**second, "value": _PINNED, "labels": []})
     tagged = _post(base, "/v1/memory.update", tok, {**second, "tags": ["infra"]})
     assert tagged["updated"] is True, tagged
-    _refused(_send(base, "/v1/memory.update", tok, {**second, "value": _OTHER}), *blocker)
+    _refused(
+        _send(base, "/v1/memory.update", tok, {**second, "value": _OTHER, "labels": []}), *blocker
+    )
 
     source = {**key, "namespace": source_ns, "agent": "second"}
     # The source is an independent fixture. A write derived from the pin reads

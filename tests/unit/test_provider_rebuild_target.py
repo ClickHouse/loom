@@ -18,7 +18,12 @@ async def test_raw_target_preserves_input_order_and_never_uses_cached_embed(monk
     monkeypatch.setattr(target, "environment_provider_key", lambda _: "environment-key")
     instance = target.rebuild_target(("openai", "model", 2, "", False), None)
     assert await instance.embed_many(["a", "bb"]) == [[1.0, 1.0], [2.0, 1.0]]
-    factory.assert_called_once_with(model="model", dim=2, api_key="environment-key")
+    factory.assert_called_once_with(
+        model="model",
+        dim=2,
+        api_key="environment-key",
+        space=target.target_space(("openai", "model", 2, "", False)),
+    )
     client.embed.assert_not_called()
     client.embed_many.assert_not_called()
 
@@ -166,8 +171,8 @@ async def test_a_local_target_rebuilds_documents_and_queries_each_by_its_own_raw
     class Local:
         max_input_tokens = 512
 
-        def __init__(self, spec):
-            assert spec == "local:arctic-m-v2"
+        def __init__(self, spec, space):
+            assert spec == "local:arctic-m-v2" and space
 
         def count_tokens(self, text):
             return len(text.split())

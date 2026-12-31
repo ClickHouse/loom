@@ -46,7 +46,8 @@ class BlacklistAddOutput(BaseModel):
     pattern_id: str
     # When the pattern was stored (UTC).
     created_at: datetime
-    # Rows the sweep tombstoned; 0 without `sweep`.
+    # Rows the sweep tombstoned that the caller reads; 0 without `sweep`. A match the caller
+    # cannot read is tombstoned too and counted in no field.
     swept: int = 0
     # True when more rows matched than one sweep takes; call `blacklist.sweep`.
     swept_truncated: bool = False
@@ -70,10 +71,11 @@ class BlacklistSweepInput(BaseModel):
 class BlacklistSweepOutput(BaseModel):
     # The pattern swept with, echoed.
     pattern_id: str
-    # Live rows the pattern matched in this call: at most 5,000 in ClickHouse, plus,
-    # under the Postgres authority, the parked heads this call tombstoned or left protected.
+    # Live rows the caller reads that the pattern matched in this call, at most 5,000:
+    # ClickHouse's rows, or under the Postgres authority the authority's live heads. A match
+    # the caller cannot read is tombstoned too and counted in no field.
     matched: int
-    # Rows this call tombstoned.
+    # Of those rows, the ones this call tombstoned.
     tombstoned: int
     # True when more rows matched than one call takes; call again.
     truncated: bool
