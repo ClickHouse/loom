@@ -16,11 +16,11 @@ from __future__ import annotations
 import json
 import unicodedata
 from collections.abc import Collection, Mapping, Sequence
-from typing import Any, Final
+from typing import Any
 
 from fastapi import HTTPException
 
-from server.memory.domain.decision_people import FIELD_KEYS
+from server.memory.domain.decision_people import BESIDE_NAME
 from server.memory.domain.decision_schema import SCHEMA_FIELDS, Stage
 from server.memory.domain.decision_statement import alternatives, collapse_ws
 from server.memory.domain.entity_sentinels import public_entities
@@ -136,11 +136,6 @@ def _judged(spec: Mapping[str, Any], value: Any) -> None:
     )
 
 
-# The record keys beside a person's name, which a version that leaves the name out holds
-# no value of.
-_BESIDE_NAME: Final = {name: FIELD_KEYS[name][1:] for name in ("decision_maker", "owner")}
-
-
 def restated(payload: Mapping[str, Any], *, sent: Collection[str]) -> dict[str, Any]:
     """`payload`, the record of a version written over a stored record, as the version
     restates it. `sent` names the fields the version's caller set, every field for a
@@ -165,7 +160,7 @@ def restated(payload: Mapping[str, Any], *, sent: Collection[str]) -> dict[str, 
             _judged(spec, value)
         except HTTPException:
             out[name] = None
-            out.update({key: None for key in _BESIDE_NAME.get(name, ()) if key in out})
+            out.update({key: None for key in BESIDE_NAME.get(name, ()) if key in out})
     return out
 
 

@@ -41,7 +41,7 @@ from server.memory.domain.decision_schema import (
 )
 from server.memory.domain.record_kinds import KINDS
 from tests.unit.clickhouse_local import KeptCH
-from tests.unit.decision_inputs import record_input
+from tests.unit.decision_inputs import person_ref, record_input
 from tests.unit.test_decision_retirement import (
     _KEY,
     _RECORD_ID,
@@ -158,12 +158,6 @@ def test_a_version_leaves_out_a_refused_value_in_whatever_form_it_keeps_it() -> 
     svc.check_values(restated)
 
 
-def _person_ref(name: str) -> str:
-    """A person's ref as `decision_people.to_record` writes it, with one person key."""
-    ref = {"group": "", "keys": ["pk-1"], "name": name}
-    return json.dumps(ref, separators=(",", ":"), sort_keys=True)
-
-
 @pytest.mark.parametrize("field", ["owner", "decision_maker"])
 def test_a_version_that_leaves_out_a_persons_name_leaves_out_its_ref_and_basis(
     field: str,
@@ -172,18 +166,23 @@ def test_a_version_that_leaves_out_a_persons_name_leaves_out_its_ref_and_basis(
     keeps the ref or the basis beside it: the ref holds the name too and a read takes
     the person from it first, so the version would store the name `absent` and still
     serve the person and tag the row with their key. A name its caller set stays with
-    its ref and basis, for the write to judge, and a basis its field refuses leaves the
-    name and the ref."""
+    its ref and basis, for the write to judge. A basis or a ref its field refuses leaves
+    the name, and a record that holds a ref with no name keeps the ref: only a name left
+    out takes the keys beside it."""
     name, ref, basis = FIELD_KEYS[field]
-    held = {**_SEEDED, name: "Pri\ud800ya", ref: _person_ref("Pri\ud800ya"), basis: "stated"}
+    held = {**_SEEDED, name: "Pri\ud800ya", ref: person_ref("Pri\ud800ya"), basis: "stated"}
     restated = svc.restated(held, sent=())
     assert restated == {**held, name: None, ref: None, basis: None}
     served = read_people(restated, writer_agent="claude")
     assert getattr(served, field) is None and people_tags(served) == []
     svc.check_values(restated)
     assert svc.restated(held, sent=[name]) == held
-    taken = {**_SEEDED, name: "Priya", ref: _person_ref("Priya"), basis: "guess"}
+    taken = {**_SEEDED, name: "Priya", ref: person_ref("Priya"), basis: "guess"}
     assert svc.restated(taken, sent=()) == {**taken, basis: None}
+    torn = {**_SEEDED, name: "Priya", ref: "Pri\ud800ya", basis: "stated"}
+    assert svc.restated(torn, sent=()) == {**torn, ref: None}
+    unnamed = {**_SEEDED, name: None, ref: person_ref("Pri\ud800ya"), basis: "stated"}
+    assert svc.restated(unnamed, sent=()) == unnamed
 
 
 def test_a_decision_write_answers_the_first_refused_value_in_the_order_of_its_fields() -> None:
@@ -496,7 +495,7 @@ async def test_an_outcome_over_a_stored_owner_its_field_refuses_names_and_tags_n
 
     await ensure_kind_schema("o", "n", KINDS["decision"])
     name, ref, basis = FIELD_KEYS["owner"]
-    held = {**_SEEDED, name: "Pri\ud800ya", ref: _person_ref("Pri\ud800ya"), basis: "stated"}
+    held = {**_SEEDED, name: "Pri\ud800ya", ref: person_ref("Pri\ud800ya"), basis: "stated"}
     await _held_decision(local, held)
     seen = _set_into(local, monkeypatch)
     await h.handle_decision_outcome(

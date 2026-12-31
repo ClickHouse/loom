@@ -43,6 +43,7 @@ from server.memory.domain.lineage import EXTRACTOR_AGENT, Quote
 from server.memory.domain.person_identity import PersonIdentity
 from server.memory.store.decision_proposals import Proposal
 from server.memory.store.records import DecisionRecord, WriterRecord
+from tests.unit.decision_inputs import person_ref
 from tests.unit.test_decision_review import MID, SHA, T0, _decision
 from tests.unit.test_decision_review_marks import RECORD, _mark, _Marks
 from tests.unit.test_decision_review_op import (
@@ -463,12 +464,6 @@ async def test_a_reviewed_version_leaves_out_a_refused_value_it_keeps_in_another
     svc.check_values(write["payload"])
 
 
-def _person_ref(name: str) -> str:
-    """A person's ref as `decision_people.to_record` writes it, with one person key."""
-    ref = {"group": "", "keys": ["pk-1"], "name": name}
-    return json.dumps(ref, separators=(",", ":"), sort_keys=True)
-
-
 @pytest.mark.parametrize("action", ["correct", "accept"])
 @pytest.mark.parametrize("field", ["owner", "decision_maker"])
 async def test_a_reviewed_version_that_leaves_out_a_persons_name_names_no_person(
@@ -480,7 +475,7 @@ async def test_a_reviewed_version_that_leaves_out_a_persons_name_names_no_person
     person and tags the row with their key. The name takes its ref and basis with it:
     the version names no such person and gives the row no people tag."""
     name, ref, basis = FIELD_KEYS[field]
-    held = {name: "Pri\ud800ya", ref: _person_ref("Pri\ud800ya"), basis: "stated"}
+    held = {name: "Pri\ud800ya", ref: person_ref("Pri\ud800ya"), basis: "stated"}
     if action == "correct":
         people.record |= held
         await _review(
