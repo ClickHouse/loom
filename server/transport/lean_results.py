@@ -520,6 +520,7 @@ def mcp_op_result(
     schema_profile: str | None = None,
     trim: bool = True,
     reads_by_address: bool = True,
+    public_import: tuple[str, str] | None = None,
 ) -> Any:
     """The structured result an MCP `tools/call` returns for a registry op: the lean
     shape, a knowledge.search hit trimmed by `lean_document_hit` (`reads_by_address`
@@ -579,7 +580,7 @@ def mcp_op_result(
             )
         elif op_name == "code.search":
             followups = frozenset({"loom_code_symbol"} & listed_tool_names(toolset, schema_profile))
-        out = lean_code(op_name, out, arguments, followups=followups)
+        out = lean_code(op_name, out, arguments, followups=followups, public_import=public_import)
     # The request's fallbacks at the top, after the lean pass dropped the sections'
     # copies (`lean`).
     out = on_response(_with_ignored_args(op_name, out, arguments))

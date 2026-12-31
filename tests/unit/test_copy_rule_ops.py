@@ -886,6 +886,7 @@ async def _evaluated(conditions: dict[str, Any], monkeypatch: pytest.MonkeyPatch
         CopyRuleConditions.model_validate(conditions),
         dry_run=True,
         scope=WHOLE_NAMESPACE,
+        owner_label=None,
         now=naive_utc_now(),
         ch=ch,
     )

@@ -10,7 +10,10 @@ figures back where the org may hold a labelled row (`request_work.withhold_store
 decided by the org before the read.
 
 The statements are those the fakes below note, one for each read the store sends, as in
-`test_shadow_document_reads_work.py`."""
+`test_shadow_document_reads_work.py`. The address is read under the target and under its
+derived shadow, and judged as one address (`test_restore_under_shadow.py`): a document stored
+in the shadow that the caller may not read answers as an empty address too, and so does the
+tombstone a labelled write left under the target beside it."""
 
 from __future__ import annotations
 
@@ -19,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from server.core import ch, label_scope, pg, request_work
+from server.core import audit_label, ch, label_scope, pg, request_work
 from server.core.label_scope import LabelScope
 from server.knowledge.api.models_knowledge import KnowledgeRestoreInput, KnowledgeRestoreOutput
 from server.knowledge.app import restore
@@ -30,6 +33,7 @@ from server.observability.event_args import request_work_columns
 from server.transport.http import server_timing_header
 
 ORG, NS, URI = "acme", "docs", "kb://plan.md"
+SHADOW, SET = "docs~derived", 5  # the derived shadow, and the label set stored there
 ENTRY = "hr#0:everyone"  # the removal entry the hidden document carries
 NOW = datetime(2030, 6, 1, 12, 0, 0)
 DELETED = NOW - timedelta(days=1)  # inside the restore window
@@ -41,6 +45,7 @@ LEAVES_ENTRY_OUT = LabelScope(targets=(NS,), unheld={NS: (ENTRY,)}, org=ORG)
 REMOVALS_UNREAD = LabelScope(targets=(NS,), summary_unread=True, org=ORG)
 # One that holds the entry, and the plain filter.
 HOLDS_ENTRY = LabelScope(targets=(NS,), unheld={NS: ("ops#1:everyone",)}, org=ORG)
+READS_SET = LabelScope(targets=(NS,), shadows={SHADOW: (SET,)}, org=ORG)
 PLAIN = LabelScope(targets=(NS,))
 # A privacy record of an earlier document at the address: an empty address answers `purged`
 # with its doc_id, and so must a hidden document's, whose own doc_id the record does not name.
@@ -67,6 +72,7 @@ _RECORDS: dict[str, tuple[list[Removal], tuple[str, str]]] = {
 
 
 def _row(superseded_at: datetime | None) -> dict[str, Any]:
+    """The target's document, which carries the removal entry."""
     return {
         "org": ORG,
         "namespace": NS,
@@ -87,6 +93,29 @@ def _row(superseded_at: datetime | None) -> dict[str, Any]:
     }
 
 
+def _shadow_row(superseded_at: datetime | None) -> dict[str, Any]:
+    """A document a labelled write stored in the shadow, under `SET`."""
+    return {
+        **_row(superseded_at),
+        "namespace": SHADOW,
+        "doc_id": "99999999-9999-9999-9999-999999999999",
+        "version": 6,
+        "label_set_id": SET,
+        "reach_removed": [],
+    }
+
+
+def _left_behind() -> dict[str, Any]:
+    """The unlabelled tombstone that labelled write left under the target, older than the
+    shadow's row."""
+    return {**_row(DELETED), "version": 5, "reach_removed": []}
+
+
+# Where the document the caller may not read is stored: the target, carrying the removal
+# entry, or the shadow, under a set the scope does not read.
+_WHERE = {"target": _row, "shadow": _shadow_row}
+
+
 def _sent(rows: int) -> None:
     """Note one ClickHouse statement that found `rows` rows (100 bytes a row)."""
     request_work.note_ch_summary(
@@ -100,7 +129,8 @@ class _CH:
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         assert "FROM loom.documents FINAL" in sql, sql
-        found = [dict(self.rows[u]) for u in params["uris"] if u in self.rows]
+        ns = params["ns"]
+        found = [dict(self.rows[(ns, u)]) for u in params["uris"] if (ns, u) in self.rows]
         _sent(len(found))
         return found
 
@@ -142,7 +172,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         org: str, namespace: str, uris: list[str], *, columns: Any = ()
     ) -> dict[str, pg_documents.Head]:
         request_work.note_pg_statement(1.0)
-        return {u: h for u in uris if (h := state["heads"].get(u)) is not None}
+        return {u: h for u in uris if (h := state["heads"].get((namespace, u))) is not None}
 
     async def purges(addresses: Any, *, ch: Any = None) -> list[Any]:
         _sent(0)
@@ -167,7 +197,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return state["possible"]
 
     async def emit(event_type: str, *_a: Any, subject: dict[str, Any], **_k: Any) -> None:
-        state["notes"].append(subject)
+        # As the row is stored: with the labels the request noted of the rows it names.
+        state["notes"].append(audit_label.stored_subject(_k["org"], _k["namespace"], subject))
 
     async def moved_to(*_a: Any) -> str | None:
         return state["moved_to"]
@@ -203,13 +234,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return state
 
 
-def _store(state: dict[str, Any], superseded_at: datetime | None, held: str) -> None:
+def _store(
+    state: dict[str, Any], superseded_at: datetime | None, held: str, row: Any = _row
+) -> None:
+    """Store the row `row` builds, as `held` says, under the name it carries."""
     postgres, owed = _HELD[held]
-    row = _row(superseded_at)
+    stored = row(superseded_at) if callable(row) else row
+    key = (stored["namespace"], URI)
     if postgres:
-        state["heads"][URI] = pg_documents.Head(row, owed=owed)
+        state["heads"][key] = pg_documents.Head(stored, owed=owed)
     if not owed:
-        state["rows"][URI] = row
+        state["rows"][key] = stored
 
 
 async def _call(if_revision: int | None = None) -> tuple[Any, str, dict[str, str]]:
@@ -226,6 +261,7 @@ async def _call(if_revision: int | None = None) -> tuple[Any, str, dict[str, str
     return out.model_dump(), timing, store
 
 
+@pytest.mark.parametrize("where", list(_WHERE))
 @pytest.mark.parametrize("records", list(_RECORDS))
 @pytest.mark.parametrize("scope", [LEAVES_ENTRY_OUT, REMOVALS_UNREAD], ids=["entry", "unread"])
 @pytest.mark.parametrize("held", list(_HELD))
@@ -237,6 +273,7 @@ async def test_a_document_the_caller_cannot_read_answers_as_an_empty_address(
     held: str,
     scope: LabelScope,
     records: str,
+    where: str,
 ) -> None:
     """Fails when a restore answers a document its caller's labels hide by its state
     (`live`, `revision_mismatch`, `expired`, `moved`), naming its `doc_id` and `revision`,
@@ -254,7 +291,7 @@ async def test_a_document_the_caller_cannot_read_answers_as_an_empty_address(
     empty = await _call(if_revision)
     empty_notes = list(world["notes"])
     world["notes"].clear()
-    _store(world, superseded_at, held)
+    _store(world, superseded_at, held, _WHERE[where])
     hidden = await _call(if_revision)
     assert hidden == empty
     assert world["notes"] == empty_notes
@@ -299,3 +336,59 @@ async def test_the_org_decides_the_hold_before_the_read(
     assert answer["reason"] == "not_found"
     assert ("ch;" not in timing) is possible
     assert (store == {}) is possible
+
+
+@pytest.mark.parametrize("records", list(_RECORDS))
+@pytest.mark.parametrize("scope", [LEAVES_ENTRY_OUT, REMOVALS_UNREAD], ids=["entry", "unread"])
+@pytest.mark.parametrize("held", list(_HELD))
+async def test_a_tombstone_beside_a_hidden_shadow_document_answers_as_an_empty_address(
+    world: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    held: str,
+    scope: LabelScope,
+    records: str,
+) -> None:
+    """Fails when the unlabelled tombstone a labelled write left under the target is
+    restored, or answered by its state, while that write's document, which the caller may
+    not read, is live in the shadow: the address answers as an empty one, with the same
+    audit row, `Server-Timing` and ledger row, and nothing is written."""
+    monkeypatch.setattr(pg, "enabled", lambda: _HELD[held][0])
+    world["scope"] = scope
+    world["records"], (reason, doc_id) = _RECORDS[records]
+    empty = await _call()
+    empty_notes = list(world["notes"])
+    world["notes"].clear()
+    _store(world, DELETED, held, _left_behind())
+    _store(world, None, held, _shadow_row)
+    hidden = await _call()
+    assert hidden == empty
+    assert world["notes"] == empty_notes
+    assert world["written"] == []
+    answer, timing, store = empty
+    assert (answer["reason"], answer["doc_id"], answer["revision"]) == (reason, doc_id, None)
+    assert "ch;" not in timing and "pg;" not in timing and store == {}
+
+
+@pytest.mark.parametrize("held", list(_HELD))
+async def test_a_shadow_document_the_caller_reads_is_answered_and_its_audit_row_labelled(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    """Fails when a document stored in the shadow that the caller may read is left out, or
+    when the audit row of a call that names it carries no label, so that every reader of
+    the namespace would be served it: a live one is answered with its id and revision, the
+    target's tombstone beside it left, and a deleted one restored."""
+    monkeypatch.setattr(pg, "enabled", lambda: _HELD[held][0])
+    world["scope"] = READS_SET
+    _store(world, DELETED, held, _left_behind())
+    _store(world, None, held, _shadow_row)
+    answer, _, _ = await _call()
+    assert (answer["reason"], answer["doc_id"], answer["revision"]) == (
+        "live",
+        "99999999-9999-9999-9999-999999999999",
+        3,
+    )
+    (note,) = world["notes"]
+    assert [(e["namespace"], e["label_set_id"]) for e in note["row_labels"]] == [(SHADOW, SET)]
+    _store(world, DELETED, held, _shadow_row)
+    answer, _, _ = await _call()
+    assert answer["restored"] is True and world["written"] == [URI]
