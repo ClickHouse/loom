@@ -32740,12 +32740,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_legal_holds_local_ch.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1245. **`memory.search`'s source passages, `memory.evidence` and the evidence count of
-      `memory.backlinks` read a link only while its latest row is live and, for the first
-      two, names the memory** (no migration, no setting, no wire field; no stored row
-      changes shape; `named_memories.latest_links_sql`, read by `payload._source_links_sql`,
-      `evidence_reads._belief_links` and `curation.handle_memory_backlinks`). The link
-      table keeps one row per key and turn. N picks the latest row of each key and turn
+1245. **`memory.search`'s source passages and `memory.evidence` read a link only while its
+      latest row is live and names the memory** (no migration, no setting, no wire field;
+      no stored row changes shape; `named_memories.latest_links_sql`, read by
+      `payload._source_links_sql` and `evidence_reads._belief_links`). The link table
+      keeps one row per key and turn. N picks the latest row of each key and turn
       before it keeps the links of the memory, so where the rows carry different seconds it
       reads a link as a merge leaves it, before a merge as after it: a turn two memories of
       one key link is read for the memory of the later row alone, and a link written again
@@ -32759,9 +32758,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       oldest row and takes that row's span, and `memory.evidence` on N-1 lets a tombstone
       under the namespace or its derived shadow hide the turn's live link under the other
       name. While both serve, a `bodies="source"` hit can be served another turn or span,
-      `memory.evidence` can list another set of turns and `memory.backlinks` can count
-      another number of links, by the build that served it. The evidence support count of
-      `memory.search` reads the same pick on N and answers as on N-1. None of these reads
+      and `memory.evidence` can list another set of turns, by the build that served it.
+      The evidence support count of `memory.search` and the evidence count of
+      `memory.backlinks` read the same pick on N and answer as on N-1. None of these reads
       writes anything, so a rollback needs no step.
       `tests/unit/test_source_links_latest_row.py` checks N's side; the mixed-version gate
       does not check this rule.
