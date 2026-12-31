@@ -641,11 +641,11 @@ loom skill archive team/deploy-notes --apply
 
 `loom skill publish` takes both `--revision` and `--sha256` and fills neither from a read: the hash is the one of the text you read. The server publishes only when the revision still holds those files, so a draft that changed after your review is not published by your approval of the earlier one. Without `--apply` the three commands change nothing: each sends the decision with `dry_run`, which the server judges as it would the decision and writes nothing for, and prints the revision, its hash and author, the state now and after, and the command that acts. When the server would refuse the decision, the plan prints its refusal and the command exits 1. When you contributed to the revision and may publish it yourself, the plan says the publish is recorded as yours.
 
-| Decision  | Takes                                                | What it does                                                                                                      |
-| --------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Decision  | Takes                                                 | What it does                                                                                                                    |
+| --------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | `publish` | `revision`, `approved_sha256` (and `note` to restore) | Serves the latest revision, or restores a previously published revision with a reason; the one served before becomes superseded |
-| `reject`  | `revision`, `note`                                   | Records that the open draft is not to be published, and why                                                       |
-| `archive` | An optional `note`                                   | Stops the skill being served; its revisions stay                                                                  |
+| `reject`  | `revision`, `note`                                    | Records that the open draft is not to be published, and why                                                                     |
+| `archive` | An optional `note`                                    | Stops the skill being served; its revisions stay                                                                                |
 
 The following rules apply to direct publication with `skill.decide`.
 

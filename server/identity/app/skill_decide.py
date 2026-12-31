@@ -38,6 +38,7 @@ note reaches it as its length alone.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -246,6 +247,10 @@ def _row(input: SkillDecideInput, plan: skill_decide.Planned, actor: str) -> dic
         # What a listing answers of the served revision, read from this row alone.
         saved = plan.target.row
         row |= {"description": str(saved["description"]), "listed": int(saved["listed"])}
+        if plan.restored:
+            row["origin"] = json.dumps(
+                {"restored": True, "replaced_revision": plan.replaced_revision}
+            )
     return row
 
 
@@ -429,6 +434,10 @@ async def handle_skill_review(input: SkillReviewInput) -> SkillReviewOutput:
         reviews = await reviews_for(org, ns, name, target)
         admin = any(r.admin for r in reviews.approvals)
         if input.action == "publish" and reviews.approved_by and target.state == "published":
+            if not restore_retry and input.note:
+                raise ValidationError(
+                    "publish takes no `note` unless restoring an earlier revision"
+                )
             return SkillReviewOutput(
                 revision=input.revision,
                 admin_approved=True,

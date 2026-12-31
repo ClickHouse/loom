@@ -89,10 +89,14 @@ def is_restorable(state: SkillState, target: Revision) -> bool:
 
 
 def was_restored_idempotent(state: SkillState, target: Revision) -> bool:
-    """Whether `target` is already served after restoring over a higher published
-    revision, so repeating the restore call writes nothing."""
-    return target.state == PUBLISHED and any(
-        r.state == SUPERSEDED and r.revision > target.revision for r in state.revisions.values()
+    """Whether `target` is already served by a completed restore publish act, so
+    repeating the restore call writes nothing."""
+    return (
+        state.served is not None
+        and state.served.restored
+        and target.state == PUBLISHED
+        and state.served.revision == target.revision
+        and state.served.content_sha256 == target.content_sha256
     )
 
 

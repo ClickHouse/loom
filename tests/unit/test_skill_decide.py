@@ -1132,3 +1132,95 @@ async def test_restore_earlier_revision_through_skill_review(
     assert store.rows[-1]["revision"] == 1 and store.rows[-1]["note"] == "Rollback after incident."
     assert store.audit[-1]["subject"]["restored"] is True
     assert store.audit[-1]["subject"]["replaced_revision"] == 2
+
+    # Retrying the identical review restore is a no-op with no extra decision or audit row.
+    before_retry = _written(store)
+    with acting_as(ADA), over_http():
+        retried = await skill_decide.handle_skill_review(
+            SkillReviewInput(
+                org=ORG,
+                namespace=NAMESPACE,
+                name=NAME,
+                revision=1,
+                approved_sha256=sha1,
+                action="publish",
+                note="Rollback after incident.",
+            )
+        )
+    assert retried.published is True and retried.restored is True
+    assert _written(store) == before_retry
+
+
+async def test_restore_retry_idempotent_across_roll_forward_archived_draft_and_delete(
+    store: Skills,
+) -> None:
+    """Covers three handler-level restore invariants:
+    1. Rolling forward to the latest revision accepts a repeated restore call with `note`.
+    2. Deleting a replaced revision preserves `(restored=True, replaced_revision=2)` in
+       history both before and after row removal, and keeps restore retries idempotent.
+    3. Publish 1 -> save 2 draft -> archive -> restore 1 accepts a repeated restore call
+       without writing a second decision or audit row, while normal publishes still refuse notes.
+    """
+    # 1. Roll-forward restore retry + normal publish retry refusal.
+    sha1 = await _save(ADA, "Good v1.")
+    await _decide(BOB, "publish", 1, approved_sha256=sha1)
+    with pytest.raises(ValidationError, match="takes no `note`"):
+        await _decide(BOB, "publish", 1, approved_sha256=sha1, note="Not a restore.")
+    sha2 = await _save(ADA, "Good v2.", 1)
+    await _decide(BOB, "publish", 2, approved_sha256=sha2)
+    await _decide(BOB, "publish", 1, approved_sha256=sha1, note="Rollback v2.")
+    rf_note = "Roll forward after fix."
+    rf = await _decide(BOB, "publish", 2, approved_sha256=sha2, note=rf_note)
+    assert _answer(rf) == (2, "published", "published", 2) and rf.restored is True
+    after_rf = _written(store)
+    rf_retry = await _decide(BOB, "publish", 2, approved_sha256=sha2, note=rf_note)
+    assert _answer(rf_retry) == (2, "published", "published", 2)
+    assert _written(store) == after_rf
+
+    # 2. Restore 1 over 2, then delete 2: history keeps (restored=True, replaced_revision=2)
+    # both before and after ClickHouse finishes removing revision 2's rows.
+    rb_note = "Revert broken v2 permanently."
+    await _decide(BOB, "publish", 1, approved_sha256=sha1, note=rb_note)
+    with acting_as(BOB):
+        deleted = await handle_skill_delete(
+            SkillDeleteInput(org=ORG, namespace=NAMESPACE, name=NAME, revision=2)
+        )
+    assert deleted.deleted_revisions == 1
+
+    for phase in ("before_removal", "after_removal"):
+        if phase == "after_removal":
+            store.finish()
+        with acting_as(ADA):
+            got = await handle_skill_get(
+                SkillGetInput(org=ORG, namespace=NAMESPACE, name=NAME, history=True)
+            )
+        restore_entries = [
+            h for h in got.history if h.act == "publish" and h.revision == 1 and h.note == rb_note
+        ]
+        assert len(restore_entries) == 1, phase
+        assert (restore_entries[0].restored, restore_entries[0].replaced_revision) == (
+            True,
+            2,
+        ), phase
+        before_retry = _written(store)
+        again = await _decide(BOB, "publish", 1, approved_sha256=sha1, note=rb_note)
+        assert _answer(again) == (1, "published", "published", 1), phase
+        assert _written(store) == before_retry, phase
+
+    # 3. Publish 1 -> save 2 as draft -> archive -> restore 1 -> identical retry is a no-op.
+    draft_skill = "archived-draft-restore"
+    d_sha1 = await _save(ADA, "Stable v1.", name=draft_skill)
+    await _decide(BOB, "publish", 1, name=draft_skill, approved_sha256=d_sha1)
+    await _save(ADA, "Unpublished draft v2.", 1, name=draft_skill)
+    await _decide(ROBOT, "archive", name=draft_skill, note="Pause skill.")
+    reason = "Serve v1 while v2 draft is still under review."
+    restored = await _decide(
+        BOB, "publish", 1, name=draft_skill, approved_sha256=d_sha1, note=reason
+    )
+    assert _answer(restored) == (1, "published", "published", 1) and restored.restored is True
+    after_restore = _written(store)
+    retried = await _decide(
+        BOB, "publish", 1, name=draft_skill, approved_sha256=d_sha1, note=reason
+    )
+    assert _answer(retried) == (1, "published", "published", 1)
+    assert _written(store) == after_restore

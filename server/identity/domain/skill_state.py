@@ -68,11 +68,13 @@ Row = Mapping[str, Any]
 class Served:
     """The revision a reader is served, as the deciding ``publish`` row names it.
 
-    `row` is that row; of several that agree, the first given."""
+    `row` is that row; of several that agree, the first given. `restored` is True
+    when that deciding ``publish`` act restored a previously published revision."""
 
     revision: int
     content_sha256: str
     row: Row
+    restored: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,6 +122,8 @@ def fold(rows: Iterable[Row]) -> SkillState:
     acts = _ordered(rows)
     void = _void(acts)
     served = _served(acts, void)
+    if served is not None and int(served.row["seq"]) in _restored_seqs(acts):
+        served = Served(served.revision, served.content_sha256, served.row, restored=True)
     revisions = _revisions(acts, void, served)
     latest = max(revisions, default=0)
     state: SkillStateName
@@ -225,27 +229,64 @@ def _revisions(
     return revisions
 
 
-def restored_seqs(rows: Iterable[Row]) -> dict[int, int]:
-    """The `seq` of each `publish` row that restored a previously published revision,
-    mapped to the revision number that was served right before it (0 when the skill
-    was archived). Pure: derived from the ordered acts alone."""
-    acts = _ordered(rows)
-    void = _void(acts)
+def _restore_origin(row: Row) -> int | None:
+    """The replaced revision recorded on a restore ``publish`` row's `origin` JSON,
+    or None when the row carries no restore marker."""
+    raw = row.get("origin")
+    if not raw:
+        return None
+    try:
+        stored = json.loads(str(raw))
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(stored, dict) or stored.get("restored") is not True:
+        return None
+    replaced = stored.get("replaced_revision", 0)
+    if isinstance(replaced, int) and not isinstance(replaced, bool) and replaced >= 0:
+        return replaced
+    return 0
+
+
+def _apply_void_group(
+    group: list[_Act],
+    void_named: set[int],
+    void_upto: int,
+    live_revs: set[int],
+    current_served: tuple[int, str] | None,
+) -> tuple[int, set[int], tuple[int, str] | None]:
+    for a in group:
+        if a.act not in VOIDING:
+            continue
+        if a.sha256:
+            void_named.add(a.revision)
+            live_revs.discard(a.revision)
+            if current_served is not None and current_served[0] == a.revision:
+                current_served = None
+        else:
+            void_upto = max(void_upto, a.revision)
+            live_revs = {r for r in live_revs if r > void_upto}
+            if current_served is not None and current_served[0] <= void_upto:
+                current_served = None
+    return void_upto, live_revs, current_served
+
+
+def _restored_seqs(acts: list[_Act]) -> dict[int, int]:
     by_seq: dict[int, list[_Act]] = {}
     for act in acts:
         by_seq.setdefault(act.seq, []).append(act)
+    void_named: set[int] = set()
+    void_upto = 0
+    live_revs: set[int] = set()
     seen_published: set[tuple[int, str]] = set()
-    max_rev = 0
     current_served: tuple[int, str] | None = None
     restores: dict[int, int] = {}
     for seq, group in sorted(by_seq.items()):
+        void_upto, live_revs, current_served = _apply_void_group(
+            group, void_named, void_upto, live_revs, current_served
+        )
         for a in group:
-            if a.act == SAVE and not void(a.revision):
-                max_rev = max(max_rev, a.revision)
-            elif a.act in VOIDING and current_served is not None:
-                served_rev = current_served[0]
-                if a.revision == served_rev if a.sha256 else a.revision >= served_rev:
-                    current_served = None
+            if a.act == SAVE and a.revision > void_upto and a.revision not in void_named:
+                live_revs.add(a.revision)
         deciding = [a for a in group if a.act not in NEVER_DECIDE]
         if not deciding:
             continue
@@ -253,7 +294,8 @@ def restored_seqs(rows: Iterable[Row]) -> dict[int, int]:
         all_agree = (
             first.act == PUBLISH
             and bool(first.sha256)
-            and not void(first.revision)
+            and first.revision > void_upto
+            and first.revision not in void_named
             and all(
                 (a.act, a.revision, a.sha256) == (PUBLISH, first.revision, first.sha256)
                 for a in deciding
@@ -263,15 +305,26 @@ def restored_seqs(rows: Iterable[Row]) -> dict[int, int]:
             current_served = None
             continue
         key = (first.revision, first.sha256)
-        replaced = current_served[0] if current_served is not None else 0
-        if key in seen_published and (
+        recorded = next((r for a in deciding if (r := _restore_origin(a.row)) is not None), None)
+        if recorded is not None:
+            restores[seq] = recorded
+        elif key in seen_published and (
             (current_served is not None and current_served != key)
-            or (current_served is None and first.revision < max_rev)
+            or (current_served is None and first.revision < max(live_revs, default=0))
         ):
-            restores[seq] = replaced
+            restores[seq] = current_served[0] if current_served is not None else 0
         seen_published.add(key)
         current_served = key
     return restores
+
+
+def restored_seqs(rows: Iterable[Row]) -> dict[int, int]:
+    """The `seq` of each `publish` row that restored a previously published revision,
+    mapped to the revision number that was served right before it (0 when the skill
+    was archived). Pure: derived from the ordered acts chronologically and any restore
+    marker stored on the `publish` row, so later deletes of replaced revisions preserve
+    the record."""
+    return _restored_seqs(_ordered(rows))
 
 
 class ForkedFrom(TypedDict):
