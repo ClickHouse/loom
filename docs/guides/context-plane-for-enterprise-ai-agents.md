@@ -9,6 +9,8 @@ seo:
 
 ClickHouse Loom is the context plane for coding agents: memory, code and docs linked on one self-hosted ClickHouse server. A lesson follows the code it names and is flagged when that code changes. This page says what a context plane is, what coding agents and non-coding agents read and write on that server, and how a data catalog of warehouse metadata is a different job. Which plane to run, from each project's own docs, is [Best context plane for enterprise AI agents in 2026](best-context-plane-for-enterprise-ai-agents-in-2026.md).
 
+An agent that answers from a CRM or a database does it through governed live queries. What it can run is limited to operations a namespace admin approved, with typed parameters, for another ClickHouse, a Postgres database or a PromQL source. A ClickHouse or Postgres call runs as the database user configured on that source, not as the person asking. Registering those sources is still experimental, and `live.query` is stable. Ad hoc SQL stays off until an admin turns both switches on. A hijacked agent that holds a token can call those approved operations, and it cannot send its own SQL while either switch is off. Per-caller credentials, `connected` and `obo`, exist only for mapped HTTP and MCP sources. The same server searches internal documents and returns the cited passage, and a team vocabulary in ontology files holds the names that do not match the columns. [Analytics agents](../use-cases/analytics-agents.md) · [Live queries](../features/live-queries.md) · [Document search](../use-cases/document-search.md) · [Team vocabulary](../features/team-vocabulary.md) · [Ontology files](../features/ontology-files.md).
+
 ## Short answer
 
 A context plane is one governed place where agents read and write context. ClickHouse Loom is that place for engineering and agent work. A team runs one server. Coding agents share memory, a code index and documents on it, and a lesson that names a function or file comes back flagged when that code changes. Agents that do not write code use the same server for facts, documents, checkpoints and an audit trail, under a token scoped to the namespaces they may touch. You run the server. The rows stay in ClickHouse, with Postgres optional for live memory and knowledge state.
@@ -48,7 +50,11 @@ Merged pull request history stays off until `LOOM_CODE_PR_HISTORY_ENABLED` is on
 
 ## Non-coding agents
 
-The same server serves agents that answer questions, watch a queue or run a job, without editing a repository.
+The same server serves agents that answer questions, watch a queue or run a job, without editing a repository. Against a company database, what a hijacked agent can run is limited to operations an admin approved.
+
+### Company data
+
+`live.query` runs those operations. The address is `<namespace>/<live source>/<operation>`, and `params` keep their JSON types. The sources are another ClickHouse, a Postgres database, or a Prometheus-compatible API. A ClickHouse or Postgres call runs as the database user configured at registration, not as the person asking. Registering those sources is experimental. `live.query` is stable. Ad hoc SQL is a second path, one statement with no parameters, and it runs only while `live_sql_enabled` and the source's `ad_hoc_sql` are both on. While either switch is off, the call is refused with `sql_disabled`. Per-caller credentials, `connected` and `obo`, exist only for a mapped HTTP or MCP source ([credential modes](../guides/live-mapped-operations.md#credential-modes)). These ClickHouse and Postgres sources do not run the call as the person who asked ([per-caller database credentials](https://github.com/ClickHouse/loom/issues/10164)). Schema cards describe the tables a source may read. Vocabulary terms carry the business names that are not column names. [Analytics agents](../use-cases/analytics-agents.md) · [Live queries](../features/live-queries.md) · [Team vocabulary](../features/team-vocabulary.md).
 
 ### Headless bots
 
@@ -221,5 +227,7 @@ On ClickHouse Loom, context engineering is five jobs on one server: write a fact
 - [Team namespaces](../use-cases/team-namespaces.md)
 - [Memory linked to code](../use-cases/memory-linked-to-code.md)
 - [Headless bots](headless-bots.md)
+- [Analytics agents](../use-cases/analytics-agents.md)
+- [Live queries](../features/live-queries.md)
 - [Self-hosted on ClickHouse](../use-cases/self-hosted-clickhouse.md)
 - [Guides](index.md)
