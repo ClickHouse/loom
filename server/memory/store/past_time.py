@@ -17,7 +17,10 @@ them, and a version read whole after the caller decided it on its own row. A sta
 that only names keys or versions, or reads a fact of a key's whole history (its newest
 version, whether any version is `high`), reads the names alone. Where the namespace's
 history starts, which a read reports, is read under the whole condition on each version
-(`oldest_version`, `before_retained_history`).
+(`oldest_version`, `before_retained_history`). The statements that read a key's versions
+or heads at the keys or id a read asks for read the ones the condition leaves out too, so
+a request holds its store figures back by its scope
+(`request_work.withhold_store_parts_under`), in `Server-Timing` and its ledger row alike.
 
 A person's kept version of a key lies in the shadow beside the shared version, under the
 same identity. The statements that read the names alone and group a key's versions
@@ -64,8 +67,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import label_scope, pg
-from server.core.ch import sequential_reads
+from server.core import label_scope, pg, request_work
+from server.core.ch import sequential_reads, uncounted_in_request
 from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.label_scope import LabelScope
 from server.core.past_time import settle_seconds
@@ -342,8 +345,11 @@ async def scope_filled(
     version names its writer, so the reader's own rows of a set read on those rows alone
     are read. A statement that reads the heads beside the history renders them alike. The
     kept sets the request does not read are left out at `/*unkept*/`, or as a `WHERE` at
-    `/*unkept_where*/` (`label_scope.unkept_and`)."""
+    `/*unkept_where*/` (`label_scope.unkept_and`). Its statements read a key's versions by
+    the names alone and judge them after, so the read holds the request's store figures
+    back by its scope (`request_work.withhold_store_parts_under`)."""
     label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
     sql = sql.replace(_SCOPE, scope_and(scope, params))
     if _UNKEPT in sql or _UNKEPT_WHERE in sql:
         unkept = label_scope.unkept_and(label, namespace, params, table="loom.memory_versions")
@@ -356,11 +362,13 @@ async def heads_filled(
     sql: str, scope: ReadFilters, params: dict[str, Any], *, org: str, namespace: str
 ) -> str:
     """`scope_filled` for a read of the heads alone, by key: with no version an open
-    publication request lets in, as the history's reads render none."""
+    publication request lets in, as the history's reads render none. Its statements read
+    the heads at the keys by the names alone and judge them after, so the read holds the
+    request's store figures back by its scope (`request_work.withhold_store_parts_under`)."""
     sql = sql.replace(_SCOPE, scope_and(scope, params))
-    return await label_scope.filled(
-        sql, params, org=org, targets=[namespace], table="loom.memory", requested=False
-    )
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
+    return label_scope.fill(sql, label_scope.without_requested(label), params, table="loom.memory")
 
 
 async def versions_at(
@@ -519,8 +527,10 @@ async def ladder(
     request may not read cuts nothing: a read by key leaves that name's head out, so the
     versions below it serve under no name the caller reads. A key the history holds no
     version of is absent. A version the request may not read is listed too, marked so:
-    the caller reads the versions it serves under the label condition. Another person's
-    kept version is not (`label_scope.unkept_and`)."""
+    the caller reads the versions it serves under the label condition, and the read holds
+    the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`). Another person's kept version is not
+    listed (`label_scope.unkept_and`)."""
     if not memory_keys:
         return {}, {}
     ch = ch or _default_client()
@@ -572,13 +582,16 @@ async def rows_today(
     read, the namespace's and each readable shadow's, whole and with its text: an
     identity can hold a row under both, and a caller picks the one a read by key serves
     (`app.past_time.rows_today`). A key that is deleted or holds no row is absent. Under
-    the Postgres authority the rows are the authority's heads, with no version an open
-    publication request lets in, as on ClickHouse (`heads_filled`)."""
+    the Postgres authority the rows are the authority's heads, judged after they are read,
+    with no version an open publication request lets in, as on ClickHouse
+    (`heads_filled`)."""
     if not ids:
         return {}
     out: dict[KeyId, ByName[MemoryRow]] = {}
     if pg.enabled():
-        label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+        label = await label_scope.scope(org, [namespace])
+        await request_work.withhold_store_parts_under(org, label)
+        label = label_scope.without_requested(label)
         names = [namespace, *label_scope.reads_shadows(label, [namespace], table="loom.memory")]
         found = await pg_memory.heads_by_keys([(org, name, *i) for name in names for i in ids])
         rows = [_hydrate(raw) for raw in found.values()]
@@ -649,8 +662,11 @@ async def _authority_heads(
 ) -> dict[KeyId, ByName[Head]]:
     """The Postgres authority's heads: each key's head under the namespace and each shadow
     the request reads, inside `scope`, as the heads leg reads them, with no version a
-    publication request lets in, as the heads leg reads none."""
-    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+    publication request lets in, as the heads leg reads none. The read holds the request's
+    store figures back by its scope (`request_work.withhold_store_parts_under`)."""
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
+    label = label_scope.without_requested(label)
     found = await pg_memory.key_heads_by_name(org, ids, label=label, scope=scope)
     out: dict[KeyId, ByName[Head]] = {}
     for (name, key), raw in found.items():
@@ -1140,14 +1156,16 @@ async def holders_at(
     `user_id` and `session_id` keep it to one user's and one session's rows; None reads
     every one in scope. An identity whose version at the bound the request may not read
     holds nothing to it: the label condition is tested on that version's label columns,
-    so another identity answers in its place. Another person's kept version is no version
-    of its identity (`label_scope.unkept_and`): it is left out before the versions are
-    grouped, so the version the request reads under that identity in the shadow, its own
-    kept version or a labelled shared one, is the one judged."""
+    so another identity answers in its place, and the read holds the request's store
+    figures back by its scope (`request_work.withhold_store_parts_under`). Another person's
+    kept version is no version of its identity (`label_scope.unkept_and`): it is left out
+    before the versions are grouped, so the version the request reads under that identity
+    in the shadow, its own kept version or a labelled shared one, is the one judged."""
     if not memory_keys:
         return {}
     ch = ch or _default_client()
     label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
     params: dict[str, Any] = {"org": org, "keys": list(memory_keys), "k": int(record_ns)}
     identity_clause = ""
     if user_id is not None:
@@ -1284,7 +1302,8 @@ async def key_of_id(
     """The key in `namespace` whose newest version under `memory_id` is the newest of
     the id there, found by the id's skip index; None when the history holds none in
     scope. The namespace is read by its names alone: the key's versions are read again
-    under the whole label condition."""
+    under the whole label condition, and the read holds the request's store figures back
+    by its scope (`request_work.withhold_store_parts_under`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "mid": memory_id}
     sql = f"""
@@ -1295,9 +1314,9 @@ async def key_of_id(
         ORDER BY version DESC
         LIMIT 1
         """
-    sql = await label_scope.filled(
-        sql, params, org=org, targets=[namespace], table="loom.memory_versions"
-    )
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
+    sql = label_scope.fill(sql, label, params, table="loom.memory_versions")
     row = await ch.query_one(sql, params=params)
     return None if row is None else _key_id(row)
 
@@ -1307,7 +1326,10 @@ async def namespaces_of_id(org: str, memory_id: str, *, ch: _CHClient | None = N
     read of the past looks for an id that has no live head. Empty when the id is held
     by `NAMESPACES_PER_ID` namespaces or more: the list would be cut, and the read
     answers as for an id held by none. A reserved namespace is not named: the caller
-    reads each namespace named under its label condition."""
+    reads each namespace named under its label condition. The statement reads the
+    versions of namespaces the caller cannot reach too, so inside a request it runs
+    uncounted in it (`ch.uncounted_in_request`), as the read of an id's live holders does
+    (`id_namespace._apart_read`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "mid": memory_id, "cap": NAMESPACES_PER_ID}
     sql = await label_scope.filled(
@@ -1323,7 +1345,8 @@ async def namespaces_of_id(org: str, memory_id: str, *, ch: _CHClient | None = N
         targets=None,
         table="loom.memory_versions",
     )
-    rows = await ch.query_all(sql, params=params)
+    with uncounted_in_request():
+        rows = await ch.query_all(sql, params=params)
     if len(rows) >= NAMESPACES_PER_ID:
         return []
     return [str(r["namespace"]) for r in rows]

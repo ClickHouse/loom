@@ -20,7 +20,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
-from server.core import audit_label, label_scope, leases, naming
+from server.core import audit_label, label_scope, leases, naming, request_work
 from server.core.errors import OverloadedError
 from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
 from server.knowledge.app import copy_freshness
@@ -233,8 +233,13 @@ async def document_pair(org: str, namespace: str, source_uri: str) -> Pair[Docum
     label it computes from the served document decides where the write is stored and the
     write is embedded before the claim: it reads the head it lands over, and the other
     name's document it removes, again under the claim. A person's kept version of the
-    document is on the pair's kept side (`labels.document_pair`)."""
+    document is on the pair's kept side (`labels.document_pair`). The target's read counts
+    in the request and takes a document there that carries a removal its caller does not
+    hold, so in an org that may hold one the request holds its store figures back
+    (`request_work.withhold_store_parts_in`); the shadow's runs uncounted
+    (`documents._newest`)."""
     # not served: a write's prior rows; the caller serves no text
+    await request_work.withhold_store_parts_in(org)
     found = await asyncio.gather(
         *(
             documents_repo.get_one(org, name, source_uri, own_write=True)
@@ -260,15 +265,18 @@ async def served_document(
     (`label_scope.reads_shadows`, a capped shadow included), as a search or a listing
     reads it, since no other shadow row could be served. The shadow's read runs uncounted
     in the request (`documents._newest`), so a row there the scope hides adds nothing to
-    the request's counted work. `include_superseded` keeps a deleted head, as
-    `documents.get_one` does, served only when neither name holds a live document the
-    scope admits: a delete's tombstone outranks the live document under the other name by
-    version. Each head is read as an own write is unless `own_write` is False, for a read
-    that holds its own consistency (`documents.get_one`)."""
+    the request's counted work; the target's, which takes its row whatever label columns
+    it carries, holds the request's store figures back by the scope and the org
+    (`request_work.withhold_store_parts_under`). `include_superseded` keeps a deleted
+    head, as `documents.get_one` does, served only when neither name holds a live document
+    the scope admits: a delete's tombstone outranks the live document under the other name
+    by version. Each head is read as an own write is unless `own_write` is False, for a
+    read that holds its own consistency (`documents.get_one`)."""
     # served: hidden_text.served — knowledge.get serves the text of the row returned, which
     # the scope admits, through it (`document_reads._get_output`)
     target = naming.target_of(namespace)
     scope = await label_scope.scope(org, [target])
+    await request_work.withhold_store_parts_under(org, scope)
     found = await asyncio.gather(
         *(
             documents_repo.get_one(
@@ -295,12 +303,15 @@ async def served_documents(
     as `served_document` chooses: a kept version is served to its person alone, none under
     the per-item mode `none`, and a capped shadow's sets the loader did not read are read
     by id, which a failure refuses. The shadow's read and that read by id run uncounted
-    in the request (`documents._newest`, `write_labels.with_capped_kept`). A read that
-    judges heads by `label_scope.admits` uses `served_heads`. An address with no served
-    document is absent. Each one served is noted for the request's audit rows that name
-    its address (`audit_label.note`)."""
+    in the request (`documents._newest`, `write_labels.with_capped_kept`); the target's
+    holds the request's store figures back by the scope and the org
+    (`request_work.withhold_store_parts_under`). A read that judges heads by
+    `label_scope.admits` uses `served_heads`. An address with no served document is
+    absent. Each one served is noted for the request's audit rows that name its address
+    (`audit_label.note`)."""
     target = naming.target_of(namespace)
     scope = await label_scope.scope(org, [target])
+    await request_work.withhold_store_parts_under(org, scope)
     uris = list(dict.fromkeys(source_uris))
     held: dict[str, list[dict[str, Any]]] = {}
     for found in await asyncio.gather(
@@ -338,11 +349,14 @@ async def served_heads(
     unless `own_write` is False): one read of each name for every address, the names read
     at once. The rows are judged in process and no label set is read, and the shadows'
     reads run uncounted in the request (`documents._newest`), so the work the request
-    counts is the same whatever a shadow holds at an address. An address with no head the
-    scope admits is absent, as one that holds nothing. Each one served is noted for the
-    request's audit rows that name its address (`audit_label.note`)."""
+    counts is the same whatever a shadow holds at an address; the target's holds the
+    request's store figures back by the scope and the org
+    (`request_work.withhold_store_parts_under`). An address with no head the scope admits
+    is absent, as one that holds nothing. Each one served is noted for the request's audit
+    rows that name its address (`audit_label.note`)."""
     target = naming.target_of(namespace)
     scope = await label_scope.scope(org, [target])
+    await request_work.withhold_store_parts_under(org, scope)
     uris = list(dict.fromkeys(source_uris))
     found = await asyncio.gather(
         *(

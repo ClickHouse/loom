@@ -71,6 +71,9 @@ def _tables(ch: Any) -> list[str]:
 
 async def _steps_ran() -> None:
     await after_write.drain(timeout_s=2.0)
+    # A step that ended before the drain leaves it nothing to wait for, so it returns at
+    # once, before that step's done callbacks (its admission's release) ran.
+    await asyncio.sleep(0)
 
 
 def _heads(monkeypatch, ch: Any, *stored: MemoryRow) -> None:
@@ -1380,7 +1383,7 @@ def test_only_an_ordinary_write_answers_before_its_verdict(write: Any) -> None:
     assert not set_after_answer.answers_before_verdict(write)
 
 
-def test_under_postgres_a_write_over_a_profile_section_waits_for_its_verdict(
+def test_under_postgres_a_write_of_a_profile_section_waits_for_its_verdict(
     monkeypatch,
 ) -> None:
     """Its commit waits for its publication, the search document included, which the step
@@ -1388,21 +1391,25 @@ def test_under_postgres_a_write_over_a_profile_section_waits_for_its_verdict(
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     write = _write()
     write.memory_row = {"memory_type": "semantic", "sensitivity": "normal"}
-    write.existing = NS(memory_type="semantic")
+    write.existing = None
     assert set_after_answer.answers_before_verdict(write)
-    write.existing = NS(memory_type="profile")
+    write.memory_row = {"memory_type": "profile", "sensitivity": "normal"}
     assert not set_after_answer.answers_before_verdict(write)
 
 
 def test_under_postgres_a_keys_next_value_waits_for_its_verdict(monkeypatch) -> None:
-    """Fails when a write over a live head answers before its verdict under Postgres, where
-    only a new key answers at its commit; a deleted head counts as none."""
+    """Fails when a write served a live version of its key answers before its verdict under
+    Postgres, where only a new key answers at its commit; or when a head the caller is not
+    served counts as one, as a deleted head does not: its answer would tell the caller a
+    version it cannot read exists."""
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     write = _write()
     write.memory_row = {"memory_type": "semantic", "sensitivity": "normal"}
-    write.existing = NS(memory_type="semantic")
     write.head = _existing_row()
+    write.existing = write.head
     assert not set_after_answer.answers_before_verdict(write)
+    write.existing = None
+    assert set_after_answer.answers_before_verdict(write)
     write.head = _existing_row().model_copy(update={"tombstoned_at": _NOW})
     assert set_after_answer.answers_before_verdict(write)
 
@@ -2063,8 +2070,8 @@ def _under_postgres(monkeypatch) -> _Authority:
 async def test_under_postgres_a_new_key_answers_at_its_commit(monkeypatch) -> None:
     """The row is committed with its receipt, owing a search document with no vectors
     staged, and the answer waits neither for the lanes nor for the embedder. The step then
-    embeds the row, waits for its memory row's publication alone (the lanes hold the
-    document for it, so no stub of theirs lands over it), writes its document from the
+    embeds the row while it waits for its memory row's publication alone (the lanes hold
+    the document for it, so no stub of theirs lands over it), writes its document from the
     authority's head and checks the rows written before its own, reading them itself."""
     ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     authority = _under_postgres(monkeypatch)
@@ -2096,6 +2103,56 @@ async def test_under_postgres_a_new_key_answers_at_its_commit(monkeypatch) -> No
     [check] = calls.check
     written_s = calendar.timegm(row["updated_at"].utctimetuple())
     assert check["inserted"] == (written_s, out.version) and check["candidate_rows"] is None
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_step_reads_its_rows_publication_from_its_due_time_on(
+    monkeypatch,
+) -> None:
+    """The step reads whether its row is published beside its embed, a poll after the
+    delivery comes due and a poll apart from then on, and not again before its document:
+    with the lanes publishing 90 ms after the due time, four reads. Fails when the wait
+    reads from the step's start, when no lane can have published the row, or when the step
+    waits again before its document."""
+    from tests.unit.clock_fake import ManualClock, idle_time
+
+    _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    publish, wait = pg_publish.publish, pg_publish.own_write_published
+    authority = _under_postgres(monkeypatch)
+    clock = ManualClock(t=1000.0)
+    due: list[float] = []
+    reads: list[float] = []
+
+    async def at_commit(_committed: Any, *, wait: bool) -> None:
+        due[:] = [clock.monotonic() + pg_memory.DUE_AFTER_S]
+        committed = NS(seqs=[("o", "n", 1)], deadline=clock.monotonic() + 30, due=due[0])
+        await publish(committed, wait=wait)
+
+    async def owing(_seqs: Any, targets: int) -> bool:
+        if targets == pg_memory.MEMORY_ROW:
+            reads.append(clock.monotonic() - due[0])
+        return clock.monotonic() < due[0] + 0.09
+
+    embed = set_after_answer._set_embed
+
+    async def provider(w: Any, embedder: Any) -> None:
+        await asyncio.sleep(0.5)
+        await embed(w, embedder)
+
+    monkeypatch.setattr(pg_publish, "publish", at_commit)
+    monkeypatch.setattr(pg_publish, "own_write_published", wait)
+    monkeypatch.setattr(pg_publish, "time", NS(monotonic=clock.monotonic))
+    monkeypatch.setattr(pg_memory, "owing", owing)
+    monkeypatch.setattr(settings, "pg_delivery_enabled", True)
+    monkeypatch.setattr(settings, "pg_publish_interval_ms", 100)
+    monkeypatch.setattr(set_after_answer, "_set_embed", provider)
+    with idle_time(asyncio.get_running_loop(), clock):
+        await write_mod.handle_memory_set(_new())
+        await _steps_ran()
+    poll = pg_publish.POLL_S
+    assert reads == pytest.approx([poll, 2 * poll, 3 * poll, 4 * poll])
+    [document] = authority.documents
+    assert document["embedding_dim"] == 4
 
 
 @pytest.mark.asyncio
@@ -2144,4 +2201,5 @@ async def test_under_postgres_a_row_replaced_before_its_document_is_owed_nothing
     queued = _queued(monkeypatch)
     await write_mod.handle_memory_set(_new())
     await _steps_ran()
-    assert authority.order == [] and queued == []
+    # The publication was waited for beside the embed, before the step read the head.
+    assert authority.order == ["published"] and queued == []

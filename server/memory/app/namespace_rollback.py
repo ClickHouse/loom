@@ -897,8 +897,9 @@ _LEASE_TTL_S = 60.0
 # starts with the instant of that call's heads (`record_bound_ns`).
 _MARK_PREFIX: Final = "namespace-rollback-newest:"
 # not a setting: the mark expires at once and stays readable until the keeper sweep
-# deletes it an hour later; a pass waits this long for one taken just before to expire
+# deletes it an hour later
 _MARK_TTL_S = 1.0
+# not a setting: a pass waits this long for a mark taken just before to expire
 _MARK_WAIT_S = 3.0
 # not a setting: the first and the longest pause before a pass asks a lease store that did
 # not answer again
