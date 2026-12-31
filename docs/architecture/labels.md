@@ -211,8 +211,12 @@ key the caller is served, would store it in the shadow:
 namespaces, or none where restricted documents' items alone store it apart, whatever a
 kept version of the old key would answer. A move that changes such a row's type or drops
 its `decision` tag is refused the same while it keeps a redirect, which keeps the row's
-type and tags. The op takes no declaration, so, as an ingest op, it stands on an implicit
-`labels: []` when no run of the request recorded a read: a bot that read nothing is not
+type and tags. With or without a redirect, a move of any row, other than
+one kept for one person or withheld for its writer, whose label would store
+it in the shadow over such a row of the namespace at the new key that the
+caller reads is refused the same (`labels.retires_kind_row`). The op takes
+no declaration, so, as an ingest op, it stands on an implicit `labels: []`
+when no run of the request recorded a read: a bot that read nothing is not
 refused `derivation_required`, and its text takes the row's label alone. A stored label's
 counters (`labels.count_stored`) name `memory.move`: `loom.write.label_declared_empty` for
 such a move, and `loom.write.token_run_excluded` for a bot's move whose label left out
@@ -1462,7 +1466,12 @@ type, digests and profile, and the rule scans of `namespace.audit` and `namespac
 decide under the scope they load (`request_work.scope_and_withhold`), and their answers
 count only the rows the condition admits. The audit's scan-ceiling check counts every vector
 row of the namespace, as the write's flag does, so under a scope that leaves rows of the
-namespace out it does not run and is named in `skipped` as `label_scoped`.
+namespace out it does not run and is named in `skipped` as `label_scoped`. Several sections
+of `curator.status` read labelled rows by the names and hold nothing on their own: the
+pinned rows that the `primer` and `unpin` sections measure, the queue's counts, the tagged
+and citing rows of `stale` and the rows `opinions` lists, as does the setup checks' read of
+the namespace's documents. The scope and the org decide the store figures once, before the
+first read, whichever sections a call asks for (`curator_status.handle_curator_status`).
 `memory.sweep_expired` and `memory.reindex` read the namespace's own rows by its name alone,
 never its shadow's, under the caller's removal term (`label_scope.removals_and`), and decide
 under that scope too. A row a removal hides from the caller is then no candidate of a sweep,
@@ -3154,13 +3163,25 @@ it, so the write stores only what such a record can carry:
   the held head's type (`_as_held`), a move's included, judged again by its final type and
   tags, and a revision, a `memory.amend` or a restore of one stored in the shadow, a
   `decision.review` correction or accept included, naming none
-  (`labels.refuse_kind_row_in_shadow`); nothing is stored. A copy keeps its source's type
+  (`labels.refuse_kind_row_in_shadow`); nothing is stored. A write of any other row
+  through those ops, a fact sent with no kind's type or `decision` tag included, is
+  refused the same, naming the label's namespaces, when its label stored apart would
+  supersede such a row of the namespace at its key (`labels.retires_kind_row`): that
+  row's record would stay paired with a version no reader is served. A kept row
+  supersedes none. Only a version the caller reads is judged, so the refusal says nothing
+  of one it does not read: such a row, one that carries a removal the caller does not
+  hold, is superseded by the write as any version under the other name is, and its record
+  stays paired with the tombstoned version. A copy keeps its source's type
   and tags, so a copy of such a row (`memory.copy_to`, `memory.cross_promote`,
   a copy rule's run) whose own label names a namespace or a person is refused too, naming
   them (`labels.label_for_copy`). It is judged by the source row the caller is served and
   the label the copy computes, before the destination is read, so the refusal says nothing
   of what the destination holds; a copy rule's run reports the row `refused` with
-  `kind_row_apart` ([copy rules](./copy-rules.md#refusals-and-failures)). A
+  `kind_row_apart` ([copy rules](./copy-rules.md#refusals-and-failures)). A copy by
+  `memory.copy_to` or `memory.cross_promote` of any row whose label stores it apart is
+  refused the same when it would supersede such a row the caller reads at its
+  `target_key` (`labels.KIND_COPY_OVER_TEXT`); a copy rule's run writes over no live row
+  at the key but its own earlier copy (`collision`). A
   `namespace.restore` leaves out each kind's row of its payload whose planned label stores
   it apart, counts it in `skipped_kind_row_apart` (`labels.kind_row_apart`), and restores
   the rest. A correction plan's item and a disclosure write under their row's type and
@@ -3775,6 +3796,29 @@ carry its head's label:
   namespace itself, never of its shadow, so a reader whose scope leaves out none of those
   rows reads every source of the graph, and the graph is withheld from any other reader,
   as below.
+- The code link worker is an exception to the first rule above: it reads a labelled memory's
+  text and sends it to the judge, and what it writes holds to the `resolves_source` rule
+  above, but for a person's kept version (below). It rules a labelled memory by its target's
+  `code_change_policy`, as reads do, since a derived shadow holds no registry row
+  (`code_change.policy_for`, which `code_link_policy.revised_namespaces` and
+  `apply_policies` read). Under `revise` it marks the memory's edited links due and asks the
+  judge whether its changed claims still hold, for the memory's writer and under the
+  shadow's name, which the model endpoint check holds as a restricted scope. A correction is
+  stored as the `suggestion` of the memory's own links, which carry the shadow's name and
+  its memory id. A read serves a link beside a head the caller is served that holds the
+  link's memory id and was linked from the same text, files, repository and user:
+  `memory.get` and `memory.bulk_get` match them that way (`code_state`, through
+  `code_link_reads.current`), and a symbol's lessons match them the same way
+  (`code_plane_reads.lessons_for_symbol`). A person's kept version holds the shared row's
+  memory id, so where the two hold the same text, files, repository and user, a reader of
+  the shared row is also served the kept version's links: a suggestion among them is the
+  model's rewrite of that same text, against code the reader may read. The policy pass
+  judges no id while two live heads hold it (`code_link_policy._policy_heads`, and
+  `_unchanged` before each judgement and before the marks are settled): their links stay due
+  behind the rest, and the head left is judged once every live link of the id is its own
+  (`code_renames.belongs_to`). The pass's counts and errors are the deployment's
+  (`workers.status`, served to a platform admin), its model spend is the org's, as a
+  labelled write's embedding is, and it writes no audit or request ledger row.
 - A worker that writes `loom.memory` rows through a memory op (the profile fold, the
   structured profile) leaves out a row that carries removals, since the op stores none of
   them.
@@ -3959,7 +4003,7 @@ history and within one `max_keys` bound, so a reinstated version carries the lab
 stored with and nothing of the caller's reads. What it reports is a read for its caller,
 an administrator included, of each name whose rows the caller may not read whole
 (`namespace_rollback.leaves_out`): the shadow, and the namespace itself where it carries a
-removal entry the caller does not hold, or the removals could not be read. So it is made
+removal entry the caller does not hold. So it is made
 of those names' keys the caller sees change: those whose head and version as of the
 instant its label scope admits, and those of which it admits one row. A row of the
 namespace that carries such a removal counts as a row of the shadow the caller does not
@@ -4097,6 +4141,29 @@ blacklist or grants change while a batch is written, ends the call with 503
 `ADMISSION_CONTENDED` after the batches before it landed; the rollback sent again plans
 from the new head. In a name the caller reads whole, whose rows it all reads, the call
 writes over the head it reads.
+
+A rollback, a dry run as an applied one, answers 503 `label_state_unavailable`
+(`retry_after_s` 5, and `retryable` true, as nothing ran) before it reads a memory row
+while the caller's scope hides rows the caller may read
+(`namespace_rollback.refuse_short_scope`), as a plan the caller could not apply is not
+computed. Either a failure a read again may clear left the scope short
+(`LabelStateUnavailable`): `removals_unverified` (the removals could not be read, or the
+gate check that holds a lapsed entry could not verify), `shadows_unread` (the shadow's
+label sets, or the grant of a namespace one names, could not be read) or `items_unchecked`
+(a set that carries items was refused unchecked). Or the scope is past a bound, which
+refuses again until the org holds less (`LabelSetsPastBound`): more removals than
+`label_removals_max` (`summary_unread`), which hides every row that carries an entry the
+request does not hold; more label sets in the shadow than one read loads (`capped`,
+`SETS_READ_MAX`), past which no term reads a set the read did not load under the Postgres
+authority, nor one that carries items under ClickHouse; or more sets that carry items, of
+those whose entries the caller holds, than one check takes (`SHADOW_IDS_BOUND_MAX`), or
+more item rows than it loads (`LABEL_ITEM_ROWS_LOADED_MAX`, both `items_past_bound`). Only
+`label_removals_max` is a setting, and the refusal past a bound names it for that bound
+alone. Under such a scope the plan reads a key whose version then is a hidden row as one
+with no version then the caller reads, so it would delete a key that a whole read sets
+back, and a dry run would count it under `remove`. The refusal is decided from the label
+state alone, before any memory row is read: rows the caller does not read move it only by
+the label sets they add to a bound's count.
 
 The keys whose head the caller does not read, those that come into its reads among them,
 are written once the call has answered, by `namespace_rollback.roll_back_apart`: a task of
@@ -5064,8 +5131,10 @@ vouch for a set this process has not loaded; a request with no caller counts eve
 hold's document list and a document target's title take the caller's removal condition,
 and so does a source's `documents_on_hold`; a source's `deferred_deletions` counts every
 document's records and is withheld from such a caller with `hold_counts_withheld: true`. A
-hold op's audit row records its counts only in an org that may hold no labelled row, and
-none for any caller elsewhere ([legal holds](legal-holds.md#counts-and-labels)).
+hold op's audit row records its counts over every document, whoever sent the op, and
+`audit.list` and `erasure.export` serve each count only to a reader the hold's answer would
+serve it to, null with `counts_withheld: true` to any other
+([legal holds](legal-holds.md#counts-and-labels)).
 
 ### The request ledger of labelled rows
 
@@ -5853,14 +5922,18 @@ capture no per-item read attributes that restates a key whose live version is la
 stores the fact and its link in the shadow and its turns in the target. A link of the
 target joins only a turn of the target (`payload._source_passages`,
 `deep_evidence.fetch_raw_evidence`), so a turn stored apart is served only through a fact
-its reader is served, never through a fact of the namespace that links it. The deep pass
-judges a link by the latest row of its key and turn, the one a merge keeps, or by its
-tombstone where a live row and a tombstone share the whole second of `created_at`, before
-it keeps the links of the hits' memories: a turn two memories of one key link in different
-seconds opens for the memory of the later row alone, merged or not. Two live rows of one
-second tie, and until a merge keeps the one written last the turn opens for the memory of
-the row the read meets first (`deep_evidence._links_sql`). The evidence
-support count that `memory.search` weighs in its confidence (`evidence_support` in
+its reader is served, never through a fact of the namespace that links it. The deep pass,
+the source passages and `memory.evidence` judge a link by the latest row of its key and
+turn, the one a merge keeps, or by its tombstone where a live row and a tombstone share
+the whole second of `created_at`, before they keep the links of the memories they read: a
+turn two memories of one key link in different seconds opens for the memory of the later
+row alone, whether or not the caller is served that row, and a link written again in a
+later second than its tombstone opens, merged or not. A link written again in its
+tombstone's second stays closed until a merge keeps the row written last. Two live rows of
+one second tie, and until a merge keeps the one written last the turn opens for the memory
+of the row the read meets first (`named_memories.latest_links_sql`, read by
+`deep_evidence._links_sql`, `payload._source_links_sql` and `evidence_reads._belief_links`).
+The evidence support count that `memory.search` weighs in its confidence (`evidence_support` in
 `calibration_explanation`) reads the same memories and links, in one statement: the live
 links of the memories the hits name, each counted once, and none of another row of a hit's
 key, such as another writer's row, another person's kept version, a labelled row under a

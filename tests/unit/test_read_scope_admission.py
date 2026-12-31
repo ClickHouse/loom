@@ -852,10 +852,10 @@ async def test_source_bodies_read_only_the_links_of_the_scopes_rows(monkeypatch)
         MemorySearchInput(org="o", namespace="n", query="q", user_id="u1", bodies="source"),
     )
     _bound_to_u1(ch)
-    # Both reads of the rows: the one that selects the links and the one that names them.
+    # The one read of the rows, which both selects the links and names them.
     [(links_sql, _)] = ch.calls
-    assert links_sql.count("FROM loom.memory\n") == 2
-    assert links_sql.count("user_id = {scope_uid:String}") == 2
+    assert links_sql.count("FROM loom.memory\n") == 1
+    assert links_sql.count("user_id = {scope_uid:String}") == 1
 
 
 def _peer(mid: str, uid: str, *, pinned: bool = False) -> Any:

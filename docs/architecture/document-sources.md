@@ -1741,7 +1741,16 @@ first that fails: that entry answers `failed` with the `error_code`, `reason` an
 `retry_after_s` a `put` of it would have been refused with
 (`SOURCE_ADDRESS_TAKEN`, `CHECKS_REQUIRED`, `VALIDATION_FAILED` with the reason
 `secret_refused`, and so on), and every later entry answers `not_attempted` and is not
-written. The failed entry's `category` and `retryable` are the class the HTTP body of a
+written. In a turn whose claim listed `batch_past_refusals` among its `features`, the
+call goes on past an entry refused for its own document with no wait
+(`VALIDATION_FAILED`, `SOURCE_ADDRESS_TAKEN` or `CHECKS_REQUIRED`) by its plan, the
+screen, its address, its label or a thread's own write: that entry answers its `failed`
+code, nothing of it is written, it takes none of the source's room, and every other
+entry is decided and written as in a call without it. A refusal of the bulk write's own
+checks, such as one a required suite holds, still ends the call. The claim records the
+word for its own turn in the sync state, and the source's next claim drops the record,
+so a turn whose worker does not list the word gets the answer that stops. The failed
+entry's `category` and `retryable` are the class the HTTP body of a
 `put_batch` call refused with that error carries
 ([the error envelope](../reference/errors.md#the-error-envelope-over-http)), except that
 a dependency that cannot answer now is `dependency` and retryable whatever its code, and
@@ -1755,65 +1764,65 @@ whose list the call accepts makes the mirror, as a `put` of it would; a batch wi
 such entry, or one that ends before it, makes none.
 
 The call decides the whole batch before it writes, up to its first thread: one keyed
-read of the copies at the entries' addresses, the exclusion list and the card's
-tags once, each entry's access list, a text's payload before its fields and a document
-type's bytes after them, a document type extracted once no other writer holds its
-address and the source's cap admits its copy, or may once the keep-out read retires a
-copy of the batch (a `put` of the original checks both before its extraction), one read
-of the person erasures' keep-out entries, one screen of every text, and then, entry by
-entry, the address another writer holds, the source's cap (each new copy of the call
-counted, the turn's access probe never, as for `put`), the `unchanged` rule and the
-entry's label. Each run of entries after a thread takes its own keep-out read and
-screen. A copy a person erasure's keep-out holds is retired when the keep-out entries
-are read, as a `put` retires it before its screen, and stays retired when an earlier
-entry then ends the batch: its entry answers `not_attempted`, and `unchanged` when the
-worker sends it again. The call holds its texts until its write, and inflating a text
-costs it the same whether or not it is written, so the texts of its entries, inflated or
-extracted, an entry's answered without a write (such as `unchanged` or `too_large`)
-included, hold at most 32,000,000 bytes: the entry past that answers `failed` with
-`BATCH_SPLIT`, and the worker sends it and the rest in smaller batches. The entries left
-are written on the bulk write path: one embedding pass, one chunks insert and one
-documents commit under the turn's proof, as `put` writes its copy. A failure of that
-write as a whole (the turn ended, a store, the provider) writes none of them and ends the
-batch at its first. When the provider refuses a window of several entries as too long
-without naming it, the first answers `failed` with `BATCH_SPLIT`, and the worker sends
-them again in smaller batches. When the model gateway refuses the embedding call, nothing
-is written and each entry to write answers `over_budget`, as its `put` would, up to an
-entry the write's own checks refused, such as one a required suite holds, which answers
-its own `failed` code and ends the batch. An embedding call not sent for its endpoint
-writes nothing and ends the batch at its first entry to write, which answers `failed`
-with `MODEL_ENDPOINT_INSECURE`. A dependency that cannot answer now, the extractor, the
-embedding provider or a store, answers its code, such as `EXTRACTOR_UNAVAILABLE` or
-`PROVIDER_UNAVAILABLE`, with the wait it asked for in `retry_after_s`, or 30 seconds. A
-claim that does not hold before any entry is answered refuses the call (409
-`CLAIM_LOST`); after that it is the `failed` code of the entry it stopped at. The worker
-sends each call with an [idempotency key](../reference/http-api.md#idempotency) that
-names one batch of one turn, so a batch sent again answers what the first answered and
-writes nothing. One audit row records each bulk write of the call: the source, the
-number of copies stored, the writer rule, and by the hash of its address the label of
-each of the first 200 copies whose label is not computed from the writer's reads alone.
-An issue thread's copy is labelled, counted and audited under `put_batch` too, in a row
-of its own that holds what its `put`'s row would: the source, its address by its hash
-and its label.
+read of the copies at the entries' addresses, the exclusion list and the card's tags
+once, each entry's access list, a text's payload before its fields and a document type's
+bytes after them, a document type extracted once no other writer holds its address and
+the source's cap admits its copy, or may once the keep-out read retires a copy of the
+batch (a `put` of the original checks both before its extraction), one read of the
+person erasures' keep-out entries, one screen of every text, and then, entry by entry,
+the address another writer holds, the source's cap (each new copy of the call that its
+label admits counted, the turn's access probe never, as for `put`), the `unchanged` rule
+and the entry's label. Each run of entries after a thread takes its own keep-out read
+and screen. A copy a person erasure's keep-out holds is retired when the keep-out
+entries are read, as a `put` retires it before its screen, and stays retired when an
+earlier entry then ends the batch: its entry answers `not_attempted`, and `unchanged`
+when the worker sends it again. The call holds its texts until its write, and inflating
+a text costs it the same whether or not it is written, so the texts of its entries,
+inflated or extracted, an entry's answered without a write (such as `unchanged` or
+`too_large`) included, hold at most 32,000,000 bytes: the entry past that answers
+`failed` with `BATCH_SPLIT`, and the worker sends it and the rest in smaller batches.
+The entries left are written on the bulk write path: one embedding pass, one chunks
+insert and one documents commit under the turn's proof, as `put` writes its copy. A
+failure of that write as a whole (the turn ended, a store, the provider) writes none of
+them and ends the batch at its first. When the provider refuses a window of several
+entries as too long without naming it, the first answers `failed` with `BATCH_SPLIT`,
+and the worker sends them again in smaller batches. When the model gateway refuses the
+embedding call, nothing is written and each entry to write answers `over_budget`, as its
+`put` would, up to an entry the write's own checks refused, such as one a required suite
+holds, which answers its own `failed` code and ends the batch. An embedding call not
+sent for its endpoint writes nothing and ends the batch at its first entry to write,
+which answers `failed` with `MODEL_ENDPOINT_INSECURE`. A dependency that cannot answer
+now, the extractor, the embedding provider or a store, answers its code, such as
+`EXTRACTOR_UNAVAILABLE` or `PROVIDER_UNAVAILABLE`, with the wait it asked for in
+`retry_after_s`, or 30 seconds. A claim that does not hold before any entry is answered
+refuses the call (409 `CLAIM_LOST`); after that it is the `failed` code of the entry it
+stopped at. The worker sends each call with an [idempotency
+key](../reference/http-api.md#idempotency) that names one batch of one turn, so a batch
+sent again answers what the first answered and writes nothing. One audit row records
+each bulk write of the call: the source, the number of copies stored, the writer rule,
+and by the hash of its address the label of each of the first 200 copies whose label is
+not computed from the writer's reads alone. An issue thread's copy is labelled, counted
+and audited under `put_batch` too, in a row of its own that holds what its `put`'s row
+would: the source, its address by its hash and its label.
 
 **How the worker batches.** The sync engine of the source worker, run as the
 `loom-source-sync` service and beside an account host (`host.run_once`), queues a turn's
 uploads while the claim answer lists `put_batch` and sends them before each commit, so a
 checkpoint never passes an upload that was not answered: up to `batch_entries` uploads
-(500), 20 threads and 16 MiB a call, half the default request cap, or the host
-channel's cap, and a document id that is already queued sends the queue first. The queue
-is also sent with the turn's first upload to an id with no copy and with its first past
-the claim's `remaining_documents`, so `over_budget` at the claim and `over_cap` stop the
+(500), 20 threads and 16 MiB a call, half the default request cap, or the host channel's
+cap, and a document id that is already queued sends the queue first. The queue is also
+sent with the turn's first upload to an id with no copy and with its first past the
+claim's `remaining_documents`, so `over_budget` at the claim and `over_cap` stop the
 fetches of such documents as early as when each went by `put`; an embedding refusal that
 starts partway through a turn can still cost up to a batch of fetches more. When the
-queued uploads reach the turn's upload bound, the queue is sent and the bound read again,
-so a mirrored refresh spends none of it, as by `put`. A turn that sends batches stops
-listing and fetching sooner than a turn of puts, by the 180 s a batch may take or by
-half its reading time when that is less, the time the batch its deadline cuts has to
-answer before the last commit's 30 s: a claim of 390 s or more keeps the whole 180 s,
-so an answer at its first try lands before them, and a shorter one half its reading
-time, which a slower answer can outlast. The absence check after a completed listing
-reads until those 30 s. A reader failure that ends the turn sends the queue too, except
+queued uploads reach the turn's upload bound, the queue is sent and the bound read
+again, so a mirrored refresh spends none of it, as by `put`. A turn that sends batches
+stops listing and fetching sooner than a turn of puts, by the 180 s a batch may take or
+by half its reading time when that is less, the time the batch its deadline cuts has to
+answer before the last commit's 30 s: a claim of 390 s or more keeps the whole 180 s, so
+an answer at its first try lands before them, and a shorter one half its reading time,
+which a slower answer can outlast. The absence check after a completed listing reads
+until those 30 s. A reader failure that ends the turn sends the queue too, except
 `reconnect_required` and `access_revoked`, whose last commit retires every copy of the
 source. A call's key is the first 32 hex digits of the claim's SHA-256 and the call's
 number in the turn, so a key names no claim. The service waits 180 s for a batch's
@@ -1822,11 +1831,23 @@ key, and one answered `IDEMPOTENT_IN_PROGRESS` while its first copy still runs a
 again at doubling waits for 180 s in all. A call refused whole with 413 or 422, or an
 entry answered `BATCH_SPLIT`, is sent again in halves until the entry at fault goes
 alone and is counted as its `put` would be. An entry answered `failed` with a code that
-names its own document is counted `failed` and the rest go in the next call; one with
-`retry_after_s` is waited for once, and a second such wait, or one that would end after
-the turn stops reading, ends the turn as a rate limit does. A 404 for the op sends the
-queue, and the rest of the turn, by `put`, none past the turn's deadline. A batch of up
-to 500 uploads spends one token of the `source.worker.write` bucket, as one `put` does.
+names its own document is counted `failed`, as its `put` would be. Every claim lists
+`batch_past_refusals`, so a server that reads the word answers the rest of the call past
+such an entry, and one send of the queue costs one call however many it refuses before
+the bulk write's checks. A call that ends there (at an earlier build, or at the bulk
+write's checks) has the rest sent in the next call, whole after the first such stop in
+one send of the queue. After a later one the next call takes half of what its call left,
+and each call answered whole lets the next take twice as many: Loom decides every entry
+of a call before it answers the first that fails, so a run of n such entries, as when a
+label the source's copy cannot carry refuses each, costs it a few times n decisions in
+up to about 2n calls, and not n(n+1)/2 decisions in n calls. One with `retry_after_s` is
+waited for once, and a second such wait, or one that would end after the turn stops
+reading, ends the turn as a rate limit does. No call of a send but its first starts
+after the turn stops reading, and no call at all once a call of the turn answered after
+that: the time kept for one call is spent. The page is not committed, and the next turn
+reads what was not sent. A 404 for the op sends the queue, and the rest of the turn, by
+`put`, none past the turn's deadline. A batch of up to 500 uploads spends one token of
+the `source.worker.write` bucket, as one `put` does.
 
 **Throughput.** The default `source.worker.write` bucket admits a namespace 0.5 calls a
 second after a burst of 40, 1,800 calls an hour. 100,000 documents in `put_batch` calls
