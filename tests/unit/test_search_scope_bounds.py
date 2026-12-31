@@ -2203,6 +2203,41 @@ async def test_a_refusal_under_a_scope_that_leaves_rows_out_names_no_count(
     assert "1,000" in message and "1,001" not in message and "1,500" not in message
 
 
+def _unloadable(failure: str) -> Exception:
+    """What a scope load raises when the org's label state, or a grant, cannot be read."""
+    from server.auth.namespace_labels import LabelStateUnavailable
+    from server.core.errors import BackendUnavailableError
+
+    if failure == "label_state":
+        return LabelStateUnavailable()
+    return BackendUnavailableError("grants could not be read; retry shortly", operation="grant_map")
+
+
+@pytest.mark.parametrize("name", ["memory.search", "memory.search_trace"])
+@pytest.mark.parametrize("failure", ["label_state", "grants"])
+async def test_a_refusal_whose_scope_cannot_be_loaded_is_the_same_422_with_no_count(
+    ceiling: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, name: str, failure: str
+) -> None:
+    """A scope that cannot be read may leave rows out: the count is withheld, and the
+    answer stays the refusal no resend changes, never a retryable 503."""
+    from server.core import label_scope
+
+    async def unread(org: str, targets: tuple[str, ...] | None) -> Any:
+        raise _unloadable(failure)
+
+    monkeypatch.setattr(label_scope, "_loader", unread)
+    served_alone = await _refused(ceiling, name, 1001)
+    beside_hidden = await _refused(ceiling, name, 1500)
+    assert served_alone == beside_hidden
+    message, detail = served_alone
+    assert detail == {
+        "code": "SCOPE_TOO_LARGE",
+        "message": message,
+        "field": "read_scope",
+        "ceiling": 1000,
+    }
+
+
 @pytest.mark.parametrize("name", ["memory.search", "memory.search_trace"])
 @pytest.mark.parametrize("whole", sorted(_WHOLE))
 async def test_a_refusal_of_a_caller_who_reads_the_namespace_whole_names_its_count(

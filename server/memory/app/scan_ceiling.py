@@ -42,7 +42,7 @@ from server.auth.context import org_quota_key
 from server.core import label_scope, tenant_pool
 from server.core.background import detached_task
 from server.core.ch import set_query_tag, set_quota_key
-from server.core.errors import ScopeTooLargeError
+from server.core.errors import BackendUnavailableError, ScopeTooLargeError
 from server.core.ttl_cache import TtlCache
 from server.memory.store import embeddings
 from server.observability import degradations
@@ -170,12 +170,16 @@ async def refuse_search(org: str, namespace: str) -> None:
     the caller included, so the refusal names it (`vector_rows`) only to a caller whose
     label scope leaves out no row of the namespace itself, decided by the scope alone; the
     message and the ceiling are the same for every caller. The scope loads only for a
-    refusal, and a load that fails fails the request."""
+    refusal. One that cannot be loaded (the label state or a grant unread) may leave rows
+    out, so the count is withheld and the refusal stays the 422 no resend changes."""
     past = _past_search_ceiling(org, namespace)
     if past is None:
         return
     rows, ceiling = past
-    whole = not (await label_scope.scope(org, [namespace])).leaves_out(namespace)
+    try:
+        whole = not (await label_scope.scope(org, [namespace])).leaves_out(namespace)
+    except BackendUnavailableError:  # `LabelStateUnavailable` and an unread grant
+        whole = False
     raise ScopeTooLargeError(
         f"The namespace holds more than {ceiling:,} vector rows, too many to search whole. "
         "Narrow the search with read_scope (own_user with user_id, own_session with "
