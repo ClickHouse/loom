@@ -5651,7 +5651,12 @@ tombstoned one included.
   hidden head takes. The target's read counts, and takes its head at an address whatever
   label columns it carries, so `served_document`, `served_heads` and `served_documents`
   hold the request's store figures back by the scope and the org
-  ([reading labelled rows](#reading-labelled-rows)).
+  ([reading labelled rows](#reading-labelled-rows)). Under the Postgres authority it
+  counts its read of heads and its first statement alone: every statement past them,
+  which confirms a head owed, unbacked or headless, runs uncounted in a request whatever
+  the head is (`documents._confirm`, and the read again of `document_heads`), so a
+  target's head the caller is not served adds no counted statement either
+  ([storage authority](storage-authority.md#knowledge-documents)).
   A worker pass reads for no caller, and counts its reads of a shadow
   where it counts its work. `knowledge.upsert` unions the label of the document its
   caller is served, read before the address's claim since the label decides where the
@@ -5770,12 +5775,11 @@ tombstoned one included.
   a draft's memory citation or memory.get_by_id a correction plan's target, and a reply
   that notes no row of its own, as the structured check and `memory.proposals`, still
   records every set its label scopes admit. A head the request is not served there answers
-  as an address that holds nothing and costs, as in `knowledge.get`, the statements such an
-  address costs under the ClickHouse authority, and under the Postgres authority the
-  confirm and purge reads sent for a head in its state. A document write's prior and
-  compare read the head under the name the write lands in, under the claim: that head also
-  carries the document's sticky columns, original, marks and reusable chunks, which a write
-  under the other name does not inherit. A head there the caller is not served is written
+  as an address that holds nothing and counts, as in `knowledge.get`, the statements such
+  an address counts. A document write's prior and compare read the head under the name
+  the write lands in, under the claim: that head also carries the document's sticky
+  columns, original, marks and reusable chunks, which a write under the other name does
+  not inherit. A head there the caller is not served is written
   over as none: the write settles, is judged, inherits and answers as over no document.
   Under the claim, a head it read that names a person is read whole again as private work
   (`source_claims.heads_under_claim`), and the head is removed unserved before the row is
@@ -5920,8 +5924,7 @@ tombstoned one included.
   read the record as none and key every section anew. The count of the chunks the write
   supersedes is read as at any address and answered as none. So, for a write that stores
   its row, the statements the request counts are those of a write at an address that
-  holds nothing, but for the confirm reads the Postgres authority sends for a head in its
-  state. In an org that may hold a labelled row, the `Server-Timing` of every
+  holds nothing. In an org that may hold a labelled row, the `Server-Timing` of every
   `knowledge.add`, `knowledge.upsert` and `knowledge.bulk_add` carries no store part,
   decided by the org alone (`request_work.withhold_store_parts_in`): the bytes their
   reads read follow the documents at the address, read before any refusal. Their ledger

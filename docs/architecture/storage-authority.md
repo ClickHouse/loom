@@ -3733,6 +3733,16 @@ reads. A head that is matched, gone or at another version is read in the text re
 sequential statement of `loom.documents`, which is then sent for it even where the read
 found no other source to confirm.
 
+Inside a request every statement such a read sends past its read of heads and its first
+ClickHouse statement (the records and their Postgres reads, the sequential statement,
+the text of a head newer than ClickHouse's row) runs as private work
+(`documents._confirm`, `ch.uncounted_in_request`), and so does the sequential statement
+of a read of heads alone (`document_heads`): in no `ch` or `pg` part of `Server-Timing`,
+the request's ledger row or its write trace, with the op alone in `log_comment`. The
+read takes a head under every label and its caller judges it after, so a request counts
+the same statements over a head its caller is not served as over an address that holds
+nothing ([labels](labels.md#one-current-version-per-key)). A worker pass counts them.
+
 A source with no head that a lagging replica shows absent is not read again and
 answers `missing`, even when it has an earlier live row, and so does one it shows
 deleted to a read of heads alone or to a read that need not see the caller's own write:
