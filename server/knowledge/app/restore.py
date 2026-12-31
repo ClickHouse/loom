@@ -229,6 +229,7 @@ async def _served_row(
     removal entry its caller does not hold, or, while the removals are unread, any entry
     whose holder it does not hold, answers as an empty address does: no answer takes its
     doc_id or revision from it, and it is never restored."""
+    # not served: a restore writes rows back; it serves no text
     doc = await documents_repo.get_one(org, ns, uri, include_superseded=True, own_write=True)
     return doc if doc is None or label_scope.admits(doc, scope) else None
 
