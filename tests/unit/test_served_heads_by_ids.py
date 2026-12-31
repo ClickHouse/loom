@@ -191,7 +191,10 @@ async def test_postgres_serves_a_pair_stored_in_the_shadow(monkeypatch: pytest.M
             {c: v for c, v in _pg_head(r).items() if re.search(rf"\b{c}\b", selected)} for r in kept
         ]
 
-    async def heads_by_ids(org: str, namespace: str, ids: list[str]) -> dict[str, Any]:
+    async def heads_by_ids(
+        org: str, namespace: str, ids: list[str], *, shared: bool = False
+    ) -> dict[str, Any]:
+        # No head here is a person's kept version, so `shared` leaves none out.
         return {r[0]: _whole(r).model_dump() for r in stored if r[1] == namespace and r[0] in ids}
 
     monkeypatch.setattr(pg, "enabled", lambda: True)

@@ -1573,16 +1573,19 @@ def namespaces_sql(
     for an org-wide read every name but the reserved ones. It holds a label column only
     where a removal lapsed for the request, a shadow is readable, or the removals were not
     read. Applied where version resolution has already happened (a `FINAL` WHERE, the
-    outer level of an `argMax` read), never before it. `shadows_only`: the targets'
-    readable shadows alone, for a read beside one of the targets themselves (`0` when
-    none is readable, `reads_shadows`). A write that revises or deletes rows of `table`
-    passes its writer as `own_actor`: each target's shadow rows that writer wrote are let
-    in too (`OWN_ACTOR_COLUMNS`). `per_item` says which rows whose label carries items are
-    let in (`per_item_scope.Rows`). On such a table, and on a table of a memory row's search
-    documents (`OWN_ACTOR_KEYS`), a row of a set the scope reads on the reader's own rows
-    alone (`LabelScope.own_only`), or under `own` of a set that carries items, is let in
-    when the request wrote it, or wrote that memory row (`_own_sql`). A scope that reads
-    the shadows alone (`LabelScope.shadows_only`) renders as `shadows_only` does."""
+    outer level of an `argMax` read), never before it to decide what is served. A find of
+    keys ahead of a heads read may take it as a pre-filter (`reads._rows_by_ids`): it
+    keeps every key with a version the condition admits, and the heads read judges each
+    head again. `shadows_only`: the targets' readable shadows alone, for a read beside one
+    of the targets themselves (`0` when none is readable, `reads_shadows`). A write that
+    revises or deletes rows of `table` passes its writer as `own_actor`: each target's
+    shadow rows that writer wrote are let in too (`OWN_ACTOR_COLUMNS`). `per_item` says
+    which rows whose label carries items are let in (`per_item_scope.Rows`). On such a
+    table, and on a table of a memory row's search documents (`OWN_ACTOR_KEYS`), a row of
+    a set the scope reads on the reader's own rows alone (`LabelScope.own_only`), or under
+    `own` of a set that carries items, is let in when the request wrote it, or wrote that
+    memory row (`_own_sql`). A scope that reads the shadows alone
+    (`LabelScope.shadows_only`) renders as `shadows_only` does."""
     col, a = _column(column, alias)
     render = _render(scope, per_item, own_actor, table)
     shadows_only = shadows_only or scope.shadows_only

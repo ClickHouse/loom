@@ -4,17 +4,19 @@ frontend/src/views/assistant/cards/WorklistBody.tsx are the server's kinds. A ki
 section shows by its words and its rows open nothing. The dashboard page names the
 card's first section by the heading of the first kind, and the namespaces page's row of
 the op names that kind in words. The count up to which the card takes a suggestions list
-that ends short of its limit as whole, and the page's number for it, are the scan of the
-suggestions' list read (`server.memory.domain.link_suggestions.LIST_SCAN`). Read as text,
-a regex over the TypeScript files; the sections of the Review queue's Other tab are held
-to the page in frontend/src/views/admin/ReviewQueue.test.tsx, which reads the tab's kinds
-as values."""
+that ends short of its limit as whole, and each page's number for it, are the scan of the
+suggestions' list read (`server.memory.domain.link_suggestions.LIST_SCAN`). The dashboard
+page's number for the rows List all reads is the largest `limit` the op takes. Read as
+text, a regex over the TypeScript files; the sections of the Review queue's Other tab are
+held to the page in frontend/src/views/admin/ReviewQueue.test.tsx, which reads the tab's
+kinds as values."""
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
 
+from server.identity.api.models_worklist import NamespaceWorklistInput
 from server.memory.domain.link_suggestions import LIST_SCAN
 from server.memory.domain.worklist import KINDS
 from tests.unit._page_lists import record_keys
@@ -48,6 +50,15 @@ def _flat(text: str) -> str:
     return re.sub(r"\s+", " ", text)
 
 
+def _largest_limit() -> int:
+    """The most rows of one kind a `namespace.worklist` call lists: the upper bound of its
+    `limit`."""
+    held = NamespaceWorklistInput.model_fields["limit"].metadata
+    bounds = [m.le for m in held if hasattr(m, "le")]
+    assert len(bounds) == 1, f"NamespaceWorklistInput.limit has {len(bounds)} upper bounds"
+    return int(bounds[0])
+
+
 def test_the_card_has_a_section_for_every_kind_the_server_declares() -> None:
     """Fails when `KINDS` gains a kind the card has no section for: the card would head
     it by its words, and its rows would open nothing."""
@@ -74,11 +85,12 @@ def test_the_pages_name_the_first_kind_of_the_fixed_order() -> None:
     assert f"by kind in a fixed order that starts with the {words}" in NAMESPACES
 
 
-def test_the_card_and_its_page_hold_the_scan_of_the_suggestions_list_read() -> None:
+def test_the_card_and_its_pages_hold_the_scan_of_the_suggestions_list_read() -> None:
     """Fails when `LIST_SCAN` changes and the card still takes a suggestions list that ends
-    short of its limit as every row a read shows the caller up to the old count, or the
-    dashboard page still gives the old count: past the scan a suggestion the caller may be
-    shown can wait unlisted, which the card's cut line says and its count line does not."""
+    short of its limit as every row a read shows the caller up to the old count, or a page
+    still gives the old count: past the scan a suggestion the caller may be shown can wait
+    unlisted, which the card's cut line and its line on the newest suggestions say and its
+    count line does not. Each needle runs through the delimiter after the number."""
     m = re.search(r"^const SUGGESTIONS_SCAN = (\d+);$", CARD_TSX, re.M)
     assert m, (
         f"{_CARD} has no line `const SUGGESTIONS_SCAN = <digits>;`, the one form this case "
@@ -87,4 +99,19 @@ def test_the_card_and_its_page_hold_the_scan_of_the_suggestions_list_read() -> N
     assert int(m[1]) == LIST_SCAN
     page = _flat(PAGE)
     assert f"under a count of at most {LIST_SCAN}, the pending suggestions one list read" in page
-    assert f"fewer than 100 of a count of at most {LIST_SCAN}, or none of a larger one" in page
+    assert f"of a count of at most {LIST_SCAN}, the line on what the count includes" in page
+    assert f'the line is "The newest {LIST_SCAN} suggestions name memories' in page
+    # The op's page: which suggestions the kind's entries are taken from.
+    assert f"among the newest {LIST_SCAN} pending suggestions" in _flat(NAMESPACES)
+
+
+def test_the_page_holds_the_most_rows_list_all_reads() -> None:
+    """Fails when the op's largest `limit` changes and the dashboard page still gives the
+    old one for the rows **List all** reads: where it states the limit, where it says what
+    stands under a list short of it, and in its example of a kind cut at it."""
+    limit = _largest_limit()
+    page = _flat(PAGE)
+    assert f"which reads that kind again, up to the {limit} rows the operation serves" in page
+    assert f'more than those reads "Showing the first {limit} of ' in page
+    assert f"listed it with **List all** short of its {limit} rows" in page
+    assert f"where **List all** lists fewer than {limit} of a count" in page

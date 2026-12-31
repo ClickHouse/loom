@@ -668,7 +668,9 @@ def test_the_journal_files() -> None:
         "532_org_delete_schedule.sql",
         "533_import_chunks_apart_gate.sql",
         "534_decision_narrowing_keys_gate.sql",
-        "536_derived_facts_content_sha256.sql",
+        "535_decision_review_version.sql",
+        "536_org_embedding_endpoints.sql",
+        "537_derived_facts_content_sha256.sql",
     ]
 
 

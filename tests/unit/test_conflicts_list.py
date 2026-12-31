@@ -7,6 +7,7 @@ value, its people and its check flags."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime
 from types import SimpleNamespace
@@ -27,9 +28,10 @@ from tests.unit.test_decision_trust import records as records  # the fixture
 
 
 def _located(version: int, value: str | None, sensitivity: str = "") -> dict[str, Any]:
-    """One row as the store returns it: `value` None for a high row and for a row its
-    fetch did not return."""
+    """One row as the store returns it, stored in the namespace `n`: `value` None for a
+    high row and for a row its fetch did not return."""
     return {
+        "namespace": "n",
         "memory_id": f"m{version}",
         "memory_key": f"decision/{version}",
         "memory_type": "fact",
@@ -198,6 +200,7 @@ async def test_conflicts_list_projects_persisted_capture_origin(
     async def list_conflicted(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
         return [
             {
+                "namespace": "n",
                 "memory_id": "m1",
                 "memory_key": "decision",
                 "memory_type": "fact",
@@ -609,3 +612,42 @@ def test_a_decision_under_an_empty_key_keeps_its_people_fenced_in_a_lean_reply(
     note, _, text = result["content"][0]["text"].partition("\n")
     assert note == prompt_fence.UNTRUSTED_NOTE
     assert json.loads(text) == result["structuredContent"]
+
+
+@pytest.mark.asyncio
+async def test_a_page_listing_one_id_under_both_names_reads_each_within_one_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person's kept version shares its id with the shared row beside it, so the page
+    reads each name's rows in a call of its own: the calls run side by side, each bounded
+    by the one deadline the page starts. Fails when they run one after the other, where
+    the first spends the second's budget."""
+    from tests.unit.clock_fake import ManualClock
+
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(conflicts_ops.time, "monotonic", clock.monotonic)
+    events: list[tuple[str, tuple[str, ...], float | None]] = []
+
+    async def apply_page_trust(org, pairs, *, want=None, timeout_s=None):
+        names = tuple(sorted({str(listed["namespace"]) for _row, listed in pairs}))
+        events.append(("start", names, timeout_s))
+        await asyncio.sleep(0)
+        clock.advance(0.03)
+        events.append(("end", names, None))
+
+    monkeypatch.setattr(conflicts_ops, "apply_page_trust", apply_page_trust)
+    shared = {"namespace": "n", "memory_id": "m1"}
+    kept = {"namespace": "n~derived", "memory_id": "m1"}
+    other = {"namespace": "n", "memory_id": "m2"}
+    pairs: list[Any] = [(object(), shared), (object(), kept), (object(), other)]
+    await conflicts_ops._page_trust("o", pairs, None)
+    budget = pytest.approx(conflicts_ops._TRUST_BUDGET_S)
+    assert events == [
+        ("start", ("n",), budget),
+        ("start", ("n~derived",), budget),
+        ("end", ("n",), None),
+        ("end", ("n~derived",), None),
+    ]
+    events.clear()
+    await conflicts_ops._page_trust("o", [(object(), shared), (object(), other)], None)
+    assert events == [("start", ("n",), budget), ("end", ("n",), None)]

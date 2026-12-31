@@ -1495,3 +1495,49 @@ async def test_the_notes_of_the_upstream_read_reach_the_answer(
     with degradations.scoped() as noted:
         await output._current_hits(_window_ctx(), [_hit("decisions/db", 0.05)], None)
     assert noted == ["memory.search: upstream_unavailable (TimeoutError)"]
+
+
+async def test_a_successor_stored_in_a_shadow_the_request_reads_is_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A labelled write stored the row that superseded a departed upstream row in the
+    namespace's derived shadow. Fails when the successor is read by id in the namespace
+    alone: the note names no successor for a row the request reads. Under a set the
+    request does not read, none is named."""
+    from server.core import label_scope, naming
+    from server.memory.store import reads
+
+    def row(mid: str, namespace: str, **over: Any) -> MemoryRow:
+        return MemoryRow(
+            memory_id=mid, org="o", namespace=namespace, agent="a", user_id="-",
+            session_id="-", memory_key=f"decisions/{mid}", memory_type="decision",
+            value="pick a store => ClickHouse", confidence=1.0, version=1, pinned=False,
+            created_at=T0, expires_at=None, actor="human:ana@acme.com", **over,
+        )  # fmt: skip
+
+    shadow = naming.shadow_of(NS)
+    held = [
+        row("11111111-1111-4111-8111-111111111111", NS, status="superseded",
+            superseded_by="22222222-2222-4222-8222-222222222222"),
+        row("22222222-2222-4222-8222-222222222222", shadow, label_set_id=7),
+    ]  # fmt: skip
+    departed, successor = (r.memory_id for r in held)
+
+    async def stored(org: str, ids: Any, names: str, params: Any, **_: Any) -> list[MemoryRow]:
+        return [r for r in held if r.memory_id in ids and r.namespace in params["lk_n"]]
+
+    def reading(*sets: int) -> None:
+        async def load(org: str, targets: Any) -> label_scope.LabelScope:
+            return label_scope.LabelScope(targets=targets, shadows={shadow: sets})
+
+        monkeypatch.setattr(label_scope, "_loader", load)
+
+    monkeypatch.setattr(reads, "_clickhouse_rows_by_ids", stored)
+    now = datetime.now(UTC)
+    reading(7)
+    found = await upstream.successor_chains("o", NS, [departed], scope=WHOLE_NAMESPACE, now=now)
+    named, actor = found[departed]
+    assert (named is not None and named.memory_id, actor) == (successor, "human:ana@acme.com")
+    reading(8)
+    found = await upstream.successor_chains("o", NS, [departed], scope=WHOLE_NAMESPACE, now=now)
+    assert found[departed] == (None, "human:ana@acme.com")
