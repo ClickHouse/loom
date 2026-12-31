@@ -23,6 +23,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 import server.auth.authz as authz
 from server.auth import fail_closed, reach
 from server.auth.authz import Role, check_authorized
+from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import instances, leases, request_work, rmt_carry
 from server.core.ch import sequential_reads_active
@@ -46,9 +47,12 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceCheckInput,
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
+    KnowledgeSourceListOutput,
     KnowledgeSourceParseLinksInput,
     KnowledgeSourceProbe,
     KnowledgeSourceRemoveInput,
+    KnowledgeSourceRevocation,
+    KnowledgeSourceRevoked,
     KnowledgeSourceRotateInput,
     KnowledgeSourceSyncNowInput,
     KnowledgeSourceUpdateInput,
@@ -69,6 +73,7 @@ from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clock_fake import ManualClock
 from tests.unit.conftest import AuditRetirements
+from tests.unit.nesting_transports import IDENT, probe, wire
 from tests.unit.schema_ddl import column_names
 from tests.unit.single_user import serve
 
@@ -522,40 +527,52 @@ def _purged_source(fake: _Store) -> KnowledgeSource:
     return src
 
 
-def test_list_and_inspect_show_a_revocation_purge_its_holds_to_an_admin_alone(
-    fake: _Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a source's revocation purge is left out of its sync block, when its
-    deferring holds are shown to a caller who is not an admin of the namespace, or when
-    a mirrored source's counts are shown to anyone but such an admin."""
-    src = _purged_source(fake)
+# What a revocation block answers of a done purge: its state and times, then its counts
+# and holds as a caller with no principal reads them, and as every other caller does: the
+# counts left out and no holds.
+_PURGE_TIMES = {
+    "state": "done",
+    "learned_at": "2026-04-01T09:00:00+00:00",
+    "due_by": "2026-04-01T10:00:00+00:00",
+    "done_at": "2026-04-01T09:40:00+00:00",
+}
+_PURGE_COUNTED = {"removed": 14, "purged": 12, "deferred": 2, "hold_ids": ["H-3"]}
+_PURGE_WITHHELD = {"hold_ids": None}
+
+
+def _revocation_blocks(src: KnowledgeSource, auth: AuthInfo | None) -> list[dict[str, Any]]:
+    """The revocation block of `src` as list and inspect answer it to `auth`."""
     listed = KnowledgeSourceListInput(org=ORG, namespace=NS)
     inspected = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=src.name)
-    for admin in (True, False):
-        monkeypatch.setattr(app._WorkerViewer, "admin", AsyncMock(return_value=admin))
+    set_current_auth(auth)
+    try:
         entry = asyncio.run(app.handle_knowledge_source_list(listed)).sources[0]
         shown = asyncio.run(app.handle_knowledge_source_inspect(inspected))
-        for sync in (entry.sync, shown.sync):
-            assert sync.revocation is not None
-            got = sync.revocation.model_dump()
-            assert got == {
-                "state": "done",
-                "learned_at": "2026-04-01T09:00:00+00:00",
-                "due_by": "2026-04-01T10:00:00+00:00",
-                "done_at": "2026-04-01T09:40:00+00:00",
-                "removed": 14,
-                "purged": 12,
-                "deferred": 2,
-                "hold_ids": ["H-3"] if admin else None,
-            }
-    fake.rows[(ORG, NS, src.name)] = dataclasses.replace(src, access=domain.MIRRORED_ACCESS)
-    for admin, counts in ((False, (0, 0, 0)), (True, (14, 12, 2))):
+    finally:
+        set_current_auth(None)
+    blocks = [entry.sync.revocation, shown.sync.revocation]
+    assert None not in blocks
+    return [b.model_dump() for b in blocks if b is not None]
+
+
+@pytest.mark.parametrize("access", ["shared", domain.MIRRORED_ACCESS])
+def test_list_and_inspect_give_a_revocation_purge_s_counts_to_a_caller_with_no_principal_alone(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, access: str
+) -> None:
+    """Fails when a source's revocation purge is left out of its sync block, or when its
+    counts or deferring holds are shown to a caller with a principal, a namespace admin
+    included, whatever the source's access: they count the source's copies at every home,
+    its namespace's mirror among them, as its receipt in the audit log does, which such a
+    caller reads without them. With auth off they are shown."""
+    src = _purged_source(fake)
+    if access != "shared":
+        src = fake.rows[(ORG, NS, src.name)] = dataclasses.replace(src, access=access)
+    for admin in (True, False):
         monkeypatch.setattr(app._WorkerViewer, "admin", AsyncMock(return_value=admin))
-        revocation = (
-            asyncio.run(app.handle_knowledge_source_list(listed)).sources[0].sync.revocation
-        )
-        assert revocation is not None
-        assert (revocation.removed, revocation.purged, revocation.deferred) == counts
+        assert _revocation_blocks(src, None) == [_PURGE_TIMES | _PURGE_COUNTED] * 2
+        for role in (Role.ADMIN, Role.VIEWER):
+            got = _revocation_blocks(src, _auth(role))
+            assert got == [_PURGE_TIMES | _PURGE_WITHHELD] * 2, (admin, role)
 
 
 def _narrowed() -> contextlib.AbstractContextManager[None]:
@@ -615,6 +632,13 @@ def test_list_shows_an_admin_s_fields_on_a_verified_grant_alone_and_marks_an_unv
 
     monkeypatch.setattr(authz, "row_reach", row_reach)
 
+    async def held_counts(org: str, ns: str, names: list[str], **_: Any) -> dict[str, int]:
+        return dict.fromkeys(names, 3)
+
+    scope = LabelScope(targets=(NS,))
+    monkeypatch.setattr(app.documents_repo, "judged_scope", AsyncMock(return_value=scope))
+    monkeypatch.setattr(app.held_store, "held_counts", held_counts)
+
     async def listed(namespace: str = NS) -> tuple[Any, bool]:
         request_work.begin()
         out = await app.handle_knowledge_source_list(
@@ -623,8 +647,13 @@ def test_list_shows_an_admin_s_fields_on_a_verified_grant_alone_and_marks_an_unv
         return out, fail_closed.answered_unverified()
 
     out, marked = asyncio.run(listed())
-    assert out.sources[0].sync.revocation.hold_ids == (["H-3"] if verdict else None)
+    # The holds go to a request that reads every copy, here auth off, whatever its grant.
+    assert out.sources[0].sync.revocation.hold_ids == ["H-3"]
     assert [r.name for r in out.revoked_sources] == (["old-drive"] if verdict else [])
+    assert (out.sources[0].access, out.sources[0].sync.held_now) == (
+        "namespace",
+        3 if verdict else None,
+    )
     # A verdict the grants could not decide is the server's failure, not the caller's.
     assert marked is (verdict is None)
     with _narrowed():
@@ -639,11 +668,10 @@ def test_list_shows_an_admin_s_fields_on_a_verified_grant_alone_and_marks_an_unv
 def test_list_and_inspect_narrowed_to_an_audience_answer_a_revocation_purge_as_to_a_reader(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a source read narrowed to an audience names the holds that defer a
-    revocation purge, lists the purge of a source the list does not hold, counts a
-    mirrored source's, or answers the purge's state, times or counts otherwise for a
-    source whose copies are in no mirror, or when an admin's read for the caller alone
-    names no hold."""
+    """Fails when a source read narrowed to an audience, with auth off, names the holds
+    that defer a revocation purge or counts its copies, lists the purge of a source the
+    list does not hold, or answers the purge's state or times otherwise, or when a read
+    for the caller alone with auth off names no hold."""
     src = _purged_source(fake)
     done = fake.revocations[src.source_id]
     # A source the list does not hold, whose purge is pending again under the hold.
@@ -678,14 +706,7 @@ def test_list_and_inspect_narrowed_to_an_audience_answer_a_revocation_purge_as_t
         "inspect": ("done", 2, ["H-3"]),
         "revoked old-drive": ("pending", 2, ["H-3"]),
     }
-    assert narrowed == {where: {**alone[where], "hold_ids": None} for where in ("list", "inspect")}
-    fake.rows[(ORG, NS, src.name)] = dataclasses.replace(src, access=domain.MIRRORED_ACCESS)
-    with _narrowed():
-        counted = read()
-    assert {w: (b["removed"], b["purged"], b["deferred"]) for w, b in counted.items()} == {
-        "list": (0, 0, 0),
-        "inspect": (0, 0, 0),
-    }
+    assert narrowed == {where: _PURGE_TIMES | _PURGE_WITHHELD for where in ("list", "inspect")}
 
 
 def test_a_connected_sources_revocation_purge_is_shown_to_its_admins_not_its_readers(
@@ -766,9 +787,89 @@ def test_list_answers_the_pending_purge_of_a_source_it_no_longer_lists(
         assert (shown.state, shown.due_by, shown.hold_ids) == (
             "pending",
             "2026-04-01T10:00:00+00:00",
-            [] if admin else None,
+            [],
         )
         assert out.sources[0].sync.revocation is not None
+
+
+def test_a_principal_reads_the_purge_of_a_source_no_longer_listed_without_its_counts(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the purge of a source the list no longer holds counts its copies or names
+    the holds that defer them to a caller with a principal, a namespace admin included: its
+    `revoked_sources` entry follows the rule a listed source's block does. With auth off it
+    carries them."""
+    src = _purged_source(fake)
+    # Pending again over a done purge whose copies a hold defers, so it carries counts.
+    fake.revocations["s-stopped"] = dataclasses.replace(
+        fake.revocations[src.source_id],
+        name="old-drive",
+        source_id="s-stopped",
+        state="pending",
+        done_at=None,
+    )
+    monkeypatch.setattr(app._WorkerViewer, "admin_in", AsyncMock(return_value=True))
+    listed = KnowledgeSourceListInput(org=ORG, namespace=NS)
+    pending = _PURGE_TIMES | {"state": "pending", "done_at": ""}
+    for auth, counts in ((None, _PURGE_COUNTED), (_auth(Role.ADMIN), _PURGE_WITHHELD)):
+        set_current_auth(auth)
+        try:
+            out = asyncio.run(app.handle_knowledge_source_list(listed))
+        finally:
+            set_current_auth(None)
+        revoked = [(r.name, r.revocation.model_dump()) for r in out.revoked_sources]
+        assert revoked == [("old-drive", pending | counts)], auth
+
+
+def test_a_withheld_revocation_count_is_left_out_on_both_transports(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a revocation's withheld counts reach the wire as null, over HTTP or over
+    an explained MCP call, which sends the answer's nulls as HTTP does: a client built when
+    they were integers fails to decode a null, and reads a key left out as its default. A
+    count answered is sent."""
+    times = {k: v for k, v in _PURGE_TIMES.items() if k != "state"}
+    answer = KnowledgeSourceListOutput(
+        revoked_sources=[
+            KnowledgeSourceRevoked(
+                name="withheld", revocation=KnowledgeSourceRevocation(state="done", **times)
+            ),
+            KnowledgeSourceRevoked(
+                name="counted",
+                revocation=KnowledgeSourceRevocation(state="done", **times, **_PURGE_COUNTED),
+            ),
+        ]
+    )
+
+    async def handler(_inp: Any) -> KnowledgeSourceListOutput:
+        return answer
+
+    op = probe(
+        "test.source_revocations",
+        KnowledgeSourceListInput,
+        KnowledgeSourceListOutput,
+        handler,
+        writes=False,
+    )
+    wired = wire(monkeypatch, [op])
+    args = {"org": IDENT["org"], "namespace": IDENT["namespace"]}
+    over_http = wired.post(op, args)
+    assert over_http.status_code == 200, over_http.text
+    over_mcp = wired.call(op, {**args, "explain": True})
+    assert over_mcp["isError"] is False, over_mcp
+    sent = {"http": over_http.json(), "mcp": over_mcp["structuredContent"]}
+    revoked = {
+        (via, r["name"]): r["revocation"]
+        for via, body in sent.items()
+        for r in body["revoked_sources"]
+    }
+    withheld = {
+        via: {"removed", "purged", "deferred"} & set(revoked[(via, "withheld")]) for via in sent
+    }
+    assert withheld == {"http": set(), "mcp": set()}
+    assert {via: revoked[(via, "counted")] for via in sent} == dict.fromkeys(
+        sent, _PURGE_TIMES | _PURGE_COUNTED
+    )
 
 
 def test_a_list_counts_held_values_for_a_namespace_admin_alone(
