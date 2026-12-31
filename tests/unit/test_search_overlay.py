@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -713,6 +714,24 @@ def _hidden(key: str, version: int, **over: Any) -> dict[str, Any]:
     return _row(key, version, reach_removed=[_ENTRY], **over)
 
 
+def _memos() -> tuple[object, ...]:
+    """The memos a read here reads and fills: the request's (`request_work.memo`) and those
+    a principal binds for it, its label scopes, their gate checks and their item loads."""
+    return (
+        request_work._memos_apart.get(),
+        namespace_labels.scope_memo.get(),
+        namespace_labels.reach_memo.get(),
+        namespace_labels.items_memo.get(),
+    )
+
+
+def _bind_memos() -> None:
+    """Bind the memos `set_current_auth` binds for a principal, empty."""
+    namespace_labels.scope_memo.set((object(), {}))
+    namespace_labels.reach_memo.set(namespace_labels.GateChecks())
+    namespace_labels.items_memo.set((object(), namespace_labels.ItemMemo()))
+
+
 class _Search:
     """A search by a caller whose label scope is `scope`, over the revisions Postgres holds
     of its namespaces: the gap statement reads them (`pg_memory.gap`, its journal statement
@@ -733,9 +752,10 @@ class _Search:
         self.noted: list[str] = []
         # memory_key -> (version, hidden) of the head Postgres holds of each key of "n".
         self.heads: dict[str, tuple[int, bool]] = {}
-        # For each private head read: whether it ran apart from the request's label scopes
-        # and memos.
+        # For each private head read: whether it read none of the memos the last head read
+        # outside private work read (`_memos`).
         self.private: list[bool] = []
+        self.public_memos: tuple[object, ...] = ()
         monkeypatch.setattr(pg, "enabled", lambda: True)
         monkeypatch.setattr(settings, "pg_search_overlay_rows", 2)
         monkeypatch.setattr(pg, "fetch", self._fetch)
@@ -803,11 +823,10 @@ class _Search:
         only where the statement selects whether the label scope admits it; a key with no
         entry has no head that shows its document."""
         if diagnostics.codes_only():
-            self.private.append(
-                namespace_labels.reach_memo.get() is not None
-                and request_work._memos_apart.get() is not None
-            )
+            apart = zip(_memos(), self.public_memos, strict=True)
+            self.private.append(all(mine is not theirs for mine, theirs in apart))
         else:
+            self.public_memos = _memos()
             self.store.calls.append((sql, args))
         judged = "AS admitted" in sql
         names = "namespace agent user_id session_id memory_key memory_type version content_sha256"
@@ -1052,7 +1071,10 @@ async def _validated(
     """A search of "n" with a page of two under the request's `limits`, whose ranking
     placed `page` and left `tail`: what the wait decides, then the page validation serves
     (`k` ranked by its name when `named`), its remainder, its counts and the statements
-    validation sends outside private work."""
+    validation sends outside private work. Binds the memos of a principal where none is
+    bound."""
+    if namespace_labels.scope_memo.get() is None:
+        _bind_memos()
     admitted = await search.outcome()
     sent = len(search.store.calls)
     ranked = [
@@ -1186,6 +1208,138 @@ async def test_what_the_private_read_drops_is_not_served_and_stays_uncounted(
     assert hidden[1:4] == (["x", "v"], ["y", "z", "s"], 5)
     assert hidden[6] == 0 and hidden_world.private == [True]
     assert hidden[0] == without[0] and hidden[4:] == without[4:]
+
+
+# `label_scope.scope` as the server calls it, before `_Search` stands in for it.
+_LABEL_SCOPE = label_scope.scope
+
+
+@pytest.mark.parametrize("case", ["judged", "unjudged_fails", "unjudged_admits"])
+async def test_the_private_read_judges_as_the_request_did_and_notes_nothing(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """A reader's request reads "n", whose shadow holds a set that carries items. A page
+    with a name under a speaker quota of one loses "k", so validation reads the rest of
+    the remainder privately and builds the label scope of "n" again. "judged": the
+    request's own scope loads and checks the set's items, and a later check fails, as a
+    plan whose read fails does: it marks the request a mirrored read, notes it degraded
+    and leaves its per-item entry with no count. "unjudged": only the private read's scope
+    reads the set, as a scope over targets no read of the request built does, and its
+    check fails or admits the reader. Fails when the private read loads or checks again
+    what the request judged, or when the run's record of what the scopes let in, the
+    checks a repeat of the call must pass, the per-item entry, the request's marks or its
+    degradations differ from the world without the newer revision of "k"."""
+    from server.auth import authz, context
+    from server.auth.jwt import AuthInfo
+    from server.core import naming, per_item_scope
+    from server.core.label_scope import ItemRef, ItemsChecked
+    from server.core.per_item_scope import Items, PerItemScope, Rows
+    from server.operations.base import Role
+
+    shadow = naming.shadow_of("n")
+    carried = namespace_labels.ShadowSet(31, ("n#0",), 131, 2)
+    items = [ItemRef("acl-" + "a" * 24, f"https://docs.example.com/{n}") for n in "ab"]
+    loads: list[list[int]] = []
+    checks: list[list[ItemRef]] = []
+    # The check from which each fails, 0 for none.
+    fails_from = {"judged": 2, "unjudged_fails": 1, "unjudged_admits": 0}[case]
+
+    async def read_item_sets(org: str, ids: list[int]) -> list[tuple[int, str, str]]:
+        loads.append(list(ids))
+        return [(i, item.mirror, item.source_uri) for i in ids for item in items]
+
+    async def check(org: str, asked: Any) -> ItemsChecked:
+        checks.append(list(asked))
+        if fails_from and len(checks) >= fails_from:
+            degradations.partial("knowledge", "mirror_unread")
+            request_work.mark_mirrored()
+            raise RuntimeError("the source's lists are unread")
+        return ItemsChecked(frozenset(asked))
+
+    async def removals(org: str) -> Any:
+        return namespace_labels._Removals(())
+
+    async def built(auth: Any, org: str, targets: Any, removals: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, unheld={"n": (_ENTRY,)})
+
+    async def with_shadows(
+        org: str, scope: label_scope.LabelScope, **_: Any
+    ) -> label_scope.LabelScope:
+        if case != "judged" and not diagnostics.codes_only():
+            return scope
+        # As the gate's read of "m", a namespace the set names, notes its admission, here
+        # through a platform grant.
+        authz.note_admitted(context.current_auth(), org, "m", Role.VIEWER)
+        request_work.note_platform_access(org, "m")
+        # The set is let in where its items' check admitted the reader.
+        read = await namespace_labels._readable_item_sets(org, [carried], with_items=False)
+        admitted = (carried.label_set_id,) if carried.item_set_id in read.read else ()
+        return replace(scope, shadows={shadow: admitted})
+
+    reader = AuthInfo(
+        subject="ana", org="o", namespaces=("n",), roles=(Role.VIEWER,), is_service_account=False
+    )
+    ranking = ["k", "x", "y", "z", "w"]
+
+    async def answered(search: _Search) -> tuple[Any, ...]:
+        loads.clear()
+        checks.clear()
+        monkeypatch.setattr(label_scope, "scope", _LABEL_SCOPE)
+        with request_work.http_owner({}):
+            bag = request_work.begin()
+            degradations.begin()
+            context.set_current_auth(reader)
+            try:
+                with (
+                    per_item_scope.bound(PerItemScope(Items.ADMITTED, Rows.ADMITTED, counts=True)),
+                    per_item_scope.counting_rows(),
+                    request_work.handler_checks_noted(),
+                    request_work.collect_served() as served,
+                ):
+                    # The legs' scope of "n".
+                    await label_scope.scope("o", ["n"])
+                    page = await _validated(
+                        search, ranking[:2], ranking[2:], named=True, per_speaker_quota=1
+                    )
+                    entry = per_item_scope.applied_entry()
+                    uncounted = per_item_scope.uncounted()
+                    noted = (
+                        served.admitted,
+                        request_work.handler_checks(),
+                        request_work.take_platform_access(),
+                    )
+            finally:
+                context.set_current_auth(None)
+        marks = (bag.mirror_marked, bag.answered_unverified, degradations.current())
+        return page[1:4], noted, entry, uncounted, marks, (len(loads), len(checks))
+
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+    monkeypatch.setattr(label_scope, "_item_check", check)
+    monkeypatch.setattr(namespace_labels, "_read_item_sets", read_item_sets)
+    monkeypatch.setattr(namespace_labels, "_removals", removals)
+    monkeypatch.setattr(namespace_labels, "_scope", built)
+    monkeypatch.setattr(namespace_labels, "_with_shadows", with_shadows)
+    quiet = _Search(monkeypatch)
+    quiet.heads = {key: (1 if key == "k" else 3, False) for key in ranking}
+    without = await answered(quiet)
+    hidden_world = _Search(monkeypatch)
+    hidden_world.owe(2, _hidden("k", 2))
+    hidden_world.heads = quiet.heads | {"k": (2, True)}
+    hidden = await answered(hidden_world)
+    assert hidden_world.private == [True]
+    assert without[0] == (["k", "x"], ["y", "z", "w"], 5)
+    assert hidden[0] == (["x", "w"], ["y", "z"], 4)
+    # The request judged the set once, and the private read judges it again only where
+    # no read of the request did.
+    assert without[5] == ((1, 1) if case == "judged" else (0, 0)) and hidden[5] == (1, 1)
+    judged = case == "judged"
+    noted = (
+        {shadow: {31}} if judged else {},
+        {("o", "m"): ("VIEWER", int(Role.VIEWER))} if judged else {},
+        [("o", "m")] if judged else [],
+    )
+    assert without[1:5] == (noted, None, False, (False, False, []))
+    assert hidden[1:5] == without[1:5]
 
 
 async def test_under_clickhouse_alone_nothing_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
