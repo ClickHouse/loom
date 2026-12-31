@@ -1360,6 +1360,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _LABEL_HEADS,
     ),
+    "server.memory.store.record_query:_hidden_by_writer": (
+        "the writers' rows in `loom.memory` that carry a removal the request's scope leaves "
+        "out, read to leave out the records they wrote (`record_history_start`, "
+        "`record_conflicts`): a decision statement that serves no memory row, and a row it "
+        "left out would serve a record its writer's removal hides"
+    ),
     **dict.fromkeys(
         (
             "server.memory.store.pg_memory:cited_label_rows",
