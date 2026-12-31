@@ -535,7 +535,9 @@ async def delete(
             # The earlier receipt stops answering.
             new["delete_receipt_sha256"] = receipt_sha256
             written = await _write(audits, new, actor, "delete_receipt")
-        elif past:
+        elif past and not immediate:
+            # An `immediate` falls to the start below, past `delete_after` or not, so its
+            # audit row keeps its reason.
             new.update(state=org_names.DELETING, deleting_at=now)
             written = await _write(audits, new, actor, "deleting")
         else:

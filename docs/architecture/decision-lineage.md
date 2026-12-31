@@ -324,7 +324,19 @@ filters (`server/memory/domain/decision_filters.py`):
   with `reason` `person_filter_format` before anything is read, so the refusal tells nothing about any person. A person
   no one identifies binds an empty tag list into the same statement and keeps no decision, so an unknown person and one
   with no decision answer alike. A lookup that fails fails the read: an empty page would read as a person with no
-  decision.
+  decision. Neither filter keeps a decision whose sensitivity is `high`: each tag group is tested on the rows that are
+  not `high` (`people_origin_sql`), since a list serves a `high` row without its value and so without its people tags
+  (`decision_schema.without_people_tags`). A `tags` filter that names a people tag keeps no `high` row for the same
+  reason (`people_tag_where`), whether it asks for any one of its tags or for every one, and neither do the tag
+  conditions of a `memory.apply` filter, of a copy rule or of a `governance.declassify` filter that name one
+  (`names_people`, which judges a tag once its combining marks are dropped, so a tag the store's case mapping may fold
+  onto a people tag is judged as one). Under such a filter a list at another time names no key that is `high` in any
+  version (`scope_reduction`), so its page judges and counts none. A read that names a person reports no store figures
+  (`request_work.withhold_store_parts`): a `memory.list`, today or at another time, a `decision.precedents`, a
+  `memory.proposals`, a `memory.apply`, a copy rule's evaluation or a `governance.declassify`, dry run or confirm, under
+  such a filter; a `memory.for_file` whose `tags` name a people tag; and, under hard tags that name one, the read by key
+  that `memory.ask` and `memory.brief` follow an entity with and the `anchor_first` and `recent_first` tiers of
+  `memory.search`.
 - **`origin`** keeps decisions whose `live` or `kept` lineage edges hold that origin: a semi-join of the row's
   namespace, identity and key on `loom.decision_sources`, the extractor's rows of the namespaces the read reads. An
   edge that names a proposal as its version is no source of the decision, as for the edge that speaks (above), so the
@@ -359,7 +371,9 @@ decisions that pass. The heads the search found are then judged once more by the
 other tables may add a row the filter did not reach: the people tags and the window on the heads as read, which under
 the Postgres authority come from Postgres, and the origin from the edges of the extractor's heads, one statement per
 namespace (`decision_sources.keys_of_origin`). Edges live in ClickHouse under both authorities, so neither check waits
-on the memory projection.
+on the memory projection. A leg reads the search copy, which holds no `high` row and no `sensitivity` column, so it
+tests the people tags alone; the judgement of the heads as read keeps a head that reads `high` out of a person filter
+(`passes`).
 
 A server a release behind ignores the filters: `decision.precedents` answers with every decision and `memory.list`
 with every row its other filters keep, and each names the filters in `ignored_args`; the SDKs raise their not-applied
@@ -390,8 +404,22 @@ date and whether a person confirmed it: `open_owned_sql()` in
 `server/memory/store/decision_owners.py`, the one predicate of an open decision an owner
 holds. A decision a labelled write stored in the namespace's derived shadow is left out,
 since `decision.review` corrects no decision stored there. Every review kind reads active
-decisions alone, so the review queue's `owner_inactive` rows are the decisions counted
-here; a conflicted one counts once settling its conflict leaves it active.
+decisions alone, so the review queue's `owner_inactive` rows are the decisions the
+worklist kind counts; a conflicted one counts once settling its conflict leaves it active.
+Each read of the predicate says whether it takes decisions whose sensitivity is `high`
+(`with_high`): the gauge's count, which names nobody, takes them, and so does the
+`owner_unadmitted` review kind, which judges an owner by its item's list. The worklist
+kind and the `owner_inactive` review kind, which tell a caller that a decision's owner
+left, take none: a worklist entry and a review queue row serve a `high` decision without
+its people. Their statements bind the owner tags of the people who left: a list of the
+review kind reports no store figures, and neither does a writer's worklist once the
+directory holds a person who left with a person key
+(`request_work.withhold_store_parts`). A read of a decision names `owner_inactive` in its
+`review_kinds` on the same rows, and on no row it read without its `sensitivity`
+(`decision_trust.owners_left`). The `owner_unadmitted` kind's read of the owned rows says
+which are `high`, and the kind judges those by their item's list whether or not their
+owner left, leaving the other rows whose owner left to `owner_inactive`
+(`unadmitted_owners`).
 
 - **The worklist kind `decision_owner_inactive`** lists, to a writer of the namespace,
   one entry per person and namespace: the count in `open_count`, the oldest decision's
@@ -413,8 +441,10 @@ here; a conflicted one counts once settling its conflict leaves it active.
   caller's call reads the kind on its own, and the rows of the namespace's derived
   shadow the condition lets in count in the namespace's entry. The kind's `total` is the
   number of entries, a floor (`capped`) when the directory holds more deactivated people
-  than one read takes (10,000). A directory read that fails makes the kind unavailable:
-  no answer claims that an owner left, or that none did.
+  than one read takes (10,000). A directory read that fails makes the kind unavailable: no
+  answer claims that an owner left, or that none did. No `high` decision is counted, in
+  the namespace or in its mirror, so none names an entry, and a person who owns only such
+  decisions has no entry.
 - **The gauge `loom.decision.owners_inactive`** counts, once each `decision_cascade`
   pass has stored its cursor and counts, the open decisions whose owner's SCIM user last
   changed longer than `memory_decision_owner_inactive_alert_days` ago (14 by default,
@@ -425,21 +455,24 @@ here; a conflicted one counts once settling its conflict leaves it active.
   mined or recorded through `decision.record`. Only the tags of the people who left that
   long ago are bound. It carries no namespace or org label, by the metrics' cardinality
   rule: the pass logs each org and namespace that holds such decisions with its count,
-  the 20 with the most first, and the worklist names them too. Like every org-wide read,
-  it reads no derived shadow, so it counts each namespace's own rows. No org's count
-  starts past 95% of the pass's deadline, so a pass whose ring stopped at its 80% share
-  still counts them, and each pass starts at the org after the last one the pass before
-  read (the cursor's `owners_after`), so every org is read in turn. A pass past 95% of
-  its deadline before every org is read counts the orgs it left in the pass's
+  the 20 with the most first, and the worklist names those that are not `high`. Like every
+  org-wide read, it reads no derived shadow, so it counts each namespace's own rows. No
+  org's count starts past 95% of the pass's deadline, so a pass whose ring stopped at its
+  80% share still counts them, and each pass starts at the org after the last one the pass
+  before read (the cursor's `owners_after`), so every org is read in turn. A pass past 95%
+  of its deadline before every org is read counts the orgs it left in the pass's
   `owners_unread_orgs` and publishes the sum of the orgs it read when that is above 0, a
   floor, as the alert asks only whether any decision waits; a sum of 0 would claim the
-  orgs left hold none, so it publishes nothing. A read that fails is noted on the pass
-  and publishes nothing. The gauge goes quiet an hour after the last count published. A
+  orgs left hold none, so it publishes nothing. A read that fails is noted on the pass and
+  publishes nothing. The gauge goes quiet an hour after the last count published. A
   directory read past the 10,000 people it takes keeps the most recent departures and so
   leaves out those who left longest ago. That size lasts and no operator clears it, so it
   is not noted, which would fail every pass: the gauge adds the org's count as a floor,
-  and the pass's `owners_capped_orgs` counts such orgs. `LoomDecisionOwnersInactive`
-  fires when the gauge stays above 0 for an hour.
+  and the pass's `owners_capped_orgs` counts such orgs. `LoomDecisionOwnersInactive` fires
+  when the gauge stays above 0 for an hour. The gauge counts a `high` decision too: its
+  count names no owner and no decision. No worklist entry and no review queue row says
+  that the owner of such a decision left: an audited read of the decision (`memory.get`)
+  serves its owner.
 
 A writer reviews each decision with `decision.review`, which reads it by the entry's
 `ref` (`loom review show`). A decision stops counting once its own row's newest version
@@ -2920,13 +2953,15 @@ sees nothing rather than a refusal.
   both from `unadmitted_owners`, which reads the mirror's open owned rows newest first
   from a cursor: the entry counts the newest `decision_mirror.MIRROR_FETCH_MAX`, `capped`
   when more are, and the queue reads as many a page, so its first page reaches what the
-  entry counts and its pages reach every one. An owner who left is `owner_inactive`'s,
-  and an owner who cannot be judged is served as a name alone and listed by neither.
-  Neither lists an owner a write stored as a name alone: the record then names no person
-  a read can judge, as for an owner name no person was ever found for, and telling the
-  two apart would take a mark stored on the record, where these rules store nothing else
-  and decide from the list as it stands at each read. A reviewer links such an owner
-  through `decision.review correct`, as any owner who names no person.
+  entry counts and its pages reach every one. A decision whose owner left is
+  `owner_inactive`'s, unless it is `high`: `owner_inactive` names no `high` decision, and
+  the owner of one is judged by its item's list whether or not they left. An owner who
+  cannot be judged is served as a name alone and listed by neither. Neither lists an owner
+  a write stored as a name alone: the record then names no person a read can judge, as for
+  an owner name no person was ever found for, and telling the two apart would take a mark
+  stored on the record, where these rules store nothing else and decide from the list as
+  it stands at each read. A reviewer links such an owner through
+  `decision.review correct`, as any owner who names no person.
 - **Departed owners.** `decision_owner_inactive` counts a collection's own decisions for
   its writers and, for any caller, the per-item decisions of the mirror that caller
   reviews (`inactive_owned`), each person's counts summed. That read takes the newest
