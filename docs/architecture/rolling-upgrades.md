@@ -32500,7 +32500,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_judged_after_reads_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1165. **The curator's pass counts the findings `curator.status` lists, and a write
+1235. **The curator's pass counts the findings `curator.status` lists, and a write
       target the report does not read leaves no finding out** (no migration, no setting,
       no wire field; no stored row changes shape; `curator_status._shown`,
       `curator_status.count_sections`, `curator_status._counted_rows`,
