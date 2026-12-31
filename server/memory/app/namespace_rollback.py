@@ -96,19 +96,24 @@ async def leaves_out(org: str, name: str) -> bool:
 
 
 async def refuse_short_scope(org: str, namespace: str) -> None:
-    """Refuse an applied rollback, 503 `label_state_unavailable`, while the caller's scope
-    of `namespace` hides rows the caller may read: read short by a failure a read again may
-    clear (`LabelStateUnavailable`): `removals_unverified` (the removals could not be read,
-    or the gate check that holds a lapsed entry could not verify), `shadows_unread` (the
-    shadow's label sets, or the grant of a namespace one names, could not be read) or
-    `items_unchecked` (a set that carries items was refused unchecked); or past a bound
-    that refuses again until the org holds less (`LabelSetsPastBound`): `summary_unread`
-    (more removals than `label_removals_max`), `capped` (more label sets in the shadow than
-    one read loads, `namespace_labels.SETS_READ_MAX`; past them, a set that carries items
-    is read by no term) or `items_past_bound`. Under such a scope the plan reads a key
-    whose version then is one of those rows as one with no version the caller reads, and
-    the call would tombstone a key that a whole read sets back. Decided by the removal
-    summary, its grants and the label sets, never by rows."""
+    """Refuse a rollback, a dry run as an applied one, 503 `label_state_unavailable`, while
+    the caller's scope of `namespace` hides rows the caller may read. Either a failure a
+    read again may clear left it short (`LabelStateUnavailable`): `removals_unverified`
+    (the removals could not be read, or the gate check that holds a lapsed entry could not
+    verify), `shadows_unread` (the shadow's label sets, or the grant of a namespace one
+    names, could not be read) or `items_unchecked` (a set that carries items was refused
+    unchecked). Or it is past a bound that refuses again until the org holds less
+    (`LabelSetsPastBound`): `summary_unread` (more removals than `label_removals_max`, the
+    one bound a setting raises), `capped` (more label sets in the shadow than one read
+    loads, `namespace_labels.SETS_READ_MAX`: past them no term reads a set under the
+    Postgres authority, nor one that carries items under ClickHouse) or `items_past_bound`
+    (more sets that carry items, of those whose entries the caller holds, than one check
+    takes, `label_scope.SHADOW_IDS_BOUND_MAX`, or more item rows than it loads,
+    `label_scope.LABEL_ITEM_ROWS_LOADED_MAX`). Under such a scope the plan reads a key
+    whose version then is one of those rows as one with no version the caller reads, so it
+    would delete a key that a whole read sets back. Decided before any memory row is read,
+    from the label state alone: rows the caller does not read move it only by the label
+    sets they add to a bound's count."""
     scope = await reads_scope(org, namespace)
     if scope.removals_unverified or scope.shadows_unread or scope.items_unchecked:
         raise namespace_labels.LabelStateUnavailable(

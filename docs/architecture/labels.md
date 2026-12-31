@@ -3815,22 +3815,26 @@ blacklist or grants change while a batch is written, ends the call with 503
 from the new head. In a name the caller reads whole, whose rows it all reads, the call
 writes over the head it reads.
 
-An applied rollback answers 503 `label_state_unavailable` (`retry_after_s` 5) before it
-reads a memory row while the caller's scope hides rows the caller may read
-(`namespace_rollback.refuse_short_scope`). Either a failure a read again may clear left
-the scope short (`LabelStateUnavailable`): `removals_unverified` (the removals could not be
-read, or the gate check that holds a lapsed entry could not verify), `shadows_unread` (the
-shadow's label sets, or the grant of a namespace one names, could not be read) or
-`items_unchecked` (a set that carries items was refused unchecked). Or the scope is past a
-bound, which refuses again until the org holds less (`LabelSetsPastBound`): more removals
-than `label_removals_max` (`summary_unread`), which hides every row that carries an entry
-the request does not hold; more label sets in the shadow than one read loads (`capped`,
+A rollback, a dry run as an applied one, answers 503 `label_state_unavailable`
+(`retry_after_s` 5) before it reads a memory row while the caller's scope hides rows the
+caller may read (`namespace_rollback.refuse_short_scope`), as a plan the caller could not
+apply is not computed. Either a failure a read again may clear left the scope short
+(`LabelStateUnavailable`): `removals_unverified` (the removals could not be read, or the
+gate check that holds a lapsed entry could not verify), `shadows_unread` (the shadow's
+label sets, or the grant of a namespace one names, could not be read) or `items_unchecked`
+(a set that carries items was refused unchecked). Or the scope is past a bound, which
+refuses again until the org holds less (`LabelSetsPastBound`): more removals than
+`label_removals_max` (`summary_unread`), which hides every row that carries an entry the
+request does not hold; more label sets in the shadow than one read loads (`capped`,
 `SETS_READ_MAX`), past which no term reads a set the read did not load under the Postgres
-authority, nor one that carries items under ClickHouse; or more item rows than one request
-checks (`items_past_bound`). Under such a scope the plan reads a key whose version then is
-a hidden row as one with no version then the caller reads, so the call would tombstone a
-key that a whole read sets back. The refusal follows the removal summary, its grants and
-the label sets, never the rows. A dry run answers by the rows the scope admits.
+authority, nor one that carries items under ClickHouse; or more sets that carry items, of
+those whose entries the caller holds, than one check takes (`SHADOW_IDS_BOUND_MAX`), or
+more item rows than it loads (`LABEL_ITEM_ROWS_LOADED_MAX`, both `items_past_bound`). Only
+`label_removals_max` is a setting. Under such a scope the plan reads a key whose version
+then is a hidden row as one with no version then the caller reads, so it would delete a
+key that a whole read sets back, and a dry run would count it under `remove`. The refusal
+is decided from the label state alone, before any memory row is read: rows the caller does
+not read move it only by the label sets they add to a bound's count.
 
 The keys whose head the caller does not read, those that come into its reads among them,
 are written once the call has answered, by `namespace_rollback.roll_back_apart`: a task of

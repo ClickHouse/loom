@@ -176,9 +176,10 @@ class LabelStateUnavailable(BackendUnavailableError):
 
 
 class LabelSetsPastBound(LabelStateUnavailable):
-    """503: more label sets hold what a read asks for than it takes, or they carry more
-    item rows than it loads. Unlike a read that failed, the same read refuses again until
-    fewer sets, or items, hold it."""
+    """503: more label sets hold what a read asks for than it takes, they carry more item
+    rows than it loads, or the org holds more removal entries than `label_removals_max`.
+    Unlike a read that failed, the same read refuses again until fewer sets, items or
+    entries hold it, or until `label_removals_max` is raised past the entries."""
 
 
 class LabelWithheld(reach.AudienceWithheld):
