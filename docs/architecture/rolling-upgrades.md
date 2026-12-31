@@ -32740,7 +32740,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_legal_holds_local_ch.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1159. **`memory.search`'s source passages, `memory.evidence` and the evidence count of
+1245. **`memory.search`'s source passages, `memory.evidence` and the evidence count of
       `memory.backlinks` read a link only while its latest row is live and, for the first
       two, names the memory** (no migration, no setting, no wire field; no stored row
       changes shape; `named_memories.latest_links_sql`, read by `payload._source_links_sql`,
