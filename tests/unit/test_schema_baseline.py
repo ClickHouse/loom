@@ -676,7 +676,7 @@ def test_the_journal_files() -> None:
         "540_held_item_labels.sql",
         "541_org_reads_reserved_namespace_index.sql",
         "542_memory_key_bloom.sql",
-        "542_ledger_call_tag.sql",
+        "543_ledger_call_tag.sql",
     ]
 
 
