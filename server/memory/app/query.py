@@ -514,7 +514,7 @@ async def _change_watermark(input: MemoryListInput, scope: ReadFilters) -> _Wate
         if not kept:
             return _Watermark(0, 0)
     label = await label_scope.scope(input.org, [input.namespace])
-    # Both statements read every row at the names, a hidden one too, and judge it after.
+    # Both statements read the rows at the names, hidden ones among them, and judge each after.
     await request_work.withhold_store_parts_under(input.org, label)
     if not input.kept_only:
         own = await memory_repo.namespace_version(

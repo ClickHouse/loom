@@ -4070,21 +4070,22 @@ async def namespace_version(
     namespace: str,
     *,
     scope: ReadFilters,
-    label: LabelScope | None = None,
+    label: LabelScope | None,
     ch: _CHClient | None = None,
 ) -> int:
     """The namespace's newest memory version among its rows the request reads: those
     `label`, the request's label scope of the namespace, admits, inside its read scope
-    `scope`; of every row with no label scope and `WHOLE_NAMESPACE`, for a key of what
-    every row holds. The change
-    watermark for pollers: every write path inserts a row with a higher `version`, so
-    `max(version)` moves on any set, update, delete, pin or restore of a row the request
-    may read, and a write to a row its removals hide (`label_scope.removals_and`) or its
-    read scope leaves out (`scope_where`, another user's or session's) moves it for no
-    reader the row is hidden from. No FINAL: the maximum over every version row IS the
-    newest, and each version is judged by its own columns, so a version the request may
-    not read never raises the answer. A label scope that leaves out no row of the namespace
-    adds no label column. 0 when the request reads no row."""
+    `scope`; of every row with `label=None` and `WHOLE_NAMESPACE`, for a key of what every
+    row holds. `label` has no default, so a caller that leaves it out fails instead of
+    reading over the rows its removals hide. The change watermark for pollers: every write
+    path inserts a row with a higher `version`, so `max(version)` moves on any set, update,
+    delete, pin or restore of a row the request may read, and a write to a row its removals
+    hide (`label_scope.removals_and`) or its read scope leaves out (`scope_where`, another
+    user's or session's) moves it for no reader the row is hidden from. No FINAL: the
+    maximum over every version row IS the newest, and each version is judged by its own
+    columns, so a version the request may not read never raises the answer. A label scope
+    that leaves out no row of the namespace adds no label column. 0 when the request reads
+    no row."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": namespace}
     where = ["org = {org:String}", "namespace = {ns:String}", *scope_where(scope, params)]

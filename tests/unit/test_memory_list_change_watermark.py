@@ -44,14 +44,15 @@ def _listed(**more: Any) -> Any:
 
 class _Shadow:
     """`team` and its derived shadow as the store answers a request whose label scope reads
-    the shadow's sets 3 and 5: each name's newest version (`namespace_version`), and the
-    newest among the shadow's rows the request may read, those of every set it reads and,
-    asked with `kept_sets`, those of its person's kept rows (`readable_shadow_version`)."""
+    the shadow's sets 3 and 5: the newest version among the namespace's rows the request
+    reads (`namespace_version`), and the newest among the shadow's rows the request may
+    read, those of every set it reads and, asked with `kept_sets`, those of its person's
+    kept rows (`readable_shadow_version`)."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *, own: int, shadow: int) -> None:
         from server.core import label_scope
 
-        self.newest = {"team": own, SHADOW: shadow}
+        self.newest = {"team": own}
         self.readable = self.kept = shadow
         self.asked: list[tuple[int, ...]] = []
 
@@ -74,7 +75,6 @@ class _Shadow:
     def write(self, version: int, *, read: bool, kept: bool = False) -> None:
         """A write stored in the shadow alone at `version`: one the request may read with
         `read`, a kept row of its person with `kept`."""
-        self.newest[SHADOW] = version
         if read:
             self.readable = version
         if kept:
@@ -223,10 +223,9 @@ async def test_two_lists_that_differ_in_the_readable_shadow_version_count_apart(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A row the request reads can be stored in the shadow under a version below the
-    namespace's newest and below the newest of the whole shadow, which a row for other
-    readers holds: the watermark and those two versions stay as they are. The counts are
-    remembered under the newest version among the shadow rows the request reads as well,
-    so the next list counts again."""
+    namespace's newest and below that of a shadow row for other readers: the watermark
+    stays as it is. The counts are remembered under the newest version among the shadow
+    rows the request reads, beside the namespace's, so the next list counts again."""
     from server.memory.app.query import _handle_memory_list
 
     store = _Shadow(monkeypatch, own=4300, shadow=4100)
@@ -399,11 +398,13 @@ async def test_the_watermark_read_has_no_final_and_no_value_column() -> None:
     hidden = label_scope.LabelScope(targets=("team",), unheld={"team": (REMOVED,)})
     session = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
     every_row = {"scope": WHOLE_NAMESPACE, "ch": client}
-    assert await reads.namespace_version("acme", "team", **every_row) == 4200
+    assert await reads.namespace_version("acme", "team", label=None, **every_row) == 4200
     plain = label_scope.LabelScope(targets=("team",))
     assert await reads.namespace_version("acme", "team", label=plain, **every_row) == 4200
     assert await reads.namespace_version("acme", "team", label=hidden, **every_row) == 4200
-    assert await reads.namespace_version("acme", "team", scope=session, ch=client) == 4200
+    assert (
+        await reads.namespace_version("acme", "team", scope=session, label=None, ch=client) == 4200
+    )
     (every, _), (unhidden, _), (removed, removed_bound), (scoped, scoped_bound) = seen
     for sql, _bound in seen:
         assert sql.startswith(
@@ -416,6 +417,19 @@ async def test_the_watermark_read_has_no_final_and_no_value_column() -> None:
     assert removed_bound["lr_u"] == [REMOVED]
     assert "user_id = {scope_uid:String}" in scoped and "session_id = {scope_sid:String}" in scoped
     assert (scoped_bound["scope_uid"], scoped_bound["scope_sid"]) == ("u1", "s1")
+
+
+def test_every_caller_of_the_watermark_read_names_its_label_scope() -> None:
+    """`label` is a required keyword: a caller that leaves it out fails, rather than
+    reading the newest version over the rows its request's removals hide. A read of every
+    row passes `label=None`."""
+    import inspect
+
+    from server.memory.store import reads
+
+    label = inspect.signature(reads.namespace_version).parameters["label"]
+    assert label.kind is inspect.Parameter.KEYWORD_ONLY
+    assert label.default is inspect.Parameter.empty
 
 
 @pytest.mark.asyncio

@@ -2,11 +2,10 @@
 `facts.traverse` and the triples of a search query. A key holds the org as text (the count
 and walk keys the namespace too) and one digest of the filters and arguments a request
 sent, the read scope and the label scope of a listing among them. Outside the digest the
-count key also holds three versions (the namespace's newest, the newest among the shadow
-rows the request reads and the whole shadow's newest) and the UTC day its counts were read
-at. So a key's size does not follow those filters and arguments, and two requests that
-differ in any member keep separate entries. A walk whose seed is no entity is not
-remembered."""
+count key also holds two versions (the newest among the namespace's rows the request reads
+and the newest among the shadow rows it reads) and the UTC day its counts were read at. So
+a key's size does not follow those filters and arguments, and two requests that differ in
+any member keep separate entries. A walk whose seed is no entity is not remembered."""
 
 from __future__ import annotations
 
