@@ -50,13 +50,11 @@ describe("keptSaveNotice", () => {
 
 describe("keptRowLine", () => {
   it("names the target its readers are counted in", () => {
-    expect(keptRowLine("team")).toBe(
-      "Kept in your own scope: not every reader of team may open the items it draws on.",
-    );
+    expect(keptRowLine("team")).toBe("Saved privately because some readers in team cannot open its sources.");
   });
 
   // A row kept in a personal collection has no target of its own.
   it("names no target for a row kept in a personal collection", () => {
-    expect(keptRowLine("col-me-ada")).toBe("Kept in your own scope: it draws on items that not everyone may open.");
+    expect(keptRowLine("col-me-ada")).toBe("Saved privately because some readers cannot open its sources.");
   });
 });

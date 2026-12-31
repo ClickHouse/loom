@@ -72,6 +72,8 @@ class Record:
         self.reads = 0  # statements that read record rows
         self.limits: list[int] = []  # the rows each of them asked for
         self.bound: list[tuple[str, ...] | None] = []  # the namespaces each was bound to
+        # The namespaces each check of a Loom principal was bound to (None: the whole org).
+        self.asked: list[Any] = []
         # The person row: the identifiers the preview was asked for, hashed.
         self.person: speaker_added.PersonRecord | None = speaker_added.PersonRecord(
             at=SAID,
@@ -129,7 +131,8 @@ def record(monkeypatch: pytest.MonkeyPatch) -> Record:
     async def _authorized(org, namespaces, caller):
         return None
 
-    async def _loom(org, email):
+    async def _loom(org, email, *, namespaces=None):
+        rec.asked.append(namespaces)
         return email == "Ana@example.com"
 
     async def _canonical(org, email):
@@ -149,7 +152,7 @@ def record(monkeypatch: pytest.MonkeyPatch) -> Record:
 async def _person(scope: str, caller: AuthInfo | None) -> pe.Person:
     """The export's person as a first page reads it, its Loom user ids resolved."""
     p = await pe.person(ORG, scope, caller)
-    return replace(p, loom_users=await pe.loom_users(ORG, p.scope))
+    return replace(p, loom_users=await pe.loom_users(p))
 
 
 async def test_a_record_holding_none_of_the_namespaces_refuses_the_export_as_stale(
@@ -346,15 +349,20 @@ async def test_a_persons_export_is_refused_where_a_class_is_hidden_in_a_derived_
 ) -> None:
     """Fails when a person's export serves the title or text of a derived document
     stored in a namespace outside its scope for a request a field class is hidden from
-    there (each request with another party); when it refuses the admin alone; or when
-    the refusal names a value or a party of the request."""
+    there (each request with another party); when it refuses the admin alone; when the
+    refusal names a value or a party of the request; or when it names `a`, which stores
+    a derived document the requester does not administer, declares the class too and is
+    served to nobody here."""
     from server.knowledge.store.documents import DocumentRow
 
     key = derived_rows.document_key("b", "doc://made-up/two")
     value = {"kind": "document", "basis": "quotes", "namespace": "b", "path": "p"}
     record.put(speaker_items.PREVIEW_DERIVED, "sales", key, value)
+    other = derived_rows.document_key("a", "doc://made-up/one")
+    record.put(speaker_items.PREVIEW_DERIVED, "sales", other, {**value, "namespace": "a"})
     parties_world(
-        monkeypatch, [Declaration("b", "customer", "customer_id", "facet:plans/customer")]
+        monkeypatch,
+        [Declaration(ns, "customer", "customer_id", "facet:plans/customer") for ns in ("a", "b")],
     )
 
     async def doc_heads(org: str, ns: str, uris: Any) -> dict[str, Any]:
@@ -377,7 +385,7 @@ async def test_a_persons_export_is_refused_where_a_class_is_hidden_in_a_derived_
         return {}
 
     async def admin(org: str, ns: str, role: Role) -> bool:
-        return True
+        return ns != "a"
 
     monkeypatch.setattr(pe.pg, "enabled", lambda: False)
     monkeypatch.setattr(derived_rows, "memory_heads_at", no_memories)
@@ -401,8 +409,10 @@ async def test_a_persons_export_is_refused_where_a_class_is_hidden_in_a_derived_
             with pytest.raises(AuthInsufficientError) as refused:
                 await pe.page(person, "derived_rows", None, 2)
         _refused_for_the_class(refused.value)
+        message = refused.value.message
+        assert "namespace 'b'" in message and "namespace 'a'" not in message
         named = ("helper", "group:g", "u1", "gateway")
-        assert not any(word in refused.value.message for word in named)
+        assert not any(word in message for word in named)
 
 
 @pytest.mark.parametrize(
@@ -425,7 +435,8 @@ async def test_a_request_naming_someone_the_preview_was_not_asked_for_is_refused
 async def test_the_person_reads_by_the_namespaces_the_record_still_holds(record: Record) -> None:
     """A namespace the record no longer holds is unchecked, read in one statement; the
     per-user subjects are the person's Loom user ids, as their rows are filed, for an
-    org-wide requester alone."""
+    org-wide requester alone, and a namespace admin asks who is a Loom user of the
+    namespaces exported alone."""
     record.marked = {"support"}
     org_admin = await _person(_scope(), _auth(Role.ORG_ADMIN))
     assert (org_admin.namespaces, org_admin.unchecked) == (("support",), ("sales",))
@@ -436,6 +447,8 @@ async def test_the_person_reads_by_the_namespaces_the_record_still_holds(record:
     )
     assert admin.view == "namespace_admin" and admin.user_ids == ()
     assert admin.loom_users == ("ana",)
+    # The org admin asks of the whole org, the namespace admin of the namespaces exported.
+    assert record.asked == [None, ("support",)]
     platform = await pe.person(ORG, _scope(), None)
     assert platform.view == "platform_admin" and platform.org_wide
     assert platform.loom_users == ()  # resolved by the first page alone
@@ -891,7 +904,7 @@ async def test_a_person_exports_page_audits_its_high_added_row_as_a_read_by_key(
     async def _no_ids(p):
         return []
 
-    async def _no_user(org, email):
+    async def _no_user(org, email, **_k):
         return False
 
     monkeypatch.setattr(h.audit, "emit_many", _emit_many)
@@ -985,7 +998,7 @@ async def test_a_person_exports_page_audits_its_high_derived_rows_as_reads_by_ke
     async def _no_ids(p):
         return []
 
-    async def _no_user(org, email):
+    async def _no_user(org, email, **_k):
         return False
 
     monkeypatch.setattr(pe.pg, "enabled", lambda: False)
@@ -1016,6 +1029,121 @@ async def test_a_person_exports_page_audits_its_high_derived_rows_as_reads_by_ke
         ("memory.sensitive_read", "sales", derived),
         ("memory.sensitive_read", "sales", quoting),
     ]
+
+
+async def test_a_persons_export_reads_every_section_before_it_writes_an_audit_row(
+    record: Record, clickhouse_heads: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person's first page reads its sections and its fields, then writes its
+    `memory.sensitive_read` rows. Fails when a page whose added rows refuse the request
+    for a field class of `b`, or whose fields cannot be read, writes one; when the
+    refused page reads the head of an added document; or when a served page writes its
+    rows in another order than the derived rows', the decision's, then
+    `erasure.exported`."""
+    from server.auth import authz
+    from server.erasure.api.erasure import ErasureExportInput
+    from server.erasure.app import handlers as h
+
+    _record_derived(record)
+    added = [("a", "doc://made-up/one"), ("b", "doc://made-up/two")]
+    for ns, address in added:
+        record.put(speaker_items.PREVIEW_ADDED, ns, address, _added_row("document"))
+    parties_world(
+        monkeypatch, [Declaration("b", "customer", "customer_id", "facet:plans/customer")]
+    )
+    written: list[tuple[str, Any]] = []  # each audit call, in order
+    read: list[tuple[str, tuple[str, ...]]] = []  # each read of added documents' heads
+    memory_heads = derived_rows.memory_heads_at
+    heads_read: list[int] = []
+
+    class Unread(Exception):
+        """The record's matched ids could not be read."""
+
+    async def reads(org: str, ns: str, role: Role = Role.VIEWER) -> bool:
+        return ns != "b" or role == Role.VIEWER
+
+    async def heads_at(org: str, keys: Any, **kw: Any) -> Any:
+        heads_read.append(len(keys))
+        return await memory_heads(org, keys, **kw)
+
+    async def served_heads(org: str, ns: str, uris: Any) -> dict[str, Any]:
+        read.append((ns, tuple(uris)))
+        head = SimpleNamespace(
+            row=SimpleNamespace(content=LINE), withheld=False, served=lambda: LINE
+        )
+        return dict.fromkeys(uris, head)
+
+    async def emit_many(event_type: str, **kw: Any) -> None:
+        written.append((event_type, kw["subjects"]))
+
+    async def emit(**kw: Any) -> str:
+        written.append((kw["event_type"], None))
+        return "h"
+
+    async def no_receipts(export: Any, after: Any) -> tuple[list[Any], None]:
+        return [], None
+
+    async def no_ids(person: pe.Person) -> list[Any]:
+        return []
+
+    async def unread_ids(person: pe.Person) -> list[Any]:
+        raise Unread
+
+    async def listing_the_class(org: str, subject: str) -> grant_cache.GrantMap:
+        return grant_cache.GrantMap(ranks={"b": 1}, classes={"b": frozenset({"customer_id"})})
+
+    monkeypatch.setattr(pe.pg, "enabled", lambda: False)
+    monkeypatch.setattr(authz, "row_reach", reads)
+    monkeypatch.setattr(derived_rows, "memory_heads_at", heads_at)
+    monkeypatch.setattr(speaker_added.docs, "served_heads", served_heads)
+    monkeypatch.setattr(h.audit, "emit_many", emit_many)
+    monkeypatch.setattr(h.audit, "emit", emit)
+    monkeypatch.setattr(h, "_receipts_page", no_receipts)
+    monkeypatch.setattr(pe, "matched_ids", no_ids)
+    alone = principal(
+        "admin", org=ORG, namespaces=("sales", "support"), subject="ci", service_account=False
+    )
+    export = ErasureExportInput(
+        org=ORG,
+        scope_type="speaker",
+        scope_value=_scope(),
+        requester="ops@example.com",
+        section_limit=2,
+    )
+
+    # The class of `b` hidden: the added rows refuse once the derived rows and the
+    # decision are read, and no audit row of the page is written.
+    with acting_as(alone):
+        with pytest.raises(AuthInsufficientError) as refused:
+            await h.handle_erasure_export(export)
+    _refused_for_the_class(refused.value)
+    assert heads_read and read == [] and written == []
+
+    # The grant lists the class: the page is served and audited in the answer's order.
+    monkeypatch.setattr(grant_cache, "grant_map", listing_the_class)
+    with acting_as(alone):
+        out = await h.handle_erasure_export(export)
+    assert out.added_rows is not None
+    assert [(r["namespace"], r["key"]) for r in out.added_rows.rows] == added
+    derived = [
+        {"memory_key": k[4], "memory_id": i, "version": 2}
+        for k, i in ((MOVED, MOVED_ID), (DERIVED, DERIVED_ID))
+    ]
+    quoting = [{"memory_key": "decision-7", "memory_id": DECISION_ID, "version": 2}]
+    assert written == [
+        ("memory.sensitive_read", derived),
+        ("memory.sensitive_read", quoting),
+        ("erasure.exported", None),
+    ]
+    assert read == [(ns, (address,)) for ns, address in added]
+
+    # The person's fields are read before a row is audited: a failed read writes none.
+    written.clear()
+    monkeypatch.setattr(pe, "matched_ids", unread_ids)
+    with acting_as(alone):
+        with pytest.raises(Unread):
+            await h.handle_erasure_export(export)
+    assert written == []
 
 
 async def test_under_postgres_a_derived_row_serves_the_authoritys_head(
@@ -1122,7 +1250,7 @@ async def test_a_person_export_answers_the_person_sections_and_records_no_identi
     async def _no_ids(p):
         return []
 
-    async def _no_user(org, email):
+    async def _no_user(org, email, **_k):
         return False
 
     monkeypatch.setattr(h, "_section_page", _section)
@@ -1229,7 +1357,7 @@ async def test_a_continuation_reads_the_loom_user_ids_its_cursor_carries(
     asked: list[str] = []
     positions: list[Any] = []
 
-    async def _loom(org, email):
+    async def _loom(org, email, **_k):
         asked.append(email)
         return True
 

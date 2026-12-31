@@ -107,6 +107,7 @@ from server.erasure.store.predicates import (
     SUGGESTION_PERSON,
     UID,
     UID_OR_KEPT_RUN_LINE,
+    USER_CACHE_ROWS,
     USER_CHUNKS,
     USER_COMMUNITY_ROWS,
     USER_CONFLICT_RECORD_IDS,
@@ -124,7 +125,7 @@ from server.erasure.store.predicates import (
     USER_SUMMARY_CHUNKS,
     USER_SUMMARY_IDS,
     USER_SUMMARY_VECTORS,
-    USER_WINDOW_KEYS,
+    USER_TARGET_KEYS_SUBQ,
     WINDOW_NS_HAS,
     chunk_source_user,
     table_session_pred,
@@ -225,9 +226,9 @@ class Substrate:
     ns_pred: str | None = None
     # The rows of the namespace scope its `namespace` column does not name, counted beside
     # those it does: a derived shadow's clusters, which its target holds
-    # (`SHADOW_CLUSTERS_EQ`), and the precedents asked elsewhere whose window names a
-    # memory row of the namespace (`WINDOW_NS_HAS`). The table still holds a namespace's
-    # rows under that column (`namespace_tables`).
+    # (`SHADOW_CLUSTERS_EQ`), and the precedents asked elsewhere that list a row of the
+    # namespace (`WINDOW_NS_HAS`). The table still holds a namespace's rows under that
+    # column (`namespace_tables`).
     ns_also: str | None = None
     # Counted with sequential consistency: a replica behind an acknowledged write would
     # count zero and pass the census with the row live.
@@ -505,7 +506,7 @@ _CENSUS: tuple[Substrate, ...] = (
     ),
     Substrate(
         "loom.memory_chunk_sources",
-        chunk_source_user(USER_PARENT_KEYS),
+        chunk_source_user(USER_TARGET_KEYS_SUBQ),
         "source_links.tombstone",
         "source_links.tombstone",
     ),
@@ -570,7 +571,8 @@ _CENSUS: tuple[Substrate, ...] = (
     # `memory.retire` has deleted the memory rows the predicates read 0, as
     # `USER_CHUNKS` does. The answers that list a row of another step under the row's own
     # key are deleted with the row, by the step the row's census entry reopens
-    # (`memory.retire` for a copy).
+    # (`memory.retire` for a copy). The cache also counts its rows that list no key,
+    # stored up to the recorded second.
     Substrate(
         "loom.entity_communities",
         USER_COMMUNITY_ROWS,
@@ -588,7 +590,7 @@ _CENSUS: tuple[Substrate, ...] = (
     ),
     Substrate(
         "loom.llm_response_cache",
-        USER_WINDOW_KEYS,
+        USER_CACHE_ROWS,
         "llm_response_cache.delete",
         "llm_response_cache.delete",
     ),
@@ -1669,7 +1671,10 @@ CONTENT_MASKS: dict[str, tuple[str, ...]] = {
 #                                       rollup deleted and counted by the step
 #                                       itself. Not counted here: a namespace
 #                                       erasure keeps the rollup's namespace
-#                                       rows, as it keeps the events.
+#                                       rows, as it keeps the events. A row's
+#                                       `call_tag`, a random id the server
+#                                       mints for the call, names no one and
+#                                       stays, as the request id does.
 #   subject_last_seen.delete         — the newest-call rows of the subjects
 #                                       that name the user: an identifier and a
 #                                       time, no memory content.
@@ -2149,6 +2154,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "recalculations started; no tenant, no memory."
     ),
     "loom.extraction_policies": "the operator's rules for what extraction stores; no memory.",
+    "loom.org_embedding_endpoints": (
+        "an org's embedding route: its endpoint URL, sealed key, verified models, host "
+        "admission and last error in Loom's own words; no memory."
+    ),
     "loom.sso_links": (
         "auth plane: verified account links and signed issuer/domain evidence; no memory content."
     ),

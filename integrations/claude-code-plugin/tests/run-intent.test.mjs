@@ -40,6 +40,8 @@ const OVERLAPS = JSON.parse(fs.readFileSync(path.join(FIXTURES, "overlaps.json")
 const WIRE = JSON.parse(fs.readFileSync(path.join(FIXTURES, "run-ledger-wire.json"), "utf8"));
 const NOW = Date.parse(OVERLAPS.now);
 const SCOPE = OVERLAPS.scope;
+/** `files` as path.resolve names them: on Windows with the drive and backslashes. */
+const at = (...files) => files.map((f) => path.resolve(f));
 const row = (name) => OVERLAPS.rows.find((r) => r.name === name);
 
 function tmpDir(t, prefix = "loom-run-intent-") {
@@ -168,15 +170,16 @@ test("run flags read off without a health answer that names them, and after a da
 
 test("editedFiles: every file an edit tool changes, an apply_patch's added, deleted and moved ones included", () => {
   const cwd = "/w";
-  assert.deepEqual(editedFiles({ tool_name: "Edit", tool_input: { file_path: "/w/a.py" } }, cwd), ["/w/a.py"]);
-  assert.deepEqual(editedFiles({ tool_name: "Write", tool_input: { file_path: "new/b.py" } }, cwd), ["/w/new/b.py"]);
+  assert.deepEqual(editedFiles({ tool_name: "Edit", tool_input: { file_path: "/w/a.py" } }, cwd), at("/w/a.py"));
+  assert.deepEqual(editedFiles({ tool_name: "Write", tool_input: { file_path: "new/b.py" } }, cwd), at("/w/new/b.py"));
   assert.deepEqual(
     editedFiles({ tool_name: "MultiEdit", tool_input: { file_path: "/w/c.py", edits: [{ old_string: "a" }] } }, cwd),
-    ["/w/c.py"],
+    at("/w/c.py"),
   );
-  assert.deepEqual(editedFiles({ tool_name: "NotebookEdit", tool_input: { notebook_path: "/w/n.ipynb" } }, cwd), [
-    "/w/n.ipynb",
-  ]);
+  assert.deepEqual(
+    editedFiles({ tool_name: "NotebookEdit", tool_input: { notebook_path: "/w/n.ipynb" } }, cwd),
+    at("/w/n.ipynb"),
+  );
   const patch = [
     "*** Begin Patch",
     "*** Update File: src/a.py",
@@ -190,13 +193,10 @@ test("editedFiles: every file an edit tool changes, an apply_patch's added, dele
     "*** Move to: src/to.py",
     "*** End Patch",
   ].join("\n");
-  assert.deepEqual(editedFiles({ tool_name: "apply_patch", tool_input: { input: patch } }, cwd).sort(), [
-    "/w/src/a.py",
-    "/w/src/from.py",
-    "/w/src/new.py",
-    "/w/src/old.py",
-    "/w/src/to.py",
-  ]);
+  assert.deepEqual(
+    editedFiles({ tool_name: "apply_patch", tool_input: { input: patch } }, cwd).sort(),
+    at("/w/src/a.py", "/w/src/from.py", "/w/src/new.py", "/w/src/old.py", "/w/src/to.py"),
+  );
   assert.deepEqual(editedFiles({ tool_name: "Read", tool_input: { file_path: "/w/a.py" } }, cwd), []);
   assert.deepEqual(editedFiles({ tool_name: "Bash", tool_input: { command: "touch a" } }, cwd), []);
   // A file outside the checkout is not sent.
@@ -206,14 +206,14 @@ test("editedFiles: every file an edit tool changes, an apply_patch's added, dele
 
 test("movedOperands: both sides of a git mv and what a git rm removed; no dry run, option, glob or failed call", () => {
   const sh = (command, extra = {}) => ({ tool_name: "Bash", tool_input: { command }, cwd: "/w", ...extra });
-  assert.deepEqual(movedOperands("PostToolUse", sh("git mv src/a.py src/b.py")), ["/w/src/a.py", "/w/src/b.py"]);
-  assert.deepEqual(movedOperands("PostToolUse", sh("git rm -r --cached old")), ["/w/old"]);
-  assert.deepEqual(movedOperands("PostToolUse", sh("cd api && git mv -f x.py y.py")), ["/w/api/x.py", "/w/api/y.py"]);
+  assert.deepEqual(movedOperands("PostToolUse", sh("git mv src/a.py src/b.py")), at("/w/src/a.py", "/w/src/b.py"));
+  assert.deepEqual(movedOperands("PostToolUse", sh("git rm -r --cached old")), at("/w/old"));
+  assert.deepEqual(movedOperands("PostToolUse", sh("cd api && git mv -f x.py y.py")), at("/w/api/x.py", "/w/api/y.py"));
   // A PowerShell call reads the same, up to a move it does not follow.
   const ps = (command) => sh(command, { tool_name: "PowerShell" });
-  assert.deepEqual(movedOperands("PostToolUse", ps("cd api; git mv a b")), ["/w/api/a", "/w/api/b"]);
-  assert.deepEqual(movedOperands("PostToolUse", ps("git rm a; Set-Location ../web; git mv b c")), ["/w/a"]);
-  assert.deepEqual(movedOperands("PostToolUse", sh("git -C lib rm -- -odd.py")), ["/w/lib/-odd.py"]);
+  assert.deepEqual(movedOperands("PostToolUse", ps("cd api; git mv a b")), at("/w/api/a", "/w/api/b"));
+  assert.deepEqual(movedOperands("PostToolUse", ps("git rm a; Set-Location ../web; git mv b c")), at("/w/a"));
+  assert.deepEqual(movedOperands("PostToolUse", sh("git -C lib rm -- -odd.py")), at("/w/lib/-odd.py"));
   assert.deepEqual(movedOperands("PostToolUse", sh("git rm -n a.py")), []);
   assert.deepEqual(movedOperands("PostToolUse", sh("git rm 'src/*.py'")), []);
   assert.deepEqual(movedOperands("PostToolUse", sh("git rm $FILES")), []);
@@ -232,7 +232,7 @@ test("movedPaths: a moved or removed directory reads as the files git staged und
   git("commit", "-qm", "d");
   const moved = (command) =>
     movedPaths("PostToolUse", { tool_name: "Bash", tool_input: { command }, cwd: dir }, dir)
-      .map((f) => path.relative(dir, f))
+      .map((f) => path.relative(dir, f).split(path.sep).join("/"))
       .sort();
   git("mv", "src/old", "src/new");
   assert.deepEqual(moved("git mv src/old src/new"), ["src/new/a.py", "src/new/b.py", "src/old/a.py", "src/old/b.py"]);
@@ -261,7 +261,7 @@ test("movedPaths: a moved or removed directory reads as the files git staged und
   // Outside a checkout: the operands as named.
   assert.deepEqual(
     movedPaths("PostToolUse", { tool_name: "Bash", tool_input: { command: "git rm a" }, cwd: "/w" }, ""),
-    ["/w/a"],
+    at("/w/a"),
   );
 });
 
@@ -645,7 +645,7 @@ test("intentDue on the host path: an edit or a move with files no call recorded,
   writeRunFlags(url, { run_intent_hook: false }, { tmp });
   // Served with the pre-edit switch off: the after-edit step records it.
   assert.equal(intentDue(p, { serverUrl: url, tmp }), true);
-  writeIntentState("s1", { sent: { "/w/a.py": 1 }, warned: {}, slow: 0, fails: 0 }, { tmp });
+  writeIntentState("s1", { sent: { [path.resolve("/w/a.py")]: 1 }, warned: {}, slow: 0, fails: 0 }, { tmp });
   assert.equal(intentDue(p, { serverUrl: url, tmp }), false);
   assert.equal(intentDue({ ...p, tool_name: "Bash", tool_input: { command: "ls" } }, { serverUrl: url, tmp }), false);
   assert.equal(intentDue({ ...p, tool_name: "Bash" }, { moved: true, serverUrl: url, tmp }), true);

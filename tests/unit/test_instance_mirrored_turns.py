@@ -41,6 +41,36 @@ def _record() -> dict[str, Any]:
     }
 
 
+@pytest.mark.parametrize(("enabled", "authenticated"), [(False, True), (True, False), (True, True)])
+@pytest.mark.asyncio
+async def test_restricted_turns_require_the_switch_authentication_and_the_destination_fleet(
+    monkeypatch, enabled: bool, authenticated: bool
+) -> None:
+    from server.auth import machines
+    from server.cli import instance_activity as activity
+    from server.knowledge.app import mirror_readiness
+
+    run = _run()
+    run.bundle.manifest["content"] = {"a": ["docs"]}
+    run.bundle.rows = lambda section: int(section == "mirrored_turns")
+    monkeypatch.setattr(activity.pg, "enabled", lambda: False)
+    monkeypatch.setattr(
+        activity,
+        "settings",
+        SimpleNamespace(storage="clickhouse", auth_actually_required=lambda: authenticated),
+    )
+    monkeypatch.setattr(mirror_readiness, "asked", lambda: enabled)
+
+    async def refuse(ch, migration):
+        assert ch is run.ch and migration == label_scope.TURN_PER_ITEM_MIGRATION
+        raise bundle.TransferRefused("destination fleet")
+
+    monkeypatch.setattr(machines, "require_fleet", refuse)
+    reason = "destination fleet" if enabled and authenticated else "mirrored turns require"
+    with pytest.raises(bundle.TransferRefused, match=reason):
+        await activity.transfer(run, dry=True)
+
+
 @pytest.mark.asyncio
 async def test_a_mapped_turn_keeps_both_the_item_and_the_person(monkeypatch) -> None:
     from server.cli import instance_mirrored as m
@@ -109,6 +139,43 @@ async def test_a_narrower_list_still_pins_the_grants_reviewed_in_the_plan(monkey
     grants = "changed"
     with pytest.raises(bundle.TransferRefused, match="mirror changed"):
         await m.restore(run, d, row, dry=False)
+
+
+@pytest.mark.asyncio
+async def test_wider_grants_can_defer_only_the_reviewed_turn(monkeypatch):
+    from server.cli import instance_activity as activity
+    from server.cli import instance_mirrored as m
+    from server.cli.instance_plan import Plan
+    from server.knowledge.app import conversations
+
+    calls = []
+
+    async def wider(*args, **kwargs):
+        raise m.WiderAccess("additional grants")
+
+    async def unexpected(*args, **kwargs):
+        raise AssertionError("a deferred turn must never be written")
+
+    monkeypatch.setattr(m, "restore", wider)
+    monkeypatch.setattr(conversations, "import_turn", unexpected)
+    monkeypatch.setattr(activity, "_turn", lambda *args, **kwargs: None)
+    d = NsDecision("a", "chat", "b", "chat", "merge")
+    run = _run()
+    run.plan = Plan("bundle", {}, [d], [], [], {})
+    run.count = lambda d, reason: calls.append(reason)
+    row = {**_record(), "thread_id": "thread", "msg_id": "one"}
+    transfer = activity._transfer_turn
+    with pytest.raises(bundle.TransferRefused):
+        await transfer(run, d, "key", row, dry=True, mirrored=True)
+    run.plan.defer_wider_access = True
+    digest = run.plan.digest
+    await transfer(run, d, "key", row, dry=True, mirrored=True)
+    assert run.plan.digest != digest
+    assert ("a", "chat") in run.plan.deferred
+    await transfer(run, d, "key", row, dry=False, mirrored=True)
+    assert calls == ["turns_deferred"]
+    with pytest.raises(bundle.TransferRefused):
+        await transfer(run, d, "key", {**row, "msg_id": "two"}, dry=False, mirrored=True)
 
 
 @pytest.mark.asyncio

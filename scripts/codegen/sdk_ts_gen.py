@@ -66,7 +66,7 @@ from scripts.codegen.common import (  # noqa: E402
     stores_content_ops,
     toolset_max_chars,
 )
-from scripts.codegen.page_summary import shorten  # noqa: E402
+from server.core.sentence_cut import shorten  # noqa: E402
 
 COMMAND = "python scripts/codegen/sdk_ts_gen.py"
 # The most characters of a field's description its comment carries: a longer one is cut

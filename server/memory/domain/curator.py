@@ -20,10 +20,11 @@ from server.memory.domain.context_layout import _DEFAULT_SECTION_TOKENS
 Section = Literal["proposals", "flagged", "stale", "primer", "pin", "unpin"]
 SECTIONS: tuple[Section, ...] = get_args(Section)
 # What `curator.status` computes: the sections a pass counts, the model's opinions on the
-# pending proposals, which a pass stores and never counts, the namespace's daily cost
-# cap with the curator's share of it, and the items under stewardship by state with the
-# inbox of the weekly reminder, which no pass counts, and the drafted answers that wait
-# for review, each beside the question it answers and the passage it quotes.
+# pending proposals, which a pass stores and never counts, the namespace's daily cost cap
+# with the curator's share of it, and the items under stewardship by state with the inbox
+# of the weekly reminder, which no pass counts, and the drafted answers that wait for
+# review: their count, and each one whose cited document the request's label condition
+# keeps, beside the question it answers and the passage it quotes.
 OPINIONS = "opinions"
 BUDGET = "budget"
 STEWARDSHIP = "stewardship"
@@ -156,17 +157,17 @@ def citation_state(doc_sha256: str, head_sha256: str | None) -> str:
     return SOURCE_GONE if head_sha256 is None else SOURCE_CHANGED
 
 
-def over_budget(used_pins: Sequence[tuple[str, int, int]]) -> list[str]:
-    """The ids of the pins to lift, least used first, until the pins left fit the pinned
+def over_budget[T](used_pins: Sequence[tuple[T, int, int]]) -> list[T]:
+    """The pins to lift, least used first, until the pins left fit the pinned
     facts' startup budget. `used_pins` holds each pin with a `used` event as
-    (id, tokens, uses): a pin without one is listed as unused, so it counts as lifted.
+    (pin, tokens, uses): a pin without one is listed as unused, so it counts as lifted.
     Pins of equal use keep the order given."""
     left = sum(tokens for _, tokens, _ in used_pins)
-    lifted: list[str] = []
-    for memory_id, tokens, _ in sorted(used_pins, key=lambda pin: pin[2]):
+    lifted: list[T] = []
+    for pin, tokens, _ in sorted(used_pins, key=lambda pin: pin[2]):
         if left <= PINNED_BUDGET_TOKENS:
             break
-        lifted.append(memory_id)
+        lifted.append(pin)
         left -= tokens
     return lifted
 

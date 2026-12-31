@@ -10,6 +10,7 @@ no router, org.delete answers 503. Needs LOOM_CH_HOST."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from datetime import timedelta
 from typing import Any
@@ -48,7 +49,6 @@ async def ch(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(settings, "cell", "")
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
-    monkeypatch.setattr(instances, "every_live_replica_at", lambda m: True)
     # Every worker that picks an org's items is enabled, and none ran a pass under a
     # deadline of its own: D is the registry's deadlines alone.
     monkeypatch.setattr(registry, "enabled_worker_names", lambda: list(registry.ORG_PICKS))
@@ -61,7 +61,15 @@ async def ch(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     await client.connect()
     await revocation.refresh()
     assert org_admins.local()
+    # A live replica beats, and this process reads it as the workers child does.
+    monkeypatch.setattr(settings, "serves_traffic", False)  # counts in no replica's share
+    monkeypatch.setattr(instances, "_live", None)
+    await instances.beat(client)
+    reads = await instances.start_live_reads(client)
     yield client
+    reads.cancel()
+    await asyncio.gather(reads, return_exceptions=True)
+    await instances.beat(client, stopped=True)
     await client.disconnect()
 
 
@@ -83,7 +91,7 @@ async def _link(org: str, receipt: str) -> httpx.Response:
     app = FastAPI()
     org_deletion_receipt.attach(app)
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://loom.test") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         return await client.post("/org/deletion", json={"org": org, "receipt": receipt})
 
 

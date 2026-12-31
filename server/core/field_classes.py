@@ -21,6 +21,7 @@ from operator import itemgetter
 from typing import Final
 
 from server.core.errors import ValidationError
+from server.core.word_edges import INSIDE_A_WORD, UNSPACED
 
 # What a value reads as to a caller who may not see its class.
 MASKED: Final = "masked"
@@ -221,9 +222,6 @@ def text_terms(value_type: str, value: str) -> tuple[str, ...]:
     )
 
 
-_WORD: Final = re.compile(r"\w")
-
-
 class Cut(enum.Flag):
     """The sides on which a text was cut out of a longer one (a chunk, a page, an excerpt,
     a long grep line): it may begin or end inside a value there."""
@@ -290,14 +288,20 @@ class Terms:
         """Whether masking may change a text: the item holds a spelling, or reads whole."""
         return bool(self.spellings or self.whole)
 
-    def mask(self, text: str, *, cut: Cut = Cut.NONE) -> MaskedText:
+    def mask(self, text: str, *, cut: Cut = Cut.NONE, cleaned: bool = False) -> MaskedText:
         """`text` with each whole-word occurrence of a spelling, in any case, replaced, and
         on each side `cut` names the fragment of a spelling the text begins or ends with
-        there. A whole value (a title, a tag, a cell) has no cut side, so a short word that
-        happens to start or end a value is left in it. Occurrences and fragments that
-        share a character are replaced as one range (`_merged`). A text that holds a
-        spelling longer than SCANNED_SPELLING_CHARS_MAX is replaced whole
-        (`_occurrences`)."""
+        there. A spelling stands on whole words by the rule of `server.core.word_edges`,
+        the one a quote of a citation check is matched by: neither of its ends is inside
+        a word. A whole value (a title, a tag, a cell) has no cut side, so a short word
+        that happens to start or end a value is left in it. `cleaned` for a text that
+        spells headings as they are cleaned, where a letter can stand beside a value: no
+        word edge is required of a spelling or of a fragment, and each word it stands in
+        is replaced with it (`_in_words`, `_edges`). Occurrences and fragments that share
+        a character are replaced as one range (`_merged`). A text that holds a spelling
+        longer than SCANNED_SPELLING_CHARS_MAX, or one that is not `cleaned` and holds a
+        spelling and more characters of scripts written without spaces between words than
+        can be set aside, is replaced whole (`_occurrences`)."""
         if not text:
             return MaskedText(text)
         if self.whole:
@@ -305,9 +309,9 @@ class Terms:
         if not self.spellings:
             return MaskedText(text)
         lowered = _lower(text)
-        found = self._occurrences(text, lowered)
+        found = self._occurrences(text, lowered, cleaned=cleaned)
         if cut:
-            found += self._edges(text, lowered, cut)
+            found += self._edges(text, lowered, cut, cleaned=cleaned)
         cuts = _merged(found)
         if not cuts:
             return MaskedText(text)
@@ -322,54 +326,143 @@ class Terms:
             frozenset(c for _, _, classes in cuts for c in classes),
         )
 
-    def _occurrences(self, text: str, lowered: str) -> list[tuple[int, int, str]]:
+    def _occurrences(
+        self, text: str, lowered: str, *, cleaned: bool = False
+    ) -> list[tuple[int, int, str]]:
         """The whole-word occurrences of the spellings in `text`, in any case, as (start,
         stop, class) in text order: at each start the longest, also at a start inside
         another occurrence. The spellings the text holds go in one alternation, longest
         first, inside a lookahead: a lookahead takes no character, so the scan tries every
-        start. A text that holds a spelling longer than SCANNED_SPELLING_CHARS_MAX is
+        start. Neither end of an occurrence is inside a word (`server.core.word_edges`):
+        the pattern refuses an end with a word character on both sides of it, so an end of
+        a spelling that is no word character needs no word edge. The characters of scripts
+        written without spaces between words that the text holds are set aside, in the
+        text and in the spellings (`_set_aside`), so the pattern reads each as no word
+        character. A `cleaned` text is scanned as it stands by the alternation alone, and
+        each occurrence is widened over the words it stands in (`_in_words`). A text that
+        holds a spelling longer than SCANNED_SPELLING_CHARS_MAX, or one that is not
+        `cleaned` and holds a spelling and more such characters than can be set aside, is
         answered as one range, the whole text under the class of the longest spelling it
-        holds, and no pattern is compiled. The pattern holds no repeat, so a start costs at
-        most the summed length of the spellings scanned, each at most
-        SCANNED_SPELLING_CHARS_MAX, and the scan at most the text's length times that
-        sum."""
+        holds, and no pattern is compiled. Neither pattern holds a repeat, so a start
+        costs at most the summed length of the spellings scanned, each at most
+        SCANNED_SPELLING_CHARS_MAX, and the scan at most the text's length times that sum.
+        A pattern is compiled through `re.compile`, so it stays, spellings included, with
+        each character set aside as the character it was set aside to, in the
+        interpreter's bounded pattern cache of the process until newer patterns displace
+        it."""
         present = sorted((s for s in self.spellings if s in lowered), key=lambda s: (-len(s), s))
         if not present:
             return []
+        whole = [(0, len(text), self.spellings[present[0]])]
         if len(present[0]) > SCANNED_SPELLING_CHARS_MAX:
-            return [(0, len(text), self.spellings[present[0]])]
+            return whole
+        if cleaned:
+            return self._in_words(text, lowered, present)
+        aside = _set_aside(text, present)
+        if aside is None:
+            return whole
+        scanned, sought = text, present
+        if aside:
+            scanned, sought = text.translate(aside), [s.translate(aside) for s in present]
         pattern = re.compile(
-            r"(?<!\w)(?=((?:" + "|".join(map(re.escape, present)) + r")(?!\w)))", re.IGNORECASE
+            f"{_WORD_EDGE}(?=((?:{'|'.join(map(re.escape, sought))}){_WORD_EDGE}))",
+            re.IGNORECASE,
         )
         found = []
-        for m in pattern.finditer(text):
+        for m in pattern.finditer(scanned):
             start, stop = m.span(1)
             cls = self.spellings.get(lowered[start:stop], self.spellings[present[0]])
             found.append((start, stop, cls))
         return found
 
-    def _edges(self, text: str, lowered: str, cut: Cut) -> list[tuple[int, int, str]]:
+    def _in_words(
+        self, text: str, lowered: str, present: Sequence[str]
+    ) -> list[tuple[int, int, str]]:
+        """The occurrences of `present`, the spellings `text` holds, longest first, in a
+        text that spells headings as they are cleaned: each wherever its characters
+        stand, in any case, widened on each side while that end is inside a word
+        (`server.core.word_edges`), as (start, stop, class) in text order, the class
+        read from the occurrence's own characters. An occurrence that ends inside the
+        range widened last adds none, and one that starts inside it is widened at its
+        stop alone, as the two are replaced as one range (`_merged`): no character is
+        widened over twice, so the widening costs time linear in the text."""
+        pattern = re.compile(f"(?=((?:{'|'.join(map(re.escape, present))})))", re.IGNORECASE)
+        found: list[tuple[int, int, str]] = []
+        reached = 0
+        for m in pattern.finditer(text):
+            start, stop = m.span(1)
+            if stop <= reached:
+                continue
+            cls = self.spellings.get(lowered[start:stop], self.spellings[present[0]])
+            while start >= reached and INSIDE_A_WORD.match(text, start):
+                start -= 1
+            while INSIDE_A_WORD.match(text, stop):
+                stop += 1
+            found.append((start, stop, cls))
+            reached = stop
+        return found
+
+    def _edges(
+        self, text: str, lowered: str, cut: Cut, *, cleaned: bool = False
+    ) -> list[tuple[int, int, str]]:
         """On each side `cut` names, the longest fragment of a spelling the text begins or
         ends with there, as (start, stop, class), at most one a side; on a tie, the first
-        spelling's class. Each spelling is scanned once a side, so a window costs time
-        linear in the item's spellings, and a whole value none."""
+        spelling's class. In a `cleaned` text a fragment may meet the text inside a word,
+        and its range is widened over that word. Each spelling is scanned once a side, so
+        a window costs time linear in the item's spellings, and a whole value none."""
         n = len(text)
         found = []
         if cut & Cut.START:
             q, c = max(
-                ((_ending_at_start(s, text, lowered), c) for s, c in self.spellings.items()),
+                (
+                    (_ending_at_start(s, text, lowered, cleaned=cleaned), c)
+                    for s, c in self.spellings.items()
+                ),
                 key=itemgetter(0),
             )
             if q:
+                while cleaned and INSIDE_A_WORD.match(text, q):
+                    q += 1
                 found.append((0, q, c))
         if cut & Cut.END:
             p, c = min(
-                ((_starting_at_end(s, text, lowered), c) for s, c in self.spellings.items()),
+                (
+                    (_starting_at_end(s, text, lowered, cleaned=cleaned), c)
+                    for s, c in self.spellings.items()
+                ),
                 key=itemgetter(0),
             )
             if p < n:
+                while cleaned and INSIDE_A_WORD.match(text, p):
+                    p -= 1
                 found.append((p, n, c))
         return found
+
+
+# A place that is not inside a word, as the text of a pattern for a text whose characters
+# of scripts written without spaces between words are set aside (`_set_aside`).
+_WORD_EDGE: Final = r"(?!(?<=\w)(?=\w))"
+# Every private-use code point, 137,468 of them: none is a word character of a pattern,
+# and none has another case.
+_PRIVATE_USE: Final = (range(0xE000, 0xF900), range(0xF0000, 0xFFFFE), range(0x100000, 0x10FFFE))
+
+
+def _set_aside(text: str, spellings: Sequence[str]) -> dict[int, int] | None:
+    """The table that rewrites, one character for one, each character of a script written
+    without spaces between words that `text` holds to a private-use character `text` does
+    not hold, so a pattern reads a place beside it as not inside a word and an offset
+    into the rewritten text is an offset into `text`. Empty for a text that holds no such
+    character; None for a text that holds more of them than there are private-use
+    characters it does not hold. The characters of `spellings` take the first free ones,
+    in code point order, so the texts of an item that hold the same spellings and no
+    private-use character compile one pattern."""
+    if text.isascii():
+        return {}
+    held, sought = set(text), set("".join(spellings))
+    letters = sorted((c for c in held if UNSPACED.match(c)), key=lambda c: (c not in sought, c))
+    free = (p for block in _PRIVATE_USE for p in block if chr(p) not in held)
+    table = dict(zip(map(ord, letters), free, strict=False))
+    return table if len(table) == len(letters) else None
 
 
 def _merged(found: Iterable[tuple[int, int, str]]) -> list[tuple[int, int, frozenset[str]]]:
@@ -388,24 +481,26 @@ def _merged(found: Iterable[tuple[int, int, str]]) -> list[tuple[int, int, froze
     return out
 
 
-def _ending_at_start(s: str, text: str, lowered: str) -> int:
+def _ending_at_start(s: str, text: str, lowered: str, *, cleaned: bool = False) -> int:
     """The length of the longest fragment that ends the spelling `s` and begins `text`
-    (`lowered`): at least MIN_TERM_CHARS and shorter than `s`, ending where a word of
-    `text` ends; 0 for none. A fragment starts with the text's first characters, so each
-    place `s` holds them is one candidate, found in one scan of `s`."""
+    (`lowered`): at least MIN_TERM_CHARS and shorter than `s`, ending at a place of `text`
+    that is not inside a word (`server.core.word_edges`), or at any place of a `cleaned`
+    text; 0 for none. A fragment starts with the text's first characters, so each place
+    `s` holds them is one candidate, found in one scan of `s`."""
     head = lowered[:MIN_TERM_CHARS]
     p = s.find(head, max(1, len(s) - len(text)))
     while p != -1 and len(s) - p >= MIN_TERM_CHARS:
         q = len(s) - p
-        if (q == len(text) or not _WORD.match(text[q])) and lowered.startswith(s[p:]):
+        if (cleaned or not INSIDE_A_WORD.match(text, q)) and lowered.startswith(s[p:]):
             return q
         p = s.find(head, p + 1)
     return 0
 
 
-def _starting_at_end(s: str, text: str, lowered: str) -> int:
+def _starting_at_end(s: str, text: str, lowered: str, *, cleaned: bool = False) -> int:
     """Where the longest fragment that begins the spelling `s` and ends `text` (`lowered`)
-    starts: at least MIN_TERM_CHARS and shorter than `s`, where a word of `text` starts;
+    starts: at least MIN_TERM_CHARS and shorter than `s`, at a place of `text` that is not
+    inside a word (`server.core.word_edges`), or at any place of a `cleaned` text;
     len(text) for none. A fragment starts with the spelling's first characters, so each
     place the text's last len(s) characters hold them is one candidate, found in one scan
     of them."""
@@ -413,7 +508,7 @@ def _starting_at_end(s: str, text: str, lowered: str) -> int:
     head = s[:MIN_TERM_CHARS]
     p = lowered.find(head, max(0, n - len(s) + 1))
     while p != -1 and n - p >= MIN_TERM_CHARS:
-        if (p == 0 or not _WORD.match(text[p - 1])) and s.startswith(lowered[p:]):
+        if (cleaned or not INSIDE_A_WORD.match(text, p)) and s.startswith(lowered[p:]):
             return p
         p = lowered.find(head, p + 1)
     return n

@@ -246,7 +246,8 @@ async def test_a_removed_category_leaves_every_read_and_registers_again_under_it
         # The column's codec stores a vector of its fixed width: all zero for none.
         assert any(before["embedding"]) and not any(row["embedding"])
         assert row["tombstoned_at"] is not None and int(row["version"]) > int(before["version"])
-        assert len(_rows(ch_client, ns, "runbooks", final=False)) == 2
+        # The removal added one version; a merge may have folded the older one away.
+        assert row in _rows(ch_client, ns, "runbooks", final=False)
 
         assert await _listed(client, ns) == {"contacts": 1}
         assert await found() == ["contacts"]
@@ -272,7 +273,7 @@ async def test_a_removed_category_leaves_every_read_and_registers_again_under_it
         # The repeat of a removal that landed writes nothing.
         again = await _ok(client, ns, "namespace.remove_category", **removal)
         assert (again["removed"], again["category_id"]) == (False, "")
-        assert len(_rows(ch_client, ns, "runbooks", final=False)) == 2
+        assert _rows(ch_client, ns, "runbooks") == [row]
         # No memory row and no link row was written or deleted by the removals.
         assert _memory(ch_client, ns) == memory
         assert _links(ch_client, ns) == sorted([*links, (key, created["category_id"], 1)])

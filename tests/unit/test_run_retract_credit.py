@@ -473,6 +473,7 @@ def test_a_retried_compensation_names_the_same_block() -> None:
     of the same read lands once, and a read taken after a label landed in a group that
     a first compensation brought to zero gets its own token for the same net."""
     group = {
+        "namespace": "n",
         "mid": "m1",
         "event_type": "used",
         "net": 2,
@@ -483,7 +484,7 @@ def test_a_retried_compensation_names_the_same_block() -> None:
         "consumer": "c",
         "credited_at": STARTED,
     }
-    (row,) = usage_credit.compensating_rows("o", "n", [group], now=NOW)
+    (row,) = usage_credit.compensating_rows("o", [group], now=NOW)
     assert row["event_count"] == -2 and row["credited_at"] == STARTED and "n" not in row
     token = usage_credit.compensation_token("o", "n", [group])
     assert usage_credit.compensation_token("o", "n", [dict(group)]) == token
@@ -528,6 +529,7 @@ async def test_a_retraction_holds_its_namespaces_claim_or_writes_nothing(
     monkeypatch.setattr(leases, "holding", holding)
     ch = _FakeCH()
     group = {
+        "namespace": "n",
         "mid": "m1",
         "event_type": "used",
         "net": 1,
@@ -561,6 +563,7 @@ async def test_a_retraction_holds_its_namespaces_claim_or_writes_nothing(
 
 def _one_group() -> dict[str, Any]:
     return {
+        "namespace": "n",
         "mid": "m1",
         "event_type": "used",
         "net": 1,
@@ -916,6 +919,7 @@ def stale(monkeypatch: pytest.MonkeyPatch):
 
 
 _GROUP = {
+    "namespace": "n",
     "mid": "6b47c9b7-0000-0000-0000-0000000000a1",
     "event_type": "used",
     "net": 2,
@@ -929,7 +933,7 @@ _GROUP = {
 
 async def test_a_stale_column_list_never_drops_a_compensations_provenance(stale) -> None:
     driver, client = stale
-    rows = usage_credit.compensating_rows("o", "n", [_GROUP], now=NOW)
+    rows = usage_credit.compensating_rows("o", [_GROUP], now=NOW)
     await usage_credit.insert_compensation(
         rows, token=usage_credit.compensation_token("o", "n", [_GROUP]), ch=client
     )
@@ -1018,7 +1022,7 @@ async def test_memory_outcome_run_labels_name_the_run_they_grade(labels) -> None
     from server.memory.app.ops import handle_memory_outcome_run
 
     fake, events = labels
-    fake.all.append([{"memory_id": "id-a", "memory_key": "k1"}])
+    fake.all.append([{"memory_id": "id-a", "memory_key": "k1", "namespace": "n"}])
     await handle_memory_outcome_run(
         MemoryOutcomeRunInput(
             org="o", namespace="n", outcome="used", memory_keys=["k1"], run_id="r9"
@@ -1069,7 +1073,11 @@ async def _complete(labels, monkeypatch: pytest.MonkeyPatch, **body: Any) -> Any
 
     async def live_memories_by_key(ch, org, namespace, keys, *, scope):
         asked.append(list(keys))
-        return [{"memory_id": _IDS[k], "memory_key": k} for k in keys if k in _IDS]
+        return [
+            {"memory_id": _IDS[k], "memory_key": k, "namespace": "n", "kept": False}
+            for k in keys
+            if k in _IDS
+        ]
 
     monkeypatch.setattr(usage_store, "live_memories_by_key", live_memories_by_key)
     with patch.object(h, "get_client", return_value=fake):

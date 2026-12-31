@@ -52,6 +52,7 @@ from server.knowledge.domain.vector_lists import (
     newest_of,
     quantized,
 )
+from server.knowledge.store.content_postings import DOC_KEY8
 
 TABLE: Final = "loom.content_org_lists"
 SHARD_TABLE: Final = "vector_codes_org"
@@ -112,10 +113,11 @@ _HOLDERS = (
 _LEAVES = (
     "/* content:org_lists_leaves */ SELECT list, sumForEachMergeIf(sums, level = {fine:UInt8}) "
     "AS sums, sumIf(size, level = {fine:UInt8}) AS size, "
-    "anyIf(centre, level = {centre:UInt8}) AS centre, anyIf(scale, level = {centre:UInt8}) "
-    "AS scale FROM loom.content_org_lists WHERE org_id = {org_id:UInt64} "
+    "anyIf(centre, level = {centre_level:UInt8}) AS centre, "
+    "anyIf(scale, level = {centre_level:UInt8}) AS scale "
+    "FROM loom.content_org_lists WHERE org_id = {org_id:UInt64} "
     "AND model = {model:String} AND generation = {generation:UInt8} "
-    "AND level IN ({fine:UInt8}, {centre:UInt8}) AND {lists_in} GROUP BY list ORDER BY list"
+    "AND level IN ({fine:UInt8}, {centre_level:UInt8}) AND {lists_in} GROUP BY list ORDER BY list"
 )
 # The lists of one generation with a member in their sums.
 _FILLED = (
@@ -342,7 +344,7 @@ async def leaves(
         "model": model,
         "generation": generation,
         "fine": domain.FINE,
-        "centre": CENTRE,
+        "centre_level": CENTRE,
     }
     sql = _LEAVES.replace("{lists_in}", _one_of(params, "list", lists, "lists", "UInt32"))
     rows = await (client or ch.get_client()).query_all(sql, params)
@@ -684,6 +686,13 @@ _DROP_NS_MODEL = (
     "/* content:org_model_space_delete */ DELETE FROM vector_codes_org "
     "WHERE org_id = {org_id:UInt64} AND model = {model:String} AND {ns_in}"
 )
+# Every row of some orgs on a restored shard, or of some restored namespaces of one org on
+# another shard, which no set holds.
+_DROP_RESTORED = "/* content:org_restore_delete */ DELETE FROM vector_codes_org WHERE {orgs_in}"
+_DROP_RESTORED_NS = (
+    "/* content:org_restore_ns_delete */ DELETE FROM vector_codes_org "
+    "WHERE org_id = {org_id:UInt64} AND {ns_in}"
+)
 # Some namespaces' summed rows of a generation on the shard by range of lists: what the
 # masking pass adds.
 _RANGES = (
@@ -908,6 +917,32 @@ async def drop_namespace_model(
         await client.execute(sql, params, form_params=True)
 
 
+async def drop_restored(client: ch.ContentShardClient, org_ids: Collection[int]) -> None:
+    """Delete every row of the orgs `org_ids` on a restored shard, in one statement: no set
+    holds them."""
+    if not org_ids:
+        return
+    params: dict[str, Any] = {}
+    sql = _DROP_RESTORED.replace(
+        "{orgs_in}", _one_of(params, "org_id", org_ids, "org_ids", "UInt64")
+    )
+    with governance_journal.not_journalled("knowledge.org_lists"):
+        await client.execute(sql, params, form_params=True)
+
+
+async def drop_restored_namespaces(
+    client: ch.ContentShardClient, org_id: int, ns_ids: Collection[int]
+) -> None:
+    """Delete every row of the org's namespaces `ns_ids` on a shard, in one statement: a
+    restore of them on another shard dropped the org's sets, so no set holds them."""
+    if not ns_ids:
+        return
+    params: dict[str, Any] = {"org_id": org_id}
+    sql = _DROP_RESTORED_NS.replace("{ns_in}", _one_of(params, "ns_id", ns_ids, "ns", "UInt64"))
+    with governance_journal.not_journalled("knowledge.org_lists"):
+        await client.execute(sql, params, form_params=True)
+
+
 async def ranges(
     client: ch.ContentShardClient,
     org_id: int,
@@ -1086,9 +1121,11 @@ _NAMESPACE_VECTORS = (
     "content_version FROM vectors WHERE content_version >= {a_version:UInt64} "
     "AND (content_version, ns_id, doc_key) > "
     "({a_version:UInt64}, {a_ns:UInt64}, {a_doc:FixedString(16)}) "
-    "AND org_id = {org_id:UInt64} AND {ns_in} AND model = {model:String} "
+    "AND org_id = {org_id:UInt64} AND {ns_in} AND model = {model:String}{keys} "
     "ORDER BY content_version, org_id, ns_id, doc_key, chunk LIMIT {limit:UInt32}"
 )
+# The documents whose first 8 key bytes, big-endian, run over a range: a split's buckets.
+_KEY_RANGE = f" AND {DOC_KEY8.format('doc_key')} BETWEEN {{key_lo:UInt64}} AND {{key_hi:UInt64}}"
 
 
 @dataclass(frozen=True)
@@ -1141,10 +1178,12 @@ async def namespace_versions(
     *,
     limit: int,
     after: SummedVersion | None,
+    keys: tuple[int, int] | None = None,
 ) -> tuple[list[SummedVersion], bool]:
     """The versions of up to `limit` vectors under `model` on the shard of the namespaces
-    `ns_ids`, past the version `after`, in `vectors`' key order, each with its vectors in
-    the page (`rows`), and whether the page is full: a short page is the last. The last
+    `ns_ids`, of the documents whose first 8 key bytes run from `keys[0]` to `keys[1]` when
+    given, past the version `after`, in `vectors`' key order, each with its vectors in the
+    page (`rows`), and whether the page is full: a short page is the last. The last
     version's vectors may go on past the page; the next page starts after it."""
     params: dict[str, Any] = {
         "org_id": org_id,
@@ -1154,12 +1193,15 @@ async def namespace_versions(
         "a_version": 0 if after is None else after.content_version,
         "limit": limit,
     }
+    if keys is not None:
+        params |= {"key_lo": keys[0], "key_hi": keys[1]}
     sql = _NAMESPACE_VECTORS.replace("{ns_in}", _one_of(params, "ns_id", ns_ids, "ns", "UInt64"))
+    sql = sql.replace("{keys}", "" if keys is None else _KEY_RANGE)
     rows = await client.query_all(sql, params)
-    keys = [(int(r["ns_id"]), str(r["doc_key_hex"]), int(r["content_version"])) for r in rows]
+    found = [(int(r["ns_id"]), str(r["doc_key_hex"]), int(r["content_version"])) for r in rows]
     versions = [
         SummedVersion(org_id, model, ns_id, bytes.fromhex(doc_key), cv, len(list(chunks)))
-        for (ns_id, doc_key, cv), chunks in groupby(keys)
+        for (ns_id, doc_key, cv), chunks in groupby(found)
     ]
     return versions, len(rows) == limit
 
@@ -1186,6 +1228,8 @@ __all__ = [
     "drop_orgs",
     "drop_other",
     "drop_relisted",
+    "drop_restored",
+    "drop_restored_namespaces",
     "drop_versions",
     "filled_lists",
     "forget_namespaces",

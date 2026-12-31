@@ -11,7 +11,7 @@ from typing import Any
 
 from server.cli._apply import add_apply_flags
 from server.cli.instance_absorb import add_absorb_parser
-from server.cli.instance_merge import add_merge_parser, run_merge
+from server.cli.instance_merge import add_defer_wider_access, add_merge_parser, run_merge
 from server.cli.instance_wait import add_erasure_wait
 
 
@@ -71,6 +71,7 @@ def register_instance_cli(sub: Any) -> None:
         default="",
         help="The digest the dry run printed: --apply refuses a plan that changed since",
     )
+    add_defer_wider_access(i)
     add_apply_flags(i, writes="write the plan")
     i.set_defaults(func=cmd_import, apply_gated=False)  # its own hint names the digest
     add_merge_parser(isub, run_merge)
@@ -152,7 +153,9 @@ def cmd_import(args: argparse.Namespace) -> int:
         # limits, which this process has not read.
         await org_quota.load_once()
         try:  # a record the bundle's reader refuses: named as `Bundle.open` names its refusal
-            planned = await plan_import(ch, bundle, rules)
+            planned = await plan_import(
+                ch, bundle, rules, defer_wider_access=args.defer_wider_access
+            )
         except TransferRefused as e:
             raise SystemExit(f"{args.bundle}: {e}") from None
         p = planned.plan
@@ -185,6 +188,13 @@ def cmd_import(args: argparse.Namespace) -> int:
         except TransferRefused as e:
             raise SystemExit(str(e)) from None
         print(json.dumps(receipt, indent=2, default=str))
+        if p.deferred:
+            print(
+                "Partial import. Keep the bundle. After correcting the destination grants, "
+                "plan and apply this bundle again with the same map.",
+                file=sys.stderr,
+            )
+            return 3
         return 0
 
     return run_connected(_run, orgs=())

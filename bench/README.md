@@ -759,7 +759,9 @@ Latency, throughput and storage at scale.
   rung refuses to start without its endpoints and an approved spend. Rungs `H1` and `H2`
   run on ClickHouse Cloud services they stop and delete on the way out. Rung `H3` is
   judged on its lines and on the generator's checks; its legs, which drive namespace
-  moves and org deletion, are not in the harness yet
+  moves and org deletion, are not in the harness yet. `content_scale_answers.py` writes
+  rung `L`'s answers section: BEIR sets written onto content shards from the windows the
+  server stored, searched both ways and paired with `knowledge.search` query by query
   ([running](../docs/benchmarks/running.md#content-scale-ladder)).
 - **`graph_read_cost.py`** — what the graph reads cost: writes five namespaces
   straight into ClickHouse with the row builders the write path uses (a hub entity in
@@ -1009,8 +1011,8 @@ the provider and model the server runs, that the conflict resolver is on, that t
 checkout's price table (`server/observability/cost_accumulator.py`) prices that model under
 the name the server bills it by, that on a free local server every other model the run's
 writes may call runs there too (below), and that the table prices each of those other
-models: the extraction verifiers, `LOOM_LLM_FALLBACK_MODEL`, the conflict resolver's and,
-while link suggestions are on, theirs. A canned capture in a throwaway namespace then checks
+models: the extractor, its verifiers, `LOOM_LLM_FALLBACK_MODEL`, the conflict resolver's
+and, while link suggestions are on, theirs. A canned capture in a throwaway namespace then checks
 that the token is accepted, that the capture succeeds with no pipeline error and spends LLM
 tokens, that the table prices the model the extraction ran on, that the server's cost ledger
 books the capture within 10 seconds, and that the ledger books none of its calls of those
@@ -1049,12 +1051,13 @@ spend is missed.
 **A local model.** A model the server runs on its `local` provider, while `LOOM_ENV_FILE`
 makes that the operator's own server (`server.llm.local.is_free_local_server`), is priced as
 the server bills it: `local`, $0. The run then refuses a model in
-`LOOM_MEMORY_EXTRACT_VERIFY_MODELS`, `LOOM_LLM_FALLBACK_MODEL`,
+`LOOM_MEMORY_EXTRACT_MODEL`, `LOOM_MEMORY_EXTRACT_VERIFY_MODELS`, `LOOM_LLM_FALLBACK_MODEL`,
 `LOOM_CONFLICT_RESOLVER_MODEL` or, while link suggestions are on,
 `LOOM_MEMORY_LINK_SUGGESTIONS_MODEL` that the server does not run locally: a case whose
 ledger has not caught up counts a verifier's or fallback model's tokens under the local
 model, and the cap misses what a worker books after a case's read. An empty verifier or
-fallback model is off; an empty resolver or link-suggestion model runs on `LOOM_LLM_MODEL`.
+fallback model is off. The extractor, resolver and link suggestions each use
+`LOOM_LLM_MODEL` when their own setting is empty.
 The run needs the resolver on, which Loom Lite's local-LLM preset turns off, so a local
 run's rates measure that setup, not the preset's; the `server` line names the resolver's
 model. The run reads these settings from `LOOM_ENV_FILE`, and what the server takes at

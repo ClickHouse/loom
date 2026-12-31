@@ -20,6 +20,7 @@ class HarborCharts(unittest.TestCase):
         self.protocol = {
             "output_root": str(self.root / "study"),
             "model_id": "same-model",
+            "attempt_budget_usd": None,
             "schedule": [
                 {"order": i, "task_id": "public-issue", "repeat": 0, "arm": arm}
                 for i, arm in enumerate(
@@ -117,6 +118,13 @@ class HarborCharts(unittest.TestCase):
         for key in ("judge_fixed", "judge_better"):
             self.assertIsNone(row[key])
         self.assertEqual(data["metrics"], METRICS)
+
+    def test_budget_cap_and_stop_reach_the_chart_data(self):
+        self.protocol["attempt_budget_usd"] = "0.6"
+        self.entries[0]["result"]["budget_stopped"] = True
+        data = chart_data(self.protocol, self.entries, self.views)
+        self.assertEqual(data["attempt_budget_usd"], "0.6")
+        self.assertIs(data["attempts"][0]["budget_stopped"], True)
 
     def test_invalid_cost_is_unknown_and_grading_errors_are_not_successes(self):
         self.entries[0]["result"].update(

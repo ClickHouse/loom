@@ -54,6 +54,7 @@ from collections.abc import AsyncIterator, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -6652,8 +6653,8 @@ async def test_decisions_mined_into_a_namespace_the_caller_cannot_read_stay_out_
     as `--into repo` writes it. A writer of `ns` alone is told of the first only: the
     removal preview (`decisions_of`), the deleted list's counts and ids, and the
     restore's `decisions_restored` count the `trunk` decision in nothing, as for a row
-    that does not exist; the restore still brings it back. A writer of both is told of
-    both."""
+    that does not exist. The restore leaves it retired, and the cascade's next pass over
+    `trunk` brings it back. A writer of both is told of both."""
     from collections import Counter
 
     from server.core.ch import get_client
@@ -6725,8 +6726,17 @@ async def test_decisions_mined_into_a_namespace_the_caller_cannot_read_stay_out_
         out = await call(alone, "knowledge.restore", {"source_uri": uri})
         assert out["restored"] and out["decisions_restored"] == 1, out
         assert out["decisions_not_restored"] == {"replaced": 0, "expired": 0}, out
-    heads = await lineage.rows(org, trunk)
-    assert heads[mined[trunk][0]]["tombstoned_at"] is None
+
+    async def trunk_state() -> tuple[bool, str]:
+        key = mined[trunk][0]
+        (edge,) = await lineage.edges(org, namespace=trunk, memory_key=key)
+        return (await lineage.rows(org, trunk))[key]["tombstoned_at"] is None, edge["state"]
+
+    assert await trunk_state() == (False, "retired")
+    revived: Counter[str] = Counter()
+    await decision_cascade.cascade_namespace(org, trunk, [ns], revived)
+    assert revived["restored"] == 1, revived
+    assert await trunk_state() == (True, "live")
 
 
 def test_a_reviewer_is_told_nothing_of_a_cited_document_they_cannot_read(
@@ -11810,7 +11820,7 @@ def test_skill_get_withholds_evidence_of_a_namespace_the_caller_cannot_read(
     # Positive control: the author is answered both entries, each available.
     seen = ok(s["author"], "skill.get", home, **asked)
     assert seen["evidence"] == [
-        {"position": position, **entry, "available": True}
+        {"position": position, **entry, "available": True, "state": "available"}
         for position, entry in enumerate(entries, 1)
     ]
     assert (seen["evidence_count"], seen["evidence_withheld"]) == (2, False)
@@ -11875,6 +11885,9 @@ def test_skill_usage_tells_a_viewer_nothing_of_a_blocked_draft(
     report = ok(viewer, "skill.usage", home)
     [seen] = report["skills"]
     assert (seen["name"], seen["published_revision"], seen["stale"]) == (name, 1, [])
+    # Check the two public fields before scanning the rest for draft evidence.
+    assert seen.pop("published_evidence_changed_count") == 0
+    assert seen.pop("published_evidence_changed_positions") == []
     secrets = ("evidence", "draft", s["memory_id"], draft["content_sha256"], s["nonce"])
     assert not any(secret in json.dumps(report["skills"]) for secret in secrets)
     assert "evidence" not in report["statement"]
@@ -14799,7 +14812,15 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     operator = mint_test_token(
         roles=["platform_admin"], org=f"{org}-ops", namespaces=["ops-home"], subject="leak-ops"
     )
-    hosts = _post(control_plane_url, operator, status, at)
+    refused = _post(control_plane_url, operator, status, at)
+    assert refused.status_code == 403, refused.text[:300]
+    assert "classes" not in refused.text
+    assert table not in refused.text and "part_budget" not in refused.text
+    # Deployment details require the platform role and a grant on this namespace.
+    admitted = mint_test_token(
+        roles=["platform_admin", "viewer"], org=org, namespaces=[ns], subject="leak-ops"
+    )
+    hosts = _post(control_plane_url, admitted, status, at)
     assert hosts.status_code == 200, hosts.text[:300]
     names = [r["replica"] for r in whole_scope(hosts.json())["replicas"]]
     places = [str(n) for n in range(1, len(names) + 1)]
@@ -14808,9 +14829,14 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     seen = _post(control_plane_url, reader, status, at)
     assert seen.status_code == 200, seen.text[:300]
     assert [r["replica"] for r in whole_scope(seen.json())["replicas"]] == places
-    # The table's part figures are deployment data too: a platform admin reads them, the
-    # namespace's admin and viewer the table alone.
-    by_host = whole_scope(hosts.json())
+    # The part figures also require admin on the namespace.
+    assert whole_scope(hosts.json())["part_budget"] is None
+    manager = mint_test_token(
+        roles=["platform_admin", "admin"], org=org, namespaces=[ns], subject="leak-ops"
+    )
+    managed = _post(control_plane_url, manager, status, at)
+    assert managed.status_code == 200, managed.text[:300]
+    by_host = whole_scope(managed.json())
     figures = by_host["part_budget"]
     assert figures is not None and figures["table"] == by_host["table"] == table
     assert figures["budget"] > 0, figures
@@ -19830,7 +19856,9 @@ def test_a_read_narrowed_to_an_audience_answers_no_administrator_view(
     narrowed to an audience that reads the collection, named in the body or in the
     header, answer the meeting and its participant with no address, the source and its
     card with the fields that reader is answered and no other, and `lint` in the
-    catalogue's `ignored_args`."""
+    catalogue's `ignored_args`. The same person's card update narrowed to that audience in
+    the header answers the card as that reader's inspect shows it: no finding, item map or
+    owner webhook."""
     from server.knowledge.domain.discussion import Participant
     from tests.integration import _lineage as lineage
 
@@ -19907,6 +19935,32 @@ def test_a_read_narrowed_to_an_audience_answers_no_administrator_view(
         assert ignored == ["lint"], how
         for op, paths in as_reader.items():
             assert narrowed[op] == paths, f"{how} {op}: {sorted(narrowed[op] ^ paths)}"
+
+    # A card update's answer, after the reads above, which compare the card as seeded.
+    admins_alone = ("card_lint", "item_descriptions", "item_tags", "owner_webhook")
+    item, said = f"meeting:{uuid.uuid4().hex[:10]}", "Weekly planning notes"
+    tagged = {"name": "calls", "tags": ["team:a"]}
+
+    # The control: the maker administers the collection and is answered the item map sent.
+    own = call("knowledge.source.update", {**tagged, "item_descriptions": {item: said}})
+    assert own.status_code == 200, own.text[:300]
+    card = own.json()["card"]
+    assert isinstance(card["card_lint"], list), card
+    assert (card["item_descriptions"], card["owner_webhook"]) == ({item: said}, ""), card
+
+    # An audience in the body is a field of the update, and a card field is sent alone.
+    beside = call("knowledge.source.update", {**tagged, "audience": "everyone"})
+    assert beside.status_code == 422, beside.text[:300]
+    assert beside.json()["detail"]["reason"] == "card_alone", beside.text[:300]
+
+    in_header = call("knowledge.source.update", {**tagged, "tags": ["team:c"]}, header="everyone")
+    assert in_header.status_code == 200, in_header.text[:300]
+    card = in_header.json()["card"]
+    assert card["tags"] == ["team:c"], card
+    assert [f for f in admins_alone if card.get(f) is not None] == [], card
+    assert said not in in_header.text, in_header.text[:900]
+    shown = call("knowledge.source.inspect", {"name": "calls"}, token=reader).json()["card"]
+    assert {f: card.get(f) for f in admins_alone} == {f: shown.get(f) for f in admins_alone}
 
 
 def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
@@ -23987,23 +24041,26 @@ def test_a_code_state_from_an_unreadable_repository_is_silent(
 
         def read(op: str, body: dict[str, Any]) -> dict[str, Any]:
             cut: list[httpx.Response] = []
+            # memory.get reads its links with no bound, so there the note is a failed read.
+            names = (_NOTES_UNREAD,) if op == "memory.get" else (_NOTES_UNREAD, _LINKS_UNREAD)
 
             def whole() -> httpx.Response | None:
                 """An answer, its text kept; None for one cut before the caller's own
-                notes were read, which is kept and asked again."""
+                notes or the page's code links were read, which is kept and asked again."""
                 r = past_rate_limit_sync(lambda: _post(control_plane_url, token, op, body))
                 texts.append(r.text)
-                if r.status_code == 200 and _NOTES_UNREAD in r.text:
+                if r.status_code == 200 and any(name in r.text for name in names):
                     cut.append(r)
                     return None
                 return r
 
             r = wait_until(whole, max_wait=30.0, interval=1.0, description=op)
             # Here and not in `whole`, which `wait_until` asks again when it fails: a cut
-            # answer names the caller's own notes in `degraded`, and nothing else unread.
+            # answer names one of these two reads in `degraded`, and nothing else unread.
             for answer in cut:
                 unread = answer.json().get("degraded")
-                assert unread and all(_NOTES_UNREAD in entry for entry in unread), (op, unread)
+                assert unread, (op, answer.text[:300])
+                assert all(any(n in entry for n in names) for entry in unread), (op, unread)
             assert r.status_code == 200, (op, r.text[:300])
             assert "degraded" not in r.json(), (op, r.json()["degraded"])
             return r.json()
@@ -26334,6 +26391,9 @@ def _team_reads() -> list[Any]:
 
 # What `degraded` names when a read's time ran out before the caller's own notes were read.
 _NOTES_UNREAD = "private_notes_unread"
+# And when the code links of the served memories were not read: no time left of a quarter of
+# a second (`code_state.WITHIN_S`), no free pool slot, or a failed read.
+_LINKS_UNREAD = "code_links_dropped"
 
 
 def _tells_of_a_note(seed: _Seed, response: httpx.Response, sent: dict[str, Any]) -> list[str]:
@@ -29063,6 +29123,99 @@ async def test_a_content_move_target_holding_another_orgs_ids_is_refused(
         await content_placement.check_target_shard(content_shards.dedicated, entry)
 
 
+async def test_an_org_moved_off_a_rewound_cell_never_shares_ids_with_a_new_org(
+    content_shards: _content_shards.Shards | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An org created on one cell and moved to another, the old cell's Postgres then
+    rewound to before its creation: a new org created on the old cell gets ids the first
+    org's never are, on the shard the first org used and on one it never used, and a move
+    of it onto a shard whose `placement` holds its ids under the first org and the new
+    cell is refused."""
+    if content_shards is None:
+        return
+    from server.cli import cell_move_content, cell_move_copy
+    from server.core import content_directory, content_placement, pg, pg_generations
+    from server.core.content_directory import ShardRefused
+    from server.settings import settings
+
+    used, unused = content_shards.pooled
+    # The database keeps other tests' shards, whose ClickHouse databases are gone: the
+    # cells hold this test's shards alone.
+    mine = {*content_shards.pooled, content_shards.dedicated}
+    every_shard = content_directory.shards_on
+
+    async def shards_on(conn: Any) -> dict[int, content_directory.Shard]:
+        return {k: s for k, s in (await every_shard(conn)).items() if k in mine}
+
+    monkeypatch.setattr(content_directory, "shards_on", shards_on)
+    start = await content_shards.fetch(
+        "SELECT last_value, is_called FROM loom.content_org_ids UNION ALL "
+        "SELECT last_value, is_called FROM loom.content_ns_ids"
+    )
+    monkeypatch.setattr(settings, "cell_number", 1)
+    first = await _content_place(unique_org("leak-moved"), "team", used)
+    # The move to cell 2, which the one database stands for too: its switch, its take-over
+    # and its removal from cell 1.
+    monkeypatch.setattr(settings, "cell_number", 2)
+    conn = await pg.connect_dedicated()
+    try:
+        source = SimpleNamespace(
+            content_backup_destination="", cell_number=1, acl_watermark_max_stale_seconds=0.0
+        )
+        cells = SimpleNamespace(source_pg=conn, target_pg=conn, source=source)
+        async with conn.transaction():
+            w = content_directory.Writing(conn)
+            await content_directory.next_generation(w, first.org)
+        await pg_generations.notify(w.notices)
+        assert await cell_move_content.take_over(cells, first.org) == 1
+        the = cell_move_copy.Move("m" * 32, "o" * 32, first.org)
+
+        async def no_guard() -> None:
+            return None
+
+        assert await cell_move_content.leave(cells, the, no_guard) == 1
+    finally:
+        await conn.close()
+    content_directory.clear()
+    # The old cell rewound: its sequences issue the first org's ids again, which each pooled
+    # shard refuses, and the next draw differs.
+    monkeypatch.setattr(settings, "cell_number", 1)
+    after = await content_shards.fetch(
+        "SELECT last_value, is_called FROM loom.content_org_ids UNION ALL "
+        "SELECT last_value, is_called FROM loom.content_ns_ids"
+    )
+    names = ("loom.content_org_ids", "loom.content_ns_ids")
+
+    async def rewind() -> None:
+        for name, row in zip(names, start, strict=True):
+            await content_shards.fetch("SELECT setval($1::regclass, $2, $3)", name, row[0], row[1])
+
+    try:
+        rewound = unique_org("leak-rewound")
+        for shard in (unused, used):
+            await rewind()
+            with pytest.raises(ShardRefused, match="issued again"):
+                await _content_place(rewound, "team", shard)
+        second = await _content_place(rewound, "team", unused)
+    finally:
+        for name, row in zip(names, after, strict=True):
+            await content_shards.fetch(
+                f"SELECT setval($1::regclass, greatest($2, (SELECT last_value FROM {name})), true)",
+                name,
+                row[0],
+            )
+    assert second.org_id != first.org_id and second.ns_id != first.ns_id
+    served = await content_placement.served(rewound, ["team"])
+    assert (served.placed["team"].org_id, served.placed["team"].ns_id) == (
+        second.org_id,
+        second.ns_id,
+    )
+    # Had the rewound cell issued the first org's ids, a move onto that shard is refused.
+    reissued = dataclasses.replace(second, org_id=first.org_id, ns_id=first.ns_id)
+    with pytest.raises(ShardRefused):
+        await content_placement.check_target_shard(used, reissued)
+
+
 def _run_rows(ch_client: Any, orgs: Sequence[str]) -> list[tuple[str, str, str]]:
     """Each run read row of `orgs`: its org, run key and kind, read where the server's
     storage authority keeps the record."""
@@ -29808,6 +29961,7 @@ async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
     from server.auth.jwt import AuthInfo
     from server.core.ch import get_client
     from server.core.errors import AuthInsufficientError
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput
     from server.knowledge.app import content_search, glossary_search
     from server.knowledge.domain.access_groups import principals
     from server.knowledge.domain.content_postings import term_id
@@ -29851,7 +30005,14 @@ async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
     async def search(org: str, **kw: Any) -> Any:
         sent.clear()
         return await content_search.search(
-            org, ["docs"], "payment migration", principals(), limit=5, glossary=True, **kw
+            org,
+            ["docs"],
+            "payment migration",
+            principals(),
+            limit=5,
+            lexical_weight=KnowledgeSearchInput.model_fields["lexical_weight"].default,
+            glossary=True,
+            **kw,
         )
 
     theirs = await search(a)

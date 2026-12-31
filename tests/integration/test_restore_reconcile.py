@@ -249,7 +249,11 @@ async def reconciled_live(restored: str, point: datetime, *, apply: bool, ch: An
     failures are the steps the flag leaves out under the Postgres authority. Its error
     lines still reach the caller's capture."""
     from server.cli import restore as cli_restore
+    from server.core import audit_keys
 
+    # A running deployment's workers keep an audit key, which signs the restore's record;
+    # the server under test runs none.
+    await audit_keys.ensure(keep=None)
     err = io.StringIO()
     with contextlib.redirect_stderr(err):
         rc = await cli_restore.reconcile(restored, point, apply=apply, live=True, ch=ch, steps=[])
@@ -2268,8 +2272,8 @@ async def test_a_postgres_restore_replay_beside_a_hold_erases_no_bytes_and_keeps
     and no document is stamped as having no original left. It keeps the catalog row
     and the user's upload record of each original a held document names: the one of
     the user's own held document, and the one another writer's held document and a
-    document of the user's both name. It keeps the held document with its waiting
-    row, deletes again the restored heads of the user's other documents, and deletes
+    document of the user's both name. It keeps both held documents with their waiting
+    rows, deletes again the restored heads of the user's other documents, and deletes
     the restored upload record of an original no held document names. The release leg
     then erases the user's held document with its original, the bytes, the catalog row
     and the user's upload record, and the original the other writer's document names
@@ -2304,7 +2308,8 @@ async def test_a_postgres_restore_replay_beside_a_hold_erases_no_bytes_and_keeps
 
     out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="drill")
     assert out["status"] == "completed", out
-    waiting = {(own, "waiting")}
+    # `kept` waits too: it names an original of the user's upload record, whoever wrote it.
+    waiting = {(own, "waiting"), (kept, "waiting")}
     assert _waits(ch_client, org) == waiting
     kept_records = {(user, *pair) for pair in held} | {(other, ns, _sha(shared))}
     assert await _originals(ch_client, org) == {
@@ -2337,7 +2342,7 @@ async def test_a_postgres_restore_replay_beside_a_hold_erases_no_bytes_and_keeps
     }
 
     _release(api, "H-1")
-    assert await _leg(org, ns) == 1
+    assert await _leg(org, ns) == 2  # one for each waiting row
     await stores.connect()  # `_leg` left this process's stores closed
     after = await _originals(ch_client, org)
     mine, theirs = (ns, _sha(_bytes_of(own))), (ns, _sha(shared))
@@ -2346,7 +2351,7 @@ async def test_a_postgres_restore_replay_beside_a_hold_erases_no_bytes_and_keeps
     assert (user, *mine) not in after["records"]
     assert theirs in after["bytes"] & after["catalog"]
     assert (other, *theirs) in after["records"]
-    assert _waits(ch_client, org) == {(own, "done")}
+    assert _waits(ch_client, org) == {(own, "done"), (kept, "done")}
     assert set(await _protectors(org, "knowledge_heads")) == {kept}
 
 
@@ -5029,7 +5034,8 @@ async def test_the_ledger_copy_fills_in_what_postgres_missed_and_keeps_what_it_e
     org = unique_org("ledger")
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     old = now - timedelta(hours=1)  # past the open-row check's wait
-    ids = {k: str(uuid.uuid4()) for k in ("only_ch", "missed", "ended", "swept")}
+    older = ("older-a", "older-b")
+    ids = {k: str(uuid.uuid4()) for k in ("only_ch", "missed", "ended", "swept", *older)}
 
     def ch_row(
         key: str, *, at: datetime, completed: datetime | None, abandoned: datetime | None
@@ -5045,6 +5051,9 @@ async def test_the_ledger_copy_fills_in_what_postgres_missed_and_keeps_what_it_e
         ch_row("missed", at=old + timedelta(seconds=1), completed=old + timedelta(minutes=2), abandoned=None),
         ch_row("ended", at=old + timedelta(seconds=2), completed=None, abandoned=old + timedelta(minutes=3)),
     ]  # fmt: skip
+    # Older open requests can fill the first check before it reaches the missed row.
+    for key in older:
+        await pg_ledger.record(ch_row(key, at=old, completed=None, abandoned=None))
     for key, completed in (("missed", None), ("ended", old + timedelta(minutes=4))):
         row = next(r for r in ch_rows if r["id"] == ids[key])
         await pg_ledger.record(row)
@@ -5071,7 +5080,12 @@ async def test_the_ledger_copy_fills_in_what_postgres_missed_and_keeps_what_it_e
     pg_ledger._cursor = None
     await pg_ledger.backfill(2, ch=_Ledger())  # type: ignore[arg-type]
     assert pg_ledger._cursor is not None  # a full page: the walk goes on from its last row
-    await pg_ledger.backfill(2, ch=_Ledger())  # type: ignore[arg-type]
+    # Each check starts at the oldest open request across all orgs, even when the
+    # ClickHouse walk has advanced. Include the rows left by other drills too.
+    open_rows = await pg.fetchval(
+        "SELECT count(*) FROM loom.erasure_ledger WHERE completed_at IS NULL AND abandoned_at IS NULL"
+    )
+    await pg_ledger.backfill(open_rows, ch=_Ledger())  # type: ignore[arg-type]
     assert pg_ledger._cursor is None  # a short page: the next walk starts over
 
     got = {
@@ -5080,6 +5094,8 @@ async def test_the_ledger_copy_fills_in_what_postgres_missed_and_keeps_what_it_e
             "SELECT id, completed_at, abandoned_at FROM loom.erasure_ledger WHERE org = $1", org
         )
     }
+    for key in older:
+        assert got[ids[key]]["completed_at"] is None and got[ids[key]]["abandoned_at"] is None
     assert got[ids["only_ch"]]["completed_at"] is not None  # copied in
     # Open here past `_OPEN_CHECK_AFTER`: its completion copied over by the check.
     assert got[ids["missed"]]["completed_at"] is not None

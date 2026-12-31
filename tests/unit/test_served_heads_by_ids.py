@@ -110,18 +110,22 @@ async def test_clickhouse_serves_the_pair_where_it_is_stored_and_no_hidden_row()
     """The real statements: the pair stored apart is served, each row under its own name,
     and the rows the scope leaves out (a set not read, a version only a request lets in, a
     removal not held) are absent and change no statement, as where they are not stored.
-    Fails when a hidden head is read whole, or when the one head statement does not judge
-    by the scope it is given."""
+    Fails when a hidden head is read whole, or when either head statement fails to
+    apply the scope it is given."""
     answers = []
     for rows in (_PAIR + _HIDDEN, _PAIR):
         ch = _LocalCH(rows)
-        served = await reads.served_heads_by_ids(ORG, NS, IDS, _label(), strong=True, ch=ch)  # type: ignore[arg-type]
+        served, repeated = await reads.served_heads_by_ids(
+            ORG, NS, IDS, _label(), strong=True, ch=ch
+        )  # type: ignore[arg-type]
+        assert not repeated
         answers.append(({m: (r.namespace, r.status) for m, r in served.items()}, ch.statements))
     (served, statements), absent = answers
     assert served == {CANON: (NS, "active"), DUP: (SHADOW, "duplicate")}
     assert (served, statements) == absent
-    # One head statement, then the locate and the heads' read under each stored name.
-    assert len(statements) == 5
+    # The two scoped counts bracket the locate and full read under each stored name.
+    assert len(statements) == 6
+    assert statements[0] == statements[-1]
 
 
 def _pg_head(row: tuple[str, str, str, int, tuple[str, ...]]) -> dict[str, Any]:
@@ -187,14 +191,19 @@ async def test_postgres_serves_a_pair_stored_in_the_shadow(monkeypatch: pytest.M
             {c: v for c, v in _pg_head(r).items() if re.search(rf"\b{c}\b", selected)} for r in kept
         ]
 
-    async def heads_by_ids(org: str, namespace: str, ids: list[str]) -> dict[str, Any]:
+    async def heads_by_ids(
+        org: str, namespace: str, ids: list[str], *, shared: bool = False
+    ) -> dict[str, Any]:
+        # No head here is a person's kept version, so `shared` leaves none out.
         return {r[0]: _whole(r).model_dump() for r in stored if r[1] == namespace and r[0] in ids}
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", fetch)
     monkeypatch.setattr(pg_memory, "heads_by_ids", heads_by_ids)
-    served = await reads.served_heads_by_ids(ORG, NS, IDS, _label(), strong=True)
+    served, repeated = await reads.served_heads_by_ids(ORG, NS, IDS, _label(), strong=True)
+    assert not repeated
     assert {m: r.namespace for m, r in served.items()} == {CANON: NS, DUP: SHADOW}
-    ((_sql, args),) = calls
+    assert len(calls) == 2 and calls[0] == calls[1]
+    _sql, args = calls[0]
     # The scope it was given is the one bound: the set read, and no requested version.
     assert [READ] in args and not any(isinstance(a, list) and HIDDEN in a for a in args)

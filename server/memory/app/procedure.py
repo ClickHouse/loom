@@ -46,7 +46,7 @@ from server.memory.app.stack import recall_guidance_for_rows
 from server.memory.domain import fact_scope
 from server.memory.domain.pack_rule import PackRule, rule_of
 from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
-from server.memory.domain.procedure_evidence import two_axis_score
+from server.memory.domain.procedure_evidence import failure_lcb, two_axis_score
 from server.memory.domain.procedure_graph import (
     COUNT_MAX,
     MAX_NODES,
@@ -83,22 +83,44 @@ _STATUS_RANK: dict[str, int] = {
 }
 
 
+# not a setting: fixed by the documented trust rule (Procedures and learnings) —
+# a machine-mined candidate needs at least two positive runs to become exercised.
+_MINED_ADMIT_MIN_OK = 2
+# not a setting: fixed by the documented trust rule (Procedures and learnings) —
+# Beta posterior failure lower confidence bound cutoff for mined candidate promotion.
+_MINED_ADMIT_MAX_FAILURE_LCB = 0.25
+
+
 def _procedure_status(value: dict[str, Any]) -> ProcedureStatus:
-    """template > exercised (>=1 recorded run) > authored (registered by a
-    caller, no runs yet) > candidate (machine-mined, no runs yet). Only the
-    candidate tier is demoted: an unvalidated machine-written prior is the
-    one thing the evidence says can make an agent worse than no procedure."""
+    """template > exercised > authored (registered by a caller, no runs yet) >
+    candidate (machine-mined, not yet proven). Only the candidate tier is
+    demoted: an unvalidated machine-written prior is the one thing the evidence
+    says can make an agent worse than no procedure. A mined procedure graduates
+    from candidate to exercised only with positive run evidence (at least
+    `_MINED_ADMIT_MIN_OK` successful runs and `failure_lcb` below
+    `_MINED_ADMIT_MAX_FAILURE_LCB`), counting only bounded integer run counts
+    (`_run_counts`) so guidance paths agree with `procedure.match`. Authored
+    procedures read only `total` and never inspect `ok`."""
     if isinstance(value.get("quarantined"), dict):
         # Struck out: its last runs all failed. Excluded from
         # match unless asked for; a success on record lifts it.
         return "quarantined"
     if bool(value.get("template", False)):
         return "template"
-    total = int((value.get("run_stats") or {}).get("total", 0) or 0)
+    stats = value.get("run_stats") or {}
+    if "mined" in (value.get("tags") or []):
+        counts = _run_counts(stats)
+        mined_total = counts["total"]
+        mined_ok = min(mined_total, counts["ok"])
+        if (
+            mined_ok >= _MINED_ADMIT_MIN_OK
+            and failure_lcb(mined_total, mined_ok) < _MINED_ADMIT_MAX_FAILURE_LCB
+        ):
+            return "exercised"
+        return "candidate"
+    total = int(stats.get("total", 0) or 0)
     if total > 0:
         return "exercised"
-    if "mined" in (value.get("tags") or []):
-        return "candidate"
     return "authored"
 
 
@@ -552,11 +574,14 @@ async def _goal_similarities(
     than failing the match."""
     from server.embedding.bound import fit_search_query
     from server.embedding.embedder import get_embedder
+    from server.llm import embedding_route
+    from server.llm.embedding_route import Reads
     from server.memory.domain.procedure_evidence import cosine
 
     try:
         embedder = get_embedder()
-        goal_vec = await embedder.embed(await fit_search_query(embedder, goal))
+        with embedding_route.reading(Reads.of(org, keys_by_ns)):
+            goal_vec = await embedder.embed(await fit_search_query(embedder, goal))
         key_vecs = await _load_key_embeddings(org, keys_by_ns)
     except Exception as err:  # the match runs on the situation axis alone
         degradations.partial("procedure.match", "goal_axis_dropped", err)

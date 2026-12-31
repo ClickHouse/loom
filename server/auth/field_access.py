@@ -1,7 +1,7 @@
 """The field classes the current request reads unmasked on a namespace
 (docs/architecture/sharing.md, Field classes).
 
-An admin of the namespace by the gate reads every class: a platform or org admin, the owner
+An admin of the namespace by the gate reads every class: an org admin of the org, the owner
 of a personal collection, a namespace admin whose token's claim does not cap it. Anyone
 else reads the classes its grants list there. A read that answers for several parties (the
 bot a person's read runs through, the trusted caller that carries a call for another

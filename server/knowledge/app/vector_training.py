@@ -42,14 +42,22 @@ import contextlib
 import logging
 import os
 import uuid
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Final
 
 import numpy as np
 
-from server.core import ch, content_directory, file_lock, leases, rmt_carry, runtime_files
+from server.core import (
+    ch,
+    content_directory,
+    file_lock,
+    leases,
+    rmt_carry,
+    runtime_files,
+    tenant_pool,
+)
 from server.core.vectors.index import ivf
 from server.knowledge.domain import vector_lists
 from server.knowledge.domain.vector_lists import COARSE, FINE, UNTRAINED, Centres
@@ -107,8 +115,11 @@ def _models(entry: content_directory.Entry) -> list[str]:
 async def run(t: Trainer) -> None:
     """One training check of `t`'s slice and the trainings it starts, as a background task
     of the bucket: a failure is logged, and the next check, after a later batch, tries
-    again."""
+    again. It counts under the org's key in the pools' tenant reserve and sends no quota
+    key, as a writer's batch sends none: a content shard meters a select with one as that
+    org's search CPU."""
     ch.set_query_tag("content_training")
+    tenant_pool.set_key(t.entry.org)
     try:
         await check(t)
     except Stopped:
@@ -355,14 +366,20 @@ def _centre_rows(
 
 
 async def train_uncoded(
-    client: ch.ContentShardClient, entry: content_directory.Entry, model: str, rows: int
+    client: ch.ContentShardClient,
+    entry: content_directory.Entry,
+    model: str,
+    rows: int,
+    *,
+    before_insert: Callable[[], Awaitable[None]] | None = None,
 ) -> int | None:
     """Train the first generation of a slice that holds `rows` vectors under `model` and
     no code row yet, its centres and its complete row, from a sample of its vectors, as a
     training's step 2 does: the content tier's cutover, which codes every vector after it
-    (`cover`) and then recomputes the centres (`recompute`). No writer codes into the slice
-    meanwhile, so nothing is re-listed. The generation trained, None for a slice with no
-    vector."""
+    (`cover`) and then recomputes the centres (`recompute`), and a split's new slice
+    (`content_move`), which awaits `before_insert` ahead of each insert. No writer codes
+    into the slice meanwhile, so nothing is re-listed. The generation trained, None for a
+    slice with no vector."""
     org_id, ns_id = entry.org_id, entry.ns_id
     dim = await store.width(client, org_id, ns_id, model)
     if dim is None or not rows:
@@ -393,7 +410,11 @@ async def train_uncoded(
         return None
     trained = await _k_means(ivf.going_on, lock, drawn, lists, target)
     del drawn
+    if before_insert is not None:
+        await before_insert()
     await client.insert("vector_centres", _centre_rows(entry, model, target, trained))
+    if before_insert is not None:
+        await before_insert()
     await client.insert(
         "vector_centres",
         [store.complete_row(org_id, ns_id, model, target, len(trained.fine), rows)],
@@ -713,7 +734,12 @@ async def keep_complete(client: ch.ContentShardClient, entry: content_directory.
 # -- coverage -------------------------------------------------------------------------------
 
 
-async def cover(client: ch.ContentShardClient, entry: content_directory.Entry) -> int:
+async def cover(
+    client: ch.ContentShardClient,
+    entry: content_directory.Entry,
+    *,
+    before_insert: Callable[[], Awaitable[None]] | None = None,
+) -> int:
     """Code each vector of the namespace's live versions on the shard that has no code row
     in its space's newest complete generation (generation 0's one list for a space with
     none), as the writers do: its list from `vector_lists.assign`, its version's group
@@ -721,7 +747,8 @@ async def cover(client: ch.ContentShardClient, entry: content_directory.Entry) -
     nobody and gets none. Their keys come off one anti-join, spooled whole before any is
     coded, and each page's vectors are read by key (`store.uncoded`). A restore's re-list
     and a move's coverage check before its flip, each run while its operation holds the
-    namespace's writer leases. The rows inserted."""
+    namespace's writer leases, and a split's coding of the vectors it copied, which awaits
+    `before_insert` ahead of each page's insert (`content_move`). The rows inserted."""
     org_id, ns_id = entry.org_id, entry.ns_id
     found = await store.generations(client, org_id, ns_id)
     inserted = 0
@@ -748,6 +775,8 @@ async def cover(client: ch.ContentShardClient, entry: content_directory.Entry) -
                 indexes = await _indexes(client, entry, page)
                 rows = await asyncio.to_thread(_covering, entry, model, centres, page, indexes)
                 if rows:
+                    if before_insert is not None:
+                        await before_insert()
                     await client.insert("vector_codes", rows)
                     inserted += len(rows)
     return inserted
@@ -780,5 +809,6 @@ __all__ = [
     "relist",
     "run",
     "train",
+    "train_uncoded",
     "training_lock",
 ]

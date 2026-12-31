@@ -651,3 +651,14 @@ async def test_a_thousand_addresses_are_read_a_slice_at_a_time() -> None:
     await store.rewrite(ORG, NS, records, state="purged", hold_ids=None, pass_id="p", ch=ch)
     assert len(ch.calls) > 1
     _within_a_field(ch)
+
+
+async def test_a_stored_head_binds_its_address_hash_as_a_new_record_does() -> None:
+    """The driver reads a FixedString column as bytes and writes one all bytes or all text:
+    a rewritten head beside a new record in one insert is refused unless both are text."""
+    row = _row("doc://a", "candidate")
+    key = (row["address_sha256"], row["removal_id"])
+    read = {**row, "address_sha256": row["address_sha256"].encode()}
+    ch = RecordingCH().on("address_sha256", [read])
+    heads = await store.stored(ORG, NS, [key], ch=ch)
+    assert heads == {key: row}

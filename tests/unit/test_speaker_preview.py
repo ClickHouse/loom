@@ -699,15 +699,16 @@ async def test_a_preview_through_another_party_is_refused_where_a_class_is_hidde
             assert not any(word in message for word in named)
     assert world.reads == [] and world.record == {}
 
-    # The class check runs after the admin check: a caller who administers neither
-    # namespace gets that refusal, which names no class.
+    # The class check runs after the admin check, on a first call and on a later one: a
+    # caller who administers neither namespace gets that refusal, which names no class.
     world.admin_of = set()
     auth, bound = requests[0]
-    with acting_as(auth), reach.bound(bound, metered=False):
-        with pytest.raises(AuthInsufficientError) as no_admin:
-            await _preview(world, caller=auth, namespaces=both)
-    assert no_admin.value.extra.get("reason") != "field_class_not_granted"
-    assert "customer_id" not in no_admin.value.message
+    for later in ({}, {"preview_id": served.preview_id}):
+        with acting_as(auth), reach.bound(bound, metered=False):
+            with pytest.raises(AuthInsufficientError) as no_admin:
+                await _preview(world, caller=auth, namespaces=both, **later)
+        assert no_admin.value.extra.get("reason") != "field_class_not_granted"
+        assert "customer_id" not in no_admin.value.message
     world.admin_of = {"a", "b"}
 
     async def listing_the_class(org: str, subject: str) -> grant_cache.GrantMap:
@@ -1428,6 +1429,14 @@ async def test_a_resolved_member_id_matches_slack_turns(world: World) -> None:
 # ============================================================
 # Documents, holds, decisions, titles
 # ============================================================
+
+
+async def test_a_preview_lists_each_page_by_address_even_when_the_heads_arrive_reversed(
+    world: World,
+) -> None:
+    world.docs = [_ana(uri="zoom://1/b"), _ana(uri="zoom://1/a")]
+    out = await _preview(world)
+    assert [d.source_uri for d in out.namespaces[0].documents] == ["zoom://1/a", "zoom://1/b"]
 
 
 async def test_a_held_document_names_its_holds(world: World) -> None:

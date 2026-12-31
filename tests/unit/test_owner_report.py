@@ -109,8 +109,12 @@ async def test_with_auth_off_the_report_reads_every_namespace(
 class _CH:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict]] = []
+        # the owner's active rows by memory type, in the namespace `shop`
+        self.types: list[tuple[str, int]] = [("semantic", 9), ("preference", 2)]
 
-    async def query_all(self, sql: str, params: dict | None = None) -> list[dict]:
+    async def query_all(
+        self, sql: str, params: dict | None = None, settings: dict | None = None
+    ) -> list[dict]:
         self.calls.append((sql, params or {}))
         if "memory_usage_totals" in sql:
             return [
@@ -133,10 +137,7 @@ class _CH:
                     "last_read": datetime(2026, 9, 12, tzinfo=UTC),
                 }
             ]
-        return [
-            {"namespace": "shop", "memory_type": "semantic", "n": 9},
-            {"namespace": "shop", "memory_type": "preference", "n": 2},
-        ]
+        return [{"namespace": "shop", "memory_type": kind, "n": n} for kind, n in self.types]
 
 
 def _token(namespaces: tuple[str, ...], org: str = "acme") -> AuthInfo:
@@ -198,6 +199,48 @@ async def test_handler_binds_the_pinned_user_and_sums_rows(
     # a namespace outside the token's claim (and grants) is refused
     with pytest.raises(PermissionError):
         await H.handle_memory_owner_report(OPS.MemoryOwnerReportInput(org="acme", namespace="hr"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explain", [False, True], ids=["lean", "whole"])
+async def test_the_report_s_type_names_are_fenced_over_mcp(
+    monkeypatch: pytest.MonkeyPatch, grants: dict[str, list[str]], explain: bool
+) -> None:
+    """The report counts the owner's active rows per namespace and memory type, over rows
+    of every class and with no class of them. Over MCP each type a writer chose is fenced
+    as data, in the text block and in `structuredContent`, a name shaped like a fence
+    marker inside its block; one of Loom's own type names and the namespace are served as
+    written, and every count is the handler's. The handler's answer, which HTTP sends,
+    holds every name as written. Fails when a type a writer chose is served as written
+    over MCP, when one of Loom's own is fenced, or when a count changes."""
+    from server.memory.api import models_exposure as OPS
+    from server.memory.app import exposure as H
+    from tests.unit.test_untrusted_fence import (
+        _MARKED_NAME,
+        _OWN_TYPE,
+        _WRITER_S_TYPE,
+        _count_name,
+        _mcp_reply,
+    )
+
+    ch = _CH()
+    ch.types = [(_WRITER_S_TYPE, 9), (_OWN_TYPE, 2), (_MARKED_NAME, 1)]
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    auth = _token(("shop",))
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)
+    out = await H.handle_memory_owner_report(OPS.MemoryOwnerReportInput(org="acme"))
+    assert [(r.namespace, r.memory_type, r.n) for r in out.rows] == [
+        ("shop", kind, n) for kind, n in ch.types
+    ]
+
+    shown, noted = _mcp_reply(monkeypatch, "memory.owner_report", out, explain=explain)
+    for sent in shown:
+        assert sent["rows"] == [
+            {"namespace": "shop", "memory_type": _count_name("memory_type", kind), "n": n}
+            for kind, n in ch.types
+        ]
+        assert sent["live_rows"] == 12
+    assert noted
 
 
 @pytest.mark.asyncio

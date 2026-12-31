@@ -58,8 +58,8 @@ import type { HeldRole, NamespaceRole } from "./namespaceRole";
  *
  * Each claim check reads the roles the server counts (`wieldedRoles`), not the roles as
  * minted: a `platform_admin` the token does not wield (a scoped or delegated token, or
- * one from a third-party client's sign-in) counts as `writer`, so it opens no surface
- * above that.
+ * one from a third-party client's sign-in) counts as nothing, so it opens no surface; a
+ * sign-in carries the person's member role beside it.
  *
  * `LOOM_AUTH_REQUIRED=false` (whoami says `authenticated: false` for the
  * server's single user, `authOffWhoami`) means the operator is the user: admin.
@@ -141,7 +141,7 @@ export function rolePerRow(whoami: WhoAmI): boolean {
 }
 
 /** The token's flat claim as a role on a namespace it covers, as the server counts it
- *  (`wieldedRoles`): an org or platform admin claim reaches ADMIN there. */
+ *  (`wieldedRoles`): an admin or org admin claim reaches ADMIN there. */
 function flatClaim(whoami: WhoAmI): NamespaceRole | null {
   const roles = wieldedRoles(whoami).map((r) => r.toLowerCase());
   if (roles.some((r) => ADMIN_CLAIMS.has(r))) return "admin";
@@ -157,7 +157,7 @@ function flatClaim(whoami: WhoAmI): NamespaceRole | null {
  *  - `token_role`, the gate's answer for the token there, where it is given.
  *  - A row the tab added (`added`), which list_mine did not answer, never says `"none"`:
  *    the flat claim where a `*` claim covers the namespace (`star` below), and unknown
- *    under an org or platform admin's own reach, which `adminOn` reads where it covers one.
+ *    under an org admin's own reach, which `adminOn` reads where it covers one.
  *  - A row the gate is asked about (`asks_token_role`: a claim-only `jwt` row, and every
  *    active row of a token whose role is its own, `rolePerRow`) without one: `"none"` in a
  *    list that read the token's roles (`mine`'s `token_roles_read`), as on a restricted
@@ -172,15 +172,21 @@ function flatClaim(whoami: WhoAmI): NamespaceRole | null {
  *    the higher of the claim and the grant, since the gate admits either, but on a
  *    collection, which only a grant reaches (`server/auth/sharing.py`).
  *  Not seen here, and left to the server: a token's `ns_write`; a restricted namespace
- *  under a `*` claim, which no `*` claim reads; and an org or platform admin's own reach
- *  above a lower direct grant on a restricted namespace, where the gate goes by the grant:
- *  the row carries no classification, so the dashboard cannot tell, and `heldRole` reads
- *  the reach. */
+ *  under a `*` claim, which no `*` claim reads; and an org admin's own reach above a lower
+ *  direct grant on a restricted namespace, where the gate goes by the grant: the row
+ *  carries no classification, so the dashboard cannot tell, and `heldRole` reads the
+ *  reach. */
 export function rowRole(whoami: WhoAmI, row: MyNamespaceEntry, mine: readonly MyNamespaceEntry[]): HeldRole | null {
+  if ((mine as MineRows).denied?.has(row.namespace)) return "none";
   if (row.status === "pending") return null;
   if (row.token_role) return row.token_role;
   const own = rolePerRow(whoami);
   const claim = own ? null : flatClaim(whoami);
+  if ((mine as MineRows).grantOnly?.has(row.namespace)) {
+    // A restricted namespace requires both the token role and a direct grant.
+    if (!claim || row.added || row.role === "jwt") return "none";
+    return claim === "viewer" || row.role === "admin" ? claim : row.role;
+  }
   // The claim's role where a `*` claim covers the row's namespace.
   const star = starOnly(whoami, row.namespace) && !isCollectionName(row.namespace) ? claim : null;
   if (row.added) return star;
@@ -241,18 +247,23 @@ export function tokenRolesUnread(whoami: WhoAmI, mine: readonly MyNamespaceEntry
 
 /** The caller's role on `namespace`, from list_mine's rows (`mine`, null while unread) and
  *  the claim. The gate's own answer on the namespace's row wins: its `token_role`, or no
- *  role (`"none"`), as on a restricted namespace an org or platform admin's token names
- *  with no direct grant. Then an admin claim that reaches the namespace (`adminOn`), then
- *  what else the row answers (`rowRole`); null where none of them says. */
+ *  role (`"none"`), as on a restricted namespace an org admin's token names with no direct
+ *  grant. Then an admin claim that reaches the namespace (`adminOn`), then what else the
+ *  row answers (`rowRole`); null where none of them says. */
 export function heldRole(whoami: WhoAmI, mine: readonly MyNamespaceEntry[] | null, namespace: string): HeldRole | null {
   const row = mine?.find((m) => m.namespace === namespace);
+  if (!row && (mine as MineRows | null)?.denied?.has(namespace)) return "none";
   const held = mine && row ? rowRole(whoami, row, mine) : null;
-  if (held && (held === "none" || row?.token_role)) return held;
+  if (held && (held === "none" || row?.token_role || (mine as MineRows).grantOnly?.has(namespace))) return held;
   return adminOn(whoami, namespace) ? "admin" : held;
 }
 
+// An unverified replacement sign-in has no roles to offer. Its empty map
+// must be distinct from a signed token with its own per-namespace roles.
+export const checkingRoles: Record<string, string> = Object.freeze({});
+
 export function isNamespaceAdmin(whoami: WhoAmI | null, mine: MyNamespaceEntry[] | null, namespace: string): boolean {
-  if (!whoami) return false;
+  if (!whoami || whoami.ns_roles === checkingRoles) return false;
   const held = heldRole(whoami, mine, namespace);
   return held ? held === "admin" : mine === null || tokenRolesUnread(whoami, mine);
 }

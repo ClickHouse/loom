@@ -7,9 +7,11 @@ oldest report first. It opens at most `CORRECTIONS_A_PASS` corrections; a fact i
 over opens none and uses none of them. For each fact, in order, and the first stop gives
 the fact its code:
 
-1. the row is read: gone or not served (`report_closed`), one user's or one session's
-   (`private_scope`), a definition or a procedure (`type_not_supported`), longer than
-   `CORRECTION_FACT_MAX_CHARS` (`too_long`);
+1. the target is checked first: it has no served row (`report_closed`), or it is one
+   user's or one session's and no row is read (`private_scope`); then the row is read by
+   its id: gone, not served or another row than the target, which an id a restore kept
+   can name (`report_closed`), a definition or a procedure (`type_not_supported`),
+   longer than `CORRECTION_FACT_MAX_CHARS` (`too_long`);
 2. the row is marked `high`, or its text or the report's reads as `high` (`sensitive`):
    nothing of either is sent anywhere;
 3. the newest correction the curator opened on the report and the row decides
@@ -234,13 +236,23 @@ async def _fact(
 ) -> _Fact | str:
     """Steps 1 and 2: the fact the report is about as the step may take it up, else the
     code it is passed over with. `memory_id` is the id of the served row at the
-    target's identity, '' for none. A row of one user or one session is never read."""
+    target's identity, '' for none. For a target of one user or one session no row is
+    read."""
     if not memory_id:
         return codes.CORRECTION_REPORT_CLOSED
     if (target.user_id, target.session_id) != ("-", "-"):
         return codes.CORRECTION_PRIVATE_SCOPE
     row = await live_row_by_id(at.org, at.namespace, memory_id)
     if row is None or pending_review(row):
+        return codes.CORRECTION_REPORT_CLOSED
+    # A restored id can name another row, one user's or one session's too. Only the
+    # reported fact may reach evidence.
+    if (row.agent, row.user_id, row.session_id, row.memory_key) != (
+        target.agent,
+        target.user_id,
+        target.session_id,
+        target.key,
+    ):
         return codes.CORRECTION_REPORT_CLOSED
     if row.memory_type in _NOT_CORRECTED:
         return codes.CORRECTION_TYPE_NOT_SUPPORTED

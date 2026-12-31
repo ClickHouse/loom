@@ -95,13 +95,16 @@ async def test_a_query_of_the_previous_model_reaches_its_endpoint_alone(
     the new model reaches the new endpoint."""
     from server.core import pg
     from server.embedding import content as content_embedding
+    from server.llm.embedding_route import Reads
     from server.observability import genai
     from server.settings import settings
 
     pg.enabled() or pytest.skip("content namespaces embed under the Postgres authority")
     old = "test/embed-1024@old"
     text = f"who owns billing {uuid.uuid4().hex}"
-    genai.set_identity(org=unique_org("content-embedder"), namespace="docs", operation="search")
+    org = unique_org("content-embedder")
+    genai.set_identity(org=org, namespace="docs", operation="search")
+    reads = Reads.of(org, ("docs",))
     async with (
         _batching_embedder.serving() as current,
         _batching_embedder.serving() as previous,
@@ -111,10 +114,12 @@ async def test_a_query_of_the_previous_model_reaches_its_endpoint_alone(
         previous.model = old
         monkeypatch.setattr(settings, "content_embedding_previous_model", old)
         monkeypatch.setattr(settings, "content_embedding_previous_base_url", previous.url)
-        _, documents = await content_embedding.query_vectors(text, old)
+        _, documents = await content_embedding.query_vectors(text, old, reads=reads)
         assert documents == _batching_embedder.vector(text)
         assert (previous.passes, current.passes) == ([[text]], [])
         assert previous.keys == [f"Bearer {_batching_embedder.KEY}"]
-        _, documents = await content_embedding.query_vectors(text, _batching_embedder.MODEL)
+        _, documents = await content_embedding.query_vectors(
+            text, _batching_embedder.MODEL, reads=reads
+        )
         assert documents == _batching_embedder.vector(text)
         assert (previous.passes, current.passes) == ([[text]], [[text]])

@@ -254,9 +254,11 @@ async def _remember(w: _Linked) -> dict[str, str]:
 
 
 @pytest.fixture
-def on_clickhouse(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The ClickHouse authority, in the Postgres job too."""
-    monkeypatch.setattr(pg, "enabled", lambda: False)
+def on_clickhouse() -> None:
+    """The ClickHouse authority. A run under Postgres skips the case: it would read the
+    tables that deployment moved, which `_moved_tables` refuses."""
+    if pg.enabled():
+        pytest.skip("a case of the ClickHouse authority")
 
 
 def _on_clickhouse(repo: Repo) -> _Linked:

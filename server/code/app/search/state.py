@@ -202,6 +202,9 @@ class _SearchState:
     kind_explain: str = ""
     tiebreak_applied: bool = False
     saturation_explain: str = ""
+    # Record each optional lookup the deadline cut once ranking is done.
+    definitions_cut: str = ""
+    entries_cut: str = ""
 
 
 def _model_name(embedder: Any) -> str:

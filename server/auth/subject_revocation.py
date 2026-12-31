@@ -154,12 +154,12 @@ async def record(
 
 
 async def finish(subject: str, row: dict[str, Any], kept: bool, *, by: str, org: str) -> Revoked:
-    """After `record`: count the sign-in sessions the subject's revocations end
-    (a logout or a refusal ended some already; one refreshed since a cutoff
-    lives on), mark revoked the tokens they end, and audit it in `org`. All of them in the
-    org `row` holds in alone, else in every org. Raises, the revocation in force all the
-    same, when marking the tokens did not finish; run again, it finishes and answers the
-    same counts."""
+    """After `record`: stop the connected accounts the subject's revocations end, count
+    the sign-in sessions they end (a logout or a refusal ended some already; one refreshed
+    since a cutoff lives on), mark revoked the tokens they end, and audit it in `org`. All
+    of them in the org `row` holds in alone (an end user's connections in the org its key
+    names), else in every org. Raises, the revocation in force all the same, when marking
+    the tokens did not finish; run again, it finishes and answers the same counts."""
     from server.auth import oauth_store, service_accounts
     from server.auth.account_lifecycle import stop_connections
 
@@ -169,8 +169,11 @@ async def finish(subject: str, row: dict[str, Any], kept: bool, *, by: str, org:
     try:
         # Its own row, the cutoff's and SCIM's, and with an org its rows there.
         revoked = await revocation.cutoffs([subject], org=held_in)
-        # Each connection is judged by the revocations in its own org.
-        await stop_connections([subject], respect_cutoff=True)
+        # A revocation in one org reaches the connections there alone, an end user's key
+        # those of the org it names: the same name in another org is another account. One
+        # for every org reaches each org's, each judged by the revocations in its own org.
+        within = held_in or org_of_end_user_revocation(subject) or None
+        await stop_connections([subject], respect_cutoff=True, org=within)
         if subject in revoked:
             at = revoked[subject]
             outright = at is None
@@ -267,9 +270,21 @@ async def revoke_in_org(
         reached += [h for h in handles if h not in reached]
         if more and over is None:
             over = TooManySpellings()
+    completed = await revoke_spellings(org, reached, by=by, reason=reason, at=at)
+    if over is not None:
+        over.revoked = tuple(s for s, _ in completed)
+        raise over
+    return completed
+
+
+async def revoke_spellings(
+    org: str, subjects: list[str], *, by: str, reason: str = "", at: datetime | None = None
+) -> list[tuple[str, Revoked]]:
+    """`revoke_subject` in `org` for each of `subjects`: every revocation is recorded
+    before any is finished, and the first error is raised once each was tried."""
     recorded = []
     errors = []
-    for s in reached:
+    for s in subjects:
         try:
             recorded.append((s, await record(s, org=org, by=by, reason=reason, at=at)))
         except Exception as e:  # noqa: BLE001 — finish every revocation that was recorded
@@ -282,7 +297,4 @@ async def revoke_in_org(
             errors.append(e)
     if errors:
         raise errors[0]
-    if over is not None:
-        over.revoked = tuple(s for s, _ in completed)
-        raise over
     return completed

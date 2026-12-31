@@ -126,8 +126,15 @@ export interface MemoryDuplicateCluster {
   canonical_created_at?: string | null;
   /** Absent on servers that do not check the whole group for bulk review. */
   bulk_revision?: string;
+  ambiguous_ids?: string[];
   dup_count: number;
-  duplicates: { memory_id: string; memory_key: string; agent: string; created_at?: string | null }[];
+  duplicates: {
+    memory_id: string;
+    memory_key: string;
+    agent: string;
+    created_at?: string | null;
+    pair_revision?: string;
+  }[];
 }
 
 export async function listMemoryDuplicates(
@@ -151,6 +158,7 @@ export async function resolveMemoryDuplicate(
   duplicateId: string,
   decision: MemoryDuplicateDecision,
 ): Promise<{ canonical_tombstoned: boolean; duplicate_tombstoned: boolean }> {
+  const revision = cluster.duplicates.find((copy) => copy.memory_id === duplicateId)?.pair_revision;
   return post("/v1/memory.dedup_resolve", {
     org: id.org,
     namespace: id.namespace,
@@ -158,6 +166,7 @@ export async function resolveMemoryDuplicate(
     duplicate_id: duplicateId,
     decision,
     confirm_canonical_key: cluster.canonical_key,
+    ...(revision ? { if_match_pair: revision } : {}),
   });
 }
 

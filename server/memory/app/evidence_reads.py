@@ -172,7 +172,9 @@ async def _key_head(
     identities may hold the key: the row a key read with an open axis serves answers
     (`WILDCARD_KEY_ORDER`)."""
     params: dict[str, Any] = {"o": input.org, "k": input.memory_key}
-    in_label = await label_scope.where(params, org=input.org, targets=[input.namespace])
+    in_label = await label_scope.where(
+        params, org=input.org, targets=[input.namespace], table="loom.memory", requested=False
+    )
     axes = ""
     for column, value in (
         ("agent", input.agent),
@@ -339,7 +341,9 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
         derived=counts["derived"],
     )
     if trust_row is not None:
-        await apply_page_trust(input.org, [(out, trust_row)])
+        # The value is served, a `high` row's under the audit row above, so its people
+        # and check flags are too.
+        await apply_page_trust(input.org, [(out, trust_row)], serves_high_value=True)
     return out
 
 

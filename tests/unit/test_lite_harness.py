@@ -212,10 +212,19 @@ def test_lite_markers_skip_only_under_the_harness(
         """
     )
     pytester.syspathinsert(ROOT)
+
+    def run(*args: str) -> pytest.RunResult:
+        result = pytester.runpytest("-p", "no:randomly", *args)
+        # A conftest that fails at import, or a hook of it that fails or stops the run when
+        # pytest calls it, ends the run before its tests, with the cause in its output and
+        # not in its outcomes. Every inner case here passes or skips, which ends OK.
+        assert result.ret == pytest.ExitCode.OK, result.stdout.str() + result.stderr.str()
+        return result
+
     monkeypatch.delenv("LOOM_IT_LITE", raising=False)
-    pytester.runpytest("-p", "no:randomly", "--strict-markers").assert_outcomes(passed=2)
+    run("--strict-markers").assert_outcomes(passed=2)
     monkeypatch.setenv("LOOM_IT_LITE", "1")
-    result = pytester.runpytest("-p", "no:randomly", "-rs")
+    result = run("-rs")
     result.assert_outcomes(passed=1, skipped=1)
     result.stdout.fnmatch_lines(["*Loom Lite: runs as a second ClickHouse user*"])
 
