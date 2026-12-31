@@ -890,7 +890,13 @@ request's org-wide scope leaves rows out; otherwise that one scope keeps them al
 caller with nothing to leave out in its org sends no label column and loads no other
 scope. `id_liveness.live_or_merged` matches each head `live_heads` returns to the id asked
 under the head's target (`naming.target_of`), so an id whose head the derived shadow holds
-reads live while the scope admits that head.
+reads live while the scope admits that head. It reads under the request's scope less the
+versions a publication request lets in (`label_scope.without_requested`), and a skill's
+evidence state (`evidence_states.memory_states`) reads the head it resolves under the same
+scope (`reads.heads_by_ids`), so a labelled memory the scope reads answers its own state
+and one it leaves out reads `gone`, with the statements of a memory no row holds. A shadow
+head's contradiction is read from the corrections of its target, where a session records
+them, and its marks are answered for the pair asked.
 
 The conflict check, the dedupe reads and the pinned-peer statement take the condition too,
 so a write is judged only against the rows its caller may read, and a hidden row reads as

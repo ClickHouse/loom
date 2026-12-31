@@ -31502,6 +31502,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_record_identity.py` check N's side; the mixed-version gate does not
       check this rule.
 
+1199. **A skill's evidence reads a cited memory under the caller's label scope of the
+      namespace it is cited in** (no migration, no setting, no wire field, no stored form;
+      `evidence_states.memory_states`, `id_liveness.resolve_live`). N reads the head of
+      each memory `resolve_live` finds under the request's label scope
+      (`reads.heads_by_ids`). So a memory stored in the namespace's derived shadow whose
+      label set the caller reads answers its own `state` and `available: true` in
+      `skill.get`'s evidence, is judged by that state in `skill.usage`'s
+      `published_evidence_changed` and the `skill_evidence_changed` worklist entries, and
+      has its contradiction, upstream and out-of-date marks matched for the entry. N-1
+      reads the namespace's own name alone and answers such a memory `gone`. N also reads
+      liveness without the version an open publication request lets in, so a save or a
+      publish whose evidence cites a version only such a request lets its caller read is
+      refused on N (`evidence_unreadable`, `evidence_unavailable`) and passes on N-1.
+      While both serve, a skill's evidence follows the build that answered; both store the
+      same rows, and a rollback needs no step. `tests/unit/test_evidence_states_labels.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
