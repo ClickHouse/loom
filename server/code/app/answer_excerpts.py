@@ -291,6 +291,97 @@ def named_bodies(
     return shown
 
 
+def _related(head: CodeUnit, other: CodeUnit, written: set[str], question: str) -> bool:
+    owner = head.symbol.replace("::", ".").rpartition(".")[0]
+    sibling = other.symbol.replace("::", ".").rpartition(".")[0]
+    name = _leaf(other)
+    if owner == sibling:
+        if name in written:
+            return True
+        # A word like "shutdown" can name a lifecycle event or the method.
+        # Require evidence of shared state before treating it as a method.
+        if name not in set(re.findall(r"\w+", question)):
+            return False
+        members = r"\b(?:self|this)\.(\w+)\b(?!\s*\()"
+        return bool(
+            set(re.findall(members, head.body)).intersection(re.findall(members, other.body))
+        )
+    parent, _, cls = sibling.rpartition(".")
+    return bool(
+        name == "__call__"
+        and parent == owner
+        and cls.isidentifier()
+        and re.search(r"^\s*return\s+" + re.escape(cls) + r"\s*\(", head.body, re.MULTILINE)
+    )
+
+
+def related_pair(
+    question: str, seeds: list[CodeUnit], extra: list[CodeUnit], pool: list[CodeUnit], limit: int
+) -> list[CodeUnit]:
+    """Recover a named function alongside its requested sibling or returned callable."""
+    page = seeds + extra
+    if not seeds or any(u.namespace for u in page):
+        return []
+    parts, pasted = spelled_names(question, 3)
+    if pasted or len(parts) not in (1, 2) or _RECEIVERLESS_CALL.search(question):
+        return []
+    written = {p[-1] for p in parts}
+    if _leaf(seeds[0]) not in written or len(written) != len(parts):
+        return []
+    if any(_asks_for_callers(question, name) for name in written):
+        return []
+    from server.code.app.search.priors import asks_for_implementation, is_orientation_query
+
+    if not asks_for_implementation(question) or is_orientation_query(question):
+        return []
+    direct = named_bodies(question, seeds, pool, limit)
+    if len(written) == 2:
+        direct = [u for u in direct if _leaf(u) in written]
+    if len(direct) != 2:
+        return []
+    head, other = direct
+    if head.unit_id != seeds[0].unit_id or head.path != other.path or _leaf(head) == _leaf(other):
+        return []
+    # Displacing an already fitting page needs both search legs behind each body.
+    if any(
+        not u.unit_id or u.granularity != "unit" or u.lexical_rank <= 0 or u.vector_rank <= 0
+        for u in direct
+    ):
+        return []
+    if not any(u.elided and u.unit_id in (head.unit_id, other.unit_id) for u in seeds):
+        return []
+    if head.unit_id == other.unit_id or not _related(head, other, written, question):
+        return []
+    for unit in direct:
+        # A test group can have the same name as the function it exercises.
+        path = next((p for p in parts if p[-1] == _leaf(unit)), None)
+        if path and _suffix_length(path, unit.symbol) != len(path):
+            return []
+        matches = [
+            s
+            for s in page
+            if s.kind == "function"
+            and (_suffix_length(path, s.symbol) == len(path) if path else s.symbol == unit.symbol)
+        ]
+        if len(matches) != 1:
+            return []
+    # Either function can delegate the requested behavior to a visible helper.
+    # A method can call a function with its own name. Skip only the declaration
+    # when the source uses an explicit "def".
+    called = {
+        name
+        for u in direct
+        for declaration, name in re.findall(r"\b(?:(def)\s+)?(\w+)\s*\(", u.body)
+        if not declaration
+    }
+    if any(
+        u.body and u.unit_id not in (head.unit_id, other.unit_id) and _leaf(u) in called
+        for u in page
+    ):
+        return []
+    return direct
+
+
 def _named_window(unit: CodeUnit, question: str, room: int, sep: str) -> CodeUnit | None:
     """When only cards fit, start at an identifier the question spells in the source."""
     if unit.kind != "function" or unit.via != "mechanism_expansion" or unit.start_line < 1:

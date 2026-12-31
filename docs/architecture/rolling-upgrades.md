@@ -29931,20 +29931,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       as well, even when it ran no statement; a `cost.summary` that reads compute is
       such a request on N and not on N-1, whose summary still shows its store figures
       and counts in a viewer's compute. For a caller who is no org admin of the
-      org on a token it uses itself, N's `cost.summary` compute read leaves out every
-      call (operation and request id) of which any row of the org is marked or carries
-      that key, from a day before the first day it counts to a day after the window, the
-      namespace-day totals included, and counts no day before the org's ledger retention
-      allows, which its `compute_from` names. N-1 leaves out the marked rows alone, and
-      none in the namespace-day totals, and counts from the query log's first day. A call
-      sent under the same request id as such a call, in any namespace, is left out with
-      it, since its statements carry the same tag. N-1 writes no such entry, so N counts
-      the compute of a held request N-1 served, as N-1 does, until the window passes it;
-      and N-1 reads no entry, so a summary N-1 answers counts the compute of a held
-      request N served, of a call sent under a marked call's id, and of marked calls in
-      the namespace-day totals. A viewer's compute figure can differ by the build that
-      answers while both serve. An org admin's figure is the same on both builds. A
-      rollback needs no step: the entry stays on the rows N wrote and N-1 ignores it.
+      org on a token it uses itself, N's `cost.summary` compute read joins no statement
+      to a row that is marked or carries that key, the namespace-day totals included.
+      N-1 leaves out the marked rows alone, and none in the namespace-day totals. N-1
+      writes no such entry and no call tag, so N counts no compute for a call N-1
+      served, held or not, for any caller (the call-tag rule below); and N-1 reads no
+      entry and joins by request id, so a summary N-1 answers counts the compute of a
+      held request N served, with every call sent under its request id, and of marked
+      calls in the namespace-day totals. A compute figure, a viewer's or an org admin's,
+      can differ by the build that answers while both serve. A rollback needs no step:
+      the entry stays on the rows N wrote and N-1 ignores it.
       `tests/unit/test_usage_measures.py`, `tests/unit/test_cost_summary_measures.py`,
       `tests/unit/test_request_ch_cost.py`, `tests/unit/test_server_timing.py` and
       `tests/unit/test_marked_request_event_writer.py` check N's side; the mixed-version
@@ -30561,7 +30557,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       mixed-version gate does not check this rule.
 
 1166. **A grant fold, a reader's contact rows, the alias reads and the other reads of
-      every org's SSO links count in no request's work** (no migration, no setting, no
+      an org's SSO links count in no request's work** (no migration, no setting, no
       wire field; no stored row changes shape). Inside an HTTP request, N runs as private
       work (`ch.uncounted_in_request`) the subject reads of `server.auth.aliases` and
       every read in `server.auth.alias_rows`, the statement that folds each spelling
@@ -30581,7 +30577,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       ClickHouse-only a read of accounts or aliases takes in every account or alias of the
       org; a grant fold's statement also reads the namespace's grants, and the principal
       check the org's ledger; a read that checks a verified email, joins a link or reads a
-      namespace's links reads every org's SSO links (`grant_sql.VERIFIED_EMAIL_SQL`); and
+      namespace's links reads the org's SSO links (`grant_sql.VERIFIED_EMAIL_SQL`); and
       a read of one email's links, by email or by key, reads the rest of the email's
       granule. Their statements count in no `ch` or `pg` part of `Server-Timing` and in
       none of the ledger row's statement figures, and carry the op alone in `log_comment`
@@ -30895,6 +30891,146 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       grow with a row the caller is not served. Both builds answer the same body and write
       the same rows. A rollback needs no step. `tests/unit/test_snapshot_hidden_heads.py`
       checks N's side; the mixed-version gate does not check this rule.
+
+1177. **A decision count of a removal or a restore leaves out a decision its caller is
+      not served** (no migration, no setting, no stored form, no wire field;
+      `decision_lineage.removal_effects`, `decision_lineage.restorable_counts`,
+      `decision_lineage.restore_for_document`, `decision_lineage._admitted_heads`,
+      `document_state.admitted_head_facts`). On N, `knowledge.inspect` `decisions_of`,
+      the source and legal hold previews that count decisions, and `knowledge.list`
+      `deleted_only`'s `decisions_retired`, `decisions_restorable`,
+      `decisions_restorable_until` and `decisions_restorable_ids` count and name a
+      decision only when the caller's label scope of its target admits its row, and
+      judge the other documents that keep a decision live by the same condition: a row
+      or a document that carries a removal entry the caller does not hold counts as one
+      with no row, and no read after the heads asks for it. `knowledge.restore` on N
+      counts such a decision `replaced` without reading its writer record or asking
+      memory.restore for it. N holds back the store figures of each of these calls that
+      reads decision heads (`Server-Timing` has no `ch` and no `pg` part, and the ledger
+      row carries no statement count, rows or bytes read) where the caller's scope reads
+      a label column or the org may hold a labelled row; a preview whose addresses lead
+      to no decision in a namespace the caller reads, and a restore with no retired
+      decision, keep theirs. N-1 judges the namespace alone: it counts such a decision,
+      names its id, lets a document the caller's labels hide keep a decision live, and
+      asks memory.restore for the decision, which restores none of it and answers
+      `replaced` too. N-1 sends the figures of the previews and the deleted list, and of
+      a restore that asks memory.restore for no decision; memory.restore's own head read
+      holds them by its scope. While both serve, one preview can count differently by
+      the replica that answers it. Both builds restore the same decisions and write the
+      same rows, so a rollback needs no step, and no operator step is needed.
+      `tests/unit/test_decision_lineage_labels.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1178. **`namespace.rollback` judges the namespace's own keys as it judges the shadow's
+      when a removal hides rows of the namespace from its caller, and under Postgres waits
+      only for the revisions its caller reads** (no migration, no setting, no wire field;
+      no stored row changes shape). On N, when the caller's label scope leaves out rows of
+      the namespace itself (a lapsed removal entry it does not hold, or removals it could
+      not read; `namespace_rollback.leaves_out`), the plan of the namespace holds the keys
+      the caller sees change, as for the shadow: `reinstate`, `remove`, the `skipped_*`
+      counts, `sample`, `truncated`, `held`, `held_total`, the `as_of` refusals and the
+      audit row leave out what such a removal hides, the oldest version that bounds
+      `as_of` is the oldest the caller reads of the namespace, and a key of the namespace
+      whose head the caller reads and whose version then such a removal hides counts under
+      `remove` and is tombstoned by the call under its head's label, as a key created
+      since is. In such a name, and in the shadow, N's call writes each key, to reinstate
+      as to remove, only over the head its plan read: a head written since, under the
+      Postgres authority a revision ClickHouse had not published when the plan read it
+      included, is left and counted under `skipped_already_gone`, and the checks before
+      any write and the suite hold leave it out; on ClickHouse N's write checks those
+      heads again under its fences, so a head written after the apply read it answers 503
+      `ADMISSION_CONTENDED`, but for one protected since, or deleted under a live version
+      written back, which has the batch written again and the key left, as under
+      Postgres. N's suite hold compares a row of the shadow with the namespace's head of
+      its key only when the caller reads that head, and holds the key otherwise. N-1
+      reinstates over such a head, judges it in its suite hold, compares a row of the
+      shadow with a namespace head the caller does not read, and on ClickHouse writes over
+      a head written after its read. The task after the answer writes the namespace's keys
+      whose head the caller does not read before the shadow's. An applied call of such a
+      caller marks its ledger row as one that touched a labelled row. Under the Postgres
+      authority N's call waits for a name the caller reads whole at its barrier and, of
+      the other names, for the revisions whose journal row its scope admits or is not
+      found, read in one statement of at most 1,000 rows, owed deliveries and delivery
+      markers together (503 `PROJECTION_BEHIND` past it), and on self-managed replicas
+      confirms only the delivery markers of those revisions, in a confirm of its own; both
+      waits share one `LOOM_PG_PROJECTION_WAIT_MS`, which the statement's own time does
+      not count toward. A direct write's marker in a name whose rows the caller may not
+      read whole holds no rollback; in a name the caller reads whole it is confirmed at
+      the barrier, as on N-1, so a captured chunk there can still hold the call or make it
+      answer 503. N's task waits up to a minute for every revision of the names it writes
+      before its first read, and a task that stops before it counts a key, whatever
+      stopped it, ends logged, with an audit row of every count 0 and `completed: false`
+      that no reader is served, and one whose only counted keys turned protected since its
+      read audits them under the labels of the rows it kept; N-1 writes neither row. N-1
+      counts, names and checks every key of the namespace whatever removals its rows
+      carry, refuses the whole rollback 409 `CHECKS_REQUIRED` or 422 for one of them,
+      writes them in the caller's batches, the version then of such a key back over its
+      head too, bounds `as_of` by the namespace's oldest version read by its name alone,
+      and waits for both names whole and for every marker of them, so its 503
+      `PROJECTION_BEHIND` can follow a write to a row the caller does not read. While both
+      builds serve, the same rollback can answer other counts, refusals and 503s by the
+      replica that served it. Both builds take the same lease and mark, so their tasks of
+      a namespace are ordered by the mark as two tasks of one build are, and an N-1 call
+      writes in its batches keys of the namespace that the task of an earlier N call
+      leaves as written since that call. Both builds write every other key by its own
+      history, so those rows are alike, and each reads what the other wrote, the audit row
+      of an N task that stopped before it counted a key too, which N-1 serves to no reader
+      either: its one label entry is one no label scope admits. No operator step is needed
+      and a rollback needs none. `tests/unit/test_rollback_removal_totals.py` checks N's
+      side, and the `integration-postgres` job runs N's statements
+      (`tests/integration/test_pg_delivery_barrier.py`); the mixed-version gate does not
+      check this rule.
+
+1179. **`cost.summary` joins a call's compute by the call tag the server minted for it**
+      (migration 544: `call_tag` on `loom.agent_events` and
+      `loom.agent_events_private`, a `UUID` that reads the zero UUID where no tag was
+      written; no wire field): N mints a call tag of 128 random bits for each call and
+      each source turn, sends it as 32 hex digits, the third word of every statement's
+      `log_comment` (`<op> <request_id> <call tag>`, and
+      `worker.<name>.turn st_<id> <call tag>` for a sync turn), and records it on the
+      call's ledger rows. N's compute read joins a row to the statements of its
+      operation and call tag, and a row with the zero UUID to none. N-1 writes no call
+      tag on its rows or its statements, so N counts no compute for a call N-1 served,
+      for any caller: N's figure is low by what N-1 served until the window passes it,
+      and never counts work a caller may not read. N-1 joins by the first two words,
+      which N's statements keep, so a summary N-1 answers counts the calls N served as
+      before, with the statements of every call sent under one request id in each of
+      their rows. N-1 runs on N's schema without the column in its inserts, which take
+      its default. `compute_from` is the query log's first day on both builds. A
+      rollback needs no step: the column stays, N-1 neither writes nor reads it, and the
+      rows N wrote keep their tag. `tests/unit/test_usage_measures.py`,
+      `tests/unit/test_request_id_binding.py`, `tests/unit/test_source_context.py` and
+      `tests/unit/test_schema_baseline.py` check N's side; the mixed-version gate does
+      not check this rule.
+
+1180. **A read of an org's SSO links reads that org's links** (migration
+      `545_sso_links_by_org.sql`: the projection `by_org` on `loom.sso_links`, which holds
+      the link columns those reads take sorted by `(org, namespace, email)`). It adds no
+      column, no setting and no statement to a write: the table already carries the two
+      settings a projection needs (rule 189), and ClickHouse writes the projection with
+      every part, whichever build inserts. Under ClickHouse-only N reads an org's links
+      from the projection and keeps each account's newest row itself
+      (`grant_sql.org_links_sql`), since a FINAL read takes no projection: the verified-email
+      check (`grant_sql.VERIFIED_EMAIL_SQL`), a reader's contact rows and `person.remove`'s
+      read of a released account's links. A sign-in's read of an email's unlinked accounts
+      (`sso_links.unlinked_accounts`) reads the email's links on the table's key. N-1 reads
+      every org's links with FINAL. Both answer alike, but for two rows of one account
+      stored at the same version while they are in separate parts: of a link and an unlink
+      N answers the unlink and N-1 the row written last, and of two links with a different
+      `hosted_domain` or `issuer` N may take either row's and N-1 the one written last. A
+      merge keeps the row written last, as FINAL answers, and N answers it from then. Two
+      writes on one email take one version when they run at once while the email's newest
+      version plus one is ahead of the server's clock (`versions.next_version`: a replica
+      whose clock ran ahead wrote it, or an imported or absorbed link carries another
+      deployment's version), and otherwise only in the same nanosecond.
+      `MATERIALIZE PROJECTION` is a mutation that writes the sorted copy into each
+      stored part in the background, and the migration waits for it as rule 124 says; a
+      part that does not hold the projection yet is read in the table's order, so it
+      changes the rows a read takes and never its answer. After a rollback the projection
+      stays and N-1 keeps writing through it. Under the Postgres authority nothing changes:
+      the links' primary key leads with `org`. No gate holds the rollout.
+      `tests/unit/test_sso_links_org_reads.py` checks N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 

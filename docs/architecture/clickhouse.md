@@ -4818,18 +4818,23 @@ Every statement carries a `log_comment` setting naming its origin, so `system.qu
 groups by operation and joins Loom's ledger. It is a setting, not query text, so plans and
 query hashes are unaffected.
 
-| Origin                          | `log_comment`                                                                                                                                                                                                                                                                                                          |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| HTTP or MCP request             | `<op> <request_id>` (for example `memory.search 5f…`)                                                                                                                                                                                                                                                                  |
-| Caller-API request (`/v1/me/*`) | `me.<route> <request_id>` in the route, `me <request_id>` before it runs                                                                                                                                                                                                                                               |
-| Refresh of a per-process copy   | `polled_copy.<name>`, or `namespace_classification.refresh` for an org's classification snapshot, not the tag of the request that finds the read due                                                                                                                                                                   |
-| Worker pass                     | `worker.<name>`                                                                                                                                                                                                                                                                                                        |
-| Document source's turn          | `worker.<name>.turn st_<id>` for a sync turn, `worker.decision_mining st_<id>` for its decision mining, else `worker.<name>:<source id>` (`worker.<name>` alone in a turn the request worker starts); empty when mirrored; its [revalidation pass](document-sources.md#revalidation) appends ` knowledge.revalidation` |
-| Readiness check                 | `readiness.<name>`, whichever probe or op evaluates it                                                                                                                                                                                                                                                                 |
-| `loom` command                  | `cli.<command>[.<subcommand>]` (not `loom serve`)                                                                                                                                                                                                                                                                      |
-| Anything else                   | `untagged:<module>.<function>` of the caller                                                                                                                                                                                                                                                                           |
+| Origin                          | `log_comment`                                                                                                                                                                                                                                                                                                                                |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| HTTP or MCP request             | `<op> <request_id> <call tag>` (for example `memory.search 5f… 9c…`)                                                                                                                                                                                                                                                                         |
+| Caller-API request (`/v1/me/*`) | `me.<route> <request_id> <call tag>` in the route, `me <request_id> <call tag>` before it runs                                                                                                                                                                                                                                               |
+| Refresh of a per-process copy   | `polled_copy.<name>`, or `namespace_classification.refresh` for an org's classification snapshot, not the tag of the request that finds the read due                                                                                                                                                                                         |
+| Worker pass                     | `worker.<name>`                                                                                                                                                                                                                                                                                                                              |
+| Document source's turn          | `worker.<name>.turn st_<id> <call tag>` for a sync turn, `worker.decision_mining st_<id> <call tag>` for its decision mining, else `worker.<name>:<source id>` (`worker.<name>` alone in a turn the request worker starts); empty when mirrored; its [revalidation pass](document-sources.md#revalidation) appends ` knowledge.revalidation` |
+| Readiness check                 | `readiness.<name>`, whichever probe or op evaluates it                                                                                                                                                                                                                                                                                       |
+| `loom` command                  | `cli.<command>[.<subcommand>]` (not `loom serve`)                                                                                                                                                                                                                                                                                            |
+| Anything else                   | `untagged:<module>.<function>` of the caller                                                                                                                                                                                                                                                                                                 |
 
-Request statements also send
+The call tag is 128 random bits, sent as 32 hex digits, that the server mints for each
+call (`request_ids.bind_request`, a source turn's `source_context.for_source`) and records
+on the call's ledger rows as `call_tag`, a `UUID` (the zero UUID on a row of no call). The
+request id can be the caller's own `X-Request-Id`, so two calls can share
+it; the call tag no caller chooses, so `cost.summary` joins a ledger row to its own call's
+statements by the operation and the call tag alone. Request statements also send
 `query_id = "<request_id>:<n>:<nonce>"`. `n` counts the request's statements and the
 nonce is drawn once per request, so two requests that carry the same caller id never
 send the same `query_id`. A carried insert prefixes it with `loom-carry/<process>/`.
@@ -4838,7 +4843,7 @@ statement-shape hash and the first 200 characters; a statement that carries a se
 one run as the analyst, gets the hash alone. A new background loop calls
 `server.core.ch.set_query_tag(...)`; work scheduled from a request keeps the request's tag.
 Private work inside a request (`diagnostics.private_work`), which counts in none of the
-request's work, sends no request id: its `log_comment` is empty, or the first word of the
+request's work, sends no request id or call tag: its `log_comment` is empty, or the first word of the
 tag alone under `ch.op_named` (`<op>` for an audit page's reads, the measure, source-name
 and grouped `idp_group` reads of `cost.summary`, a derived shadow's document heads read by
 address, the read that fills one of the process caches below, the access reads below
@@ -4902,9 +4907,9 @@ statements carry `readiness.<name>` and no request's `query_id`, also when an op
 `ops.incidents` evaluates it, and `cost.summary` counts them on no call.
 A step whose reads are told apart from the rest of its request runs them under
 `server.core.ch.query_step_tag(<step>)`, which adds the step's name after the request's
-tag and so keeps the operation and the request id first: `namespace.tune <id>
-code.domain_types` for the reads that draft entity types from code, and `facts.traverse
-<id> memory.facts_closure` for a closure's walk: its hops and the identity reads for the
+tag and so keeps the operation, the request id and the call tag first:
+`namespace.tune <id> <call tag> code.domain_types` for the reads that draft entity types
+from code, and `facts.traverse <id> <call tag> memory.facts_closure` for a closure's walk: its hops and the identity reads for the
 names they reach. A step that `after_write.schedule` runs beside its caller (not detached)
 carries its name after the caller's tag the same way, a request's or a background pass's.
 
@@ -4922,9 +4927,9 @@ GROUP BY op
 ORDER BY read_bytes DESC;
 ```
 
-A document source's turn runs under its own id (`st_<id>`), the `request_id` of the
-turn's ledger row, whose `args['source_id']` names the source: `cost.summary` reads the
-turn's work per source by that join. The statements of a source's worker outside a turn's
+A document source's turn runs under its own id (`st_<id>`) and call tag, the
+`request_id` and `call_tag` of the turn's ledger row, whose `args['source_id']` names the
+source: `cost.summary` reads the turn's work per source by the call tag. The statements of a source's worker outside a turn's
 ledger row, such as the turn's start, name the source itself (a turn the request worker
 starts names only the worker, since its marker carries no source id); the query gives
 them a row per source, and grouping by `splitByChar(':', op)[1]` instead gives a row per

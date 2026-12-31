@@ -106,9 +106,9 @@ for an org admin
 ([compute](../features/observability/cost-and-usage.md#storage-index-memory-and-compute)).
 An operator finds a held request's statements in `system.query_log` by its request id
 ([below](#2-join-the-request-across-systems)). A compute summary's measure reads are
-private work, so their statements carry `cost.summary` in `log_comment` and no request id:
-an operator finds them by that comment within the request's time window. An absent entry
-reads as not recorded, never as 0.
+private work, so their statements carry `cost.summary` in `log_comment` and no request id
+or call tag: an operator finds them by that comment within the request's time window. An
+absent entry reads as not recorded, never as 0.
 
 ## 2. Join the request across systems
 
@@ -132,7 +132,11 @@ WHERE SpanAttributes['loom.request_id'] = 'dbg-0001'
 ORDER BY Timestamp;
 ```
 
-The `log_comment` tags are listed in
+A caller can send one `X-Request-Id` on several calls. The word after the id in each
+statement's `log_comment` is the call tag the server minted for that call, the `call_tag`
+of its ledger row as 32 hex digits, so
+`toUUIDOrZero(splitByChar(' ', log_comment)[3]) = '<call_tag>'` keeps one call's
+statements. The `log_comment` tags are listed in
 [query attribution](../operations/monitoring.md#logs-traces-and-query-attribution). The
 `LIKE` above misses the request's private work, which carries no request id
 ([ClickHouse query attribution](../architecture/clickhouse.md#query-attribution)): what
