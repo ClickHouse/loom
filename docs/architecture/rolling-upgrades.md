@@ -33503,7 +33503,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_code_link_heads_store_figures.py` check N's side; the
       mixed-version gate does not check this rule.
 
-1099. **A curator count counts only the rows its reader reads, and the search reads the
+1274. **A curator count counts only the rows its reader reads, and the search reads the
       rows' holds with the fold** (no migration, setting or wire field). The statements
       that change: the search's holds read (`reads.fetch_holds`) also selects the memory
       each row holds, and runs with the fold read whenever that runs, as one read, with no
@@ -33512,7 +33512,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       reads, under the name each is stored in (`curator._read_rows`,
       `curator.usage_labelled`, `curator.used_since`, `curator.served_days_of`,
       `curator.shown_chars`). Which folded row each read of a folded count takes, on N and
-      on N-1, is rule 1100. N-1's `flagged` and `unpin` sections count the harm reports and
+      on N-1, is rule 1275. N-1's `flagged` and `unpin` sections count the harm reports and
       `used` labels of an id under both names, the rows its reader does not read included,
       and its `unpin` section probes the totals for a label of any such row. N-1's `pin`
       section counts served days under the namespace's name alone, by id, a hidden row's
@@ -33532,8 +33532,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_curator_usage_rows.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1100. **A memory's folded count is a row of its own, under the name the memory is stored
-      in** (`533_memory_folds.sql`, a new table `loom.memory_folds` filled from
+1275. **A memory's folded count is a row of its own, under the name the memory is stored
+      in** (`548_memory_folds.sql`, a new table `loom.memory_folds` filled from
       `loom.memory_reinforcement`): N's usage fold writes one row per memory, keyed by
       `(org, namespace, agent, user_id, memory_key, memory_id)`, into `loom.memory_folds`,
       and each folded count N serves (the fact leg's rank, `memory.list` by score, the

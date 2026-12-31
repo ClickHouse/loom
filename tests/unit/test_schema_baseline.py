@@ -681,7 +681,7 @@ def test_the_journal_files() -> None:
         "545_sso_links_by_org.sql",
         "546_content_batch_logs_org.sql",
         "547_worker_status_next_wait.sql",
-        "533_memory_folds.sql",
+        "548_memory_folds.sql",
     ]
 
 
