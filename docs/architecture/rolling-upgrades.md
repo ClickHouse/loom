@@ -29798,6 +29798,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`tests/integration/test_pg_delivery_barrier.py`); the mixed-version gate does not
       check this rule.
 
+1141. **Under the Postgres authority a `memory.search` overlays only the namespaces its
+      caller reads whole** (no migration, no setting, no wire field; no stored row changes
+      shape). On N a search loads its caller's label scope before its gap read, and a
+      namespace whose rows the scope may leave out (a lapsed removal entry the caller does
+      not hold, or removals that could not be read) has no gap read and no overlay: the
+      search waits there for the revisions the caller reads, as a read made for a caller
+      waits ([waiting for publication](labels.md#waiting-for-publication)), on one deadline
+      with the namespaces it overlays, reads sequentially when it found one, and names a
+      parked live head the caller reads. N-1 overlays every namespace it searches, counts
+      every delivery of its gap toward `LOOM_PG_SEARCH_OVERLAY_ROWS` and, past it, waits for
+      every revision, so whether it overlays or waits, how long, whether it reads
+      sequentially and whether it names `writes_parked` can follow a write the caller does
+      not read. While both builds serve, the caller's own write in such a namespace can be
+      overlaid by an N-1 replica and waited for by an N replica, and a write it does not
+      read can hold an N-1 search alone. The statements read the tables N-1 reads and write
+      nothing. No operator step is needed and a rollback needs none.
+      `tests/unit/test_search_overlay.py` checks N's side; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

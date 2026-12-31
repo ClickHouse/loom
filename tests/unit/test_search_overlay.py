@@ -2,20 +2,23 @@
 ClickHouse may not hold yet and, on self-managed replicas, every one whose clear left an
 unconfirmed marker, before any leg (`pg_memory.gap`), and scores the search documents the
 lanes will send or sent for them beside the fact leg instead of waiting for them
-(`server.memory.app.search.overlay`)."""
+(`server.memory.app.search.overlay`). A namespace whose rows the caller's label scope may
+leave out has no gap read: the search waits there for the revisions the caller reads."""
 
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 import server.embedding
-from server.core import pg, unconfirmed
+from server.core import label_scope, pg, unconfirmed
 from server.memory.app.retrieval import vector_search
 from server.memory.app.search import overlay, pg_validation
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
@@ -688,6 +691,256 @@ async def test_a_parked_head_the_overlay_cannot_serve_is_named(
     degradations.begin()
     await overlay.admit("o", ["n"], None)
     assert degradations.current() == (["memory.search: writes_parked"] if named else [])
+
+
+# A removal entry that lapsed in "n" and that the caller does not hold: a row of "n" that
+# carries it is one the caller does not read, so its scope may leave rows of "n" out
+# (`LabelScope.leaves_out`).
+_ENTRY = "src#1:everyone"
+_HIDES = label_scope.LabelScope(targets=("n",), unheld={"n": (_ENTRY,)})
+
+
+# The table whose rows the readable wait judges.
+_MEMORY = "loom.memory"
+
+
+def _hidden(key: str, version: int, **over: Any) -> dict[str, Any]:
+    """A row of "n" that carries the lapsed removal the caller does not hold."""
+    return _row(key, version, reach_removed=[_ENTRY], **over)
+
+
+class _Search:
+    """A search by a caller whose label scope is `scope`, over the revisions Postgres holds
+    of its namespaces: the gap statement reads them (`pg_memory.gap`, its journal statement
+    included), and the wait over the revisions a caller reads judges them by their rows
+    (`label_scope.admits`). Records what the search waits for, the markers it asks a
+    replica to show, the parked writes it names and the statements it sends outside that
+    judged wait, which runs as private work."""
+
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope = _HIDES
+    ) -> None:
+        self.store = _PG([])
+        # (namespace, seq, row, parked, marker): the row None when not found.
+        self.revisions: list[tuple[str, int, dict[str, Any] | None, bool, int]] = []
+        self.waited: list[tuple[str, int, list[int] | None, float | None]] = []
+        self.confirmed: list[tuple[Any, ...]] = []
+        self.noted: list[str] = []
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        monkeypatch.setattr(settings, "pg_search_overlay_rows", 2)
+        monkeypatch.setattr(pg, "fetch", self._fetch)
+        monkeypatch.setattr(pg, "fetchval", self.store.fetchval)
+        monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=scope))
+        monkeypatch.setattr(pg_validation, "wait_searchable", self._wait)
+        monkeypatch.setattr(pg_validation, "wait_confirmed", self._confirm)
+        monkeypatch.setattr(pg_validation, "wait_kept", self._kept)
+        monkeypatch.setattr(pg_validation, "note_parked", lambda: self.noted.append("parked"))
+        monkeypatch.setattr(pg_memory, "unpublished_any", self._any)
+        monkeypatch.setattr(pg_memory, "unpublished", self._unpublished)
+        monkeypatch.setattr(pg_memory, "parked_among", AsyncMock(return_value=False))
+
+    def owe(
+        self,
+        seq: int,
+        row: dict[str, Any] | None,
+        *,
+        namespace: str = "n",
+        parked: bool = False,
+        **over: Any,
+    ) -> None:
+        self.revisions.append((namespace, seq, row, parked, 0))
+        self.store.records.append(_record(namespace, seq, row, parked=parked, **over))
+
+    def mark(self, marker: int, seq: int, row: dict[str, Any] | None, **over: Any) -> None:
+        """A revision of "n" published, whose search document's marker a self-managed
+        replica may not show yet."""
+        self.revisions.append(("n", seq, row, False, marker))
+        self.store.records.append(_marker("n", marker, seq, pg_memory.SEARCH_DOC, row, **over))
+
+    async def outcome(self, namespaces: tuple[str, ...] = ("n",)) -> tuple[Any, ...]:
+        for namespace in namespaces:
+            owing = any(
+                n == namespace and not parked and not marker
+                for n, _, _, parked, marker in self.revisions
+            )
+            deliveries = [
+                r
+                for r in self.store.records
+                if r["namespace"] == namespace and r["seq"] is not None and r["marker"] is None
+            ]
+            for r in deliveries:
+                r["owing"] = owing
+            if not deliveries:
+                self.store.records.insert(0, _record(namespace, None, None))
+        overlays, sequential = await overlay.admit("o", list(namespaces), None)
+        documents = {ns: [d["memory_key"] for d in o.documents] for ns, o in overlays.items()}
+        statements = len(self.store.calls)
+        waited = [w[:3] for w in self.waited]
+        return documents, sequential, waited, self.confirmed, self.noted, statements
+
+    async def _fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        """The store's answer, the gap statement's of the namespaces it names alone."""
+        rows = await self.store.fetch(sql, *args)
+        return rows if "memory_journal" in sql else [r for r in rows if r["namespace"] in args[1]]
+
+    async def _wait(
+        self,
+        org: str,
+        namespace: str,
+        through: int,
+        *,
+        deadline: float | None = None,
+        owed: int = pg_memory.SEARCHED,
+        seqs: Any = None,
+    ) -> None:
+        self.waited.append((namespace, through, None if seqs is None else list(seqs), deadline))
+
+    async def _confirm(self, org: str, namespaces: Any, marked: int, *_: Any, **__: Any) -> None:
+        self.confirmed.append(("confirm", list(namespaces), marked))
+
+    async def _kept(self, org: str, kept: Any, *_: Any, **__: Any) -> None:
+        self.confirmed.append(("kept", dict(kept.ids), dict(kept.seqs)))
+
+    async def _any(
+        self, org: str, namespaces: Any, owed: int, *, marked: bool, parked: bool
+    ) -> bool:
+        return any(
+            n in namespaces and ((not p and not m) or (parked and p) or (marked and bool(m)))
+            for n, _, _, p, m in self.revisions
+        )
+
+    async def _unpublished(
+        self,
+        org: str,
+        namespaces: Any,
+        owed: int,
+        *,
+        marked: bool,
+        scope: label_scope.LabelScope,
+        parked: Any = None,
+    ) -> pg_memory.Pending:
+        kept = [
+            (n, s, row, p, m)
+            for n, s, row, p, m in self.revisions
+            if n in namespaces and (row is None or label_scope.admits(row, scope, table=_MEMORY))
+        ]
+        found = [
+            pg_memory.Unpublished(n, s, m) for n, s, _, p, m in kept if not p and (marked or not m)
+        ]
+        # A live head is judged by its journal row, so one not found is not kept.
+        held = parked is not None and any(p and row is not None for _, _, row, p, _ in kept)
+        return pg_memory.Pending(found, held)
+
+
+# What a world holds: a function that adds its revisions to a search.
+Write = Callable[[_Search], None]
+
+
+def _owed_within_the_cap(search: _Search) -> None:
+    search.owe(1, _hidden("h1", 1))
+
+
+def _owed_past_the_cap(search: _Search) -> None:
+    for seq in (1, 2, 3):
+        search.owe(seq, _hidden(f"h{seq}", seq))
+
+
+def _parked_head_unserved(search: _Search) -> None:
+    """A parked live head the overlay gets no document of: its writer staged no vectors."""
+    search.owe(1, _hidden("h1", 1), parked=True, embedding=None, key_embedding=None)
+
+
+def _parked_past_the_cap(search: _Search) -> None:
+    for seq in (1, 2, 3):
+        search.owe(seq, _hidden(f"h{seq}", seq), parked=True)
+    search.store.value = True  # the probe finds a parked live head, whoever reads it
+
+
+def _marked_stage_lost(search: _Search) -> None:
+    """A published revision whose marker stands and whose staged vectors are gone, while
+    its key's head serves a live embedded row from it."""
+    search.mark(7, 1, _hidden("h1", 1), embedding=None, key_embedding=None)
+
+
+_HIDDEN_WRITES = [
+    pytest.param(_owed_within_the_cap, id="owed-within-the-cap"),
+    pytest.param(_owed_past_the_cap, id="owed-past-the-cap"),
+    pytest.param(_parked_head_unserved, id="parked-head-unserved"),
+    pytest.param(_parked_past_the_cap, id="parked-past-the-cap"),
+    pytest.param(_marked_stage_lost, id="marked-stage-lost"),
+]
+
+
+def _none(search: _Search) -> None:
+    """The caller wrote nothing that is still owed."""
+
+
+def _own_owed(search: _Search) -> None:
+    """The caller's own write, still owed, beside what it does not read: in the world with
+    those, the deliveries of "n" pass the cap of two together, and alone they do not."""
+    search.owe(9, _row("mine", 9))
+
+
+@pytest.mark.parametrize("readable", [_none, _own_owed])
+@pytest.mark.parametrize("hidden", _HIDDEN_WRITES)
+async def test_a_revision_the_caller_does_not_read_changes_neither_the_cap_nor_the_wait(
+    monkeypatch: pytest.MonkeyPatch, hidden: Write, readable: Write
+) -> None:
+    """Two worlds on self-managed replicas, one holding a revision of "n" the caller's scope
+    leaves out that ClickHouse lacks, whose delivery parked, or whose marker stands with its
+    stage gone. Fails when the search overlays, waits, reads sequentially, asks a replica
+    for a marker, names a parked write or sends a statement in one world and not the other:
+    each tells the caller that a write it may not read is in flight. With the caller's own
+    owed write beside it, the cap would be reached in one world alone."""
+    monkeypatch.setattr(unconfirmed, "_listing", _SELF_MANAGED)
+    quiet = _Search(monkeypatch)
+    readable(quiet)
+    expected = await quiet.outcome()
+    world = _Search(monkeypatch)
+    readable(world)
+    hidden(world)
+    assert await world.outcome() == expected
+
+
+async def test_a_revision_the_caller_reads_of_a_name_its_scope_narrows_holds_the_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Which deliveries of "n" the caller reads is told by their journal rows, which the
+    gap statement does not read: the name is not overlaid, and the search waits for the
+    revisions the caller reads, then reads sequentially. Fails when the caller's own owed
+    write is not waited for, or when the gap of "n" is read."""
+    search = _Search(monkeypatch)
+    _own_owed(search)
+    assert await search.outcome() == ({}, True, [("n", 9, [9])], [], [], 0)
+
+
+async def test_a_parked_head_the_caller_reads_of_a_name_its_scope_narrows_is_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a parked live head the caller reads is not named, where nothing waits
+    for it and ClickHouse holds an older version of its key or none."""
+    search = _Search(monkeypatch)
+    search.owe(1, _row("mine", 1), parked=True)
+    assert await search.outcome() == ({}, False, [], [], ["parked"], 0)
+
+
+async def test_a_name_read_whole_is_overlaid_beside_one_the_scope_narrows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller reads "m" whole and "n" through a lapsed removal. Fails when "m" is not
+    overlaid from its gap, when the gap statement reads "n", or when the two names' waits
+    do not end at one deadline."""
+    scope = label_scope.LabelScope(targets=("m", "n"), unheld={"n": (_ENTRY,)})
+    search = _Search(monkeypatch, scope)
+    search.owe(4, _row("theirs", 4, namespace="m"), namespace="m")
+    _own_owed(search)
+    documents, sequential, waited, *_ = await search.outcome(("m", "n"))
+    assert documents == {"m": ["theirs"]} and sequential is True
+    assert waited == [("n", 9, [9])]
+    ((sql, args), (journal, sent)) = search.store.calls
+    assert args[1] == ["m"] and sent[1:3] == (["m"], [4])
+    (deadline,) = {w[3] for w in search.waited}
+    assert deadline is not None
 
 
 async def test_under_clickhouse_alone_nothing_is_read(monkeypatch: pytest.MonkeyPatch) -> None:

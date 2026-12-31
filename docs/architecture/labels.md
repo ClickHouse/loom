@@ -1520,9 +1520,20 @@ rule's evaluation, a team promotion's groups); the record history start, which j
 record by its writer's row and so hides it only once ClickHouse holds that row;
 `profile.structured`, whose status compares a digest of the user's facts taken with no
 label condition; and a pass with no caller (the curator's worklist counts, a rollback's
-pass after its answer). A search reads its namespaces' gap from Postgres instead
-([search](storage-authority.md#search)), and its overlay's cap and wait count every owed
-delivery of the gap.
+pass after its answer).
+
+A `memory.search` reads from Postgres the gap of each namespace its scope reads whole and
+overlays it ([search](storage-authority.md#search)): every row of such a namespace is one
+the caller reads, so every delivery its overlay's cap and wait count is one too. Which
+deliveries of a namespace whose rows the scope may leave out the caller reads is told by
+their journal rows, which the gap statement does not read. The search therefore decides
+from the scope alone, loaded before any read (`pg_validation.caller_scope`), that such a
+namespace has no gap read and no overlay, and it waits there as the reads above wait
+(`pg_validation.admit_readable`), on the deadline the overlaid namespaces wait on. Below the
+same bound, a revision the caller does not read changes neither whether the search
+overlays or waits, nor how long, nor whether it reads sequentially, names `writes_parked`
+or asks a replica for a marker, nor the statements it sends outside that private wait. The
+caller's own write there is waited for rather than overlaid.
 
 ### Lapsed removals
 

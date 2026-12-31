@@ -4964,7 +4964,8 @@ adds `select_sequential_consistency = 1` where it matters:
   `memory.search: read_your_writes_unchecked` in `degraded`, as a failed one does. Under the
   Postgres authority the search's gap read decides instead: the search scores the revisions
   still owed from Postgres, and reads sequentially when an unconfirmed marker of a namespace
-  it reads stands or it waited for a namespace past the gap's cap ([storage
+  it reads stands or it waited for a write it did not overlay: one of a namespace past the
+  gap's cap, or one the caller reads of a namespace its label scope narrows ([storage
   authority](storage-authority.md#search)); only an empty pool re-runs it that way.
 - **A `facts.traverse` of a namespace whose graph was written** within the same window
   walks under `sequential_reads()` and is not kept in the walk memo.

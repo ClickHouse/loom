@@ -1915,8 +1915,8 @@ judged at commit, on the head as it is then.
 ClickHouse retrieves and ranks; Postgres says what is current
 (`server/memory/app/search/pg_validation.py`).
 
-- **Overlay.** Before any leg, a `memory.search` reads the gap of each namespace it reads:
-  the revisions through the namespace's generation whose delivery still owes a searched
+- **Overlay.** Before any leg, a `memory.search` reads the gap of each namespace it reads
+  whole (below): the revisions through the namespace's generation whose delivery still owes a searched
   target, and on self-managed replicas those whose clear left an unconfirmed marker
   ([confirmed publication](#confirmed-publication)), each with the journal row a lane would
   send for it, its key's head and the vectors its writer staged (`pg_memory.gap`). An owed
@@ -1986,7 +1986,18 @@ ClickHouse retrieves and ranks; Postgres says what is current
   revision of a taken-up namespace that is not yet published is not found, and a marker of
   one does not make the search read sequentially. A taken-up hit is judged by the validation
   rule below, and one that fails it is dropped with no refill and no count in
-  `stale_dropped`. Under ClickHouse alone the search sends no Postgres statement
+  `stale_dropped`. A namespace whose rows the caller's label scope may leave out (a lapsed
+  removal entry the caller does not hold, or removals that could not be read;
+  `LabelScope.leaves_out`) has no gap read: which of its deliveries the caller reads is told
+  by their journal rows, which the gap statement does not read, so its cap would count and
+  its wait wait for writes the caller may not read. The search loads the caller's scope
+  before any read (`pg_validation.caller_scope`, which notes nothing on the reply) and
+  decides by it alone. Such a namespace is waited for as a read made for a caller waits
+  ([waiting for publication](labels.md#waiting-for-publication)): for the revisions the
+  caller reads, on one deadline with the namespaces it overlays, then read sequentially; a
+  parked live head the caller reads is named, and on self-managed replicas only the markers
+  of those revisions are confirmed. The caller's own write there is waited for rather than
+  overlaid. Under ClickHouse alone the search sends no Postgres statement
   (`tests/unit/test_search_overlay.py`).
 - **Barrier.** The other reads of a namespace's rows, `memory.search_trace` among them,
   capture, for each namespace they read, the namespace's current generation, and retrieve

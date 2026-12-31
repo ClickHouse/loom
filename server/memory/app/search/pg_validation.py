@@ -3,10 +3,12 @@
 A read at the barrier (`admit`: every revision through each namespace's generation is in
 ClickHouse, or 503 PROJECTION_BEHIND) waits for what is owed; one made for a caller waits,
 in a name whose rows the caller's label scope may leave out, for the revisions it reads
-alone (`admit_readable`). A `memory.search` reads its namespaces' gap from Postgres instead
-(`server.memory.app.search.overlay`) and waits here only for a namespace past the overlay's
-cap that holds an owed delivery and the markers its overlay does not stand for
-(`admit_seen`). Each memory hit is served only while the head of its own key still shows
+alone (`admit_readable`). A `memory.search` reads from Postgres instead the gap of each
+namespace its caller reads whole (`server.memory.app.search.overlay`) and waits here only
+for a namespace past the overlay's cap that holds an owed delivery and the markers its
+overlay does not stand for (`admit_seen`), and, in a namespace whose rows the caller's
+scope may leave out, which it does not overlay, for the revisions the caller reads
+(`admit_readable`). Each memory hit is served only while the head of its own key still shows
 what its document was built from (`validate`, `stale_flags`); a page is refilled once from
 the ranked remainder and counts what it dropped (`stale_dropped`). What is checked and what
 is not: docs/architecture/storage-authority.md, "Search".
@@ -91,7 +93,7 @@ async def admit(
     whole, apart = _apart(namespaces, scope)
     if apart == [] or scope is None:
         return await _admit_whole(org, whole, cap_s, owed, parked=parked, deadline=deadline)
-    deadline = _deadline(deadline, cap_s)
+    deadline = wait_deadline(deadline, cap_s)
     sequential = False
     if whole:
         sequential = await _admit_whole(org, whole, cap_s, owed, parked=parked, deadline=deadline)
@@ -147,7 +149,7 @@ def _apart(
     return [n for n in namespaces if n not in apart], apart
 
 
-def _deadline(deadline: float | None, cap_s: float | None) -> float:
+def wait_deadline(deadline: float | None, cap_s: float | None) -> float:
     """The monotonic instant a wait ends: `deadline` when given, else
     LOOM_PG_PROJECTION_WAIT_MS from now, no later than `cap_s` from now."""
     if deadline is not None:
@@ -332,7 +334,7 @@ async def admit_review_rows(
     others. `check_markers` reads the markers without a replicated ClickHouse too.
     """
     whole, apart = _apart(namespaces, scope)
-    deadline = _deadline(None, None)
+    deadline = wait_deadline(None, None)
     sequential = False
     if whole or not apart:
         listing = await unconfirmed.listing()
@@ -419,7 +421,7 @@ async def admit_seen(
     if not seen.behind and not (confirming and seen.marked):
         return bool(seen.marked)
     started = time.monotonic()
-    deadline = _deadline(deadline, cap_s)
+    deadline = wait_deadline(deadline, cap_s)
     failure = "deadline"
     try:
         for namespace, through in sorted(seen.behind.items()):

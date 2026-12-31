@@ -2,8 +2,9 @@
 gap, the revisions ClickHouse may not hold yet or, on self-managed replicas, may not show on
 every replica yet, from Postgres before any leg (`pg_memory.gap`), and the fact leg scores
 their search documents beside its own rows (`server.memory.app.retrieval.gap_leg`) instead
-of waiting for the publication lanes or the confirm.
-docs/architecture/storage-authority.md, "Search".
+of waiting for the publication lanes or the confirm. A namespace whose rows the caller's
+label scope may leave out is not overlaid: the search waits there for the revisions the
+caller reads (`admit`). docs/architecture/storage-authority.md, "Search".
 """
 
 from __future__ import annotations
@@ -33,9 +34,35 @@ async def admit(
     set, and on self-managed replicas the markers of the namespaces in `gap.unread` or with
     a marked revision the overlay cannot score are confirmed (`pg_validation.admit_seen`).
     A parked live head the overlay does not serve is named in `degraded`. Under ClickHouse
-    alone nothing is read. storage-authority.md, "Search"."""
+    alone nothing is read. storage-authority.md, "Search".
+
+    The caller's label scope (`pg_validation.caller_scope`) decides, before any read, which
+    namespaces have a gap read. One whose rows it may leave out (`LabelScope.leaves_out`)
+    has none: which of its deliveries the caller reads is told by their journal rows, which
+    the gap statement does not read, so its cap would count, and its wait wait for, writes
+    the caller may not read. The search waits there for the revisions the caller reads
+    alone (`pg_validation.admit_readable`, as private work), on one deadline with the
+    namespaces it overlays, and names a parked live head the caller reads."""
     if not pg.enabled():
         return {}, False
+    scope = await pg_validation.caller_scope(org, namespaces)
+    apart = [n for n in namespaces if scope is not None and scope.leaves_out(n)]
+    if scope is None or not apart:
+        return await _overlaid(org, namespaces, cap_s)
+    deadline = pg_validation.wait_deadline(None, cap_s)
+    whole = [n for n in namespaces if n not in apart]
+    overlays, sequential = await _overlaid(org, whole, cap_s, deadline) if whole else ({}, False)
+    readable = await pg_validation.admit_readable(
+        org, apart, owed=pg_memory.SEARCHED, scope=scope, deadline=deadline, parked="heads"
+    )
+    return overlays, readable or sequential
+
+
+async def _overlaid(
+    org: str, namespaces: Sequence[str], cap_s: float | None, deadline: float | None = None
+) -> tuple[dict[str, Overlay], bool]:
+    """`admit` over namespaces the caller reads whole, from their gap; `deadline`, as
+    `pg_validation.admit_seen` takes it."""
     listing = await unconfirmed.listing()
     gap = await pg_memory.gap(org, namespaces, settings.pg_search_overlay_rows, listing)
     overlays = {}
@@ -50,7 +77,13 @@ async def admit(
             overlays[namespace] = overlay
     seen = pg_memory.Barrier(gap.over, marked=max((gap.markers[n] for n in confirm), default=0))
     waited = await pg_validation.admit_seen(
-        org, sorted(confirm | gap.over.keys()), seen, listing, cap_s, parked="heads"
+        org,
+        sorted(confirm | gap.over.keys()),
+        seen,
+        listing,
+        cap_s,
+        parked="heads",
+        deadline=deadline,
     )
     if gap.parked and await pg_memory.parked_in(org, gap.parked, pg_memory.SEARCHED, "heads"):
         pg_validation.note_parked()
