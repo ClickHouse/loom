@@ -34790,7 +34790,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_draft_author_label.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1317. **The checks of a read's named namespaces and of its field classes keep the label
+1320. **The checks of a read's named namespaces and of its field classes keep the label
       step's mark through a mirror read's private work** (no migration, no setting, no
       stored form, no wire field; `fail_closed.keeping_unverified` in `readable._gated`,
       `facet_reads.counts`, `facet_reads.query`, `field_masking.refuse_hidden`,
