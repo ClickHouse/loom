@@ -34,6 +34,7 @@ from server.core.principals import HUMAN_PREFIX
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.citation_pointer import MAX_STORED_BYTES
 from server.memory.domain.curator import MODE_OFF
+from server.memory.store.integrity import PRESENT_SQL
 from server.memory.store.rows import key_in_namespace
 
 # not a setting: bounds one read; a section whose read reaches it answers `too_large`
@@ -403,12 +404,14 @@ async def rows_by_key(
     *,
     statuses: Sequence[str],
     limit: int,
+    present: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The namespace's live rows under `keys` whose status is one of `statuses`, every
     identity holding one: each with its `id` and full key. A key is held once by each
     agent, user and session that wrote it, so the read stops at `limit` rows for each
-    slice of `keys` it sends."""
+    slice of `keys` it sends. `present` leaves out, before that limit, a row that expired,
+    unless its expiry only demotes it (`integrity.PRESENT_SQL`)."""
     if not keys:
         return []
     params: dict[str, Any] = {
@@ -418,7 +421,8 @@ async def rows_by_key(
         "lim": int(limit),
     }
     sql = await label_scope.filled(
-        f"SELECT {_ROW} {_LIVE} AND memory_key IN {{keys:Array(String)}} LIMIT {{lim:UInt32}}",
+        f"SELECT {_ROW} {_LIVE} AND memory_key IN {{keys:Array(String)}}"
+        f"{f' AND {PRESENT_SQL}' if present else ''} LIMIT {{lim:UInt32}}",
         params,
         org=org,
         targets=[namespace],

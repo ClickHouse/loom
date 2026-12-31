@@ -49,9 +49,10 @@ async def dangling(org: str, namespace: str, cap: int) -> tuple[list[LinkFinding
     for held_key, gone_key in pairs:
         if held_key not in unserved and gone_key not in unserved:
             gone.setdefault(held_key, []).append(gone_key)
-    # Every identity that holds the key: a link names a key, not one writer's row of it.
+    # Every identity that holds the key: a link names a key, not one writer's row of it. A key
+    # one writer still holds can also have another's expired row, which is no fact to list.
     rows = await store.rows_by_key(
-        org, namespace, list(gone), statuses=SERVED_STATUSES, limit=cap + 1
+        org, namespace, list(gone), statuses=SERVED_STATUSES, limit=cap + 1, present=True
     )
     if len(rows) > cap:
         return [], True

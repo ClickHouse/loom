@@ -204,7 +204,7 @@ async def drift_sample(
 
 # A memory row a link can still end at. A row past an `on_expire = 'demote'` end is served
 # with less weight, so it is no end; a superseded or duplicate row is retired, not gone.
-_PRESENT = """(tombstoned_at IS NULL
+PRESENT_SQL = """(tombstoned_at IS NULL
         AND (expires_at IS NULL OR expires_at > now() OR on_expire = 'demote'))"""
 # The row a gone one names in its place: `memory.move` can tombstone the row it moved.
 _SUCCESSOR = "if(superseded_by != '', superseded_by, duplicate_of)"
@@ -235,13 +235,13 @@ def _dangling_ctes(edge_scope: str, row_scope: str) -> str:
         replaced AS (
             SELECT org, {target} AS target, toString(memory_id) AS id, {_SUCCESSOR} AS successor
             FROM loom.memory FINAL
-            WHERE NOT {_PRESENT} AND {_SUCCESSOR} != '' {row_scope}
+            WHERE NOT {PRESENT_SQL} AND {_SUCCESSOR} != '' {row_scope}
         ),
         followed AS (
             SELECT org, target, id, 1 AS hop FROM replaced
             WHERE (org, target, successor) IN (
                 SELECT org, {target}, toString(memory_id) FROM loom.memory FINAL
-                WHERE {_PRESENT} {row_scope}
+                WHERE {PRESENT_SQL} {row_scope}
                   AND toString(memory_id) IN (SELECT successor FROM replaced))
             UNION ALL
             SELECT r.org AS org, r.target AS target, r.id AS id, f.hop + 1 AS hop
@@ -256,7 +256,7 @@ def _dangling_ctes(edge_scope: str, row_scope: str) -> str:
             WHERE (org, target, memory_key) IN (
                 SELECT org, namespace, arrayJoin([from_key, to_key]) FROM links) {row_scope}
             GROUP BY org, target, memory_key
-            HAVING countIf({_PRESENT} OR (org, target, toString(memory_id)) IN (
+            HAVING countIf({PRESENT_SQL} OR (org, target, toString(memory_id)) IN (
                 SELECT org, target, id FROM followed)) = 0
         ),
         digests AS (
@@ -341,7 +341,7 @@ async def dangling_link_ends(
         WHERE (org, namespace, gone_key) IN (SELECT org, target, memory_key FROM dangling)
           AND (org, namespace, held_key) IN (
             SELECT org, {naming.target_sql()}, memory_key FROM loom.memory FINAL
-            WHERE {_PRESENT} AND status IN {{statuses:Array(String)}} {row_scope})
+            WHERE {PRESENT_SQL} AND status IN {{statuses:Array(String)}} {row_scope})
         ORDER BY held_key, gone_key
         LIMIT {{lim:UInt32}}
         SETTINGS use_skip_indexes = 0
@@ -356,6 +356,7 @@ __all__ = [
     "DIM0_WITH_VECTOR_SQL",
     "GAUGES",
     "HIGH_WITH_EMBEDDING_SQL",
+    "PRESENT_SQL",
     "TOMBSTONE_STATUS_DRIFT_SQL",
     "dangling_link_ends",
     "dangling_links",

@@ -4105,6 +4105,10 @@ def _fact(n: int, key: str, status: str = "active", **kw: Any) -> str:
         "tags": "[" + ", ".join(f"'{t}'" for t in kw.get("tags", ())) + "]",
         "content_sha256": f"'{_sha(n)}'",
         "tombstoned_at": "now()" if kw.get("deleted") else "NULL",
+        "expires_at": f"now() + toIntervalDay({kw['expires_in']})"
+        if "expires_in" in kw
+        else "NULL",
+        "on_expire": f"'{kw.get('on_expire', '')}'",
         "pinned": str(int(bool(kw.get("pinned")))),
     }
     return f"INSERT INTO loom.memory ({', '.join(cols)}) VALUES ({', '.join(cols.values())})"
@@ -4262,6 +4266,31 @@ async def test_failed_keys_count_the_runs_whose_grade_is_fail_now() -> None:
         {"memory_key": "k1", "fails": 1},
     ]
     assert await store.failed_keys(ORG, NS, limit=1, ch=ch) == [{"memory_key": "k2", "fails": 2}]
+
+
+@needs_clickhouse
+async def test_rows_present_at_a_key_leave_out_an_expired_one_before_the_limit() -> None:
+    """A row whose expiry only demotes it is still served, so it is present."""
+    ch = LocalCH(
+        ddl("memory"),
+        _fact(1, "a", agent="a-expired", expires_in=-1, on_expire="tombstone"),
+        _fact(2, "a", agent="b-expired", expires_in=-1),
+        _fact(3, "a", agent="c-fresh"),
+        _fact(4, "b", expires_in=-1, on_expire="demote"),
+        _fact(5, "c", expires_in=1),
+        _fact(6, "d", expires_in=-1),
+    )
+
+    async def ids(keys: list[str], limit: int, **present: bool) -> list[str]:
+        rows = await store.rows_by_key(
+            ORG, NS, keys, statuses=("active",), limit=limit, ch=ch, **present
+        )
+        return sorted(r["id"] for r in rows)
+
+    every = ["a", "b", "c", "d"]
+    assert await ids(every, 10, present=True) == [_id(3), _id(4), _id(5)]
+    assert await ids(["a"], 1, present=True) == [_id(3)]
+    assert await ids(every, 10) == [_id(n) for n in range(1, 7)]
 
 
 @needs_clickhouse
