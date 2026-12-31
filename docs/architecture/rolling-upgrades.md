@@ -34178,7 +34178,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_document_address.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1136. **A search's spelling read and an audience's read of user rows judge each row by the
+1299. **A search's spelling read and an audience's read of user rows judge each row by the
       caller's label scope** (no migration, no setting, no stored form, no wire field;
       `entities.held_entity_spellings`, `embeddings.holds_user_rows`). N keeps a spelling
       of a search's names only when it names a version whose own label columns the
