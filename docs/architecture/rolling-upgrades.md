@@ -33095,6 +33095,49 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_links_expand.py` check N's side; the mixed-version gate does not
       check this rule.
 
+1258. **`memory.record.conflicts` serves a conflict row only to a request that reads both
+      of its records** (no migration, setting, stored form or wire field;
+      `record_query.record_conflicts`). Under a label scope that leaves out rows of the
+      namespace, N takes a conflict row only when both records it quotes are records of
+      the namespace whose own row the scope admits, neither of them an active record whose
+      writer's memory row at the key carries a removal the request does not hold, as
+      `memory.record.query` judges them (`record_query.hidden_records`). It judges them in
+      the conflict statement before its `LIMIT`, which then reads the namespace's records
+      and its writers' memory rows, limited by the request's schema and key filters, and
+      under the Postgres authority such a request first waits at the namespace's delivery
+      barrier for memory rows and answers 503 `PROJECTION_BEHIND` past it. N holds such a
+      request's store figures back before the statement
+      (`request_work.withhold_store_parts`), so its `Server-Timing` carries no `ch` part
+      and its ledger row no `out_ch_*`. Any other request reads the conflict rows alone on
+      both builds and keeps its figures. N-1 serves every conflict row of the namespace to
+      every viewer and keeps its figures. While both serve, a reader who lacks a removal is
+      served by N-1 the conflict rows, both values included, of a record N leaves out, and
+      the page and its `truncated` can differ by the replica that serves it. Both builds
+      read and write the same rows, so a rollback needs no step, and the upgrade needs no
+      operator step.
+      `tests/unit/test_record_conflicts_label_scope.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1259. **The worklist holds the request's store figures back before its citing read, its
+      ranking and its served sum** (no migration, no setting, no stored form, no wire field;
+      `worklist.waiting`, `worklist.ranked`, `served.read_sum`,
+      `request_work.scope_and_withhold`, `request_work.withhold_store_parts_under`). Each
+      reads by name and applies the label condition after the read; under the plain filter
+      each reads the namespace's name alone, and a merged granule there can hold its
+      shadow's first rows. N holds back the statement count, rows and bytes read of a
+      `namespace.worklist` request that reads any of them, under a scope whose condition
+      reads a label column, and, in an org that may hold a labelled row, under any other
+      scope, a `count_only` call's included. The hold comes before the first of them, so a
+      call cancelled during the citing read or failing after it holds back what the citing
+      read counted. Its `Server-Timing` carries no `ch` or `pg` part and its ledger row no
+      `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts
+      them where no other read of the call holds them back, so while both builds serve, the
+      figures N-1 reports for such a call still grow with a row of the namespace or its
+      shadow that the caller is not served. Holding the figures back changes no response
+      body and no memory row. A rollback needs no step.
+      `tests/unit/test_unkeyed_scan_store_figures.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
 1258. **A check that could not verify inside a mirror read's private work marks the
       answer the server's** (no migration, no setting, no stored form, no wire field;
       `fail_closed.keeping_unverified`, `request_work.mark_answered_unverified`,

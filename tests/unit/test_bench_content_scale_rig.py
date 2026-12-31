@@ -1,10 +1,10 @@
-"""bench/content_scale_rig.py: the exact top 10 and the sign codes as the server scores
-them, the lists and their coarse level as the training and its recompute leave them, the IVF
-records probing only under a query's best coarse lists, each query's probe order and the
-records made from it with or without a reach, the code records, the term counts and weights
-as the writer's postings hold them, and the streamed exact hybrid truth against a direct
-score of every row, namespace-wide chunks read by every reader and counted alone, equal
-scores at the fusion depth's cut kept by key. Pure: no server."""
+"""bench/content_scale_rig.py: the exact top 10 and the sign-code scores as the server
+counts them, the lists and their coarse level as the training and its recompute leave them,
+the IVF records probing only under a query's best coarse lists, each query's probe order and
+the records made from it with or without a reach, the code records with equal scores by row,
+the term counts and weights as the writer's postings hold them, and the streamed exact
+hybrid truth against a direct score of every row, namespace-wide chunks read by every reader
+and counted alone, equal scores at the fusion depth's cut kept by key. Pure: no server."""
 
 from __future__ import annotations
 
@@ -60,15 +60,53 @@ def test_top_k_breaks_equal_scores_by_row() -> None:
     assert list(rig.top_k(values, scales, np.ones((1, 4)))[0]) == list(range(10))
 
 
-def test_sign_codes_are_the_servers(monkeypatch) -> None:
-    monkeypatch.setattr(rig, "BLOCK", 7)  # several blocks
-    values, _, _ = _corpus(20)
-    wide = np.random.default_rng(1).integers(-127, 128, (5, 100)).astype(np.int8)
+def _server_code_scores(values: np.ndarray, q: np.ndarray) -> np.ndarray:
+    codes = np.asarray([content_vectors.sign_code(row) for row in values], dtype=np.uint64)
+    return content_vectors.code_scores(codes, content_vectors.query_levels(q))
 
-    for rows in (values, wide):
-        codes = rig.sign_codes(rows)
-        for i, row in enumerate(rows):
-            assert tuple(int(w) for w in codes[i]) == content_vectors.sign_code(row)
+
+def test_code_scores_are_the_servers(monkeypatch) -> None:
+    monkeypatch.setattr(rig, "BLOCK", 7)  # several blocks
+    values, _, queries = _corpus(20)
+    wide = np.random.default_rng(1).integers(-127, 128, (30, 100)).astype(np.int8)
+    wide_queries = np.random.default_rng(2).standard_normal((4, 100))
+
+    for rows, asked in ((values, queries), (wide, wide_queries)):
+        found = rig.code_scores(rows, asked)
+        assert found.shape == (len(asked), len(rows))
+        for i, q in enumerate(asked):
+            assert found[i].tolist() == _server_code_scores(rows, q).tolist()
+
+
+def _code_records_by_sort(values, scales, queries, tops, readable=None) -> np.ndarray:
+    """The code records from a stable sort of the server's scores of each row."""
+    truth = rig.top_k(values, scales, queries, rig.TOP, readable)
+    out = np.zeros((len(queries), len(tops)), dtype=np.float32)
+    for i, q in enumerate(queries):
+        scores = _server_code_scores(values, q).astype(np.float64)
+        if readable is not None:
+            scores[~readable] = -np.inf
+        order = np.argsort(-scores, kind="stable")
+        found = {int(x) for x in truth[i] if x >= 0}
+        for j, n in enumerate(tops):
+            out[i, j] = len(found & {int(x) for x in order[:n]}) / len(found)
+    return out
+
+
+def test_code_records_rank_equal_scores_by_row_as_a_stable_sort_does() -> None:
+    # Four dimensions leave 16 codes for 300 rows: most scores are tied.
+    rng = np.random.default_rng(4)
+    values = rng.integers(-127, 128, (300, 4)).astype(np.int8)
+    scales = rng.random(300).astype(np.float32) + 0.5
+    queries = rng.standard_normal((6, 4))
+    readable = rng.random(300) < 0.5
+    tops = (1, 5, 10, 40, 300)
+
+    for r in (None, readable):
+        assert np.array_equal(
+            rig.code_records(values, scales, queries, tops, r),
+            _code_records_by_sort(values, scales, queries, tops, r),
+        )
 
 
 def test_code_records_reach_the_whole_top_once_n_holds_every_row() -> None:
