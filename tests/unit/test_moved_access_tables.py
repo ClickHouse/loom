@@ -211,6 +211,7 @@ SITES = {
     "server/core/content_directory.py::_read_org": (
         "pg: the head, whether a name with no content directory row was created"
     ),
+    "server/core/embedding_routes.py::opted_in_of": "ch_only: pg_registry.select reads the head under Postgres",
     "server/core/governance_replay.py::version_column": "mention: the version column a replay writes for a table not versioned by `version` (VERSION_COLUMNS)",
     "server/core/grant_cache.py::_pg_read_sql": "pg: the heads joined",
     "server/core/grant_cache.py::_read": "ch_only: _read_in_postgres joins the heads under Postgres",
@@ -231,6 +232,7 @@ SITES = {
     "server/core/pg_registry.py::put": "pg: the head's own statements",
     "server/core/pg_registry.py::rebuild_mirror": "pg: the restore's rebuild",
     "server/core/pg_registry.py::register_mirror": "pg: the head's own statements",
+    "server/core/pg_registry.py::retention_bounds": "pg: the retention bounds across the org's head rows",
     "server/core/pg_registry.py::rewrite": "pg: the head's own statements",
     "server/core/pg_registry.py::row": "pg: the head's own statements",
     "server/core/pg_registry.py::select": "pg: the head's own statements",
@@ -301,6 +303,7 @@ SITES = {
     "server/identity/store/namespaces.py::owners": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::unclaimed_rows": "ch_only: agent_claim._proven reads the head under Postgres",
     "server/identity/store/namespaces.py::switch": "ch_only: the head's writer or reader under Postgres",
+    "server/identity/store/retention.py::namespace_bounds": "ch_only: pg_registry.retention_bounds reads the heads under Postgres",
     "server/identity/store/retention.py::namespace_days": "ch_only: the head's writer or reader under Postgres",
     "server/insights/app/analytics_export.py::export_day": "builder: analytics_export.parquet",
     "server/insights/app/ops.py::_capacity_class_check": "mention: the repair text of the capacity check",
