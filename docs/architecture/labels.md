@@ -1435,10 +1435,17 @@ request reads beside the target decide nothing, since the probe counts none. Any
 request is decided off, the value distance alone, and its search never waits on the probe:
 
 - a token or a request bound below the namespace (`own_user`, `own_session`, a token pinned
-  to a user), or a read scope that does not resolve;
+  to a user), a request made for an audience, which reads only rows of no user, or a read
+  scope that does not resolve;
 - a label scope that leaves out rows of the target itself: an entry of a lapsed removal the
   request does not hold, or a removal summary it could not read
   ([lapsed removals](#lapsed-removals)).
+
+The removal summary is the org's. A failed read of it, kept as failed for
+`LOOM_ACL_WATERMARK_POLL_SECONDS`, or an org holding more than `LOOM_LABEL_REMOVALS_MAX`
+entries, leaves out every row that carries one in every namespace of the org, so every
+authenticated search in the org ranks without the key axis until a read succeeds, and an
+org past the bound never ranks on it under auto. That is the decision failing closed.
 
 A row such a request cannot read could move the share across the threshold. A writer who
 holds the share at the threshold and then writes a key would learn from the decision, in
@@ -1456,10 +1463,12 @@ once per scope and TTL, in a cache of 50,000 entries.
 The statement runs as a task with an empty context (`contextvars.Context()`): it carries its
 own query tag and the org's quota key, counts in no `ch` part of the waiting search's
 `Server-Timing` and in no figure of its ledger row, and none of its spans is under the
-search's trace. The reply's `retrieval_work.key_axis` names the decision the search took for
-its caller, `on` or `off` (`key_axis.key_axis_auto_served`), and never the share, which a
-caller who writes keys could read before and after its writes to count the keys it does not
-read.
+search's trace. Each decision is noted on the request's work as the leg takes it
+(`request_work.note_key_axis`), and the reply's `retrieval_work.key_axis` reports those
+notes for the namespaces the search read: `off` when any of them ranked without the key
+axis, `on` when every one ranked with it. It names what the legs took, whatever the cache or
+the threshold says by the time the reply is built, and never the share, which a caller who
+writes keys could read before and after its writes to count the keys it does not read.
 
 A request decided by the probe reads every row the probe counts, so the decision depends on
 no row it is not served. The first search of a namespace in a process waits on the

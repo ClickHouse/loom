@@ -29542,19 +29542,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1136. **The automatic key axis decides only for a caller who reads every row of the
       namespace** (no migration, no stored form, no new setting; one wire field removed;
       `key_axis.reads_every_row`, `key_axis.resolve_key_axis`,
-      `key_axis.key_axis_auto_served`). Under `LOOM_MEMORY_SEARCH_KEY_AXIS=auto`, N decides
-      the key axis off, with no probe, for a request whose read scope is bound below the
-      namespace (`own_user`, `own_session`, a token pinned to a user) or whose label scope
-      leaves out rows of the namespace itself, and by the namespace's cached probe for any
-      other request. N-1 decides by the probe for every caller. While both serve, a
-      narrowed caller's search of a namespace whose share is at or above the threshold ranks
-      by both distances on N-1 and by the value distance alone on N, so the same search can
-      rank differently by the replica that serves it. N-1 also serves
-      `retrieval_work.key_axis_reused_share`, which N does not serve, and names the probe's
-      decision in `retrieval_work.key_axis` for a narrowed caller, where N names `off`. Both
-      builds read and write the same rows and cache the same share, so a rollback needs no
-      step, and the upgrade needs no operator step. `tests/unit/test_key_axis_auto.py`
-      checks N's side; the mixed-version gate does not check this rule.
+      `request_work.note_key_axis`). Under `LOOM_MEMORY_SEARCH_KEY_AXIS=auto`, N decides the
+      key axis off, with no probe, for a request whose read scope is bound below the
+      namespace (`own_user`, `own_session`, a token pinned to a user), for a request made
+      for an audience, and for one whose label scope leaves out rows of the namespace
+      itself, and by the namespace's cached probe for any other request. N-1 decides by the
+      probe for every caller. While both serve, a narrowed caller's search of a namespace
+      whose share is at or above the threshold ranks by both distances on N-1 and by the
+      value distance alone on N, so the same search can rank differently by the replica
+      that serves it. N-1 also serves `retrieval_work.key_axis_reused_share`, which N does
+      not serve, and names in `retrieval_work.key_axis` the cached decision of the first
+      namespace searched, where N names the decisions its legs took: `off` when any
+      namespace searched ranked without the axis. Both builds read and write the same rows
+      and cache the same share, so a rollback needs no step, and the upgrade needs no
+      operator step. `tests/unit/test_key_axis_auto.py` checks N's side; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 

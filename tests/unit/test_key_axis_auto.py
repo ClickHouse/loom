@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -84,7 +86,7 @@ async def test_auto_decides_per_namespace_and_caches() -> None:
     assert ch.calls == 1  # cached
     ch2 = _CH(0.03)  # extractor keys
     assert await resolve_key_axis(_q("kcurve"), ch=ch2, settings_obj=s) is False
-    assert ms.key_axis_auto_cached("clickhouse", "kcurve", s) is False
+    assert ms._KEY_AXIS_AUTO.get(("clickhouse", "kcurve"))[1] == 0.03
     # the request wins over auto both ways
     assert await resolve_key_axis(_q("kcurve", key_axis=True), ch=ch2, settings_obj=s) is True
     assert await resolve_key_axis(_q("supportbot", key_axis=False), ch=ch, settings_obj=s) is False
@@ -106,7 +108,7 @@ async def test_failed_probe_reads_off_and_is_cached() -> None:
     # A threshold every share meets still leaves a failed probe off.
     s.memory_search_key_axis_auto_reuse_share = 0.0
     assert await key_axis_auto("clickhouse", "bad", ch=ch, settings_obj=s) is False
-    assert ms.key_axis_auto_cached("clickhouse", "bad", s) is False
+    assert ms._KEY_AXIS_AUTO.get(("clickhouse", "bad"))[1] is None
 
 
 @pytest.mark.asyncio
@@ -118,7 +120,7 @@ async def test_a_changed_threshold_applies_to_the_cached_share() -> None:
     assert await key_axis_auto("clickhouse", "ns", ch=ch, settings_obj=s) is False
     s.memory_search_key_axis_auto_reuse_share = 0.05
     assert await key_axis_auto("clickhouse", "ns", ch=ch, settings_obj=s) is True
-    assert ms.key_axis_auto_cached("clickhouse", "ns", s) is True
+    assert ms._KEY_AXIS_AUTO.get(("clickhouse", "ns"))[1] == 0.06
     assert ch.calls == 1
 
 
@@ -184,7 +186,7 @@ async def test_a_stale_share_decides_at_once_while_one_probe_refreshes_it() -> N
     assert ch.calls == 1
     ch.release.set()
     await asyncio.gather(*ms._PROBES._running.values())
-    assert ms.key_axis_auto_cached("clickhouse", "ns", s) is True
+    assert ms._KEY_AXIS_AUTO.get(("clickhouse", "ns"))[1] == 0.5
     assert await key_axis_auto("clickhouse", "ns", ch=ch, settings_obj=s) is True
     assert ch.calls == 1
 
@@ -286,56 +288,65 @@ async def test_a_failed_refresh_keeps_the_share_it_was_to_replace() -> None:
     assert degradations.current() == [] and ch.calls == 1
 
 
-@pytest.mark.asyncio
-async def test_the_reply_names_the_decision_and_never_the_share() -> None:
-    """The probe's share counts every live row of the namespace, rows the caller is not
-    served included (another user's under an `own_user` token, a row its labels hide). The
-    reply's `retrieval_work` names which way the key axis went and not the share, which
-    a caller who writes keys could read to count the keys it may not read. Fails when the
-    reply carries the share."""
-    from server.memory.app.search.assemble import _ledger_key_axis
-
-    s = _settings()
-    ms._KEY_AXIS_AUTO.put(("clickhouse", "ns"), (time.monotonic(), 0.0613, ""), fresh_s=600)
-    ctx = SimpleNamespace(all_hits=[], actual_work={}, namespaces=["ns"])
-    await _ledger_key_axis(ctx, SimpleNamespace(key_axis=None, org="clickhouse"), s)
-    assert ctx.actual_work == {"key_axis": "off"}
-    s.memory_search_key_axis_auto_reuse_share = 0.05
-    await _ledger_key_axis(ctx, SimpleNamespace(key_axis=None, org="clickhouse"), s)
-    assert ctx.actual_work == {"key_axis": "on"}
-
-
-def _caller(read_scope: str) -> Any:
-    """The caller of a search: a viewer token reading the whole namespace, or one pinned to
-    alice and bound to `read_scope` (`own_user`, `own_session`)."""
-    from contextlib import ExitStack
-
+@contextmanager
+def _caller(read_scope: str) -> Iterator[None]:
+    """The caller of a search, with a work bag of its own: a viewer token reading the whole
+    namespace, or one pinned to alice and bound to `read_scope` (`own_user`,
+    `own_session`)."""
+    from server.core.request_work import RequestWork, bind
     from server.identity.domain.read_scope import ReadFilters, read_filters_bound
     from tests.unit.principals import acting_as, principal
 
-    stack = ExitStack()
     if read_scope == "namespace":
-        auth = principal("viewer")
-        stack.enter_context(acting_as(auth))
-        return stack
+        with acting_as(principal("viewer")), bind(RequestWork()):
+            yield
+        return
     auth = principal("viewer", read_scope=read_scope, read_user_id="alice")
-    session = "s1" if read_scope == "own_session" else None
-    stack.enter_context(acting_as(auth))
-    stack.enter_context(read_filters_bound(auth, ReadFilters(read_scope, "alice", session)))
-    return stack
+    bound = ReadFilters(read_scope, "alice", "s1" if read_scope == "own_session" else None)
+    with acting_as(auth), read_filters_bound(auth, bound), bind(RequestWork()):
+        yield
 
 
-async def _labelled(monkeypatch: pytest.MonkeyPatch, scope: Any) -> SearchQuery:
-    """`_q("ns")` as a search loads it, under the label scope `scope`, which every
-    `label_scope.scope` of the request answers."""
+async def _labelled(
+    monkeypatch: pytest.MonkeyPatch, scopes: dict[str, Any], ns: str = "ns"
+) -> SearchQuery:
+    """`_q(ns)` as a search loads it: every `label_scope.scope` of the request answers the
+    scope `scopes` holds for its one target."""
     from server.core import label_scope
     from server.memory.app.retrieval.label import labelled
 
     async def load(org: str, targets: Any) -> Any:
-        return scope
+        (target,) = targets
+        return scopes[target]
 
     monkeypatch.setattr(label_scope, "_loader", load)
-    return await labelled(_q("ns"))
+    return await labelled(_q(ns))
+
+
+def _reply(namespaces: list[str], s: Any) -> dict[str, Any]:
+    """The `retrieval_work` the search's reply carries for the key axis over `namespaces`."""
+    from server.memory.app.search.assemble import _ledger_key_axis
+
+    ctx = SimpleNamespace(all_hits=[], actual_work={}, namespaces=namespaces)
+    _ledger_key_axis(ctx, SimpleNamespace(key_axis=None, org="clickhouse"), s)
+    return ctx.actual_work
+
+
+@pytest.mark.asyncio
+async def test_the_reply_names_the_decision_and_never_the_share() -> None:
+    """The probe's share counts every live row of the namespace, rows the caller is not
+    served included. The reply's `retrieval_work` names which way the key axis went and not
+    the share, which a caller who writes keys could read to count the keys it may not read.
+    Fails when the reply carries the share."""
+    s = _settings()
+    ms._KEY_AXIS_AUTO.put(("clickhouse", "ns"), (time.monotonic(), 0.0613, ""), fresh_s=600)
+    with _caller("namespace"):
+        assert await resolve_key_axis(_q("ns"), ch=_CH(None), settings_obj=s) is False
+        assert _reply(["ns"], s) == {"key_axis": "off"}
+    s.memory_search_key_axis_auto_reuse_share = 0.05
+    with _caller("namespace"):
+        assert await resolve_key_axis(_q("ns"), ch=_CH(None), settings_obj=s) is True
+        assert _reply(["ns"], s) == {"key_axis": "on"}
 
 
 @pytest.mark.asyncio
@@ -353,19 +364,16 @@ async def test_a_caller_whose_read_hides_rows_of_the_namespace_decides_off_and_s
     holds the share there would learn from the decision whether such a row holds a key it
     writes. The reply names the decision it took. Fails when the probe decides for it."""
     from server.core.label_scope import LabelScope
-    from server.memory.app.search.assemble import _ledger_key_axis
 
     s, ch = _settings(), _CH(0.9)
     scope = LabelScope(targets=("ns",), unheld={"ns": unheld} if unheld else {})
     with _caller(read_scope):
-        q = await _labelled(monkeypatch, scope)
+        q = await _labelled(monkeypatch, {"ns": scope})
         assert await resolve_key_axis(q, ch=ch, settings_obj=s) is False
         assert ch.calls == 0 and ms._PROBES._running == {}
         ms._KEY_AXIS_AUTO.put(("clickhouse", "ns"), (time.monotonic(), 0.9, ""), fresh_s=600)
         assert await resolve_key_axis(q, ch=ch, settings_obj=s) is False
-        ctx = SimpleNamespace(all_hits=[], actual_work={}, namespaces=["ns"])
-        await _ledger_key_axis(ctx, SimpleNamespace(key_axis=None, org="clickhouse"), s)
-    assert ctx.actual_work == {"key_axis": "off"}
+        assert _reply(["ns"], s) == {"key_axis": "off"}
     assert ch.calls == 0
 
 
@@ -378,14 +386,40 @@ async def test_a_reader_of_every_row_keeps_the_probes_decision(
     the label sets of the namespace's derived shadow. Fails when the fixed decision reaches
     a reader the probe could not mislead."""
     from server.core.label_scope import LabelScope
-    from server.memory.app.search.assemble import _ledger_key_axis
 
     s, ch = _settings(), _CH(0.9)
     scope = LabelScope(targets=("ns",), shadows={"ns~derived": (7,)})
     with _caller("namespace"):
-        q = await _labelled(monkeypatch, scope)
+        q = await _labelled(monkeypatch, {"ns": scope})
         assert await resolve_key_axis(q, ch=ch, settings_obj=s) is True
-        ctx = SimpleNamespace(all_hits=[], actual_work={}, namespaces=["ns"])
-        await _ledger_key_axis(ctx, SimpleNamespace(key_axis=None, org="clickhouse"), s)
-    assert ctx.actual_work == {"key_axis": "on"}
+        assert _reply(["ns"], s) == {"key_axis": "on"}
     assert ch.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_a_search_whose_namespaces_decide_differently_reports_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A whole reader searches two namespaces with a share of 0.9 each: it reads every row
+    of `first`, which ranks on the key axis, while its labels leave rows of `second` out,
+    which ranks off. The reply names `off`, the decision of the namespace that ranked
+    without the axis, and names what the legs took, not what the cache says once the
+    threshold moves before the reply. Fails when the reply names one namespace's decision
+    for both, or decides again when it answers."""
+    from server.core.label_scope import LabelScope
+
+    s = _settings()
+    scopes = {
+        "first": LabelScope(targets=("first",)),
+        "second": LabelScope(targets=("second",), unheld={"second": ("acme:people-1",)}),
+    }
+    for ns in scopes:
+        ms._KEY_AXIS_AUTO.put(("clickhouse", ns), (time.monotonic(), 0.9, ""), fresh_s=600)
+    with _caller("namespace"):
+        first = await _labelled(monkeypatch, scopes, "first")
+        second = await _labelled(monkeypatch, scopes, "second")
+        assert await resolve_key_axis(first, ch=_CH(None), settings_obj=s) is True
+        assert await resolve_key_axis(second, ch=_CH(None), settings_obj=s) is False
+        assert _reply(["first", "second"], s) == {"key_axis": "off"}
+        s.memory_search_key_axis_auto_reuse_share = 0.95
+        assert _reply(["first"], s) == {"key_axis": "on"}

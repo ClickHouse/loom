@@ -7,8 +7,8 @@ one of them is decided by it (`reads_every_row`). Any other request is decided o
 waits on the probe: a row it cannot read could move the share across the threshold, and a
 writer holding the share there would learn whether such a row holds a key it writes. The
 probe runs in a context of its own, so it counts in no figure of the search that waits on
-it, and the reply names the decision, never the share
-(docs/architecture/labels.md#the-key-axis-probe).
+it. Each decision is noted on the request's work (`request_work.note_key_axis`), which the
+reply reports, never the share (docs/architecture/labels.md#the-key-axis-probe).
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ import math
 import time
 from typing import Any
 
-from server.core import label_scope
+from server.core import request_work
 from server.core.errors import caller_text
 from server.core.label_scope import LabelScope
 from server.core.single_flight import SingleFlight
@@ -47,7 +47,7 @@ def key_axis_from_reuse(reused_share: float, threshold: float) -> bool:
 _Entry = tuple[float, float | None, str]
 # (org, namespace) -> its entry. The share is cached, not the decision, so a changed
 # threshold applies at once. An entry past its TTL stays: it decides searches until the
-# probe that replaces it lands, and the reply's `retrieval_work.key_axis` reads it.
+# probe that replaces it lands.
 _KEY_AXIS_AUTO: TtlCache[tuple[str, str], _Entry] = TtlCache(
     math.inf, name="memory.key_axis_shares", maxsize=50_000
 )
@@ -67,30 +67,6 @@ def reads_every_row(label: LabelScope, namespace: str) -> bool:
     the namespace's own rows out (`LabelScope.leaves_out`). The probe counts no row of the
     derived shadow, so the shadow rows a request reads decide nothing here."""
     return not request_narrowed() and not label.leaves_out(namespace)
-
-
-def key_axis_auto_cached(org: str, namespace: str, settings_obj: Any | None = None) -> bool | None:
-    """The auto decision for a namespace from its cached share; None when no probe has
-    answered yet."""
-    from server.settings import settings as _default_settings
-
-    hit = _KEY_AXIS_AUTO.get((str(org), str(namespace)))
-    if hit is None:
-        return None
-    return _decide(hit[1], _default_settings if settings_obj is None else settings_obj)
-
-
-async def key_axis_auto_served(
-    org: str, namespace: str, settings_obj: Any | None = None
-) -> bool | None:
-    """The auto decision a search of `namespace` took for the current request, for the
-    reply's `retrieval_work`: off for a request that does not read every row of it, else the
-    cached share's decision; None when no probe has answered yet. The request's scope of the
-    namespace is the one its search loaded (`label_scope.scope` answers from the request's
-    memo)."""
-    if not reads_every_row(await label_scope.scope(org, [namespace]), namespace):
-        return False
-    return key_axis_auto_cached(org, namespace, settings_obj)
 
 
 async def key_axis_auto(
@@ -165,7 +141,13 @@ async def resolve_key_axis(q: SearchQuery, *, ch: Any, settings_obj: Any | None 
     """The request's `key_axis` when given; else the deployment mode: on, off, or auto. Auto
     is the probe's decision for a request that reads every row of the namespace
     (`reads_every_row`), and off, with no probe, for any other: no row it cannot read moves
-    that decision."""
+    that decision. The decision is noted on the request's work for the reply."""
+    decided = await _resolve(q, ch=ch, settings_obj=settings_obj)
+    request_work.note_key_axis(q.namespace, decided)
+    return decided
+
+
+async def _resolve(q: SearchQuery, *, ch: Any, settings_obj: Any | None) -> bool:
     if q.key_axis is not None:
         return bool(q.key_axis)
     from server.settings import settings as _default_settings
