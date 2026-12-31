@@ -31856,7 +31856,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_past_time_search.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1210. **A namespace's out-of-date reads count only the refs of memories the caller's labels
+1213. **A namespace's out-of-date reads count only the refs of memories the caller's labels
       admit** (no migration, no setting, no stored form, no wire field;
       `event_refs._shown`). For a request whose label scope leaves out rows of the
       namespace, N's reads of the namespace's event refs (`event_refs.cued_in_namespace`,
