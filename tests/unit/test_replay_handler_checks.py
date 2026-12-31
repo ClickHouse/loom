@@ -2155,6 +2155,14 @@ _UNNOTED_CALLERS = {
         "acts on, and keeps none of its checks (`handler_checks_unnoted`); the page's answer "
         "checks the rows it serves again"
     ),
+    ("server/knowledge/app/link_targets.py", "_held_check"): (
+        "`readable_rows` records the viewer check with `note_admitted` only for a namespace "
+        "with a target the caller can read"
+    ),
+    ("server/memory/app/id_namespace.py", "_apart_blocks"): (
+        "the lookup builds scopes even for holders the caller cannot reach. The read that "
+        "serves the row builds its scope again and records its checks"
+    ),
     ("server/auth/namespace_labels.py", "_readable_lapsing"): (
         "decides which places a lapse preview lists, not a namespace the call acts on, and "
         "keeps none of its checks (`handler_checks_unnoted`); it admits nobody"
