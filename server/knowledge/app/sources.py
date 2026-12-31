@@ -3103,9 +3103,10 @@ async def document_addresses_in(
     (`domain.stored_uri`: a mirrored source's, in its mirror, with its suffix). With
     `scope`, the request's label scope of `namespace`, a form whose newest row it leaves
     out (`documents.label_hidden`) holds nothing, as a form with no row; None reads every
-    row. One team-id read, only when a value is a Slack message link, and one head read
-    over every candidate, and with a scope that leaves rows of the namespace out one label
-    read over every candidate too, whatever the candidates hold."""
+    row. One team-id read, only when a value is a Slack message link, then a head read of
+    every candidate, and with a scope that leaves rows of the namespace out a label read
+    of every candidate too, whatever the candidates hold: each one statement for each
+    list a parameter carries."""
     # in-body: restore's own imports reach this module
     from server.knowledge.app import restore
 
