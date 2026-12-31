@@ -34126,22 +34126,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `past_time.versions_naming`). N reads each version a call names, a run's revision in
       `run.reliance` with content and a version the marks of a replaced decision compare,
       at itself: its key's versions at or below it, up to 256 under each name, as
-      `memory.get` with `version` reads them, in statements that depend on the versions
-      named alone. N-1 reads every key once at the highest version named, reads a key
-      again at a lower version named where that first page under a name whose head the
-      request may read is full, versions the request may not read counted, and judges
-      each version over what both reads hold at or below it; under a name whose head the
-      request may not read it judges a version over the first page alone. The erasure
-      fence judges a version over its key's versions under every name, so under a user's
+      `memory.get` with `version` reads them, in versions statements whose number depends
+      on the versions named alone. N-1 reads every key once at the highest version named,
+      reads a key again at a lower version named where that first page under a name whose
+      head the request may read is full, versions the request may not read counted, and
+      judges each version over what both reads hold at or below it. The erasure fence
+      judges a version over its key's versions under every name, so under a user's
       unfinished erasure the builds can differ where a page reaches a version a
       consolidation wrote: N-1 drops a version above a full page whose key it read again
-      at a lower version whose page reaches one, and serves a lower version whose page
-      under a name whose head the request may not read reaches one below that name's
-      first page. N serves the first and drops the second, as `memory.get` of each version
-      does on either build. Neither build stores anything for this, so a rollback restores
-      N-1's answers and needs no step; `tests/unit/test_past_time_guard.py` and
-      `tests/unit/test_past_time_name_lines.py` check N's side; the mixed-version gate does
-      not check this rule.
+      at a lower version whose page reaches one, and serves a lower version of a key it
+      did not read again at that version, whose page under a name whose head the request
+      may not read reaches one below that name's first page. N serves the first and drops
+      the second, as `memory.get` of each version does on either build. Neither build
+      stores anything for this, so a rollback restores N-1's answers and needs no step;
+      `tests/unit/test_past_time_guard.py` and `tests/unit/test_past_time_name_lines.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

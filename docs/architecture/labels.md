@@ -2185,11 +2185,13 @@ The other labelled tables follow the same placement:
   run's revisions or the versions the marks of a replaced decision compare, reads each
   version at its own bound (`app.past_time.read_versions`), with one statement for their
   versions for each slice of them that fits one form field: a hidden version takes its
-  place in a page as any other version does, and still decides nothing about which
-  statements the read sends. The change feed reduces a key's versions under each name
-  apart, keeps a name only where its head is one the caller may read and passes the head
-  check, and takes at each bound the version a read by key picks there; the name of the
-  head a read by key serves today decides whether the key is listed.
+  place in a page as any other version does, and adds no versions statement. The rows
+  those statements read include the hidden versions, and where one of them fences a key
+  the refusal probe's statements follow the answers left, as for `memory.get`. The change
+  feed reduces a key's versions under each name apart, keeps a name only where its head
+  is one the caller may read and passes the head check, and takes at each bound the
+  version a read by key picks there; the name of the head a read by key serves today
+  decides whether the key is listed.
   It reads a change as `restored` only past a delete that ended the key, as a read by key
   dates `since`, and dates a change to another name's version no earlier than when that
   version last began to be picked over the other name's (`ChangedKey.took_effect`). A

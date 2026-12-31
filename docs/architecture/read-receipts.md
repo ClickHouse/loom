@@ -1404,9 +1404,11 @@ was served nothing.
   its writer deleted since is returned, marked `since: "deleted"`. Each version named is
   read at itself, as `memory.get` with `version` reads it: the key's versions at or below
   it, with one statement for the versions of the versions named for each slice of them
-  that fits one form field, so the statements a call sends depend on the versions its
-  receipts name alone, never on how many versions a key holds or on versions the caller
-  may not read. A failed fence read refuses the call with 503.
+  that fits one form field, so the number of those statements depends on the versions
+  its receipts name alone, never on how many versions a key holds or on versions the
+  caller may not read. The rows they read include such versions, and the refusal probe's
+  statements follow the answers, as for `memory.get`. A failed fence read refuses the
+  call with 503.
 - **A document's passages are those of the ingestion the run read.** A passage is
   returned while its ingestion is stored: a chunk an erasure stamped, a document an
   unfinished erasure may cover and a copy withheld from reads are not returned. A

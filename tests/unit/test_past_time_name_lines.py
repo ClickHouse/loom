@@ -85,7 +85,7 @@ SERVED = ("active", "conflicted")
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, memory_id, memory_type, value,"
     " content_sha256, version, created_at, updated_at, last_reinforced_at, tombstoned_at,"
-    " label_set_id, source_trace, status, invalid_at"
+    " label_set_id, source_trace, status, invalid_at, tags"
 )
 _WRITTEN = "'2026-01-01 00:00:00'"
 _TIME = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$")
@@ -103,6 +103,7 @@ def _row(
     memory_type: str = "semantic",
     invalid_s: int | None = None,
     born: bool = False,
+    tags: tuple[str, ...] = (),
 ) -> str:
     """A version of `KEY` under `IDENTITY`, in `namespace` under the label set `label`,
     whose content hash is its value's first letter, repeated; `invalid_s` is the second its
@@ -111,10 +112,11 @@ def _row(
     deleted_at = f"toDateTime({version // 1_000_000_000}, 'UTC')" if deleted else "NULL"
     invalid_at = "NULL" if invalid_s is None else f"toDateTime({invalid_s}, 'UTC')"
     created = f"toDateTime({version // 1_000_000_000}, 'UTC')" if born else _WRITTEN
+    tagged = ", ".join(f"'{t}'" for t in tags)
     return (
         f"('{ORG}', '{namespace}', 'a', '-', '-', '{KEY}', '{MEMORY_ID}', '{memory_type}',"
         f" '{value}', '{value[0].lower() * 64}', {version}, {created}, {_WRITTEN}, {_WRITTEN},"
-        f" {deleted_at}, {label}, '{trace}', '{status}', {invalid_at})"
+        f" {deleted_at}, {label}, '{trace}', '{status}', {invalid_at}, [{tagged}])"
     )
 
 
@@ -1324,3 +1326,43 @@ async def test_two_versions_named_of_one_key_are_each_read_at_itself(
         (KEY_ID, V3): [(V3, "C"), (V2, None)],
         (KEY_ID, V1): [(V1, "A")],
     }
+
+
+# An unfinished erasure of another user: its fence drops every key that holds a version a
+# consolidation wrote among the versions a read judges it by.
+_ERASURE = (
+    "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, status, version)"
+    f" VALUES ('00000000-0000-4000-8000-00000000000e', '{ORG}', 'user_id', 'q',"
+    " 'in_progress', 1)"
+)
+# The namespace's V1 and V4, a page that is not full, and in the shadow, in a set the
+# reader of set 23 may not read, a version a consolidation wrote just below V1 and three
+# versions above it, which fill the shadow's page at V4.
+CONSOLIDATED_BELOW = (
+    SHARED,
+    _row(NS, V4, "D"),
+    _row(SHADOW, V1 - 1, "X", label=OTHER, tags=("consolidated",)),
+    *(_row(SHADOW, V2 + i * HALF_HOUR, "Y", label=OTHER) for i in range(3)),
+)
+
+
+async def test_a_lower_version_named_is_fenced_over_its_own_page_under_a_hidden_name(
+    served_by: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With three versions a name to a page and a user's erasure unfinished, a read names
+    V1 and V4 of a key whose shadow holds, in a set the reader may not read, a version a
+    consolidation wrote just below V1 and three versions above it. V1 is dropped, as
+    `memory.get` of V1 drops it, and V4 is served. Fails when V1 is judged over the
+    shadow's page at V4, which leaves the consolidated version out: the reader may not
+    read the shadow's head, so no read of the key at V1 follows, and V1 is served."""
+    monkeypatch.setattr(store, "VERSIONS_PER_KEY", 3)
+    by_key = await _get_version(_store(CONSOLIDATED_BELOW, _ERASURE), READER, served_by, V1)
+    assert by_key.dropped and not by_key.serves_value
+    served_by(_store(CONSOLIDATED_BELOW, _ERASURE), READER)
+    named = [(KEY_ID, V1), (KEY_ID, V4)]
+    read = await past_time.read_versions(
+        ORG, NS, named, started_s=int(START.timestamp()), admitted=True
+    )
+    low, high = read.answers[(KEY_ID, V1)], read.answers[(KEY_ID, V4)]
+    assert low.dropped and not low.serves_value
+    assert high.serves_value and high.row is not None and high.row.version == V4

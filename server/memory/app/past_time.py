@@ -1534,15 +1534,12 @@ async def _guarded[K](
     def judged(fence: Fence) -> dict[K, KeyAnswer]:
         out: dict[K, KeyAnswer] = {}
         for key, key_id in content.ids.items():
-            rows = content.versions.get(key_id, [])
-            asked = instants
-            if not isinstance(asked, Instants):
-                # A key asked at its own version is judged over its versions at or
-                # below it, the rows a read by key at that version holds.
-                asked = asked(key)
-                rows = [r for r in rows if r.version <= asked.record_ns]
-            if content.asked_rows is not None:
-                rows = content.asked_rows.get(key, [])
+            asked = instants if isinstance(instants, Instants) else instants(key)
+            rows = (
+                content.versions.get(key_id, [])
+                if content.asked_rows is None
+                else content.asked_rows.get(key, [])
+            )
             out[key] = judge_names(
                 key_id,
                 rows,
@@ -1671,7 +1668,7 @@ async def read_versions(
         bounds,
         heads,
         registration,
-        asked_rows={target: versions.get(target, []) for target in asked},
+        asked_rows=versions,
     )
     answers, window, _ = await _guarded(
         org,
