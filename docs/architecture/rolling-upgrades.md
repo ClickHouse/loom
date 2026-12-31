@@ -33814,6 +33814,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_code_link_heads_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1285. **The audit row of a `memory.bulk_set` or `knowledge.bulk_add` batch carries the
+      label of every row it counts** (no migration, no setting, no stored form, no wire
+      field; `bulk_set._audit_bulk_write`, `writes._audit_batch`). N's `memory.bulk_set`
+      row, which the batches of `memory.import` and `memory.set_from_messages` write too,
+      carries in `row_labels` the entry of each labelled stored row its `count` counts, and
+      N's `knowledge.bulk_add` batch row carries the entries the request noted at the
+      address of every document it counts. N-1 takes them only from the first 200 rows or
+      addresses the subject names, so its row of a larger batch whose later rows carry a
+      label the first 200 do not is served to readers those later rows are hidden from.
+      Both builds judge `row_labels` the same way, so a row is served alike by either
+      build, and only the rows each build writes differ. Rows already written, by N-1 or
+      before the upgrade, are not rewritten. A rollback needs no step, and no operator
+      step is needed. `tests/unit/test_bulk_entry_labels.py` and
+      `tests/unit/test_knowledge_bulk_entry_labels.py` check N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

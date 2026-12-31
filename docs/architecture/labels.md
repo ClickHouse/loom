@@ -4838,8 +4838,12 @@ itself: `memory.set`'s, `memory.set.verdict`'s (the row and each peer it names),
 (`memory.proposal_decide`, capture review, the curator's publication and the owner's rules
 under `run.grade`), a document's protection and hidden-text rows, and the
 `memory.sensitive_read` row of a key, version, history, evidence or chunk read or of an
-export. The `memory.copy_rule.run` row of a preview or run carries the entry of each
-labelled copy whose state it counts, beside those the request noted of the proposals it
+export. `memory.bulk_set`'s row names its first 200 stored rows and counts every one, so it
+carries the entry of each labelled row it counts, named or not, and `knowledge.bulk_add`'s
+batch row carries the entries the request noted at the address of every document it
+counts: neither is served to a reader of only some of the rows its `count` counts. The
+`memory.copy_rule.run` row of a preview or run carries the entry of each labelled copy
+whose state it counts, beside those the request noted of the proposals it
 wrote. It carries no candidate's entry: its counts over the source are answered only to a
 reader of the source who holds every removal entry of it ([copy
 rules](copy-rules.md#who-reads-a-runs-record)). The row of a preview, the owner's run or a
