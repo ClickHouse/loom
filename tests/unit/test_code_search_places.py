@@ -1002,10 +1002,19 @@ def _class_pair() -> list[dict[str, Any]]:
     ]
 
 
-def test_a_method_and_its_class_can_share_a_signature_when_asked_about_state() -> None:
+@pytest.mark.parametrize(
+    "query",
+    [
+        _STATE,
+        _STATE.replace("I use", "My upload helper calls").replace(
+            "the buffer label be?", "the instance's label be when I catch the exception?"
+        ),
+    ],
+)
+def test_a_method_and_its_class_can_share_a_signature_when_asked_about_state(query: str) -> None:
     rows = _class_pair()
-    old = _served({"query": _STATE, "token_budget": 0}, rows)["results"]
-    new = _served({"query": _STATE}, rows)["results"]
+    old = _served({"query": query, "token_budget": 0}, rows)["results"]
+    new = _served({"query": query}, rows)["results"]
     assert "body" not in old[1]
     assert new[0]["lines"] == ["class Buffer:"]
     assert new[1]["body"] == rows[1]["body"] and "lines" not in new[1]
@@ -1044,6 +1053,9 @@ def test_a_method_and_its_class_can_share_a_signature_when_asked_about_state() -
         _STATE.replace("the buffer label", "Message.label"),
         _STATE.replace("If it fails", "If Message.reset fails"),
         _STATE.replace("the buffer label", "the other object's label"),
+        _STATE.replace("the buffer label be", "the label be on Message"),
+        _STATE.replace("the buffer label be", "the label be for Missing"),
+        _STATE.replace("the buffer label be", "the label be when Message fails"),
         _STATE.replace("I use", "List the functions that call"),
         _STATE.replace("I use", "Show the methods invoking"),
         _STATE.replace("I use", "List the folders for"),
@@ -1055,6 +1067,40 @@ def test_an_unrelated_target_cannot_borrow_the_class_outline(query: str) -> None
         _served({"query": query}, rows)["results"]
         == _served({"query": query, "token_budget": 0}, rows)["results"]
     )
+
+
+@pytest.mark.parametrize(
+    "prefix", ["I need to know which functions call", "I want to know which functions call"]
+)
+def test_a_caller_request_before_a_state_question_keeps_the_call(prefix: str) -> None:
+    query = _STATE.replace("I use", prefix)
+    rows = _class_pair()[:2] + [
+        _unit(
+            "request.py",
+            "def handle_request(source):\n    return Buffer.store('conf/input.json')\n",
+            start=12,
+            symbol="request::handle_request",
+        )
+    ]
+    ordinary = _served({"query": query, "token_budget": 0}, rows)["results"]
+    assert "13: return Buffer.store('conf/input.json')" in ordinary[2]["lines"]
+    assert _served({"query": query}, rows)["results"] == ordinary
+
+
+@pytest.mark.parametrize("symbol", ["s::store", "s::n", "s::n#2"])
+def test_an_unqualified_observer_keeps_its_return_statement(symbol: str) -> None:
+    name = symbol.split("::")[-1].split("#")[0]
+    query = _STATE.replace("size()", f"{name}()")
+    rows = _class_pair()[:2] + [
+        _unit(
+            "status.py",
+            f"def {name}():\n    return len(source) if source else 0\n",
+            symbol=symbol,
+        )
+    ]
+    ordinary = _served({"query": query, "token_budget": 0}, rows)["results"]
+    assert any("return" in line for line in ordinary[2]["lines"])
+    assert _served({"query": query}, rows)["results"] == ordinary
 
 
 @pytest.mark.parametrize(

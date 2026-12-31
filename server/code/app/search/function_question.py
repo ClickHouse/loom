@@ -77,11 +77,19 @@ def method_state_target(query: str, symbols: list[str], fields: set[str]) -> int
     call = _QUALIFIED_CALL.search(setup)
     if (
         not requests
-        or not re.match(r"(?:my|our|I|we)\b", setup, re.I)
         or not call
+        # A first-person request for callers can also name the method and its input.
+        or not re.fullmatch(
+            r"(?:(?:I|we)\s+(?:use|call|invoke|await)|"
+            r"(?:my|our)(?:\s+\w+)+\s+(?:uses|calls|invokes|awaits))\s+",
+            setup[: call.start()],
+            re.I,
+        )
         or _LOOKUP.search(setup)
         or _LOCATION.search(setup)
-        or re.search(r"\b(?:list|show|tell|give|identify)\b", setup, re.I)
+        or re.search(
+            r"\b(?:list|show|tell|give|identify|which|what|who|how|when|why)\b", setup, re.I
+        )
     ):
         return None
     owner, _ = spelled_names(call[0], 1)
@@ -90,6 +98,12 @@ def method_state_target(query: str, symbols: list[str], fields: set[str]) -> int
     setup = setup[: argument.start(2)] + setup[argument.end(2) :]
     if called_names(_QUALIFIED_CALL.sub(" ", setup, count=1)) or _asks_for_its_callers(setup):
         return None
+    # The setup's qualified name can mask a second, unqualified call with
+    # the same spelling. Single-letter names also matter here.
+    page_names = {bare_name(symbol) for symbol in symbols}
+    if not page_names.isdisjoint(called_names(" ".join(requests))):
+        return None
+    other_names = page_names - {owner[0][-2], call[1]}
     observed = False
     asked = False
     questions = []
@@ -101,7 +115,12 @@ def method_state_target(query: str, symbols: list[str], fields: set[str]) -> int
             part,
             re.I,
         )
-        if not question or _LOOKUP.search(question[1]) or _asks_for_its_callers(part):
+        if (
+            not question
+            or _LOOKUP.search(question[1])
+            or _asks_for_its_callers(part)
+            or not other_names.isdisjoint(re.findall(r"\w+", part))
+        ):
             return None
         names, _ = spelled_names(part, settings.code_search_places_query_max_words + 1)
         if any(len(parts) > 1 for parts in names) or called_names(part[: question.start(1)]):
@@ -116,7 +135,8 @@ def method_state_target(query: str, symbols: list[str], fields: set[str]) -> int
             # Require the attribute as the subject. A mention in a question
             # about another object's state does not identify this method.
             subject = re.fullmatch(
-                r"what (?:will|would) (?:(?:the|my|its) )?(?:(\w+)(?:['’]s)? )?(\w+) be\b[^?]*\?",
+                r"what (?:will|would) (?:(?:the|my|its) )?(?:(\w+)(?:['’]s)? )?(\w+) be"
+                r"(?:\s+(?:if|when|after|before|once|unless)\s+[^?()]*)?\?",
                 question[1],
                 re.I,
             )
