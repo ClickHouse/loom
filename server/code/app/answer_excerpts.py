@@ -51,6 +51,18 @@ def _leaf(unit: CodeUnit) -> str:
     return unit.symbol.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
 
 
+def declares_owner(units: list[CodeUnit]) -> bool:
+    """A single method can identify its owner in the declaration itself."""
+    if len(units) != 1:
+        return False
+    method = units[0]
+    parts = re.split(r"::|\.", method.symbol)
+    if len(parts) < 2:
+        return False
+    owner, name = map(re.escape, parts[-2:])
+    return bool(re.search(r"\b" + owner + r"\b[^\n]*\b" + name + r"\s*\(", method.body))
+
+
 def _companion(unit: CodeUnit, head: CodeUnit, words: set[str]) -> bool:
     """A named sibling, a directly called helper, or a callable the factory constructs."""
     if unit.namespace != head.namespace:
@@ -289,6 +301,104 @@ def named_bodies(
             shown.append(helper)
             used += cost
     return shown
+
+
+def _field_access(method: CodeUnit, member: tuple[str, ...]) -> re.Pattern[str] | None:
+    """Allow a bare field on a conventional receiver or a written Go receiver."""
+    if len(member) == 1:
+        receiver = r"(?:self|this|cls)"
+    elif len(member) == 2 and method.path.endswith(".go"):
+        receiver = re.escape(member[0])
+        if not re.search(r"\bfunc\s*\(\s*" + receiver + r"\s+", method.body):
+            return None
+    else:
+        return None
+    return re.compile(r"\b" + receiver + r"\." + re.escape(member[-1]) + r"\b(?!\s*\()")
+
+
+def _method_for_field(
+    question: str, seeds: list[CodeUnit], page: list[CodeUnit], pool: list[CodeUnit]
+) -> tuple[CodeUnit, re.Pattern[str]] | None:
+    parts, pasted = spelled_names(question, 3)
+    if len(parts) != 2 or pasted or _RECEIVERLESS_CALL.search(question):
+        return None
+    for card, ranked in zip(seeds, pool, strict=False):
+        if not card.elided or card.kind != "function" or not card.symbol:
+            continue
+        if card is not seeds[0] and (ranked.lexical_rank, ranked.vector_rank) != (1, 1):
+            continue
+        path, member = parts if _leaf(card) == parts[0][-1] else parts[::-1]
+        if len(path) < 2 or _suffix_length(path, card.symbol) != len(path):
+            continue
+        if (
+            sum(u.kind == "function" and _suffix_length(path, u.symbol) == len(path) for u in page)
+            != 1
+        ):
+            return None
+        method = whole_for_card(card, ranked)
+        if not method or method.lexical_rank <= 0 or method.vector_rank <= 0:
+            return None
+        if len(method.body) > _EXCERPT_CHARS or _asks_for_callers(question, path[-1]):
+            return None
+        access = _field_access(method, member)
+        lines = retained_source_lines(
+            dict(
+                kind=method.kind,
+                content=method.body,
+                start_line=method.start_line,
+                end_line=method.end_line,
+            )
+        )
+        if (
+            not access
+            or not lines
+            or not any(
+                access.search(re.split(r"""[#'"`]|//|/\*""", line, maxsplit=1)[0])
+                for line in lines
+                if not line.lstrip().startswith("*")
+            )
+        ):
+            return None
+        return method, access
+    return None
+
+
+def member_bodies(
+    question: str, seeds: list[CodeUnit], extra: list[CodeUnit], pool: list[CodeUnit], limit: int
+) -> list[CodeUnit]:
+    """For a named method and field, keep the method and any visible helpers it calls."""
+    page = seeds + extra
+    if any(u.namespace for u in page) or re.search(
+        r"\b(?:list|enumerate|find|locate|locations?|files?|defined|declared|compare)\b",
+        question,
+        re.IGNORECASE,
+    ):
+        return []
+    target = _method_for_field(question, seeds, page, pool)
+    if target is None:
+        return []
+    from server.code.app.search.priors import asks_for_implementation, is_orientation_query
+
+    if not asks_for_implementation(question) or is_orientation_query(question):
+        return []
+    method, access = target
+    called = re.findall(r"\b(\w+)\s*\(", method.body)
+    # A method declaration need not call another owner's namesake.
+    name = _leaf(method)
+    if called.count(name) == 1:
+        called.remove(name)
+    shown = [method]
+    for other in page:
+        if not other.body:
+            continue
+        if _leaf(other) in called:
+            if other.kind != "function":
+                return []
+            shown.append(other)
+        elif other.path == method.path and access.search(other.body):
+            # A competing accessor can be the other half of the question.
+            return []
+    return shown if rendered_code(shown)[1] <= limit else []
 
 
 def _related(head: CodeUnit, other: CodeUnit, written: set[str], question: str) -> bool:
