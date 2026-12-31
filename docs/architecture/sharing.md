@@ -414,7 +414,8 @@ Under any other audience a read also leaves out:
   card, its contract, its mailboxes and a chat source's channels) answer to a
   namespace's administrators or to a platform admin alone, and the email addresses of a
   meeting's or a chat's participants: each answers as to a reader who is no
-  administrator
+  administrator, and a refusal of the update names a chat source's channels and a mail
+  source's mailboxes only by the ids and the addresses the call sent
   ([access follows the source](document-sources.md#access-follows-the-source),
   [reads](discussion-contract.md#reads)).
 
@@ -650,16 +651,29 @@ hidden value:
   grep line cut around its match, a title a labelled list or a declassification's dry run
   cut to its answer's bound) also masks the part of a value it begins or ends with on each
   cut side, at least three characters, as the cut can split a value in two; a whole value
-  such as a title or a tag masks only whole spellings. Spellings that overlap in a text
-  read as one `masked`, as does the part masked on a cut side with a spelling it overlaps,
-  and the text is counted under the class of each that does not lie inside another. A
-  spelling that values of two classes share is counted under one of the two; in one item,
-  under the class of the value stored in that spelling rather than of a value it is a form
-  of. A person value also matches its handle, an address its key. Each spelling is looked
-  for as stored, with every run of whitespace read as one space, in that form without the
-  inline markup, the closing `#` run and the heading id a heading is cleaned of, in it
-  also without the opening `#` run or `<hN>` tags of a spelling that is a heading line, in
-  each cleaned form without any `*` or backtick, as a heading spells it, and in the form a
+  such as a title or a tag masks only whole spellings. A text that spells headings as they
+  are cleaned (a section's path and address, an outline's entry, a stale section's label
+  with the texts of its document's open drafts, the location a covering row or a line of
+  the file hook names a section by) is read without the word edge, as a cleaned heading
+  can spell a value with a letter beside it: a spelling is found wherever its characters
+  stand, the part a cut side holds included, and each word it stands in reads `masked`
+  with it. A line of the file hook is composed around its location as so read, past the
+  words that name a copied repository's file by its field, and the line is then read by
+  whole words, the words and fence markers Loom adds to it included. Spellings that
+  overlap in a text read as one `masked`, as does the part masked on a cut side with a
+  spelling it overlaps, and the text is counted under the class of each that does not lie
+  inside what another reads `masked`. A spelling that values of two classes share is
+  counted under one of the two; in one item, under the class of the value stored in that
+  spelling rather than of a value it is a form of. A person value also matches its handle,
+  an address its key. Each spelling is looked for as stored, with every run of whitespace
+  read as one space, in that form without the inline markup, the closing `#` run and the
+  heading id a heading is cleaned of, in it also without the opening `#` run or `<hN>`
+  tags of a spelling that is a heading line or the one `<hN>` tag a spelling begins or
+  ends with, in the text after the first `>` of a spelling that begins inside the
+  attributes of a tag (the text before that `>` holds `=` or a quote and no `<`), in each
+  of these as a heading is cleaned that closes a bracket the spelling leaves open at its
+  start, at its end or at both, in each cleaned form without any `*` or backtick and
+  without any `*`, backtick, `<` or `>`, as a heading spells it, and in the form a
   [citation check](../features/knowledge.md#checking-a-quote) compares text in, as the
   passage around a quote spells it; a form shorter than three characters is not looked
   for, and a text that holds a form longer than 1,024 characters reads `masked` whole. A
@@ -669,13 +683,14 @@ hidden value:
   script written without spaces between words (Han ideographs, hiragana, katakana and its
   half-width forms, Thai, Lao, Khmer, Myanmar) is a word by itself, so a spelling is found
   beside one and anywhere in such text, as is the part of a value on a cut side. A whole
-  word is read in the text served, a heading's as it is cleaned; the passage around a
-  quote of an item that holds such a spelling is also read in the stored words it was cut
-  from, and reads `masked` whole where it does not read as those words do once masked and
-  compared, where they cannot be placed, and where they run past 16,384 characters. A text
-  that holds a spelling and, counted together, more than 137,468 distinct characters of
-  those scripts and private-use characters reads `masked` whole, and when the item's
-  values are more than one read takes, its texts read `masked` whole;
+  word is read in the text served, except in a text that spells cleaned headings; the
+  passage around a quote of an item that holds such a spelling is also read in the stored
+  words it was cut from, and reads `masked` whole where it does not read as those words do
+  once masked and compared, where they cannot be placed, and where they run past 16,384
+  characters. A text read by whole words that holds a spelling and, counted together, more
+  than 137,468 distinct characters of those scripts and private-use characters reads
+  `masked` whole, and when the item's values are more than one read takes, its texts read
+  `masked` whole;
 - a model nested in the answer that names another item (a link's node, a replacing or
   replaced document, a mark's source) by that item's own values, under the namespace that
   stores it, and one that names the answer's own address by the values of the item the
@@ -1139,11 +1154,15 @@ sent beside it must be the same (`INVITE_EMAIL_MISMATCH`), and one an account of
 holds already is refused (`EMAIL_IN_USE`). The request spends the link under its lease
 first, alone, so one link makes one account; then it makes the account under the sign-up's
 claims, and then grants the role as `grants.accept_invite` does and writes that op's audit
-row. A refused account (a name or an email in use) opens the link again. A failed grant
-whose role stands anyway (a lost reply) answers `invite_accepted: true` and leaves the link
-used; any other failed grant opens the link again, and the account, made already, is
-answered with its token and `invite_accepted: false`: the dashboard keeps the link in the
-address, for the account to accept. Without `invite`, sign-up keeps its settings.
+row. A refused account (a name or an email in use) opens the link again. The answer's
+`invite_accepted` says whether the server saw the account hold at least the invitation's
+role. A failed grant whose role the server then reads back (a lost reply) answers `true` and
+leaves the link used. Any other failed grant answers the account, made already, with its
+token and `invite_accepted: false`, and opens the link again for the account to accept
+signed in, unless the link was closed meanwhile (a cancel, or an erasure that took its maker
+off). If that reopen fails too the link stays used, and the account's accept answers the
+role if the grant had landed, else that the link is used. On `false` the dashboard keeps the
+link in the address. Without `invite`, sign-up keeps its settings.
 
 A password account's email is never verified, which is why an email reaches one only
 through an invitation: the link went to that address, and opening it proves the reader
@@ -1267,16 +1286,18 @@ path, and of whose an address is, do too:
   it holds no grant on, a service account that inherits. It takes in every principal's
   grants there, and under ClickHouse-only the rest of their granules;
 - the subject reads of `server.auth.aliases` (`aliases._rows`, `aliases._tie_rows` and
-  `aliases.account_handles`) and every read in `server.auth.alias_rows`, whatever reads
-  them: the spellings the gate ties to a subject, the login handle an address folds onto,
-  the spellings a join, an inheriting service account's creator or a revocation reaches,
-  the alias holders a grant listing folds, and the alias claim check, among others. Under
-  ClickHouse-only a read of the accounts or aliases at an address reads every account of
-  the org, or every alias, and a read of one person's aliases the rest of their granules.
-  A read that checks a verified email (`VERIFIED_EMAIL_SQL`) also reads the org's SSO
-  links, with the rest of their granules: `loom.sso_links` sorts by `email` first, so
-  these reads take the org's links from its `by_org` projection, sorted by
-  `(org, namespace, email)` (`grant_sql.org_links_sql`);
+  `aliases.account_handles`), every read in `server.auth.alias_rows` and the account check
+  of `aliases.held_by_loom_principal` with its namespaces, whatever reads them: the
+  spellings the gate ties to a subject, the login handle an address folds onto, the
+  spellings a join, an inheriting service account's creator or a revocation reaches, the
+  alias holders a grant listing folds, the alias claim check, the accounts that hold a
+  user's spellings, and whether an account holds an address a namespace admin's export of
+  a person names, among others. Under ClickHouse-only a read of the accounts or aliases at
+  an address reads every account of the org, or every alias, and a read of one person's
+  aliases the rest of their granules. A read that checks a verified email
+  (`VERIFIED_EMAIL_SQL`) also reads the org's SSO links, with the rest of their granules:
+  `loom.sso_links` sorts by `email` first, so these reads take the org's links from its
+  `by_org` projection, sorted by `(org, namespace, email)` (`grant_sql.org_links_sql`);
 - the statement that folds each spelling granted on a namespace, or asked about, onto its
   person (`_PERSON_OF` in `server.identity.store.grants`): the page of `grants.list`, a
   namespace's member count and the read of `grants.resolve`. Under ClickHouse-only it
@@ -1300,9 +1321,10 @@ path, and of whose an address is, do too:
   join or a source's removal it reads other admins' addresses. Under ClickHouse-only, the
   contact rows of `admin.users` (`admin_users._contacts`); under the Postgres authority
   they read within the org, with the links by key, and stay counted. And the principal
-  check's statement, whether an address names a Loom principal for `person.export`
-  (`aliases.held_by_loom_principal`), which also reads the org's whole ledger on a false
-  answer; its head reads stay counted under the Postgres authority;
+  check's statement for an org-wide `person.export`, whether an address names a Loom
+  principal of the org (`aliases.held_by_loom_principal` without namespaces), which also
+  reads the org's whole ledger on a false answer; its head reads stay counted under the
+  Postgres authority;
 - under ClickHouse-only, `person.remove`'s read of the links of the account it releases
   (`sso_links.forget_account`), from the org's SSO links, and the reads before a
   link write (`sso_links._write`): the email's newest version and, with a journal store,

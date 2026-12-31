@@ -319,11 +319,12 @@ What the measures leave out:
   request's access checks and scope, the subject reads of `server.auth.aliases` and every
   read in `server.auth.alias_rows`, the statement that folds a grant listing's, a member
   count's or a grant resolution's spellings onto their people, a reader's contact rows,
-  the mail guard's person stores, the addresses an admin mail goes to, the contact rows
-  of `admin.users`, the principal check of `person.export`, `person.remove`'s read of the
-  links of the account it releases and the reads before a link write
-  ([sharing](../../architecture/sharing.md#read-cost)); the op, or the fill's own tag such
-  as `vector.replicas`, for the reads that fill a process cache;
+  the mail guard's person stores, the addresses an admin mail goes to, the contact rows of
+  `admin.users`, the principal check of an org-wide `person.export` and the account check
+  of a namespace admin's, `person.remove`'s read of the links of the account it releases
+  and the reads before a link write ([sharing](../../architecture/sharing.md#read-cost));
+  the op, or the fill's own tag such as `vector.replicas`, for the reads that fill a
+  process cache;
   `labels.sets_by_id` for a label set read by id); the [query
   attribution](../../architecture/clickhouse.md#query-attribution) list names them) and
   statements already rotated out of `system.query_log` count nothing. A request id a

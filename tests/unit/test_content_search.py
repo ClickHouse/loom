@@ -203,6 +203,25 @@ async def test_one_statement_returns_both_legs_each_namespaces_placement_and_its
     assert found.lexical[2].score == pytest.approx(score(1, 1.5), rel=1e-6)
     assert found.placed == {NS: Placed(ORG, NS, 1, "active", 3, "acme", "docs")}
     assert found.counted == {NS: (30, 30)}
+    # Of a namespace spread over shards, both legs keep the documents whose keys the shard
+    # owns: every code row here is of keys beginning with 8 zero bytes, outside 2 to 3.
+    sql, params, _ = store.candidate_sql(
+        ORG,
+        [NS],
+        slices,
+        queries,
+        _scope(ANA),
+        reads,
+        idfs,
+        10.0,
+        keep=10,
+        lexical=5,
+        coarse=64,
+        owned={NS: (2, 3)},
+    )
+    settings_ = store.candidate_settings(threads=32, min_rows=1000, query_id="q2")
+    found = await store.candidates(client, 1, ORG, sql, params, settings_)
+    assert found.vector == [] and [h.doc_key8 for h in found.lexical] == [2, 3]
 
 
 def test_the_statement_reads_no_table_by_key_but_postings_and_scans_codes_at_the_defaults() -> None:

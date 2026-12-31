@@ -685,12 +685,13 @@ those, and the step that deletes the user's memory rows does so again. The censu
 the ones stored up to the second the erasure was requested in.
 
 A `namespace` erasure deletes the `memory.ask` precedents asked in the namespace and those
-whose window names a memory row of it or of its derived namespace, and the cached
-`memory.ask` answers asked in it. A `user_id` and a `namespace` erasure each move the
-org's write mark before their first step and again once the steps that delete what an
-answer can quote have run, so an answer stored before then is served only after a fresh
-retrieval ([stored answers](search-and-ask.md#memoryask)). A mark is best effort: a failed
-write of one is logged and does not fail the erasure.
+that list a row of it or of its derived namespace (a memory row of their window, or a
+ranked row their window leaves out), and the cached `memory.ask` answers asked in it. A
+`user_id` and a `namespace` erasure each move the org's write mark before their first step
+and again once the steps that delete what an answer can quote have run, so an answer
+stored before then is served only after a fresh retrieval
+([stored answers](search-and-ask.md#memoryask)). A mark is best effort: a failed write of
+one is logged and does not fail the erasure.
 
 ### Removing a person
 

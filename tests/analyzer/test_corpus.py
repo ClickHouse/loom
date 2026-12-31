@@ -318,6 +318,11 @@ def test_the_analyzer_check_accepts_and_rejects(migrated_ch) -> None:
     }
 
 
+def test_the_analyzer_checks_a_union_of_parenthesized_reads_as_written() -> None:
+    sql = "/* mentions */ (SELECT 1 SETTINGS max_block_size = 1024) UNION ALL (SELECT 2)"
+    assert corpus.analyzable(sql) == ("select", sql)
+
+
 def test_analyzable_rewrites_mutations_and_inserts() -> None:
     cls, stmt = corpus.analyzable(
         "ALTER TABLE loom.memory UPDATE tombstoned_at = {now:DateTime}, status = 'x' WHERE org = {org:String} SETTINGS mutations_sync = 0"

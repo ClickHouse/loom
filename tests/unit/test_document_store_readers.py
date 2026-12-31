@@ -97,6 +97,7 @@ READS: dict[str, frozenset[str]] = {
             "item_addresses",
             "known_uris",
             "label_hidden",
+            "labels_of_versions",
             "label_split",
             "list_deleted",
             "list_rows_at",
@@ -104,6 +105,7 @@ READS: dict[str, frozenset[str]] = {
             "live_addresses",
             "live_uris_by_link",
             "live_versions",
+            "mark_label_heads",
             "mining_heads",
             "ordinary_live_source_uris",
             "own_document_counts",
@@ -401,6 +403,7 @@ APPLIES = frozenset(
         "knowledge.app.source_corpus.load",
         "knowledge.app.source_locate._served",
         "knowledge.app.source_profile._readable",
+        "knowledge.app.source_profile._sampled",
         "knowledge.app.source_profile.preview",
         "knowledge.app.sources._served_documents",
         "knowledge.app.tune._chunking",
@@ -591,7 +594,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
         "knowledge.app.item_links_read._resolve",
         "knowledge.app.link_audits._readable",
         "knowledge.app.link_filters._holding_among",
-        "knowledge.app.source_profile._readable",
+        "knowledge.app.source_profile._sampled",
         "knowledge.app.source_profile.preview",
     ),
     # a leak probe checks the canary copy its turn put, read only in the source's mirror
@@ -620,6 +623,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # an uploaded mail thread's write reads the revision its part holds at the uploader's
     # own address, so the same text again is `unchanged` and a newer one is not overwritten
     "knowledge.app.mail_ingest._write_own": "writer",
+    # a mark wave reads the labels of the shadow documents and versions it raises
+    # episodes from, under the wave's claims, to label each episode it writes
+    "knowledge.app.mark_writes._described": "writer",
+    "knowledge.app.mark_writes._shadow_labels": "writer",
     # a source media job reads the stored copy's revision: a withheld store transcript or
     # a newer revision still supersedes the job, or the job would write over the copy
     "knowledge.app.media_sources._head_revision": "writer",
@@ -638,7 +645,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.pg_serving.stale": "retirement and sync",
     "knowledge.app.recording_summaries._lost_turns": "retirement and sync",
     "knowledge.app.restore._claimed": "writer",
-    "knowledge.app.restore._restore": "writer",
+    "knowledge.app.restore._served_row": "writer",
     "knowledge.app.restore._undo": "writer",
     "knowledge.app.restore._write_back": "writer",
     "knowledge.app.restore_reconcile._matched_by_purges": "offline",

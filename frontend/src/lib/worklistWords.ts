@@ -65,8 +65,8 @@ export const SUGGESTIONS_NOT_SHOWN = `suggestions that name memories ${NOT_SHOWN
  *  its count: what else the count holds. */
 export const countIncludes = (unlisted: string) => `The count includes ${unlisted}.`;
 
-/** The line under the suggestions where List all lists none of a count above the `scan`
- *  newest its read examines: what those are, and that the tab, which reads on from where a
+/** The line under the suggestions where a read lists none of a count above the `scan`
+ *  newest it examines: what those are, and that the tab, which reads on from where a
  *  page stops, reaches the older ones. The link under it opens that tab. */
 export const newestNotShown = (scan: number) =>
   `The newest ${fmtInt(scan)} suggestions name memories ${NOT_SHOWN}. ` +

@@ -251,6 +251,7 @@ async def test_mcp_success_unwrapping_keeps_the_mark(monkeypatch, name, marked):
         rl_org="example",
         mcp_session_id="session",
         toolset=None,
+        schema_profile=None,
         listing=lambda: mcp_listing(None, None),
         reads_by_address=lambda: True,
         fenced_structured=False,

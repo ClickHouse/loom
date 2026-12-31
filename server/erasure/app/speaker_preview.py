@@ -1526,7 +1526,8 @@ async def _page(
         else {}
     )
     facts = _PageFacts()
-    for uri, d in loaded.items():
+    # The head read can return the same page in a different order on each preview.
+    for uri, d in sorted(loaded.items()):
         _take(ctx, ns, person, block, facts, d, on_hold.get(uri, ()), deleted=deleted)
     if facts.runs:
         found = await speaker_decisions.find_decisions(
