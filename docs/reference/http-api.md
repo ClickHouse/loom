@@ -175,6 +175,9 @@ than 2,048 UTF-8 bytes, with a message that gives the size sent and the bound.
 `outcome` and `next_step` every refusal of the route carries
 ([errors](errors.md#the-error-envelope-over-http)). `GET /v1/task/watch` answers
 `422 VALIDATION_FAILED` for such an `org`, with `field` naming it and the same message.
+`POST /v1/auth/login`, `POST /v1/auth/self-signup` and `POST /v1/auth/agent-signup`
+refuse such an `org` with the body's 422, whose `detail` names `["body", "org"]` and
+gives the same message.
 
 A streamed answer of `POST /v1/assistant/chat/completions` sends one `loom.chart` event
 per chart it declared over the rows of its own queries, after its text and before
@@ -259,7 +262,7 @@ not an integration surface. They are not registry ops and can change in any rele
 | `POST /v1/me/personal_tokens.create`                                                                        | bearer | Mint a token that reads as its signed-in creator: mirrored documents, every namespace they read when it names none (at the sign-in's role, capped by their grant in each), and their connected accounts live unless `live_accounts: false`. It takes the options of `service_accounts.create`, from the person's primary first-party sign-in session alone: any other token, and every caller with auth off, is answered 403 with `reason: sign_in_required` ([personal-agent reader identity](../guides/tokens-and-grants.md#personal-agent-reader-identity)).                                                                                                   |
 | `POST /v1/me/set-default-namespace`                                                                         | bearer | Save the caller's default namespace, which a call that names none may use only where the token making the call reaches it by its claims and the caller's grants. `*` or a name longer than 128 characters answers 422.                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `GET /v1/me/default-namespace`                                                                              | bearer | Where a call from the token that names no namespace lands: `{"org", "namespace", "readable"}`, in the token's org, or for a `*` or org-less token the request host's org, else the sign-up org; the namespace MCP fills into such a call, never `*`; `namespace` is `""` when the token has none there, and `readable` then lists the namespaces it may name.                                                                                                                                                                                                                                                                                                     |
-| `GET /v1/me/sharing-summary`                                                                                | bearer | Memory sharing across the namespaces the caller can read, as one dashboard payload.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `GET /v1/me/sharing-summary`                                                                                | bearer | Memory sharing across the namespaces the caller can read, as one dashboard payload. Its write, recall and served counts are every user's and session's, so a token that reads below the whole namespace (`read_user_id`, or a `read_scope` of `own_user` or `own_session`) is answered 403 `AUTH_INSUFFICIENT` with `reason: narrowed`.                                                                                                                                                                                                                                                                                                                           |
 | `GET /v1/me/aliases`                                                                                        | bearer | The caller's own email aliases, pending and verified, for **Settings → Connected accounts**, where the person confirms a pending one. Only a person's own sign-in session lists them; any other token gets an empty list ([a person's email aliases](../features/knowledge.md#a-persons-email-aliases)).                                                                                                                                                                                                                                                                                                                                                          |
 | `POST /v1/connect/{kind}/start`                                                                             | bearer | Starts connecting the caller's own `gdrive`, `notion` or `linear` account: it answers the provider's consent address as `authorization_url` and sets a cookie that binds the flow to this browser. The token must be a person's own sign-in session (403 with `reason: sign_in_session_required` otherwise). A kind that is unknown or not configured, an org host and a call sent with `X-Loom-On-Behalf-Of` answer 422 `CONNECTION_UNAVAILABLE` ([connected accounts](../architecture/document-sources.md#connected-accounts)).                                                                                                                                 |
 | `GET /v1/connect/{kind}/callback`                                                                           | none   | Where the provider sends the browser back. It stores the connection for the person who started it, only when the request carries the cookie the start set, then redirects a browser to `/settings/connected-accounts` and answers any other client `{"connected": true}`. A missing cookie or a state already used answers 422 `CONNECTION_UNAVAILABLE`. A consent the provider refused stores nothing: a browser returns to the page with the kind's row showing why, any other client gets 422 `CONNECTION_UNAVAILABLE` with `reason: provider_refused` ([errors](./errors.md#common-errors-and-what-to-do)).                                                   |
@@ -589,18 +592,28 @@ Loom omits the database details from `Server-Timing` if the request:
   deletes `memory.apply` and `memory.set_from_messages` make at the version they read),
   whose put-back of the chunks that version shares reads rows the caller may not be served;
 - sweeps with a blacklist pattern (`blacklist.sweep`, or `blacklist.add` with `sweep`);
+- resolves a document's `decisions:` entries, or reads the decisions a document names, for a
+  caller whose read scope is narrowed to a user or a session
+  ([decision states](../architecture/decision-lineage.md#a-decisions-version-and-digests));
 - calls `cost.summary` with `compute` among its `measures`;
-- reads memory by key, id or working-memory block under a label scope that can leave out a
-  version at the key;
+- reads memory by key, id or working-memory block, or the source links of the memories
+  search hits name (`memory.search`'s evidence support and `bodies: "source"`, `memory.ask`'s
+  deep pass), under a label scope that can leave out a version at the key;
 - reads the document `knowledge.get` serves at an address (as `knowledge.get`,
   `knowledge.outline`, `knowledge.synthesize`, `knowledge.bulk_add` and
   `knowledge.citations.check` do) under a label scope that can leave out a row there;
+- reads documents or their heads at addresses and judges their labels after the read (as
+  `stewardship.assign`, `stewardship.review`, `knowledge.schema_checks.run`, the suites,
+  `knowledge.source.held`, `knowledge.dataset_get`, `knowledge.query`,
+  `knowledge.source.inspect`, `knowledge.source.locate` and the drafts `knowledge.get` and
+  `knowledge.list` serve do) under such a label scope;
 - lists, counts or searches a namespace under a label scope that can leave out a row;
-- or, in an org that may hold a labelled row, reads memory by key, id or block, or such a
-  document, or lists, counts or searches a namespace, at all, a write's read of a key's head
-  or versions and a change request's settling included, or makes a knowledge write by
-  address
-  ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
+- or, in an org that may hold a labelled row, reads memory by key, id or block, such links,
+  or such a document or head, or lists, counts or searches a namespace, at all, a write's
+  read of a key's head or versions, a write's read of the documents it cites, a change
+  request's settling, a dictionary facet's read of live versions, a links read's head read
+  and a native withhold's check of an address included, or makes a knowledge write by
+  address ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 
 The ledger row of a request keeps the store figures `Server-Timing` leaves out for a
 narrowed or marked request. The row of a held request, one that Loom omits them for in the

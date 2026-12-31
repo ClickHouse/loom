@@ -500,3 +500,100 @@ def test_under_postgres_a_release_waits_on_its_mirror_row_after_every_step(
         "forget_bots",
         ("landed", "acme", [7]),
     ]
+
+
+@pytest.mark.parametrize("cell", [True, False])
+def test_a_retry_takes_the_address_the_first_release_cleared_off_the_router_index(
+    env: Any, monkeypatch: pytest.MonkeyPatch, cell: bool
+) -> None:
+    # A release cut off after its row was rewritten is finished by a retry, which reads
+    # the rewritten row: its contact is blank, and the addresses the first pass cleared
+    # are kept in released_aliases beside the login handle, an older alias's too. One
+    # that a live email grant still holds comes back invited. With no router nothing is
+    # posted.
+    from server.auth import identity_index, sso_links
+
+    posted: list[tuple[str, str]] = []
+
+    async def named(org: str, email: str) -> bool:
+        return False  # no other active account names it
+
+    async def granted(org: str, email: str) -> bool:
+        return email == "inv@acme.io"
+
+    async def remove(email: str, org: str) -> None:
+        posted.append(("remove", email))
+
+    async def invited(email: str, org: str) -> None:
+        posted.append(("invited", email))
+
+    async def away(*a: Any, **k: Any) -> None:
+        raise RuntimeError("ClickHouse away")
+
+    forget_account = sso_links.forget_account
+    monkeypatch.setattr(identity_index, "on", lambda: cell)
+    monkeypatch.setattr(identity_index, "named", named)
+    monkeypatch.setattr(identity_index, "granted", granted)
+    monkeypatch.setattr(identity_index, "removed", remove)
+    monkeypatch.setattr(identity_index, "invited", invited)
+    monkeypatch.setattr(sso_links, "forget_account", away)
+    ch = _CH({**_ROW, "released_aliases": ["inv@acme.io"]})
+    with pytest.raises(RuntimeError):
+        asyncio.run(_release(ch))
+    (released,) = ch.inserts["loom.namespaces"]
+    assert released["owner_email"] == released["contact_email"] == ""
+    assert released["released_aliases"] == ["alice", "alice@acme.io", "inv@acme.io"]
+    assert posted == []
+
+    monkeypatch.setattr(sso_links, "forget_account", forget_account)
+    assert asyncio.run(_release(_CH(released))) is not None
+    retried = [("remove", "alice@acme.io"), ("remove", "inv@acme.io"), ("invited", "inv@acme.io")]
+    assert posted == (retried if cell else [])
+
+
+@pytest.mark.parametrize(
+    ("row", "addresses"),
+    [
+        # A first release: its contact alone, as an older alias is no longer its address.
+        ({**_ROW, "released_aliases": ["ann", "ann@x.com"]}, ["alice@acme.io"]),
+        # A row an earlier release cleared: the addresses it kept, never a blank one.
+        (
+            {
+                **_ROW,
+                "owner_email": "",
+                "contact_email": "",
+                "released_aliases": ["ann@x.com", "ann"],
+            },
+            ["ann@x.com"],
+        ),
+        # A released row registered again under another owner, with no email: a first
+        # release, and the addresses the earlier one kept were never this owner's.
+        (
+            {
+                **_ROW,
+                "owner_email": "bob",
+                "contact_email": "",
+                "released_aliases": ["ann", "ann@x.com"],
+            },
+            [],
+        ),
+        # An account that never had an address hands the index nothing.
+        ({**_ROW, "contact_email": ""}, []),
+    ],
+)
+def test_a_release_hands_the_index_and_the_alias_cache_the_addresses_it_cleared(
+    env: Any, monkeypatch: pytest.MonkeyPatch, row: dict[str, Any], addresses: list[str]
+) -> None:
+    from server.auth import aliases, identity_index
+
+    gone: list[str] = []
+    invalidated: list[list[str]] = []
+
+    async def account_gone(email: str, org: str) -> None:
+        gone.append(email)
+
+    monkeypatch.setattr(identity_index, "account_gone", account_gone)
+    monkeypatch.setattr(aliases, "invalidate", lambda org, names: invalidated.append(list(names)))
+    assert asyncio.run(_release(_CH(row))) is not None
+    assert gone == addresses
+    assert invalidated == [[row["owner_email"], *addresses]]

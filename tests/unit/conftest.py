@@ -75,6 +75,8 @@ from tests import _loop_state  # noqa: E402
 from tests._per_item_scope import handlers_run_as_a_read  # noqa: E402, F401 — a fixture
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from server.clients.upstream_draw import DrawScope
     from tests.unit.claims_fake import FakeLockTable
     from tests.unit.clock_fake import ManualClock
@@ -121,6 +123,24 @@ def no_key_versions(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def no_cell_move_content(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An org's move between cells finds no content: its content leg, which
+    `test_cell_move_content.py` tests, stops nothing and writes nothing."""
+    from server.cli import cell_move_content
+
+    async def none(*_a: Any) -> list[Any]:
+        return []
+
+    async def no_rows(*_a: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(cell_move_content, "blockers", none)
+    monkeypatch.setattr(cell_move_content, "writers", none)
+    monkeypatch.setattr(cell_move_content, "take_over", no_rows)
+    monkeypatch.setattr(cell_move_content, "leave", no_rows)
+
+
+@pytest.fixture
 def every_row_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """An evidence export's caller reads every row its chunks and links name: the reads of
     the rows it hides (`hidden_keys`, `withheld_writer_keys`) answer none, and no live row
@@ -135,6 +155,21 @@ def every_row_read(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(memory_repo, "hidden_keys", no_keys)
     monkeypatch.setattr(memory_repo, "withheld_writer_keys", no_writers)
+
+
+@pytest.fixture
+def list_counts_day(monkeypatch: pytest.MonkeyPatch) -> datetime:
+    """`memory.list` reads its clock at the time returned, noon of one UTC day. The key of
+    a remembered count ends in the UTC day (`query._list_counts_cache`), so a case that
+    asserts a count is remembered, or read again, takes this fixture: its lists fall on
+    one day, and it moves the day itself by setting `query.naive_utc_now` again."""
+    from datetime import datetime
+
+    from server.memory.app import query
+
+    noon = datetime(2031, 5, 1, 12)
+    monkeypatch.setattr(query, "naive_utc_now", lambda: noon)
+    return noon
 
 
 @pytest.fixture(autouse=True)

@@ -100,6 +100,7 @@ def _emit_token_refusal(
     request_id: str,
     consumer: str,
 ) -> None:
+    from server.core.request_ids import call_tag_for
     from server.observability.assistant_call import answer_run
     from server.observability.consumer import bind_current_consumer
     from server.observability.ledger import acting_party, emit_agent_event
@@ -107,6 +108,9 @@ def _emit_token_refusal(
     from server.observability.traffic_class import bind_claimed_class
     from server.transport._common import begin_call, sli_columns
 
+    # The call's tag, read before `begin_call` clears it: the statements the call ran before
+    # its refusal, such as its defaults read, carry it.
+    call_tag = call_tag_for(request_id)
     inflight.detach_request()
     begin_call()
     # An answer's refused tool call is ledgered under the answer, as its admitted ones are
@@ -130,5 +134,6 @@ def _emit_token_refusal(
         subject=str(getattr(auth, "subject", "") or "") or None,
         impersonated_by=acting_party(auth),
         server_fault=server_fault,
+        call_tag=call_tag,
         **sli_columns(op_name, "mcp"),
     )

@@ -21,6 +21,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
@@ -35,6 +36,7 @@ from server.memory.app import decision_purge, decision_versions_read
 from server.memory.app import records as record_writes
 from server.memory.app.decision import read_class
 from server.memory.app.decision_lineage import frozen_by, served
+from server.memory.app.decision_review import review_lease
 from server.memory.app.decisions import parse_record_json
 from server.memory.domain.decision_people import key_tags
 from server.memory.domain.decision_schema import SCHEMA_NAME
@@ -616,6 +618,35 @@ async def _judged_page(
     }
 
 
+@asynccontextmanager
+async def rewrite_lease(org: str, key: MemoryKey) -> AsyncIterator[None]:
+    """Hold, for the block, the review lease (`decision_review.review_lease`) of every
+    writer's row at the decision `key`'s memory key, live or deleted, taken in memory-id
+    order: the block rewrites any writer's records at the memory key and untags any
+    writer's live row there, and the decision cascade rewrites the key's records under
+    the review lease of the extractor's row, so neither it nor another person erasure
+    rewrites a record of the memory key while the block does. Two erasure-form rewrites
+    of one record that overlap delete each other's copy at its first version
+    (`record_rewrites.delete_below`). The writers are every identity that holds a row at
+    the memory key or its history in ClickHouse, and `key`'s own
+    (`purge_store.identities_at`); their rows are read from the authority by identity,
+    whoever asked for the erasure, as a write reads the heads it decides by. A purged
+    key's people clear takes the leases of the rows other writers keep there; a memory key
+    with no row takes none. Each lease is waited for as a review waits; one held past the
+    wait, or lost, raises OverloadedError."""
+    namespace, memory_key = key[0], key[4]
+    held = await purge_store.identities_at(org, namespace, [memory_key])
+    idents = sorted({(org, *key), *(i for i, h in held.items() if h.memory_id)})
+    # A decision statement on ClickHouse, the authority's heads under Postgres: a writer's
+    # row it misses is rewritten without its lease.
+    with decision_reads():
+        rows = await memory_rows_by_identity_keys(idents, sequential=True, include_tombstoned=True)
+    async with AsyncExitStack() as stack:
+        for memory_id in sorted({str(r.memory_id) for r in rows.values()}):
+            await stack.enter_async_context(review_lease(org, memory_id))
+        yield
+
+
 async def restamp_kept(
     org: str, key: MemoryKey, scrubbed: Collection[str], *, person_keys: Collection[str]
 ) -> int:
@@ -625,12 +656,13 @@ async def restamp_kept(
     those keys removed from its refs.
     The key's in-place rewrite (`records.restamp_records`) in its erasure form, which also
     deletes each record's lower versions and field rows, all of which may hold the texts
-    or the keys: one call for the scrubbed records, which deletes every conflict row naming
-    them, as a redaction of their text does, and one for the records whose keys alone go,
-    which deletes only their owner and decision maker conflict rows whose side of theirs
-    holds one of the keys, the only ones that hold what the rewrite removes: an open
-    conflict that never held the person stays. Each change carries the version read, and
-    keeps its stored status and validity. Answers the records left (moved since the
+    or the keys, but a copy of its new row at the version it was first written at, which
+    holds neither: one call for the scrubbed records, which deletes every conflict row
+    naming them, as a redaction of their text does, and one for the records whose keys
+    alone go, which deletes only their owner and decision maker conflict rows whose side
+    of theirs holds one of the keys, the only ones that hold what the rewrite removes: an
+    open conflict that never held the person stays. Each change carries the version read,
+    and keeps its stored status and validity. Answers the records left (moved since the
     read): the caller runs it again."""
     if not scrubbed and not person_keys:
         return 0

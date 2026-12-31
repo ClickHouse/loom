@@ -40,6 +40,8 @@ MR = "server.memory.store"
 DE = "server.memory.app.deep_evidence"
 
 _AS_OF = datetime(2026, 1, 1, tzinfo=UTC)
+# A caller's scope of NS that leaves out the rows carrying a removal entry it does not hold.
+_REMOVED_OUT = label_scope.LabelScope((NS,), unheld={NS: ("other#1:everyone",)}, org=ORG)
 # The decision filters a leg case binds (`decision_filter`).
 _DECISION_KINDS = ("chat", "recorded", "person")
 
@@ -573,6 +575,9 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
         scope=WHOLE_NAMESPACE,
     )
+    # a shadow's history, judged by its target's label scope
+    shadow = ident.model_copy(update={"namespace": f"{NS}~derived"})
+    await M.list_history(shadow, "k1", ch=ch, scope=WHOLE_NAMESPACE)
     await M.find_related_by_entities(ident, "k1", ch=ch, scope=WHOLE_NAMESPACE)
     # the head of each key that carries an id, and the consolidation run that names a
     # deleted id as a source at its tombstone's second
@@ -867,6 +872,23 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
             world=world,
             ch=ch,
         )
+    # the first page again under a tag filter that names a people tag, which names no key
+    # that is `high` in any version
+    people = past_time.HeadFilters(
+        served=("active", "conflicted"),
+        tag_filter=TagFilter(("kind:lesson", "decision:owner:k1"), "folded_any"),
+    )
+    await past_time.keys_at(
+        past_time.ScopeQuery(ORG, NS, "*", "*", "*", head=people),
+        record_ns,
+        scope=scope,
+        after=None,
+        limit=101,
+        since_s=1_700_000_000,
+        margin_s=60,
+        world=None,
+        ch=ch,
+    )
 
 
 async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1036,7 +1058,7 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, [NS], ["00000000-0000-0000-0000-000000000001"], scope=dup_scope, ch=ch
     )
     await M.superseded_successors(ORG, rows[:1], scope=dup_scope, ch=ch)
-    await M.live_ids_in_scope(
+    await M.read_ids_in_scope(
         ORG, [NS], ["00000000-0000-0000-0000-000000000001"], scope=dup_scope, ch=ch
     )
     await M.find_duplicate_pairs(ORG, NS, key_prefix="user_" if c["vector"] else "", ch=ch)
@@ -1087,6 +1109,11 @@ async def _expired_candidates(ch: RecordingCH, c: dict[str, Any]) -> None:
     ns = NS if c["filters"] else None
     refused = ("held",) if c["filters"] else ()
     await M.find_expired_candidates(org_filter=org, namespace_filter=ns, ch=ch, refused=refused)
+    if c["filters"]:
+        # memory.sweep_expired's caller's removal entries, beside the namespace it names
+        await M.find_expired_candidates(
+            org_filter=org, namespace_filter=ns, label=_REMOVED_OUT, ch=ch, refused=refused
+        )
 
 
 # A live head that no embedding row mirrors, so the queue reaches its keyed read of the
@@ -1162,6 +1189,11 @@ async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.copy_hashes(ORG, NS, [(AGENT, "-", "-", "k", 1), (AGENT, "-", "-", "k", 2)], ch=ch)
     # memory.search's guidance heads, then the procedure fields of its procedural heads
     await reads.guidance_heads([(ORG, NS, AGENT, "-", "-", "k")])
+    # namespace.worklist's kind states: the head of each listed row's identity
+    await reads.kind_state_heads([(ORG, NS, AGENT, "-", "-", "k")])
+    # a kept version's trust read: whether the shared row beside it is served, and the
+    # label entries of a listed row's own head
+    await reads.served_live_heads([(ORG, NS, AGENT, "-", "-", "k")])
     # a parked search page's label test: every head, whatever the request may read
     await reads.judged_heads([(ORG, NS, AGENT, "-", "-", "k")])
     await shared.guidance_heads(ORG, [(NS, "k")])
@@ -1179,20 +1211,18 @@ async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _kind_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The read of the rows at keys behind a chain and a worklist (`kind_heads`): the
-    served rows in the caller's scope, or with `held` every row that holds its value, the
-    identity `first` names leading its key; then a write's read over the whole namespace."""
+    """The read of the rows at keys behind a chain (`kind_heads`): the served rows in the
+    caller's scope, with `first` the row of the identity it names leading its key; then a
+    write's read over the whole namespace."""
     from server.memory.store import reads
 
-    held = c["held"]
     pinned = ReadFilters(scope="own_user", user_id="u1", session_id=None)
-    first = (AGENT, "-", "-") if held else None
+    first = (AGENT, "-", "-") if c["first"] else None
     await reads._kind_heads(
         ORG,
         ["k1", "k2"],
         label=label_for([NS]),
-        scope=pinned if held else WHOLE_NAMESPACE,
-        held=held,
+        scope=pinned if first else WHOLE_NAMESPACE,
         first=first,
         ch=ch,
         served=True,
@@ -1320,11 +1350,19 @@ async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await key_slices.agent_keys_through(ORG, after, (NS, AGENT, "-", "-", "k9"), ch=ch)
     await key_slices.agent_key_at(ORG, NS, AGENT, 7, ch=ch)
     # memory.reindex's read, with and without the missing-model filter, from the
-    # newest memory and below a cursor's position
+    # newest memory and below a cursor's position, under a caller's removal entries too
     for below in (None, M.ReindexPosition(1_700_000_000, AGENT, "-", "-", "k9")):
-        await M.find_memories_to_reindex(
-            ORG, NS, embedding_model="m", force=not c["filters"], limit=10, after=below, ch=ch
-        )
+        for label in (label_scope.LabelScope((NS,)), _REMOVED_OUT):
+            await M.find_memories_to_reindex(
+                ORG,
+                NS,
+                embedding_model="m",
+                force=not c["filters"],
+                limit=10,
+                label=label,
+                after=below,
+                ch=ch,
+            )
     await M.find_unentitied_keys(
         batch_size=10,
         org_filter=org,
@@ -1821,19 +1859,23 @@ async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
         limit=5,
         ch=ch,
     )
-    await event_refs.code_namespaces_of(ORG, NS, ch=ch)
+    await event_refs.code_namespaces_of(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
     repos = ["code-a", "repo:0123456789"]
     await event_refs.has_cued_refs(ORG, NS, repos, scope=WHOLE_NAMESPACE, ch=ch)
     memory = (NS, AGENT, "u1", "s1", "k", _REF_MID)
     await code_links.heads_by_identity(ORG, [memory], scope=WHOLE_NAMESPACE, ch=ch)
-    # the heads behind a hit's code state, read by the identity
+    # the links of a hit's memory, by the ids served at its identity, and the heads behind
+    # its code state, read by the identity
+    await code_links.live_links(ORG, [memory[:5]], ch=ch)
     await code_links.served_heads(ORG, [memory[:5]], scope=WHOLE_NAMESPACE, ch=ch)
     if c["scoped"]:
         # a session-start slot narrowed to one session: its refs, its gap check, its heads,
-        # and the heads behind the code state of its listing's rows
+        # and the heads behind the code state of its listing's rows; memory.health's
+        # repositories under that scope
         own = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
         await event_refs.cued_in_namespace(ORG, NS, scope=own, cns="code-a", limit=5, ch=ch)
         await event_refs.has_cued_refs(ORG, NS, repos, scope=own, ch=ch)
+        await event_refs.code_namespaces_of(ORG, NS, scope=own, ch=ch)
         await code_links.heads_by_identity(ORG, [memory], scope=own, ch=ch)
         await code_links.served_heads(ORG, [memory[:5]], scope=own, ch=ch)
     await event_refs.ref_repos(ch=ch)
@@ -2176,7 +2218,7 @@ def cases() -> list[Case]:
             _consolidation_candidates,
             {},
         ),
-        Case("memory_repo.kind_heads", MR, _kind_heads, {"held": (False, True)}),
+        Case("memory_repo.kind_heads", MR, _kind_heads, {"first": (False, True)}),
         Case(
             "memory_repo.live_revisions",
             MR,

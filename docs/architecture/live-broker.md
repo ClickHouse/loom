@@ -710,33 +710,48 @@ server's failure in the request's ledger row (the deployment's event views), and
 a search's `current` prior whose replacers could not be read, in a page rendered as
 private work.
 
+The checks of a page's reads keep their marks too: the reader's check of the namespace of
+each decision a page's marks name or a get's Rests on list lists
+(`decision_targets.reader_view`, `reader_states`), a profile render's read of the
+collection limits that clamp it (`profile._refused_sets`), and a read by id's check of a
+collection against the soft-deleted namespaces (`id_namespace._live_holders`, in
+`decision_mirror.collection_of_id`). So `knowledge.list`, `knowledge.synthesize`,
+`knowledge.inspect`, a parked page, a search's page, `memory.stack` and `context.pack`
+under a plan that binds a mirror, and a read by id of a per-item decision, count such a
+read as the server's failure too. A
+check whose answer is whole without its namespace marks nothing of its own and keeps
+nothing: the guidance's check of a cited document's namespace (`use_guidance`) and the
+namespace hint's (`decision_mark_reads.reads_namespace`) count a grant they could not read
+as none. The gate's label step still marks such a check, like any gate check
+(`authz.row_reach`), when the caller's reach of a namespace the label names could not be
+read (`namespace_labels.filter_reach`); under private work that mark reaches the request
+only where the check keeps it, as source access's plan preparation does, or where the check
+runs in a request's answer block (`fail_closed.private_answer`, below).
+
 A request whose read plan binds a mirror runs its answer as private work through one
-block, `fail_closed.private_answer`, which keeps the marks of the checks inside it, as the
-same checks mark a request that reads no mirror. So a listing's, a search's, a
-synthesis's or a parked page's marks read whose check of a decision's namespace could not
-read the caller's grant (`decision_targets.reader_view`, `reader_states`), and a
-`context.pack`, `memory.stack` or `search.query` section whose check could not verify, such
-as the profile's read of the items of the label sets a collection limit clamps
-(`profile._refused_sets`), count as the server's failure. A connected source's add, check
-and update, a read by id through a per-item decision's collection
-(`decision_mirror.collection_of_id`) and the read of that decision's row or key behind it
-(`memory.get_by_id`, a point read in the past, a review), a consolidation's reads of
-mirrored copies (`consolidate._mirror_reads`), a decision evidence check's read of a
-mirrored copy's turns and an assigned source's switch preview over its mirror run in the
-same block, so a label condition among them that rests on a grant that could not be read
-(`namespace_labels._scope`) marks the request too. The MCP source worker's
-setup, approval and authorization handlers keep the mark of their caller check
-(`mcp_worker_approval._require_caller`): a caller whose grant could not be read is refused
-as the server's failure. The owner and administrator checks of `knowledge.source.list` and
-`knowledge.source.inspect` and the source check of a guidance row's change marker note no
-mark (`authz.row_in_scope` with `hides_answer` False): what they decide is shown beside the
-answer, not what the caller asked for. Inside the block, a read over rows the caller is not
-served keeps its mark to itself only when it hears its checks apart
-(`fail_closed.noting_unverified` with `apart`): private work nested in the block does not
-hold a mark back. Ending what a deleted document left at an address a write takes
-(`document_effects.end_left_behind`) notes nothing: its check of a decision's namespace
-passes `hides_answer` False (`decision_mark_reads.reads_namespace`), and no such block
-encloses it.
+block, `fail_closed.private_answer`, which keeps the marks of every check inside it, as
+the same checks mark a request that reads no mirror: one that does not keep its own, such
+as a label condition that rests on a grant that could not be read
+(`namespace_labels._scope`), counts as the server's failure too. `knowledge.list`,
+`knowledge.search` and its pages, `knowledge.synthesize`, `knowledge.inspect`, parked
+pages, and the sections of `context.pack`, `memory.stack` and `search.query` run in it. So
+do a connected source's add, check and update, a read by id through a per-item decision's
+collection (`decision_mirror.collection_of_id`) and the read of that decision's row or key
+behind it (`memory.get_by_id`, a point read in the past, a review), a consolidation's
+reads of mirrored copies (`consolidate._mirror_reads`), a decision evidence check's read
+of a mirrored copy's turns and an assigned source's switch preview over its mirror. The
+MCP source worker's setup, approval and authorization handlers keep the mark of their
+caller check (`mcp_worker_approval._require_caller`): a caller whose grant could not be
+read is refused as the server's failure. The owner and administrator checks of
+`knowledge.source.list` and `knowledge.source.inspect` and the source check of a guidance
+row's change marker note no mark of their own (`authz.row_in_scope` with `hides_answer`
+False): what they decide is shown beside the answer, not what the caller asked for. Inside
+the block, a read over rows the caller is not served keeps its mark to itself only when it
+hears its checks apart (`fail_closed.noting_unverified` with `apart`): private work nested
+in the block does not hold a mark back. Ending what a deleted document left at an address
+a write takes (`document_effects.end_left_behind`) notes nothing: its check of a
+decision's namespace passes `hides_answer` False (`decision_mark_reads.reads_namespace`),
+and no such block encloses it.
 
 A leg run under private work records no metric, opens no span, sends no `traceparent`, and
 its failure and breaker log lines are dropped. Its `live.leg` audit row is its only

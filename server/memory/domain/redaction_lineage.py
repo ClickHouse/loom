@@ -120,14 +120,17 @@ def records_of_versions(
     paired with a record, and a record whose text no live version of `history` holds is
     paired with none: a previous build wrote it beside a version stored apart, so a
     redaction of the versions here keeps it. A record an erasure scrubbed states its texts
-    no more and is paired by its stamp. One redacted now under the other name names its
-    text in `apart_texts`, and a record that states it and no text of `history` goes with
-    it. With `stated_only` a record goes only when it also states a redacted version's
-    text: a person erasure judged each record by its own texts. The ids come back in the
-    order of `records`, each once."""
+    no more and is paired by its stamp, the stamp it was first written at, which the
+    erasure's rewrite keeps; it goes only with a call that redacts its version, and a
+    removal an earlier redaction left pending for it waits for such a call. One redacted
+    now under the other name names its text in `apart_texts`, and a record that states it
+    and no text of `history` goes with it. With `stated_only` a record goes only when it
+    also states a redacted version's text: a person erasure judged each record by its own
+    texts. The ids come back in the order of `records`, each once."""
     seen: dict[int, str] = {}
     gone: dict[int, bool] = {}
-    scrubbed = set(redacted)
+    now = set(redacted)
+    scrubbed = set(now)
     for v in history:
         seen.setdefault(v.version, v.content_sha256)
         gone.setdefault(v.version, v.tombstoned)
@@ -150,10 +153,13 @@ def records_of_versions(
         if stated & apart and not stated & texts:
             goes = True
         else:
-            # An erasure emptied a scrubbed record's texts: it is paired by its stamp alone.
-            texts_of = set() if _scrubbed(r.record_json) else stated
-            written = _written_with(marks, seen, r.first_version, texts_of)
-            goes = bool(written) and all(v in scrubbed and v not in run for v in written)
+            # An erasure emptied a scrubbed record's texts and kept it: it is paired by its
+            # stamp alone, and with no version an earlier redaction scrubbed, the erasure's
+            # own among them.
+            kept = _scrubbed(r.record_json)
+            written = _written_with(marks, seen, r.first_version, set() if kept else stated)
+            named = now if kept else scrubbed
+            goes = bool(written) and all(v in named and v not in run for v in written)
         if goes and r.record_id not in out:
             out.append(r.record_id)
     return out

@@ -134,6 +134,7 @@ CREATE TABLE IF NOT EXISTS loom.agent_events
     `tool_call_id` String DEFAULT '',
     `operation` LowCardinality(String),
     `request_id` String,
+    `call_tag` UUID,
     `trace_id` String DEFAULT '',
     `latency_ms` UInt32,
     `input_tokens` UInt32 DEFAULT 0,
@@ -205,6 +206,7 @@ CREATE TABLE IF NOT EXISTS loom.agent_events_private
     `tool_call_id` String DEFAULT '',
     `operation` LowCardinality(String),
     `request_id` String,
+    `call_tag` UUID,
     `trace_id` String DEFAULT '',
     `latency_ms` UInt32,
     `input_tokens` UInt32 DEFAULT 0,
@@ -2261,6 +2263,7 @@ CREATE TABLE IF NOT EXISTS loom.content_batch_logs
 (
     `org_id` UInt64,
     `ns_id` UInt64,
+    `org` LowCardinality(String) DEFAULT '',
     `writer_bucket` UInt16,
     `head_version` UInt64,
     `kind` Enum8('batch' = 1, 'closing' = 2),
@@ -3225,6 +3228,8 @@ CREATE TABLE IF NOT EXISTS loom.document_drafts
     `version` UInt64,
     `author_kind` LowCardinality(String) DEFAULT '',
     `evidence_class` LowCardinality(String) DEFAULT '',
+    `unserved_version` UInt64 DEFAULT 0,
+    `beside_version` UInt64 DEFAULT 0,
     INDEX idx_doc_drafts_actor actor TYPE bloom_filter GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)
@@ -9159,6 +9164,21 @@ CREATE TABLE IF NOT EXISTS loom.sso_links
             org,
             namespace,
             email
+    ),
+    PROJECTION by_org
+    (
+        SELECT
+            org,
+            namespace,
+            email,
+            linked,
+            version,
+            hosted_domain,
+            issuer
+        ORDER BY
+            org,
+            namespace,
+            email
     )
 )
 ENGINE = ReplacingMergeTree(version)
@@ -9563,7 +9583,8 @@ CREATE TABLE IF NOT EXISTS loom.worker_status
     `resume_cursor` String DEFAULT '',
     `partial_failures` UInt32 DEFAULT 0,
     `detail` String DEFAULT '',
-    `version` UInt64
+    `version` UInt64,
+    `next_wait_s` Float32 DEFAULT if((status = 'cancelled') AND (trigger != 'rerun'), 0, interval_s)
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (worker, instance_label, pass_started)
@@ -10115,7 +10136,7 @@ SELECT
     status,
     confidence,
     pinned,
-    tags,
+    if(sensitivity = 'high', arrayFilter(t -> (NOT (startsWith(lowerUTF8(t), 'decision:owner:') OR startsWith(lowerUTF8(t), 'decision:maker:'))), tags), tags) AS tags,
     sensitivity,
     source_class,
     actor,
@@ -10220,7 +10241,7 @@ SELECT
     status,
     confidence,
     pinned,
-    tags,
+    if(ever_high, arrayFilter(t -> (NOT (startsWith(lowerUTF8(t), 'decision:owner:') OR startsWith(lowerUTF8(t), 'decision:maker:'))), tags), tags) AS tags,
     sensitivity,
     source_class,
     actor,

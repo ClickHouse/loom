@@ -358,8 +358,13 @@ restore names that volume.
 With `--apply` it:
 
 1. refuses a server without the named collection or backup disk `backup_destination`
-   names, and a database that already holds a table; a server without the database passes,
-   and the migrate creates it;
+   names, a database that already holds a table, and a server where a materialized view of
+   another database names a table of this one, such as a view left in the renamed copy: the
+   refusal lists the `DROP TABLE` of each. A view that uses the database's name as an alias
+   of its own, where `IN (loom.x)` may be a column or a table, is listed to be checked, with
+   no drop. The views of the database
+   `LOOM_CH_TELEMETRY_DATABASE` names are the deployment's own and stay. A server without
+   the database passes, and the migrate creates it;
 2. runs `loom migrate --target <head>`;
 3. refuses while a worker reported a recent pass or `loom.instances` holds a live
    heartbeat;
@@ -1142,7 +1147,11 @@ says; then:
    the owed thread purges of a governance pass, that would close a removal record, drop a
    stale-copy entry, or settle an owed purge with nothing purged, at its address (the
    namespace's release or the source's pass fails with the same 409 and runs again after the
-   reconcile); the reconcile publishes it again.
+   reconcile); the reconcile publishes it again. `knowledge.bulk_delete` from a caller who
+   is not served that head, at an address where the caller is served no live document,
+   answers instead, as it does at that address without the head, but neither answers nor
+   retires a chunk there, which stays for whoever is served the head
+   ([labels](../architecture/labels.md#one-current-version-per-key)).
    After a Postgres restore, the reconcile deletes the head of each document whose privacy
    removal record reads `purged`, with the deliveries and published copies of its address
    and its source's content key, and takes a live one from the org's document count; the
@@ -1308,7 +1317,10 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   the user's name on other writers' documents (`document_people.scrub`) whatever that
   checkpoint lists, and rewrites only a name set up to the second the erasure completed
   in, in Postgres's heads and owed rows and on ClickHouse's versions: a name set after
-  that second is a write the erasure did not cover. A replay keeps the documents a legal
+  that second is a write the erasure did not cover. It runs a user erasure's
+  `llm_response_cache.delete` whatever that checkpoint lists too: the step deletes
+  cached model responses alone, which the next call stores again, so run again it
+  deletes nothing a user wrote. A replay keeps the documents a legal
   hold covers, as every run of the erasure does: it reads the holds from ClickHouse
   `loom.legal_holds`, which the legal holds step below has brought up to date,
   and after a ClickHouse restore it writes the erasure's `waiting` rows of
@@ -2060,11 +2072,15 @@ revocations are in force first, each in journal order:
   a new request after a ClickHouse restore. Without the Postgres authority a speaker
   erasure finds the decisions that quote the person again from the preview record its saga
   erases by, since the restore took back the items its saga recorded, and its residue
-  census follows, as does every erasure's, counted as the erasure's own census counts it
-  and bounded at the second the erasure was recorded in: what the person wrote after
-  asking is theirs. Under the Postgres authority one store was restored, and a census
-  would count the person's later writes in the other. The evidence records (a checkpoint,
-  a pack's manifest, a receipt, a restore) change nothing and are never made again;
+  census follows, as does every erasure's, counted as the erasure's own census counts it:
+  the counts that census bounds in time stop at the second the erasure was recorded in
+  ([the residue census](../features/memory/retention-and-erasure.md#the-residue-census)),
+  and every other table is counted for whatever the scope holds. An erasure the restored
+  ledger shows completed before the restore point, its census included, is not counted:
+  its deletes are in the restored store, and what its scope stored after it is not the
+  erasure's. Under the Postgres authority one store was restored, and a census would count
+  the person's later writes in the other. The evidence records (a checkpoint, a pack's
+  manifest, a receipt, a restore) change nothing and are never made again;
 - `memory.redact` redacts the version again, and `memory.clear` tombstones the scope's rows
   whose version was stamped by the time the clear recorded, to the microsecond, so a row
   written later in the same second stays; it weighs each lock at that second: a row a lock

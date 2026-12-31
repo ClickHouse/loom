@@ -1,9 +1,13 @@
 """Where FINAL stays and where it does not, as a census.
 
-No read of `memory_evidence` or `memory_belief_sources` uses FINAL: the key
-is minted per insert, and the query-time merge would drag the wide `content`
-column through for nothing (20.28 vs 2.71 MiB on the same granules). This
-census pins that, so a new reader that says FINAL on either table fails here.
+No read of `memory_evidence` or `memory_belief_sources` uses FINAL. The
+evidence key is minted per insert, and the query-time merge would drag the wide
+`content` column through for nothing (20.28 vs 2.71 MiB on the same granules).
+A link read picks each link's latest row itself (`latest_links_sql`): for the
+source passages and the evidence support count, FINAL read 43% more rows over
+keys whose links are spread across parts, and the same rows on a key 10,000
+memories link. This census pins that, so a new reader that says
+FINAL on either table fails here.
 
 The link tables whose rows are all key columns keep FINAL where it was
 measured cheaper in wall than the GROUP BY that replaces it — facts.list's
@@ -79,9 +83,10 @@ def test_evidence_readers_decide_the_row_by_version_not_by_merge() -> None:
             ch=ch,
         )
     )
-    assert len(ch.query_all_calls) == 2
-    for sql, _ in ch.query_all_calls:
-        assert "FINAL" not in sql and "LIMIT 1 BY" in sql and "tombstoned_at IS NULL" in sql
+    [(links_sql, _), (evidence_sql, _)] = ch.query_all_calls
+    for sql in (links_sql, evidence_sql):
+        assert "FINAL" not in sql and "LIMIT 1 BY" in sql
+    assert "NOT tombstoned" in links_sql and "tombstoned_at IS NULL" in evidence_sql
 
 
 def test_link_table_reads_keep_final_and_alias_aggregates_to_new_names() -> None:

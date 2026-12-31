@@ -375,6 +375,9 @@ async def _bulk_identity_dupes(
             label = label_scope.without_requested(
                 await label_scope.scope(input.org, [input.namespace])
             )
+            # The reads below judge rows after reading them, the authority's check of the
+            # keepers found too (`_keepers_on_the_authority`): the scope decides first.
+            await request_work.withhold_store_parts_under(input.org, label)
             # The hash filter only narrows the keys: each key's newest version is
             # compared, so a superseded version not yet merged away is never a keeper.
             # The namespace names prune both reads; the label condition judges that
@@ -463,8 +466,7 @@ async def _keepers_on_the_authority(
     on the authority still has one of `statuses`, is not past its end, holds those bytes and
     is one the caller's label scope (`label`) admits: an entry is never dropped as a copy of
     a value rewritten, deleted or ended since, which ClickHouse may not hold yet, nor of a
-    row the caller cannot read. The heads are read whatever `label` admits, so it decides
-    the request's store figures first (`request_work.withhold_store_parts_under`)."""
+    row the caller cannot read."""
     keys = [
         (
             input.org,
@@ -476,7 +478,6 @@ async def _keepers_on_the_authority(
         )
         for r in rows
     ]
-    await request_work.withhold_store_parts_under(input.org, label)
     heads = await pg_memory.heads_by_keys(keys)
     return [
         # The authority's id, type and tags.
@@ -2606,10 +2607,12 @@ async def _audit_bulk_write(
     operation: str = "memory.bulk_set",
 ) -> None:
     """One hash-chained audit row per bulk write: keys, ids and content hashes ('' for
-    a `high` row; never text — set_from_messages carries raw conversation), the writer,
-    the verdict counts, the label fields of the stored entries a labelled write computed a
-    label for (`_entry_labels`) and the label of each stored row it names that is labelled
-    (`audit_label.subject_field`). Best-effort; never fails the write."""
+    a `high` row; never text — set_from_messages carries raw conversation) of the first
+    `labels.AUDITED_ENTRIES` stored rows, the writer, the verdict counts, the label fields
+    of those rows' entries a labelled write computed a label for (`_entry_labels`) and the
+    label of each stored row it counts that is labelled (`audit_label.subject_field`), so
+    the row is served only to a reader of every row its `count` counts. Best-effort; never
+    fails the write."""
     from server.observability import audit as _audit
 
     if not memory_rows and not plan.merged and not plan.rejected_pinned:
@@ -2636,8 +2639,8 @@ async def _audit_bulk_write(
                 "conflicted": len(plan.conflicted),
                 "unchecked": plan.unchecked,
                 **_entry_labels(input, named),
-                # The stored rows' labels, of the rows the subject names.
-                **audit_label.subject_field(*named),
+                # The labels of every stored row `count` counts, named or not.
+                **audit_label.subject_field(*memory_rows),
             },
         )
     except Exception as e:  # noqa: BLE001 — the write stands; logged

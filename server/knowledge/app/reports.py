@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 
 from server.assistant.domain.feedback import CitedItem, answer_problem
 from server.auth import machines
+from server.auth.fail_closed import noting_unverified_private
 from server.core import ch, label_scope, pg
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
@@ -377,56 +378,49 @@ def _report_id(row: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(basis).encode()).hexdigest()[:32]
 
 
-async def _readable_reports(
-    org: str, namespace: str, ids: list[str], person: str | None, *, admin: bool | None = None
-) -> set[str]:
-    """The ids in `ids` of reports the caller reads as `get` decides it: their own, or any
-    that exists for a maintainer. `person` None matches no reporter; `admin` None asks."""
-    rows = await reports_store.latest_many(org, namespace, ids)
-    found = {r["report_id"] for r in rows if person is not None and _is_reporter(r, person)}
-    # The admin check reads grants: it is asked only where the answer depends on it.
-    if len(found) < len(rows) and (
-        admin if admin is not None else await record_writes.maintainer(org, namespace)
-    ):
-        found = {r["report_id"] for r in rows}
-    return found
-
-
 async def readable_by_caller(org: str, pairs: set[tuple[str, str]]) -> set[tuple[str, str]]:
     """The `(namespace, report id)` pairs of `pairs` that `get` would answer this caller,
     for a record that names reports of several namespaces: one statement for all of
     them. A person the directory cannot resolve matches no reporter, so only a maintainer
-    of the report's namespace is served; a report that does not exist is in no answer."""
+    of the report's namespace is served; a report that does not exist is in no answer.
+    The caller's role in each namespace is decided before the read, as `get` decides it
+    (`report_for_reader`), and unless they administer every one the read is private work,
+    where a check of the label scope it takes that cannot be verified still marks the
+    answer the server's (`fail_closed.noting_unverified_private`)."""
     person: str | None
     try:
         person = await record_writes.person(org)
     except (AuthInsufficientError, BackendUnavailableError):
         person = None
-    reporters = await reports_store.reporters(org, sorted(pairs))
-    found = {
+    names = sorted({namespace for namespace, _ in pairs})
+    administered = {n for n in names if await record_writes.maintainer(org, n)}
+    reporters = await noting_unverified_private(
+        reports_store.reporters(org, sorted(pairs)),
+        ch.uncounted_in_request(len(administered) < len(names)),
+    )
+    return {
         pair
         for pair, reporter in reporters.items()
-        if person is not None and _is_reporter({"reporter": reporter}, person)
+        if pair[0] in administered
+        or (person is not None and _is_reporter({"reporter": reporter}, person))
     }
-    # The admin check reads grants: it is asked only where the answer depends on it.
-    for namespace in sorted({namespace for namespace, _ in reporters.keys() - found}):
-        if await record_writes.maintainer(org, namespace):
-            found |= {pair for pair in reporters if pair[0] == namespace}
-    return found
 
 
 async def _linked(
     org: str, namespace: str, own: str, linked: list[str], adding: list[str], person: str
 ) -> list[str]:
     """`linked` followed by the ids in `adding` it lacks, each a report the caller reads
-    (`_readable_reports`); a missing and an unreadable one get the same refusal. A link
-    already held stays even if its report was erased."""
+    (`report_refs.readable_reports`); a missing and an unreadable one get the same
+    refusal. A link already held stays even if its report was erased."""
     new = [i for i in dict.fromkeys(adding) if i and i not in linked]
     if own in new:
         raise ValidationError("a report cannot be related to itself")
     if len(linked) + len(new) > rules.MAX_RELATED:
         raise ValidationError(f"at most {rules.MAX_RELATED} related reports")
-    found = await _readable_reports(org, namespace, new, person)
+    if not new:
+        return list(linked)
+    admin = await record_writes.maintainer(org, namespace)
+    found = await report_refs.readable_reports(org, namespace, new, admin=admin, person=person)
     missing = [i for i in new if i not in found]
     if missing:
         raise ValidationError(f"related report {missing[0][:64]!r} was not found")
@@ -490,8 +484,9 @@ async def write_version(
     *,
     read: Mapping[str, Any] | None,
     actor: str = "",
-) -> None:
-    """Write a report version stamped with its writer. `people`: everyone the version
+) -> dict[str, Any]:
+    """Write a report version stamped with its writer and answer it as written: `row`
+    with the stamp, which `row` itself does not take. `people`: everyone the version
     names (`people_named`) and its writer; `read`: the head the version was built from,
     None for a report's first version. `actor` stamps a server process in place of the
     token's principal, with `source_class` `derived`, for a version the server files on
@@ -515,7 +510,7 @@ async def write_version(
             lease=rules.writer_lease_name(row["org"]),
             insert=reports_store.insert_version,
         )
-        return
+        return stamped
     pg_reports.refuse_unstorable(stamped)
     org, namespace, report_id = row["org"], row["namespace"], row["report_id"]
     if (
@@ -541,6 +536,7 @@ async def write_version(
     )
     if not wrote:
         raise HeadMoved
+    return stamped
 
 
 def blank_version(org: str, namespace: str, reporter: str) -> dict[str, Any]:
@@ -940,14 +936,14 @@ async def _file_answer_draft(
 class ReportRead(NamedTuple):
     """One report as its reader reads it now: the stored `row`, the caller's `person`
     (None when the directory could not resolve it), whether the caller filed it (`mine`),
-    whether the caller administers the namespace (`admin`; None when it was not asked),
-    the `target` as the caller reads it (None when unreadable or gone) and whether the
-    caller may read the target's address (`known`)."""
+    whether the caller administers the namespace (`admin`), the `target` as the caller
+    reads it (None when unreadable or gone) and whether the caller may read the target's
+    address (`known`)."""
 
     row: dict[str, Any]
     person: str | None
     mine: bool
-    admin: bool | None
+    admin: bool
     target: _Target | None
     known: bool
 
@@ -955,24 +951,26 @@ class ReportRead(NamedTuple):
 async def report_for_reader(org: str, namespace: str, report_id: str) -> ReportRead | None:
     """The report for its reporter or a maintainer, None when it does not exist or the
     caller is neither: the one rule every read addressed by a report's id answers under.
-    A mirrored copy's proof is kept for the response."""
-    # Resolved before the read, so a refusal never says whether the report exists.
+    A mirrored copy's proof is kept for the response.
+
+    Who the caller is and whether they administer the namespace are decided before the
+    read, whatever it finds. For a caller who is no maintainer the read is private work
+    (`report_refs.served_report`): only its row says whether the report is theirs, and its
+    rows and bytes would tell another person's report from none in `Server-Timing` and
+    the ledger row. A maintainer, who reads every report, keeps it counted."""
+    admin = await record_writes.maintainer(org, namespace)
     person: str | None
     try:
         person = await record_writes.person(org)
     except (AuthInsufficientError, BackendUnavailableError):
         # A maintainer reads any report, so only the reporter match is lost.
-        if not await record_writes.maintainer(org, namespace):
+        if not admin:
             raise
         person = None
-    row = await report_refs.served_report(org, namespace, report_id)
+    row = await report_refs.served_report(org, namespace, report_id, admin=admin)
     if row is None:
         return None
     mine = person is not None and _is_reporter(row, person)
-    # The admin check reads grants: it is asked only where the answer depends on it.
-    admin: bool | None = None
-    if not mine or _cites_gaps(row["evidence"]):
-        admin = await record_writes.maintainer(org, namespace)
     if not mine and not admin:
         return None
     target = await _target_now(row, publish=True)
@@ -1058,19 +1056,16 @@ async def handle_knowledge_reports_get(
     quotable = readable and not (row["target_copy"] and changed)
     # Each reference and related report is served only while this caller reads it.
     cited = set(
-        await report_refs.readable(row, _cited(row["evidence"], row["run_id"]), admin=bool(admin))
+        await report_refs.readable(row, _cited(row["evidence"], row["run_id"]), admin=admin)
     )
-    related = await _readable_reports(
-        input.org, input.namespace, list(row["related"]), person, admin=admin
+    related = await report_refs.readable_reports(
+        input.org, input.namespace, list(row["related"]), admin=admin, person=person
     )
     requester_email, cited_document = "", ""
-    if row["kind"] == "remove":
+    if row["kind"] == "remove" and admin:
         from server.knowledge.app import removal_requests  # in-body: it imports this module
 
-        if admin is None:
-            admin = await record_writes.maintainer(input.org, input.namespace)
-        if admin:
-            requester_email, cited_document = await removal_requests.admin_fields(row)
+        requester_email, cited_document = await removal_requests.admin_fields(row)
     # A decision's item is the document it cites, which only the namespace's admins read.
     document = _removal_document(row, known) or cited_document
     [removal_item] = await _removal_items(input.org, input.namespace, [(row, document)])
@@ -1205,10 +1200,10 @@ async def handle_knowledge_reports_update(
 
 
 async def updated_report(input: KnowledgeReportsUpdateInput) -> dict[str, Any]:
-    """The report version `knowledge.reports.update` stored for `input`, every column of
-    it, for a caller in process that needs one the op does not answer: an accepted
-    correction plan keeps the revision its resolve put the report on
-    (`corrections_apply._resolve`)."""
+    """The report version `knowledge.reports.update` stored for `input`, as its write
+    stamped it (`write_version`), for a caller in process that needs a column the op
+    does not answer: an accepted correction plan keeps the revision its resolve put the
+    report on (`corrections_apply._resolve`)."""
     await record_writes.require_rollout(every_replica_stores_reports, "knowledge reports")
     started_s = int(time.time())
     if input.action is None and not input.related:
@@ -1263,13 +1258,13 @@ async def updated_report(input: KnowledgeReportsUpdateInput) -> dict[str, Any]:
             next_row["version"] = int(row["version"]) + 1
             next_row["updated_at"] = naive_utc_now()
             people = {*people_named(row), maintainer}
-            await write_version(next_row, maintainer, started_s, people, read=row)
-        return row, next_row
+            stored = await write_version(next_row, maintainer, started_s, people, read=row)
+        return row, stored
 
-    row, next_row = await rereading(change, refuse_busy)
-    if ra is not None and next_row["state"] == "taken":
-        next_row = await _settled(input.org, input.namespace, row["report_id"], ra) or next_row
-    return next_row
+    row, stored = await rereading(change, refuse_busy)
+    if ra is not None and stored["state"] == "taken":
+        stored = await _settled(input.org, input.namespace, row["report_id"], ra) or stored
+    return stored
 
 
 async def _settled(
@@ -1341,8 +1336,11 @@ async def _built_version(
 
 
 async def _own_report(input: KnowledgeReportsEvidenceInput, person: str) -> dict[str, Any]:
-    """The caller's own report, else not found whether it is missing or another's."""
-    row = await reports_store.latest(input.org, input.namespace, input.report_id)
+    """The caller's own report, else not found whether it is missing or another's. The
+    read is private work (`ch.uncounted_in_request`): only its row says whether the report
+    is the caller's, and its rows and bytes would tell another person's report from none."""
+    with ch.uncounted_in_request():
+        row = await reports_store.latest(input.org, input.namespace, input.report_id)
     if row is None or not _is_reporter(row, person):
         raise NotFoundError(f"report {input.report_id!r} was not found")
     return row

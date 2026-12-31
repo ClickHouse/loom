@@ -60,6 +60,7 @@ from server.knowledge.app import (
     decision_gate,
     frontmatter_reads,
     link_effects,
+    link_targets,
     mark_refs,
 )
 from server.knowledge.app.document_rules import (
@@ -1117,9 +1118,10 @@ def _auto_found(inp: PlanInput, heads: Mapping[str, _Head]) -> bool:
 
 
 async def _replaced(row: DocumentRow) -> bool:
-    """Whether a live document replaces `row`'s: then the write opens no part."""
+    """Whether a live document replaces `row`'s by an edge that counts for the writer
+    (`link_targets.replaced`): then the write opens no part."""
     with sequential_reads():
-        found = await document_links.replaced(row.org, [(row.namespace, row.source_uri)])
+        found = await link_targets.replaced(row.org, [(row.namespace, row.source_uri)], judged=True)
     return bool(found)
 
 

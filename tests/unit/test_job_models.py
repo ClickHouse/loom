@@ -191,6 +191,7 @@ def test_a_model_that_answers_calls_says_what_its_callers_get_without_its_key() 
         ),
         "memory_ask_synth_model_cheap": "The strong tier answers instead.",
         "memory_ask_mid_model": "The strong tier answers instead.",
+        "memory_extract_model": "No memories are extracted from messages.",
         "code_ask_llm_model": "code.ask returns the sources it found and writes no answer.",
         # Named with the outbound screen off too: content.screen runs it either way.
         "outbound_screen_classifier_model": (

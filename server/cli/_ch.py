@@ -41,6 +41,10 @@ if TYPE_CHECKING:
     from server.knowledge.app.threads_boot import Copied
 
 
+# The leases this module takes (the fault gate's census reads it): none.
+LEASE_KINDS: tuple[str, ...] = ()
+
+
 class OrgNotHeld(SystemExit):
     """A command declared an org this cell does not hold, or the cell cannot tell: it
     exits with the message, as an operator error does, not with a traceback."""

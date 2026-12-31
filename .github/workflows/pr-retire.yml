@@ -16,6 +16,7 @@ concurrency:
 
 jobs:
   retire:
+    name: Reject unexpected retirement events
     # The workflow takes its slot before GitHub skips this job. It needs no runner.
     if: github.event.action != 'closed'
     runs-on: ubuntu-latest

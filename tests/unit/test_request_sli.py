@@ -1661,6 +1661,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # An erasure's status is served either way; this picks whether its legal hold
         # fields are shown.
         ("server/erasure/app/hold_waits.py", "admin_namespaces", never),
+        # An erasure's receipt is served either way; this picks whether an org admin is
+        # told its counts of the erased namespaces' own rows, and `counts_withheld` says
+        # whether they are.
+        ("server/erasure/app/count_state.py", "_reads_each", never),
         # A hit, a source's card or a namespace's settings are served either way; this
         # picks which of an archive's replacements are named.
         ("server/identity/app/namespace_lifecycle.py", "reaches", never),
@@ -1927,14 +1931,16 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # An answer served either way; the gate picks an optional part of it: a listed
         # namespace's review counts, a skill's publishing hint, its approval flags, the
         # original of a fork, its evidence (`evidence_withheld` counts what is left out), a
-        # usage report's fork codes (an unread original counted), a suite case's origins, a
-        # memory lineage's candidate and whether a proposal's learning source is available.
+        # usage report's fork codes (an unread original counted) and the positions of its
+        # changed evidence (every changed entry counted), a suite case's origins, a memory
+        # lineage's candidate and whether a proposal's learning source is available.
         ("server/identity/app/namespace_membership.py", "_say_review_counts", never),
         ("server/identity/app/skill_publishers.py", "publishing_of", never),
         ("server/identity/app/skills.py", "_team_get", never),
         ("server/identity/app/skills.py", "_lineage_fields", never),
         ("server/identity/app/skills.py", "_evidence_fields", never),
         ("server/identity/app/skill_usage.py", "_fork_codes", never),
+        ("server/identity/app/skill_usage.py", "_evidence_checks", never),
         ("server/knowledge/app/suites.py", "_served_origins", never),
         ("server/memory/app/dedup.py", "_lineage_from_memory_tags", never),
         ("server/memory/app/dedup.py", "handle_memory_lineage", never),

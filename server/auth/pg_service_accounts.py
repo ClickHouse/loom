@@ -245,18 +245,20 @@ async def agent_signup_tokens(org: str, namespace: str, client: str, prefix: str
 _MADE_BY = "(created_by = ANY($1::text[]) OR lineage && $1::text[])"
 
 
-async def made_by(subjects: list[str]) -> list[dict[str, Any]]:
-    """A revocation pass with no org: the unexpired tokens any of `subjects` made, directly
-    or below a token of theirs, revoked ones too."""
+async def made_by(subjects: list[str], *, org: str = "") -> list[dict[str, Any]]:
+    """A revocation pass: the unexpired tokens of `org` ('' for every org's) any of
+    `subjects` made, directly or below a token of theirs, revoked ones too."""
     await mode_steps.ready(STEP)
     held = pg.storable(subjects)
-    if not held:
+    if not held or pg.unstorable(org):
         return []
+    in_org = " AND org = $2" if org else ""
     rows = await pg.fetch(
         "SELECT org, name, sa_subject, created_by, created_at, lineage, "
         f"revoked_at IS NULL AS live FROM loom.service_accounts WHERE {_MADE_BY} "
-        f"AND {_UNEXPIRED}",
+        f"AND {_UNEXPIRED}{in_org}",
         held,
+        *([org] if org else []),
     )
     return [_naive(r) for r in rows]
 

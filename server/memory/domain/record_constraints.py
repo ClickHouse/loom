@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import functools
 import json
+import sys
 from typing import Any
 
 from server.core.caller_regex import PatternTooLargeError, compile_caller_regex
@@ -36,9 +37,15 @@ DECLARED_PATTERN_MAX_MEM = 1 << 20
 
 def quoted_value(value: Any) -> str:
     """A value of a record write as a refusal quotes it: as `repr` writes it, cut as an
-    error's text is (`cut_text`), so the refusal's length does not follow the value's. A
-    name is listed whole or not at all (`server.core.listed_names`)."""
-    return cut_text(repr(value), ERROR_TEXT_CHARS)
+    error's text is (`cut_text`), so the refusal's length does not follow the value's. An
+    integer of more digits than Python writes as text (`sys.get_int_max_str_digits`) is
+    named by that count. A name is listed whole or not at all
+    (`server.core.listed_names`)."""
+    try:
+        written = repr(value)
+    except ValueError:  # an integer of more digits than Python writes as text
+        return f"(an integer of more than {sys.get_int_max_str_digits()} digits)"
+    return cut_text(written, ERROR_TEXT_CHARS)
 
 
 def from_field(field: Any) -> dict[str, Any]:
