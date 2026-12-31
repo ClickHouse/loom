@@ -312,7 +312,7 @@ async def purge_keys(
     return confirmed
 
 
-async def settle_versions(org: str, key: MemoryKey, plan: VersionPlan) -> None:
+async def settle_versions(org: str, key: MemoryKey, plan: VersionPlan, *, row: object) -> None:
     """The steps of `plan` for the extractor's decision `key` that delete nothing from the
     mutation tables (`mutations_behind`), so they run while those tables are behind, while
     a version stays (`plan.current` set); the caller holds the decision's review lease,
@@ -331,11 +331,19 @@ async def settle_versions(org: str, key: MemoryKey, plan: VersionPlan) -> None:
     hold leave it. So neither the row nor a read about any time states a version that
     goes, and each step is one a replay finds settled: the plan reads the tags off the
     row, so a replay after the restamp still finds them. A record or row moved since the
-    plan's read raises PreconditionFailedError, and the next pass plans again."""
+    plan's read raises PreconditionFailedError, and the next pass plans again. The
+    settle's audit row carries the label of `row`, the decision's head the caller read,
+    since a pass that reads heads without noting them leaves no note for it to take."""
     namespace, memory_key = key[0], key[4]
     await _restamp_kept(org, namespace, memory_key, plan)
     current = await decision_current.retire_versions(
-        org, namespace, memory_key, plan.retired, move_row=plan.move_row, purging=plan.purged
+        org,
+        namespace,
+        memory_key,
+        plan.retired,
+        move_row=plan.move_row,
+        purging=plan.purged,
+        row=row,
     )
     if current is None:
         raise PreconditionFailedError(f"decision {memory_key!r} holds no version to keep")

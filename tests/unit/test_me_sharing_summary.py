@@ -4,10 +4,12 @@ is a read that actually fanned out."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.auth.jwt import AuthInfo
 from server.identity.app.me_routes import (
     _SHARING_RECALL_OPS,
     _SHARING_WRITE_OPS,
@@ -15,6 +17,7 @@ from server.identity.app.me_routes import (
     _sharing_agent_statement,
 )
 from server.operations.registry import ALL_OPERATIONS
+from tests.unit.principals import principal
 
 
 def test_sharing_ops_are_registry_ops_and_cover_the_real_write_paths() -> None:
@@ -225,3 +228,139 @@ def test_a_taken_up_search_counts_as_a_search_across_namespaces(
     assert "args['namespace_scope'] IN {cross:Array(String)}" in sql
     assert "'all_mine'" not in sql
     assert params["cross"] == ["all_mine", "taken_up"]
+
+
+# A token that reads below the whole namespace: pinned to a user, or narrowed to its
+# user's or its session's rows by its read scope.
+_PINNED = principal(org="acme", subject="sa:app", read_user_id="u1")
+_OWN_USER = principal(org="acme", subject="sa:app", read_scope="own_user")
+_OWN_SESSION = principal(org="acme", subject="sa:app", read_scope="own_session")
+_WHOLE = principal(org="acme", subject="sa:app")
+
+
+def _call(user_id: str, session_id: str, operation: str) -> dict[str, str]:
+    return {"user_id": user_id, "session_id": session_id, "operation": operation}
+
+
+# The pinned user's own calls in `team`, and the same beside another user's calls and the
+# pinned user's calls in another session.
+_OWN_CALLS = [_call("u1", "s1", "memory.set"), _call("u1", "s1", "memory.search")]
+_BESIDE = [
+    *_OWN_CALLS,
+    _call("u2", "s2", "memory.set"),
+    _call("u2", "s2", "memory.search"),
+    _call("u1", "s3", "memory.search"),
+]
+
+
+class _EventsCH:
+    """The summary's statements answered over `calls` as ClickHouse answers them: the
+    activity and served reads take every call in `team` and report the rows they read;
+    each call served one memory."""
+
+    def __init__(self, calls: list[dict[str, str]]) -> None:
+        self.calls = calls
+        self.sql: list[str] = []
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        from server.core import request_work
+
+        self.sql.append(sql)
+        params = params or {}
+        if "SELECT namespace, role, granted_at" in sql:
+            return [{"namespace": "team", "role": "writer", "granted_at": "2026-01-01"}]
+        if "uniqExact(subject)" in sql:
+            return [{"namespace": "team", "members": 2}]
+        if "toString(visibility)" in sql:
+            return [{"namespace": "team", "visibility": "private"}]
+        n = len(self.calls)
+        request_work.note_ch_summary(
+            {"read_rows": str(n), "read_bytes": str(64 * n), "elapsed_ns": "1000000"}
+        )
+        writes = sum(c["operation"] in params.get("wops", ()) for c in self.calls)
+        recalls = sum(c["operation"] in params.get("rops", ()) for c in self.calls)
+        if "AS cross_ns" in sql:
+            return [_row("claude-code", "team", writes, recalls)]
+        if "loom.memory_served_daily" in sql:
+            return [{"namespace": "team", "served": n}]
+        if "sum(if(operation IN" in sql:
+            return [{"namespace": "team", "writes": writes, "recalls": recalls}]
+        raise AssertionError(f"unanswered statement: {sql}")
+
+
+def _summary(
+    monkeypatch: pytest.MonkeyPatch, token: AuthInfo, calls: list[dict[str, str]]
+) -> tuple[int, Any, list[str], dict[str, str], list[str]]:
+    """One `/v1/me/sharing-summary` request by `token` through the caller API's layer
+    over `calls`: its status, its body, the parts its `Server-Timing` names, the store
+    figures of its ledger row, and the statements it sent."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from server.auth import bearer
+    from server.identity.app import me_callers, me_routes
+    from server.observability import ledger
+    from server.settings import settings
+    from server.transport import http as http_transport
+
+    rows: list[Any] = []
+    monkeypatch.setattr(ledger, "get_emitter", lambda: SimpleNamespace(emit=rows.append))
+    ch = _EventsCH(calls)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+
+    async def verified(authorization: str | None, **_: Any) -> AuthInfo:
+        return token
+
+    async def aliases(org: str, subject: str) -> list[str]:
+        return [subject]
+
+    monkeypatch.setattr(bearer, "verify_bearer_header", verified)
+    monkeypatch.setattr(me_callers, "subject_aliases_of", aliases)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    app = FastAPI()
+    me_routes.attach(app)
+    http_transport.attach(app)
+    r = TestClient(app).get("/v1/me/sharing-summary", headers={"Authorization": "Bearer t"})
+    (row,) = [e for e in rows if e.operation == "me.sharing-summary"]
+    figures = {k: v for k, v in row.args.items() if k.startswith(("out_ch_", "out_pg_"))}
+    parts = [p.split(";")[0] for p in r.headers["Server-Timing"].split(", ")]
+    return r.status_code, r.json(), parts, figures, ch.sql
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        pytest.param(_PINNED, id="token-pinned-to-a-user"),
+        pytest.param(_OWN_USER, id="own-user-token"),
+        pytest.param(_OWN_SESSION, id="own-session-token"),
+    ],
+)
+def test_a_narrowed_token_is_answered_the_same_beside_other_users_calls(
+    monkeypatch: pytest.MonkeyPatch, token: AuthInfo
+) -> None:
+    """Fails when the summary answers a token that reads below the whole namespace from
+    every user's and session's calls: its counts, served figure and ledger row's store
+    figures then change with another user's calls and the pinned user's other sessions,
+    none of which the token may read. Such a token is refused before any statement."""
+    own = _summary(monkeypatch, token, _OWN_CALLS)
+    beside = _summary(monkeypatch, token, _BESIDE)
+    assert own[:4] == beside[:4]
+    status, body, parts, figures, sent = beside
+    assert status == 403
+    assert body["detail"]["code"] == "AUTH_INSUFFICIENT"
+    assert body["detail"]["reason"] == "narrowed"
+    assert sent == [] and figures == {} and parts == ["app"]
+
+
+def test_a_whole_namespace_token_counts_every_users_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The world `test_a_narrowed_token_is_answered_the_same_beside_other_users_calls`
+    compares tells apart: a token that reads the whole namespace is answered every user's
+    and session's calls."""
+    status, body, _, figures, _ = _summary(monkeypatch, _WHOLE, _BESIDE)
+    assert status == 200, body
+    [team] = body["namespaces"]
+    assert (team["writes_7d"], team["recalls_7d"], team["served_7d"]) == (2, 3, 5)
+    assert body["totals"]["writes"] == 2 and body["totals"]["recalls"] == 3
+    assert figures["out_ch_read_rows"] == str(3 * len(_BESIDE))

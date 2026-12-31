@@ -1706,16 +1706,22 @@ document's draft creates the document; publishing a draft of the live text write
 revision and applies its links, and its `published_revision` is the live revision it
 linked.
 
-| Case                                                              | Answer                                                 |
-| ----------------------------------------------------------------- | ------------------------------------------------------ |
-| A revision was published after the draft was made                 | 409 `DRAFT_OUTDATED`: reject it or ask for a new draft |
-| The live revision already holds what the draft proposes           | 409 `PRECONDITION_FAILED`, `reason: "draft_live"`      |
-| The draft's title or text changed since the person read it        | 409 `PRECONDITION_FAILED`, `reason: "approved_sha256"` |
-| A replaced document (another namespace's or a user's) was deleted | 422 `replaces_unknown`; the draft stays open           |
-| Publishing a rejected draft, or rejecting a published one         | 409 `PRECONDITION_FAILED`, `reason: "draft_decided"`   |
-| A reject without a note                                           | 422, `reason: "note_required"`                         |
-| A draft id not of this document (of another namespace, too)       | 404                                                    |
-| A namespace you cannot write                                      | 403 `AUTH_INSUFFICIENT`, as for any write              |
+The published document carries the label of what the draft's author read, as the
+author's own write of the text would, whoever publishes it ([labels](../architecture/labels.md)).
+Publishing a draft that does not record that label is refused: reject it, or have its
+author send the same text again, which stores a version that records it.
+
+| Case                                                              | Answer                                                     |
+| ----------------------------------------------------------------- | ---------------------------------------------------------- |
+| A revision was published after the draft was made                 | 409 `DRAFT_OUTDATED`: reject it or ask for a new draft     |
+| The live revision already holds what the draft proposes           | 409 `PRECONDITION_FAILED`, `reason: "draft_live"`          |
+| The draft does not record what its author read                    | 409 `PRECONDITION_FAILED`, `reason: "draft_label_unknown"` |
+| The draft's title or text changed since the person read it        | 409 `PRECONDITION_FAILED`, `reason: "approved_sha256"`     |
+| A replaced document (another namespace's or a user's) was deleted | 422 `replaces_unknown`; the draft stays open               |
+| Publishing a rejected draft, or rejecting a published one         | 409 `PRECONDITION_FAILED`, `reason: "draft_decided"`       |
+| A reject without a note                                           | 422, `reason: "note_required"`                             |
+| A draft id not of this document (of another namespace, too)       | 404                                                        |
+| A namespace you cannot write                                      | 403 `AUTH_INSUFFICIENT`, as for any write                  |
 
 A draft is kept 30 days after its decision, or after a newer revision outdated it, and
 then deleted with every version.

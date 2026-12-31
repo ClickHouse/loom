@@ -13,6 +13,12 @@ all of them (`one_of_unfolded`, `has` over `arrayConcat` of the parameters, whic
 ClickHouse does not fold away when the list is empty), and so is a string longer than one
 field (`text`) and a tuple of such strings (`text_tuple`).
 
+A bound list of names compared with a value folded by `lowerUTF8` is folded in the
+statement too, since Python's `str.lower()` keeps a few capitals `lowerUTF8` lowers
+(U+A7DC): `folded_names` folds a list parameter and `spelled` tests a value folded so
+against it, for a few names; `spelled_in` does it for a list of any length, bound in as
+many parameters as it needs.
+
 A parameter is sent only when UTF-8 can encode every string it holds (`encodes`), and
 measuring one never raises on a string it cannot (`_utf8_len`), so the client is the one
 that refuses it, with 422.
@@ -146,6 +152,38 @@ def fitting[T](values: Sequence[T], *, limit: int = FIELD_BYTES) -> list[T]:
 def fits[T](values: Sequence[T], *, limit: int = FIELD_BYTES) -> bool:
     """Whether one parameter of at most `limit` bytes carries all of `values`."""
     return _utf8_len(format_bind_value(list(values))) <= limit
+
+
+def folded_names(param: str) -> str:
+    """The names bound as `param` (`Array(String)`, lowered in Python) each folded with
+    `lowerUTF8`: what a term compares a value folded with `lowerUTF8` with. `str.lower()`
+    keeps some capitals `lowerUTF8` lowers (U+A7DC), so a stored name holding one would
+    fold away from the name Python bound; folded on both sides, the two agree wherever
+    `lowerUTF8` lowers what Python lowers."""
+    return f"arrayMap(u -> lowerUTF8(u), {{{param}:Array(String)}})"
+
+
+def spelled(value: str, param: str = "spellings") -> str:
+    """A condition that `value` (SQL text) is one of the names bound as `param`, both
+    folded with `lowerUTF8` (`folded_names`). `has` with the folded list on the left, which
+    a bloom index on `lowerUTF8(value)` serves. As measured, `has` of the list folded in the
+    statement checks each name for each row it reads, where `has` of a bound list runs as a
+    set lookup. It suits a few names, such as a user's or a person's spellings; a longer
+    list takes `spelled_in`."""
+    return f"has({folded_names(param)}, lowerUTF8({value}))"
+
+
+def spelled_in(value: str, names: Sequence[str], param: str) -> tuple[str, dict[str, list[str]]]:
+    """A condition that `value` (SQL text) is one of `names`, both folded with `lowerUTF8`,
+    and its parameters (`param`, `param_1`, ...), for a list that may pass one form field:
+    `IN` of one subquery over every parameter, which builds one set. Over a directory
+    page's 6,000 addresses it reads as fast as `IN` of the bound list, where `has` of the
+    folded list (`spelled`) takes about 70 times as long."""
+    terms, params = _terms(names, param, "String", "")
+    return (
+        f"lowerUTF8({value}) IN (SELECT lowerUTF8(arrayJoin(arrayConcat({', '.join(terms)}))))",
+        params,
+    )
 
 
 def _terms[T](

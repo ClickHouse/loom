@@ -1950,12 +1950,15 @@ async def test_a_check_whose_tombstone_is_missing_finishes_the_delete(
     _head, commit_late = await _tombstone_held_back(ch, monkeypatch)
     (check,) = await _recorded_checks(ch)
     await ch.insert("loom.memory", [{**_row("other", time.time_ns()), "memory_key": "other"}])
-    before = await memory_repo.namespace_version("o", "n", ch=ch)
+    before = await memory_repo.namespace_version("o", "n", scope=WHOLE_NAMESPACE, label=None, ch=ch)
     monkeypatch.setattr(settings, "delete_version_check_grace_seconds", 0)
     assert await delete_version_check.run_pass() == 1
     assert [c["done"] for c in await _recorded_checks(ch)] == [1]
     assert await _read_back(ch) is None
-    assert await memory_repo.namespace_version("o", "n", ch=ch) > before
+    assert (
+        await memory_repo.namespace_version("o", "n", scope=WHOLE_NAMESPACE, label=None, ch=ch)
+        > before
+    )
     await commit_late()
     assert await _read_back(ch) is None
     versions = await ch.query_all(

@@ -2193,7 +2193,7 @@ async def _label_set_names(
 ) -> list[str]:
     """The names a user's label sets are matched by, read on `conn`: the user id and the
     user's spellings (`_person_spellings`), widened by the persons the org's label sets
-    name beyond ASCII, so a person entry matches as ClickHouse-only's lowerUTF8 matches it
+    name beyond ASCII, so a person entry matches as `str.lower()` lowers it
     (`pg_spellings`)."""
     persons = [str(r["v"]) for r in await conn.fetch(_LABEL_SET_WIDE, org)]
     return pg_spellings.widened(_person_spellings(user_id, spellings), persons)

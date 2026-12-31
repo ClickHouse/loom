@@ -28,6 +28,8 @@ from server.memory.domain.decision_lineage_links import ScopeLink, merged
 from server.memory.domain.lineage import EXTRACTOR_AGENT, SUPPORTING_STATES, LineageEdge
 from server.memory.store import decision_moves as move_store
 from server.memory.store.redaction import Version
+from server.observability import audit
+from tests.unit._audit_served import served_with_and_without
 
 ORG = "acme"
 MIRROR = "acl-0123456789abcdef01234567"
@@ -188,7 +190,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         if w.blacklisted:
             raise HTTPException(status_code=422, detail={"code": "BLACKLISTED"})
 
-    async def audit_version(org: str, namespace: str, subject: dict[str, Any]) -> None:
+    async def audit_version(
+        org: str, namespace: str, subject: dict[str, Any], *, row: Any = None
+    ) -> None:
         w.log.append(("audit", namespace, subject["action"], subject["memory_id"]))
 
     async def scope_links(org: str, namespace: str, memory_key: str) -> list[ScopeLink]:
@@ -463,7 +467,9 @@ def test_a_move_under_another_key_lands_there_and_the_links_to_it_follow(
     dropped; or when its audit row names another key than the one it moved to."""
     audits: list[dict[str, Any]] = []
 
-    async def audit_version(org: str, namespace: str, subject: dict[str, Any]) -> None:
+    async def audit_version(
+        org: str, namespace: str, subject: dict[str, Any], *, row: Any = None
+    ) -> None:
         audits.append(dict(subject))
 
     world.links = {
@@ -1221,6 +1227,44 @@ def test_the_copy_of_a_decision_with_no_record_finishes_its_move(world: _World) 
     assert _move() == decision_moves.Moved(KEY, "")
     assert _names(world) == ["purge", "audit"]
     assert ("purge", [MIRROR], "moved", None) in world.log
+
+
+AUDIT_VERSION = decision_moves.decision_current.audit_version
+REMOVAL = "docs#2:default_label"
+
+
+@pytest.mark.parametrize("path", ["copied", "finished"])
+def test_the_audit_row_of_a_move_carries_the_label_of_the_decision_it_moved(
+    world: _World, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """A narrowing moves a collection's decision into the mirror with its label columns,
+    and a widening moves it back: a move of a decision that carries its document's removal
+    entry, done whole (`copied`) or finished once the source's rows went (`finished`,
+    `_finish_gone`), which writes nothing a note reaches. Fails when its `moved` row,
+    filed under the collection, carries no label of the decision, so every reader of the
+    collection would be served the decision's key and memory id, a reader the removal
+    hides included. A reader that holds the entry is served it."""
+    emitted: list[dict[str, Any]] = []
+
+    async def emit(event_type: str, *, subject: Any = None, **kw: Any) -> str:
+        emitted.append(subject)
+        return "h"
+
+    monkeypatch.setattr(decision_moves.decision_current, "audit_version", AUDIT_VERSION)
+    monkeypatch.setattr(audit, "emit", emit)
+    if path == "copied":
+        world.head = _row(reach_removed=[REMOVAL])
+    else:
+        world.head, world.target_edges = None, True
+        world.there = _row(namespace=COLLECTION, reach_removed=[REMOVAL])
+        world.pinned, world.source_records = "", False
+    assert _move() == decision_moves.Moved(KEY, "")
+    (moved,) = emitted
+    assert (moved["action"], moved["memory_id"]) == ("moved", ID)
+    served = asyncio.run(
+        served_with_and_without(monkeypatch, "decision.version", ORG, COLLECTION, moved, REMOVAL)
+    )
+    assert served == [True, False]
 
 
 def test_edges_a_removed_copy_left_are_no_landed_copy(world: _World) -> None:
