@@ -392,7 +392,7 @@ export function MembersDialog({
   const isCode = kind === "code";
   // The role the token holds here by its claim, which the grant list does not carry: a scoped
   // or delegated token's own, or a flat admin claim's where no grant row caps it. On a
-  // repository, never an org or platform admin's own reach, which covers none.
+  // repository, never an org admin's own reach, which covers none.
   const roleRead = useRoleRead(org, namespace, isCode);
   const held = roleRead.role;
   // A collection is also shared with a group, an agent or everyone (`grants.create`).

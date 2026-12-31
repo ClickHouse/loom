@@ -9,6 +9,7 @@ from server.core.token_counter import TokenCounter
 from server.embedding._provider import fit_query
 from server.embedding.bedrock import BedrockEmbedder
 from server.embedding.compatible import CompatibleEmbedder
+from server.embedding.embedder import Embedder
 from server.embedding.fake import FakeNGramEmbedder
 from server.embedding.gemini import GeminiEmbedder
 from server.embedding.local import LocalEmbedder
@@ -44,7 +45,7 @@ class RebuildEmbedder:
         dim: int,
         document: Fetch,
         query: Fetch,
-        counter: TokenCounter,
+        counter: Embedder,
         *,
         search: Fetch | None = None,
         root: str = "",
@@ -59,7 +60,7 @@ class RebuildEmbedder:
         return self._counter.max_input_tokens
 
     @property
-    def target(self) -> TokenCounter:
+    def target(self) -> Embedder:
         """The target embedder the fetches belong to, as `rebuild_target` built it."""
         return self._counter
 
@@ -131,7 +132,7 @@ def rebuild_target(
         if setup is not None and provider in setup.keys
         else environment_provider_key(provider)
     )
-    target: TokenCounter
+    target: Embedder
     search: Fetch | None = None  # a search's query cut as any other's
     root = ""
     if provider == "bedrock":

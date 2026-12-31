@@ -2018,9 +2018,22 @@ live-row predicate. It binds filter values and limits, generates output names an
 document-set table names, and restores display labels in the response. A caller's
 alias cannot change which column a scope check reads. No report text is executed.
 
+A report reads under the caller's labels as every other read does
+([labels](labels.md#reading-labelled-rows)). On `memory` and `documents`, whose rows carry
+the label columns, the namespace condition is the caller's label scope over the
+namespace's own rows, so a row a removal hides from the caller counts and names nothing,
+and a key whose newest version it hides is absent. `memory_usage_totals` and
+`memory_record_conflicts` hold rows judged by rows of other tables, which a report cannot
+test, so a caller whose labels leave out rows of the namespace gets 422
+`VALIDATION_FAILED` with `detail.reason` `labels_leave_rows_out` for a report over either,
+decided before any statement runs. A report over one of these four tables holds back the
+`ch` part of `Server-Timing` and the ledger row's statement figures where they could follow
+a hidden row. The catalog notes of the two refused tables say so.
+
 A second check runs in ClickHouse. The `loom_analyst` user has column grants for the
-catalog plus the removal timestamps needed by the live-row predicates and a canary
-used by the probe. Reports cannot select these extra fields. Its profile enforces
+catalog plus the removal timestamps needed by the live-row predicates, `reach_removed`
+of `memory` and `documents` for the label condition, and a canary used by the probe.
+Reports cannot select these extra fields. Its profile enforces
 `FINAL`, read-only execution and resource caps. The event views mask protected
 fields and the physical tables enforce signed row policies.
 
@@ -2795,10 +2808,10 @@ with no namespace or org attribute.
 `loom.answer.feedback` counts the labels written, by `label` and `labeler_kind`.
 `loom.config.changed_at_seconds` is the later of this build's first start among the live
 processes and the newest live-settings override; a process with no live read of the
-heartbeat rows, such as the workers child, reports nothing, so its own start is never read
-as a change. A restart that removes the build's oldest live process while every other
-process of the build started within the day does read as one: a node drain, the oldest
-replica's eviction while the others are new, or any restart of a single replica.
+heartbeat rows reports nothing, so its own start is never read as a change. A restart that
+removes the build's oldest live process while every other process of the build started
+within the day does read as one: a node drain, the oldest replica's eviction while the
+others are new, or any restart of a single replica.
 `LoomAnswerQualityShift` fires when, within a day of that change, the 24-hour
 share of answers that are unsupported or have a citation or name that failed its check
 rises above the chart's `answerTrailShiftRatio` (1.5) times its share over the 7 days

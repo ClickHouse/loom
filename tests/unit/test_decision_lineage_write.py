@@ -1575,6 +1575,33 @@ async def test_a_proposal_the_blacklist_refuses_writes_nothing(planes: _Planes) 
     assert planes.inserted == [] and planes.states == [] and planes.mined == []
 
 
+@pytest.mark.parametrize(
+    ("over", "field"),
+    [
+        pytest.param({"confidence": float("inf")}, "confidence", id="number"),
+        pytest.param({"reasoning": "It runs out\ud800 of memory"}, "reasoning", id="text"),
+    ],
+)
+async def test_a_proposal_whose_record_holds_a_value_a_field_refuses_writes_nothing(
+    planes: _Planes, over: dict[str, Any], field: str
+) -> None:
+    """Fails when a proposal stores a value its statement sets that a decision field
+    refuses: no version could be written from the proposal an accept reads. The placement
+    answers the record write's refusal, naming the field, and no proposal is stored or
+    superseded and no edge written."""
+    planes.add("decision:other", said=1, pinned=True)
+    planes.replies = [_verdict("decision:other", "changes")]
+    stated = _inp("Spill at half").model_copy(update=over)
+    with pytest.raises(HTTPException) as refused:
+        await _placed(planes.ctx(), stated, _quotes(5), None)
+    assert refused.value.status_code == 400
+    assert (refused.value.detail["code"], refused.value.detail["field"]) == (
+        "BAD_FIELD_VALUE",
+        field,
+    )
+    assert planes.inserted == [] and planes.states == [] and planes.mined == []
+
+
 @pytest.mark.parametrize("verdict", ["same", "changes"])
 async def test_a_placed_edge_carries_the_check_flags_of_the_version_it_supports(
     planes: _Planes, verdict: str

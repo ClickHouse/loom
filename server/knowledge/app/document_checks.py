@@ -1118,7 +1118,7 @@ async def _parsed(org: str, repository: Repository, entries: Sequence[CheckTextI
     # the records; the dry runs plan over them and answer only the sent texts
     stored, wave = await asyncio.gather(
         get_many_by_uris(org, cns, uris, include_superseded=True),
-        WaveReads.read((org, cns, uri) for uri in uris),
+        WaveReads.read(((org, cns, uri) for uri in uris), answers=False),
     )
     heads = {d.source_uri: d for d in stored}
     rows = [
