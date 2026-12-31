@@ -677,7 +677,8 @@ operation.
   `loom call knowledge.source.list`; over MCP through `loom_op`. An assigned source's entry
   carries the options its reader reported as `reader_options`
   ([the reader's report](#the-readers-report)). To a namespace admin each extractor
-  carries its audit's `serving`, `labels`, `lower_bound` and `labels_to_promote`. A namespace
+  carries its audit's `serving` alone; the admin's own counts are `knowledge.links.audit`'s
+  ([extractor audits](../architecture/links.md#extractor-audits)). A namespace
   admin's `unresolved` adds each source's report of unresolved references, the links whose
   target no namespace the admin reads holds, by relation, scheme and container: in the
   dashboard, a source's details → Coverage → **Unresolved references**;
@@ -10918,7 +10919,11 @@ or on a document that carries a removal the writer lacks, leaves the value to th
 as if none was made: the answer, the stored text, and the statements the screen and the
 carry send are those of an address that holds no such row. A placeholder of such a row in
 the writer's text stays text: the row is not carried to the new version, so a later
-release never writes its value there. A write that decides over the document at the
+release never writes its value there. A write that lands over a document at the address
+that its writer is not served carries none of that document's rows, whatever label they
+carry, and once its row is in, that document's held rows go but those of the values its
+own screen held: `knowledge.add`, `knowledge.upsert` and each `knowledge.bulk_add` entry.
+A write that decides over the document at the
 address as read reads every row: a sync, an upload's job, a source worker's put or batch,
 a draft's publish and an internal rewrite. A relabel in place or a move gives its new
 label to the held rows at the address that carry the document's label set and no removal
@@ -12948,15 +12953,34 @@ removed it, so the restored document has none) or `none`. Otherwise `reason` say
 
 With `purged`, `purge_cause` names what removed the document (`retention`,
 `store_deleted`, `rule`, `channel_change`, `optout`, `erasure`, as a speaker erasure
-purges a deleted transcript that held the person, `credential_revoked`, as a Slack
-source whose token stayed revoked purges its copies, or `excluded_author`, as a chat
-source removes a thread only authors it leaves out wrote, or one no person wrote in under
-its bot thread rule), `purged_at` when it
-was purged (when it was removed, while the purge is still to run), and `doc_id` the
-removed document. Restore answers it whether or not the purge has run yet, and before
-`not_found` when no row is left, or none the caller may read. A removal a legal hold
-deferred answers nothing: the document restores as any deleted one
+purges a deleted transcript that held the person, `credential_revoked`, as a Slack source
+whose token stayed revoked purges its copies, or `excluded_author`, as a chat source
+removes a thread only authors it leaves out wrote, or one no person wrote in under its
+bot thread rule), `purged_at` when it was purged (when it was removed, while the purge is
+still to run), and `doc_id` the removed document. Restore answers it whether or not the
+purge has run yet (a document stored in the derived shadow, only until its purge runs,
+below), and before `not_found` when no row is left, or none the caller may read. A
+removal a legal hold deferred answers nothing: the document restores as any deleted one
 ([decision lineage](../architecture/decision-lineage.md#purge)).
+
+A document a labelled write stored is restored with its label, for a caller the label
+admits, and its audit row carries the label, so only the label's readers list it. One
+stored in the namespace's derived shadow and removed for privacy answers `purged` until
+its purge runs: its privacy record is filed with it there, where restore reads only
+beside a row the caller may read, so once the purge has run the address answers
+`not_found`, or as the tombstone a labelled write left under the namespace answers. A
+document whose label leaves the caller out answers as an empty address and takes nothing
+from its row: `not_found`, or `purged` with the cause, time and `doc_id` of the address's
+newest privacy record filed under the namespace; the records filed under the derived
+shadow are not read for it. The address holds one document whatever its label: a deleted
+version is not restored while another version is live there, which answers `live`, or as
+an empty address when its label leaves the caller out, and a version deleted after it,
+whose label leaves the caller out, keeps an earlier deleted one from coming back
+([reading labelled rows](../architecture/labels.md#reading-labelled-rows)). Another
+person's kept version of the document is no such version: the shared document is restored
+beside it and answered as at an address with no kept version, and the person who keeps it
+is answered `live` with it ([kept
+versions](../architecture/labels.md#kept-versions-and-sharing)).
 
 Under the Postgres authority a delete that a restore of ClickHouse older than the restore
 horizon brought back has no text left in either store, so it answers `not_restorable`
@@ -12997,16 +13021,20 @@ at a record time between `deleted_at` and the restore answers the document as de
 
 A restore also brings back the decisions mined from the document that the decision
 cascade retired when it was deleted, within 14 days of their retirement, after the
-document is live again: `decisions_restored` counts them in the namespaces the caller
-may read, and `decisions_not_restored` counts those that stay retired: `replaced` (a
-newer row or another writer's took the key, a person deleted, blacklisted or redacted
-its text since, or its row carries a
-[removal entry](../architecture/labels.md#reading-labelled-rows) you do not hold, which
-counts as a decision with no row and is revived by the `decision_cascade` worker within
-the 14 days) and `expired` (retired more than 14 days ago). A decision whose
-restore failed counts in neither: the answer notes the degradation `decisions_deferred`,
-and the `decision_cascade` worker restores it within the 14 days. A decision purged
-after a privacy removal never comes back.
+document is live again. It restores those whose row the caller is served (in a
+namespace it may read, and not left out by its label) and leaves the others retired.
+`decisions_restored` counts those it brought back, and `decisions_not_restored` those
+whose row the caller is served that stay retired: `replaced` (a newer row or another
+writer's took the key, or a person deleted, blacklisted or redacted its text since) and
+`expired` (retired more than 14 days ago). A decision whose restore failed counts in
+neither, and the answer notes the degradation `decisions_deferred`. The
+`decision_cascade` worker's next pass restores a decision the restore left retired, one
+the caller is not served or whose restore failed, only if the pass runs within 14 days
+of the decision's retirement and `decision_cascade_enabled` is on: a restore in the
+window's last pass interval, or one made while the cascade is off, can leave it retired.
+Such a decision is not deleted, and a writer of its namespace whose label scope admits
+its row can restore it with `memory.restore` within 14 days of its retirement. A
+decision purged after a privacy removal never comes back.
 
 Before a delete, `knowledge.inspect` with `decisions_of` (up to 50 addresses) answers,
 per address, the decisions a removal would retire or purge (`decisions_unfrozen`) and
@@ -13020,16 +13048,23 @@ counts as no document when it carries a removal entry you do not hold.
 `knowledge.list` with `deleted_only: true` lists the namespace's deleted documents a
 restore can still bring back, newest deletion first, with `uri_prefix` and `cursor`; a
 document removed for privacy is not listed, one stored in the namespace's derived shadow
-included, whose privacy record is filed under the shadow's name. It combines with no
-filter, order or delimiter but `uri_prefix` (`VALIDATION_FAILED`, reason
-`filter_combination`). Each row carries `deleted_at`; `deleted_by`, the person whose
-delete, move, exclusion or source removal deleted it, answered to the namespace's writers ('' for other callers and for a
+included, whose privacy record is filed under the shadow's name. An address is listed
+once, by its newest deleted document, and not at all while a live document stands there,
+labelled or not, or when the newest deleted document there is one whose
+[label](../architecture/labels.md#reading-labelled-rows) leaves the caller out: such an
+address lists as one that holds nothing. Another person's own kept version of a shared
+document, live or deleted, counts only for that person, so the shared document's deletion
+is listed to every other reader. It combines with no filter, order or delimiter but
+`uri_prefix` (`VALIDATION_FAILED`, reason `filter_combination`). Each row carries
+`deleted_at`; `deleted_by`, the person whose delete, move, exclusion or source removal
+deleted it, answered to the namespace's writers ('' for other callers and for a
 sync's own delete); `deleted_source`; `moved_to`, for a moved document the namespace it
 went to when the caller reads it; `decisions_retired`, the decisions the cascade
 retired for it; of those and the ones it has not retired yet, `decisions_restorable`,
 the ones a restore now brings back, with `decisions_restorable_until` and
 `decisions_restorable_ids` (at most 50), each over the decisions the caller can read as
-`decisions_of` counts them; and `deleted_reason`, the first that holds:
+`decisions_of` counts them, and none for a document deleted in its namespace's derived
+shadow, from which no decision is mined; and `deleted_reason`, the first that holds:
 
 | `deleted_reason` | Meaning                                                  | Restore                                                                                          |
 | ---------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
@@ -13040,6 +13075,15 @@ the ones a restore now brings back, with `decisions_restorable_until` and
 | `store_retired`  | Its source no longer lists it, or its sync deleted it.   | `knowledge.restore`; the source's next sync may delete it again.                                 |
 | `copy_expired`   | Its source's connection expired or lost access.          | `knowledge.restore`; the source's next sync may delete it again.                                 |
 | `""`             | Nothing read says why.                                   | `knowledge.restore`.                                                                             |
+
+A document deleted in the namespace and one deleted in its derived shadow at the same
+address each take the delete or move found from their own deletion. A delete's record
+does not say which of the two it removed, so when both are on one page and the one found
+for the older came at or after the newer one's deletion and more than a minute after its
+own, the older names no one in `deleted_by`, and its `deleted_reason` is what else the
+page reads for it, `""` for a document of no source. One delete that removed both names
+its person on both, and two removals within a minute name the newer one's person on
+both.
 
 `loom docs deleted [PREFIX]` prints the list, one line per document with why it was
 deleted and what a restore brings back, then the `loom call knowledge.restore` command

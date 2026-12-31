@@ -547,13 +547,13 @@ async def ask(
     The pass is memory.app.deep_evidence; it escalates the evidence, the
     cascade above escalates the model, and both can run on one ask.
 
-    `precedent_key` is the handler's digest of the normalised
-    question and the request shape; non-empty = precedent reuse is on for
-    this ask. Right before synthesis the stored answer for that key is
-    served, without an LLM call, if the synthesis window is byte-identical
-    to the evidence it was written from; after a fresh answer that cites,
-    the answer is stored as the new precedent, unless its window holds a row that
-    `precedent_scopes`, the label scopes the key was hashed from, leave out.
+    `precedent_key` is the handler's digest of the normalised question and the
+    request shape; non-empty = precedent reuse is on for this ask. Right before
+    synthesis the stored answer for that key is served, without an LLM call, if
+    the synthesis window is byte-identical to the evidence it was written from;
+    after a fresh answer that cites, the answer is stored as the new precedent,
+    unless a row of its window, or a ranked row the window leaves out, is one
+    that `precedent_scopes`, the label scopes the key was hashed from, leave out.
 
     `held_out` is the probation hold the handler read once for the ask, the value that
     key was hashed with: every leg takes it (`_AskRun.held_out`) and none reads the

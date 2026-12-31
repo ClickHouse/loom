@@ -197,20 +197,22 @@ HANDED: dict[str, str] = {
 
 # Reads that name the table, which the census must keep seeing, one or more of each call
 # and table: `where` (the ask precedent's evidence, a key's lineage, the ask's vector
-# lookups, the ask's identity predicate for its reader, a key's history), `where_stored` (a
-# hit's code link heads), `terms` (the ask's chunk lookup), `fill` (the conflict peers'
-# ids, the pinned peers' filler, a window's changes), `filled` (the curator's queue and
-# printed lengths, the vectors' entity spellings, a key's `high` versions, a key's versions
-# at a time, the heads the history lacks, the repository keys `memory.instructions`
-# locates), `namespaces_sql` and `key_sql` (memory.inspect, the mentor's indexed writes,
-# the record history start's writers), `read_names` (a snapshot under Postgres),
-# `where_pg` and `pg_namespaces` (the Postgres heads by key), and
-# `pg_namespaces_with_key` (the Postgres heads by exact key and at a kind's keys).
+# lookups, the ask's identity predicate for its reader, a key's history), `terms` (the
+# ask's chunk lookup), `fill` (the conflict peers' ids, the pinned peers' filler, a window's
+# changes), `filled` (the curator's queue and printed lengths, the vectors' entity
+# spellings, a key's `high` versions, a key's versions at a time, the heads the history
+# lacks, the repository keys `memory.instructions` locates), `namespaces_sql` and `key_sql`
+# (memory.inspect, the mentor's indexed writes, the record history start's writers, a hit's
+# and a lesson's code link heads), `read_names` (a snapshot under Postgres), `where_pg` and
+# `pg_namespaces` (the Postgres heads by key), and `pg_namespaces_with_key` (the Postgres
+# heads by exact key and at a kind's keys).
 NAMED = (
     "server.memory.store.ask_precedents:evidence_for",
     "server.memory.app.ask.identity:memory_identity_where for server.memory.app.ask.reader:_trusted_in_pool",
-    "server.memory.store.code_links:heads_by_identity",
-    "server.memory.store.code_links:served_heads",
+    "server.memory.store.code_links:_held_heads_condition"
+    " for server.memory.store.code_links:heads_by_identity",
+    "server.memory.store.code_links:_held_heads_condition"
+    " for server.memory.store.code_links:served_heads",
     "server.memory.store.conflicts:conflicted_keys",
     "server.memory.store.conflicts:count_review",
     "server.memory.store.conflicts:ids_in_scope",

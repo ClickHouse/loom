@@ -2497,9 +2497,7 @@ def test_an_extractor_audit_is_listed_to_an_admin_alone(
         serving=serving_of("deployment", 0, 0, floor=0.95, min_labels=50),
         applied_at=AT + timedelta(hours=1),
     )
-    extractor_audits.due = [
-        link_audits.Due(audited, "too_few_labels", link_audits.due_label(audited))
-    ]
+    extractor_audits.due = [link_audits.Due(audited, "undecided", link_audits.due_label(audited))]
     _ch([]).install(monkeypatch)
     _as(monkeypatch, role)
     out = _run(kinds=["extractor_audit_due"])
@@ -2518,9 +2516,9 @@ def test_an_extractor_audit_is_listed_to_an_admin_alone(
         "tickets/ticket_refs@2",
         "-",
         2,
-        "too_few_labels",
+        "undecided",
     )
-    assert e.label == "tickets: ticket_refs v2: 73 more correct labels to promote"
+    assert e.label == "tickets: ticket_refs v2: undecided; label samples to decide it"
     assert e.waiting_since == AT + timedelta(hours=1)
 
 
