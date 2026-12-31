@@ -206,7 +206,7 @@ def split_cached(
     misses: list[tuple[int, str]] = []
     hits: list[str] = []
     org = cache_org()
-    if not org:  # no org to scope by, or private work: nothing is shared
+    if not org or not model:  # no org to scope by, private work or a canary: nothing shared
         return results, list(enumerate(texts)), hits
     for i, t in enumerate(texts):
         cached = lookup(batch_key(model, t, org))
@@ -226,7 +226,7 @@ def store(
     from server.observability.genai import cache_org
 
     results[index] = vec
-    if org := cache_org():
+    if model and (org := cache_org()):
         keep(batch_key(model, text, org), vec)
 
 

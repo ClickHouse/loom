@@ -48,7 +48,6 @@ from server.memory.domain.decision_people import People
 from server.memory.domain.decision_scope import decision_key, item_key
 from server.memory.domain.lineage import EXTRACTOR_AGENT, ITEM_TYPES, origin_of
 from server.memory.store import decision_sample as sample_store
-from server.memory.store import reads
 from server.memory.store.records import DecisionRecord, JudgedRecord
 from tests.unit.test_decision_review import MID, SHA, _World
 from tests.unit.test_decision_review import _decision as review_decision
@@ -1273,7 +1272,7 @@ async def test_a_drawn_per_item_decision_reviewed_counts_only_for_a_caller_its_l
         return []  # no labelled document
 
     monkeypatch.setattr(app.store, "task_sets", task_sets)
-    monkeypatch.setattr(app.decision_sample, "heads_by_ids", heads_by_ids)
+    monkeypatch.setattr(app.decision_sample, "own_heads_by_ids", heads_by_ids)
     monkeypatch.setattr(app.decision_sample, "mined_on_items", no_mined_on)
     monkeypatch.setattr(app.decision_sample, "reviews", REVIEWS)
     monkeypatch.setattr(app, "get", STRATA_GET)
@@ -1521,8 +1520,11 @@ def task_store(item_lists: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> d
         at = datetime(2027, 1, 5)
         return [DecisionRecord(k, "{}", at, False, k, seen["writer"].get(k, MINED)) for k in keys]
 
-    async def heads_by_ids_for_write(org: str, namespace: str, ids: Sequence[str], **_: Any):
+    async def own_heads_by_ids(org: str, namespace: str, ids: Sequence[str], **_: Any):
+        # The store's read of the namespace's own heads, each kept as the caller's label
+        # admits it.
         seen.setdefault("heads", []).append((namespace, list(ids)))
+        label = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
         out: dict[str, SimpleNamespace] = {}
         for mid in ids:
             key = mid.removeprefix("id-")
@@ -1543,7 +1545,7 @@ def task_store(item_lists: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> d
                     sensitivity="high" if key in seen["high"] else "",
                     expires_at=seen["high"].get(key),
                 )
-        return out
+        return {mid: head for mid, head in out.items() if label_scope.admits(head, label)}
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
         unheld = {t: tuple(seen["unheld"]) for t in targets or ()}
@@ -1564,7 +1566,7 @@ def task_store(item_lists: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> d
     monkeypatch.setattr(app.documents, "admitted_at", admitted_at)
     monkeypatch.setattr(app, "known_documents", known_documents)
     monkeypatch.setattr(decision_sample.records, "active_decision_records", active_decision_records)
-    monkeypatch.setattr(reads, "heads_by_ids_for_write", heads_by_ids_for_write)
+    monkeypatch.setattr(decision_sample, "own_heads_by_ids", own_heads_by_ids)
     monkeypatch.setattr(label_scope, "_loader", loader)
     monkeypatch.setattr(app.decision_sample, "reviews", reviews)
     return seen

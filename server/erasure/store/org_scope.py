@@ -472,6 +472,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         (("namespace", "text"), ("record_id", "uuid"), ("field_name", "text")),
     ),
     Batch("loom.org_model_calls", ()),
+    Batch("loom.org_embedding_endpoints", (("role", "text"),)),
     Batch("loom.namespace_types", (("namespace", "text"), ("memory_type", "text"))),
     Batch("loom.org_retention", ()),
     Batch("loom.sql_access", (("namespace", "text"), ("user_name", "text"))),

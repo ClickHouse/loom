@@ -19,7 +19,8 @@ from server.code.domain.extract.lang_typescript_imports import (
     import_candidates,
 )
 
-_MAX_CANDIDATES = 50  # not a setting: each manifest must fit in one path page.
+# not a setting: four packages' candidates fit one live_paths_present read, the same everywhere
+_MAX_CANDIDATES = 50
 _RUNTIME = ("import", "module", "default", "require", "node")
 
 

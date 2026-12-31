@@ -391,7 +391,7 @@ def source_lines(chunks: list[Row]) -> Excerpts:
     return found
 
 
-# Not a setting: a tour scores calls only on lines short enough to quote in its excerpts.
+# not a setting: the longest line a tour reads or quotes, the same for every index
 _SOURCE_LINE_LIMIT = 150
 _CALL = re.compile(r"([\w$]+)\s*(?:<[^()<>]*>)?\(")
 _SKIP = re.compile(r"^(?://|/\*|\*|import |type |interface )")

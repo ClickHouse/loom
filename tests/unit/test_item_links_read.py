@@ -18,7 +18,7 @@ from server.core import ch_params, cursor_envelope, cursors, label_scope, reques
 from server.core.ch import current_query_tag, query_tag
 from server.core.diagnostics import private_work
 from server.core.errors import CursorFiltersChangedError, CursorInvalidError, ValidationError
-from server.core.label_scope import LabelScope
+from server.core.label_scope import ItemRef, LabelScope
 from server.core.read_envelope import ReplyBudget, bind_budget
 from server.identity.domain import relations
 from server.identity.domain.relations import RelationDef
@@ -791,6 +791,177 @@ async def test_a_links_read_leaves_no_label_scope_a_later_read_of_the_request_ta
     assert readable[2]["out_ch_statements"] == "2"
     assert refused[1:] == readable[1:]
     assert builds == [("decisions",)] * 3
+
+
+# The item a per-item decision governs from, as its mirror stores it.
+_ITEM = "chat://acme/general/1700000000.000100#source-1"
+
+
+def _decisions_read(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, held: dict[str, str]
+) -> list[tuple[str, ...]]:
+    """Decision ends resolved by the decision resolver itself, through the real check of a
+    per-item decision (`decision_mirror.admit`), its reads stood in: `held` maps each
+    namespace to the decision key it holds, a mirror's a per-item decision of `pub` that
+    governs from `_ITEM`, whose list admits the reader. Each record read takes its
+    namespace's label scope, as `active_decision_records` does, and the scope built for
+    `decisions` alone notes a shadow it lets in, a per-item row it leaves out, a platform
+    grant and a check a repeat of the call must pass. The request's label scopes are built
+    by the real loader. Returns the targets of each scope built."""
+    from server.auth import namespace_labels
+    from server.memory.app import decision_ends, decision_mirror
+    from server.operations.base import Role
+
+    builds: list[tuple[str, ...]] = []
+    body = json.dumps({"outcome": "Use the column store", "scope": "C0456", "origin_item": _ITEM})
+
+    async def built(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
+        builds.append(targets)
+        if targets != ("decisions",):
+            return LabelScope(targets=targets)
+        request_work.note_platform_access(org, "hr")
+        request_work.note_handler_check(org, "hr", Role.VIEWER.name, int(Role.VIEWER))
+        return LabelScope(
+            targets=targets,
+            shadows={"decisions~derived": (7,)},
+            left_out=frozenset({(_PER_ITEM_MIRROR, "chat://acme/hr/1#s")}),
+        )
+
+    async def active(org: str, ns: str, keys: list[str], **kw: Any) -> list[DecisionRecord]:
+        await label_scope.scope(org, [ns])
+        return [
+            DecisionRecord(k, body, AT, False, "v1", EXTRACTOR_WRITER, None, "derived")
+            for k in keys
+            if held.get(ns) == k
+        ]
+
+    async def guidance(idents: list[Any]) -> dict[Any, dict[str, Any]]:
+        return {i: {"status": "active", "sensitivity": "", "tombstoned_at": None} for i in idents}
+
+    async def versions(org: str, ns: str, named: Any) -> list[Any]:
+        return []
+
+    async def mirror_of(org: str, collection: str) -> str:
+        return _PER_ITEM_MIRROR if collection == "pub" else ""
+
+    async def records(org: str, mirror: str, keys: Any) -> dict[str, dict[str, Any]]:
+        return {k: json.loads(body) for k in keys if held.get(mirror) == k}
+
+    async def plan(org: str, collection: str, *, counting: bool) -> Any:
+        return SimpleNamespace(sources={(_PER_ITEM_MIRROR, SID): "pub"}, failed=False, unread=False)
+
+    async def opened(plan: Any, collection: str, mirror: str, items: Any) -> set[str]:
+        return {k for k, item in items.items() if item == _ITEM}
+
+    async def removals(org: str) -> Any:
+        return namespace_labels._Removals(())
+
+    async def with_shadows(org: str, scope: LabelScope, **_: Any) -> LabelScope:
+        return scope
+
+    monkeypatch.setattr(item_links_read.decision_ends, "resolve", RESOLVE_DECISIONS)
+    monkeypatch.setattr(decision_ends, "active_decision_records", active)
+    monkeypatch.setattr(decision_ends, "guidance_heads", guidance)
+    monkeypatch.setattr(decision_ends, "decision_record_versions", versions)
+    monkeypatch.setattr(decision_ends, "request_narrowed", lambda: False)
+    monkeypatch.setattr(decision_mirror, "item_mirror", mirror_of)
+    monkeypatch.setattr(decision_mirror, "_records", records)
+    monkeypatch.setattr(decision_mirror, "_plan", plan)
+    monkeypatch.setattr(decision_mirror, "_open_keys", opened)
+    monkeypatch.setattr(label_scope, "scope", _LABEL_SCOPE)
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+    monkeypatch.setattr(namespace_labels, "_removals", removals)
+    monkeypatch.setattr(namespace_labels, "_scope", built)
+    monkeypatch.setattr(namespace_labels, "_with_shadows", with_shadows)
+    world.reach.add("decisions")
+    world.mirror_sources[(_PER_ITEM_MIRROR, SID)] = "pub"
+    return builds
+
+
+async def _noted(world: LinkWorld) -> dict[str, Any]:
+    """What `knowledge.get` of the seed's links serves and leaves on its request: the
+    links' targets, what the run's record of its reads takes (`Served`) and what the
+    stored answer of an idempotent call keeps (`served_items`, `handler_checks`), the
+    platform grants its audit rows name, and the per-item rows its `include_per_item` entry
+    counts."""
+    from server.auth import context
+    from server.auth.jwt import AuthInfo
+    from server.core import per_item_scope
+    from server.core.per_item_scope import Items, PerItemScope, Rows
+    from server.operations.base import Role
+
+    reader = AuthInfo(
+        subject="ana",
+        org=ORG,
+        namespaces=("pub", "decisions"),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
+    )
+    counted = PerItemScope(Items.ADMITTED, Rows.ADMITTED, counts=True)
+    with request_work.http_owner({}):
+        request_work.begin()
+        context.set_current_auth(reader)
+        try:
+            with (
+                per_item_scope.bound(counted),
+                per_item_scope.counting_rows(),
+                request_work.handler_checks_noted(),
+                request_work.collect_served() as served,
+            ):
+                graph = await world.get(SEED)
+                entry = per_item_scope.applied_entry()
+            return {
+                "targets": targets(graph),
+                "items": request_work.served_items(),
+                "namespaces": request_work.served_namespaces(),
+                "admitted": served.admitted,
+                "checks": request_work.handler_checks(),
+                "platform": request_work.take_platform_access(),
+                "left_out": None if entry is None else entry.left_out,
+            }
+        finally:
+            context.set_current_auth(None)
+
+
+async def test_a_dropped_rows_decision_end_leaves_nothing_on_the_request(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when what a links read leaves on its request depends on a row the reader may
+    not read: rows of an item it may not read link the seed to a per-item decision whose
+    item's list admits the reader and to a decision in a namespace it reads, and the owner
+    check drops both. The answer, the run's record of its reads, the stored answer of an
+    idempotent call (its items and the checks a repeat must pass), the platform grants its
+    audit rows name and its count of per-item rows left out are those of a world without
+    those rows, though resolving their ends admitted the per-item decision and built the
+    label scope of the second namespace. Fails too when an answer that serves a link to
+    the per-item decision does not note its governing item as an item read."""
+    stored = decision_address(_PER_ITEM_MIRROR, "db-choice")
+    decision = decision_address("decisions", "db-choice")
+    builds = _decisions_read(
+        world, monkeypatch, {_PER_ITEM_MIRROR: "db-choice", "decisions": "db-choice"}
+    )
+    world.doc("docs/a.md")
+    world.link(SEED, SEED, "docs/a.md")
+    world.doc("docs/hidden.md")
+    world.withheld.add(("pub", "docs/hidden.md"))
+
+    readable = await _noted(world)
+    world.link("docs/hidden.md", SEED, stored)
+    world.link("docs/hidden.md", SEED, decision)
+    refused = await _noted(world)
+
+    assert ("decisions",) in builds and (_PER_ITEM_MIRROR,) in builds
+    assert readable["targets"] == ["docs/a.md"]
+    assert readable["items"] == [] and readable["admitted"] == {}
+    assert readable["checks"] == {} and readable["platform"] == []
+    assert readable["left_out"] is None
+    assert refused == readable
+
+    world.link(SEED, SEED, stored)
+    served = await _noted(world)
+    assert sorted(served["targets"]) == sorted(["docs/a.md", decision_address("pub", "db-choice")])
+    assert served["items"] == [ItemRef(_PER_ITEM_MIRROR, _ITEM)]
+    assert "pub" in served["namespaces"]
 
 
 @pytest.mark.parametrize("judged_after_a_read", [False, True])

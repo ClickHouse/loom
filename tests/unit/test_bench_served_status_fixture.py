@@ -21,6 +21,7 @@ import bench.served_status_fixture as ssf
 from server.embedding.documents import document_vector
 from server.embedding.fake import FakeNGramEmbedder
 from server.llm import customer
+from server.llm.embedding_route import DEPLOYMENT_TEXT
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.temporal_sql import (
     LIVE_STATUSES,
@@ -160,7 +161,10 @@ async def test_pairs_clear_the_conflict_threshold_and_the_rest_stay_below() -> N
     with customer.system():
         vecs = [
             await document_vector(
-                embedder, embedding_texts("semantic", v, json.dumps(v), k)[1], path="memory"
+                embedder,
+                embedding_texts("semantic", v, json.dumps(v), k)[1],
+                path="memory",
+                stored=DEPLOYMENT_TEXT,
             )
             for k, v in rows
         ]
