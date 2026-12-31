@@ -188,3 +188,33 @@ def test_token_set_variant_matches_string_variant() -> None:
             _content_token_set(cand), _content_token_set(kept)
         )
         assert str_decision == set_decision, (cand, kept)
+
+
+def test_token_set_near_duplicate_avoids_union_allocation_and_matches_jaccard() -> None:
+    class _NoUnionSet(set[str]):
+        def __or__(self, other: object) -> set[str]:
+            raise AssertionError("union set allocation is unnecessary")
+
+        def __ror__(self, other: object) -> set[str]:
+            raise AssertionError("union set allocation is unnecessary")
+
+    # 4 shared, 1 only in candidate, 0 only in kept -> containment 4/5 = 0.8 (< 0.9),
+    # Jaccard 4/5 = 0.8 (>= 0.8) -> duplicate without union allocation.
+    base = {"alpha", "beta", "gamma", "delta"}
+    c_exact = _NoUnionSet(base | {"only_c"})
+    k_exact = _NoUnionSet(base)
+    assert token_set_is_near_duplicate(c_exact, k_exact) is True
+
+    # 4 shared, 1 only in candidate, 1 only in kept -> containment 4/5 = 0.8,
+    # Jaccard 4/6 = 0.667 (< 0.8) -> distinct without union allocation.
+    k_below = _NoUnionSet(base | {"only_k"})
+    assert token_set_is_near_duplicate(c_exact, k_below) is False
+
+    # Disjoint sets with >= 4 tokens -> distinct without union allocation.
+    assert (
+        token_set_is_near_duplicate(
+            _NoUnionSet({"a", "b", "c", "d"}),
+            _NoUnionSet({"e", "f", "g", "h"}),
+        )
+        is False
+    )

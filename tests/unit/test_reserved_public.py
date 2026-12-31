@@ -1199,7 +1199,7 @@ async def test_an_explanation_reads_the_persons_own_grants_and_no_row_under_it(
 
     monkeypatch.setattr(access_explain, "_org_admin", no_admin)
     monkeypatch.setattr(settings, "restricted_serve", True)
-    assert await access_explain._admitted("acme", namespace, _PERSON, every_source=False) == code
+    assert await access_explain._admitted("acme", namespace, _PERSON) == code
 
 
 @pytest.mark.parametrize(
@@ -1219,7 +1219,7 @@ async def test_an_explanation_of_the_public_principal_reads_the_rows_under_it(
     monkeypatch.setattr(access_explain, "_org_admin", no_admin)
     monkeypatch.setattr(settings, "restricted_serve", True)
     principal = access_explain._Person("public", ReaderIdentity("public", frozenset(), frozenset()))
-    assert await access_explain._admitted("acme", namespace, principal, every_source=False) == code
+    assert await access_explain._admitted("acme", namespace, principal) == code
 
 
 async def test_a_person_audience_reaches_the_persons_own_grants_and_no_row_under_it(
@@ -1360,7 +1360,7 @@ async def test_no_reader_of_the_account_under_the_handle_counts_another_accounts
     assert await copy_rule_standing.standing("acme", "public", "lab", "lab", at) == (
         "owner_lost_access"
     )
-    assert await access_explain._admitted("acme", "lab", _PERSON, every_source=False) is None
+    assert await access_explain._admitted("acme", "lab", _PERSON) is None
     assert await reach._person_reach("acme", "public") == {"docs", "wiki", "safe"}
     assert await field_access._audience("acme", "lab", audience) == Held(False)
     # The other account's own grant is read under its own handle.

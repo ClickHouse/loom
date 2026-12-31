@@ -1,14 +1,12 @@
 """Confirmed publication under the Postgres authority on a replicated ClickHouse
 (`server.core.unconfirmed`): the confirm, one statement through `clusterAllReplicas`
-asking every replica the cluster lists what its plain read shows of given rows, and the
-settling of unconfirmed markers, by a lane's sweep or a search's wait.
+asking every replica the cluster lists what its plain read shows of given rows
+(`replica_versions.versions_on_replicas`, a block per table), and the settling of
+unconfirmed markers, by a lane's sweep or a search's wait.
 
-Each table's block aggregates inside `view()`, so a replica that shows none of the rows
-still answers, with an empty list; `skip_unavailable_shards = 0` fails the statement
-when a listed replica does not answer. The same statement reads how many replicas the
-cluster lists now, each a host and port, and an answer from fewer distinct servers (host
-name and TCP port) confirms nothing. The read is a replica's plain one: no FINAL, no
-sequential consistency, no query cache.
+An answer from fewer distinct servers (host name and TCP port) than the cluster lists
+confirms nothing. The read is a replica's plain one: no FINAL, no sequential
+consistency, no query cache.
 storage-authority.md, "Confirmed publication".
 """
 
@@ -17,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from server.core import cell_ch, pg, unconfirmed
+from server.core import pg, replica_versions, unconfirmed
 from server.core.ch import query_tag
 from server.core.repo_base import _default_client
 from server.core.unconfirmed import Marker, Stored
@@ -28,14 +26,6 @@ from server.observability import pg_pipeline
 TAG = "publish.confirm"
 # not a setting: the markers a lane's sweep, or a search's wait, settles in one confirm
 SETTLE_ROWS = 1000
-# The cluster read's settings (under which an aggregate over no rows returns its row, so a
-# replica holding none answers), and a plain read on each replica whatever a profile sets.
-_SETTINGS = f"{cell_ch.CLUSTER_SQL}, select_sequential_consistency = 0"
-# The replicas the cluster lists now, read on the server the statement runs on.
-_LISTED = (
-    "SELECT '' AS t, '' AS h, toUInt16(0) AS p, [(toUInt64(count()), toUInt64(0))] AS seen "
-    "FROM (SELECT DISTINCT host_name, port FROM system.clusters WHERE cluster = {cluster:String})"
-)
 
 
 def _value(ch_type: str, text: str) -> Any:
@@ -58,41 +48,33 @@ async def shown(
     for m in markers:
         keys = index.setdefault(m.table, {})
         keys.setdefault((m.org, m.namespace, *m.witness), len(keys) + 1)
-    blocks = [_LISTED]
-    params: dict[str, Any] = {"cluster": listing.cluster}
+    reads: list[tuple[str, str]] = []
+    params: dict[str, Any] = {}
     for n, (table, keys) in enumerate(index.items()):
         spec = unconfirmed.spec(table)
         columns = (("org", "String"), ("namespace", "String"), *spec.columns)
         param = f"{{w{n}:Array(Tuple({', '.join(t for _, t in columns)}))}}"
-        params[f"t{n}"] = table
         params[f"w{n}"] = [
             tuple(_value(t, v) for (_, t), v in zip(columns, key, strict=True)) for key in keys
         ]
         version = f"max({spec.version})" if spec.version else "toUInt64(0)"
         named = ", ".join(c for c, _ in columns)
         texts = ", ".join(_text(c, t) for c, t in columns)
-        blocks.append(
-            f"SELECT {{t{n}:String}} AS t, h, p, seen FROM clusterAllReplicas({{cluster:String}}, "
-            "view(SELECT hostName() AS h, tcpPort() AS p, groupArray((i, v)) AS seen FROM ("
-            f"SELECT indexOf({param}, ({texts})) AS i, {version} AS v FROM loom.{table} "
-            f"WHERE ({named}) IN {param} GROUP BY i)))"
+        reads.append(
+            (
+                table,
+                f"SELECT indexOf({param}, ({texts})) AS i, {version} AS v FROM loom.{table} "
+                f"WHERE ({named}) IN {param} GROUP BY i",
+            )
         )
     with query_tag(TAG):
-        rows = await (ch or _default_client()).query_all(
-            " UNION ALL ".join(blocks) + f" {_SETTINGS}", params
+        answers = await replica_versions.versions_on_replicas(
+            ch or _default_client(), listing.cluster, reads, params
         )
-    listed = 1
-    answers: dict[str, dict[tuple[str, int], dict[int, int]]] = {}
-    for r in rows:
-        if not r["t"]:  # `_LISTED`'s row: [(replicas, 0)]
-            listed = max(listed, int(r["seen"][0][0]))
-            continue
-        server = (str(r["h"]), int(r["p"]))
-        answers.setdefault(str(r["t"]), {})[server] = {int(i): int(v) for i, v in r["seen"]}
-    if any(len(answers.get(table, {})) < listed for table in index):
+    if answers is None:
         return None
     return [
-        [a.get(index[m.table][(m.org, m.namespace, *m.witness)]) for a in answers[m.table].values()]
+        [a.get(index[m.table][(m.org, m.namespace, *m.witness)]) for a in answers[m.table]]
         for m in markers
     ]
 

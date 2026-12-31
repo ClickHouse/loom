@@ -50,10 +50,21 @@ from server.core import (
     pg,
     request_work,
     rmt_carry,
+    unconfirmed,
 )
 from server.core.background import bounded_gather
-from server.core.ch import WriteAttempts, own_write_reads, write_attempts
+from server.core.ch import (
+    WriteAttempts,
+    decision_reads,
+    get_client,
+    op_named,
+    own_write_reads,
+    sequential_reads,
+    write_attempts,
+    write_limit_s,
+)
 from server.core.datetimes import naive_utc_now_ms
+from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
@@ -77,6 +88,7 @@ from server.core.instances import fleet_at_cached
 from server.core.label_scope import LabelScope
 from server.core.pg_lease import PublicationPending, answered
 from server.core.principals import PROCESS_PREFIX
+from server.core.repo_base import _CHClient
 from server.core.shielded import finish_cleanup
 from server.core.token_counter import TokenCounter
 from server.core.vectors import codes_state
@@ -324,31 +336,169 @@ def _sha_of(fresh: _Fresh | None) -> str:
     return fresh.sha if fresh is not None else ""
 
 
-def published_anyway(e: BaseException) -> bool:
-    """Whether a document write that raised `e` may still serve its row: committed under
-    the Postgres authority (the worker publishes it), its row in with only the
-    retirement failed, or a commit whose answer was lost. Its chunks then stay."""
-    from server.knowledge.store.documents import OlderNotRetired
+# How often a settle looks again whether a store's unanswered sends still run.
+_SETTLE_POLL_S = 1.0  # not a setting: the send's own bound ends the wait
 
-    return isinstance(e, PublicationPending | OlderNotRetired) or pg.may_have_committed(e)
+
+def _settle_by(reads_after: int = 0) -> float | None:
+    """When (monotonic) a settle must have its verdict by, under a lease (a source claim):
+    the latest a send of the cleanup can start (`rmt_carry.lease_last_start`), less one
+    statement's bound (`ch.write_limit_s`) for the read and the cleanup's first sends, and
+    one more for each of `reads_after`, the statements its caller waits on after the settle
+    before its own cleanup's first send. A cleanup send that starts later is refused by its
+    guard. None outside a lease."""
+    last = rmt_carry.lease_last_start()
+    return None if last is None else last - (1 + reads_after) * write_limit_s()
+
+
+def _no_verdict(own: list[tuple[str, int]]) -> list[tuple[str, int]]:
+    """None of `own` gone: kept, with no verdict in time (logged; `RowSent.unlanded`)."""
+    log.warning(
+        "knowledge write: the rows of %d sources may have landed, and keep their chunks: "
+        "no verdict can come before their claim's last send",
+        len(own),
+    )
+    return []
+
+
+def _known_in(e: BaseException) -> bool:
+    """Whether a document store that raised `e` has its rows in: committed under the
+    Postgres authority (the worker publishes them), or in with only the retirement of
+    older chunks failed."""
+    return isinstance(e, PublicationPending | documents_repo.OlderNotRetired)
 
 
 @dataclass
-class _RowSent:
-    """The client's attempts at sending a text write's document rows (`ch.write_attempts`),
-    None until their insert starts, and the addresses a commit of them found moved
-    (`HeadMoved`), whose entries it left out."""
+class RowSent:
+    """What the store of document rows sent (a text write's, an edit's, a move's copy):
+    the client's attempts at the insert (`ch.write_attempts`, None until it starts) and
+    the insert's guarded sends the server left unanswered (`rmt_carry.unanswered_sends`).
+    A bulk write holds those of its last insert: each one before it was a commit that a
+    moved head refused (`HeadMoved`) before any send, and `moved` holds the addresses
+    those commits found moved, whose entries it left out. `found_absent`: a read-back
+    found none of the rows (`unlanded`)."""
 
     attempts: WriteAttempts | None = None
     moved: set[str] = field(default_factory=set)
+    unanswered: set[str] = field(default_factory=set)
+    found_absent: bool = False
+
+    @contextmanager
+    def sending(self) -> Iterator[None]:
+        """The block of the rows' insert: its attempts counted, its unanswered sends kept."""
+        self.found_absent = False
+        with (
+            write_attempts() as self.attempts,
+            rmt_carry.unanswered_sends(keep_resent=True) as self.unanswered,
+        ):
+            yield
 
     def none_landed(self, e: BaseException) -> bool:
-        """Whether the row is known not to have landed once its store raised `e`: neither
-        committed nor in (`published_anyway`), and no attempt of its insert that may have
-        written. Under the ClickHouse authority an insert sent and answered by a failure
-        may have landed; under the Postgres authority the commit is no ClickHouse attempt,
-        and what may have committed `published_anyway` already says."""
-        return not published_anyway(e) and (self.attempts is None or self.attempts.none_may_land())
+        """Whether the rows are known not to have landed once their store raised `e`:
+        found absent by a read-back, raised before their insert started (a cancel marked
+        in flight by an earlier commit included), or neither in (`_known_in`) nor in a
+        commit that may have committed (`pg.may_have_committed`: its answer lost, or a
+        cancel marked in flight) with no attempt of their insert that may have written."""
+        if self.found_absent or self.attempts is None:
+            return True
+        if _known_in(e) or pg.may_have_committed(e):
+            return False
+        return self.attempts.none_may_land()
+
+    def judged(self, e: BaseException) -> bool:
+        """Whether the cleanup after `e` has rows to judge (`unlanded`): rows known not to
+        have landed, or, under the ClickHouse authority, rows not known to be in or still
+        to publish. There a cancel marked in flight (`pg.mark_commit_in_flight`) is an
+        insert that may have landed, judged as any other. Under the Postgres authority
+        ClickHouse is sent nothing before the commit, and what may have committed
+        `pg.may_have_committed` says."""
+        return self.none_landed(e) or (not pg.enabled() and not _known_in(e))
+
+    async def unlanded(
+        self,
+        org: str,
+        namespace: str,
+        own: list[tuple[str, int]],
+        e: BaseException,
+        at: float,
+        reads_after: int = 0,
+    ) -> list[tuple[str, int]]:
+        """Of `own` (each source and version the store wrote), those whose rows did not
+        land: every one when they are known not to have (`none_landed`). Else those that no
+        server holds a live row of at their version (`_live_versions`), once each send the
+        server left unanswered when the store raised `e` at `at` (monotonic) can no longer
+        run (`rmt_carry.unanswered_over`: in no replica's `system.processes`, or past the
+        send's own bound). Under a lease that verdict must come by `_settle_by`, which
+        leaves room for `reads_after`: when it cannot, the rows are kept at once, unread
+        once that time has passed, and so they are when the read fails. A row kept so keeps
+        its chunks, and the result is empty. The deployment's listing is read first, before
+        the wait, so the read after the verdict is one statement."""
+        if self.none_landed(e):
+            return own
+        by = _settle_by(reads_after)
+        if by is not None and time.monotonic() >= by:
+            return _no_verdict(own)
+        client = get_client()
+        try:
+            with decision_reads():
+                listing = await unconfirmed.listing(client)
+            ids = sorted(self.unanswered)
+            over: bool | None = not ids
+            while over is False:
+                over = await rmt_carry.unanswered_over(client, ids, at, by=by)
+                if over is False:
+                    left = _SETTLE_POLL_S if by is None else by - time.monotonic()
+                    await asyncio.sleep(max(0.0, min(_SETTLE_POLL_S, left)))
+            if over is None or (by is not None and time.monotonic() >= by):
+                return _no_verdict(own)
+            with decision_reads():
+                uris = [uri for uri, _ in own]
+                live = await _live_versions(org, namespace, uris, listing, client)
+        except unconfirmed.ListingMissing as refused:
+            # Its text names the engine, the cluster setting and the database, and the fix.
+            log.warning(
+                "knowledge write: the rows of %d sources may have landed, and keep their "
+                "chunks unread: %s",
+                len(own),
+                refused,
+            )
+            return []
+        except Exception as err:  # noqa: BLE001 — a row that may be live keeps its chunks
+            log.warning(
+                "knowledge write: the rows of %d sources may have landed, and keep their "
+                "chunks unread: %s",
+                len(own),
+                error_summary(err),
+            )
+            return []
+        gone = [(uri, v) for uri, v in own if all(found.get(uri) != v for found in live)]
+        self.found_absent = len(gone) == len(own)
+        return gone
+
+
+async def _live_versions(
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    listing: unconfirmed.Listing | None,
+    client: _CHClient,
+) -> list[dict[str, int]]:
+    """The live version of each of `source_uris` that each server asked holds, one dict
+    per server, in one statement. On one server or on SharedMergeTree (`listing` None or
+    `shared`), a read with sequential consistency, which sees every insert acknowledged
+    before it. On a self-hosted replicated cluster, each replica's own read
+    (`live_versions_on_replicas`): a sequentially consistent read there waits only for
+    quorum inserts, so one replica may lack a row another acknowledged. A replica that
+    does not answer fails the read."""
+    if listing is None or listing.shared:
+        with sequential_reads():
+            return [await documents_repo.live_versions(org, namespace, source_uris, ch=client)]
+    found = await documents_repo.live_versions_on_replicas(
+        org, namespace, source_uris, listing.cluster, ch=client
+    )
+    if found is None:
+        raise BackendUnavailableError("a replica the cluster lists did not answer")
+    return found
 
 
 async def _drop_own_chunks(
@@ -386,6 +536,57 @@ async def _drop_own_chunks(
             len(own),
             error_summary(e),
         )
+
+
+async def _undo_unlanded(
+    org: str,
+    namespace: str,
+    own: list[tuple[str, int]],
+    refusal: BaseException,
+    now: datetime,
+    embedding_model: str,
+    held: screening.HeldWrite,
+    row: RowSent,
+) -> None:
+    """For each row of `own` that did not land, its chunks dropped and the `held` rows of
+    its source taken back (`cleanup_unlanded`). A row that is in, or may be, keeps both."""
+
+    async def undo(gone: list[tuple[str, int]], refusal: BaseException) -> None:
+        await _drop_own_chunks(org, namespace, gone, refusal, now, embedding_model)
+        await held.undo({uri for uri, _ in gone})
+
+    await cleanup_unlanded(org, namespace, own, refusal, row, undo, name="knowledge.write.unlanded")
+
+
+async def cleanup_unlanded(
+    org: str,
+    namespace: str,
+    own: list[tuple[str, int]],
+    refusal: BaseException,
+    row: RowSent,
+    undo: Callable[[list[tuple[str, int]], BaseException], Awaitable[None]],
+    *,
+    name: str,
+    reads_after: int = 0,
+) -> list[tuple[str, int]]:
+    """`undo` of the rows of `own` (each source and version a store of document rows
+    wrote, what its insert sent in `row`) that did not land once the store raised
+    `refusal` (`RowSent.unlanded`, which settles a row that may have, leaving room for
+    `reads_after` of the caller's), in one cleanup that a repeated cancel does not cut
+    (`finish_cleanup`, its task named `name`). What was written for a row that is in, or
+    may be, stays: the rows kept are answered."""
+    if not row.judged(refusal):
+        return own
+    at = time.monotonic()
+
+    async def settled() -> list[tuple[str, int]]:
+        gone = await row.unlanded(org, namespace, own, refusal, at, reads_after)
+        if gone:
+            await undo(gone, refusal)
+        return gone
+
+    gone = await finish_cleanup(settled(), name=name)
+    return [r for r in own if r not in gone]
 
 
 # Clock skew between hosts allowed for when an orphan's age is judged by its writer's
@@ -858,13 +1059,14 @@ async def _target_holds(org: str, target: str) -> HeldSet:
     Every labelled write reads it before it decides over the documents at its address,
     whatever they are, so what a hold on a document the caller is not served decides is
     decided from this set, after the statements a write at an empty address sends
-    (`_labelled`, `_holds_kept`, `_other_name_held`): knowledge.upsert reads it beside the
-    documents at its address, and knowledge.bulk_add before its entries written alone run
-    side by side, so the call reads it once, its batch reading the same set when its scope
-    may hide a head (`_Bulk.hides_heads`). A write that reaches its commit reads the holds
-    again under the claim (`_holds_under_claim`). 503 HOLDS_UNREADABLE, worded as the
-    write's own hold check, when the holds cannot be read, more active holds than this
-    build takes included: every labelled write answers it then."""
+    (`_labelled`, `_holds_kept`, `_other_name_held`): knowledge.add reads it once its
+    label scope is built, knowledge.upsert beside the documents at its address, and
+    knowledge.bulk_add before its entries written alone run side by side, so the call
+    reads it once, its batch reading the same set when its scope may hide a head
+    (`_Bulk.hides_heads`). A write that reaches its commit reads the holds again under the
+    claim (`_holds_under_claim`). 503 HOLDS_UNREADABLE, worded as the write's own hold
+    check, when the holds cannot be read, more active holds than this build takes
+    included: every labelled write answers it then."""
     known: dict[tuple[str, str], HeldSet] = request_work.memo(_TARGET_HOLDS)
     if (org, target) not in known:
         with _unread_holds_refuse():
@@ -1125,11 +1327,12 @@ async def _prior_counts(
     if not isinstance(p, PreparedText) or p.text is None:
         return "", 0
     duplicate_of_uri = await _duplicate_of(input) if duplicate_hints else ""
-    if p.prior is not None and await _seen(p.prior, scope) is None:
-        return duplicate_of_uri, 0
+    # Read whatever the address holds, so a hidden document there sends no other statement.
     superseded = await knowledge_repo.count_active_for_doc(
         input.org, input.namespace, input.source_uri
     )
+    if p.prior is not None and await _seen(p.prior, scope) is None:
+        return duplicate_of_uri, 0
     return duplicate_of_uri, superseded
 
 
@@ -1231,13 +1434,17 @@ async def screened_body[B: (KnowledgeAddInput, KnowledgeUpsertInput)](
     policy: screening.ScreenPolicy | None = None,
     *,
     own: screening.Screened | None = None,
+    scope: LabelScope | None = None,
 ) -> tuple[B, screening.Screened]:
     """`body` with its text, title and description as the screen stores them
     (`screening.screen_text`, under `policy`, else the deployment default). A body whose
     text was masked, held or lost a link's signature sends no original: its bytes still
     hold what the text no longer does. `own`: for a body that quotes pages after an
     item's text, the screen of that text alone, which alone decides whether the original
-    is sent (`screening.quoted`). SecretRefusedError (422) when the policy refuses."""
+    is sent (`screening.quoted`). `scope`: the label scope the write decides over the
+    document at the address with (`_seen`), under which the screen reads the decisions on
+    its held values; None for a write that decides over it as read. SecretRefusedError
+    (422) when the policy refuses."""
     s = await screening.screen_text(
         org=body.org,
         namespace=body.namespace,
@@ -1246,6 +1453,7 @@ async def screened_body[B: (KnowledgeAddInput, KnowledgeUpsertInput)](
         title=body.title,
         description=body.description,
         policy=policy,
+        scope=scope,
     )
     if own is not None:
         s = screening.quoted(s, own)
@@ -1272,9 +1480,15 @@ async def _held_rows(
     author: Mapping[str, str],
     actor: str,
     at: datetime,
+    doc_row: Mapping[str, Any],
+    scope: LabelScope | None,
+    carried: bool = True,
 ) -> list[dict[str, Any]]:
-    """The held rows a write's text describes (`screening.held_rows`), placed in its
-    windows. Inserted before the document row lands."""
+    """The held rows a write's text describes (`screening.held_rows`, which places the
+    rows of earlier writes again only when `carried`), placed in its windows, with the
+    label of `doc_row`, the row it stores, carrying the rows `scope`, the label scope it
+    decides over the document at the address with, reads. Inserted before the document
+    row lands."""
     return await screening.held_rows(
         s,
         org=org,
@@ -1285,6 +1499,39 @@ async def _held_rows(
         author=author,
         actor=actor,
         at=at,
+        label=held_items.label_of(doc_row),
+        scope=scope,
+        carried=carried,
+    )
+
+
+async def _text_held(
+    p: PreparedText,
+    plan: _Plan,
+    chunks: Sequence[Chunk],
+    doc_row: Mapping[str, Any],
+    *,
+    carried: bool,
+) -> screening.HeldWrite:
+    """The held rows of `doc_row`, the version a text write stores at `plan`'s revision
+    over `chunks` (`_held_rows`), read under the label scope the write decides over the
+    address with (`p.scope`), an earlier write's rows placed again only when `carried`;
+    put in before the document row (`commit_text`)."""
+    return await screening.held_write(
+        await _held_rows(
+            p.screened,
+            org=p.body.org,
+            namespace=p.body.namespace,
+            source_uri=p.body.source_uri,
+            revision=plan.revision,
+            chunks=chunks,
+            author=plan.author,
+            actor=p.stamp["actor"],
+            at=p.now,
+            doc_row=doc_row,
+            scope=p.scope,
+            carried=carried,
+        )
     )
 
 
@@ -2209,17 +2456,20 @@ async def _head_after_removing_unserved(
     chunks (`_remove_unserved`). Returns the row the write goes above: `head`, or when
     `head` was removed, the address under `ns` re-read as an own write, the tombstone or
     what an erasure of the document since left (the erasure took it, its marks and edges
-    with it). A removal that cannot finish refuses the write, which stores no row: a row
-    above a document that stays would leave that document's open marks and edges under
-    it, served to readers who cannot read the document, and one beside the other name's
-    would leave the address two current documents, the hidden one served to its readers
-    as if the write had not replaced it. A hold covering one of them in `held`, the
-    target's holds the write read under the claim (`_holds_under_claim`), refuses the
-    write before any is removed, and one placed since, which the store's tombstone check
-    meets, refuses it too: 422 `row_key_held`, the one answer for every version at the
-    address the caller does not read and the write may not land on or remove. Next, still
-    before any is removed, a hold in `held` covering `served`, the other name's document
-    the request is served, which goes once the row is published, refuses the write 423 as
+    with it), never a live row. An erasure that refused the tombstone while the address
+    still reads `head` live (its Postgres step ran, its ClickHouse step not yet) is
+    HeadMoved (409): the write neither ends what that document left nor lands above it. A
+    removal that cannot finish refuses the write, which stores no row: a row above a
+    document that stays would leave that document's open marks and edges under it, served
+    to readers who cannot read the document, and one beside the other name's would leave
+    the address two current documents, the hidden one served to its readers as if the
+    write had not replaced it. A hold covering one of them in `held`, the target's holds
+    the write read under the claim (`_holds_under_claim`), refuses the write before any is
+    removed, and one placed since, which the store's tombstone check meets, refuses it
+    too: 422 `row_key_held`, the one answer for every version at the address the caller
+    does not read and the write may not land on or remove. Next, still before any is
+    removed, a hold in `held` covering `served`, the other name's document the request is
+    served, which goes once the row is published, refuses the write 423 as
     `knowledge.delete` words it, through the request's label scope `scope`
     (`_refuse_served_held`): a hold placed since the request first read the holds keeps
     that document with no row stored beside it. Holds the store cannot read are 503
@@ -2229,17 +2479,22 @@ async def _head_after_removing_unserved(
     undone: one refused after `head` went leaves `head` removed, and so does a failure
     storing the row once both went (`commit_text`). Under a hold the retry is refused
     before its claim (`_labelled`, `_other_name_held`), so the removed `head` stays gone
-    while the hold stands."""
+    while the hold stands. The removals and the read after them run as private work, under
+    the op's name (`ch.op_named`): a write at an address that holds nothing sends none of
+    them, so the request's counted statements, spans and metrics leave them out."""
     if any(_covers(held, doc) for doc in unserved):
         raise _row_key_held()
     await _refuse_served_held(org, served, held, scope)
     # not served: the row a write's version and revision go above; the write serves no text
-    with own_write_reads(), _unread_holds_refuse():
+    with private_work(logs_after=True), op_named(), own_write_reads(), _unread_holds_refuse():
         for doc in unserved:
             await _remove_landed_over(org, ns, doc, held)
         if head is None or not any(doc is head for doc in unserved):
             return head
-        return await documents_repo.get_one(org, ns, uri, include_superseded=True)
+        now = await documents_repo.get_one(org, ns, uri, include_superseded=True)
+    if _live_id(now):  # an erasure under way: its ClickHouse step has yet to drop the row
+        raise HeadMoved(uri)
+    return now
 
 
 class _OtherNameMoved(HeadMoved):
@@ -2320,24 +2575,27 @@ async def commit_text(
     under the other name of the address that the request is not served, read there
     whatever it holds (the claim covers both names), unless the write or that document is
     kept. Right before the store, what the deleted document then at the address left
-    there ends (`document_effects.end_left_behind`); a store known not to have landed,
-    and whose head did not move, takes its derived_from edges back
-    (`EndedLineage.take_back`), as a failed end does, so a restore of that document
-    observes them again. A write with a scope reads the target's holds again under the
-    claim, whatever the address holds (`_holds_under_claim`): the hold checks over such a
-    head and the removals decide from them. A removal that cannot finish stores no row,
-    and what went before it stays removed (`_head_after_removing_unserved`): a hold
-    keeping the document refuses the write 422 `row_key_held`, and a head moved since
-    under the name the write lands in is answered as one the commit meets, one under the
-    other name 409 whether or not the write is guarded (`_OtherNameMoved`). A hold in
-    them on a live document under the other name that the request is served, which goes
-    once the row is published (`_supersede_other_name`), refuses the write 423 before any
-    removal, as `knowledge.delete` words it. A head stored since the address was read
-    that the write's read would have refused (`labels.over_other_side`) is never removed
-    or rewritten in passing: a person's kept version the request is not served, a shared
-    version under a kept write, the caller's own kept version beside a newer version it
-    is served. The write is HeadMoved (409), and its retry's read of the address refuses
-    it (422 `row_key_held` or `kept_beside_shared`, `labels.refuse_over_other_side`). A write
+    there ends, its parse record marked as one no later parse carries on from; a store
+    known not to have landed, its head unmoved, takes back its derived_from edges and that
+    record (`_hidden_lineage_ended`). Once the row is in, that document's held rows go but
+    those of the values the write's own screen held (`_after_text_row_in`). The head's
+    whole-row read under the claim (`heads_under_claim`'s `unserved`), the removals, the
+    end and that retirement run as private work. A write with a scope reads the target's
+    holds again under the claim, whatever the address holds (`_holds_under_claim`): the
+    hold checks over such a head and the removals decide from them. A removal that cannot
+    finish stores no row, and what went before it stays removed
+    (`_head_after_removing_unserved`): a hold keeping the document refuses the write 422
+    `row_key_held`, and a head moved since under the name the write lands in is answered
+    as one the commit meets, one under the other name 409 whether or not the write is
+    guarded (`_OtherNameMoved`). A hold in them on a live document under the other name
+    that the request is served, which goes once the row is published
+    (`_supersede_other_name`), refuses the write 423 before any removal, as
+    `knowledge.delete` words it. A head stored since the address was read that the
+    write's read would have refused (`labels.over_other_side`) is never removed or
+    rewritten in passing: a person's kept version the request is not served, a shared
+    version under a kept write, the caller's own kept version beside a newer version it is
+    served. The write is HeadMoved (409), and its retry's read of the address refuses it
+    (422 `row_key_held` or `kept_beside_shared`, `labels.refuse_over_other_side`). A write
     committed but not yet published retires the document it replaces under the other name
     (`_retire_beside`) and runs its effects, both within the claim's time, then raises
     PublicationPending with its result (`pg_lease.answered`) and, when the `derived_from`
@@ -2345,7 +2603,9 @@ async def commit_text(
     (`PublicationPending.unapplied`), which its caller raises in the refusal's place."""
     body = p.body
     org, ns, uri = body.org, body.namespace, body.source_uri
-    heads = await source_claims.heads_under_claim(org, ns, {uri: p.prior})
+    heads = await source_claims.heads_under_claim(
+        org, ns, {uri: p.prior}, unserved=() if await _seen(p.prior, p.scope) is p.prior else (uri,)
+    )
     # `head` is the address's row, which the version goes above; `seen` the one the
     # write decides over (`_seen_under_claim`).
     head = heads.rows[uri]
@@ -2398,6 +2658,8 @@ async def commit_text(
             return await _settled_after_head_moved(org, ns, uri, scope=p.scope)
         over = documents_repo.version_of(head)
         plan = replace(plan, revision=next_revision(head))
+    # The removed head's tombstone or one deleted before, decided over as none.
+    hidden = head if seen is None else None
     replaced = None if _live_id(seen) else await _replaced_now(org, ns, moved_from)
     if turn_map is None:  # the same text at the next revision keeps the head's turns
         turn_map = (
@@ -2426,19 +2688,8 @@ async def commit_text(
         turn_map=turn_map,
         unfurled=p.unfurled,
     )
-    held = await screening.held_write(
-        await _held_rows(
-            p.screened,
-            org=org,
-            namespace=ns,
-            source_uri=uri,
-            revision=plan.revision,
-            chunks=p.text.chunks,
-            author=plan.author,
-            actor=p.stamp["actor"],
-            at=p.now,
-        )
-    )
+    # No held row of a document its writer is not served is carried.
+    held = await _text_held(p, plan, p.text.chunks, doc_row, carried=hidden is None)
     unfinished: PublicationPending | None = None
     try:
         await _store_without_hidden_lineage(
@@ -2457,12 +2708,12 @@ async def commit_text(
             raise
         return await _settled_after_head_moved(org, ns, uri, scope=p.scope)
     except documents_repo.OlderNotRetired:  # the row is in, and a repeat runs the rest
-        await _after_text_row_in(p, doc_row, turn_map, head)
+        await _after_text_row_in(p, doc_row, turn_map, seen, hidden)
         raise
     except PublicationPending as e:  # the row is in: all that follows it still runs
         unfinished = e
     anchors = await _after_text_commit(
-        p, doc_row, turn_map, head, seen, unfinished, other_name_served=bool(served)
+        p, doc_row, turn_map, seen, hidden, unfinished, other_name_served=bool(served)
     )
     result = CommitResult(
         revision=plan.revision,
@@ -2479,8 +2730,8 @@ async def _after_text_commit(
     p: PreparedText,
     doc_row: DocumentInsertRow,
     turn_map: TurnMap | None,
-    head: DocumentRow | None,
     seen: DocumentRow | None,
+    hidden: DocumentRow | None,
     unpublished: PublicationPending | None,
     *,
     other_name_served: bool,
@@ -2492,7 +2743,7 @@ async def _after_text_commit(
     `other_name_served`: the claim's read found a live document under the other name that
     the request is served (`_retire_beside`)."""
     await _retire_beside(p.body, unpublished, other_name_served)
-    await _beside(unpublished, _after_text_row_in(p, doc_row, turn_map, head))
+    await _beside(unpublished, _after_text_row_in(p, doc_row, turn_map, seen, hidden))
     if p.hidden is not None:  # an extraction's or a bundle's, not the head's kept again
         hidden_reads.count_marked(p.hidden.spans, seen.hidden_visible if seen else ())
     ctx = _stored_context(p, doc_row, seen)
@@ -2584,7 +2835,7 @@ async def _store_without_hidden_lineage(
     when the write decided over it as none (`seen` None, `_hidden_lineage_ended`). Each
     failure raises as `_store_text` raised it."""
     left = [head] if _left_behind(head, seen) else []
-    row = _RowSent()
+    row = RowSent()
     async with _hidden_lineage_ended(left, row):
         await _store_text(
             p,
@@ -2607,16 +2858,16 @@ def _left_behind(head: DocumentRow | None, seen: DocumentRow | None) -> TypeGuar
 
 
 @asynccontextmanager
-async def _hidden_lineage_ended(left: Sequence[DocumentRow], row: _RowSent) -> AsyncIterator[None]:
+async def _hidden_lineage_ended(left: Sequence[DocumentRow], row: RowSent) -> AsyncIterator[None]:
     """The block, the store of the rows `row` follows, with none of what each document of
     `left` left at its address (`_left_behind`). What they left ends right before the
     block, in one wave, so a write refused before it ends nothing
     (`document_effects.end_left_behind`), and rows known not to have landed
-    (`_RowSent.none_landed`) take their derived_from edges back (`EndedLineage.take_back`),
-    as an end that fails takes back its own. An address whose head moved (HeadMoved,
-    `_RowSent.moved`) keeps them ended, another version holding it, and so do rows that
-    are in (PublicationPending, OlderNotRetired). Each failure raises as the block raised
-    it."""
+    (`RowSent.none_landed`) take their derived_from edges and parse records back
+    (`EndedLineage.take_back`), as an end that fails takes back its edges. An address
+    whose head moved (HeadMoved, `RowSent.moved`) keeps them ended, another version
+    holding it, and so do rows that are in (PublicationPending, OlderNotRetired). Each
+    failure raises as the block raised it."""
     ended = document_effects.EndedLineage()
     try:
         ended = await document_effects.end_left_behind(left, actor=writer_actor())
@@ -2625,23 +2876,33 @@ async def _hidden_lineage_ended(left: Sequence[DocumentRow], row: _RowSent) -> A
         raise  # the rows are in: what they ended stays ended
     except BaseException as e:  # re-raised: rows known not to have landed give them back
         back = ended.without(row.moved | ({e.source_uri} if isinstance(e, HeadMoved) else set()))
-        if back.edges and row.none_landed(e):
+        if back and row.none_landed(e):
             # Under the claim to its end, however often the request is cancelled.
             await finish_cleanup(back.take_back(), name="knowledge.write.ended_lineage")
         raise
 
 
 async def _after_text_row_in(
-    p: PreparedText, doc_row: DocumentInsertRow, turn_map: TurnMap | None, head: DocumentRow | None
+    p: PreparedText,
+    doc_row: DocumentInsertRow,
+    turn_map: TurnMap | None,
+    seen: DocumentRow | None,
+    hidden: DocumentRow | None,
 ) -> None:
     """What follows a text write's stored row, published or not: its window counts, its
-    turn map at the revision it landed as, and its screening's after-store step."""
+    turn map at the revision it landed as, and its screening's after-store step over
+    `seen`, the head it decided over (`screening.after_stored`). `hidden`, a deleted
+    document at the address that its writer is not served, has its held rows retired as
+    private work but those of the values the write's own screen held, whose rows the
+    write replaced (`screening.retire_unserved`): a value the new text only copied the
+    placeholder of loses its row too, since none was placed again (`_held_rows`)."""
     assert p.text is not None  # a write that stores a row has its text
+    org, ns, uri = p.body.org, p.body.namespace, p.body.source_uri
     metrics.record_knowledge_windows(p.text.chunks[0].content_class, len(p.text.chunks))
     await discussion_writes.record_turn_map(doc_row, turn_map)
-    await screening.after_stored(
-        p.body.org, p.body.namespace, {p.body.source_uri: (p.screened, head)}
-    )
+    await screening.after_stored(org, ns, {uri: (p.screened, seen)})
+    if hidden is not None:
+        await screening.retire_unserved(org, ns, p.screened, hidden)
 
 
 def _stored_context(
@@ -2710,15 +2971,15 @@ async def _store_text(
     commit_guard: Callable[[], AbstractAsyncContextManager[None]] | None,
     *,
     built_from: str,
-    row: _RowSent,
+    row: RowSent,
     held: screening.HeldWrite = screening.NO_HELD,
 ) -> None:
     """The new version's chunks and `held` rows first, then its document row over `head`,
     and only then the older versions' chunks retired: a store that fails or is busy leaves
     the current version searchable, not its chunks retired with no new version. The
     chunks of a row that did not land go before the error answers, and its held rows are
-    taken back (`HeldWrite.undo`). `built_from`: the `doc_id` of the live document the row
-    carries columns from, '' for none. `row` takes the attempts of the row's insert."""
+    taken back (`_undo_unlanded`). `built_from`: the `doc_id` of the live document the row
+    carries columns from, '' for none. `row` takes what the row's insert sent."""
     body = p.body
     try:
         async with commit_guard() if commit_guard is not None else nullcontext():
@@ -2727,8 +2988,7 @@ async def _store_text(
                 await chunk_writes.insert_chunks(chunk_rows, lists=_lists([doc_row]))
             # Before the document row: a person's list of held values joins on its revision.
             await held.insert()
-            with traced("ch.insert.documents", table="loom.documents"), write_attempts() as sent:
-                row.attempts = sent
+            with traced("ch.insert.documents", table="loom.documents"), row.sending():
                 await documents_repo.insert_one(
                     doc_row,
                     admission=admission,
@@ -2741,20 +3001,11 @@ async def _store_text(
                     built_from=built_from,
                     chunked=True,
                 )
-    except BaseException as e:  # re-raised: the chunks of a write that did not land go first
-        if not published_anyway(e):
-            # Shielded: a cancelled request's cleanup still runs.
-            await asyncio.shield(
-                _drop_own_chunks(
-                    body.org,
-                    body.namespace,
-                    [(body.source_uri, int(doc_row["version"]))],
-                    e,
-                    p.now,
-                    p.embedder.model_name,
-                )
-            )
-            await asyncio.shield(held.undo())
+    except BaseException as e:  # re-raised: the chunks of a row that did not land go first
+        own = [(body.source_uri, int(doc_row["version"]))]
+        await _undo_unlanded(
+            body.org, body.namespace, own, e, p.now, p.embedder.model_name, held, row
+        )
         raise
 
 
@@ -3235,7 +3486,11 @@ async def handle_knowledge_upsert_op(input: KnowledgeUpsertInput) -> KnowledgeUp
     document under the other name refuses only a write that goes on to remove it
     (`_other_name_held`): 423 for one the caller is served, 422 `row_key_held` for one it
     is not, which refuses every write stored in the shadow when the caller is served no
-    live document there, as a hidden kept version does (`_labelled`)."""
+    live document there, as a hidden kept version does (`_labelled`). In an org that may
+    hold a labelled row the answer carries no store part in its `Server-Timing`
+    (`source_claims.document_pair`, `request_work.withhold_store_parts_in`), decided by the
+    org alone: the statements it counts and the bytes they read follow the documents at its
+    address, read before any refusal, which may be ones its caller is not served."""
     # A list past its setting is refused before the label reads each of its sources.
     entry = link_targets.LinkEntry(input.source_uri, input.derived_from, input.replaces)
     link_targets.check_lengths([entry], bulk=False)
@@ -3340,17 +3595,18 @@ async def _upsert_screened(
     input: KnowledgeUpsertInput,
     screened: screening.Screened | None,
     policy: screening.ScreenPolicy | None,
+    scope: LabelScope | None,
     *,
     rewrite: bool,
 ) -> tuple[KnowledgeUpsertInput, screening.Screened]:
     """`input` as an upsert stores it, and its screen: `screened` when the caller already
-    screened it, else `screened_body` under `policy`, a rewrite with none under the policy
-    of the source its tags name (`screening.owner_policy`)."""
+    screened it, else `screened_body` under `policy` and `scope`, a rewrite with none
+    under the policy of the source its tags name (`screening.owner_policy`)."""
     if screened is not None:
         return input, screened
     if policy is None and rewrite:
         policy = await screening.owner_policy(input.org, input.namespace, input.tags)
-    return await screened_body(input, policy)
+    return await screened_body(input, policy, scope=scope)
 
 
 def _on_screen(
@@ -3488,7 +3744,7 @@ async def handle_knowledge_upsert(
     embedder = await chunk_embedder()
     writer_kind = await writer_author_kind(stamp, stated)
     input = await _building_on_draft(input, stamp)
-    input, screened = await _upsert_screened(input, screened, screen_policy, rewrite=rewrite)
+    input, screened = await _upsert_screened(input, screened, screen_policy, scope, rewrite=rewrite)
     hidden, turn_map, unfurled = _on_screen(screened, hidden, turn_map, unfurled)
     carry_original = carry_original and not screened.drop_original
     org, ns, uri = input.org, input.namespace, input.source_uri
@@ -3613,14 +3869,29 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     """Store a document's text: chunked and embedded first (`prepare_text`), then stored
     under the source's claim over the head read there (`commit_text`); with
     `expected_revision`, only over that live revision. An earlier version at the
-    address is retired, as an upsert retires it."""
+    address is retired, as an upsert retires it. The caller's label scope of the target,
+    built once, decides over the head before the claim and under it (`_seen`,
+    `_seen_under_claim`: one the request is not served is written over as none), and the
+    screen reads the decisions on its held values under it. The target's holds are read
+    once before the claim whatever the address holds (`_target_holds`), as
+    `knowledge.upsert` reads them over the wire: a head the request is not served is
+    checked against them (`_holds_kept`), and a read sent only then would tell the caller
+    it is there. In an org that may hold a labelled row the answer carries no store part
+    in its `Server-Timing`, nor the ledger row its statement figures
+    (`request_work.withhold_store_parts_in`), decided by the org before any read or
+    refusal, as knowledge.upsert's: the reads of the address take the documents there,
+    served or not, and their rows and bytes follow them."""
+    await request_work.withhold_store_parts_in(input.org)
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     input, refused = _with_decisions(input)
     stamp = authorship(input)
     embedder = await chunk_embedder()
     writer_kind = await writer_author_kind(stamp)
     input = await _building_on_draft(input, stamp)
-    input, screened = await screened_body(input)
+    target = naming.target_of(input.namespace)
+    scope = await label_scope.scope(input.org, [target])
+    await _target_holds(input.org, target)
+    input, screened = await screened_body(input, scope=scope)
     org, ns, uri = input.org, input.namespace, input.source_uri
     links = await link_targets.resolve(
         org, ns, uri, derived_from=input.derived_from, replaces=input.replaces, tags=input.tags
@@ -3634,10 +3905,17 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
         carry_original=not screened.drop_original,
         screened=screened,
         writer_kind=writer_kind,
+        scope=scope,
     )
     try:
         r = await _commit_or_rebuild(
-            p, input, links, route="knowledge.add", stamp=stamp, writer_kind=writer_kind
+            p,
+            input,
+            links,
+            route="knowledge.add",
+            stamp=stamp,
+            writer_kind=writer_kind,
+            scope=scope,
         )
     except PublicationPending as e:  # the sent links that failed, which a repeat applies, first
         if e.unapplied is not None:
@@ -4040,33 +4318,6 @@ async def _delete_found(
 # ============================================================
 
 
-async def _carry_and_edit(
-    live: DocumentRow, row: DocumentInsertRow, admission: DocumentAdmission, *, rechunked: bool
-) -> None:
-    """A metadata edit of an ingested document, under the source's claim (which an
-    ingest's publish and a dataset approval take too): its datasets are carried to the
-    new version first, so the edit keeps serving them and no approval lands between the
-    carry and the row. `rechunked`: the edit copied the revision's chunks to the row's
-    version (re-flagged), so the older versions' chunks are retired."""
-    org, ns, uri = live.org, live.namespace, live.source_uri
-    version = int(row["version"])
-    documents_repo.check_storable([row])  # refused before the datasets are carried
-    await datasets.carry(org, ns, uri, live.version, version)
-    try:
-        await documents_repo.insert_one(
-            row,
-            admission=admission,
-            over=live.version,
-            retire_older=rechunked,
-            chunked=rechunked,
-        )
-    except BaseException as e:  # re-raised: an edit that did not land forgets them
-        if not published_anyway(e):
-            # Shielded: a cancelled request's cleanup still runs.
-            await asyncio.shield(datasets_repo.forget(org, ns, [uri], only=version))
-        raise
-
-
 def _not_found(input: KnowledgeUpdateMetadataInput) -> Exception:
     from fastapi import HTTPException
 
@@ -4205,11 +4456,16 @@ async def _store_edit(
     *,
     labels: tuple[int, Sequence[str]] | None = None,
 ) -> None:
-    """The edit's row over `live`, after the revision's chunks re-flagged (`flags`) or
-    relabelled (`labels`) at its version when either is set; those chunks go again when
-    the row did not land."""
+    """The edit's row over `live`, under the source's claim, after the revision's chunks
+    re-flagged (`flags`) or relabelled (`labels`) at its version when either is set, and
+    the datasets of an ingested document carried to it (an ingest's publish and a dataset
+    approval take the claim too, so none lands between the carry and the row): the edit
+    keeps serving them, and the older versions' chunks are retired when it rechunked.
+    Those chunks and datasets go again when the row did not land (`cleanup_unlanded`)."""
     org, ns, uri, version = live.org, live.namespace, live.source_uri, int(row["version"])
     rechunked = flags is not None or labels is not None
+    carried = False
+    sent = RowSent()
     try:
         if rechunked and not await chunk_writes.copy_revision(
             org,
@@ -4231,8 +4487,10 @@ async def _store_edit(
                 else "governance.declassify",
             )
         if live.ingestion_id:
-            await _carry_and_edit(live, row, admission, rechunked=rechunked)
-        else:
+            documents_repo.check_storable([row])  # refused before the datasets are carried
+            carried = True  # a carry that fails may have carried some
+            await datasets.carry(org, ns, uri, live.version, version)
+        with sent.sending():
             await documents_repo.insert_one(
                 row,
                 admission=admission,
@@ -4240,22 +4498,27 @@ async def _store_edit(
                 retire_older=rechunked,
                 chunked=rechunked,
             )
-    except BaseException as e:
-        if rechunked and not published_anyway(e):
-            # Shielded: a cancelled request's cleanup still runs.
-            await asyncio.shield(
-                _drop_own_chunks(
-                    org, ns, [(uri, version)], e, naive_utc_now_ms(), get_embedder().model_name
-                )
-            )
+    except BaseException as e:  # re-raised: what an edit that did not land wrote goes first
+
+        async def undo(gone: list[tuple[str, int]], refusal: BaseException) -> None:
+            if rechunked:
+                now, model = naive_utc_now_ms(), get_embedder().model_name
+                await _drop_own_chunks(org, ns, gone, refusal, now, model)
+            if carried:
+                await datasets_repo.forget(org, ns, [uri], only=version)
+
+        if rechunked or carried:
+            own = [(uri, version)]
+            await cleanup_unlanded(org, ns, own, e, sent, undo, name="knowledge.edit.unlanded")
         raise
 
 
 async def relabel_in_place(live: DocumentRow, label: Mapping[str, Any]) -> bool:
     """Store `live` again with the label columns `label` in its own namespace, its
-    revision's chunks relabelled at the new version and the links, facet values and record
-    it owns after it (`item_links_write.relabel_owner`), under the source's claim: a
-    declassified document whose label still names a namespace. False, writing nothing,
+    revision's chunks relabelled at the new version and the held values (`_relabel_held`)
+    and the links, facet values and record it owns after it
+    (`item_links_write.relabel_owner`), under the source's claim: a declassified document
+    whose label still names a namespace. False, writing nothing,
     when another write has the source's claim, taken without waiting as a move takes its
     claims, or when the head moved since `live` was read. The target's regression suites
     admit the unchanged text first; a document they hold refuses."""
@@ -4286,8 +4549,25 @@ async def relabel_in_place(live: DocumentRow, label: Mapping[str, Any]) -> bool:
             )
         except PublicationPending:  # committed: the delivery worker publishes it
             pass
+        await _relabel_held(now, label)
         await item_links_write.relabel_owner(org, ns, uri, label)
     return True
+
+
+async def _relabel_held(head: DocumentRow, label: Mapping[str, Any]) -> None:
+    """The held rows of `head`, those at its address that carry its label set and no
+    removal it lacks, taken to `label`, the label a relabel in place stored it with
+    (`held_items.relabel`), so its decisions follow it to its new readers. A failure is
+    logged and left: the rows keep the old label, whose decisions the new readers then do
+    not read, and the relabelled head stands."""
+    try:
+        await held_items.relabel(head.org, head.namespace, head.source_uri, was=head, label=label)
+    except Exception as e:  # noqa: BLE001 — a relabelled head must not fail on its held rows
+        log.warning(
+            "held values of a relabelled document in %s keep its old label: %s",
+            head.org,
+            type(e).__name__,
+        )
 
 
 async def store_edits(
@@ -4303,9 +4583,9 @@ async def store_edits(
     to its row's version with the row's tags first, in one statement, then the rows in one
     insert that retires the older chunk versions, then their effects as `route` by `actor`.
     No text is embedded. No head is an ingested document, whose edit carries its datasets
-    (`_carry_and_edit`): the caller leaves one out. The copies of a write that did not
-    land go again; a write left to the publication worker (`PublicationPending`) runs no
-    effects here."""
+    (`_store_edit`): the caller leaves one out. The copies of a row that did not land go
+    again (`cleanup_unlanded`); a write left to the publication worker
+    (`PublicationPending`) runs no effects here."""
     if not rows:
         return
     org, ns = lives[0].org, lives[0].namespace
@@ -4315,27 +4595,30 @@ async def store_edits(
         )
         for live, row in zip(lives, rows, strict=True)
     ]
+    sent = RowSent()
     try:
         if not await chunk_writes.copy_revisions(org, ns, moves):
             raise BackendUnavailableError("the retagged chunks did not all land", operation=route)
-        await documents_repo.insert_many(
-            list(rows),
-            admission=admission,
-            over={live.source_uri: live.version for live in lives},
-            retire_older={live.source_uri for live in lives},
-            chunked=True,
-        )
-    except BaseException as e:
-        if not published_anyway(e):
-            own = [(m.source_uri, m.to_version) for m in moves]
-            # Shielded: a cancelled pass's cleanup still runs.
-            await asyncio.shield(
-                _drop_own_chunks(org, ns, own, e, naive_utc_now_ms(), get_embedder().model_name)
+        with sent.sending():
+            await documents_repo.insert_many(
+                list(rows),
+                admission=admission,
+                over={live.source_uri: live.version for live in lives},
+                retire_older={live.source_uri for live in lives},
+                chunked=True,
             )
+    except BaseException as e:  # re-raised: the copies of rows that did not land go first
+
+        async def undo(gone: list[tuple[str, int]], refusal: BaseException) -> None:
+            now, model = naive_utc_now_ms(), get_embedder().model_name
+            await _drop_own_chunks(org, ns, gone, refusal, now, model)
+
+        own = [(m.source_uri, m.to_version) for m in moves]
+        await cleanup_unlanded(org, ns, own, e, sent, undo, name="knowledge.retag.unlanded")
         raise
     await document_effects.after_publish_many(
         [
-            WriteContext.stored(row, route=route, actor=actor, prior=live)
+            WriteContext.stored(row, route=route, actor=actor, prior=live, answers=False)
             for live, row in zip(lives, rows, strict=True)
         ]
     )
@@ -5656,6 +5939,8 @@ async def _store_bulk_under_claim(
                 author=b.plans[st.entry.source_uri].author,
                 actor=b.stamp["actor"],
                 at=b.now,
+                doc_row=st.doc_row,
+                scope=b.scope,
             )
         ]
     )
@@ -5663,7 +5948,7 @@ async def _store_bulk_under_claim(
     # over ends right before the store, as under a single write.
     stored_at = {entry.source_uri for entry, _ in storing}
     left = [h for u, h in over.items() if u in stored_at and _left_behind(h, seen.get(u))]
-    row = _RowSent()
+    row = RowSent()
     async with _hidden_lineage_ended(left, row):
         stored, committed = await _insert_answered(b, stored, carried, over, values, row)
     if committed is None:
@@ -5769,7 +6054,7 @@ async def _insert_answered(
     carried: Mapping[str, TurnMap],
     heads: Mapping[str, DocumentRow | None],
     held: screening.HeldWrite,
-    row: _RowSent,
+    row: RowSent,
 ) -> tuple[list[_BulkStored], list[_BulkStored] | None]:
     """`_insert_bulk`: the entries stored, and those of them whose effects are to run. With
     PUBLICATION_PENDING, whose refusal is left in `b.unpublished`, the rows are in: their
@@ -5908,7 +6193,7 @@ async def _insert_bulk(
     heads: Mapping[str, DocumentRow | None],
     held: screening.HeldWrite = screening.NO_HELD,
     *,
-    row: _RowSent,
+    row: RowSent,
 ) -> list[_BulkStored]:
     """The chunks and `held` rows first, then the document rows in one commit
     (`_commit_bulk_rows`), each over its head in `heads` (by source_uri), then for the
@@ -5916,9 +6201,9 @@ async def _insert_bulk(
     (`screening.after_stored`); the entries committed. A commit that answers
     PUBLICATION_PENDING is published by the delivery worker, which publishes the document
     rows alone. The chunks of rows that did not land go before the error answers, and
-    their held rows are taken back (`HeldWrite.undo`), but for an entry the commit left
-    out, whose chunks and held rows went already. `row` follows the commit's attempts and
-    the addresses it found moved."""
+    their held rows are taken back (`_undo_unlanded`), but for an entry the commit left
+    out, whose chunks and held rows went already. `row` follows what the commit's insert
+    sent and the addresses it found moved."""
     if not stored:
         return []
     pending = list(stored)  # `_commit_bulk_rows` takes out each entry it leaves out
@@ -5934,18 +6219,15 @@ async def _insert_bulk(
             # revisions.
             await held.insert()
             await _commit_bulk_rows(b, pending, held, row=row)
-    except BaseException as e:  # re-raised: the chunks of a write that did not land go first
+    except BaseException as e:  # re-raised: the chunks of rows that did not land go first
         if isinstance(e, PublicationPending | documents_repo.OlderNotRetired):  # rows in
             unpublished = e if isinstance(e, PublicationPending) else None
             await _beside(unpublished, _rows_in(b, pending, carried, heads))
-        if not published_anyway(e):
+        if pending:
             own = [(s.entry.source_uri, int(s.doc_row["version"])) for s in pending]
-            await asyncio.shield(
-                _drop_own_chunks(
-                    b.input.org, b.input.namespace, own, e, b.now, b.embedder.model_name
-                )
+            await _undo_unlanded(
+                b.input.org, b.input.namespace, own, e, b.now, b.embedder.model_name, held, row
             )
-            await asyncio.shield(held.undo({uri for uri, _ in own}))
         raise
     # After the try: the rows are in, so nothing past here takes their chunks back.
     await _rows_in(b, pending, carried, heads)
@@ -5987,21 +6269,20 @@ async def _commit_bulk_rows(
     pending: list[_BulkStored],
     held: screening.HeldWrite = screening.NO_HELD,
     *,
-    row: _RowSent,
+    row: RowSent,
 ) -> None:
-    """The document rows of `pending` in one commit, each over its head, `row` taking the
-    attempts of the last one sent. Under the Postgres authority the commit is refused
-    whole when a writer that takes no claim (an older build's) moved one of the heads
-    (`HeadMoved`): a guarded entry there answers `conflict` and is taken out of
-    `pending`, its address in `row.moved`, its chunks dropped and its `held` rows taken
-    back, and the rest are committed again; an unguarded one refuses the call. The
-    conflict names the head read then as the caller is served it (`b.scope`)."""
+    """The document rows of `pending` in one commit, each over its head, `row` taking what
+    the last insert sent. Under the Postgres authority the commit is refused whole when a
+    writer that takes no claim (an older build's) moved one of the heads (`HeadMoved`): a
+    guarded entry there answers `conflict` and is taken out of `pending`, its address in
+    `row.moved`, its chunks dropped and its `held` rows taken back (`_undo_unlanded`), and
+    the rest are committed again; an unguarded one refuses the call. The conflict names
+    the head read then as the caller is served it (`b.scope`)."""
     org, ns = b.input.org, b.input.namespace
     while pending:
         uris = {s.entry.source_uri for s in pending}
         try:
-            with write_attempts() as sent:
-                row.attempts = sent
+            with row.sending():
                 await documents_repo.insert_many(
                     [s.doc_row for s in pending],
                     admission=b.admission,
@@ -6018,11 +6299,7 @@ async def _commit_bulk_rows(
             pending.remove(gone)
             row.moved.add(moved.source_uri)
             own = [(moved.source_uri, int(gone.doc_row["version"]))]
-            # Shielded: a cancelled request's cleanup still runs.
-            await asyncio.shield(
-                _drop_own_chunks(org, ns, own, moved, b.now, b.embedder.model_name)
-            )
-            await asyncio.shield(held.undo({moved.source_uri}))
+            await _undo_unlanded(org, ns, own, moved, b.now, b.embedder.model_name, held, row)
             # A head the caller's labels hide is named as none, as a deleted one is.
             settled = await _settled_after_head_moved(org, ns, moved.source_uri, scope=b.scope)
             b.outcomes[moved.source_uri] = _entry_settled(moved.source_uri, settled)
@@ -6042,15 +6319,19 @@ def _refuse_access_lists(entries: Sequence[Any]) -> None:
 
 
 async def _screened_entries(
-    org: str, namespace: str, entries: Sequence[_KnowledgeBulkEntry]
+    org: str,
+    namespace: str,
+    entries: Sequence[_KnowledgeBulkEntry],
+    scope: LabelScope | None,
 ) -> tuple[list[_KnowledgeBulkEntry], dict[str, screening.Screened]]:
     """Each entry with its text, title and description as the screen stores them, and
     what the screen made of each, by source_uri, screened together under the deployment
-    default (`screening.screen_texts`). An entry the policy refuses refuses the whole
-    call (SecretRefusedError naming the entry), as one past the chunk cap does."""
-    screened = await screening.screen_texts(
-        org, namespace, [(e.source_uri, e.content, e.title, e.description) for e in entries]
-    )
+    default (`screening.screen_texts`), the decisions on its held values read under
+    `scope`, the caller's label scope each entry decides over its head with (None: every
+    row). An entry the policy refuses refuses the whole call (SecretRefusedError naming
+    the entry), as one past the chunk cap does."""
+    texts = [(e.source_uri, e.content, e.title, e.description) for e in entries]
+    screened = await screening.screen_texts(org, namespace, texts, None, scope)
     out = [
         e.model_copy(update={"content": s.content, "title": s.title, "description": s.description})
         for e, s in zip(entries, screened, strict=True)
@@ -6157,7 +6438,7 @@ async def _bulk_write(
         for e in input.entries
     ]
     if source is None:
-        folded, screens = await _screened_entries(org, ns, folded)
+        folded, screens = await _screened_entries(org, ns, folded, scope)
     else:
         screens = _prescreened(folded, source.screens)
     input = input.model_copy(update={"entries": folded})
@@ -6422,7 +6703,10 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
     ended, which a retry restates. A write committed but not yet published stops no
     other: once every entry has ended and none failed, the call answers its refusal, which
     names the entries refused. Links of an entry that failed to apply beside it are such
-    a failure."""
+    a failure. In an org that may hold a labelled row the answer carries no store part in
+    its `Server-Timing` (`request_work.withhold_store_parts_in`), as knowledge.upsert's:
+    the entries' reads of their addresses read the documents there, served or not."""
+    await request_work.withhold_store_parts_in(input.org)
     _refuse_access_lists(input.entries)
     uris = [e.source_uri for e in input.entries]
     _refuse_repeated(uris)
@@ -7001,7 +7285,10 @@ async def _delete_stored(
             raise
         actor = writer_actor()
         await document_effects.after_delete_many(
-            [WriteContext.deleted(d, route=route, actor=actor) for d in existing_docs]
+            [
+                WriteContext.deleted(d, route=route, actor=actor, answers=False)
+                for d in existing_docs
+            ]
         )
         late = await _retire_late_chunks(org, namespace, tombstones)
         for u, n in late.items():

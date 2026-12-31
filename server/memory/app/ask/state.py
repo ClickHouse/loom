@@ -1,7 +1,8 @@
 """Per-request state of one memory.ask that crosses call boundaries without a
-parameter: the overrides `ask` sets and the synthesizer reads, the telemetry
-the synthesizer writes and the result reads, and whether a synthesis prompt held
-text no memory key names, which the answer's judge reads."""
+parameter: the overrides an ask sets (`pipeline.ask` and `past_time.ask_at`) and the
+synthesizer reads, the telemetry the synthesizer writes and the result reads, and
+whether a synthesis prompt held text no memory key names, which the answer's judge
+reads."""
 
 from __future__ import annotations
 

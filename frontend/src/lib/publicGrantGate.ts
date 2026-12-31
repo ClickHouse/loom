@@ -1,6 +1,6 @@
 // Who may add a grant readable outside the org, and why the control is disabled for anyone
-// else. Apart from role.ts, which the boot chunk holds: only the Share dialog and a
-// repository's card ask.
+// else. Kept apart from role.ts, which the boot chunk holds. `orgWideAdmin` also gates the
+// org settings the server keeps to `authz.org_reach`.
 import type { WhoAmI } from "../api";
 import { administersOrg, rolePerRow } from "./role";
 

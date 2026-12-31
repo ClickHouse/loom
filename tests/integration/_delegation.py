@@ -124,7 +124,7 @@ async def add_account(ch: Any, org: str, email: str) -> str:
     return home
 
 
-async def add_grant(ch: Any, org: str, ns: str, subject: str, role: str) -> None:
+async def add_grant(ch: Any, org: str, ns: str, subject: str, role: str, **fields: Any) -> None:
     grant = {
         "org": org,
         "namespace": ns,
@@ -135,6 +135,7 @@ async def add_grant(ch: Any, org: str, ns: str, subject: str, role: str) -> None
         "revoked_at": None,
         "version": 1,
         "status": "active",
+        **fields,
     }
     await grant_rows(ch, [grant])
 

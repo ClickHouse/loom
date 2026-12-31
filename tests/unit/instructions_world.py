@@ -77,6 +77,8 @@ class World:
     refs_over: frozenset[str] = frozenset()
     fake_embedder: bool = True
     embed_error: Exception | None = None
+    # The embedder's width: 0 pins none, as each call's vectors hold an axis per text.
+    dim: int = 0
     # Texts embedded to one shared vector: the close-match tier reads them as equal.
     same: set[str] = field(default_factory=set)
     # text -> its cosine with the shared vector of `same`
@@ -296,10 +298,15 @@ class World:
         }
 
     async def rows_by_keys(
-        self, keys: list[tuple[str, ...]], *, include_tombstoned: bool = False
+        self,
+        keys: list[tuple[str, ...]],
+        *,
+        include_tombstoned: bool = False,
+        judged_under: label_scope.LabelScope | None = None,
     ) -> dict[tuple[str, ...], MemoryRow]:
         """Each key's head, as the store's read of them gives it: a deleted one only with
-        `include_tombstoned`."""
+        `include_tombstoned`. `judged_under` decides only the request's store figures, which
+        this world does not count."""
         if keys:  # the store sends no statement for no key
             self.head_reads.append(list(keys))
         return {
