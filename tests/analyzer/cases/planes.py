@@ -1951,6 +1951,9 @@ async def _insights_reports(ch: RecordingCH, c: dict[str, Any]) -> None:
         "FROM documents ARRAY JOIN tags AS tag WHERE tag LIKE 'section:%' GROUP BY tag, month",
         "SELECT DISTINCT memory_key FROM memory_record_conflicts WHERE resolved_at IS NULL",
         "SELECT sum(used_count) FROM memory_usage_totals",
+        # A memory's tags are read through an expression, in the join and in a field.
+        "SELECT tag, length(tags) AS held, count() AS n FROM memory ARRAY JOIN tags AS tag "
+        "WHERE tag LIKE 'decision:%' GROUP BY tag, held ORDER BY n DESC",
     ):
         for label in scopes:
             sql, params = statement(report.parse(text), "loom", ORG, NS, label)
@@ -2862,16 +2865,19 @@ async def _owner_counts(ch: RecordingCH, _v: dict[str, Any]) -> None:
     """The open decisions of each owner who left, in one namespace and across the org, each
     with the class its oldest decision's row stores (`count_by_owner`); then a namespace's
     open owned decisions, of those owners and of any owner, from the first and from a
-    cursor (`open_owned_rows`)."""
+    cursor (`open_owned_rows`). Each read with and without the `high` decisions."""
     from server.memory.store import decision_owners
 
     owners = {"decision:owner:email:a@example.com": 1, "decision:owner:handle:b": 2}
-    await decision_owners.count_by_owner(ORG, NS, owners, ch=ch)
-    await decision_owners.count_by_owner(ORG, None, owners, ch=ch)
-    await decision_owners.open_owned_rows(ORG, NS, sorted(owners), limit=1000, ch=ch)
-    await decision_owners.open_owned_rows(ORG, NS, None, limit=1000, ch=ch)
+    await decision_owners.count_by_owner(ORG, NS, owners, with_high=False, ch=ch)
+    await decision_owners.count_by_owner(ORG, None, owners, with_high=True, ch=ch)
+    tags = sorted(owners)
+    await decision_owners.open_owned_rows(ORG, NS, tags, limit=1000, with_high=False, ch=ch)
+    await decision_owners.open_owned_rows(ORG, NS, None, limit=1000, with_high=True, ch=ch)
     after = (_DT, "decision:a", "m-1")
-    await decision_owners.open_owned_rows(ORG, NS, None, limit=1000, after=after, ch=ch)
+    await decision_owners.open_owned_rows(
+        ORG, NS, None, limit=1000, with_high=True, after=after, ch=ch
+    )
 
 
 async def _served_excerpts(ch: RecordingCH, _v: dict[str, Any]) -> None:
@@ -4530,6 +4536,19 @@ async def _disclosure_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         )
 
 
+async def _declassify_select(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A declassification's selection of each labelled table that holds tags, under a
+    filter by tags: tags that name no person, then tags that name a people tag of a
+    decision, under which the selection of memories keeps no `high` row."""
+    from server.memory.domain.decision_schema import OWNER_TAG
+    from server.memory.store import declassify
+
+    for tags in (("deploy",), ("deploy", f"{OWNER_TAG}ka")):
+        await declassify.select(
+            ORG, NS, declassify.Selector(tags=tags), entries=["legal#0"], removals=[], cap=50
+        )
+
+
 async def _labelled_list_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The labelled lists' reads of the live rows behind their entries: a page's cited
     items by key under the caller's label scope, and a declared list's writes by the id
@@ -6103,6 +6122,7 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("disclosure_reads", "server.memory.store.declassify", _disclosure_reads, {}))
+    out.append(Case("declassify_select", "server.memory.store.declassify", _declassify_select, {}))
     out.append(
         Case("labelled_list_heads", "server.memory.store.declassify", _labelled_list_heads, {})
     )

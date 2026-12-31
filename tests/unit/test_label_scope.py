@@ -7,7 +7,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import sys
 from dataclasses import replace
 from itertools import pairwise
@@ -23,6 +22,7 @@ from server.core import label_scope, naming
 from server.core.collection_tree import MAX_DEPTH
 from server.core.label_scope import GrantFacts, LabelScope, Removal
 from server.core.set_ids import pg_int64
+from tests._inner_run import run_inner
 from tests.unit import clickhouse_local
 
 _FACTS = GrantFacts(
@@ -350,14 +350,10 @@ def test_a_scope_has_one_digest_in_every_process() -> None:
     root = Path(__file__).resolve().parents[2]
     digests = set()
     for seed in ("1", "2", "3"):
-        result = subprocess.run(
+        result = run_inner(
             [sys.executable, "-c", _PRINT_DIGEST],
             env={**os.environ, "PYTHONHASHSEED": seed, "LOOM_ENV_FILE": ""},
             cwd=root,
-            text=True,
-            capture_output=True,
-            timeout=60,
-            check=False,
         )
         assert result.returncode == 0, result.stdout + result.stderr
         digests.add(result.stdout.strip())

@@ -5421,8 +5421,11 @@ no search leg returns it. The other reads that could serve its value follow thre
   (an empty excerpt for a `high` end, and an empty reason and quote when either end is
   `high`), the preview of a `memory.move` dry run, and `erasure.speaker_preview` (an empty
   `outcome` for a `high` decision it lists). A `high` decision that a read serves without
-  its value carries no people field and no check flag either
-  ([who decided, who owns it](../features/tasks-and-decisions.md#who-decided-who-owns-it)).
+  its value carries no people field and no check flag either, and the reads, filters and
+  tag counts that
+  [who decided, who owns it](../features/tasks-and-decisions.md#who-decided-who-owns-it)
+  lists serve none of its people tags (`decision:owner:<key>`, `decision:maker:<key>`),
+  keep it under no person and count it under no people tag.
 - Read by key and audited: `memory.get`, `memory.get_by_id`, `memory.bulk_get`,
   `memory.history` (one row per version it serves of a row with any `high` version, since
   the version before a sweep labelled the row holds the same value unlabelled; a redacted

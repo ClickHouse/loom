@@ -1958,7 +1958,9 @@ identity provider deactivated or removed over SCIM: one entry per person and nam
 whatever the decisions' dates and whether a person confirmed them. A decision is open
 while it is active (not superseded, rejected, conflicted, deleted, expired or past its
 stated validity) and has no recorded outcome. An owner is matched by the person keys of
-its owner tags, never by a name. Each
+its owner tags, never by a name. A decision whose sensitivity is `high` counts in no
+entry, and neither this kind nor the review kind `owner_inactive` lists it: a worklist
+entry and a review queue row serve such a decision without its people. Each
 entry has `target_kind` `memory`, `state` `open`, in `open_count` the person's open
 decisions, in `waiting_since` the oldest one's said time, in `target_key`, `agent` and
 `ref` that decision's key, writer agent and id, which `loom review show` reads, and in
@@ -1973,8 +1975,8 @@ and neither does one whose record quotes no owner. Of the other kinds, only
 `entity_suggestion`, `kept_person_inactive`, `decision_orphaned` and
 `decision_owner_unadmitted` carry `open_count`.
 `loom worklist` names
-`loom review list --kind owner_inactive`, which lists every open decision whose owner
-left. The dashboard's Decisions tab lists each entry above its rows ("Dana Lee left. 3
+`loom review list --kind owner_inactive`, which lists the decisions the entries count.
+The dashboard's Decisions tab lists each entry above its rows ("Dana Lee left. 3
 open decisions they own need a new owner.") with **Show decisions whose owner left**,
 which filters the tab to them. The kind's `total` counts the entries, one per person, and
 `capped` says that the directory held more deactivated people than one read takes
@@ -2035,11 +2037,14 @@ they review
 answers one entry for the collection, and none while there are none: `target_kind`
 `memory`, `label` `Decisions whose owner lost access`, `target_key` and `ref` empty,
 since the entry names no person and no decision, `state` `open` (or `capped`, below), in
-`open_count` the number of them, and in `waiting_since` the oldest one's said time. An
-owner who left is counted by `decision_owner_inactive` instead, and an owner whose item
-cannot be judged by neither. The entry counts among the newest 1,000 of the collection's
-open per-item decisions; when more are open, `state` is `capped` and `open_count` is a
-floor, and `decision.review_queue` with `kind: owner_unadmitted` pages through every one.
+`open_count` the number of them, and in `waiting_since` the oldest one's said time. A
+decision whose owner left is counted by `decision_owner_inactive` instead, unless it is
+`high`: `decision_owner_inactive` counts no `high` decision, and this kind judges the
+owner of one by the item's list whether or not the owner left. An owner whose item cannot
+be judged is counted by neither. The entry counts among the newest 1,000 of the
+collection's open per-item decisions; when more are open, `state` is `capped` and
+`open_count` is a floor, and `decision.review_queue` with `kind: owner_unadmitted` pages
+through every one.
 
 The kind is listed to a reader of the collection (`settle_op: decision.review`,
 `settle_role: writer`), since a person who took part in the item reviews it below writer.
