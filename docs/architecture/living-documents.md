@@ -72,6 +72,11 @@ parse record in this order:
    one apart), within 64 unmatched sections and 8,000 words on each side.
 5. Any other section gets a key from its path and ordinal, with `~2`, `~3` when taken.
 
+The previous record may be a deleted document's tombstone. One that a write over a
+deleted document its writer is not served stored as a record no parse carries on from
+(`document_parses.left_behind`, [labels](labels.md)) counts as none, so every section
+takes its key by rule 5.
+
 The preamble's key is `^`, the document level's `''`. A section's address is how a
 person names it: its title when no other heading has it, else its heading path, with
 ` [n]` for the n-th of same-named siblings.
@@ -609,11 +614,12 @@ A text write runs in two parts (`server/knowledge/app/writes.py`):
    consistency (`heads_under_claim`: one read of every source's version, without its
    text, and the whole row only for a source whose version moved or whose row, as read
    before the claim, names a person as its publisher, protector or hidden-text
-   reviewer), plans again over a head that moved, then inserts the chunk rows and the
-   document row, stamped with a version past the head and the revision one past it. A
-   user erasure writes `<erased>` over such a name in place, which moves no version, so
-   the row read again is what gives the new version the names the source holds under the
-   claim; the write plans nothing again for it.
+   reviewer, as private work for a row the caller's label scope does not admit), plans
+   again over a head that moved, then inserts the chunk rows and the document row,
+   stamped with a version past the head and the revision one past it. A user erasure
+   writes `<erased>` over such a name in place, which moves no version, so the row read
+   again is what gives the new version the names the source holds under the claim; the
+   write plans nothing again for it.
 
 `knowledge.bulk_add` does the same for its entries (`_store_bulk_under_claim`): one
 claim hold over every source it writes, one insert of every chunk and one of every row.
@@ -2324,8 +2330,8 @@ observes them again, and any other write over the deleted document is a new docu
 which names only the sources it sends, so the others end (`LinkItem.inert_edges`). A
 write whose writer is not served the deleted document ends them, with whatever else
 its delete left, right before its own row is stored (`document_effects.end_left_behind`,
-[labels](labels.md)), and writes the edges back live when its row did not land and
-its head did not move.
+[labels](labels.md)), and writes the edges back live when its row is known not to
+have landed and its head did not move.
 `knowledge.move` copies the page's live edges to its new address under
 new ids (`link_effects.carry_on_move`, in `anchoring.carry_code_state`'s wave) and ends
 the edges a deleted document left live there, so the page names each source once; the
