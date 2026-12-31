@@ -24,9 +24,9 @@ For a namespace it:
 
 A namespace whose directory row a stopped copy made is copied again from the start: its
 rows on the shard are deleted first. A verified one is skipped. A namespace that does not
-verify does not stop the org's others: its refusal is logged as it is found, and after the
-last one `CutoverMismatch` counts the namespaces that did not verify and names the leading
-ones, within the bound on listed names.
+verify does not stop the org's others: its refusal is logged as it is found, and once every
+namespace is tried, one `CutoverMismatch` counts the namespaces that did not verify and
+names the leading ones, within the bound on listed names.
 """
 
 from __future__ import annotations
@@ -136,8 +136,9 @@ class _Groups:
 async def cutover_org(org: str) -> list[str]:
     """Copy and verify each namespace of `org` not verified yet; the namespaces copied. A
     namespace that does not verify does not stop the others: its refusal is logged as it is
-    found, and after the last one CutoverMismatch counts the namespaces that did not and
-    names the leading ones (`leading_names`). Any other failure ends the run at once."""
+    found, and once every namespace is tried, one CutoverMismatch counts the namespaces that
+    did not and names the leading ones (`leading_names`). Any other failure ends the run at
+    once."""
     ch.set_query_tag("content_cutover")
     synced = await pg_cursors.namespaces(SYNC_STATE_CONSUMER, org)
     copied = []
