@@ -400,6 +400,37 @@ def test_a_write_starts_a_deferred_run_that_notes_a_failure(
     assert "card probe: not run after a change: BACKEND_UNAVAILABLE" in caplog.text
 
 
+async def test_the_run_a_write_starts_reads_as_the_orgs_own_and_not_the_writers(
+    world: _Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run a card write starts belongs to no request, so its statements carry their own
+    tag and the org's tenant key, and the write keeps its own. Its quota key is the one
+    `customer.for_org` gives a job: the org's under the Postgres authority, none here, under
+    ClickHouse alone. Fails when the run counts under the `-` tenant key: the runs of every
+    org would then share the slots the tenant reserve leaves one key."""
+    from server.core import ch, tenant_pool
+
+    seen: list[tuple[str, str, str]] = []
+    read = catalog_store.read_shown_cards
+
+    async def read_shown_cards(*args: Any, **kw: Any) -> Any:
+        seen.append((ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()))
+        return await read(*args, **kw)
+
+    monkeypatch.setattr(catalog_store, "read_shown_cards", read_shown_cards)
+
+    async def write() -> tuple[str, str, str]:
+        ch.set_query_tag("knowledge.catalog.set req-1")
+        ch.set_quota_key(f"{ORG}:alice")
+        catalog_probe.start(SRC)
+        assert await background.drain_task_sets(timeout_s=5)
+        return ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()
+
+    assert await asyncio.create_task(write()) == ("knowledge.catalog.set req-1", "acme:alice", "-")
+    assert seen == [(catalog_probe.ROUTE, "", ORG)]
+    assert len(world.written) == 1
+
+
 def test_a_probe_body_reads_back_whole() -> None:
     probe = catalog_probe.Probe(
         "d", (ExampleResult(example=0, outcome="unknown", reason="TimeoutError"),), ("x",), True

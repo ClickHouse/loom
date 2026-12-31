@@ -22,6 +22,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
+from server.core import request_work
 from server.core.ttl_cache import MISS, TtlCache
 from server.knowledge.app import copy_freshness
 from server.knowledge.domain import datasets as ds
@@ -110,10 +111,13 @@ async def served_catalogs(
     the namespace. A document the label condition leaves out for the caller carries one,
     so it answers as missing to every caller. One read of the live versions at every
     call, which no cached catalog skips, and one catalog read per dataset and version
-    not cached."""
+    not cached. That read takes a document that carries a removal entry before its
+    condition leaves it out, so in an org that may hold a labelled row the request holds
+    its store figures back first (`request_work.withhold_store_parts_in`)."""
     wanted = list(dict.fromkeys(datasets))
     if not wanted:
         return {}
+    await request_work.withhold_store_parts_in(org)
     uris = await copy_freshness.served(org, namespace, sorted({u for u, _ in wanted}))
     versions = await documents_store.live_versions(org, namespace, uris, every_reader=True)
     out: dict[tuple[str, str], ServedCatalog | None] = {}

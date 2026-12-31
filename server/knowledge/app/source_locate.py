@@ -54,7 +54,7 @@ from clickhouse_connect.driver.exceptions import ClickHouseError
 from pydantic import TypeAdapter
 from pydantic import ValidationError as EntryRefused
 
-from server.core import ch_params, request_work
+from server.core import ch_params, label_scope, request_work
 from server.core.ch import current_query_tag, decision_reads, query_tag, sequential_reads
 from server.core.datetimes import iso_seconds
 from server.core.diagnostics import private_work
@@ -362,7 +362,11 @@ async def _decided(
     pools: Mapping[str, Sequence[str]],
 ) -> list[KnowledgeSourceLocateEntry]:
     """The answer from the mirror's admitted copies (`pools`) and the reads that decide
-    every other match and state."""
+    every other match and state. The home namespace's link read and head read take every
+    row at an address whatever label columns it carries, and its heads are judged by the
+    label condition after (`_served`), so the request holds its store figures back by the
+    target's scope and the org before them (`documents.judged_scope`)."""
+    scope = await documents_repo.judged_scope(view.org, view.namespace)
     # A call about one source reads only its documents, so no other source's rows take
     # the read's bound.
     tag = source_tag(view.narrowed.name) if view.narrowed else ""
@@ -375,7 +379,7 @@ async def _decided(
         for r in resolved
     ]
     found.heads = await _heads(view, [m for ms in candidates for m in ms])
-    await _served(view, candidates, found)
+    await _served(view, candidates, found, scope)
     foreign_only: list[bool] = []  # by entry: every match it had is another source's
     for r, matches in zip(resolved, candidates, strict=True):
         standing = [m for m in matches if _stands(m, found.heads)]
@@ -509,20 +513,26 @@ async def _heads(view: _View, matches: Iterable[_Match]) -> dict[Pair, HeadFacts
     return out
 
 
-async def _served(view: _View, candidates: Sequence[list[_Match]], found: _Found) -> None:
+async def _served(
+    view: _View,
+    candidates: Sequence[list[_Match]],
+    found: _Found,
+    scope: label_scope.LabelScope,
+) -> None:
     """Keeps the answer to what a read of the home namespace's own rows serves the caller,
     and keeps in `found.held` what those reads leave out now, judged once for the call:
     None when the namespace holds no live head among the matches. The head of each
-    document whose newest row the label condition hides (`documents.label_hidden`) is
-    dropped, so its address answers as one Loom holds nothing at, and a stored-link match
-    without a head does not stand. A standing stored-link match whose live document the
+    document whose newest row the label condition hides under `scope`, the request's
+    scope of the namespace's target (`documents.label_hidden`), is dropped, so its address
+    answers as one Loom holds nothing at, and a stored-link match without a head does not
+    stand. A standing stored-link match whose live document the
     withhold bound leaves out (`copy_freshness.withheld_for`, then `_judge`) is dropped:
     such a document answers `withheld` only at an address its entry gives, and a retired
     one keeps its `retired` state whatever the bound. A withhold state that was not read
     raises StampsUnread for a live match it would judge, which answers 503."""
     home, heads = view.namespace, found.heads
     named = sorted({f for ms in candidates for m in ms if m.namespace == home for f in m.forms})
-    for uri in await documents_repo.label_hidden(view.org, home, named):
+    for uri in await documents_repo.label_hidden(view.org, home, named, scope=scope):
         heads.pop((home, uri), None)
     live = [uri for uri in named if _live(heads.get((home, uri)))]
     if not live:

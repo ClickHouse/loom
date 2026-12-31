@@ -35,7 +35,7 @@ from typing import Any, Final
 
 from server.auth.context import current_auth, org_quota_key
 from server.core import ch_params, label_scope
-from server.core.ch import query_tag, sequential_reads, set_quota_key
+from server.core.ch import query_tag, sequential_reads, set_quota_key, uncounted_in_request
 from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
 from server.core.field_classes import MASKED, Masking
 from server.core.principals import subject_in
@@ -270,8 +270,10 @@ async def _refresh(org: str) -> ServingIndex:
 
 
 async def _read_index(org: str) -> ServingIndex:
+    """The org's index read now. It reads every active source of the org, so on a links
+    read's path it is the request's private work (`ch.uncounted_in_request`)."""
     generation, began = _serving.generation, time.monotonic()
-    with query_tag("knowledge.extractor_serving"):
+    with uncounted_in_request(), query_tag("knowledge.extractor_serving"):
         found = await sources_store.index_sources_of(org)
         homed = await mirrors.homed_all(org, [s for s in found if not domain.is_worker_source(s)])
         sources = [s for s in homed if domain.has_home(s)]
@@ -475,7 +477,9 @@ async def handle_knowledge_links_audit(
     admin. A sample masks no title and no span, so it is refused, after the person check
     and before any read, where a field class of the namespace is hidden from the request
     (`field_masking.refuse_hidden`). Only the version the profile runs now is sampled or
-    labelled; sample and label wait for every live replica to run the link writers."""
+    labelled; sample and label wait for every live replica to run the link writers. The
+    counts are the version's, samples the caller may not read included, and their read
+    runs as private work (docs/architecture/links.md#extractor-audits)."""
     _check_args(input)
     if input.action != "status":
         document_rules.require_person("link_audit")
@@ -503,7 +507,8 @@ async def handle_knowledge_links_audit(
             shown = await _sample(src, stored, spec, input)
         elif input.action == "label":
             await _label(src, spec, input, audit)
-        correct, incorrect, unlabelled = await store.label_counts(*audit)
+        # Read over every stored sample of the version, those the caller may not read too.
+        correct, incorrect, unlabelled = await item_links_read.uncounted(store.label_counts(*audit))
     floor = settings.knowledge_extractor_precision_floor
     min_labels = settings.knowledge_extractor_audit_min_labels
     s = serving_of(spec.origin, correct, incorrect, floor=floor, min_labels=min_labels)
@@ -544,13 +549,14 @@ async def _label(
     the version, retires its labels; one that does so while the label is written is
     found by the check after it (`_holds_labels`), which retires the label again and
     refuses it, so no later source of the name, nor rule of the id and version, counts
-    it."""
-    row = await store.sample(*audit, str(input.sample_id))
-    read = None
-    if row is not None:
-        scope = await item_links_read.scope_for(src.org, src.namespace)
-        if _reads_owners(scope, src, str(row["owner_namespace"])):
-            read = await _readable(scope, str(row["owner_namespace"]), [row])
+    it. The link scope is taken whether or not the sample is stored, and the sample is
+    read and checked as private work (`_stored_sample`), so one the caller may not read
+    leaves the request's figures as a missing one does
+    (docs/architecture/links.md#extractor-audits)."""
+    scope = await item_links_read.scope_for(src.org, src.namespace)
+    row, read = await item_links_read.uncounted(
+        _stored_sample(scope, src, audit, str(input.sample_id))
+    )
     if row is None or read is None or not read.shows(row):
         raise NotFoundError("no such audit sample")
     if int(read.heads[str(row["owner_uri"])].get("revision") or 0) != int(row["owner_revision"]):
@@ -571,6 +577,21 @@ async def _label(
             )
     finally:
         _relabelled(src.org)
+
+
+async def _stored_sample(
+    scope: LinkScope,
+    src: KnowledgeSource,
+    audit: tuple[str, str, str, str, int],
+    sample_id: str,
+) -> tuple[dict[str, Any] | None, _Read | None]:
+    """The stored sample `sample_id` of the version, and what the caller may read of it
+    (`_readable`); no read of it where none is stored or where the caller's link scope
+    does not read the source's items (`_reads_owners`)."""
+    row = await store.sample(*audit, sample_id)
+    if row is None or not _reads_owners(scope, src, str(row["owner_namespace"])):
+        return row, None
+    return row, await _readable(scope, str(row["owner_namespace"]), [row])
 
 
 async def _holds_labels(src: KnowledgeSource, spec: ExtractorSpec) -> bool:
@@ -689,7 +710,9 @@ async def _sample(
     Only the samples answered are built (`_shown`), so neither a read receipt nor a
     retained proof names an owner the answer leaves out. The field classes of the
     namespaces their ends are stored in are read once the draw is stored: when they
-    cannot be read the call refuses, and the next one answers the samples it drew."""
+    cannot be read the call refuses, and the next one answers the samples it drew. The
+    walk that picks the samples runs as private work (`_picked`,
+    docs/architecture/links.md#extractor-audits)."""
     src = await mirrors.homed(src)
     if not domain.has_home(src):
         return []
@@ -703,16 +726,7 @@ async def _sample(
         return []
     relations = await load_relations(src.org, src.namespace)
     cut = _Cut(src, stored, ce, owner_namespace, relations, scope)
-    rows = await store.samples(src.org, src.namespace, src.name, ce.id, ce.version)
-    active = [r for r in rows if not r["removed"]]
-    pending = [r for r in active if r["label"] == "unlabelled"]
-    current, stale = await _pending(cut, pending, input.count)
-    fresh: list[_Shown] = []
-    if len(current) < input.count:
-        drawn = {str(r["sample_id"]) for r in active}
-        retired = {str(r["sample_id"]): int(r["version"]) for r in rows if r["removed"]}
-        fresh = await _draw(cut, tag, drawn, retired, input.count - len(current))
-    answered = [*current, *fresh, *stale][: input.count]
+    answered = await item_links_read.uncounted(_picked(cut, tag, input.count))
     stored_in = {
         read.ends[str(row[end])].namespace
         for row, read in answered
@@ -741,6 +755,28 @@ def _shown(
         for end in ("from_address", "to_address")
     )
     return [_sample_of(cut, row, read, context_chars, masking) for row, read in samples]
+
+
+async def _picked(cut: _Cut, tag: str, count: int) -> list[_Shown]:
+    """Up to `count` samples the caller may read, with what it may read of each: the
+    unlabelled samples the version holds first (`_pending`), then new ones drawn from its
+    live links (`_draw`), then those whose match is gone. The walk reads every sample of
+    the version and every link its draw examines, owners and ends the caller may not read
+    among them, before its checks drop them, and where those fall decides how many
+    batches and rounds it reads, so `_sample` runs it as private work
+    (`item_links_read.uncounted`). A check inside that could not verify still marks the
+    answer the server's."""
+    src, ce = cut.src, cut.ce
+    rows = await store.samples(src.org, src.namespace, src.name, ce.id, ce.version)
+    active = [r for r in rows if not r["removed"]]
+    pending = [r for r in active if r["label"] == "unlabelled"]
+    current, stale = await _pending(cut, pending, count)
+    fresh: list[_Shown] = []
+    if len(current) < count:
+        drawn = {str(r["sample_id"]) for r in active}
+        retired = {str(r["sample_id"]): int(r["version"]) for r in rows if r["removed"]}
+        fresh = await _draw(cut, tag, drawn, retired, count - len(current))
+    return [*current, *fresh, *stale][:count]
 
 
 async def _pending(
@@ -1022,7 +1058,10 @@ async def _readable(
     as a links read checks it (`item_links_read.visible`), on the head a links read
     reads (`item_links_read.head_rows`), with the label columns that check reads. An
     owner a read of the namespace leaves out (`copy_freshness.served`) is neither read
-    nor gone: its samples wait until it is served again."""
+    nor gone: its samples wait until it is served again. Its callers run it as private
+    work (docs/architecture/links.md#extractor-audits), and what its checks note reaches
+    the request only for a row they keep (`link_targets.readable_rows`,
+    `item_links_read._unnoted`)."""
     uris = await copy_freshness.served(
         scope.org, owner_namespace, sorted({str(r["owner_uri"]) for r in rows})
     )

@@ -28,7 +28,8 @@ from pydantic import BaseModel
 import server.auth.bearer as bearer_mod
 from server.auth.jwt import AuthInfo, TokenError
 from server.core import request_work
-from server.core.event_source import ARGS_WITHHELD
+from server.core.errors import LoomServerError
+from server.core.event_source import ARGS_WITHHELD, STORE_PARTS_WITHHELD
 from server.identity.domain import read_scope
 from server.operations.base import Role
 from server.settings import settings
@@ -395,8 +396,17 @@ def test_a_request_with_no_token_is_stamped_by_the_scope_its_body_asks(
 
 
 def _figures(row: Any) -> dict[str, str]:
-    """The store figures of a ledger row's `args`."""
-    return {k: v for k, v in row.args.items() if k.startswith(("out_ch_", "out_pg_"))}
+    """The store figures of a ledger row's `args`, and its note that the request held its
+    store parts back."""
+    return {
+        k: v
+        for k, v in row.args.items()
+        if k.startswith(("out_ch_", "out_pg_")) or k == STORE_PARTS_WITHHELD
+    }
+
+
+# What the row of a request that holds its store parts back keeps of its statements.
+_HELD = {STORE_PARTS_WITHHELD: "true"}
 
 
 @pytest.mark.parametrize("bearer", ["pinned", "whole-namespace"])
@@ -437,9 +447,11 @@ def test_the_ledger_row_of_a_request_that_holds_its_store_parts_back_has_none(
     as missing, writes its row with none of the figures its header leaves out, nor its
     wait for a pooled connection or its refused statements, which grow with the
     statements, over either transport: a namespace's admin reads the row
-    (`erasure.export`) and may not be admitted to the rows those bytes count. A request
-    that holds nothing back keeps every figure, beside a held one in the same MCP batch
-    too. A row built from the bag whatever it held back fails the first."""
+    (`erasure.export`) and may not be admitted to the rows those bytes count. The row says
+    it held them back, so `cost.summary` counts its compute for an org admin alone. A
+    request that holds nothing back keeps every figure and carries no such note, beside a
+    held one in the same MCP batch too. A row built from the bag whatever it held back
+    fails the first."""
     rows: list[Any] = []
     held = probe("test.timing_held", _Plain, _Out, _held(hold), writes=False)
     plain = probe("test.timing_plain", _Plain, _Out, _two_stores, writes=False)
@@ -453,16 +465,16 @@ def test_the_ledger_row_of_a_request_that_holds_its_store_parts_back_has_none(
     answer = wired.post(held, IDENT)
     assert answer.status_code == 200, answer.text
     assert _metrics(answer.headers["Server-Timing"]) == ["app", "handler"]
-    assert figures(held.name) == {}
+    assert figures(held.name) == _HELD
     answer = wired.post(plain, IDENT)
     assert answer.status_code == 200, answer.text
     assert _metrics(answer.headers["Server-Timing"]) == ["app", "handler", "ch", "pg"]
     assert figures(plain.name) == _STORE_FIGURES
     assert wired.call(held, IDENT)["isError"] is False
-    assert figures(held.name) == {}
+    assert figures(held.name) == _HELD
     batch = wired.frames(held, IDENT, batch=True, beside=(plain, IDENT))
     assert batch.status_code == 200, batch.text
-    assert figures(held.name) == {}
+    assert figures(held.name) == _HELD
     assert figures(plain.name) == _STORE_FIGURES
 
 
@@ -471,8 +483,9 @@ def test_the_payload_free_row_of_a_held_request_has_no_store_figures(
 ) -> None:
     """A held request that also acted on a labelled row writes the payload-free row, which
     keeps the numeric work of a request (`private_work_columns`): its arguments are
-    withheld, and it keeps none of the store figures either. A payload-free row that keeps
-    the bag's figures whatever it held back fails this."""
+    withheld, and it keeps none of the store figures either, only its note that it held
+    them back. A payload-free row that keeps the bag's figures whatever it held back, or
+    drops the note, fails this."""
     rows: list[Any] = []
     hold = _held(request_work.withhold_store_parts)
 
@@ -487,4 +500,41 @@ def test_the_payload_free_row_of_a_held_request_has_no_store_figures(
     assert _metrics(answer.headers["Server-Timing"]) == ["app", "handler"]
     (row,) = [r for r in rows if r.operation == held.name]
     assert row.args[ARGS_WITHHELD] == "true"
-    assert _figures(row) == {}
+    assert _figures(row) == _HELD
+
+
+@pytest.mark.parametrize(
+    "error",
+    [LoomServerError("held and refused"), RuntimeError("held and broken")],
+    ids=["loom-error", "unexpected-error"],
+)
+def test_a_held_request_that_fails_files_its_row_with_the_note(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """A handler that holds its store parts back and then raises files a failed row that
+    keeps none of the store figures and says it held them back, over HTTP and over MCP,
+    so `cost.summary` leaves its compute out for a caller who is no org admin. An error
+    branch that builds its row without the bag's columns fails this."""
+    rows: list[Any] = []
+    hold = _held(request_work.withhold_store_parts)
+
+    async def failing(inp: Any) -> _Out:
+        await hold(inp)
+        raise error
+
+    held = probe("test.timing_held_failing", _Plain, _Out, failing, writes=False)
+    wired = wire(monkeypatch, [held], rows)
+
+    def failed_row() -> Any:
+        (row,) = [r for r in rows if r.operation == held.name]
+        rows.remove(row)
+        return row
+
+    answer = wired.post(held, IDENT)
+    assert answer.status_code >= 400, answer.text
+    row = failed_row()
+    assert (row.success, _figures(row)) == (False, _HELD)
+    frame = wired.frame(held, IDENT)
+    assert "error" in frame or frame["result"]["isError"] is True, frame
+    row = failed_row()
+    assert (row.success, _figures(row)) == (False, _HELD)

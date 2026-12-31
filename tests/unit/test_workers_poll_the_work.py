@@ -494,7 +494,7 @@ async def test_a_failed_embed_bumps_attempts_and_poisons_at_the_cap(
         async def embed_many(self, texts):
             raise RuntimeError("provider down")
 
-    async def _shrink(embedder, text, *, path):
+    async def _shrink(embedder, text, *, path, stored):
         raise RuntimeError("provider down")
 
     from server.embedding import documents

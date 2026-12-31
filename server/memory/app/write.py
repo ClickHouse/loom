@@ -33,7 +33,7 @@ from server.core.vectors import codes_state
 from server.embedding import get_embedder
 from server.identity.app.namespace_autoregister import ownerless_advisory
 from server.identity.app.request_scope import request_scope
-from server.llm import customer
+from server.llm import customer, embedding_route
 from server.memory.api.models_common import proposal_next_hint
 from server.memory.api.models_crud import (
     MemorySetInput,
@@ -125,7 +125,8 @@ _KIND_ROW_APART: Final = (
     labels.KIND_ROW_STORED + " This write's row would be stored under a label, its own or "
     "that of the version of the key it replaces, that {what}. Nothing was written. Write "
     "the key from a call that reads none of it and is served no labelled version of the "
-    "key, or save the content with memory.set under another type."
+    "key, or save the content with memory.set under a type of no kind and without the "
+    "`decision` tag."
 )
 KIND_ROW_LABEL_TEXT: Final = _KIND_ROW_APART.replace(
     "{what}", "names namespaces or a person not every reader there reads: {names}"
@@ -163,21 +164,24 @@ _WRITE_OUTCOME_UNMAPPED = "error"
 
 async def _supersede_other_name(w: _SetWrite) -> None:
     """Tombstone the key's live versions under the other name than the row `w` stored
-    (`labels.supersede_other_name`, which logs a failure and leaves it). A proposal, sent
-    or made one by the review rule and stored as a duplicate too, retires no fact: an
-    accepted version under the other name stays live, which past the proposal's guard
-    (`_refuse_proposal_over_fact`) is one the caller is not served. Under Postgres each
-    tombstone is its own commit, after the row's: a commit's idempotency record names
-    every revision it holds, which a replay of the write answers with, and its erasure and
-    refused-value checks judge every row, so a version the caller is not served would be
-    named to it or refuse its write."""
+    (`labels.supersede_other_name`, which logs a failure and leaves it): those the caller
+    is served on the request, and the rest after the answer as the process's work
+    (`labels.supersede_hidden`), so the request sends, counts and waits for what a write
+    at a new key does. A proposal, sent or made one by the review rule and stored as a
+    duplicate too, retires no fact: an accepted version under the other name stays live,
+    which past the proposal's guard (`_refuse_proposal_over_fact`) is one the caller is
+    not served. Under Postgres each tombstone is its own commit, after the row's: a
+    commit's idempotency record names every revision it holds, which a replay of the
+    write answers with, and its erasure and refused-value checks judge every row, so a
+    version the caller is not served would be named to it or refuse its write."""
     if w.pair is None:
         return
     # A kept row leaves the shared version as it was.
     others = w.pair.others(w.memory_row["namespace"], kept=labels.is_kept(w.label))
     if w.input.proposed:
         others = tuple(r for r in others if not review_policy.holds_fact(r))
-    await labels.supersede_other_name(others, MEMORY_SET)
+    await labels.supersede_other_name(w.pair.admitted(others), MEMORY_SET)
+    labels.supersede_hidden(w.pair.hidden_of(others), MEMORY_SET)
 
 
 def served_sha256(row: Any) -> str:
@@ -1594,7 +1598,8 @@ def _judge_kind_again(input: MemorySetInput, stored_label: Any) -> None:
     (false here) or sets none, and refused when its label stores it apart. A writer that
     set the flag true, memory.move's kept redirect among them, was judged there whatever
     its own type and tags. A write whose own type and tags already make a kind's row and
-    whose writer sets no flag (a server rewrite) is stored where its label puts it."""
+    whose writer sets no flag (an in-process copy of a stored row) is stored where its
+    label puts it."""
     input._kind_row = labels.is_kind_row(input.memory_type, input.tags)
     if input._kind_row and stored_label is not None and stored_label.stored_apart:
         text = KIND_ROW_LABEL_TEXT if stored_label.names else KIND_ROW_ITEMS_TEXT
@@ -1726,9 +1731,12 @@ async def _set_decided(
     # Searchable: prepare the embedding too, validating its width before calling
     # the embedder. Memory commits before its embedding row is published.
     await codes_state.refuse_width("memory_embeddings", get_embedder().dim)
-    if set_after_answer.answers_before_verdict(w):
+    if set_after_answer.answers_before_verdict(w) and not await embedding_route.holds_writes(
+        w.input.org
+    ):
         # An ordinary new memory, or under ClickHouse alone a key's next value: its vectors
-        # and verdict follow the answer.
+        # and verdict follow the answer. An org whose embedding route holds its text when it
+        # fails embeds first, so a held call refuses the write with nothing stored.
         return await finished(w, set_after_answer.insert_then_judge(w, ch, _cfg_task, embedder))
     await _set_embed(w, embedder)
 

@@ -16,7 +16,12 @@ from typing import Any, Literal
 
 from server.core import pg, pg_grants, pg_registry
 from server.core.ascii_case import ascii_lower
-from server.core.ch import decision_reads, decision_settings, own_write_reads
+from server.core.ch import (
+    decision_reads,
+    decision_settings,
+    own_write_reads,
+    uncounted_in_request,
+)
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.per_item_scope import LIMIT_NAMES
 from server.core.pg_registry import each_spelling, equals, exactly, folded
@@ -389,22 +394,29 @@ async def login_emails(org: str, subjects: list[str], *, ch: _CHClient | None = 
     before the person signed in). Only an account's row holds an email
     (`self_signup.provision_account`), so an agent is left out; and an unverified email
     names nobody, so a sign-up that typed another person's address gets none of their mail.
-    One email per address, in address order."""
+    One email per address, in address order.
+
+    It reads the addresses of the admins a join mails (none of them the caller) and of the
+    admins a source's removal mails, or the caller's own address for an org deletion's
+    receipt. Inside a request it is private work and the request counts none of it: under
+    ClickHouse-only the statement reads every account of the org and the org's SSO links
+    (`VERIFIED_EMAIL_SQL`), and under the Postgres authority, for a join or a source's
+    removal it reads other admins' addresses. A failure still raises."""
     subs = [s.lower() for s in subjects]
     if pg.enabled():
-        rows = await pg.fetch_rows(_PG_LOGIN_EMAILS, org, pg.storable(subs))
+        with uncounted_in_request():
+            rows = await pg.fetch_rows(_PG_LOGIN_EMAILS, org, pg.storable(subs))
         return [str(r["email"]) for r in rows]
-    rows = await (ch or _default_client()).query_all(
-        """
+    sql = """
         SELECT any(contact_email) AS email FROM loom.namespaces FINAL
         WHERE org = {org:String} AND active AND contact_email != ''
           AND (lower(owner_email) IN {subs:Array(String)}
                OR (lower(contact_email) IN {subs:Array(String)} AND {verified}))
         GROUP BY lower(contact_email)
         ORDER BY lower(contact_email)
-        """.replace("{verified}", VERIFIED_EMAIL_SQL),
-        params={"org": org, "subs": subs},
-    )
+        """.replace("{verified}", VERIFIED_EMAIL_SQL)
+    with uncounted_in_request():
+        rows = await (ch or _default_client()).query_all(sql, params={"org": org, "subs": subs})
     return [str(r["email"]) for r in rows]
 
 

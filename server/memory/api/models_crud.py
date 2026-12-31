@@ -922,14 +922,15 @@ class MemorySetInput(
     # (`write._set_fetch_existing`). Set by the record ops, by a caller's write of a kind's
     # type or of a row tagged a decision (memory.set, memory.pin, a labelled
     # memory.bulk_set, memory.import or memory.set_from_messages entry written alone, a
-    # section of memory.import_curated), by an accepted user correction's write, and by
-    # memory.move when the row it writes is one, with or without a `value`, or when its
-    # source is one while the move keeps a redirect, which keeps the source's type
-    # (`labels.is_kind_row`). Set again by the type a classify hook gives, and after
-    # `_as_held` by the type a held head lends a write whose own type and tags made no
-    # kind's row (`write._judge_kind_again`). The server's rewrites (a correction plan's
-    # `revise`, a curator's rewrite) and an in-process copy of a stored row set none; the
-    # copies (memory.copy_to, memory.cross_promote, a copy rule's run) write no
+    # section of memory.import_curated), by an accepted user correction's write, a
+    # correction plan item's (`correction_plan.item_write`) and a kept row's disclosure
+    # copy (`disclose_row._publish_copy`), and by memory.move when the row it writes is
+    # one, with or without a `value`, or when its source is one while the move keeps a
+    # redirect, which keeps the source's type (`labels.is_kind_row`). Set again by the type
+    # a classify hook gives, and after `_as_held` by the type a held head lends a write
+    # whose own type and tags made no kind's row (`write._judge_kind_again`). An in-process
+    # copy of a stored row sets none, and the copies (memory.copy_to, memory.cross_promote,
+    # a copy rule's run), a memory.consolidate summary and namespace.restore write no
     # MemorySetInput.
     _kind_row: bool = PrivateAttr(default=False)
     # Not on the wire: the stored label of the row a rename writes again under another key
@@ -1377,12 +1378,18 @@ class MemoryClearOutput(BaseModel):
 
     # UTC time the clear ran.
     cleared_at: datetime
-    rows_affected: dict[str, int]  # {table_name: rows_tombstoned}
-    total: int  # sum across all tables
-    # Live rows in scope that carried a lock in force and were left alone.
+    # {table_name: rows_tombstoned}, every table named, 0 rows too; `{}` where the caller's
+    # label scope leaves out a row of the namespace, so a count could tell of a row the
+    # caller is not served.
+    rows_affected: dict[str, int]
+    # Sum across all tables; 0 where `rows_affected` is `{}`.
+    total: int
+    # Live rows in scope that carried a lock in force and were left alone; 0 where
+    # `rows_affected` is `{}`.
     locked_skipped: int = 0
     # Live rows in scope that were left because a person pinned or verified them and the
-    # namespace's `memory_protection` lets only a person's own call delete one.
+    # namespace's `memory_protection` lets only a person's own call delete one; 0 where
+    # `rows_affected` is `{}`.
     skipped_protected: int = 0
 
 

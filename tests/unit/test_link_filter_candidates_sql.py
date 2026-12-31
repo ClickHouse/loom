@@ -179,6 +179,24 @@ async def test_the_copies_the_request_withholds_are_no_candidates() -> None:
     assert await read(team, exclude=Withheld().sql) == [("team", "docs/g.md"), ("team", COPY)]
 
 
+async def test_the_documents_a_native_withhold_leaves_out_are_no_candidates() -> None:
+    """The candidate read leaves out what a native withhold leaves out: the documents of a
+    withheld source, and every one with a `source:` tag where the withhold cards could not
+    be read; the copies of an unread namespace stay in."""
+    kept = pub("docs/b.md", "notes/d.md", "notes/e.md", "notes/f.md")
+    tagged = Withheld(
+        org=ORG, tagged=frozenset({("pub", "source:tracker")}), unread=frozenset({"team"})
+    )
+    assert await read(exclude=tagged.ahead_of_legs().sql) == kept
+    unread = Withheld(org=ORG, unread_native=frozenset({"pub"}))
+    assert await read(exclude=unread.ahead_of_legs().sql) == kept
+    team = CandidateFilter(("team",))
+    assert await read(team, exclude=tagged.ahead_of_legs().sql) == [
+        ("team", "docs/g.md"),
+        ("team", COPY),
+    ]
+
+
 async def test_a_mirror_read_keeps_the_copies_of_its_sources_whose_keys_may_admit_the_reader() -> (
     None
 ):
