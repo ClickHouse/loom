@@ -358,14 +358,14 @@ async def with_item_set(subject: Subject) -> Subject:
 def settled(items: Iterable[ItemRef], label: label_rules.LabelSet) -> label_rules.LabelSet:
     """The label a write decided as a disclosure of `items` stores, once its own label is
     settled over the version it revises (`label`): without the items or a kept entry
-    (`disclosed_label`). Refused when that version brought what the decision did not see:
-    an item (409 `preview_changed`; the confirm was decided over other items) or an
-    audience person entry (422)."""
+    (`label_rules.disclosed_label`). Refused when that version brought what the decision
+    did not see: an item (409 `preview_changed`; the confirm was decided over other
+    items) or an audience person entry (422)."""
     if not set(label.items) <= set(items):
         raise PreconditionFailedError(CHANGED_TEXT, reason="preview_changed")
     if label_scope.holds_audience_entry(label.entries):
         raise AudiencePersonEntryError()
-    return disclosed_label(label)
+    return label_rules.disclosed_label(label)
 
 
 # A decision's or another kind's row whose publication would store it apart
@@ -383,10 +383,10 @@ KIND_ROW_DISCLOSURE_TEXT: Final = KIND_ROW_PUBLISH_TEMPLATE.replace(
 
 
 def copy_label(entries: Sequence[str], removed: Sequence[str] = ()) -> label_rules.LabelSet:
-    """The label a disclosure publishes a row of the label `entries` and the removals
-    `removed` under, without its items or a kept entry (`disclosed_label`): a kept row's
-    copy's, and a labelled row's rewritten in place."""
-    return disclosed_label(label_rules.LabelSet(tuple(entries), tuple(removed), "person", "person"))
+    """The label a kept row's disclosure publishes its copy under, the row of the label
+    `entries` and the removals `removed`: without its items or its kept entry
+    (`label_rules.disclosed_by_person`)."""
+    return label_rules.disclosed_by_person(entries, removed)
 
 
 def kind_disclosure_refusal(
@@ -397,35 +397,19 @@ def kind_disclosure_refusal(
     text: str = KIND_ROW_DISCLOSURE_TEXT,
 ) -> LabelTooWideError | None:
     """The 422 `label_too_wide`, cause `record`, of a disclosure of a decision's or another
-    kind's row (`labels.is_kind_row`) of the label `entries` that would store it apart, in
-    the target's shadow: the label it is published under (`copy_label`, as
-    `disclosed_label` gives it for a kept row's copy and a labelled row rewritten in place)
-    still names a namespace, and its typed record is stored in the namespace. Its preview
-    and confirm raise it, a request for its publication too (with its own `text`), and its
-    facts offer neither. None for any other row. The names are those of the row's own
-    label, which its caller reads."""
+    kind's row (`labels.is_kind_row`) of the label `entries` that would store it apart,
+    in the target's shadow: the label it is published under (`copy_label`; a labelled
+    row rewritten in place takes the same label with its run,
+    `label_rules.disclosed_by_person`) still names a namespace, and its typed record is
+    stored in the namespace. Its preview and confirm raise it, a request for its
+    publication too (with its own `text`), and its facts offer neither. None for any
+    other row. The names are those of the row's own label, which its caller reads."""
     if not labels.is_kind_row(memory_type, tags):
         return None
     label = copy_label(entries)
     if not label.stored_apart:
         return None
     return labels.not_carried(text, label.names, cause="record")
-
-
-def disclosed_label(label: label_rules.LabelSet) -> label_rules.LabelSet:
-    """`label` as a disclosure stores it: its namespace entries and removals, with neither
-    its item set nor a kept entry."""
-    entries, removed = label_rules.declassified(
-        label.entries, label.reach_removed, (), drop_items=True
-    )
-    return label_rules.LabelSet(
-        entries=entries,
-        reach_removed=removed,
-        writer_rule=label.writer_rule,
-        writer_kind=label.writer_kind,
-        derived_from_run=label.derived_from_run,
-        checked=label.checked,
-    )
 
 
 # --- What the drawer offers on a row ----------------------------------------------------
@@ -682,7 +666,6 @@ __all__ = [
     "bind",
     "copy_label",
     "decide",
-    "disclosed_label",
     "item_id",
     "kind_disclosure_refusal",
     "may_disclose",

@@ -7,7 +7,13 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from typing import Any
 
 from server.core import lease_writes, pg
-from server.core.ch import query_step_tag, sequential_reads, write_limit_s
+from server.core.ch import (
+    decision_reads,
+    decision_settings,
+    query_step_tag,
+    sequential_reads,
+    write_limit_s,
+)
 from server.core.ch_params import chunks
 from server.core.datetimes import as_aware_utc
 from server.core.repo_base import _CHClient, _default_client
@@ -153,20 +159,23 @@ async def _predicates(
     """The predicates that select the scope's rows of `table`, with their bound values.
     A user's own rows match by `user_id`; for memory rows and search documents, the
     summaries another user holds of them are read here once and bound, not read by a
-    subquery on every page."""
+    subquery on every page. Those reads are decision statements, as the pages are
+    (`_pages`)."""
     if kind != "user_id":
         return [(f"{kind}={{scope:String}}", {})]
     if table == "loom.memory_chunks":
         return [(f"({USER_CHUNKS} OR {USER_SUMMARY_CHUNKS})", {})]
     if table == "loom.memory_versions":
-        found = await ch.query_all(_SUMMARY_VERSIONS, params={"org": org, "uid": value})
+        with decision_reads():
+            found = await ch.query_all(_SUMMARY_VERSIONS, params={"org": org, "uid": value})
         rows = sorted(
             (r["ns"], r["agent"], r["user_id"], r["session_id"], r["memory_key"], int(r["version"]))
             for r in found
         )
         return [(UID, {}), *[(_SUMMARY_VERSIONS_IN, {"rows": part}) for part in chunks(rows)]]
     if table == "loom.memory_embeddings":
-        identities = (await user_summary_rows(org, value, ch=ch)).identities
+        with decision_reads():
+            identities = (await user_summary_rows(org, value, ch=ch)).identities
         theirs = f"{SUMMARY_VECTORS_IN} AND user_id != {{uid:String}}"
         return [(UID, {}), *[(theirs, {"rows": part}) for part in chunks(identities)]]
     return [(UID, {})]
@@ -346,7 +355,10 @@ async def _pages(
     params: dict[str, Any],
 ) -> AsyncIterator[list[dict[str, Any]]]:
     """The rows `where` selects from `table` in sort-key order, about `_PAGE` at a time.
-    A page keeps every row of its last key, and the next reads on from that key."""
+    A page keeps every row of its last key, and the next reads on from that key. Each
+    page is a decision statement: a row it leaves out records no refusal for a source a
+    later step still deletes, or copies none into a restored Postgres. What a caller
+    writes from a page is no read, and goes without the setting."""
     keys = _SORT_KEYS[table]
     columns = ", ".join(column for column, _ in keys)
     after = f" AND {_after(keys)}"
@@ -356,7 +368,8 @@ async def _pages(
             f"SELECT {projection}, ({columns}) AS page_key FROM {table} WHERE {where}{cursor} "
             f"ORDER BY {columns} LIMIT {_PAGE} WITH TIES",
             params=params,
-            settings={"max_block_size": _PAGE},  # a read in order stops near the limit
+            # A read in order stops near the limit.
+            settings={"max_block_size": _PAGE, **decision_settings()},
         )
         if not rows:
             return
@@ -398,7 +411,9 @@ async def copy_twin(org: str, scope_kind: str, value: str) -> int:
     """Copy into Postgres the refusal rows ClickHouse's twin holds for the erasure scope
     `scope_kind` = `value` (a user or one namespace), whatever their time: a Postgres
     restore undid those committed after its point, and a page built before the point may
-    have committed after it. A row Postgres holds is kept. Returns the rows read."""
+    have committed after it. A row Postgres holds is kept. Returns the rows read. The
+    pages are decision statements (`_pages`), read with sequential consistency: a row a
+    page leaves out is a refusal the restored Postgres does not hold."""
     ch = _default_client()
     params: dict[str, Any] = {"org": org, "scope_kind": scope_kind, "scope": value}
     scope = "org={org:String} AND scope_kind={scope_kind:String} AND scope_value={scope:String}"

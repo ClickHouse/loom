@@ -1388,7 +1388,10 @@ async def test_an_unreadable_deactivation_fails_the_sign_in_retryably(world, mon
             raise RuntimeError("ClickHouse is away")
 
     monkeypatch.setattr(scim, "get_client", lambda: Away())
-    with pytest.raises(login.SignInUnavailable):
+    # The sign-in's warning ends in this text, the only line that names the cause.
+    with pytest.raises(
+        login.SignInUnavailable, match=r"^the deactivation read failed \(RuntimeError\)$"
+    ):
         await _DEACTIVATED("lee@example.com")
 
 

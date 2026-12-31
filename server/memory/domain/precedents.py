@@ -4,8 +4,10 @@ A synthesized answer is a function of the question, the request shape and the ev
 the synthesizer read. Retrieval is deterministic, so when the same question with the
 same shape retrieves the same window and every memory in it still carries the
 content_sha256 it had when the answer was written, the synthesizer would read
-byte-identical evidence and the earlier answer stands. That is the only condition under
-which a precedent is served; every other case is a miss, and the fresh synthesized
+byte-identical evidence and the earlier answer stands. A superseded row is compared by
+the row that replaced it and the day it was replaced as well, and the read of a window's
+rows leaves out a row past its expiry or its stated validity. That is the only condition
+under which a precedent is served; every other case is a miss, and the fresh synthesized
 answer overwrites the row.
 
 A row lists each hit of its window under the hit's own key (`Evidence.columns`), and
@@ -45,6 +47,16 @@ _TRAIL_RE = re.compile(r"(?<![\s?.!])[\s?.!]+$")
 _UNHASHED = frozenset({"", "0"})
 
 
+def row_sha256(content_sha256: str, replaced: str = "") -> str:
+    """What a precedent lists for a row of its window: the row's content hash, and for a
+    superseded row a hash of that with `replaced`, the row that replaced it and the day,
+    which its line prints (`served_superseded.superseded_label`). An unhashed row stays
+    unhashed."""
+    if not replaced or content_sha256 in _UNHASHED:
+        return content_sha256
+    return hashlib.sha256(f"{content_sha256}\n{replaced}".encode()).hexdigest()
+
+
 def normalise_question(question: str) -> str:
     """Case, whitespace and trailing punctuation are not part of the question."""
     q = _WS_RE.sub(" ", (question or "").strip()).lower()
@@ -64,7 +76,8 @@ NAMED = "named"
 
 @dataclass(frozen=True)
 class Evidence:
-    """(namespace, memory_key) → content_sha256 for one synthesis window."""
+    """(namespace, memory_key) → the hash a row is listed under (`row_sha256`), for one
+    synthesis window."""
 
     hashes: dict[tuple[str, str], str] = field(default_factory=dict)
     # The rows listed beside the window (`NAMED`): stored and deleted by, never compared.

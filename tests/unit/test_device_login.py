@@ -36,6 +36,7 @@ from server.auth import (
 from server.auth.jwt import mint_token
 from server.auth.passwords import hash_password
 from server.core import org_names, org_registry
+from server.core.cell import ORG_MAX_BYTES, org_size_refusal
 from server.core.errors import (
     BackendUnavailableError,
     OrgNotFoundError,
@@ -139,10 +140,15 @@ def _poll(c: TestClient, device_code: str) -> httpx.Response:
     )
 
 
-def _sign_in(c: TestClient, user_code: str, password: str = "pw") -> httpx.Response:
+def _sign_in(c: TestClient, user_code: str, password: str = "pw", **extra: str) -> httpx.Response:
     return c.post(
         "/oauth/device",
-        data={"user_code": user_code, "identifier": "alice@example.com", "password": password},
+        data={
+            "user_code": user_code,
+            "identifier": "alice@example.com",
+            "password": password,
+            **extra,
+        },
     )
 
 
@@ -1413,7 +1419,7 @@ def test_an_sso_or_device_sign_in_to_an_org_that_is_not_active_is_denied(
     assert [n for n, _ in _world["events"]] == ["auth.signin_denied"] * 2
 
 
-def _authorize_by_password(c: TestClient) -> httpx.Response:
+def _authorize_by_password(c: TestClient, **extra: str) -> httpx.Response:
     """An MCP client's password form, posted for alice."""
     return c.post(
         "/oauth/authorize",
@@ -1424,6 +1430,7 @@ def _authorize_by_password(c: TestClient) -> httpx.Response:
             "code_challenge_method": "S256",
             "identifier": "alice@example.com",
             "password": "pw",
+            **extra,
         },
         follow_redirects=False,
     )
@@ -1444,6 +1451,79 @@ def test_an_mcp_password_sign_in_to_an_org_that_is_not_active_gets_no_code(
     acme_state["acme"] = "active"
     org_registry.note_local_change()
     assert "code=" in _authorize_by_password(c).headers["location"]
+
+
+_TOO_LONG, _LONGEST = "a" * (ORG_MAX_BYTES + 1), "a" * ORG_MAX_BYTES
+
+
+def _org_reads(monkeypatch) -> tuple[list[str], list[str]]:
+    """The orgs the account read and the SSO-only check are asked about, in order."""
+    read: list[str] = []
+    checked: list[str] = []
+
+    async def credentials(identifier: str, password: str, *, org: str, **kw: Any) -> Any:
+        read.append(org)
+        return _USER
+
+    async def sso_only(org: str) -> str:
+        checked.append(org)
+        return ""
+
+    monkeypatch.setattr(login, "resolve_user_credentials", credentials)
+    monkeypatch.setattr(login, "sso_only_refusal", sso_only)
+    return read, checked
+
+
+def test_the_mcp_password_form_refuses_an_org_past_the_bound_before_any_account_read(
+    monkeypatch,
+) -> None:
+    """Fails when the MCP client's password form takes an org longer than
+    `cell.ORG_MAX_BYTES` to the SSO-only check and the account read, rather than refusing
+    it first with the size and the bound, as /v1/auth/login does."""
+    read, checked = _org_reads(monkeypatch)
+    c = _client()
+    r = _authorize_by_password(c, org=_TOO_LONG)
+    assert (r.status_code, _error(r)) == (400, "invalid_request")
+    assert r.json()["error_description"] == org_size_refusal(ORG_MAX_BYTES + 1)
+    assert read == checked == []
+    assert "code=" in _authorize_by_password(c, org=_LONGEST).headers["location"]
+    assert read == checked == [_LONGEST]
+
+
+def test_the_device_password_form_refuses_an_org_past_the_bound_before_any_account_read(
+    monkeypatch,
+) -> None:
+    """Fails when the device grant's password form takes an org longer than
+    `cell.ORG_MAX_BYTES` to the SSO-only check and the account read, rather than showing
+    the form again with the size and the bound, as /v1/auth/login refuses it."""
+    read, checked = _org_reads(monkeypatch)
+    c = _client()
+    user_code = _start(c)["user_code"]
+    r = _sign_in(c, user_code, org=_TOO_LONG)
+    assert r.status_code == 400
+    assert html.escape(org_size_refusal(ORG_MAX_BYTES + 1)) in r.text
+    assert 'action="/oauth/device"' in r.text  # the form again, to sign in once more
+    assert read == checked == []
+    assert 'name="ticket"' in _sign_in(c, user_code, org=_LONGEST).text
+    assert read == checked == [_LONGEST]
+
+
+def test_an_mcp_password_sign_in_whose_provisioning_read_fails_is_retryable(
+    _world, monkeypatch
+) -> None:
+    """Fails when the MCP client's password form answers 500 for a provisioning read that
+    failed after the password check, rather than a retryable 503 with no code, as the
+    device form answers its 503 page."""
+
+    async def unread(subject: str, **kw: Any) -> bool:
+        raise login.SignInUnavailable("the identity check failed (ConnectionError)")
+
+    monkeypatch.setattr(scim, "refuses_subject", unread)
+    r = _authorize_by_password(_client())
+    assert (r.status_code, _error(r)) == (503, "temporarily_unavailable")
+    assert r.headers["Retry-After"] == "5"
+    assert "the identity check failed" not in r.text
+    assert _world["store"].records("code") == {}
 
 
 _JIT_PROVISION = jit.jit_provision_for_email  # the sso fixture stubs it

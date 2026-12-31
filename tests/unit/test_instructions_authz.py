@@ -124,7 +124,7 @@ def plan_world(monkeypatch: pytest.MonkeyPatch) -> PlanWorld:
         "heads_by_ids": w.heads_by_ids,
         "memory_rows_by_identity_keys": w.rows_by_keys,
         "served_days_of": w.served_days_of,
-        "fetch_reinforcement": w.fetch_reinforcement,
+        "fetch_folds": w.fetch_folds,
         "get_client": lambda: None,
         "marked_memories": w.marked_memories,
         "no_semantic_embedder": lambda: True,
