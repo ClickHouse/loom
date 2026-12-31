@@ -3127,12 +3127,19 @@ def _unserved_apart() -> Iterator[None]:
             yield
 
 
+# What `remove_unserved` logs of a failure where the request's diagnostics withhold lines.
+_UNSERVED_LEFT_WITHHELD = (
+    "a removal of rows a request is not served failed, and they stay for the next write or delete"
+)
+
+
 async def remove_unserved(
     op: str,
     count: int,
     work: Callable[[], Awaitable[Any]],
     *,
     left: str | Callable[[], str] = "",
+    withheld: str = _UNSERVED_LEFT_WITHHELD,
 ) -> None:
     """Run `work()`, the removal of `count` rows that a write or delete by `op` leaves and
     that its request is not served (a version or a document under the other name, a key's
@@ -3148,8 +3155,11 @@ async def remove_unserved(
     request runs fewer statements for it. The request's time still includes it. A failure
     leaves what was not removed, for the key's next write or delete, and is logged for the
     operator from no request (`diagnostics.log_apart`), as `left` says, or as what it
-    returns once the work stopped (by default, that `count` rows stay). Outside a request (a
-    worker's pass, the CLI) it runs as written, for no caller."""
+    returns once the work stopped (by default, that `count` rows stay), with the op and
+    the error. Where the request's diagnostics withhold lines (other private work, a
+    request a mirror leg marked), what the work logs is dropped and the failure is the
+    fixed text `withheld` alone. Outside a request (a worker's pass, the CLI) it runs as
+    written, for no caller."""
     if not count:
         return
     try:
@@ -3158,7 +3168,7 @@ async def remove_unserved(
     except Exception as e:  # noqa: BLE001 — the caller's own work stands; the rows stay
         said = left() if callable(left) else left
         stays = said or f"{count} row(s) the request is not served stay"
-        log_apart(log, logging.WARNING, "%s: %s: %s", op, stays, error_summary(e))
+        log_apart(log, logging.WARNING, withheld, "%s: %s: %s", op, stays, error_summary(e))
 
 
 async def supersede_unserved(rows: Sequence[MemoryRow], op: str) -> None:

@@ -183,7 +183,8 @@ async def _heads(entry: content_directory.Entry) -> list[dict[str, Any]]:
     return await client.query_all(
         "SELECT source_uri, content_version, head_version, hex(access_group) AS g, "
         "access_checked_at AS at FROM heads FINAL "
-        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND state = 'live'",
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND state = 'live' "
+        "ORDER BY source_uri",
         {"org_id": entry.org_id, "ns_id": entry.ns_id},
     )
 
