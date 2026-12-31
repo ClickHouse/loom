@@ -34,8 +34,9 @@ hidden block from no block; a `memory.history` whose `Server-Timing` tells a key
 every version is hidden from a key never written; a `decision.pr_block` whose
 `Server-Timing` tells runs whose every decision is hidden from runs that recorded none; a
 `curator.status` `pin` section whose `Server-Timing` tells a hidden row at what it reads
-from none; and a `proposals` section whose `Server-Timing` tells a hidden proposal from
-none.
+from none; a `proposals` section whose `Server-Timing` tells a hidden proposal from none;
+and a `curator.opinions_request` plan whose `Server-Timing` tells an id of a hidden proposal
+from an id of none.
 """
 
 from __future__ import annotations
@@ -54,13 +55,19 @@ import pytest
 from server.core import label_scope, pg, request_work
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
+from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app import decision_mark_reads, source_claims
 from server.memory import store as memory_repo
-from server.memory.api.models_curator import CuratorOpinions, CuratorStatusInput
+from server.memory.api.models_curator import (
+    CuratorOpinions,
+    CuratorOpinionsRequestInput,
+    CuratorStatusInput,
+)
 from server.memory.api.models_working_memory import WorkingMemoryGetInput
 from server.memory.app import (
     copy_rules,
+    curator_requests,
     curator_status,
     decision,
     move,
@@ -68,6 +75,7 @@ from server.memory.app import (
     receipt_reads,
     working_memory,
 )
+from server.memory.domain import curator as codes
 from server.memory.domain.copy_rules import CopyRuleConditions
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.record_identity import KEY_HEX
@@ -960,6 +968,48 @@ async def test_a_proposals_section_beside_a_hidden_proposal_tells_none(
     alone, beside = answers
     assert alone == beside
     assert alone is not None and alone.pending == 0 and alone.filed_7d == 0
+    assert timing == ["app;dur=1", "app;dur=1"]
+
+
+@pytest.mark.parametrize(
+    "scope", [READS_A_SET, LEAVES_REMOVED_OUT], ids=["reads a set", "leaves removed rows out"]
+)
+async def test_a_request_for_opinions_naming_a_hidden_proposal_tells_none(
+    scope: LabelScope,
+    scope_of: Callable[[LabelScope], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `curator.opinions_request` plan whose ids name only a proposal hidden from the
+    request reads the rows at those ids, the hidden one too, and passes the id over as
+    not pending: the answer and `Server-Timing` are the same as where the ids name no
+    proposal."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    scope_of(scope)
+
+    async def met(org: str, ns: str) -> None:
+        return None
+
+    async def filed_s(org: str, ns: str) -> int:
+        return 0
+
+    async def guide(org: str, ns: str) -> NamespaceGuideGetOutput:
+        return NamespaceGuideGetOutput(found=True, revision=1, content="Keep facts short.")
+
+    monkeypatch.setattr(curator_requests.gates, "first_unmet", met)
+    monkeypatch.setattr(curator_requests, "_newest_filed_s", filed_s)
+    monkeypatch.setattr(curator_requests.gates, "guide", guide)
+    asked = CuratorOpinionsRequestInput(org=ORG, namespace=NS, memory_ids=[HIDDEN_ID])
+    answers, timing = [], []
+    for hidden in (0, 1):
+        ch = _QueueCH(hidden)
+        monkeypatch.setattr(curator_store, "_default_client", lambda ch=ch: ch)
+        with _request():
+            answers.append(await curator_requests._request(asked))
+            timing.append(server_timing_header(1, narrowed=False))
+    alone, beside = answers
+    assert alone == beside
+    assert not alone.asked
+    assert [p.code for p in alone.passed_over] == [codes.PASSED_NOT_PENDING]
     assert timing == ["app;dur=1", "app;dur=1"]
 
 

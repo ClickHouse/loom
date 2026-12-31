@@ -433,9 +433,9 @@ async def decisions_by_people(
 async def _held_scope(org: str, namespace: str) -> label_scope.LabelScope:
     """The request's label scope of `namespace` with no requested version, with the
     request's store figures held back by it (`request_work.withhold_store_parts_under`):
-    the rows a read of `loom.memory` here takes grow with rows the caller is not served.
-    A read calls it before it looks at what it was asked for, since the keys and ids a
-    section asks for can come from such rows."""
+    the rows a read of `loom.memory` or its history here takes grow with rows the caller
+    is not served. A read calls it before it looks at what it was asked for, since the
+    keys and ids a read is given can come from such rows, or from its caller."""
     scope = label_scope.without_requested(await label_scope.scope(org, [namespace]))
     await request_work.withhold_store_parts_under(org, scope)
     return scope
