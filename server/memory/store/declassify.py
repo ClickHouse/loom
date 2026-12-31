@@ -807,12 +807,15 @@ _HEAD_OF: Final = {
 }
 
 
-def _heads_sql(h: _HeadOf, match: str, condition: str, by: str) -> str:
+def _heads_sql(
+    h: _HeadOf, match: str, condition: str, by: str, newest: str = "version DESC"
+) -> str:
     """The live rows of `h` that `match` names under `condition`, one row for each value
-    of `by` (its newest version), in a fixed order and at most `cap`."""
+    of `by` (its first by `newest`: its newest version), in a fixed order and at most
+    `cap`."""
     return (
         f"{h.sql} AND {match} AND {condition}"
-        f" ORDER BY {by}, version DESC LIMIT 1 BY {by} LIMIT {{cap:UInt32}}"
+        f" ORDER BY {by}, {newest} LIMIT 1 BY {by} LIMIT {{cap:UInt32}}"
     )
 
 
@@ -874,7 +877,9 @@ async def write_heads(
     id its audit row names it by: a memory by its own id, which names one row of the
     identity tuple, a document by its source. Read under no label condition: the caller
     titles a row only when its own scope admits it. A row since replaced or deleted is
-    absent. One statement per kind."""
+    absent. Of the target's row and its shadow's at one version, the target's own, whose
+    name sorts first, as the read by id answers that tie (`reads._row_by_id`). One
+    statement per kind."""
     names = [target, naming.shadow_of(target)]
     canonical = {u: i for i in memory_ids if (u := _uuid(i)) is not None}
     out: dict[str, Head] = {}
@@ -885,7 +890,8 @@ async def write_heads(
         if not ids:
             continue
         params = {"org": org, "names": names, "ids": ids, "cap": len(ids)}
-        sql = _heads_sql(h, f"namespace IN {{names:Array(String)}} AND {match}", "1", "item_id")
+        named = f"namespace IN {{names:Array(String)}} AND {match}"
+        sql = _heads_sql(h, named, "1", "item_id", "version DESC, namespace")
         with ch.query_tag("governance.labelled.heads"):
             rows = await ch.get_client().query_all(sql, params)
         for r in rows:

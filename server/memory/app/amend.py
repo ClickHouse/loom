@@ -13,9 +13,14 @@ head has none, the copy states its start at the span's end: the head's text hold
 where the correction stops, and the version below still answers for the dates before
 the span.
 
-The checks are a revision's (ownership, lock, expiry, hash precondition, size, refused
-value, and the insert's own review and refusal checks), so the call writes nothing
-memory.set would refuse for the caller and the key. The head's text does not change, so
+The checks are a revision's (ownership, a kind's row stored in the derived shadow, lock,
+expiry, hash precondition, size, refused value, and the insert's own review and refusal
+checks), so the call writes nothing memory.set would refuse for the caller and the key.
+The correction is the caller's text, so it carries the label the caller's reads give it
+joined with the head's, as a revision does (`write.revision_label`,
+`write.revised_label`), and the copy keeps the head's. A correction of a row of the
+target whose label only the derived shadow carries is refused (`refused_apart`), where
+memory.update hands such a revision to memory.set. The head's text does not change, so
 there is no embedding call, conflict read, supersession, graph projection or webhook
 event.
 """
@@ -25,7 +30,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime
-from typing import Any
+from typing import Any, Final
 
 from fastapi import HTTPException
 
@@ -40,8 +45,10 @@ from server.core.datetimes import (
 )
 from server.core.errors import ValidationError
 from server.core.hashing import sha256_value
+from server.core.naming import target_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryAmendInput, MemoryAmendOutput
+from server.memory.app import labels
 from server.memory.app.provenance import writer_actor
 from server.memory.app.set_entities import revision_entities, stored_entities
 from server.memory.app.update import (
@@ -51,19 +58,44 @@ from server.memory.app.update import (
     enforce_char_limit,
     live_rows_for_key,
     refuse_blacklisted,
-    refuse_hidden_text,
+    unserved_over,
     update_sensitivity,
 )
+from server.memory.app.write import StoredApart, revised_label, revision_label
+from server.memory.domain import admission
 from server.memory.domain import lock as _lock
 from server.memory.domain.delete_marks import amend_trace
+from server.memory.domain.labels import LabelSet
 from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.past_time import world_start
 from server.memory.domain.provenance import source_class_for
 from server.memory.store.rows import MemoryRow, amend_versions, json_column
+from server.observability import metrics
 
 log = logging.getLogger("loom.memory.amend")
 
 _OP = "memory.amend"
+# The reason of an amend whose correction's label only a row of the derived shadow carries,
+# over a row stored in its target (`refused_apart`).
+STORED_APART: Final = "amend_stored_apart"
+STORED_APART_TEXT: Final = (
+    "memory.amend corrects a past span where its memory is stored, served to every reader "
+    "of its namespace, and this correction draws on namespaces, a person or restricted "
+    "documents that not every reader there reads, so it could only be stored apart from "
+    "the memory. Nothing was written. Revise the memory with memory.update, which stores "
+    "such a version apart and supersedes the memory there, or amend it from a run that "
+    "read none of them."
+)
+
+
+def refused_apart(apart: StoredApart) -> ValidationError:
+    """The 422 `amend_stored_apart` of a correction whose label only a row of the derived
+    shadow carries, over a row of the target (`write.StoredApart`): a corrected past span
+    under the other name means nothing, as the head's text there does not change. One drawn
+    from per-item reads is counted as a refused write drawn from a mirror."""
+    if apart.stored.items:
+        metrics.count_write_derived_from_mirror("refused", apart.stored.writer_kind)
+    return ValidationError(STORED_APART_TEXT, reason=STORED_APART)
 
 
 def _not_found(input: MemoryAmendInput) -> MemoryAmendOutput:
@@ -119,10 +151,13 @@ async def _correction_row(
     version: int,
     start: datetime,
     end: datetime,
+    label: LabelSet | None,
 ) -> dict[str, Any]:
     """The correction: a revision of `head` holding the corrected text for the span. It
     is the caller's row (`actor` from the token, `source_class` from the caller's
-    trace), labelled no lower than the head."""
+    trace), labelled no lower than the head, and carrying `label`, the head's joined with
+    the one the caller's reads give it, in place of the head's label columns when it is
+    another (`write.revised_label`)."""
     import server.memory.store as memory_repo
 
     sensitivity, tags = await update_sensitivity(head, serialized, list(head.tags or []))
@@ -149,6 +184,7 @@ async def _correction_row(
             "sensitivity": sensitivity,
             "tags": tags,
             **({} if entities is None else {"entities": stored_entities(entities, declared=False)}),
+            **({} if label is None else labels.label_columns(label)),
         },
     )
 
@@ -214,6 +250,13 @@ async def handle_memory_amend(input: MemoryAmendInput) -> MemoryAmendOutput:
     if head is None:
         return _not_found(input)
     assert_own_row(head, op=_OP)
+    # The correction is the caller's text: labelled from its reads first, as memory.set
+    # labels a write before its checks.
+    input._label = computed = await revision_label(input.org, head)
+    # A kind's row stored in the shadow, apart from its typed record, takes no new text.
+    labels.refuse_kind_row_in_shadow(
+        _OP, head.namespace, head.memory_type, head.tags, text=labels.KIND_ROW_AMEND_TEXT
+    )
     _lock.assert_unlocked(head, "value", op=_OP)
     _refuse_expired(head)
     check_update_precondition(input, head)
@@ -222,18 +265,35 @@ async def handle_memory_amend(input: MemoryAmendInput) -> MemoryAmendOutput:
     sha = sha256_value(input.value)
     enforce_char_limit(head.char_limit, serialized)
     policy = await refuse_blacklisted(input.org, head.namespace, serialized)
+    try:
+        label = await revised_label(input.org, computed, head, tags=head.tags or ())
+    except StoredApart as apart:
+        raise refused_apart(apart) from None
 
     correction_version, head_version = amend_versions(head)
     correction = await _correction_row(
-        input, head, serialized, sha, version=correction_version, start=start, end=end
+        input,
+        head,
+        serialized,
+        sha,
+        version=correction_version,
+        start=start,
+        end=end,
+        label=label,
     )
     copy, moved = _head_copy(head, version=head_version, end=end)
-    await refuse_hidden_text(head, correction, copy, ch=ch)
+    unserved = await unserved_over(head, correction)
+    if label is not None:
+        # Its set and removal entries before the row that carries them.
+        actor = writer_actor() or ""
+        await labels.record_write(input.org, target_of(head.namespace), label, actor=actor)
     # One insert of both rows over the head read above: a head that moved since answers
     # 503 with nothing written, so no correction lands without the copy above it.
-    await memory_repo.insert_versions_over_heads(
-        [correction, copy], [head, head], exact=True, policy=policy, ch=ch
-    )
+    with admission.unserved(unserved):
+        await memory_repo.insert_versions_over_heads(
+            [correction, copy], [head, head], exact=True, policy=policy, ch=ch
+        )
+    labels.count_stored(_OP, computed)
     if moved:
         await _mirror_start(head, version=head_version, end=end, ch=ch)
     return MemoryAmendOutput(
@@ -249,9 +309,11 @@ async def handle_memory_amend(input: MemoryAmendInput) -> MemoryAmendOutput:
 
 def amend_audit_subject(input: MemoryAmendInput, response: dict[str, Any]) -> dict[str, Any]:
     """What an amend's audit row records, never the corrected text nor its hash: the key,
-    the span, the caller's reason and the two versions written. No reader needs the hash,
-    and the answer does not say whether the text is `high`."""
+    the span, the caller's reason, the two versions written and the fields of the label
+    the caller's reads gave the correction (`labels.audit_fields`). No reader needs the
+    hash, and the answer does not say whether the text is `high`."""
     return {
+        **labels.audit_fields(input._label),
         "org": input.org,
         "namespace": input.namespace,
         "memory_key": str(response["memory_key"]),

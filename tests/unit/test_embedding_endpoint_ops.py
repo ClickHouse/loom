@@ -6,7 +6,7 @@ or clears a route and never sets a URL."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -19,6 +19,7 @@ from server.core.errors import (
     AuthInsufficientError,
     GatewayRequiredError,
     OverloadedError,
+    PreconditionFailedError,
     ValidationError,
 )
 from server.embedding.fake import FakeNGramEmbedder
@@ -53,21 +54,28 @@ class _Table:
 class _Verify:
     def __init__(self) -> None:
         self.why: dict[str, str] = {}
+        # Why a space fails its full batch of long canaries alone.
+        self.batch_why: dict[str, str] = {}
         self.asked: list[tuple[str, str]] = []
         # The spaces checked with a full batch of long canaries.
         self.full: list[str] = []
         # A busy call's failure, raised for every space while set.
         self.busy: RouteFailure | None = None
+        # What happens once while the next check runs, such as a platform admin's change.
+        self.meanwhile: Callable[[], Awaitable[Any]] | None = None
 
     async def __call__(
         self, route: Any, embedder: Any, space: str, *, documents: bool, full: bool = True
     ) -> str:
         self.asked.append((route.base_url, space))
+        if (meanwhile := self.meanwhile) is not None:
+            self.meanwhile = None
+            await meanwhile()
         if self.busy is not None:
             raise self.busy
         if full:
             self.full.append(space)
-        return self.why.get(space, "")
+        return self.why.get(space, "") or (self.batch_why.get(space, "") if full else "")
 
 
 @pytest.fixture
@@ -384,6 +392,78 @@ def test_a_platform_admin_holds_releases_and_clears_a_route(table, verify, org_a
     row = table.rows["acme", "served"]
     assert (row["base_url"], row["key_enc"], row["generation"]) == ("", "", 2)
     assert out.state == "none"
+
+
+def test_a_platform_clear_while_a_save_verifies_refuses_the_save_and_stays(
+    table, verify, org_admin
+) -> None:
+    """Fails when the save, as a panel's Test sends it (no key: the stored one is kept),
+    writes over a clear that landed while it verified the endpoint, and the cleared key
+    comes back."""
+    _set()
+    verify.meanwhile = lambda: handler.admin_set(
+        EmbeddingEndpointAdminInput(org="acme", action="clear"), "platform:ops"
+    )
+    with pytest.raises(PreconditionFailedError) as refused:
+        _set(api_key=None)
+    assert refused.value.extra["reason"] == "embedding_route_changed"
+    row = table.rows["acme", "served"]
+    assert (row["base_url"], row["key_enc"], row["generation"]) == ("", "", 2)
+
+
+def test_a_platform_hold_while_a_save_verifies_stays_on_the_saved_route(
+    table, verify, org_admin
+) -> None:
+    """A hold moves no generation, so the save goes through. Fails when the save writes
+    the route as it read it before verifying, which releases the hold."""
+    _set()
+    verify.meanwhile = lambda: handler.admin_set(
+        EmbeddingEndpointAdminInput(org="acme", action="hold"), "platform:ops"
+    )
+    assert _set(api_key=None, expected_generation=1).state == "held"
+    assert table.rows["acme", "served"]["held"] == 1
+
+
+def test_a_save_of_a_route_changed_since_its_caller_read_it_is_refused_unverified(
+    table, verify, org_admin
+) -> None:
+    """Fails when a save carries the generation its caller read and still overwrites a
+    platform admin's clear made since, or sends the endpoint its canaries first."""
+    read = _set().generation
+    assert _read().generation == read == 1
+    _admin(action="clear")
+    verify.asked.clear()
+    for body in ({"api_key": None}, {"base_url": "", "api_key": None}):
+        with pytest.raises(PreconditionFailedError):
+            _set(expected_generation=read, **body)
+    assert verify.asked == []
+    row = table.rows["acme", "served"]
+    assert (row["base_url"], row["key_enc"], row["generation"]) == ("", "", 2)
+    assert _set(expected_generation=2).generation == 3  # read again, the save goes through
+
+
+def test_only_an_org_admins_set_or_clear_moves_who_changed_the_route_and_when(
+    table, verify, org_admin
+) -> None:
+    """Fails when a call's failure or a platform admin's change moves the time the panel
+    shows beside the org admin who last changed the route (a recheck's:
+    test_embedding_route_recheck)."""
+    from server.llm.embedding_route import _keep_error, route_of_row
+
+    saved = _set()
+    assert (saved.updated_by, saved.updated_at) == (
+        "alice",
+        table.rows["acme", "served"]["updated_at"],
+    )
+    asyncio.run(_keep_error(route_of_row(table.rows["acme", "served"]), "answered HTTP 500"))
+    _admin(action="hold")
+    _admin(action="admit", host="embed.acme.example")
+    shown = _read()
+    assert shown.last_error == "answered HTTP 500" and shown.state == "held"
+    assert (shown.updated_by, shown.updated_at) == (saved.updated_by, saved.updated_at)
+    cleared = _admin(action="clear")
+    assert cleared.state == "none"
+    assert (_read().updated_by, _read().updated_at) == (saved.updated_by, saved.updated_at)
 
 
 def test_the_audit_row_names_the_host_and_never_the_key() -> None:

@@ -283,7 +283,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(h, "account_change", account_claimed)
     monkeypatch.setattr(h, "accounts_change", accounts_claimed)
     monkeypatch.setattr(h, "admins_change", claimed)
-    monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
     monkeypatch.setattr(h, "current_auth", lambda: None)
     monkeypatch.setattr(h, "restrict_entry", lambda cfg: None)
     monkeypatch.setattr(h, "_directory_row", directory_row)

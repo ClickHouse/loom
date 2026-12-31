@@ -436,7 +436,7 @@ ORDER BY granted_at DESC, subject DESC
 # person holds (`alias_rows.judge`), and `{held}` maps each address to one handle.
 # `grants.list`, its member count and `grants.resolve` fold by this one map. Under
 # ClickHouse-only it reads every account of the org, `loom.namespaces` being sorted by
-# `(org, namespace)`, and through its verified-email check every org's SSO links
+# `(org, namespace)`, and through its verified-email check the org's SSO links
 # (`VERIFIED_EMAIL_SQL`). So a statement that folds by it is private work inside a request
 # (`ch.uncounted_in_request`), as the account registry's other reads for one subject are
 # (`server.auth.aliases._rows`), and the request counts none of that statement.
@@ -581,7 +581,7 @@ async def people_page(
     is listed in `also`, and a person with no other row is listed by it.
 
     Under ClickHouse-only the page is one statement that folds by every account of the org
-    and every org's SSO links (`_PERSON_OF`), so inside a request it is private work and
+    and the org's SSO links (`_PERSON_OF`), so inside a request it is private work and
     the request counts none of it; a failure still raises.
     """
     ch = ch or _default_client()
@@ -634,7 +634,7 @@ async def covering(
     one no such row covers, are left out. One decision statement under ClickHouse-only,
     read past a grant another replica just wrote, as the caller's next grant write follows
     the answer, and private work inside a request, as it folds by every account of the org
-    and every org's SSO links (`_PERSON_OF`); raises when the grants or the directory
+    and the org's SSO links (`_PERSON_OF`); raises when the grants or the directory
     cannot be read."""
     if not spellings:
         return {}

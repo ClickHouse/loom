@@ -12,9 +12,9 @@ their items or kept entry; a restore that serves a stripped row to a reader its 
 items refuse, loses a sealed row's entries once its version is gone, attributes a verified
 row to the restorer's reads, serves a restorer the items refuse what it restored, lets
 another org's readers read a row whose items that org does not hold, writes a row only
-another person reads, or leaves an unverified one unlabelled; and a rollback that brings
-back a labelled or kept version without its entries, or one whose item is gone to any
-reader.
+another person reads or a decision's row its label stores apart, or leaves an unverified
+one unlabelled; and a rollback that brings back a labelled or kept version without its
+entries, or one whose item is gone to any reader.
 """
 
 from __future__ import annotations
@@ -326,6 +326,35 @@ async def test_a_row_no_version_or_seal_verifies_is_the_restorers_content(
     )
     assert f"restored:{payload['snapshot_id']}" in tagged["tags"]
     assert await team.heads("for-l") == await team.heads("l-only") == []
+
+
+async def test_a_hand_made_decision_its_label_stores_apart_is_left_out_and_counted(
+    team: Writes,
+) -> None:
+    """An unsealed row typed `decision` that names `r1` is the restorer's content with that
+    entry, so its label stores it in the target's derived shadow, where no typed record
+    pairs with it: it is left out and counted `skipped_kind_row_apart`, and no row of its
+    key is stored under the target or its shadow, while the plain row beside it restores."""
+    w = team.w
+    snap = await w.ok("xa", "namespace.snapshot", {"namespace": ENG})
+    (plain,) = snap["memories"]
+    decided = {
+        **plain,
+        "memory_id": str(uuid.uuid4()),
+        "memory_key": "hand-made-decision",
+        "memory_type": "decision",
+        "input_namespaces": [R1],
+        "seal": "",
+    }
+    payload = {**snap, "snapshot_id": str(uuid.uuid4()), "memories": [plain, decided]}
+    payload |= {"labelled_memories": [], "labelled_memory_count": 0, "memory_count": 2}
+    target = f"u-{uuid.uuid4().hex[:8]}"
+    out = await w.ok("xa", "namespace.restore", {"target_namespace": target, "payload": payload})
+    assert out["restored"] is True
+    assert out["counts"]["skipped_kind_row_apart"] == 1, out
+    assert not {"written_as_content", "kept", "labelled"} & set(out["counts"]), out
+    assert await team.heads("hand-made-decision") == []
+    assert target in {h["namespace"] for h in await team.heads("plain-note")}
 
 
 async def test_a_rollback_reinstates_a_labelled_and_a_kept_version_with_their_entries(

@@ -134,6 +134,6 @@ Cost rollup over a date window.
 | `total_compute_cpu_s` | `float \| None` | The scope's ClickHouse CPU seconds, each call counted once whatever the grouping (null when `compute` was not read). |
 | `total_estimated_cost_usd` | `float \| None` | The totals' cost at the deployment's unit prices; null when no measure read has a price. |
 | `estimated` | `bool` | True when a measure read has a unit price: every `estimated_cost_usd` is an estimate at those prices. |
-| `compute_from` | `date \| None` | The first day whose compute is counted: the first day of the window the query log holds on every replica, and for a caller who is not an org admin no day before the org's ledger retention allows. |
+| `compute_from` | `date \| None` | The first day of the window the query log holds on every replica; compute before it is not counted. |
 
 <!-- prettier-ignore-end -->

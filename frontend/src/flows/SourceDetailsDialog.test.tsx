@@ -18,6 +18,7 @@ import {
   type SourceCaller,
 } from "../lib/knowledgeSources";
 import { ApiError } from "../lib/errors";
+import { WAITING_WITHHELD } from "../lib/legalHolds";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
 import * as api from "../api/knowledgeSources";
@@ -275,6 +276,32 @@ describe("SourceDetailsDialog", () => {
     ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Legal holds" }));
     expect(useStore.getState().view).toBe("admin:legal_holds");
+  });
+
+  // Fails when an admin whose counts are withheld reads the missing count as no deletion
+  // waiting.
+  it("tells an admin whose labels may hide a document that the waiting deletions are withheld", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      on_hold: true,
+      hold_ids: ["H-7"],
+      documents_on_hold: 3,
+      deferred_deletions: null,
+      hold_counts_withheld: true,
+    });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="legal"
+        name="design-docs"
+        noun="namespace"
+        caller={ADMIN}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    expect(await screen.findByText(WAITING_WITHHELD)).toBeInTheDocument();
+    expect(screen.getByText("3 of its documents are preserved")).toBeInTheDocument();
   });
 
   it.each([{}, { deferred_deletions: {} }, { deferred_deletions: null }])(

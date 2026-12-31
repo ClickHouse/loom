@@ -8,8 +8,9 @@ org, and its count reads it (`count_orgs`). A table of `ORG_KEPT` keeps the org'
 one of `ORG_STEP` is reached by an erasure step the job calls once per org, and one of
 `ORG_DERIVED` is rebuilt from tables the delete takes. Each table with no `org` column is in
 `ORG_LESS` with its class (`expiry`, `deployment` or `dropped`) and its reason, or in
-`ORG_STEP`; of those, `BATCH_LOGS` goes beside the coalesced delete and count, by the content
-ids the orgs' deletions recorded (`delete_batch_logs`, `count_batch_logs`).
+`ORG_STEP`. `BATCH_LOGS`, in `ORG_STEP`, goes beside the coalesced delete and count, by the
+content ids the orgs' deletions recorded (`delete_batch_logs`, `count_batch_logs`): a row
+written before the cell's upgrade to this build carries `org` ''.
 tests/unit/test_org_deletion.py holds the lists to schemas/schema.sql.
 
 Postgres. Each table with an `org` column is in `PG_ORG_BATCHES`, deleted in transactions

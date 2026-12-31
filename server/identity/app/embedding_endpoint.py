@@ -21,6 +21,7 @@ from server.core.errors import (
     AuthInsufficientError,
     GatewayRequiredError,
     OverloadedError,
+    PreconditionFailedError,
     ValidationError,
 )
 from server.core.listed_names import quoted_name
@@ -250,6 +251,7 @@ def _output(row: dict[str, Any]) -> OrgEmbeddingEndpointOutput:
         admitted_host=str(row["admitted_host"]),
         admitted_private=bool(row["admitted_private"]),
         note=embedding_route.EMBEDDING_ONLY,
+        generation=int(row["generation"]),
         updated_by=str(row["updated_by"]),
         updated_at=row["updated_at"] if row["updated_by"] else None,
     )
@@ -304,7 +306,10 @@ async def handle_org_set_embedding_endpoint(
     verified for the deployment's embedding space before it is stored, and one that fails
     is refused with nothing changed; a queued model change's target is verified too, and
     the route serves it only when that passes (an endpoint serving one model passes it
-    once its server serves the target, saved again)."""
+    once its server serves the target, saved again). The precondition: a route no longer
+    at `expected_generation`, or one whose generation moved while the save verified the
+    endpoint (a platform admin's clear, another save, a failed recheck), answers 409
+    PRECONDITION_FAILED (`reason: "embedding_route_changed"`) with nothing stored."""
     from server.auth.grant_claims import embedding_route_change
     from server.identity.app.embedding_route_verify import verify_spaces
 
@@ -313,10 +318,12 @@ async def handle_org_set_embedding_endpoint(
     _require_reach(org)
     base_url = input.base_url.strip().rstrip("/")
     if not base_url:
-        # A clear always goes through: the org's content returns to the deployment's
-        # provider, whatever the deployment's embedder now is.
+        # A clear goes through whatever the deployment's embedder now is: the org's content
+        # returns to the deployment's provider.
         async with embedding_route_change(org):
-            return await _save(org, input.role, "", "", input, [], await _current(org, input.role))
+            row = await _current(org, input.role)
+            _require_unchanged(org, row, input.expected_generation)
+            return await _save(org, input.role, "", "", input, [], row)
     if settings.gateway_required():
         raise GatewayRequiredError(
             f"{settings.gateway_required_by()} sends model calls only to the inference gateway: "
@@ -333,6 +340,7 @@ async def handle_org_set_embedding_endpoint(
             field="concurrency",
         )
     before = await _current(org, input.role)
+    _require_unchanged(org, before, input.expected_generation)
     if why := _url_refusal(base_url, before):
         raise ValidationError(f"base_url: {why}", field="base_url")
     same_url = embedding_route.endpoint_public(base_url) == embedding_route.endpoint_public(
@@ -373,8 +381,21 @@ async def handle_org_set_embedding_endpoint(
             f"the endpoint failed verification for {why}", reason="embedding_route_unverified"
         )
     async with embedding_route_change(org):
-        return await _save(
-            org, input.role, base_url, key, input, spaces, await _current(org, input.role)
+        row = await _current(org, input.role)
+        # The verification vouches for the route as `before` held it, and for no URL, key
+        # or clear written since: each of those moves the generation.
+        _require_unchanged(org, row, int(before["generation"]))
+        return await _save(org, input.role, base_url, key, input, spaces, row)
+
+
+def _require_unchanged(org: str, row: dict[str, Any], generation: int | None) -> None:
+    """Refuse (409) a save of a route that is no longer at the `generation` it was read at;
+    None: no generation was read."""
+    if generation is not None and int(row["generation"]) != generation:
+        raise PreconditionFailedError(
+            f"the embedding route of org {quoted_name(org)} changed since it was read, so "
+            "nothing was saved: read it again",
+            reason="embedding_route_changed",
         )
 
 
@@ -453,7 +474,7 @@ async def admin_set(input: EmbeddingEndpointAdminInput, by: str) -> EmbeddingEnd
                 row["generation"] = int(row["generation"]) + 1
             else:
                 row["held"] = int(input.action == "hold")
-            row |= {"platform_by": by, "updated_at": _now()}
+            row["platform_by"] = by
             await embedding_routes.write(row)
         embedding_route.note_change()
         return _admin_output(row)
@@ -489,7 +510,6 @@ async def admin_set(input: EmbeddingEndpointAdminInput, by: str) -> EmbeddingEnd
                 "admitted_private": int(input.private),
                 "admitted_ranges": ranges,
                 "platform_by": by,
-                "updated_at": _now(),
             }
             await embedding_routes.write(row)
     embedding_route.note_change()

@@ -7271,17 +7271,19 @@ async def test_a_snapshot_under_postgres_reads_the_authoritys_heads(
     ]
     asked: list[Any] = []
 
-    async def _page(org: str, ns: str, *, after: Any = None) -> list[dict[str, Any]]:
+    async def _page(
+        org: str, ns: str, label: Any, *, after: Any = None
+    ) -> tuple[list[dict[str, Any]], Any]:
         asked.append((ns, after))
-        return pages[len(asked) - 1]
+        page = pages[len(asked) - 1]
+        return page, (page[-1]["k"] if page else None)
 
     # The derived shadow, of whose rows the request reads none, is counted for its kept
     # heads by one statement and not paged: it holds none.
     counted = AsyncMock(return_value=0)
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_memory, "live_heads_in", _page)
+    monkeypatch.setattr(pg_memory, "served_heads_page", _page)
     monkeypatch.setattr(pg_memory, "kept_head_count", counted)
-    monkeypatch.setattr(snapshot_rows, "identity_key", lambda row: row["k"])
     read = await snapshot_rows.read_namespace(None, org="o", namespace="n")
     assert [r["k"] for r in read.rows] == [1, 2, 3]
     assert asked == [("n", None), ("n", 1), ("n", 3)]
@@ -7454,7 +7456,7 @@ async def test_a_by_id_write_under_postgres_is_confirmed_unless_overtaken(
     read = {"m1": 5, "m2": 9}  # m2's head moved past the version drawn for it
 
     async def _row(mid: str, **_: Any) -> Any:
-        return SimpleNamespace(memory_id=mid, version=read[mid])
+        return SimpleNamespace(memory_id=mid, version=read[mid], status="active")
 
     async def _insert(*_: Any, **__: Any) -> None:
         return None
@@ -8216,6 +8218,7 @@ def _head(mid: str, value: str, memory_type: str = "semantic") -> Any:
         version=1,  # below every version a tombstone draws
         memory_key=f"k-{mid}",
         memory_type=memory_type,
+        status="active",
         value_text=json.dumps(value),
     )
 
@@ -9156,6 +9159,46 @@ async def test_a_judgement_whose_head_is_newer_than_its_generation_reads_it_agai
     assert (pg_memory._GENERATIONS in [sql for sql, _ in conn.sent]) is reread
     [args] = conn.writes()
     assert (args.judged, args.seqs) == (([6], [7]) if reread else ([5], [6]))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("heads_first", [True, False])
+async def test_a_commit_with_heads_first_refuses_a_moved_head_before_its_admission(
+    monkeypatch: pytest.MonkeyPatch, heads_first: bool
+) -> None:
+    """The commit finds k's head moved since the write read it, and its admission would
+    refuse the row over that head. Fails when a commit with `Admission.heads_first` lets
+    the admission judge the moved head rather than refusing it as moved (`HeadMoved`)
+    first, or when one without it does not let the admission judge it first (here a
+    required suite's refusal)."""
+    from server.core.errors import ChecksRequiredError
+
+    row = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
+    row |= {"memory_key": "k", "memory_id": str(uuid.uuid4()), "version": 3}
+    head = {**row, "memory_type": "semantic", "content_sha256": "", "seq": 5, "version": 2}
+
+    class _HeadConn(_JudgedConn):
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            got = await super().fetch(sql, *args)
+            if sql == pg_memory._JUDGE:
+                stored = sealed(pg_memory.encode_row(head))
+                return [{**got[0], **head, "row": stored, "content_key": CONTENT_KEY}]
+            return got
+
+    def _refused(*_a: object, **_k: object) -> None:
+        raise ChecksRequiredError([])
+
+    def _moved(_key: object, found: dict[str, Any] | None) -> None:
+        # The head found is not the one the write read (version 1).
+        assert found is not None and found["version"] == 2
+        raise pg_memory.HeadMoved()
+
+    monkeypatch.setattr(pg_memory, "admit", _refused)
+    admission = pg_memory.Admission(recheck=_moved, heads_first=heads_first)
+    conn = _HeadConn([5], [True])
+    with pytest.raises(pg_memory.HeadMoved if heads_first else ChecksRequiredError):
+        await _commit_on(monkeypatch, conn, admission=admission)
+    assert conn.writes() == []
 
 
 @pytest.mark.asyncio

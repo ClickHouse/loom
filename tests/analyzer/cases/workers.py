@@ -144,6 +144,7 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     await ir.integrity_counts(ch=ch)
+    await ir.dangling_links(limit=5, org=org, namespace=NS if c["scoped"] else None, ch=ch)
     await admin_repo.list_loom_tables(ch=ch)
     await admin_repo.budget_violations(3600, 50, orgs=[org] if org else None, ch=ch)
     # The worker_status reads the admin handler and the
@@ -208,11 +209,13 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import conversations as conversation_repo
 
     since = datetime(2026, 1, 1)
-    window = {"since": since, "until": datetime(2026, 1, 2), "limit": 9}
+    until = datetime(2026, 1, 2)
     edge = conversation_repo.WalkedTurn(since, "", "", "", "", "")
-    first = await conversation_repo.turns_to_embed(edge, **window, ch=ch)
+    first = await conversation_repo.turns_to_embed(edge, since=since, until=until, limit=9, ch=ch)
     after = conversation_repo.WalkedTurn(since, ORG, NS, "t1", "a1", "m1")
-    await conversation_repo.turns_to_embed(first[-1] if first else after, **window, ch=ch)
+    await conversation_repo.turns_to_embed(
+        first[-1] if first else after, since=since, until=until, limit=9, ch=ch
+    )
 
 
 # The usage fold's cut always answers one row.
@@ -331,6 +334,12 @@ async def _restricted_sets(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     orgs = _many() if c["orgs"] == "two_parameters" else [ORG]
     await namespace_classification.restricted_sets(orgs)
+
+
+async def _scope_totals(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.cli import authority_mover
+
+    await authority_mover._scope_totals(ch, (ORG, NS), threads=1)
 
 
 async def _usage_credit(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -487,12 +496,10 @@ def _summary_page_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]
 
 async def _period_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The facts a period's digests compressed: their ids and entities."""
-    from types import SimpleNamespace
-
     from server.memory.app import period_digest
 
-    period = SimpleNamespace(
-        org=ORG, namespace=NS, agent="bot", user_id="alice", digests=[{"derived_from": ["k"]}]
+    period = period_digest.Period(
+        org=ORG, namespace=NS, agent="bot", user_id="alice", digests=({"derived_from": ["k"]},)
     )
     await period_digest._source_memories(ch, period)
 
@@ -609,6 +616,7 @@ async def _activity(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.cli import instance_activity as activity
     from server.cli import instance_mirrored
     from server.core.label_scope import ItemRef
+    from server.tasks.api.models_task import TaskCreateInput
 
     params = {"org": ORG, "ns": NS}
     await ch.query_all(activity._TURNS, {**params, "days": 0, "shadow": False})
@@ -616,7 +624,7 @@ async def _activity(ch: RecordingCH, c: dict[str, Any]) -> None:
     await ch.query_all(activity._TODOS, params)
     await activity._inbox(
         ch,
-        activity.TaskCreateInput(org=ORG, namespace=NS, title="task", kind="todo", inbox="work"),
+        TaskCreateInput(org=ORG, namespace=NS, title="task", kind="todo", inbox="work"),
         dry=True,
     )
 
@@ -966,7 +974,7 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
     ):
         await store.key_slice(ch, tables, **scope, after="", limit=10)
         await store.key_slice(ch, tables, **scope, after=row, limit=10)
-        await store.key_slice(ch, tables, **scope, after=row, last=row)
+        await store.key_slice(ch, tables, org=ORG, namespace=NS, after=row, last=row)
         await store.key_links(ch, tables, **scope, after="", last=row)
         await store.key_links(ch, tables, **scope, after=row, last=row)
         await store.unlinked_page(ch, tables, **scope, after=(), limit=10, since=None)
@@ -1076,7 +1084,7 @@ async def _kind_records(ch: RecordingCH, c: dict[str, Any]) -> None:
     finally:
         for name, f in real.items():
             setattr(pg_records, name, f)
-        rmt_carry.measured_send_deadline = deadline  # type: ignore[assignment]
+        rmt_carry.measured_send_deadline = deadline
 
 
 _RECORD_ID = "00000000-0000-4000-8000-000000000002"
@@ -1180,11 +1188,29 @@ async def _scoped_record_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _resting_pages(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The documents resting on some decisions: the reverse table's prefix."""
+    """The documents resting on some decisions: the reverse table's prefix, from its
+    start and on from the last document a read took."""
     from server.knowledge.store import document_links
 
     keys = ["decision:0123456789abcdef", "decision:fedcba9876543210"]
     await document_links.resting_pages(ORG, NS, keys, limit=1000, ch=ch)
+    await document_links.resting_pages(ORG, NS, keys, limit=1000, after=(NS, "a.md"), ch=ch)
+
+
+async def _derived_into_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The pages built from some documents: the first keys of each in the reverse table,
+    then those of one document on from the last key a read took, and the edges at the keys
+    taken."""
+    from server.knowledge.store import document_links
+
+    docs = [(NS, "kb/one.md"), (NS, "kb/two.md")]
+    edge = "0f4e6b0a-5d7e-4c1a-9a51-3c0d6c9b2e11"
+    await document_links.reverse_keys(ORG, docs, kind="derived_from", per_target=101, ch=ch)
+    await document_links.reverse_keys(
+        ORG, docs[:1], kind="derived_from", per_target=202, after=(NS, "p.md", edge), ch=ch
+    )
+    taken = {docs[0]: [(NS, "p.md", edge), (NS, "q.md", edge)]}
+    await document_links.edges_at(ORG, taken, kind="derived_from", ch=ch)
 
 
 async def _decision_link_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1573,6 +1599,12 @@ def cases() -> list[Case]:
             {},
         ),
         Case(
+            "knowledge.derived_into_reads",
+            "server.knowledge.store.document_links",
+            _derived_into_reads,
+            {},
+        ),
+        Case(
             "knowledge.decision_link_reads",
             "server.knowledge.store.document_links",
             _decision_link_reads,
@@ -1661,6 +1693,7 @@ def cases() -> list[Case]:
             {"held": (False, True)},
         ),
         Case("workers.first_pass", "server.workers.first_pass", _first_pass, {}),
+        Case("authority.scope_totals", "server.cli.authority_mover", _scope_totals, {}),
         Case(
             "memory.usage_credit",
             "server.memory.store.usage_credit",

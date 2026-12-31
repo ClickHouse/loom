@@ -1927,14 +1927,16 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # An answer served either way; the gate picks an optional part of it: a listed
         # namespace's review counts, a skill's publishing hint, its approval flags, the
         # original of a fork, its evidence (`evidence_withheld` counts what is left out), a
-        # usage report's fork codes (an unread original counted), a suite case's origins, a
-        # memory lineage's candidate and whether a proposal's learning source is available.
+        # usage report's fork codes (an unread original counted) and the positions of its
+        # changed evidence (every changed entry counted), a suite case's origins, a memory
+        # lineage's candidate and whether a proposal's learning source is available.
         ("server/identity/app/namespace_membership.py", "_say_review_counts", never),
         ("server/identity/app/skill_publishers.py", "publishing_of", never),
         ("server/identity/app/skills.py", "_team_get", never),
         ("server/identity/app/skills.py", "_lineage_fields", never),
         ("server/identity/app/skills.py", "_evidence_fields", never),
         ("server/identity/app/skill_usage.py", "_fork_codes", never),
+        ("server/identity/app/skill_usage.py", "_evidence_checks", never),
         ("server/knowledge/app/suites.py", "_served_origins", never),
         ("server/memory/app/dedup.py", "_lineage_from_memory_tags", never),
         ("server/memory/app/dedup.py", "handle_memory_lineage", never),

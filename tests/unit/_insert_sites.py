@@ -318,6 +318,10 @@ CONTENT_SITES: dict[tuple[str, str], str] = {
     ("server/memory/store/record_rewrites.py", "_RESTAMP"): (
         "carry:a record rewritten in place, with its label columns"
     ),
+    ("server/memory/store/record_rewrites.py", "delete_below"): (
+        "carry:an erasure's rewrite of a record written again at its first version, with the "
+        "rewritten row's label columns"
+    ),
     ("server/memory/store/records.py", "_COPY_ACTIVE_RECORDS"): (
         "carry:active records copied with every column, label columns included"
     ),
