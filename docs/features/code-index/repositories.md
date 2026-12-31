@@ -436,11 +436,11 @@ branch has from the index it is added from:
   never org-readable, and an entry written restricted (a taken-back name included) stores
   it off. Restricting an entry later (`code.repo.set_access`) turns it off too, and setting
   it back to standard does not turn it on again. Only an org admin of the entry's org, on
-  its own token (`authz.org_reach`), names it, and platform_admin gives no one that reach.
-  With `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true` only a token that wields
-  platform_admin adds (`code.repo.add`, `code.repo.add_branch`), so an add that names it
-  needs a token that is both. An org admin changes it on an existing entry with
-  `code.repo.update`, which the setting does not cover.
+  its own token (`authz.org_reach`), names it; platform_admin does not count. With
+  `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true` only a token that wields platform_admin
+  adds (`code.repo.add`, `code.repo.add_branch`), so an add that names it needs the org
+  admin's own token that also wields platform_admin. An org admin changes it on an existing
+  entry with `code.repo.update`, which the setting does not cover.
 - `git_extra_branches` (comma-separated globs such as `release/*`) names further branches
   of the remote the entry's mirror carries, fetched at each pass, never indexed by the
   entry itself. Entries that share a mirror with different globs each fetch their own.

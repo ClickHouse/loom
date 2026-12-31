@@ -2711,9 +2711,9 @@ auditor's. The team's namespace never holds it (`server/memory/app/private_notes
   answers 409 `KEY_TAKEN` with both texts, the team's withheld when it is of high sensitivity. A
   superseded or rejected row holds no key, but a lock on the one the move would write over,
   `no_delete` too, refuses it (423 `LOCKED`). The key a note had before a rename, a missing or
-  ended note and a caller whose private notes are not read (`private_notes.asking_person`: a
+  ended note and a caller whose private notes are not read (`private_notes.reach`, such as a
   token that is not a person's, an operator in an org other than its own, a read narrowed to
-  an audience) answer the same 404.
+  an audience or a token that does not reach the person's own namespace) answer the same 404.
 
 ### Who decides a proposal
 
