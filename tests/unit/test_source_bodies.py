@@ -188,7 +188,7 @@ async def test_two_rows_of_one_key_each_serve_the_passage_of_their_own_row(monke
     assert params["rows"] == [("a", user, "-", "k") for user in ("alice", "bob", "carol")]
     # The latest row of each key and turn of those rows' keys is picked, the links of their
     # memories kept, and each named.
-    assert "WHERE tombstoned_at IS NULL AND has(read_memories, (memory_key, link_memory))" in sql
+    assert "WHERE NOT tombstoned AND has(read_memories, (memory_key, link_memory))" in sql
     assert "ARRAY JOIN arrayFilter(" in sql
 
 

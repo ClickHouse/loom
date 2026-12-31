@@ -83,9 +83,10 @@ def test_evidence_readers_decide_the_row_by_version_not_by_merge() -> None:
             ch=ch,
         )
     )
-    assert len(ch.query_all_calls) == 2
-    for sql, _ in ch.query_all_calls:
-        assert "FINAL" not in sql and "LIMIT 1 BY" in sql and "tombstoned_at IS NULL" in sql
+    [(links_sql, _), (evidence_sql, _)] = ch.query_all_calls
+    for sql in (links_sql, evidence_sql):
+        assert "FINAL" not in sql and "LIMIT 1 BY" in sql
+    assert "NOT tombstoned" in links_sql and "tombstoned_at IS NULL" in evidence_sql
 
 
 def test_link_table_reads_keep_final_and_alias_aggregates_to_new_names() -> None:

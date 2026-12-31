@@ -121,7 +121,7 @@ def evidence_scope(support_type: str, char_start: int, char_end: int, n_links: i
 # name a row of it can be stored in.
 _LINK_COLUMNS = (
     "namespace, memory_key, evidence_id, memory_id, support_type, char_start, char_end,"
-    " created_at, tombstoned_at"
+    " created_at, tombstoned_at IS NOT NULL AS tombstoned"
 )
 _LINKS_OF_KEY = "org = {o:String} AND namespace IN {ns:Array(String)} AND memory_key = {k:String}"
 
@@ -147,7 +147,7 @@ async def _belief_links(
         "argMax(char_start, created_at) AS char_start, argMax(char_end, created_at) AS char_end, "
         "min(created_at) AS first_seen "
         f"FROM ({latest_links_sql(_LINK_COLUMNS, _LINKS_OF_KEY)}) "
-        "WHERE memory_id = {mid:UUID} AND tombstoned_at IS NULL "
+        "WHERE memory_id = {mid:UUID} AND NOT tombstoned "
         "GROUP BY evidence_id "
         "ORDER BY first_seen, evidence_id LIMIT 1000",
         params,

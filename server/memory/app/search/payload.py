@@ -902,7 +902,7 @@ class _Passage(NamedTuple):
 # name they can be stored in.
 _LINK_COLUMNS = (
     "namespace, memory_key, memory_id AS link_memory, evidence_id, char_start, char_end,"
-    " created_at, tombstoned_at"
+    " created_at, tombstoned_at IS NOT NULL AS tombstoned"
 )
 _LINKS_OF_MEMORIES = (
     "org = {org:String} AND namespace IN {linked:Array(String)}"
@@ -939,7 +939,7 @@ def _source_links_sql(terms: Sequence[MemoryTerm], in_scope: str) -> str:
                    created_at
             FROM ({latest_links_sql(_LINK_COLUMNS, _LINKS_OF_MEMORIES)}
             )
-            WHERE tombstoned_at IS NULL AND has(read_memories, (memory_key, link_memory))
+            WHERE NOT tombstoned AND has(read_memories, (memory_key, link_memory))
         ) AS link
         ARRAY JOIN arrayFilter(
             m -> m.1 = link.memory_key AND m.2 = link.link_memory, memory_names

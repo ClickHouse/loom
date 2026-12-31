@@ -143,6 +143,21 @@ def _relinked(merged: bool) -> LocalCH:
     )
 
 
+def _linked_again(merged: bool) -> LocalCH:
+    """Alice's row links the shared turn, then her own turn half an hour later, then the
+    shared turn again half an hour after that, with another span and no tombstone, each in
+    its own part: the latest row of the shared turn's link is the newest of her links."""
+    return LocalCH(
+        *TABLES,
+        _memory("alice", ALICE),
+        _link(ALICE, SHARED_TURN, "2024-10-01 06:00:00"),
+        _link(ALICE, ALICE_TURN, "2024-10-01 06:30:00"),
+        _link(ALICE, SHARED_TURN, "2024-10-01 07:00:00", span=(2, 5)),
+        *TURNS,
+        *_merge(merged),
+    )
+
+
 def _tied(merged: bool) -> LocalCH:
     """A link of alice's row and its tombstone carry the same whole-second `created_at`, in
     two parts, the tombstone written last, which a merge keeps; her link to her own turn is
@@ -305,6 +320,21 @@ async def test_a_link_written_again_after_its_tombstone_is_live(
     assert await _passage(monkeypatch, ch, _row("alice")) == ("the shared turn", (2, 5))
     assert await _evidence(ch, ALICE) == [(SHARED_TURN, 2, 5), (ALICE_TURN, 0, 10)]
     assert await _backlinks(monkeypatch, ch) == 2
+
+
+@pytest.mark.parametrize("merged", [False, True])
+async def test_a_link_written_again_is_dated_and_ordered_by_its_latest_row(
+    monkeypatch: pytest.MonkeyPatch, merged: bool
+) -> None:
+    """A link of alice's written again after her link to another turn is dated by its latest
+    row, as a merge leaves it: `memory.evidence` lists her own turn first and the shared turn
+    after it, with the later span, and her passage is her own turn, before a merge as after
+    it. Fails before a merge when a link is dated by its oldest row, which lists the shared
+    turn first and makes it her passage."""
+    _labels(monkeypatch)
+    ch = _linked_again(merged)
+    assert await _evidence(ch, ALICE) == [(ALICE_TURN, 0, 10), (SHARED_TURN, 2, 5)]
+    assert await _passage(monkeypatch, ch, _row("alice")) == ("alice turn", (0, 10))
 
 
 @pytest.mark.parametrize("merged", [False, True])

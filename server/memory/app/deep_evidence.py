@@ -225,7 +225,7 @@ async def select_candidates(
 
 _LINK_COLUMNS = (
     "namespace, memory_key, memory_id AS link_memory, support_type, char_start, char_end,"
-    " evidence_id, tombstoned_at"
+    " evidence_id, tombstoned_at IS NOT NULL AS tombstoned"
 )
 # The links of the terms' keys under each name they can be stored in.
 _LINKS_OF_TERMS = """org = {org:String}
@@ -281,7 +281,7 @@ def _links_sql(
                support_type, char_start, char_end, toString(evidence_id) AS evidence_id
         FROM ({latest_links_sql(_LINK_COLUMNS, _LINKS_OF_TERMS)}
         )
-        WHERE tombstoned_at IS NULL
+        WHERE NOT tombstoned
           AND (own_key OR has(cited_memories, (memory_key, link_memory)))
 """
 

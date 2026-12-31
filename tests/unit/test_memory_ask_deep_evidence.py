@@ -786,7 +786,7 @@ async def test_fetch_keeps_the_links_of_the_hits_rows_not_of_every_row_of_their_
     assert "created_at DESC, tombstoned_at IS NOT NULL DESC" in " ".join(picked.split())
     assert "has(own_memories, (memory_key, link_memory)) AS own_key" in outer
     assert " ".join(kept.split()) == (
-        ") WHERE tombstoned_at IS NULL AND (own_key OR has(cited_memories, (memory_key, link_memory)))"
+        ") WHERE NOT tombstoned AND (own_key OR has(cited_memories, (memory_key, link_memory)))"
     )
     assert "FROM loom.memory\n" not in links
     # Whether a link's memory is held is read from the same rows, in the same read.

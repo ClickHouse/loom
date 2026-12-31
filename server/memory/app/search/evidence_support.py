@@ -56,7 +56,10 @@ _SET = "(namespace, memory_key, link_memory) IN (SELECT arrayJoin(served))"
 
 # The columns of a link the count reads, and the links of the served memories' keys under
 # each name they can be stored in.
-_LINK_COLUMNS = "namespace, memory_key, memory_id AS link_memory, evidence_id, tombstoned_at"
+_LINK_COLUMNS = (
+    "namespace, memory_key, memory_id AS link_memory, evidence_id,"
+    " tombstoned_at IS NOT NULL AS tombstoned"
+)
 _LINKS_OF_SERVED = (
     "org = {org:String} AND namespace IN {linked:Array(String)}"
     " AND (namespace, memory_key) IN (SELECT arrayJoin(arrayMap(link -> (link.1, link.2), served)))"
@@ -81,7 +84,7 @@ def _count_sql(served: Sequence[str], member: str = _SCANNED) -> str:
         SELECT count() AS n
         FROM ({latest_links_sql(_LINK_COLUMNS, _LINKS_OF_SERVED)}
         )
-        WHERE tombstoned_at IS NULL AND {member}
+        WHERE NOT tombstoned AND {member}
     """
 
 

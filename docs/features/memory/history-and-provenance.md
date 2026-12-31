@@ -748,10 +748,10 @@ one. For a conversation's exact wording, `memory.recall` searches the stored tur
 in its key: another user's row can share the key, so a later link of another memory with
 the same key replaces a memory's link to a turn, and a later live link ends a tombstone.
 `memory.evidence` reads each link by its latest row, the one a merge keeps, and lists the
-links whose latest row names the memory and is live. Where the rows carry different
-seconds of `created_at`, the answer is the same before a merge as after it: a turn two
-memories link in different seconds is listed for the memory of the later link alone, and a
-link written again in a later second than its tombstone is listed. `created_at` is whole
+links whose latest row names the memory and is live, oldest first by that row. Where the
+rows carry different seconds of `created_at`, the answer is the same before a merge as
+after it: a turn two memories link in different seconds is listed for the memory of the
+later link alone, and a link written again in a later second than its tombstone is listed. `created_at` is whole
 seconds. A tombstone wins a tie, so a link written again in its tombstone's second is left
 out until a merge keeps the row written last, and of two live links of one second the read
 takes the first it meets until a merge keeps the one written last. A turn linked under both
