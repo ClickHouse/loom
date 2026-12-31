@@ -178,9 +178,16 @@ describe("Memories: filtering by tags", () => {
     );
     await userEvent.type(screen.getByLabelText("Search memories"), "tag:kind:artifact agent:claude-desktop");
     expect(await screen.findByText("far_away")).toBeInTheDocument();
-    const [, limit, opts] = vi.mocked(listMemories).mock.calls.at(-1)!;
-    expect(opts).toMatchObject({ tags: ["kind:artifact"], agent: "claude-desktop", offset: 0 });
-    expect(limit).toBe(1000);
+    // The row shows once the tag is typed and read; the read that names the agent too is
+    // sent after the last key.
+    await waitFor(() =>
+      expect(vi.mocked(listMemories).mock.calls.at(-1)?.[2]).toMatchObject({
+        tags: ["kind:artifact"],
+        agent: "claude-desktop",
+        offset: 0,
+      }),
+    );
+    expect(vi.mocked(listMemories).mock.calls.at(-1)?.[1]).toBe(1000);
     expect(screen.queryByRole("navigation", { name: "Pagination" })).toBeNull();
     // The search box kept its focus through the refetch.
     expect(screen.getByLabelText("Search memories")).toHaveFocus();
