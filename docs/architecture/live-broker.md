@@ -735,9 +735,8 @@ as a label condition that rests on a grant that could not be read
 (`namespace_labels._scope`), counts as the server's failure too. `knowledge.list`,
 `knowledge.search` and its pages, `knowledge.synthesize`, `knowledge.inspect`, parked
 pages, and the sections of `context.pack`, `memory.stack` and `search.query` run in it. So
-do a connected source's add, check and update, a read by id through a per-item decision's
-collection (`decision_mirror.collection_of_id`) and the read of that decision's row or key
-behind it (`memory.get_by_id`, a point read in the past, a review), a consolidation's
+do a connected source's add, check and update, the read of a per-item decision's row or
+key by id (`memory.get_by_id`, a point read in the past, a review), a consolidation's
 reads of mirrored copies (`consolidate._mirror_reads`), a decision evidence check's read
 of a mirrored copy's turns and an assigned source's switch preview over its mirror. The
 MCP source worker's setup, approval and authorization handlers keep the mark of their

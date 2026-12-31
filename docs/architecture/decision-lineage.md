@@ -2060,9 +2060,7 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   mirror holding it whose collection's live mirror it is (`mirrors.home_of`), authorizes
   viewer on that collection as any holder of an id is reached
   (`id_namespace.one_reached_holder`, so a soft-deleted collection or an unverified grant
-  refuses) and admits the row, else answers missing. It runs as private work, and an
-  unverified grant or an unread directory of soft-deleted namespaces still marks the
-  request the server's, as in `namespace_for_id` (`fail_closed.private_answer`). `namespace_for_id` itself is
+  refuses) and admits the row, else answers missing. `namespace_for_id` itself is
   unchanged, so an update or verify by id answers a mirror decision as missing; a review
   reads it as `memory.get_by_id` does
   ([reviewing per-item decisions](#reviewing-per-item-decisions)).
