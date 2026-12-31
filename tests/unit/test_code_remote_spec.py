@@ -578,6 +578,7 @@ def test_keys_tell_repositories_and_hosts_apart() -> None:
         ("ci@[2001:db8::0.0.0.1]/acme/api", "ci@[2001:db8::0.0.0.1]/acme/api"),
         # a `/` written percent-encoded stays in the first part
         ("[2001:db8::0.0.0.1]%2Facme/api", "[2001:db8::0.0.0.1]/acme/api"),
+        ("[2001:db8::0.0.0.1]%2F..%2Facme/api", "[2001:db8::0.0.0.1]/../acme/api"),
         # a first part that holds no square bracket: a dotted host, and a name with no host
         ("git.example/../acme/api", "git.example/acme/api"),
         ("x/../acme/api", "acme/api"),
@@ -1169,19 +1170,22 @@ def test_entries_named_by_two_addresses_and_a_dot_segment_resolve_each_to_its_ow
 def test_an_entry_over_a_path_has_an_id_only_where_its_brackets_hold_an_address() -> None:
     """Fails when an entry over a path whose name has a path after one IPv6 address in
     brackets does not have the id a checkout names whose remote spells the address the
-    same way: with a `..` segment in the path, with a zone of letters and digits, and
-    with a port after the brackets, which is no part of the id. Fails when such an entry
-    has an id though the first part of its name holds a square bracket and names no
-    host: a zone that holds any other character than letters, digits, `_`, `.` and `-`,
-    a `%` with no zone after it, brackets around anything but an IPv6 address, text
-    after the brackets that is no port, text before them, or a percent-encoded `/`.
-    Fails too when a name that is itself `login@host:path` does not keep the id of its
-    own host and path, a square bracket in the first part of its path included."""
+    same way: with a `..` segment in the path, with a zone of letters, digits, `_`, `.`
+    and `-`, and with a `:` after the brackets, with a port or without, which is no part
+    of the id. Fails when such an entry has an id though the first part of its name
+    holds a square bracket and names no host: a zone that holds any other character,
+    a `%` with no zone after it, written or percent-encoded, brackets around anything
+    but an IPv6 address, text after the brackets that is no port, text before them, or a
+    percent-encoded `/`. Fails too when a name that is itself `login@host:path` does not
+    keep the id of its own host and path, a square bracket in the first part of its path
+    included."""
     remote = "/srv/git/acme/api.git"
     with_an_id = {
         "[2001:db8::1]/../acme/api": "https://[2001:db8::1]/acme/api.git",
         "[2001:db8::1%eth0]/acme/api": "https://[2001:db8::1%eth0]/acme/api.git",
+        "[2001:db8::1%eth_0.1-a]/acme/api": "https://[2001:db8::1%eth_0.1-a]/acme/api.git",
         "[2001:db8::1]:8443/acme/api": "https://[2001:db8::1]/acme/api.git",
+        "[2001:db8::1]:/acme/api": "https://[2001:db8::1]/acme/api.git",
     }
     for name, url in with_an_id.items():
         assert entry_tag(remote, name) == reference_tag(url) != "", name
@@ -1190,7 +1194,9 @@ def test_an_entry_over_a_path_has_an_id_only_where_its_brackets_hold_an_address(
         "[2001:db8::1%eth0?team]/acme/api",
         "[2001:db8::1%eth0#team]/acme/api",
         "[2001:db8::1%eth\u200b0]/acme/api",
+        "[2001:db8::1%eth0~]/acme/api",
         "[2001:db8::1%]/acme/api",
+        "[2001:db8::1%25]/acme/api",
         "[git.example]/acme/api",
         "[2001:db8::0.0.0.999]/acme/api",
         "[2001:db8::1]x/acme/api",

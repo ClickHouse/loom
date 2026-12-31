@@ -1238,13 +1238,13 @@ percent-encoded, is keyed with that part whole, as the name spells it, percent-d
 and lower-cased, and the dot segments of the path after it folded. It is a
 `host/owner/name` where that part is one IPv6 address in brackets, written with a dotted
 quad or without (`[2001:db8::0.0.0.1]/owner/name`), with a zone of letters, digits, `_`,
-`.` and `-` or none and nothing or a `:` and a port after the brackets: the entry then
-has the id a checkout names whose remote spells the address as the name spells it,
-percent-decoded. A `repo` that is neither has no id: one part, a host and one part such
-as `git.example/api`, a first part that holds a square bracket anywhere but around such
-an address, or a `repo` that is itself written as a path on the machine. A first
-part that holds a `.` is read as a host, so `acme.team/api` is a host and one part and
-has no id. Name such an entry
+`.` and `-` or none and nothing or a `:`, with a port or without, after the brackets:
+the entry then has the id a checkout names whose remote spells the address as the name
+spells it, percent-decoded. A `repo` that is neither has no id: one part, a host and one
+part such as `git.example/api`, a first part of such a `repo` that holds a square
+bracket anywhere but around such an address, or a `repo` that is itself written as a
+path on the machine. A first part that holds a `.` is read as a host, so `acme.team/api`
+is a host and one part and has no id. Name such an entry
 `owner/name` or `host/owner/name`. A remote is a path on
 the machine when it starts, after any remote-helper prefix, with `/`, `~/`, `./`,
 `../`, `file://`, or one letter followed by `:` and a `/` or a `\`

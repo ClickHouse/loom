@@ -750,7 +750,8 @@ def entry_host_owner_name(git_remote: str, repo: str) -> str:
     and `owner/name` on PUBLIC_HOST, as an entry added by that name has. '' when the
     entry names no host, owner and name, as one over a path whose name is neither of the
     two: one part, a host and one part, a path on the machine, or a first part that
-    holds a square bracket anywhere but around one IPv6 address."""
+    holds a square bracket and is not one IPv6 address in brackets, with a port after
+    them or none."""
     return host_owner_name(_entry_remote(git_remote, repo))
 
 
