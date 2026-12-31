@@ -285,16 +285,17 @@ async def _python_entries(
     scripts: dict[str, dict[str, str]] = {}
     if names:
         sources = await _source(repo, org, ns, model, names)
-        scripts = package.python_scripts(
+        commands = package.python_scripts(
             {
                 p: "\n".join(lines[i] for i in sorted(lines))
                 for p, lines in sources.items()
                 if p in names and lines and min(lines) == 1 and max(lines) == len(lines)
             }
         )
-        if scripts:
-            live = await repo.live_paths_present(org, ns, list(scripts))
-            scripts = package.resolved_scripts(scripts, live)
+        if commands:
+            probes = list(dict.fromkeys(p for command in commands for p in command.paths))[:500]
+            live = await repo.live_paths_present(org, ns, probes)
+            scripts = package.resolved_scripts(commands, live)
             if ranked is None:
                 paths = list(dict.fromkeys([*scripts, *paths]))[:64]
     if not paths:
@@ -347,7 +348,8 @@ async def _package_routes(
     if not uses:
         return []
     callers = list(dict.fromkeys(r["from_symbol_id"] for r in uses))[:500]
-    tests = package.unique_spans(await repo.symbol_spans_by_ids(org, ns, callers, source_only=True))
+    rows = await repo.symbols_by_ids(org, ns, callers, collapse=False)
+    tests = package.unique_spans(_parser_rows(rows))
     return package.routes(entries, sites, spans, uses, tests)
 
 

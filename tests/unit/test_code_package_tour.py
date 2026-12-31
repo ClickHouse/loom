@@ -78,12 +78,6 @@ class _Package(_CountedProject):
         assert kw["collapse"] is False and len(ids) <= 500
         return [r for r in self.symbols if r["symbol_id"] in ids]
 
-    async def symbol_spans_by_ids(
-        self, org: str, ns: str, ids: list[str], **kw: Any
-    ) -> list[dict[str, Any]]:
-        assert kw["source_only"] and len(ids) <= 500
-        return [r for r in self.symbols if r["symbol_id"] in ids]
-
 
 def _span(path: str, name: str, start: int) -> dict[str, Any]:
     return dict(
@@ -150,6 +144,8 @@ async def test_ranked_example_preserves_counts_order_and_budget() -> None:
         "no test",
         "weak",
         "variable",
+        "class",
+        "stub",
         "wrong path",
         "stale",
         "compiler",
@@ -166,6 +162,10 @@ async def test_package_map_falls_back_on_missing_evidence(fault: str, counted: b
         repo.sites.pop(0)
     if fault == "no test":
         repo.sites.pop()
+    if fault == "class":
+        repo.symbols[2]["kind"] = "class"
+    if fault == "stub":
+        repo.files[repo.impl] = "def encode(x):\n    ...  # abstract"
     if fault == "variable":
         repo.symbols[1]["kind"] = "variable"
     if fault == "weak":
@@ -223,3 +223,31 @@ async def test_a_test_can_call_the_implementation_directly() -> None:
     text = await repo.render()
     assert "test_roundtrip` calls `encode`" in text
     assert "test_roundtrip` calls `send`" not in text
+
+
+def test_script_search_order_is_local_to_each_command() -> None:
+    scripts = package.python_scripts(
+        {
+            "setup.py": 'setup(entry_points={"console_scripts": ["one = src.pkg.cli:start", "two = pkg.cli:run"]})'
+        }
+    )
+    chosen = package.resolved_scripts(scripts, {"pkg/cli.py", "src/pkg/cli.py"})
+    assert chosen == {
+        "src/pkg/cli.py": {"src.pkg.cli::start": "setup.py:1"},
+        "pkg/cli.py": {"pkg.cli::run": "setup.py:1"},
+    }
+
+
+async def test_mcp_explains_indexed_calls_only_for_the_full_tour() -> None:
+    from server.transport.code_lean import tour_evidence
+
+    async def evidence(counted: bool) -> dict[str, Any]:
+        text = await _Package(counted=counted).render()
+        return tour_evidence(
+            {"source": "orientation", "context": "Indexed commit abc123\n" + text}, {}
+        )
+
+    full = await evidence(False)
+    assert full["next"]["action"] == "answer"
+    assert "Tests call the entry or implementation" in full["evidence"]["selection"]
+    assert "next" not in await evidence(True)

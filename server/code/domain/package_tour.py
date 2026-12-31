@@ -14,6 +14,7 @@ from server.code.domain.index.test_gate import is_test_named, is_test_path
 from server.code.domain.orientation import Excerpts, Row
 from server.code.domain.units import estimate_tokens, reply_chars
 
+CALL_NOTE = "Static calls from indexed source. Test calls show usage. Coverage is unknown."
 PYTHON_FILES = r"(^|/)(pyproject\.toml|setup\.cfg|setup\.py)$"
 _SUPPORT = re.compile(
     r"(^|/)(fixtures?|samples?|examples?|bench(marks?)?|node_modules|dist|build/lib|\.venv)/"
@@ -32,37 +33,39 @@ def production(path: str) -> bool:
     )
 
 
-def python_scripts(manifests: dict[str, str]) -> dict[str, dict[str, str]]:
-    """Probe the same source roots and package modules as the import resolver."""
+class Command(NamedTuple):
+    location: str
+    attr: str
+    paths: list[str]
+
+
+def python_scripts(manifests: dict[str, str]) -> list[Command]:
+    """Keep import order per command. One line may declare several commands."""
     layout = py_layouts.layout_from_texts(manifests, ())
-    candidates: dict[str, dict[str, str]] = {}
+    commands = []
     for ep in layout.entry_points[:24]:
         if not ep.attr or ep.group not in ("console_scripts", "gui_scripts"):
             continue
         roots = layout.roots_for(ep.manifest)
         base = ep.manifest.rpartition("/")[0]
-        for path in lang_python.import_candidates(ep.manifest, ep.module, roots):
-            if not production(path) or (base and not path.startswith(base + "/")):
-                continue
-            qn = f"{lang_python.module_scope(path)}::{ep.attr.replace('.', '::')}"
-            candidates.setdefault(path, {})[qn] = f"{ep.manifest}:{ep.line}"
-            if len(candidates) == 160:
-                return candidates
-    return candidates
+        paths = [
+            path
+            for path in lang_python.import_candidates(ep.manifest, ep.module, roots)
+            if production(path) and (not base or path.startswith(base + "/"))
+        ]
+        commands.append(Command(f"{ep.manifest}:{ep.line}", ep.attr.replace(".", "::"), paths))
+    return commands
 
 
-def resolved_scripts(
-    candidates: dict[str, dict[str, str]], present: set[str]
-) -> dict[str, dict[str, str]]:
+def resolved_scripts(commands: list[Command], present: set[str]) -> dict[str, dict[str, str]]:
     """Use the first live candidate for each declaration in import resolution order."""
     chosen: dict[str, dict[str, str]] = {}
-    seen: set[str] = set()
-    for path, bindings in candidates.items():
-        if path in present:
-            for name, declaration in bindings.items():
-                if declaration not in seen:
-                    chosen.setdefault(path, {})[name] = declaration
-                    seen.add(declaration)
+    for command in commands:
+        for path in command.paths:
+            if path in present:
+                name = f"{lang_python.module_scope(path)}::{command.attr}"
+                chosen.setdefault(path, {})[name] = command.location
+                break
     return chosen
 
 
@@ -121,6 +124,7 @@ def routes(
         test = tests.get(use["from_symbol_id"])
         if (
             test
+            and test["kind"] in ("function", "method")
             and _inside(use, test)
             and is_test_named(test["path"])
             and is_test_unit_path(test["path"])
@@ -178,6 +182,11 @@ def _lines(
     called = entry if use["to_symbol_id"] == entry["symbol_id"] else target
     call = _quote(source, entry["path"], site["line"])
     usage = _quote(source, test["path"], use["line"])
+    # The symbol store also holds overload declarations. A missing or
+    # ellipsis-only ending cannot establish an implementation.
+    end = source.get(target["path"], {}).get(target["end_line"], "")
+    if not end.strip() or end.partition("#")[0].rstrip(" ;\t").endswith("..."):
+        return None
     definition = _quote(source, target["path"], target["start_line"])
     if (
         not call
@@ -243,7 +252,7 @@ def render(
             return ["## Indexed calls", path, *body, test]
         proposed = [
             "## Runtime tour",
-            "Static calls from indexed source. Test calls show usage. Coverage is unknown.",
+            CALL_NOTE,
             "### Main paths",
             *paths,
             path,
