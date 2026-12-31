@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import re
 import textwrap
 import uuid
 from datetime import datetime
@@ -152,13 +153,27 @@ async def test_empty_namespace_lists_every_check_as_info_and_is_healthy(
     assert all(f.count == 0 and f.share == 0.0 and f.samples == [] for f in out.findings)
     assert out.skipped == []
     assert out.window_seconds == 7 * 86400 and out.summary.get_search_ratio == 0.0
-    # every read is scoped to the namespace (a read of the memory tables by the request's
-    # label condition) and binds the caller's values, never interpolates them
-    assert all(
-        "{org:String}" in s and ("{ns:String}" in s or "(namespace = {ls_t0:String})" in s)
-        for s in ch.sqls
-    )
-    assert all(p["org"] == "o" and p["ns"] == "ns" for p in ch.params)
+    # every read is scoped to the namespace and binds the caller's values, never
+    # interpolates them: the call ledger and the scan ceiling's count by the plain filter,
+    # a memory table by the request's label condition as it renders for that table (the
+    # rows and their history under one name, the vectors under their own)
+    plain = label_scope.LabelScope(targets=("ns",))
+    bound: dict[str, Any] = {}
+    rows = label_scope.namespaces_sql(plain, bound, table="loom.memory")
+    scope_of = {
+        "loom.agent_events": "namespace = {ns:String}",
+        "loom.memory": rows,
+        "loom.memory_versions": rows,
+        "loom.memory_embeddings": label_scope.namespaces_sql(
+            plain, bound, prefix="lv", table="loom.memory_embeddings"
+        ),
+    }
+    for sql, p in zip(ch.sqls, ch.params, strict=True):
+        read = [t for t in scope_of if re.search(rf"\bFROM {re.escape(t)}\b", sql)]
+        scopes = ["namespace = {ns:String}"] if M_SCAN in sql else [scope_of[t] for t in read]
+        assert "{org:String}" in sql and read and all(s in sql for s in scopes), sql
+        assert p["org"] == "o" and p["ns"] == "ns"
+        assert all(p[name] == value for name, value in bound.items() if f"{{{name}:" in sql)
     # the audit's own reads bind its parameters; the scan ceiling's count is the store's
     own = [p for sql, p in zip(ch.sqls, ch.params, strict=True) if M_SCAN not in sql]
     assert all(p["win"] == 7 * 86400 for p in own)
