@@ -991,8 +991,8 @@ source runs none.
   `loom.knowledge.revalidation` counts the outcomes by kind
   ([telemetry](../features/observability/telemetry.md#backlogs-and-process-state)).
   Each statement of the pass, the revalidator's writes included, carries the turn's
-  `log_comment` with ` knowledge.revalidation` appended as its third word, so
-  `splitByChar(' ', log_comment)[3] = 'knowledge.revalidation'` finds them in
+  `log_comment` with ` knowledge.revalidation` appended as its fourth word, so
+  `splitByChar(' ', log_comment)[4] = 'knowledge.revalidation'` finds them in
   `system.query_log`, a statement digest or call site appended after it included
   ([query attribution](clickhouse.md#query-attribution)).
 
@@ -2958,9 +2958,10 @@ other kinds read every copy each turn: a `linear` turn of projects lists every d
 and retires on every complete listing, a `notion` turn reads its copies before it lists, and a
 mirrored, crawled or Slack turn reads every copy's list or day. The reads and the count
 are decision statements: they decide what is absent, the room left and what is
-unchanged. Each turn's statements carry `worker.<worker>.turn st_<id>` as their
-`log_comment`, whose id is the `request_id` of the turn's ledger row that names the
-source, so `system.query_log` gives the rows a turn read, per source; its start's carry
+unchanged. Each turn's statements carry `worker.<worker>.turn st_<id> <call tag>` as
+their `log_comment`, whose id and call tag are the `request_id` and `call_tag` of the
+turn's ledger row that names the source, so `system.query_log` gives the rows a turn read,
+per source; its start's carry
 `worker.<worker>:<source id>`, or `worker.<worker>` alone in a turn the request worker
 starts, whose marker names no source id. A mirrored turn's carry none: it runs as
 private work, which sends each of its statements with an empty `log_comment`.

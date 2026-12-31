@@ -1507,9 +1507,10 @@ GROUP BY MetricName ORDER BY MetricName;
 ## Query attribution in ClickHouse
 
 Every ClickHouse query carries a `log_comment` setting naming its issuer: `<operation>
-<request_id>` for a request, `worker.<name>` for a worker pass, `cli.<command>` for a CLI
-command, `readiness.<name>` for a readiness check, else `untagged:<module>.<function>`.
-The tag table, the `query_id` join and the
+<request_id> <call tag>` for a request, the call tag the server mints for the call and
+records on its ledger row (`call_tag`), `worker.<name>` for a worker pass, `cli.<command>`
+for a CLI command, `readiness.<name>` for a readiness check, else
+`untagged:<module>.<function>`. The tag table, the `query_id` join and the
 statement digest are in [ClickHouse: query attribution](../../architecture/clickhouse.md#query-attribution).
 
 ```sql
