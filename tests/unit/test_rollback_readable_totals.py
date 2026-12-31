@@ -36,8 +36,10 @@ from server.memory.domain.record_kinds import SET_ASIDE_TAGS
 from tests.unit._rollback_world import (
     GONE,
     HIDDEN,
+    MEMORY_ID,
     MINE,
     NS,
+    PLAIN,
     PREFIX,
     READS_MINE,
     SHADOW,
@@ -47,6 +49,7 @@ from tests.unit._rollback_world import (
     answer,
     audit,
     memory_row,
+    memory_rows,
     pass_done,
     rollback,
     rollback_input,
@@ -600,7 +603,7 @@ async def test_a_head_deleted_after_the_call_by_a_write_that_keeps_its_stamp_is_
     over = (
         {"status": "tombstoned", "tombstoned_at": gone, "expires_at": None}
         if write == "tombstone-by-id"
-        else superseded_behind(_ID, gone)
+        else superseded_behind(MEMORY_ID, gone)
     )
     deleted = head.model_copy(update={"version": record_bound_ns(gone) + 1, **over})
     world.heads[SHADOW, HIDDEN] = deleted
@@ -1778,7 +1781,9 @@ async def test_a_hidden_head_written_before_the_write_sends_the_same_statements_
     error = {
         "suite": ChecksRequiredError([]),
         "review": AuthInsufficientError("review", reason="review_required"),
-        "protection": MemoryProtectedError("raced", "pin", "text", memory_id=_ID, version=301),
+        "protection": MemoryProtectedError(
+            "raced", "pin", "text", memory_id=MEMORY_ID, version=301
+        ),
     }[refusal]
     admitted = await _raced_statements(monkeypatch, None)
     assert await _raced_statements(monkeypatch, error) == admitted
@@ -1994,7 +1999,7 @@ async def test_a_batch_a_commit_refused_counts_the_keys_it_leaves_once(
     async def _refused_once(*a: Any, **k: Any) -> Any:
         runs.append(len(runs))
         if len(runs) == 1:
-            raise MemoryProtectedError("kept", "pin", "text", memory_id=_ID, version=300)
+            raise MemoryProtectedError("kept", "pin", "text", memory_id=MEMORY_ID, version=300)
         return await write(*a, **k)
 
     monkeypatch.setattr(memory_rollback, "_write", _refused_once)
@@ -2007,41 +2012,6 @@ async def test_a_batch_a_commit_refused_counts_the_keys_it_leaves_once(
 
 
 # ---------------------------------------------------------------- the statements
-
-_PLAIN = (0, ())
-_ID = "22222222-2222-2222-2222-222222222222"
-
-
-def _memory_rows(table: str, rows: Iterable[tuple[Any, ...]]) -> str:
-    """An insert of `rows`, (namespace, key, version, (label set, entries)[, columns]),
-    into `table`: each row of a key holds the key's one memory id, and the columns a row
-    names beside its label are its own. Every column a reinstatement carries with an
-    insert-time default holds a fixed value, as a written row does."""
-    defaults = {
-        "pinned": 0,
-        "pinned_by": "",
-        "actor": "",
-        "content_sha256": "",
-        "tombstoned_at": None,
-        "reach_removed": [],
-    }
-    names = list(defaults)
-    values = []
-    for ns, key, version, label, *more in rows:
-        extra = more[0] if more else {}
-        own = ", ".join(repr(extra.get(c, d)) for c, d in defaults.items())
-        values.append(
-            f"('o', '{ns}', 'a', '-', '-', '{key}', '{_ID}', {version}, {label[0]},"
-            f" {list(label[1])!r}, '2026-01-01 00:00:00', '2026-01-01 00:00:00', {own})".replace(
-                "None", "NULL"
-            )
-        )
-    return (
-        f"INSERT INTO loom.{table} (org, namespace, agent, user_id, session_id, memory_key,"
-        f" memory_id, version, label_set_id, input_namespaces, created_at, last_reinforced_at,"
-        f" {', '.join(names)})"
-        f" VALUES {', '.join(values)}"
-    )
 
 
 async def _terms(monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope) -> Any:
@@ -2081,7 +2051,7 @@ async def test_the_change_read_keeps_the_keys_the_caller_sees_change_or_the_othe
         (SHADOW, "k/pinned_since", 100, MINE),
         # Kept for another person then, the caller's now, and no one holds it: it goes away.
         (SHADOW, "l/shared_since", 100, THEIRS),
-        (NS, "e/plain", 100, _PLAIN),
+        (NS, "e/plain", 100, PLAIN),
     ]
     heads = [
         (SHADOW, "a/theirs", 300, THEIRS, now),
@@ -2097,13 +2067,13 @@ async def test_the_change_read_keeps_the_keys_the_caller_sees_change_or_the_othe
         # Its text is the same: only the pin changed.
         (SHADOW, "k/pinned_since", 300, MINE, {"pinned": 1, "pinned_by": "human:p"}),
         (SHADOW, "l/shared_since", 300, MINE, now),
-        (NS, "e/plain", 300, _PLAIN, now),
+        (NS, "e/plain", 300, PLAIN, now),
     ]
     ch = LocalCH(
         ddl("memory"),
         ddl("memory_versions"),
-        _memory_rows("memory_versions", history + heads),
-        _memory_rows("memory", heads),
+        memory_rows("memory_versions", history + heads),
+        memory_rows("memory", heads),
     )
 
     async def rows(scope: Any, *, unread: bool = False, **kw: Any) -> list[dict[str, Any]]:
@@ -2197,8 +2167,8 @@ async def test_the_labels_read_of_named_keys_holds_those_that_come_into_the_call
     ch = LocalCH(
         ddl("memory"),
         ddl("memory_versions"),
-        _memory_rows("memory_versions", history + heads),
-        _memory_rows("memory", heads),
+        memory_rows("memory_versions", history + heads),
+        memory_rows("memory", heads),
     )
     terms = await _terms(monkeypatch, _READS_MINE_AND_OTHER)
     named = [
@@ -2237,7 +2207,7 @@ async def test_the_change_read_sent_again_reads_on_past_the_keys_returned(
     pass reads a key an earlier one returned, so the read never says it holds every key
     and the keys past the first two are never read."""
     ns = SHADOW if labelled else NS
-    history = [(ns, f"m{i}", 100, MINE if labelled else _PLAIN) for i in range(5)]
+    history = [(ns, f"m{i}", 100, MINE if labelled else PLAIN) for i in range(5)]
     if labelled:
         history += [(ns, f"t{i}", 100, THEIRS) for i in range(5)]
     then = {key: (label, {"content_sha256": "then"}) for _, key, _, label in history}
@@ -2245,8 +2215,8 @@ async def test_the_change_read_sent_again_reads_on_past_the_keys_returned(
     ch = LocalCH(
         ddl("memory"),
         ddl("memory_versions"),
-        _memory_rows("memory_versions", [(*h, then[h[1]][1]) for h in history] + heads),
-        _memory_rows("memory", heads),
+        memory_rows("memory_versions", [(*h, then[h[1]][1]) for h in history] + heads),
+        memory_rows("memory", heads),
     )
     terms = await _terms(monkeypatch, READS_MINE) if labelled else None
     passes: list[tuple[list[str], bool]] = []
@@ -2259,7 +2229,7 @@ async def test_the_change_read_sent_again_reads_on_past_the_keys_returned(
         for key in keys:
             version += 1
             row = (ns, key, version, *then[key])
-            ch.setup += [_memory_rows("memory", [row]), _memory_rows("memory_versions", [row])]
+            ch.setup += [memory_rows("memory", [row]), memory_rows("memory_versions", [row])]
     assert passes == [(["m0", "m1"], True), (["m2", "m3"], True), (["m4"], False), ([], False)]
 
 
@@ -2289,8 +2259,8 @@ async def test_the_pass_reads_each_range_of_heads_once_past_the_keys_it_leaves(
     ch = LocalCH(
         ddl("memory"),
         ddl("memory_versions"),
-        _memory_rows("memory_versions", history + heads).replace(*blank),
-        _memory_rows("memory", heads).replace(*blank),
+        memory_rows("memory_versions", history + heads).replace(*blank),
+        memory_rows("memory", heads).replace(*blank),
     )
     # Written inside the second range once its end was read.
     late = [
@@ -2304,8 +2274,8 @@ async def test_the_pass_reads_each_range_of_heads_once_past_the_keys_it_leaves(
         page = replace(page, upto=await memory_rollback._page_end("o", SHADOW, page, None, ch))
         if len(pages) == 1:
             ch.setup += [
-                _memory_rows("memory_versions", late),
-                _memory_rows("memory", late[1:]),
+                memory_rows("memory_versions", late),
+                memory_rows("memory", late[1:]),
             ]
         rows = await store.rollback_change_rows(
             "o", SHADOW, 200, limit=2, terms=others, page=page, ch=ch
@@ -2340,8 +2310,8 @@ async def test_a_row_of_a_set_read_on_the_callers_own_rows_is_read_when_it_wrote
     ch = LocalCH(
         ddl("memory"),
         ddl("memory_versions"),
-        _memory_rows("memory_versions", rows + heads),
-        _memory_rows("memory", heads),
+        memory_rows("memory_versions", rows + heads),
+        memory_rows("memory", heads),
     )
     scope = label_scope.LabelScope(
         targets=(NS,), own_only={SHADOW: frozenset({3})}, own_actor="human:me"
@@ -2364,13 +2334,13 @@ async def test_the_earliest_version_judges_each_shadow_version_by_its_own_label(
     of the namespace or of the caller's set."""
     ch = LocalCH(
         ddl("memory_versions"),
-        _memory_rows(
+        memory_rows(
             "memory_versions",
             [
                 (SHADOW, "a/theirs", 5, THEIRS),
                 (SHADOW, "b/mine", 9, MINE),
                 (SHADOW, "b/mine", 12, THEIRS),
-                (NS, "e/plain", 11, _PLAIN),
+                (NS, "e/plain", 11, PLAIN),
             ],
         ),
     )

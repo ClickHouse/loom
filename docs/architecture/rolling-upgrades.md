@@ -32741,20 +32741,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       does not check this rule.
 
 1245. **`namespace.rollback` answers an applied rollback 503 `label_state_unavailable` while
-      its caller's label state could not be read** (no migration, no setting, no wire field;
-      no stored row changes shape). On N, while the caller's scope of the namespace was read
+      its caller's label scope hides rows the caller may read** (no migration, no setting,
+      no wire field; no stored row changes shape). On N, an applied rollback answers 503
+      `label_state_unavailable` (`retry_after_s` 5) before it reads a memory row, and
+      writes, audits and spawns nothing, while the caller's scope of the namespace was read
       short by a failure a read again may clear (`removals_unverified`, `shadows_unread` or
-      `items_unchecked`), an applied rollback answers 503 `label_state_unavailable`
-      (`retry_after_s` 5) before it reads a row, and writes, audits and spawns nothing; a
-      dry run still answers. N-1 applies such a rollback by the rows the short scope admits,
-      so it can tombstone a key whose version then is a row the caller may read, as a key
-      that goes out of the caller's reads, where a whole read sets that key back. While both
+      `items_unchecked`) or is past a bound (`summary_unread` past `label_removals_max`, a
+      `capped` shadow or `items_past_bound`), which refuses again until the org holds less;
+      a dry run still answers. N-1 applies such a rollback by the rows the scope admits, so
+      it can tombstone a key whose version then is a row the caller may read, as a key with
+      no version then the caller reads, where a whole read sets that key back. While both
       builds serve, the same applied rollback can answer 503 by one replica and write by
-      another. A rollback whose label state was read whole is answered alike by both, and
-      neither refuses a scope past a bound (`label_removals_max`, `items_past_bound`, or a
-      capped shadow under the Postgres authority). The rows of either build are rows of the
-      other's shape. No operator step is needed and a rollback needs none; a rollback
-      refused with that 503 is sent again. `tests/unit/test_rollback_unread_label_state.py`
+      another. A rollback whose label state was read whole is answered alike by both. The
+      rows of either build are rows of the other's shape. No operator step is needed and a
+      rollback needs none; a rollback refused with that 503 is sent again, and past a bound
+      once the org holds fewer removal entries, label sets or item rows, or
+      `label_removals_max` is raised. `tests/unit/test_rollback_unread_label_state.py`
       checks N's side; the mixed-version gate does not check this rule.
 
 ## What checks them

@@ -1450,10 +1450,9 @@ version it was written over, and the rollback's audit row names who rolled back
   caller: it takes its place in `max_keys`, sets `truncated` and sorts with those keys,
   `sample` lists the keys in key order, and the call deletes its live row as it deletes a
   key created since, with a delete that carries that row's label. The version at `as_of`
-  is not written back over it, then or after the call, unless the caller's scope was past
-  a bound (below): the live row would then be one the caller does not read, so
-  `memory.history` would list it nothing of the key, where it lists the delete of a key
-  created since, and under the Postgres authority its audit rows
+  is not written back over it, then or after the call: the live row would then be one the
+  caller does not read, so `memory.history` would list it nothing of the key, where it
+  lists the delete of a key created since, and under the Postgres authority its audit rows
   would tell the two apart too. So the key stays deleted to the readers of that version
   until an administrator who reads it sends a rollback to the same `as_of` that names the
   key in `memory_keys`, which writes that version back. `memory_keys` matches by key
@@ -1461,20 +1460,16 @@ version it was written over, and the rollback's audit row names who rolled back
   session, in the namespace and its shadow, wherever it changed since `as_of`. A reader of
   that version without the administrator role cannot run the rollback, and no other op
   writes that version back.
-- While the removals, the shadow's label sets, a grant that decides what the caller reads
-  or an item's access check could not be read (a failed read; past `label_removals_max`
-  the call runs, as below), or a check of them could not verify, an applied rollback
-  answers 503 `label_state_unavailable` and writes nothing; send it again. A dry run
-  still answers. Past a bound no read again clears (more removals than
-  `label_removals_max`, more item rows, or sets that carry items, than one request checks
-  or, under the Postgres authority, more label sets than one read loads,
-  `SETS_READ_MAX`), the call runs by the rows the bound leaves the caller, and a live row
-  the bound hides though the caller may read it is written after the answer: the key is
-  set back to its version at `as_of` even when the caller does not read that version,
-  where with a whole read the call deletes it as a key that goes out of the caller's
-  reads. Once the caller's reads are whole again, `memory.history` lists nothing of that
-  key, where it lists the delete of a key created since; under the Postgres authority its
-  revision rows tell the two apart too.
+- While the caller's label scope hides rows it may read, an applied rollback answers 503
+  `label_state_unavailable` and writes nothing, since it would delete a key whose version
+  at `as_of` is one of those rows where a whole read sets it back. A dry run still
+  answers. The scope hides such rows while the removals, the shadow's label sets, a grant
+  that decides what the caller reads or an item's access check could not be read, or a
+  check of them could not verify: send the rollback again. It hides them too while the
+  organization holds more removal entries than `label_removals_max`, the shadow more label
+  sets than one read loads, or the caller's item sets more item rows than one request
+  checks: the rollback is refused again until the organization holds fewer, or an
+  operator raises `label_removals_max`.
 - In the shadow, and in the namespace when the caller's reads of it leave rows out, the
   call writes a key, to delete or to set back, only over the live row it read: a live row
   written since, whatever its label, is left and counts under `skipped_already_gone`;

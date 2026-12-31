@@ -220,8 +220,8 @@ async def handle_namespace_rollback(
     now = datetime.now(UTC)
     as_of, retention_days, version_at = await _instant(input, now)
     if not input.dry_run:
-        # Writes follow what the caller reads: none while that could not be verified.
-        await memory_rollback.refuse_unverified(input.org, input.namespace)
+        # Writes follow what the caller reads: none while its scope hides rows it may read.
+        await memory_rollback.refuse_short_scope(input.org, input.namespace)
 
     # A key written just before is planned too. A rollback that applies also waits for the
     # search documents: each stub keeps the resolver mark of the vector row it replaces.
