@@ -29,7 +29,7 @@ import { relativeTime } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
 import { useAbortableEffect } from "../lib/hooks";
 import { canCallCodeRepos } from "../lib/canCall";
-import { rolePerRow, rowRole } from "../lib/role";
+import { rolePerRow, rowRole, tokenRolesUnread } from "../lib/role";
 import { Alert, fieldError, ListTime, LoadingSkeleton, PathSteps, Tip, TipTarget } from "../components/ui";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Modal } from "../components/ui/Modal";
@@ -59,7 +59,7 @@ import {
 import { TokenReadScopePanel } from "../components/TokenReadScope";
 import { CopyButton } from "../components/CopyButton";
 import { isStorageBlocked, recoverMemberships } from "../lib/recoverMemberships";
-import { forgetShared, sharedCodeRepos, sharedMine } from "../lib/sharedReads";
+import { forgetShared, forgetUnreadRoles, sharedCodeRepos, sharedMine } from "../lib/sharedReads";
 import {
   collectionPlace,
   collectionTitleOf,
@@ -752,21 +752,22 @@ function TokenForm({
   };
   const membershipRead = useRef(0);
   const registered = useRef<{ org: string; owner: string; ns: string; created: boolean | undefined } | null>(null);
-  const membershipError = (error: unknown) => {
+  const membershipError = (reason: string) => {
     const saved = registered.current;
     const prefix = saved ? (saved.created === false ? `${existedLine(saved.ns)}. ` : `Created ${saved.ns}. `) : "";
     setReloading(false);
     setPickNote("");
     setMoved("");
     setRows(null);
-    const reason = isStorageBlocked(error)
-      ? "Allow site storage for Loom to read your session, then retry."
-      : error instanceof ApiError
-        ? errorLine(error, { read: true })
-        : "Check your connection and try again.";
     setLoadFailure({ message: `${prefix}Could not load your namespaces. ${reason}` });
   };
   const showMemberships = (fresh: MyNamespaceEntry[]) => {
+    // An incomplete role lookup cannot revoke or confirm a choice.
+    if (whoami && tokenRolesUnread(whoami, fresh)) {
+      forgetUnreadRoles(identity.org);
+      membershipError("Loom could not verify your roles. Retry to check your access.");
+      return;
+    }
     const saved = registered.current;
     setReloading(false);
     setRows(fresh);
@@ -829,7 +830,13 @@ function TokenForm({
       try {
         all = await (registered.current ? recoverMemberships(identity.org) : sharedMine(identity.org));
       } catch (error) {
-        if (live() && read === membershipRead.current) membershipError(error);
+        if (!live() || read !== membershipRead.current) return;
+        const reason = isStorageBlocked(error)
+          ? "Allow site storage for Loom to read your session, then retry."
+          : error instanceof ApiError
+            ? errorLine(error, { read: true })
+            : "Check your connection and try again.";
+        membershipError(reason);
         return;
       }
       if (live() && read === membershipRead.current) showMemberships(all);
@@ -880,9 +887,14 @@ function TokenForm({
   // Where it saves. Everything: the memory namespace picked here, the page's own by
   // default. Only what you choose: one of the ticked memory namespaces it writes, the first in the
   // search order by default; the token records it, so switching namespace never moves it.
-  const writableMemory = eligibleNs
-    .filter((n) => canSaveIn(n.namespace, mine) && writes(grantRoleOf(mine, n.namespace)))
-    .map((n) => n.namespace);
+  // Everything gets one role. When the server expands * into the parent's
+  // named roles, the lowest ceiling applies to the entire token.
+  const everythingReadOnly = mine?.some((n) => whoami?.ns_roles?.[n.namespace] === "viewer");
+  const writableMemory = everythingReadOnly
+    ? []
+    : eligibleNs
+        .filter((n) => canSaveIn(n.namespace, mine) && writes(grantRoleOf(mine, n.namespace)))
+        .map((n) => n.namespace);
   const listTargets = selectedNs.filter((ns) => canSaveIn(ns, mine) && writes(effectiveRole(ns)));
   const listSaves = listTargets.includes(listPick) ? listPick : (listTargets[0] ?? "");
   // It writes somewhere (a collection, say) even with no default target; a repository is
@@ -890,9 +902,9 @@ function TokenForm({
   const listWrites = selectedNs.some((ns) => writes(effectiveRole(ns)));
   // A memory namespace you write, for Everything mode's "nowhere": a `*` claim names no
   // collection, so a token of it reads none and writes none.
-  const youWriteSomewhere = eligibleNs.some(
-    (n) => isMemoryNamespace(n.namespace, mine) && writes(grantRoleOf(mine, n.namespace)),
-  );
+  const youWriteSomewhere =
+    !everythingReadOnly &&
+    eligibleNs.some((n) => isMemoryNamespace(n.namespace, mine) && writes(grantRoleOf(mine, n.namespace)));
   const everythingHome =
     homeEdited && writableMemory.includes(homeEdited)
       ? homeEdited
@@ -1147,20 +1159,22 @@ function TokenForm({
       )}
 
       {reach === "everything" ? (
-        <TokenReadScopePanel
-          scope={scope}
-          readsCollections={readsAny}
-          docsHref={RESTRICTED_DOCS}
-          included={restrictedRepos}
-          onToggleRepo={(r) =>
-            setRestrictedRepos((prev) => {
-              const next = new Set(prev);
-              if (next.has(r.repo)) next.delete(r.repo);
-              else next.add(r.repo);
-              return next;
-            })
-          }
-        />
+        rows && (
+          <TokenReadScopePanel
+            scope={scope}
+            readsCollections={readsAny}
+            docsHref={RESTRICTED_DOCS}
+            included={restrictedRepos}
+            onToggleRepo={(r) =>
+              setRestrictedRepos((prev) => {
+                const next = new Set(prev);
+                if (next.has(r.repo)) next.delete(r.repo);
+                else next.add(r.repo);
+                return next;
+              })
+            }
+          />
+        )
       ) : (
         <fieldset className="space-y-3" aria-busy={reloading || (addingNs && !loadFailure)}>
           <legend className="sr-only">What this token reads</legend>
@@ -1384,7 +1398,11 @@ function TokenForm({
             ) : (
               <>
                 <div className="text-text">Nowhere: this token only reads.</div>
-                <div className="text-text-muted mt-1">You cannot write to any namespace.</div>
+                <div className="text-text-muted mt-1">
+                  {everythingReadOnly
+                    ? "Everything uses your lowest role. Use Only what you choose to give Writer access where you have it."
+                    : "You cannot write to any namespace."}
+                </div>
               </>
             )}
           </div>
