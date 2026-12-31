@@ -92,6 +92,15 @@ describe("a branch's settings", () => {
     expect(row("This branch settings", "Further compiler indexers")).toHaveTextContent(/None/);
   });
 
+  it("leaves the excluded indexers out while a replica answers without them", async () => {
+    const { scip_excluded_producers: _, ...before } = SETTINGS;
+    answer(before);
+    show();
+    const branch = await screen.findByRole("table", { name: "This branch settings" });
+    expect(within(branch).queryByText("Compiler indexers left out")).toBeNull();
+    expect(row("This branch settings", "Further compiler indexers")).toHaveTextContent(/None/);
+  });
+
   it("shows the entry's fetch preference without claiming a fetch took place", async () => {
     show();
     await screen.findByRole("table", { name: "Repository settings" });

@@ -602,7 +602,8 @@ export interface CodeRepoSettings {
   trunk: boolean;
   scip_producer: string;
   scip_extra_producers: string[];
-  scip_excluded_producers: string[];
+  /** Absent from the answer of a build that does not have it yet. */
+  scip_excluded_producers?: string[];
   scip_ts_projects: string[];
   path_prefixes: string[];
   exclude: string[];

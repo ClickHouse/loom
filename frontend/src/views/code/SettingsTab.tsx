@@ -154,7 +154,7 @@ const BRANCH: Row[] = [
     field: "scip_excluded_producers",
     name: "Compiler indexers left out",
     about: "A build file alone does not start these. One named above runs all the same.",
-    value: (s) => list(s.scip_excluded_producers),
+    value: (s) => list(s.scip_excluded_producers ?? []),
   },
   {
     field: "scip_ts_projects",
@@ -201,7 +201,9 @@ function rows(
   refreshing: boolean,
   edit?: (row: EditableRow) => void,
 ): TableRowType[] {
-  return of.map((r) => ({
+  // During an upgrade an older replica answers without the fields it does not know.
+  const answered = of.filter((r) => s[r.field] !== undefined);
+  return answered.map((r) => ({
     id: r.field,
     items: [
       {
