@@ -9161,6 +9161,21 @@ CREATE TABLE IF NOT EXISTS loom.sso_links
             org,
             namespace,
             email
+    ),
+    PROJECTION by_org
+    (
+        SELECT
+            org,
+            namespace,
+            email,
+            linked,
+            version,
+            hosted_domain,
+            issuer
+        ORDER BY
+            org,
+            namespace,
+            email
     )
 )
 ENGINE = ReplacingMergeTree(version)
