@@ -498,12 +498,9 @@ async def _peer_heads(
     """Stage B from the Postgres heads: each candidate's head of the write's type that is
     live as a peer (`_live_peer`: what `_PEER_ROWS_SQL` keeps, with a search document), that
     `label` admits and, for a check made once its own row is in, written before it
-    (`head_written_before`), as `peer_row` shapes it. The heads are read whatever `label`
-    admits, so it decides the request's store figures first
-    (`request_work.withhold_store_parts_under`)."""
+    (`head_written_before`), as `peer_row` shapes it."""
     from server.memory.store import pg_memory
 
-    await request_work.withhold_store_parts_under(params["org"], label)
     heads = await pg_memory.heads_by_keys([(params["org"], *_ident(c)) for c in candidates])
     return [
         peer_row(h)
@@ -574,12 +571,16 @@ async def _foreign_pinned_rows(
     closer rows never hide a pinned one, and the pinned memory rows decide type, not
     their vectors' metadata. Disjoint from the scoped read (`scope_where` and
     `row_in_read_scope` test the same user and session), so no row appears in both.
-    Named `PEER_STEP` in the query log, as the scoped read is."""
+    Named `PEER_STEP` in the query log, as the scoped read is. Its label condition is
+    applied to the rows the names prune to, so `label` decides the request's store figures
+    before it reads (`request_work.withhold_store_parts_under`), as the scoped read's
+    first stage does (`peer_candidates`)."""
     if scope is not None and not scope.narrowed:
         return []
     params = {**params, **fact_scope.peer_params(write_scope)}
     with query_step_tag(PEER_STEP):
         label = await _peer_label(params, label_set_id)
+        await request_work.withhold_store_parts_under(params["org"], label)
         sql = fill_pinned_peers(pinned_peers_sql(not_renamed_key(params, "m")), label, params)
         pinned = await ch.query_all(sql, params=params)
     return [dict(r) for r in pinned if _foreign_pinned(r, scope)]

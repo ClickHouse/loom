@@ -5310,9 +5310,9 @@ def _init_org_delete_instruments(meter: Any) -> None:
     _org_delete_waiting = meter.create_gauge(
         name="loom.org_delete.waiting_orgs",
         description="Orgs left for the org_delete job's next pass: due for its ClickHouse delete "
-        "past the 1,000 a pass names, whose content key step ran out of its time, whose content "
-        "shard step waits, or that a partition drop or the batch logs held at the ClickHouse "
-        "delete with no round counted",
+        "past the 1,000 a pass names, whose content key or content shard step ran out of its "
+        "time, whose content shard step waits, or that a partition drop or the batch logs held "
+        "at the ClickHouse delete with no round counted",
         unit="1",
     )
     _org_delete_stuck = meter.create_gauge(

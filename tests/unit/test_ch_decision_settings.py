@@ -2746,10 +2746,8 @@ async def _code_orphan_reads(client: _SettingsRecorder) -> None:
         patch.setattr(client, "query_all", query_all)
         repo = CodeRepo()
         tables = (*orphans.FACET_TABLES, "code_registrations")
-        await orphans.retire_orphan_rows(repo, "acme", "code-app", tables, grace_s=1800, limit=10)
-        await orphans.oversize_leftovers(
-            repo, "acme", "code-app", model="m", grace_s=1800, limit=10
-        )
+        await orphans.retire_orphan_rows(repo, "acme", "code-app", tables, limit=10)
+        await orphans.oversize_leftovers(repo, "acme", "code-app", model="m", limit=10)
     # The recorder keeps each statement's first 120 characters.
     statements = " ".join(sql for sql, _ in client.sent)
     for read in (
