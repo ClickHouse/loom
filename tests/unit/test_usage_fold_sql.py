@@ -12,6 +12,7 @@ import pytest
 from server.core.datetimes import UNIX_EPOCH
 from server.memory.workers import usage_fold
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, migration
+from tests.unit.primary_key_analysis import primary_keys
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
@@ -424,11 +425,9 @@ async def test_the_bounded_read_uses_the_projection_and_the_key(fold_db: KeptCH)
         r["explain"]
         for r in await kept.query_all(f"EXPLAIN indexes = 1 {usage_fold.TOTALS_STATEMENT}", params)
     )
-    assert "Condition: ((org, namespace, memory_id) in" in text
-    granules = [
-        line.split("Granules:")[1].strip() for line in text.splitlines() if "Granules:" in line
-    ]
-    selected, total = (int(n) for n in granules[-1].split("/"))
+    [(columns, condition, _, (selected, total))] = primary_keys(text)
+    assert columns == ["org", "namespace", "memory_id"]
+    assert condition.startswith("((org, namespace, memory_id) in")
     assert selected < total
     assert len(await kept.query_all(usage_fold.TOTALS_STATEMENT, params)) == lim
     # Without the projection the pick reads all 200,000 rows; with it, about a granule.
