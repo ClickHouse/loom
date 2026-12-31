@@ -3,8 +3,9 @@
 `subprocess.run` (`run_inner`).
 
 The import takes seconds on an idle host and minutes on a loaded one, and the bound is far
-above both. A child that hangs fails its own case at the bound, with what it wrote; without
-one the job that runs the case ends at the job's limit, with no output of the child.
+above both. A child that hangs fails its own case at the bound, and a child of `run_inner`
+fails it with what it wrote; without a bound the job that runs the case ends at the job's
+limit, with no output of the child.
 """
 
 from __future__ import annotations
