@@ -21,6 +21,7 @@ from typing import Any, SupportsIndex, TypeVar, cast
 
 from server.auth import aliases, authz, claims, reach, revocation, scim
 from server.auth.context import current_auth
+from server.auth.fail_closed import keeping_unverified
 from server.auth.jwt import AuthInfo
 from server.auth.oauth_store import PENDING_TTL, ClickHouseStore, token_id
 from server.auth.reader_identity import live_accounts_subject, resolve_reader, signed_in_subject
@@ -1036,6 +1037,15 @@ async def publication_guard(source: KnowledgeSource) -> AsyncIterator[KnowledgeS
             yield await _source_standing(source, account)
 
 
+async def _in_scope(org: str, namespace: str, role: Role) -> bool:
+    """`authz.row_in_scope` for a checkout's caller. A refusal made because the grant could
+    not be read marks the request's answer the server's whatever private work runs the
+    check (`fail_closed.keeping_unverified`): a source's check, update and add, a live
+    search leg and a fresh re-read all run it there."""
+    with keeping_unverified():
+        return await authz.row_in_scope(org, namespace, role)
+
+
 async def _draft_standing(source: KnowledgeSource, account: ConnectedAccount) -> None:
     """A probe may use its owner's connection before the new source row exists."""
     from server.knowledge.app import sources as source_ops
@@ -1058,9 +1068,7 @@ async def _draft_standing(source: KnowledgeSource, account: ConnectedAccount) ->
     ):
         raise unavailable()
     await _require_serving()
-    if not await _fence_current(account) or not await authz.row_in_scope(
-        org, source.namespace, Role.WRITER
-    ):
+    if not await _fence_current(account) or not await _in_scope(org, source.namespace, Role.WRITER):
         raise unavailable()
     if not await owner_writes(org, source.namespace, subject):
         raise unavailable()
@@ -1324,7 +1332,7 @@ class SourceAuthority:
         org, subject = await _requester(auth, live_read=self._live_read)
         if org != self.source.org or subject != self.requester:
             raise unavailable()
-        if not await authz.row_in_scope(org, self.source.namespace, self._role):
+        if not await _in_scope(org, self.source.namespace, self._role):
             raise unavailable()
         current = await store.get(self._account.org, self._account.subject, self._account.kind)
         if current is None or current.connection_id != self._account.connection_id:
@@ -1362,7 +1370,7 @@ async def resolve(
         raise unavailable()
     auth = current_auth()
     actual_org, subject = await _requester(auth, live_read=live_read)
-    if actual_org != org or not await authz.row_in_scope(org, namespace, Role.VIEWER):
+    if actual_org != org or not await _in_scope(org, namespace, Role.VIEWER):
         raise unavailable()
     source = await source_store.get_source(org, namespace, name)
     if (
@@ -1402,7 +1410,7 @@ async def _requester_standing(
     if (
         org != source.org
         or subject != requester
-        or not await authz.row_in_scope(org, source.namespace, role)
+        or not await _in_scope(org, source.namespace, role)
         or current_auth() is not auth
     ):
         raise unavailable()
@@ -1443,7 +1451,7 @@ async def validate_indexed(source: KnowledgeSource, auth: AuthInfo | None) -> No
     # its stored ACL. Live provider checkout remains restricted by resolve().
     if auth.org != source.org:
         raise unavailable()
-    if not await authz.row_in_scope(source.org, source.namespace, Role.VIEWER):
+    if not await _in_scope(source.org, source.namespace, Role.VIEWER):
         raise unavailable()
     client(source.kind)
     account = await store.get(source.org, source.owner_subject, source.kind)

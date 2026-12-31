@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from server.auth import authz
 from server.auth.answer_tokens import is_answer_token
 from server.auth.context import current_auth
+from server.auth.fail_closed import keeping_unverified
 from server.auth.session_protection import protected_for
 from server.core.diagnostics import private_work
 from server.core.errors import (
@@ -106,7 +107,11 @@ async def _require_caller(auth: AuthInfo, org: str, namespace: str, role: Role) 
         raise WorkerSetupRefused()
     try:
         await session_admission.require(auth)
-        if not await authz.row_in_scope(org, namespace, role):
+        # Every handler runs this as private work: a refusal made because the grant could
+        # not be read still marks the request's answer the server's.
+        with keeping_unverified():
+            in_scope = await authz.row_in_scope(org, namespace, role)
+        if not in_scope:
             raise WorkerSetupRefused()
         owner_org, subject = await connected_accounts.own_subject(auth)
     except (SessionProtectionRequiredError, AuthInsufficientError):

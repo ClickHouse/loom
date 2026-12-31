@@ -710,6 +710,19 @@ server's failure in the request's ledger row (the deployment's event views), and
 a search's `current` prior whose replacers could not be read, in a page rendered as
 private work.
 
+The caller's grant check keeps its mark as well where an operation runs it as private
+work: a source worker's setup and approval operations (`mcp_worker_approval`), its live
+read (`knowledge.source.live`), and a connected source's checkout (`connected_accounts`),
+which adding, checking and updating the source, a live search leg and a fresh re-read of a
+copy run. A caller refused there because their grant could not be read is answered as for
+any refusal, and the request's ledger row counts it as the server's failure. The person's
+own authorization on a worker profile (`POST /v1/worker-connect/start` and `finish`) runs
+the same caller check, but those routes file no ledger row, so nothing counts the mark. A
+check that decides only what an answer shows makes no mark to keep: the administrator and
+owner checks `knowledge.source.list` and `knowledge.source.inspect` make (`hides_answer`
+false), and their check of whether a connected or crawl source's private details may be
+shown, which answers such a source without them when it cannot verify.
+
 A leg run under private work records no metric, opens no span, sends no `traceparent`, and
 its failure and breaker log lines are dropped. Its `live.leg` audit row is its only
 record, and it names the registration and the operation alone. The leg's state, reason,
