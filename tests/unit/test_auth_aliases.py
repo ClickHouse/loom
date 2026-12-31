@@ -6,8 +6,12 @@ test_grants_list_pages.py."""
 from __future__ import annotations
 
 import asyncio
+import functools
+import itertools
 import re
+import threading
 import time
+from collections.abc import Callable
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -15,6 +19,8 @@ import pytest
 
 from server.auth import aliases as al
 from server.auth import fail_closed
+from server.core import ascii_case
+from server.core.ascii_case import ascii_lower
 from tests.unit.ch_fake import RecordingCH
 
 
@@ -266,30 +272,48 @@ async def test_the_handles_of_a_name_are_one_ordered_statement_one_past_the_boun
     assert sent.params == {"org": "acme", "low": "lee"}
 
 
+def _stated(sql: str, found: list[str], order: str) -> list[dict[str, str]]:
+    """The rows of the handles `found` as `sql` states them: each once where it says
+    DISTINCT, sorted where it says `order`, to the LIMIT it must state."""
+    limit = re.search(r"LIMIT (\d+)", sql)
+    assert limit is not None, sql
+    if "SELECT DISTINCT" in sql:
+        found = list(dict.fromkeys(found))
+    if order in sql:
+        found = sorted(found)
+    return [{"owner_email": h} for h in found[: int(limit.group(1))]]
+
+
+def _head_fold(sql: str, handle: str, source: str = "", target: str = "") -> str:
+    """`handle` as the head's statement `sql` folds it before it compares it with the name:
+    the Kelvin sign as `k` and its ASCII letters lowered where the statement folds the
+    handle as an address, or, where the statement translates the fold, its ASCII letters
+    lowered, `İ` as the two characters it lowers to and each character of `source` as the
+    one of `target`."""
+    if "translate(" not in sql:
+        assert _ADDRESS_IS_NAME in sql, sql
+        return ascii_lower(handle.replace("\u212a", "k"))
+    assert _LOWERS_TO_NAME in sql, sql
+    fold = ascii_lower(handle).replace("\u0130", "i\u0307")
+    return fold.translate(str.maketrans(source, target))
+
+
 def _handles_of(monkeypatch: pytest.MonkeyPatch, authority: str, stored: list[str]) -> None:
     """The directory of `authority` whose active accounts store the handles `stored`, a
-    row for each. ClickHouse answers the ones that are the name in lower case, each once,
-    in the order and to the LIMIT its statement states. The Postgres head answers every
-    row whose handle is the name with its ASCII letters lowered, or is wider than its
-    folding, in the order they are stored."""
+    row for each. ClickHouse answers the ones that are the name in lower case. The
+    Postgres head answers the ones whose fold, as its statement folds a handle
+    (`_head_fold`), is the name it binds. Either answers as its statement states
+    (`_stated`)."""
     from server.core import pg
 
     def clickhouse(sql: str, params: dict[str, Any]) -> list[dict[str, str]]:
-        limit = re.search(r"LIMIT (\d+)", sql)
-        assert limit is not None, sql
-        found = list(dict.fromkeys(h for h in stored if h.lower() == params["low"]))
-        if "ORDER BY owner_email" in sql:
-            found.sort()
-        return [{"owner_email": h} for h in found[: int(limit.group(1))]]
+        found = [h for h in stored if h.lower() == params["low"]]
+        return _stated(sql, found, "ORDER BY owner_email")
 
-    async def fetch(sql: str, org: str, low: str) -> list[dict[str, str]]:
-        assert "LIMIT" not in sql, sql
-        lowered = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
-        return [
-            {"owner_email": h}
-            for h in stored
-            if h.translate(lowered) == low or len(h.encode()) > len(h)
-        ]
+    async def fetch(sql: str, org: str, name: str, *table: str) -> list[dict[str, str]]:
+        assert len(table) == (2 if "translate(" in sql else 0), sql
+        found = [h for h in stored if _head_fold(sql, h, *table) == name]
+        return _stated(sql, found, "ORDER BY 1")
 
     monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
     monkeypatch.setattr(pg, "fetch", fetch)
@@ -334,6 +358,298 @@ async def test_the_bound_counts_a_handle_the_fold_then_leaves_out(
     ch = RecordingCH().on("FROM loom.namespaces FINAL", [{"owner_email": h} for h in stored])
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     assert await al.account_handles("acme", name) == (stored[:2], True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_a_name_beyond_ascii_is_read_in_each_stored_case_by_either_store(
+    monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """Fails when the handles of a name with a letter beyond ASCII leave out a stored case
+    of it, come in the store's order past the bound, or count against the bound a second
+    namespace of one handle or a handle that is another name: the Postgres head lowers
+    ASCII letters alone, so its statement lowers the name's other capitals too, and the
+    fold in Python keeps each handle it reads."""
+    monkeypatch.setattr(al, "WHOLE_TIE_ROWS", 2)
+    # A second namespace, another name of the same length, two other names.
+    others = ["\u00c5sa", "\u00d6sa", "L\u00e9e", "\u00c5sas"]
+    _handles_of(monkeypatch, authority, ["\u00e5sa", "\u00c5sa", *others])
+    assert await al.account_handles("acme", "\u00c5SA") == (["\u00c5sa", "\u00e5sa"], False)
+    _handles_of(monkeypatch, authority, ["\u00e5sa", "\u00c5sa", "\u00c5SA", "\u00c5Sa", *others])
+    assert await al.account_handles("acme", "\u00e5sa") == (["\u00c5SA", "\u00c5Sa"], True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_the_other_handles_of_a_names_length_take_no_place_of_the_bound(
+    monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """Fails when an org's other handles count against the bound of a name's handles: with
+    one more than `WHOLE_TIE_ROWS` four-letter Cyrillic handles, in three cases, beside the
+    two stored cases of a four-letter Cyrillic name, either store answers the two and that
+    it holds no more."""
+    name = "\u0438\u0432\u0430\u043d"
+    letters = [chr(c) for c in range(0x430, 0x450)]
+    words = ("".join(w) for w in itertools.product(letters, repeat=4))
+    cased = ((w, w.upper(), w.capitalize())[i % 3] for i, w in enumerate(words))
+    others = list(itertools.islice((w for w in cased if w.lower() != name), al.WHOLE_TIE_ROWS + 1))
+    assert len(set(others)) == al.WHOLE_TIE_ROWS + 1 and {len(w) for w in others} == {len(name)}
+    _handles_of(monkeypatch, authority, [*others, name, name.upper()])
+    assert await al.account_handles("acme", name.capitalize()) == ([name.upper(), name], False)
+    assert await al.account_handle("acme", name) == name.upper()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+@pytest.mark.parametrize(
+    ("name", "stored", "others"),
+    [
+        # The Kelvin sign lowers to `k`: alone, beside another capital beyond ASCII, and
+        # beside `İ`.
+        ("Kim", ["Kim", "kim", "\u212aim"], ["kin", "\u212ain"]),
+        (
+            "\u00c5ke",
+            ["\u00c5KE", "\u00c5\u212ae", "\u00e5ke", "\u212b\u212aE"],
+            ["\u00e5ka", "\u00d6ke", "\u00d6\u212ae"],
+        ),
+        (
+            "k\u0130m",
+            ["Ki\u0307m", "k\u0130m", "\u212a\u0130m"],
+            ["Kim", "kim", "\u212aim"],
+        ),
+        # `İ` lowers to `i` and a combining dot, and no handle without the dot is the name.
+        (
+            "\u0130nce",
+            ["I\u0307nce", "i\u0307nce", "\u0130NCE", "\u0130nce"],
+            ["Ince", "ince", "\u0131nce"],
+        ),
+        ("INCE", ["Ince", "ince"], ["\u0130nce", "i\u0307nce"]),
+        # `Σ` lowers to the sigma that ends a word or to the one within it.
+        ("ΣΊΣΥΦΟΣ", ["ΣΊΣΥΦΟΣ", "Σίσυφος", "σίσυφος"], ["σίσυφον", "ΣΊΣΥΦΟΝ"]),
+        ("μέσα", ["ΜΈΣΑ", "μέσα"], ["μέτα", "ΜΈΤΑ"]),
+        # No capital beyond ASCII lowers into the name: a handle with the Kelvin sign,
+        # which either store reads as `k`, is another name.
+        ("Lee", ["Lee", "lee"], ["\u212aee", "Le\u212a"]),
+    ],
+)
+async def test_a_capital_that_lowers_into_a_name_is_read_by_either_store(
+    monkeypatch: pytest.MonkeyPatch, authority: str, name: str, stored: list[str], others: list[str]
+) -> None:
+    """Fails when a handle `str.lower()` lowers to the name is left out, or another is
+    answered or takes a place of the bound, for a name a capital beyond ASCII lowers
+    into: the Kelvin sign, `İ`, which lowers to two characters, and `Σ`, which lowers to
+    either sigma. The same holds for a name none lowers into, beside handles with the
+    Kelvin sign."""
+    assert stored == sorted(stored) and {h.lower() for h in stored} == {name.lower()}
+    monkeypatch.setattr(al, "WHOLE_TIE_ROWS", len(stored))
+    _handles_of(monkeypatch, authority, [*others, *reversed(stored), stored[0]])
+    assert await al.account_handles("acme", name) == (stored, False)
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_the_bound_counts_a_name_with_its_other_sigma(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a head read of a name's handles that returns one more than
+    `WHOLE_TIE_ROWS` is answered as the whole because the fold in Python left one out.
+    The head's statement reads both sigmas as one, so it reads a handle that is the name
+    with a sigma in its other form: that handle took a place of the statement's LIMIT, so
+    the store may hold more. A handle that is another name takes none."""
+    monkeypatch.setattr(al, "WHOLE_TIE_ROWS", 2)
+    name, other = "οδός", "οδόσ"
+    assert other.lower() != name
+    _handles_of(monkeypatch, "postgres", [name, "ΟΔΌΣ", other])
+    assert await al.account_handles("acme", name) == (["ΟΔΌΣ", name], True)
+    _handles_of(monkeypatch, "postgres", [name, "ΟΔΌΣ", "οδόν", "ΟΔΌΝ"])
+    assert await al.account_handles("acme", name) == (["ΟΔΌΣ", name], False)
+
+
+@pytest.mark.asyncio
+async def test_a_names_one_handle_is_not_answered_where_its_read_ends_at_the_bound_with_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `account_handle` answers None, as for a name no account is, where the
+    read of the name's handles ended at its bound and the fold in Python kept none of its
+    rows: the store may hold the handle that is the name after them, so the read raises
+    `TooManySpellings` and its caller stores under no spelling of its own. Here the rows
+    are the name with its other sigma, which the head's statement reads as the name. With
+    the handle among the rows it is answered, whatever the store holds past them, and a
+    name whose read ends within the bound with none has no account."""
+    monkeypatch.setattr(al, "WHOLE_TIE_ROWS", 2)
+    name, handle = "οδός", "οδόΣ"
+    others = ["ΟΔΌσ", "ΟΔόσ", "Οδόσ"]  # each before the handle in the statement's order
+    assert handle.lower() == name and not [h for h in others if h.lower() == name]
+    _handles_of(monkeypatch, "postgres", [*others, handle])
+    assert await al.account_handles("acme", name) == ([], True)
+    with pytest.raises(al.TooManySpellings):
+        await al.account_handle("acme", name)
+    _handles_of(monkeypatch, "postgres", [*others[:2], handle, "οδόσ"])
+    assert await al.account_handles("acme", name) == ([handle], True)
+    assert await al.account_handle("acme", name) == handle
+    _handles_of(monkeypatch, "postgres", others[:2])
+    assert await al.account_handles("acme", name) == ([], False)
+    assert await al.account_handle("acme", name) is None
+    assert await al.account_handle("acme", "nobody") is None
+
+
+# The Postgres statement of `aliases.account_handles` (`_handles_in_postgres`), whole: each
+# handle once, in byte order, one past the bound. For a name that no capital beyond ASCII
+# but the Kelvin sign lowers into, the fold of a handle with that sign as `k` is matched
+# on its index key, then whole (`pg_registry.equals`); for a name that another capital
+# beyond ASCII lowers into, the fold is lowered the rest of the way for that name and
+# compared with it.
+_HANDLES_HEAD = (
+    'SELECT DISTINCT owner_email COLLATE "C" AS owner_email FROM loom.namespaces'
+    " WHERE org = $1 AND active AND {named}"
+    f" ORDER BY 1 LIMIT {al.WHOLE_TIE_ROWS + 1}"
+)
+_ADDRESS_IS_NAME = (
+    "(loom.email_key(lower(replace(owner_email, U&'\\212A', 'k') COLLATE \"C\"))"
+    " = loom.email_key($2::text)"
+    " AND lower(replace(owner_email, U&'\\212A', 'k') COLLATE \"C\") = $2::text)"
+)
+_LOWERS_TO_NAME = (
+    "translate(replace(lower(owner_email COLLATE \"C\"), U&'\\0130', U&'i\\0307'),"
+    " $3::text, $4::text) = $2::text"
+)
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_the_handles_of_a_name_are_one_ordered_head_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority `account_handles` asks the registry head once, by the
+    whole statement: the org's active accounts whose handle, the Kelvin sign read as `k`
+    and its ASCII letters lowered, is the name in lower case, each handle once, in byte
+    order, one past the bound. A name with a `k` and one without are matched by that one
+    predicate, and a name that another capital beyond ASCII lowers into binds those
+    capitals and what they lower to. Fails when ClickHouse is sent a statement, when a
+    name Postgres cannot store is asked of the head, or when a head read that fails
+    answers: a revocation reaches no handle on a guess."""
+    from server.core import pg
+
+    stored = {"lee": ["Lee", "lee"], "kim": ["Kim", "\u212aim"], "\u00e5sa": ["\u00c5sa"]}
+    asked: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        asked.append((" ".join(sql.split()), args))
+        return [{"owner_email": h} for h in stored[args[1]]]
+
+    async def down(sql: str, *args: Any) -> list[dict[str, Any]]:
+        raise ConnectionError("no head")
+
+    ch = RecordingCH()
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    assert await al.account_handles("acme", "LEE") == (stored["lee"], False)
+    assert await al.account_handles("acme", "Kim") == (stored["kim"], False)
+    assert await al.account_handles("acme", "\u00c5SA") == (stored["\u00e5sa"], False)
+    assert await al.account_handles("acme", "le\x00e") == ([], False)
+    assert asked == [
+        (_HANDLES_HEAD.format(named=_ADDRESS_IS_NAME), ("acme", "lee")),
+        (_HANDLES_HEAD.format(named=_ADDRESS_IS_NAME), ("acme", "kim")),
+        (
+            _HANDLES_HEAD.format(named=_LOWERS_TO_NAME),
+            ("acme", "\u00e5sa", "\u00c5\u212b", "\u00e5\u00e5"),
+        ),
+    ]
+    assert ch.calls == []
+    monkeypatch.setattr(pg, "fetch", down)
+    with pytest.raises(ConnectionError):
+        await al.account_handles("acme", "lee")
+
+
+def _no_table(
+    monkeypatch: pytest.MonkeyPatch, scanning: Callable[[int], object] = lambda nth: None
+) -> tuple[list[int], list[Any]]:
+    """The table of `ascii_case.translation` as a process that has read no handle holds
+    it, not built: the thread of each scan that builds it, and each function sent to a
+    worker thread, as they come. `scanning` runs in each scan before it reads the code
+    points, with the scan's number from 1."""
+    ran_on: list[int] = []
+    hops: list[Any] = []
+    real, to_thread = ascii_case._capitals.__wrapped__, asyncio.to_thread
+
+    def scan() -> dict[str, str]:
+        ran_on.append(threading.get_ident())
+        scanning(len(ran_on))
+        return real()
+
+    async def hop(func: Any, *args: Any) -> Any:
+        hops.append(func)
+        return await to_thread(func, *args)
+
+    monkeypatch.setattr(ascii_case, "_capitals", functools.cache(scan))
+    monkeypatch.setattr(asyncio, "to_thread", hop)
+    return ran_on, hops
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_the_first_handle_read_builds_its_table_in_a_worker_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the first handle read of a process scans the code points for the table of
+    `ascii_case.translation` on the event loop's thread, or when a read after it scans
+    again or hops to a thread: the table is built once."""
+    ran_on, hops = _no_table(monkeypatch)
+    _handles_of(monkeypatch, "postgres", ["Lee", "lee", "\u00c5sa"])
+    assert await al.account_handles("acme", "LEE") == (["Lee", "lee"], False)
+    assert ran_on and ran_on[0] != threading.get_ident()
+    assert len(hops) == 1
+    assert await al.account_handles("acme", "\u00e5sa") == (["\u00c5sa"], False)
+    assert len(ran_on) == 1 and len(hops) == 1
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_handle_reads_that_wait_for_the_first_scan_share_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when handle reads that ask for the table of `ascii_case.translation` while
+    the first scan of a process has not ended each scan the code points, or each hop to
+    a thread: they wait for the one build."""
+    asked = threading.Event()
+    loop_thread = threading.get_ident()
+
+    def wait_off_the_loop(nth: int) -> None:
+        # On the loop's own thread the wait would never end: the loop sets `asked`.
+        assert threading.get_ident() != loop_thread, "a scan ran on the event loop's thread"
+        asked.wait()
+
+    ran_on, hops = _no_table(monkeypatch, wait_off_the_loop)
+    _handles_of(monkeypatch, "postgres", ["Lee", "lee", "\u00c5sa"])
+
+    async def all_asked() -> None:
+        # Started last: each read has run to where it waits for the table. A scan ends
+        # only past this line.
+        asked.set()
+
+    names = ("LEE", "\u00e5sa", "lee")
+    *got, _ = await asyncio.gather(
+        *(al.account_handles("acme", name) for name in names), all_asked()
+    )
+    assert got == [(["Lee", "lee"], False), (["\u00c5sa"], False), (["Lee", "lee"], False)]
+    assert len(ran_on) == 1 and len(hops) == 1
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_handle_read_after_a_scan_that_failed_scans(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a handle read after a build of the table of `ascii_case.translation`
+    that failed answers that failure too, or reads without the table: a build that
+    failed is not kept, and the next read scans."""
+
+    def first_fails(nth: int) -> None:
+        if nth == 1:
+            raise MemoryError("the first scan")
+
+    ran_on, hops = _no_table(monkeypatch, first_fails)
+    _handles_of(monkeypatch, "postgres", ["Lee", "lee"])
+    with pytest.raises(MemoryError):
+        await al.account_handles("acme", "LEE")
+    assert await al.account_handles("acme", "LEE") == (["Lee", "lee"], False)
+    assert len(ran_on) == 2 and len(hops) == 2
 
 
 def _accounts_at(address: str, count: int) -> list[dict[str, str]]:

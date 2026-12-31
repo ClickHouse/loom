@@ -99,6 +99,7 @@ def _judged(n: int) -> Any:
     outcome = SimpleNamespace(status="would_apply", reason=None)
     return SimpleNamespace(
         outcomes=[outcome] * n,
+        deciding=[None] * n,
         rows=[object()] * n,
         stopped=0,
         stopped_rows=[],

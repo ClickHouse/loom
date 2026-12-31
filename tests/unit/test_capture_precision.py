@@ -1793,6 +1793,12 @@ async def test_a_local_model_is_priced_as_the_server_bills_it(
         (
             "qwen-local:3b",
             True,
+            {"memory_extract_model": "gpt-6-sol"},
+            cp.MSG_HOSTED_MODELS.format(url=URL, models="gpt-6-sol (LOOM_MEMORY_EXTRACT_MODEL)"),
+        ),
+        (
+            "qwen-local:3b",
+            True,
             {"llm_fallback_model": "gpt-6-sol"},
             cp.MSG_HOSTED_MODELS.format(url=URL, models="gpt-6-sol (LOOM_LLM_FALLBACK_MODEL)"),
         ),
@@ -1817,6 +1823,7 @@ async def test_a_local_model_is_priced_as_the_server_bills_it(
         "metered",
         "metered-local",
         "hosted-verifier",
+        "hosted-extractor",
         "hosted-fallback",
         "hosted-resolver",
         "hosted-links",

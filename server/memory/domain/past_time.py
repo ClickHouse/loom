@@ -21,10 +21,10 @@ Pure: no I/O, and no store type. A caller passes rows of any type with the colum
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal, Protocol
+from typing import Literal, NamedTuple, Protocol
 
 from server.core.datetimes import as_aware_utc
 from server.core.past_time import record_bound_ns
@@ -148,14 +148,6 @@ def retirement_time(version: int, invalid_at: datetime | None) -> datetime | Non
     return as_aware_utc(invalid_at)
 
 
-def counts_from(row: HeldVersion) -> int:
-    """When a version begins to count (`_counts`): its stamp, or a judged retirement's
-    `invalid_at` second where that is later."""
-    if row.invalid_at is None:
-        return row.version
-    return max(row.version, _second_ns(row.invalid_at))
-
-
 def _counts(row: HeldVersion, record_ns: int) -> bool:
     """A version counts at K once it is stamped and, for a retirement, once it happened.
     A judged retirement is stamped one above the version it retires, whenever it is
@@ -163,115 +155,6 @@ def _counts(row: HeldVersion, record_ns: int) -> bool:
     return row.version <= record_ns and (
         row.invalid_at is None or _second_ns(row.invalid_at) <= record_ns
     )
-
-
-class NamedVersion(HeldVersion, Protocol):
-    """A held version with the name its row lies under: a namespace, or its derived
-    shadow."""
-
-    @property
-    def namespace(self) -> str: ...
-
-
-def _served(row: HeldVersion) -> bool:
-    """Whether a read with no time field serves the version as its key's head: not a
-    delete, in a served status (`reads.SERVED_ROWS`)."""
-    return row.tombstoned_at is None and row.status in SERVED_STATUSES
-
-
-def _line_heads[R: NamedVersion](rows: Iterable[R], record_ns: int) -> dict[str, R]:
-    """Each name's newest version that counts at K."""
-    heads: dict[str, R] = {}
-    for r in rows:
-        head = heads.get(r.namespace)
-        if _counts(r, record_ns) and (head is None or r.version > head.version):
-            heads[r.namespace] = r
-    return heads
-
-
-def _rank[R: NamedVersion](head: R, readable: Callable[[R], bool]) -> tuple[bool, bool, bool]:
-    """How a name's newest version ranks against the other name's (`standing_lines`):
-    whether the request may read it, may read it and it is no delete, and may read it and
-    it is served."""
-    seen = readable(head)
-    return seen, seen and head.tombstoned_at is None, seen and _served(head)
-
-
-def standing_lines[R: NamedVersion](
-    rows: Iterable[R], record_ns: int, readable: Callable[[R], bool]
-) -> list[R]:
-    """`rows`, a key's versions under one or two names, less those of a name whose line
-    does not stand at K. Each name holds one row of the key at a time, so its versions are
-    a line of their own, and a delete ends only its own line: a person's delete of their
-    kept version leaves them the shared version, and the tombstone a keyed write leaves on
-    the version under the other name leaves the key to the row it wrote. Of each name's
-    newest version that counts at K, the one the request may read (`readable`) stands
-    first, then the one it may read that is not a delete, then the one it may read that
-    is served (a version stored unserved is not), as a read with no time field leaves out
-    a head the request may not read, then a delete, and takes a served one first
-    (`reads.WILDCARD_KEY_ORDER`). Names that tie are returned together, so the newer
-    decides; one name's rows are returned whole."""
-    held = list(rows)
-    heads = _line_heads(held, record_ns)
-    if not heads:
-        return held
-    top = max(_rank(h, readable) for h in heads.values())
-    gone = {name for name, h in heads.items() if _rank(h, readable) != top}
-    return [r for r in held if r.namespace not in gone]
-
-
-# A place where the version a key's lines decide changes: the time it counts from, the
-# version decided before it (0 for none) and the version decided from it.
-Turn = tuple[int, int, int]
-
-
-def line_turns[R: NamedVersion](
-    rows: Iterable[R], after: int, through: int, readable: Callable[[R], bool]
-) -> list[Turn]:
-    """The places above `after`, and at or below `through`, at which the version a key's
-    lines decide changes, in order: of each name's newest version that counts, the one
-    that ranks first (`standing_lines`), then the newer. `rows` hold every version of the
-    key stamped at or below `through`. Each version takes its place from when it counts
-    (`counts_from`) and becomes its name's newest there only when it is newer by stamp
-    (`_line_heads`), as the bounds statement replays a key's rows (`_turns_above`)."""
-    heads: dict[str, R] = {}
-    decided = 0
-    turns: list[Turn] = []
-    for r in sorted(rows, key=lambda r: (counts_from(r), r.version)):
-        at = counts_from(r)
-        if at > through:
-            break
-        head = heads.get(r.namespace)
-        if head is not None and head.version >= r.version:
-            continue
-        heads[r.namespace] = r
-        now = max((_rank(h, readable), h.version) for h in heads.values())[1]
-        if at > after and now != decided:
-            turns.append((at, decided, now))
-        decided = now
-    return turns
-
-
-def superseded_from(version: int, turns: Iterable[Turn]) -> int | None:
-    """When `version` of a key under two names stopped deciding, from the places above it
-    where the version its lines decide changes, in order (`line_turns`, then those the
-    bounds statement read above its bound, `KeyBounds.turns_above`): the first place whose
-    version before is `version`. A version that begins to decide at a later place, and
-    decides still, was superseded by none; a version that never decides, when a version
-    above it first decided. None for none."""
-    held = list(turns)
-    ended = next((at for at, before, _ in held if before == version), None)
-    if ended is not None or any(now == version for _, _, now in held):
-        return ended
-    return next((at for at, _, now in held if now > version), None)
-
-
-def lines_unread[R: NamedVersion](rows: Iterable[R], record_ns: int, full: Collection[str]) -> bool:
-    """Whether a key's versions read leave open which line stands at K: a name of `full`,
-    whose page of versions the read's bound filled, holds no version that counts at K, so
-    its newest one may lie below the page, while another name's versions read hold one."""
-    heads = _line_heads(rows, record_ns)
-    return bool(heads) and any(name not in heads for name in full)
 
 
 def _removed(row: HeldVersion, anonymized_through: int | None) -> bool:
@@ -470,3 +353,28 @@ def change_kind(
     if before_live and not after_live:
         return "retired"
     return "revised"
+
+
+class LadderVersion(NamedTuple):
+    """One version a receipt ladder lists (`store.past_time.ladder`): its identity
+    (agent, user_id, session_id, memory_key), version stamp and stored content hash, the
+    name it is stored under, whether the request may read it, whether it is a delete,
+    and its status."""
+
+    key_id: tuple[str, str, str, str]
+    version: int
+    sha256: str
+    namespace: str
+    readable: bool
+    deleted: bool
+    status: str
+
+
+def takes_over(status: str, *, by_status: str, readable: bool, deleted: bool) -> bool:
+    """Whether a read by key serves a version of another name over a version of `status`
+    of the same key, as it picks between the names' heads (`reads.WILDCARD_KEY_ORDER`):
+    the request may read it, it is not a delete, and it is of a served status where the
+    version of `status` is one."""
+    return (
+        readable and not deleted and (by_status in SERVED_STATUSES or status not in SERVED_STATUSES)
+    )

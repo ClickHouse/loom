@@ -218,11 +218,13 @@ A fact a user turn said that is listed against the nearest such memory among its
 adopts it: the write revises that row into a new version of the same row, the decision as
 its value, without `decision:proposed`, its `source_role:` tags joined with the user's, so
 it reads decided and loads at session start. The reply's `adopted` counts these, and the
-adopting turns are linked as the row's evidence. A fact the assistant alone said, or an
-option, that is listed against an idea is a restatement: it is dropped `already_stored`
-and the idea gets one `evidence` usage event. A listed fact that cites no turn keeps the
-verdict it had without the listing. A capture with no writer identity, an inline call to a
-server without sign-in, adopts nothing.
+adopting turns are linked as the row's evidence. When that link fails, the projection
+repair links the row, by its key and id, to the capture's whole window: every turn, with
+no span, as `extracted_from`, as it does for the rows the capture wrote. A fact the
+assistant alone said, or an option, that is listed against an idea is a restatement: it is
+dropped `already_stored` and the idea gets one `evidence` usage event. A listed fact that
+cites no turn keeps the verdict it had without the listing. A capture with no writer
+identity, an inline call to a server without sign-in, adopts nothing.
 
 A listing overrides a non-durable drop, since a user's decision of an earlier idea is no
 narration of the session, but never a fold. A paraphrase, or a statement the session
@@ -1084,12 +1086,19 @@ rule there and, sent to the queue, its session's queued windows; a 503 from eith
 says `retryable: true` too. More reads than one read holds answer 422 `label_too_wide`
 (cause `reads`), more items than `kept_label_max_items` answer 422
 `per_item_label_over_limit`, and facts kept for a person whom the request's `user_id` does
-not name answer 422 `person_entry_user`. A capture sent with `proposed` answers 403
-`AUTH_INSUFFICIENT` with `reason: "review_required"`, since nothing stored in the derived
-namespace is held for review: send it without `proposed`. So does one whose facts the
-namespace's review rule would hold ([under the review rule](#under-the-review-rule)), a
-restatement of a fact its key already holds included, since the whole capture is refused
-before the model is asked. In every case nothing is stored.
+not name answer 422 `person_entry_user`.
+
+If those reads require Loom to store the facts separately, the facts cannot enter
+the review queue. This applies when you ask for personal review with `proposed`
+in your own namespace or when the [namespace requires review](#under-the-review-rule).
+Loom refuses the whole capture with HTTP 403, code `AUTH_INSUFFICIENT` and
+`reason: "review_required"`. The check runs before Loom queues the capture,
+calls the model or saves anything. It applies even if the capture would only
+repeat an existing fact.
+
+Keep the capture private with all source references. Check source access before
+trying again. For a shared namespace, ask an admin to check which sources the
+reviewers can read.
 
 ### Under the review rule
 
@@ -1110,13 +1119,11 @@ namespace-wide scope by a writer who is not a person finishes and serves nothing
 - **A job delivered twice** leaves one proposal a key: the second delivery restates it.
 - **A typed record** (`record_schema`) is outside the rule: its memory row is stored as
   a proposal or skipped as above, and the record is written whenever the row is.
-- **Drawn from restricted items.** A capture whose facts the caller's per-item reads
-  store in the derived namespace, and not under their person, answers 403
-  `AUTH_INSUFFICIENT` with `reason: "review_required"` before it asks the model or
-  stores anything ([drawn from restricted items](#drawn-from-restricted-items)). No
-  reviewer of the namespace may read what such a fact was drawn from, so none is held
-  as a proposal. Send it under a user or a session, or into a namespace whose rule does
-  not hold it.
+- **Drawn from restricted items.** If Loom must [store the facts separately](#drawn-from-restricted-items),
+  reviewers may lack access to their sources. Loom returns 403 `AUTH_INSUFFICIENT`
+  with `reason: "review_required"` before calling the model or storing anything.
+  Keep the capture private with all its source references. Ask a namespace admin
+  to check which sources reviewers can read.
 
 ### Held for the writer's review
 
@@ -1570,7 +1577,8 @@ See the [Extraction section](../../reference/configuration.md#extraction) unless
 
 | Setting                                                   | Effect                                                                                                                                        |
 | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_LLM_PROVIDER`, `LOOM_LLM_MODEL`                     | The extraction model. Run `make bench-quick` before changing it.                                                                              |
+| `LOOM_LLM_PROVIDER`, `LOOM_LLM_MODEL`                     | The default provider and model.                                                                                                               |
+| `LOOM_MEMORY_EXTRACT_MODEL`                               | The model that extracts facts from messages. Leave it empty to use `LOOM_LLM_MODEL`. Run `make bench-quick` before changing it.               |
 | `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES`                    | `false`: a plugin's session capture makes no model call (the lowest-cost mode).                                                               |
 | `LOOM_MEMORY_EXTRACT_VERIFY_MODELS`                       | The models `loom.verify_durable` asks; a model whose provider key is missing is skipped; with none left the check is off and health lists it. |
 | `LOOM_MEMORY_EXTRACT_VERIFY_TIMEOUT_S`                    | Per verifier call; a timeout keeps every fact.                                                                                                |

@@ -35,9 +35,7 @@ describe("LabelBadge", () => {
     const { container } = render(<LabelBadge label={undefined} />);
     expect(container).toBeEmptyDOMElement();
     expect(labelLine({ namespaces: [], person_only: false, lapsed: [] })).toBeNull();
-    expect(labelLine({ namespaces: [], person_only: true, lapsed: [] })).toBe(
-      "Hidden from readers other than its person",
-    );
+    expect(labelLine({ namespaces: [], person_only: true, lapsed: [] })).toBe("Personal access only");
   });
 
   // Fails if a row's badge carries its words nowhere a screen reader reads.

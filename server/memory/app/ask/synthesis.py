@@ -61,6 +61,7 @@ from server.memory.app.ask.state import (
 )
 from server.memory.domain import ask_attribution as _attr
 from server.memory.domain.ask_definitions import holds_definitions_of_one_name, other_claims
+from server.memory.domain.precedents import row_namespace
 from server.memory.domain.prompt_fence import BLOCK_END_NOTE, FENCE_NOTE, QUOTED_NOTE, has_fence
 
 logger = logging.getLogger(__name__)
@@ -648,7 +649,8 @@ async def _not_recorded_turns(
     """When the first answer says the memories do not record the asked fact,
     recall the raw turns the question's words match for a second reading — on
     chat-history QA misses the fact often sat in a turn the extractor passed over or
-    in a row the chunk wall kept out of the window. When `held_out` (the pool holds
+    in a row the chunk wall kept out of the window. The turns are those of the search's
+    user, session and session set (`fetch_dated_turns`). When `held_out` (the pool holds
     unattested `external` rows out), so do the turns, which the count leaves out too.
     Returns (rendered turns, note, turn count); empty text when the fallback does not
     apply or nothing matched."""
@@ -671,6 +673,8 @@ async def _not_recorded_turns(
         namespace=getattr(search_input, "namespace", "") or "",
         agent=getattr(search_input, "agent", "") or "*",
         user_id=getattr(search_input, "user_id", None),
+        session_id=search_input.session_id,
+        session_ids=list(search_input.session_ids),
         question=question,
         top_k=int(_s.memory_ask_when_evidence_top_k),
         held_out=held_out,
@@ -750,13 +754,13 @@ def _reconcile_option_letters(text: str, question: str) -> str:
 
 
 def _quoted_keys(m: Any) -> list[str]:
-    """The keys a hit carries of the memory rows it quotes under another key, as its leg
-    read them: a chunk's parent memory (`parent_memory_key`), and the memories a session
-    digest compressed, the memory a current-state observation repeats and the memories
-    whose derived facts a derived aggregate lists (`derived_from`). None for a hit keyed
-    by its own row and for one whose leg read no such key. Nothing is read from the hit's
-    own key. Which hits carry which keys: docs/architecture/llm-architecture.md, "Response
-    cache"."""
+    """The keys a hit carries of the memory rows it quotes or names under another key, as
+    its leg read them: a chunk's parent memory (`parent_memory_key`), and the memories a
+    session digest compressed, the memory a current-state observation repeats, the
+    memories whose derived facts a derived aggregate lists and the memories the note on
+    code that moved names (`derived_from`). None for a hit keyed by its own row and for
+    one whose leg read no such key. Nothing is read from the hit's own key. Which hits
+    carry which keys: docs/architecture/llm-architecture.md, "Response cache"."""
     keys = [
         str(getattr(m, "parent_memory_key", "") or ""),
         *(getattr(m, "derived_from", None) or ()),
@@ -784,13 +788,27 @@ def _rendered_keys(memories: list[Any], omitted: list[Any] | None = None) -> lis
     ]
 
 
+def _listed_outside(omitted: list[Any], default_namespace: str) -> list[tuple[str, str]]:
+    """What a precedent lists for the ranked rows its window leaves out, which the
+    prompt stands for with one line (`rendering.elision_note`): each row's key and the
+    keys of the memories it quotes (`_named_keys`), as `_rendered_keys` lists them for
+    a cache row, with the namespace a window row is identified by
+    (`precedents.row_namespace`). No read that serves a precedent compares them."""
+    return list(
+        dict.fromkeys(
+            (row_namespace(m, default_namespace), k) for m in omitted for k in _named_keys([m])
+        )
+    )
+
+
 def _listed_by_their_own_keys(hits: list[Any]) -> bool:
     """Whether a row that lists each of `hits` under the hit's own key alone lists every
     key a delete finds their text by: each key one of them quotes a memory under
     (`_quoted_keys`) is the key of one of `hits`, and none prints text no memory key names
     (`_unkeyed_hit`). A precedent lists its window that way, since the read that serves it
     compares the listed keys with the fresh window (`precedents.validity`), so an answer
-    over any other window is stored as no precedent (`cascade._audit_answer`)."""
+    over any other window is stored as no precedent (`cascade._audit_answer`). The ranked
+    rows outside the window are listed beside it (`_listed_outside`)."""
     own = set(_keys_of(hits))
     return not any(_unkeyed_hit(m) or set(_quoted_keys(m)) - own for m in hits)
 

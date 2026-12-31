@@ -23,6 +23,7 @@ import pytest
 import server.core.ch as ch_core
 from server.code.app.call_identity import OwnPrincipals
 from server.core.errors import ValidationError
+from server.memory.domain.past_time import LadderVersion
 from server.memory.domain.read_receipts import (
     CODE_CATCH_UP,
     DOCUMENT,
@@ -74,6 +75,11 @@ def _served(
     namespace: str = "n",
 ) -> Served:
     return Served(namespace, kind, key, _triples(seen), at)
+
+
+def _listed(key_id: tuple[str, str, str, str], version: int, sha256: str) -> LadderVersion:
+    """A version the memory ladder lists, in the namespace, readable, live and active."""
+    return LadderVersion(key_id, version, sha256, "n", True, False, "active")
 
 
 def _triples(seen: list[tuple[str, int]]) -> list[tuple[str, int, bool]]:
@@ -459,7 +465,7 @@ def _memory_content(monkeypatch: pytest.MonkeyPatch, admit: Any) -> tuple[Any, l
         sent.append("barrier")
         await admit()
 
-    held = {"k": [(("writer-a", "-", "-", "k"), V1, H1)]}
+    held = {"k": [_listed(("writer-a", "-", "-", "k"), V1, H1)]}
     monkeypatch.setattr(pg_validation, "admit", barrier)
     monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
     monkeypatch.setattr(store, "ladder", statement("ladder", (held, {})))
@@ -468,7 +474,6 @@ def _memory_content(monkeypatch: pytest.MonkeyPatch, admit: Any) -> tuple[Any, l
     monkeypatch.setattr(store, "bounds_and_heads", statement("heads", ({}, {}, None)))
     monkeypatch.setattr(past_time, "_fence_and_sizes", statement("ledger", (past_time.Fence(), {})))
     monkeypatch.setattr(past_time, "_refused", statement("probe", set()))
-    monkeypatch.setattr(store, "rows_today", statement("today", {}))
     items = reliance([_served("k", [("", V2)])], [], "n")
     label = runs_store.run_label("r1", (T0, T1))
     return lambda: run_as_served.read_content("o", "n", items, label, None, started_s=0), sent
@@ -500,7 +505,7 @@ async def test_a_fenced_shared_copy_is_not_answered_by_another_version(
     async def admitted(*_a: Any, **_k: Any) -> None:
         return None
 
-    mine = [(("writer-a", "-", "-", "k"), V1, H1)]
+    mine = [_listed(("writer-a", "-", "-", "k"), V1, H1)]
     monkeypatch.setattr(past_time, "_admit", admitted)
     monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
     monkeypatch.setattr(store, "ladder", statement("ladder", ({"k": mine}, {})))
@@ -559,8 +564,8 @@ async def test_a_version_below_a_cut_list_is_not_answered_by_a_neighbour(
         named.extend(asked)
         return {}
 
-    mine = (("writer-a", "-", "-", "k"), V1, H1)
-    theirs = (("writer-b", "-", "-", "k"), V3, H2)
+    mine = _listed(("writer-a", "-", "-", "k"), V1, H1)
+    theirs = _listed(("writer-b", "-", "-", "k"), V3, H2)
     if cut_list == "memory":
         ladder: Any = ({"k": [theirs, mine]}, {"k": V3})
         shared: Any = ({}, {})
@@ -576,7 +581,6 @@ async def test_a_version_below_a_cut_list_is_not_answered_by_a_neighbour(
     monkeypatch.setattr(store, "bounds_and_heads", statement(({}, {}, None)))
     monkeypatch.setattr(past_time, "_fence_and_sizes", statement((past_time.Fence(), {})))
     monkeypatch.setattr(past_time, "_refused", statement(set()))
-    monkeypatch.setattr(store, "rows_today", statement({}))
 
     items = reliance([_served("k", [("", V2)])], [], "n")
     label = runs_store.run_label("r1", (T0, T1))
@@ -647,7 +651,6 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
     bounds = store.KeyBounds(
         newest=V3,
         last_delete=None,
-        key_delete=None,
         next_above=None,
         anonymized_through=None,
         high=False,
@@ -655,20 +658,23 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
         newest_sha256="",
         newest_status="active",
     )
-    heads = {holder: store.Head(V3, None, None, written)}
+    heads = {holder: {"n": store.Head(V3, None, None, written, "active")}}
     fence = past_time.Fence(users=frozenset({"erased-user"})) if erasure else past_time.Fence()
     monkeypatch.setattr(past_time, "_admit", statement(None))
     monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
     monkeypatch.setattr(past_time.settings, "retention_memory_days", 0)
     monkeypatch.setattr(
-        store, "ladder", statement(({"k": [(holder, V3, H2), (holder, V2, H1)]}, {}))
+        store,
+        "ladder",
+        statement(({"k": [_listed(holder, V3, H2), _listed(holder, V2, H1)]}, {})),
     )
     monkeypatch.setattr(store, "shared_ladder", statement(({}, {})))
     monkeypatch.setattr(store, "versions_naming", versions_naming)
-    monkeypatch.setattr(store, "bounds_and_heads", statement(({holder: bounds}, heads, None)))
+    monkeypatch.setattr(
+        store, "bounds_and_heads", statement(({holder: {"n": bounds}}, heads, None))
+    )
     monkeypatch.setattr(past_time, "_fence_and_sizes", statement((fence, {})))
     monkeypatch.setattr(past_time, "_refused", statement(set()))
-    monkeypatch.setattr(store, "rows_today", statement({holder: history[0]}))
 
     # The receipt names a version below every version the history holds of the key.
     items = reliance([_served("k", [("", V1)])], [], "n")
@@ -683,140 +689,24 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
     assert named == [(holder, 0)]
 
 
-async def test_a_revision_of_a_key_under_two_names_is_superseded_as_its_lines_decide(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A run was served a holder's kept version of a key, in the namespace's derived
-    shadow, beside a shared version stored as a duplicate above it in the namespace, and
-    a second key at a higher version, so the first key's versions are read up to it. The
-    kept version stands over the duplicate, which no read serves: the revision is current
-    and superseded by none, as a read by key of that version answers. Fails when the
-    revision is dated by the next version the key holds under either name."""
-    from server.core import label_scope, naming
-    from server.core.label_scope import LabelScope
-    from server.identity.domain.read_scope import WHOLE_NAMESPACE
-    from server.memory.app import past_time
-    from server.memory.store import past_time as store
-    from server.memory.store.rows import MemoryRow
-    from server.tasks.app import run_as_served
-
-    written = T0.replace(tzinfo=UTC)
-    shadow = naming.shadow_of("n")
-    holder, other = ("writer-a", "-", "-", "k"), ("writer-a", "-", "-", "j")
-    v4 = V3 + 1
-
-    def row(key: str, namespace: str, version: int, sha: str, **kw: Any) -> MemoryRow:
-        return MemoryRow(
-            memory_id=f"{key}-{version}",
-            org="o",
-            namespace=namespace,
-            agent="writer-a",
-            user_id="-",
-            session_id="-",
-            memory_key=key,
-            memory_type="semantic",
-            value="",
-            confidence=1.0,
-            version=version,
-            pinned=False,
-            created_at=written,
-            expires_at=None,
-            content_sha256=sha,
-            **kw,
-        )
-
-    history = {
-        holder: [
-            row("k", "n", V3, H2, status="duplicate"),
-            row("k", shadow, V2, H1, label_set_id=21),
-        ],
-        other: [row("j", "n", v4, H2)],
-    }
-
-    def statement(answer: Any) -> Any:
-        async def read(*_a: Any, **_k: Any) -> Any:
-            return answer
-
-        return read
-
-    async def versions_naming(
-        org: str, namespace: str, asked: Any, record_ns: int, **_: Any
-    ) -> dict:
-        return {key: [r for r in rows if r.version <= record_ns] for key, rows in history.items()}
-
-    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return LabelScope(targets=targets, shadows={shadow: (21,)}, kept={shadow: frozenset({21})})
-
-    def bounds(newest: int, sha: str) -> Any:
-        return store.KeyBounds(
-            newest=newest,
-            last_delete=None,
-            key_delete=None,
-            next_above=None,
-            anonymized_through=None,
-            high=False,
-            first_write=written,
-            newest_sha256=sha,
-            newest_status="active",
-            name_deletes=(("n", None), (shadow, None)),
-            turns_above=(),
-        )
-
-    heads = {
-        holder: store.Head(V2, None, None, written),
-        other: store.Head(v4, None, None, written),
-    }
-    monkeypatch.setattr(label_scope, "_loader", load)
-    monkeypatch.setattr(past_time, "_admit", statement(None))
-    monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
-    monkeypatch.setattr(past_time.settings, "retention_memory_days", 0)
-    ladder = {"k": [(holder, V3, H2), (holder, V2, H1)], "j": [(other, v4, H2)]}
-    monkeypatch.setattr(store, "ladder", statement((ladder, {})))
-    monkeypatch.setattr(store, "shared_ladder", statement(({}, {})))
-    monkeypatch.setattr(store, "versions_naming", versions_naming)
-    both = {holder: bounds(V3, H1), other: bounds(v4, H2)}
-    monkeypatch.setattr(store, "bounds_and_heads", statement((both, heads, None)))
-    monkeypatch.setattr(past_time, "_fence_and_sizes", statement((past_time.Fence(), {})))
-    monkeypatch.setattr(past_time, "_refused", statement(set()))
-    today = {holder: history[holder][1], other: history[other][0]}
-    read_today: list[list[Any]] = []
-
-    async def rows_today(org: str, namespace: str, ids: Any, **_: Any) -> dict:
-        read_today.append(list(ids))
-        return {i: today[i] for i in ids}
-
-    monkeypatch.setattr(store, "rows_today", rows_today)
-
-    items = reliance([_served("k", [(H1, V2)]), _served("j", [(H2, v4)])], [], "n")
-    label = runs_store.run_label("r1", (T0, T1))
-    content = await run_as_served.read_content("o", "n", items, label, None, started_s=0)
-
-    [revision] = content.revisions[(MEMORY, "k")]
-    assert revision.served is not None and revision.served.version == str(V2)
-    assert (revision.served.since, revision.served.superseded_at) == ("current", None)
-    # Today's rows of both identities are one read.
-    assert read_today == [[holder, other]]
-
-
 def test_a_key_the_guards_hide_shows_no_row_of_today() -> None:
     """While an erasure that may reach a key is unfinished, and once the key's retention
     window has passed, the item shows no row of today, as an item of a key the history
     never held shows none. Fails when such a key shows today's version: the answer
     would then tell it from a key that never existed, before the erasure or the window
     removes its row."""
-    from types import SimpleNamespace
-
     from server.memory.app.past_time import KeyAnswer, VersionsRead
     from server.memory.domain.past_time import Decision
+    from server.memory.store.past_time import Head
     from server.tasks.app.run_as_served import _item_now
 
     holder = ("writer-a", "-", "-", "k")
     at = T0.replace(tzinfo=UTC)
-    row = SimpleNamespace(version=V2, expires_at=None)
+    head = Head(V2, None, None, at, "active")
 
     def today(*answers: KeyAnswer) -> tuple[bool, str]:
         asked = {(holder, V1 + n): answer for n, answer in enumerate(answers)}
-        shown, _ = _item_now(holder, VersionsRead(asked, {}, None), {holder: row}, at)
+        shown, _ = _item_now(holder, VersionsRead(asked, {holder: {"n": head}}, {}, None), at)
         return shown.found, shown.version
 
     held = KeyAnswer(Decision("no_recorded_assertion"))
@@ -862,12 +752,15 @@ async def test_projection_behind_503(monkeypatch: pytest.MonkeyPatch) -> None:
     assert sent == ["barrier"]
 
 
-def test_todays_text_fills_the_items_that_changed_from_their_rows_of_today() -> None:
-    """Items that changed under several identities take today's text from the rows the
-    read of today returned, each by the identity its `now` was judged under. Fails when
-    a row labelled high fills an item, or when an item takes another identity's text."""
+async def test_todays_text_of_many_identities_is_one_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Items that changed under several identities read today's text in one read, each
+    by the identity its head was judged under. Fails when each identity costs a read,
+    when the read opens an identity axis, when a row labelled high or a row at another
+    version than the head's fills an item, or when a key the read does not answer
+    gains a text."""
     from types import SimpleNamespace
 
+    from server.memory.app import past_time
     from server.tasks.api.models_run import RunRelianceNow
     from server.tasks.app import run_as_served
 
@@ -877,18 +770,31 @@ def test_todays_text_fills_the_items_that_changed_from_their_rows_of_today() -> 
     def key_id(agent: str, key: str) -> tuple[str, str, str, str]:
         return (agent, "-", "-", key)
 
-    # Every agent holds one key of its own, and agent a0 a second one, labelled high.
+    reads: list[list[tuple[str, str, str, str]]] = []
+    # Every agent holds one key of its own, and agent a0 a second one, labelled since,
+    # and a third, written again after its head was judged. Agent a3's key is gone.
     today = {key_id(f"a{i}", f"k{i}"): row(5, f"text {i}") for i in range(3)}
     today[key_id("a0", "labelled")] = row(5, "a text labelled high", "high")
-    content = run_as_served.Content()
-    for *_, key in today:
-        content.now[(MEMORY, key)] = RunRelianceNow(found=True, version="5")
-    run_as_served._todays_values(list(today), today, content)
+    today[key_id("a0", "rewritten")] = row(9, "a later text")
 
+    async def rows_today(_org: str, _ns: str, ids: Any) -> dict[Any, Any]:
+        reads.append(list(ids))
+        return {i: today[i] for i in ids if i in today}
+
+    monkeypatch.setattr(past_time, "rows_today", rows_today)
+    content = run_as_served.Content()
+    changed = [*today, key_id("a3", "k3")]
+    for *_, key in changed:
+        content.now[(MEMORY, key)] = RunRelianceNow(found=True, version="5")
+    await run_as_served._todays_values("o", "n", changed, content)
+
+    assert reads == [changed]
     now = {key: (item.value, item.withheld) for (_, key), item in content.now.items()}
     assert now == {
         **{f"k{i}": (f"text {i}", "") for i in range(3)},
         "labelled": (None, "high"),
+        "rewritten": (None, ""),
+        "k3": (None, ""),
     }
 
 

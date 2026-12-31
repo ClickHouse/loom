@@ -5,6 +5,7 @@ history answers, and the rank-down."""
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -38,6 +39,7 @@ def ver(key: str, mid: str, minutes: float, sha: str, *, agent: str = "a", **kw:
         stamped_at=stamp,
         content_sha256=sha,
         actor=kw.pop("actor", f"human:{agent}"),
+        namespace=kw.pop("namespace", NS),
         **kw,
     )
 
@@ -288,7 +290,7 @@ async def test_a_lagging_history_is_read_again_once_published(
     from server.memory.store import pg_memory
 
     revised = ver("assumption/pg", "up", 6, "u3")
-    store.heads = {("a", "-", "-", "assumption/pg"): ("up", revised.version)}
+    store.heads = {(NS, ("a", "-", "-", "assumption/pg")): ("up", revised.version)}
     waits = _publication(monkeypatch, lambda: store.versions.append(revised))
     found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE)
     assert found[DEP].state == "changed"
@@ -311,7 +313,7 @@ async def test_a_labelled_rows_lagging_history_waits_for_the_shadows_writes(
 
     shadow = naming.shadow_of(NS)
     revised = ver("assumption/pg", "up", 6, "u3")
-    store.heads = {("a", "-", "-", "assumption/pg"): ("up", revised.version)}
+    store.heads = {(NS, ("a", "-", "-", "assumption/pg")): ("up", revised.version)}
     waits: list[list[str]] = []
 
     async def admit(org: str, namespaces: list[str], owed: int) -> bool:
@@ -334,7 +336,7 @@ async def test_a_history_lagging_past_the_wait_answers_unknown(
 ) -> None:
     from server.memory.app.pg_admission import ProjectionBehindError
 
-    store.heads = {("a", "-", "-", "assumption/pg"): ("up", 1)}
+    store.heads = {(NS, ("a", "-", "-", "assumption/pg")): ("up", 1)}
 
     def behind() -> None:
         raise ProjectionBehindError("earlier writes have not reached search yet")
@@ -353,7 +355,7 @@ async def test_a_failed_read_and_a_lagging_namespace_write_one_note(
     """Fails when the handler of a failed read and the code after it each write a note, or
     when the note drops the failure or a namespace's own reason: a read that ends in the
     handler names both in one `upstream_unavailable` note and raises nothing."""
-    store.heads = {("a", "-", "-", "assumption/pg"): ("up", 1)}
+    store.heads = {(NS, ("a", "-", "-", "assumption/pg")): ("up", 1)}
     other = upstream.RowRef("other", "a", "-", "-", "decisions/db")
     read = upstream._namespace_notes
     lagged = asyncio.Event()
@@ -432,7 +434,7 @@ async def test_a_key_the_history_has_not_caught_up_with_is_written_and_live(
         return stored
 
     monkeypatch.setattr(operator_edges, "watched_edge_rows", watched_edge_rows)
-    store.heads = {("a", "-", "-", "assumption/new"): ("new", 1)}
+    store.heads = {(NS, ("a", "-", "-", "assumption/new")): ("new", 1)}
     plan = await upstream_settle.plan_link(
         _edge_row("assumption/new"), reaffirm=False, successor_key=None
     )
@@ -442,7 +444,7 @@ async def test_a_key_the_history_has_not_caught_up_with_is_written_and_live(
     # row at the old key is committed but not flushed yet.
     replaced = replace(store.versions[2], version=store.versions[2].version + 1)
     store.versions.append(replace(replaced, status="superseded", superseded_by="s2"))
-    store.heads = {("b", "-", "-", "assumption/pg"): ("up-b", 1)}
+    store.heads = {(NS, ("b", "-", "-", "assumption/pg")): ("up-b", 1)}
     stored.append(_edge_row("assumption/pg"))
 
     async def successor_chains(*_: Any, **__: Any) -> dict[str, Any]:
@@ -546,11 +548,13 @@ async def test_an_edge_without_a_declaration_stays_without_one(
         assert [w["declared_at"] for w in plan.writes] == [None]
 
 
-async def test_a_repoint_removes_every_authors_row_of_the_old_edge(
+async def test_a_repoint_moves_every_authors_live_row_of_the_old_edge(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Each author holds a row of the edge; with no live row left at the old key the edge
     # leaves it whoever declared it, or the other author's row would keep it live there.
+    # The newest row is copied to the successor, the caller's own row goes with it, and a
+    # removed row stays removed.
     from server.memory.domain.upstream import Successor
 
     up = store.versions[2]
@@ -576,9 +580,638 @@ async def test_a_repoint_removes_every_authors_row_of_the_old_edge(
     )
     assert [(w["to_key"], w["author"], w["tombstoned_at"] is None) for w in plan.writes] == [
         ("assumption/pg-v2", "bo", True),
+        ("assumption/pg-v2", "ana", True),
         ("assumption/pg", "ana", False),
         ("assumption/pg", "bo", False),
     ]
+
+
+def _kept(stored: list[dict[str, Any]], writes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The rows `loom.operator_edges` keeps once `writes` land on `stored`: one per author
+    of an edge, the newest by `created_at` in whole seconds, as the `DateTime` column holds
+    it (`ReplacingMergeTree(created_at)`), a tie to the later write."""
+    kept: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+    for r in [*stored, *writes]:
+        k = (r["from_key"], r["to_key"], r["relation"], r["author"])
+        at = r["created_at"].replace(microsecond=0)
+        if k not in kept or at >= kept[k]["created_at"].replace(microsecond=0):
+            kept[k] = r
+    return list(kept.values())
+
+
+def _replaced_at_v2(store: Store, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The upstream row replaced by one at `assumption/pg-v2`; the successor reads, counted."""
+    from server.memory.domain.upstream import Successor
+
+    up = store.versions[2]
+    store.versions.append(
+        replace(up, version=up.version + 1, status="superseded", superseded_by="s2")
+    )
+    calls: list[int] = []
+
+    async def successor_chains(*_: Any, **__: Any) -> dict[str, Any]:
+        calls.append(1)
+        return {"s2": (Successor("assumption/pg-v2", "s2", "a", "-", "-", "h2"), "human:a")}
+
+    monkeypatch.setattr(upstream, "successor_chains", successor_chains)
+    return calls
+
+
+def _replacing(store: Store, monkeypatch: pytest.MonkeyPatch) -> Callable[[str, str], None]:
+    """A function that replaces the newest row at one key by a new row at another, with
+    the successor read that follows each replacement."""
+    from server.memory.domain.upstream import Successor
+
+    chains: dict[str, Any] = {}
+
+    async def successor_chains(*_: Any, **__: Any) -> dict[str, Any]:
+        return chains
+
+    monkeypatch.setattr(upstream, "successor_chains", successor_chains)
+
+    def replace_row(at: str, to: str) -> None:
+        head = max((v for v in store.versions if v.memory_key == at), key=lambda v: v.version)
+        new = f"r{len(chains)}"
+        chains[new] = (Successor(to, new, "a", "-", "-", f"h{new}"), "human:a")
+        store.versions.append(
+            replace(head, version=head.version + 1, status="superseded", superseded_by=new)
+        )
+        store.versions.append(ver(to, new, 10 + len(chains), f"x{new}"))
+
+    return replace_row
+
+
+async def test_a_repoint_moves_another_authors_row_and_answers_as_for_its_own(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when a re-point leaves another author's row of the old edge live nowhere: that
+    # author asked for nothing. The row goes to the successor under its author with its
+    # fields and declaration, older than the call's copy, so the edge the notes read there
+    # is the caller's; the answer and the reads are those of the call with no other row.
+    from server.memory.api.models_graph import MemoryLinkOutput
+
+    successors = _replaced_at_v2(store, monkeypatch)
+    ana = _edge_row(
+        "assumption/pg",
+        author="ana",
+        created_at=DECLARED + timedelta(days=1),
+        declared_at=DECLARED,
+    )
+    bo = _edge_row(
+        "assumption/pg",
+        author="bo",
+        explanation="the replica order rests on it",
+        confidence=0.5,
+        run_id="run-bo",
+        created_at=DECLARED,
+        declared_at=DECLARED - timedelta(days=1),
+    )
+    echo = MemoryLinkOutput(
+        linked=True, from_key="decisions/db", to_key="assumption/pg", relation="depends_on"
+    )
+    answers, reads, kept = [], [], []
+    for stored in ([ana], [ana, bo]):
+        store.ladder_reads, successors[:] = 0, []
+        plan = await _plan(
+            monkeypatch,
+            stored,
+            _edge_row("assumption/pg"),
+            reaffirm=True,
+            successor_key="assumption/pg-v2",
+        )
+        answers.append(plan.answer(echo).model_dump())
+        reads.append((store.ladder_reads, len(successors)))
+        kept = _kept(stored, plan.writes)
+    assert answers[0] == answers[1] and reads[0] == reads[1]
+    live = {(r["to_key"], r["author"]): r for r in kept if r["tombstoned_at"] is None}
+    assert sorted(live) == [("assumption/pg-v2", "ana"), ("assumption/pg-v2", "bo")]
+    moved, copy = live[("assumption/pg-v2", "bo")], live[("assumption/pg-v2", "ana")]
+    assert moved == bo | {"to_key": "assumption/pg-v2", "created_at": moved["created_at"]}
+    assert moved["created_at"] < copy["created_at"]
+    (edge,) = operator_edges.collapse(list(live.values()))
+    assert edge is copy
+
+
+async def test_a_repoint_onto_a_successor_rested_on_already_keeps_its_newest_row(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The dependent rests on the successor already, so the call writes no copy there and
+    # settles nothing there: another author's row moved from the old key lands older than
+    # the edge's newest row at the successor, whose write time the notes read, and the
+    # note on the successor's revision since stays open and unlisted.
+    _replaced_at_v2(store, monkeypatch)
+    store.versions += [
+        ver("assumption/pg-v2", "s2", -2 * 24 * 60, "p1"),
+        ver("assumption/pg-v2", "s2", 1, "p2"),
+    ]
+    there = _edge_row(
+        "assumption/pg-v2",
+        author="ana",
+        created_at=DECLARED + timedelta(days=2),
+        declared_at=DECLARED + timedelta(days=2),
+    )
+    ana = _edge_row("assumption/pg", author="ana", created_at=DECLARED, declared_at=DECLARED)
+    bo = ana | {"author": "bo", "explanation": "the replica order rests on it"}
+    stored = [there, ana, bo]
+    plan = await _plan(
+        monkeypatch,
+        stored,
+        _edge_row("assumption/pg"),
+        reaffirm=True,
+        successor_key="assumption/pg-v2",
+    )
+    live = [r for r in _kept(stored, plan.writes) if r["tombstoned_at"] is None]
+    assert sorted((r["to_key"], r["author"]) for r in live) == [
+        ("assumption/pg-v2", "ana"),
+        ("assumption/pg-v2", "bo"),
+    ]
+    (edge,) = operator_edges.collapse(live)
+    assert edge is there
+    (moved,) = (r for r in live if r["author"] == "bo")
+    assert moved["created_at"] == there["created_at"] - timedelta(seconds=1)
+    assert moved["explanation"] == "the replica order rests on it"
+    assert plan.outranked == {}
+    assert {n.upstream_key for n in plan.notes_settled} == {"assumption/pg"}
+    assert store.ladder_reads == 1
+
+
+@pytest.mark.parametrize(
+    ("removed", "moved"),
+    [(timedelta(days=-1), True), (timedelta(days=1), False), (timedelta(days=3), False)],
+    ids=["before_its_row", "after_its_row", "after_the_moved_date"],
+)
+async def test_an_author_who_removed_the_edge_at_the_successor_since_is_not_moved_there(
+    store: Store, monkeypatch: pytest.MonkeyPatch, removed: timedelta, moved: bool
+) -> None:
+    # An author's removal of the edge at the successor written after its row at the old key
+    # is its position there, older or newer than the date a moved row would take: fails
+    # when a moved row overrides or races it. A removal written before that row is an older
+    # word its row at the old key replaced: fails when it keeps the row from moving.
+    _replaced_at_v2(store, monkeypatch)
+    newest = DECLARED + timedelta(days=2)
+    there = _edge_row("assumption/pg-v2", author="ana", created_at=newest, declared_at=newest)
+    gone_at = DECLARED + removed
+    gone = there | {"author": "bo", "created_at": gone_at, "tombstoned_at": gone_at}
+    ana = _edge_row("assumption/pg", author="ana", created_at=DECLARED, declared_at=DECLARED)
+    bo = ana | {"author": "bo", "explanation": "the replica order rests on it"}
+    stored = [there, gone, ana, bo]
+    plan = await _plan(
+        monkeypatch,
+        stored,
+        _edge_row("assumption/pg"),
+        reaffirm=True,
+        successor_key="assumption/pg-v2",
+    )
+    assert [(w["to_key"], w["author"], w["tombstoned_at"] is None) for w in plan.writes] == [
+        *([("assumption/pg-v2", "bo", True)] if moved else []),
+        ("assumption/pg", "ana", False),
+        ("assumption/pg", "bo", False),
+    ]
+    live = [r for r in _kept(stored, plan.writes) if r["tombstoned_at"] is None]
+    assert sorted((r["to_key"], r["author"], r["explanation"]) for r in live) == [
+        ("assumption/pg-v2", "ana", "the lock order rests on it"),
+        *([("assumption/pg-v2", "bo", "the replica order rests on it")] if moved else []),
+    ]
+
+
+async def test_a_row_moved_onto_its_authors_older_removal_at_the_successor_stays_live(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The dependent rests on the successor through a row older than an author's removal of
+    # the edge there, and that removal is older than the author's row at the old key. A
+    # moved row dated below the edge's newest row there loses to the removal: fails when
+    # the author's row ends live nowhere. It lands one second after the removal instead.
+    _replaced_at_v2(store, monkeypatch)
+    rested = DECLARED - timedelta(days=2)
+    there = _edge_row("assumption/pg-v2", author="ana", created_at=rested, declared_at=rested)
+    gone_at = DECLARED - timedelta(days=1)
+    gone = there | {"author": "bo", "created_at": gone_at, "tombstoned_at": gone_at}
+    bo = _edge_row(
+        "assumption/pg",
+        author="bo",
+        explanation="the replica order rests on it",
+        confidence=0.5,
+        created_at=DECLARED,
+        declared_at=DECLARED,
+    )
+    stored = [there, gone, bo]
+    plan = await _plan(
+        monkeypatch,
+        stored,
+        _edge_row("assumption/pg"),
+        reaffirm=True,
+        successor_key="assumption/pg-v2",
+    )
+    live = [r for r in _kept(stored, plan.writes) if r["tombstoned_at"] is None]
+    assert sorted((r["to_key"], r["author"], r["explanation"]) for r in live) == [
+        ("assumption/pg-v2", "ana", "the lock order rests on it"),
+        ("assumption/pg-v2", "bo", "the replica order rests on it"),
+    ]
+    (moved,) = (r for r in live if r["author"] == "bo")
+    assert moved == bo | {
+        "to_key": "assumption/pg-v2",
+        "created_at": gone_at + timedelta(seconds=1),
+    }
+
+
+@pytest.mark.parametrize(
+    ("named", "removed", "refuted", "revised_since", "listed"),
+    [
+        (True, timedelta(days=1), False, False, True),
+        (False, timedelta(days=1), False, False, True),
+        (True, timedelta(days=1), False, True, False),
+        (True, timedelta(days=2, seconds=1), False, False, False),
+        (True, timedelta(days=2, seconds=1), True, False, True),
+    ],
+    ids=[
+        "named_successor",
+        "other_replacement",
+        "revised_since",
+        "same_second",
+        "same_second_refuted",
+    ],
+)
+async def test_a_moved_row_that_becomes_the_edge_at_a_replacement_answers_the_notes_it_clears(
+    store: Store,
+    monkeypatch: pytest.MonkeyPatch,
+    named: bool,
+    removed: timedelta,
+    refuted: bool,
+    revised_since: bool,
+    listed: bool,
+) -> None:
+    # A row moved one second after its author's older removal at a replacement is the
+    # edge's newest row there, so its date clears the dependent's note on that key's
+    # revision before it: fails when the answer leaves that note out of notes_settled. A
+    # replacement the call does not name is read once more for it. A note still open on
+    # the moved row, the key revised again since, is not listed. A moved row that takes
+    # the edge in the same second, by the author tie-break, moves no write time and clears
+    # no revision, but the edge's author and declaration change with it: ana's edge, first
+    # declared and not by the dependent's writer, leaves a refutation of the row there open
+    # whenever it began, and bo's, re-linked after its declaration, reads it from its write
+    # time on, so the refutation before that clears and is listed. Times are whole seconds,
+    # as the table stores them.
+    from server.memory.api.models_graph import MemoryLinkOutput
+    from server.memory.domain.upstream import Successor
+
+    day = 24 * 60
+    store.versions[0] = ver("decisions/db", "dep", -6 * day, "d1")
+    for mid, sha, to in [("up", "u2", "s2"), ("up2", "w1", "s3")][: 1 if named else 2]:
+        head = ver("assumption/pg", mid, 6, sha, agent="b" if mid == "up2" else "a")
+        store.versions.append(replace(head, status="superseded", superseded_by=to))
+    first = ver("assumption/pg-v2", "s2", -5.5 * day, "p1", memory_type="hypothesis")
+    if refuted:
+        change = replace(
+            ver("assumption/pg-v2", "s2", -5.25 * day, "p1", memory_type="hypothesis"),
+            state="refuted",
+            actor="human:eli",
+        )
+    else:
+        change = ver("assumption/pg-v2", "s2", -4.5 * day, "p2", memory_type="hypothesis")
+    store.versions += [first, change]
+    if revised_since:
+        store.versions.append(
+            ver("assumption/pg-v2", "s2", -3.5 * day, "p3", memory_type="hypothesis")
+        )
+
+    async def successor_chains(*_: Any, **__: Any) -> dict[str, Any]:
+        return {
+            "s2": (Successor("assumption/pg-v2", "s2", "a", "-", "-", "h2"), "human:a"),
+            "s3": (Successor("assumption/pg-v3", "s3", "b", "-", "-", "h3"), "human:b"),
+        }
+
+    monkeypatch.setattr(upstream, "successor_chains", successor_chains)
+    at = DECLARED.replace(microsecond=0)
+    rested = at - timedelta(days=2)
+    gone_at = at - removed
+    there = _edge_row("assumption/pg-v2", author="ana", created_at=rested, declared_at=rested)
+    gone = there | {"author": "bo", "created_at": gone_at, "tombstoned_at": gone_at}
+    bo = _edge_row(
+        "assumption/pg",
+        author="bo",
+        explanation="the replica order rests on it",
+        confidence=0.5,
+        created_at=at,
+        declared_at=rested - timedelta(days=1),
+    )
+    stored = [there, gone, bo]
+    if not named:
+        stored.append(there | {"to_key": "assumption/pg-v3"})
+    successor_key = "assumption/pg-v2" if named else "assumption/pg-v3"
+    plan = await _plan(
+        monkeypatch,
+        stored,
+        _edge_row("assumption/pg"),
+        reaffirm=True,
+        successor_key=successor_key,
+    )
+    live = [r for r in _kept(stored, plan.writes) if r["tombstoned_at"] is None]
+    (edge,) = operator_edges.collapse([r for r in live if r["to_key"] == "assumption/pg-v2"])
+    assert (edge["author"], edge["created_at"]) == ("bo", gone_at + timedelta(seconds=1))
+    assert set(plan.outranked) == {"assumption/pg-v2"}
+    cleared = [n for n in plan.notes_settled if n.upstream_key == "assumption/pg-v2"]
+    assert [
+        (n.relation, n.change, n.changed_at, [r.memory_id for r in n.rows]) for n in cleared
+    ] == ([("depends_on", change.state or "revised", change.stamped_at, ["dep"])] if listed else [])
+    assert {n.upstream_key for n in plan.notes_settled} == {
+        "assumption/pg",
+        *(["assumption/pg-v2"] if listed else []),
+    }
+    echo = MemoryLinkOutput(
+        linked=True, from_key="decisions/db", to_key="assumption/pg", relation="depends_on"
+    )
+    answer = plan.answer(echo)
+    assert (answer.repointed_to, answer.confidence) == (successor_key, 0.5)
+    assert answer.notes_settled == plan.notes_settled
+    assert store.ladder_reads == (1 if named else 2)
+
+
+@pytest.mark.parametrize(
+    ("path", "removed"),
+    [
+        (["assumption/pg", "assumption/pg-v2", "assumption/pg-v3"], True),
+        (["assumption/pg", "assumption/pg-v2", "assumption/pg-v3", "assumption/pg-v4"], True),
+        (["assumption/pg", "assumption/pg-v2", "assumption/pg"], False),
+        (["assumption/pg", "assumption/pg-v2", "assumption/pg-v3", "assumption/pg"], False),
+    ],
+    ids=["one_hop_on", "two_hops_on", "one_hop_back", "two_hops_back"],
+)
+async def test_a_repoint_leaves_an_author_at_no_key_by_a_removal_newer_than_its_row_there(
+    store: Store, monkeypatch: pytest.MonkeyPatch, path: list[str], removed: bool
+) -> None:
+    # Pins the residual the memory architecture names as an exception to deleting only what
+    # a writer asked to delete. bo's last link of the edge is its row at the first key.
+    # Each key between the first and the last is rested on through a row older than that
+    # link, so the row each re-point moves there is dated before it. The last re-point
+    # holds bo by a removal at its one target dated after the row it leaves: bo's own,
+    # older than its last link, or the first re-point's tombstone of bo's row. bo's link
+    # then stands at no key. Fails when that changes; the docs change with it.
+    replace_row = _replacing(store, monkeypatch)
+    ana = _edge_row(
+        "assumption/pg",
+        author="ana",
+        created_at=DECLARED + timedelta(days=1),
+        declared_at=DECLARED,
+    )
+    bo = ana | {"author": "bo", "explanation": "the replica order rests on it"}
+    stored = [ana, bo | {"created_at": DECLARED}]
+    for i, key in enumerate(path[1:-1]):
+        at = DECLARED - timedelta(days=3 - i)
+        stored.append(_edge_row(key, author="ana", created_at=at, declared_at=at))
+    if removed:
+        at = DECLARED - timedelta(days=1)
+        stored.append(
+            _edge_row(path[-1], author="bo", created_at=at, tombstoned_at=at, declared_at=at)
+        )
+    for at, to in zip(path, path[1:], strict=False):
+        assert any(
+            (r["to_key"], r["author"], r["tombstoned_at"]) == (at, "bo", None) for r in stored
+        )
+        replace_row(at, to)
+        plan = await _plan(monkeypatch, stored, _edge_row(at), reaffirm=True, successor_key=to)
+        assert plan.kept_old_edge is None
+        stored = _kept(stored, plan.writes)
+    live = [r for r in stored if r["tombstoned_at"] is None]
+    assert [(r["to_key"], r["author"]) for r in live] == [(path[-1], "ana")]
+
+
+async def test_a_repoint_moves_a_row_dated_after_its_authors_last_link_over_a_removal_since(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Pins the other half of that residual. bo's last link of the edge is its row at the
+    # first key, and the successor is rested on through a row newer than that link, so the
+    # row the re-point moves there is dated after it. bo removed the edge at the next key
+    # after its last link, its position there, but before the moved row's date, so the
+    # re-point to that key moves bo's row over the removal. Fails when that changes; the
+    # docs change with it.
+    replace_row = _replacing(store, monkeypatch)
+    ana = _edge_row(
+        "assumption/pg",
+        author="ana",
+        created_at=DECLARED + timedelta(days=1),
+        declared_at=DECLARED,
+    )
+    bo = ana | {"author": "bo", "explanation": "the replica order rests on it"}
+    bo |= {"created_at": DECLARED}
+    rested = DECLARED + timedelta(days=2)
+    there = _edge_row("assumption/pg-v2", author="ana", created_at=rested, declared_at=rested)
+    gone_at = DECLARED + timedelta(hours=12)
+    gone = _edge_row(
+        "assumption/pg-v3",
+        author="bo",
+        created_at=gone_at,
+        tombstoned_at=gone_at,
+        declared_at=gone_at,
+    )
+    stored = [ana, bo, there, gone]
+    replace_row("assumption/pg", "assumption/pg-v2")
+    away = await _plan(
+        monkeypatch,
+        stored,
+        _edge_row("assumption/pg"),
+        reaffirm=True,
+        successor_key="assumption/pg-v2",
+    )
+    (moved,) = (w for w in away.writes if w["tombstoned_at"] is None)
+    assert (moved["author"], moved["created_at"]) == ("bo", rested - timedelta(seconds=1))
+    assert bo["created_at"] < gone_at < moved["created_at"]
+    stored = _kept(stored, away.writes)
+    replace_row("assumption/pg-v2", "assumption/pg-v3")
+    on = await _plan(
+        monkeypatch,
+        stored,
+        _edge_row("assumption/pg-v2"),
+        reaffirm=True,
+        successor_key="assumption/pg-v3",
+    )
+    assert on.kept_old_edge is None
+    live = [r for r in _kept(stored, on.writes) if r["tombstoned_at"] is None]
+    assert sorted((r["to_key"], r["author"], r["explanation"]) for r in live) == [
+        ("assumption/pg-v3", "ana", "the lock order rests on it"),
+        ("assumption/pg-v3", "bo", "the replica order rests on it"),
+    ]
+
+
+async def test_a_repoint_back_to_the_old_key_moves_each_authors_row_back(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The upstream moves to another key and later back. The first re-point removes both
+    # authors' rows at the old key, a tombstone each, dated one second after the row it
+    # removes: the second re-point reads it as older than the row it moves back, not as the
+    # author's own word there. Fails when the second author's row ends live nowhere.
+    from server.memory.domain.upstream import Successor
+
+    up = store.versions[2]
+    store.versions.append(
+        replace(up, version=up.version + 1, status="superseded", superseded_by="s2")
+    )
+    store.versions.append(ver("assumption/pg-v2", "s2", 6, "p1"))
+    chains = {
+        "s2": (Successor("assumption/pg-v2", "s2", "a", "-", "-", "h2"), "human:a"),
+        "k2": (Successor("assumption/pg", "k2", "a", "-", "-", "h3"), "human:a"),
+    }
+
+    async def successor_chains(*_: Any, **__: Any) -> dict[str, Any]:
+        return chains
+
+    monkeypatch.setattr(upstream, "successor_chains", successor_chains)
+    ana = _edge_row(
+        "assumption/pg",
+        author="ana",
+        created_at=DECLARED + timedelta(days=1),
+        declared_at=DECLARED,
+    )
+    bo = _edge_row(
+        "assumption/pg",
+        author="bo",
+        explanation="the replica order rests on it",
+        confidence=0.5,
+        created_at=DECLARED,
+        declared_at=DECLARED,
+    )
+    away = await _plan(
+        monkeypatch,
+        [ana, bo],
+        _edge_row("assumption/pg"),
+        reaffirm=True,
+        successor_key="assumption/pg-v2",
+    )
+    stored = _kept([ana, bo], away.writes)
+    # The row at the successor is replaced by a new one at the old key.
+    s2 = store.versions[-1]
+    store.versions.append(
+        replace(s2, version=s2.version + 1, status="superseded", superseded_by="k2")
+    )
+    store.versions.append(ver("assumption/pg", "k2", 8, "k1"))
+    back = await _plan(
+        monkeypatch,
+        stored,
+        _edge_row("assumption/pg-v2"),
+        reaffirm=True,
+        successor_key="assumption/pg",
+    )
+    assert back.kept_old_edge is None
+    live = [r for r in _kept(stored, back.writes) if r["tombstoned_at"] is None]
+    assert sorted((r["to_key"], r["author"], r["explanation"], r["confidence"]) for r in live) == [
+        ("assumption/pg", "ana", "the lock order rests on it", 1.0),
+        ("assumption/pg", "bo", "the replica order rests on it", 0.5),
+    ]
+    (edge,) = operator_edges.collapse(live)
+    assert edge["author"] == "ana"
+    # Each removal at the old key is dated one second after the row it removes.
+    assert {
+        (r["to_key"], r["author"]): r["created_at"] for r in away.writes if r["tombstoned_at"]
+    } == {
+        ("assumption/pg", "ana"): ana["created_at"] + timedelta(seconds=1),
+        ("assumption/pg", "bo"): bo["created_at"] + timedelta(seconds=1),
+    }
+
+
+async def test_a_repoint_writes_no_row_at_the_dependents_own_key(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A key never links to itself. The upstream's rows were replaced at the dependent's own
+    # key too, which a self link stored before the refusal rests on: fails when the move
+    # writes a row there.
+    from server.memory.domain.upstream import Successor
+
+    for mid, sha, to in (("up", "u2", "s2"), ("up2", "w1", "s3")):
+        head = ver("assumption/pg", mid, 6, sha, agent="b" if mid == "up2" else "a")
+        store.versions.append(replace(head, status="superseded", superseded_by=to))
+
+    async def successor_chains(*_: Any, **__: Any) -> dict[str, Any]:
+        return {
+            "s2": (Successor("assumption/pg-v2", "s2", "a", "-", "-", "h2"), "human:a"),
+            "s3": (Successor("decisions/db", "s3", "b", "-", "-", "h3"), "human:b"),
+        }
+
+    monkeypatch.setattr(upstream, "successor_chains", successor_chains)
+    itself = _edge_row("decisions/db", author="cy", created_at=DECLARED, declared_at=DECLARED)
+    ana = _edge_row("assumption/pg", author="ana", created_at=DECLARED, declared_at=DECLARED)
+    bo = ana | {"author": "bo"}
+    plan = await _plan(
+        monkeypatch,
+        [itself, ana, bo],
+        _edge_row("assumption/pg"),
+        reaffirm=True,
+        successor_key="assumption/pg-v2",
+    )
+    assert plan.kept_old_edge is None
+    assert sorted((w["to_key"], w["author"], w["tombstoned_at"] is None) for w in plan.writes) == [
+        ("assumption/pg", "ana", False),
+        ("assumption/pg", "bo", False),
+        ("assumption/pg-v2", "ana", True),
+        ("assumption/pg-v2", "bo", True),
+    ]
+
+
+async def test_two_replacements_take_every_authors_row_whatever_the_order_of_the_repoints(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The upstream's two rows were replaced at two keys. The first re-point keeps the old
+    # edge; the second moves it, and each replacement then takes the other author's row,
+    # dated below its newest live row, so which key was named last changes nothing.
+    from server.memory.domain.upstream import Successor
+
+    for mid, sha, to in (("up", "u2", "s2"), ("up2", "w1", "s3")):
+        head = ver("assumption/pg", mid, 6, sha, agent="b" if mid == "up2" else "a")
+        store.versions.append(replace(head, status="superseded", superseded_by=to))
+
+    async def successor_chains(*_: Any, **__: Any) -> dict[str, Any]:
+        return {
+            "s2": (Successor("assumption/pg-v2", "s2", "a", "-", "-", "h2"), "human:a"),
+            "s3": (Successor("assumption/pg-v3", "s3", "b", "-", "-", "h3"), "human:b"),
+        }
+
+    monkeypatch.setattr(upstream, "successor_chains", successor_chains)
+    ana = _edge_row(
+        "assumption/pg",
+        author="ana",
+        created_at=DECLARED + timedelta(days=1),
+        declared_at=DECLARED,
+    )
+    bo = _edge_row(
+        "assumption/pg",
+        author="bo",
+        explanation="the replica order rests on it",
+        confidence=0.5,
+        created_at=DECLARED,
+        declared_at=DECLARED,
+    )
+    results = []
+    for order in (
+        ("assumption/pg-v2", "assumption/pg-v3"),
+        ("assumption/pg-v3", "assumption/pg-v2"),
+    ):
+        stored = [ana, bo]
+        plans = []
+        for successor_key in order:
+            plan = await _plan(
+                monkeypatch,
+                stored,
+                _edge_row("assumption/pg"),
+                reaffirm=True,
+                successor_key=successor_key,
+            )
+            plans.append(plan)
+            stored = _kept(stored, plan.writes)
+        assert plans[0].kept_old_edge is not None and plans[1].kept_old_edge is None
+        live = [r for r in stored if r["tombstoned_at"] is None]
+        assert sorted((r["to_key"], r["author"]) for r in live) == [
+            ("assumption/pg-v2", "ana"),
+            ("assumption/pg-v2", "bo"),
+            ("assumption/pg-v3", "ana"),
+            ("assumption/pg-v3", "bo"),
+        ]
+        edges = operator_edges.collapse(live)
+        assert {e["to_key"]: e["author"] for e in edges} == {
+            "assumption/pg-v2": "ana",
+            "assumption/pg-v3": "ana",
+        }
+        held = sorted((r["to_key"], r["author"], r["explanation"], r["confidence"]) for r in live)
+        assert [h[2:] for h in held if h[1] == "bo"] == [("the replica order rests on it", 0.5)] * 2
+        results.append(held)
+    assert results[0] == results[1]
 
 
 async def test_a_removal_another_author_still_holds_settles_nothing(
@@ -862,3 +1495,49 @@ async def test_the_notes_of_the_upstream_read_reach_the_answer(
     with degradations.scoped() as noted:
         await output._current_hits(_window_ctx(), [_hit("decisions/db", 0.05)], None)
     assert noted == ["memory.search: upstream_unavailable (TimeoutError)"]
+
+
+async def test_a_successor_stored_in_a_shadow_the_request_reads_is_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A labelled write stored the row that superseded a departed upstream row in the
+    namespace's derived shadow. Fails when the successor is read by id in the namespace
+    alone: the note names no successor for a row the request reads. Under a set the
+    request does not read, none is named."""
+    from server.core import label_scope, naming
+    from server.memory.store import reads
+
+    def row(mid: str, namespace: str, **over: Any) -> MemoryRow:
+        return MemoryRow(
+            memory_id=mid, org="o", namespace=namespace, agent="a", user_id="-",
+            session_id="-", memory_key=f"decisions/{mid}", memory_type="decision",
+            value="pick a store => ClickHouse", confidence=1.0, version=1, pinned=False,
+            created_at=T0, expires_at=None, actor="human:ana@acme.com", **over,
+        )  # fmt: skip
+
+    shadow = naming.shadow_of(NS)
+    held = [
+        row("11111111-1111-4111-8111-111111111111", NS, status="superseded",
+            superseded_by="22222222-2222-4222-8222-222222222222"),
+        row("22222222-2222-4222-8222-222222222222", shadow, label_set_id=7),
+    ]  # fmt: skip
+    departed, successor = (r.memory_id for r in held)
+
+    async def stored(org: str, ids: Any, names: str, params: Any, **_: Any) -> list[MemoryRow]:
+        return [r for r in held if r.memory_id in ids and r.namespace in params["lk_n"]]
+
+    def reading(*sets: int) -> None:
+        async def load(org: str, targets: Any) -> label_scope.LabelScope:
+            return label_scope.LabelScope(targets=targets, shadows={shadow: sets})
+
+        monkeypatch.setattr(label_scope, "_loader", load)
+
+    monkeypatch.setattr(reads, "_clickhouse_rows_by_ids", stored)
+    now = datetime.now(UTC)
+    reading(7)
+    found = await upstream.successor_chains("o", NS, [departed], scope=WHOLE_NAMESPACE, now=now)
+    named, actor = found[departed]
+    assert (named is not None and named.memory_id, actor) == (successor, "human:ana@acme.com")
+    reading(8)
+    found = await upstream.successor_chains("o", NS, [departed], scope=WHOLE_NAMESPACE, now=now)
+    assert found[departed] == (None, "human:ana@acme.com")

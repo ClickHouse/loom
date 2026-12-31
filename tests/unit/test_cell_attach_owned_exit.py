@@ -1,10 +1,11 @@
 """The shared attach owner finishes before errors reach the command boundary."""
 
-import subprocess
 import sys
 import textwrap
 
 import pytest
+
+from tests._inner_run import run_inner
 
 
 @pytest.mark.parametrize("owner", ["lock", "mode"])
@@ -19,6 +20,8 @@ def test_actual_attach_owner_keeps_first_failure(owner, secondary):
         from server.cli.cell_attach import Run
         from server.cli import cell_attach_pg as apg
         from server.cli import cell_control
+        from server.core import pg
+        from tests.unit.clock_fake import ManualClock, idle_time
         from tests.unit.test_cell_control import snapshot
 
         owner, kind = sys.argv[1:]
@@ -41,6 +44,12 @@ def test_actual_attach_owner_keeps_first_failure(owner, secondary):
                 self.closed = True
                 events.append('abort')
 
+        # The loop and the owner's deadlines on a manual clock that moves only while every
+        # task waits: the interpreter's start and the imports spend none of it, and a wait
+        # for the end of the mode try's phase (8 s and more) moves it there at once.
+        clock = ManualClock(t=1000.0)
+        pg.time = cell_control.time = apg.time = clock
+
         async def main():
             conn = Conn()
             async def opening(owned, what): owned.conn = conn
@@ -59,25 +68,26 @@ def test_actual_attach_owner_keeps_first_failure(owner, secondary):
             async def mode(owned):
                 run.owner, run.lock_conn = owned, owned.conn
                 return await run.commit_mode()
+            started = clock()
             try:
                 await (run.run() if owner == 'lock' else cell_control.run('attach', mode))
             except BaseException as error:
                 assert error is original, (type(error).__name__, events)
                 assert events.count('close') == 1, events
+                assert clock() - started < 5, (clock() - started, events)
                 await asyncio.sleep(0)
                 print('original-after-owned-exit')
                 return
             raise AssertionError('operation failure was swallowed')
-        asyncio.run(main())
+
+        async def on_clock():
+            with idle_time(asyncio.get_running_loop(), clock):
+                await main()
+
+        asyncio.run(on_clock())
         """
     )
-    result = subprocess.run(
-        [sys.executable, "-c", program, owner, secondary],
-        text=True,
-        capture_output=True,
-        timeout=5,
-        check=False,
-    )
+    result = run_inner([sys.executable, "-c", program, owner, secondary])
     assert result.returncode == 0, result.stdout + result.stderr
     assert "original-after-owned-exit" in result.stdout
 

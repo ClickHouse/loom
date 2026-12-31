@@ -1149,14 +1149,14 @@ was posted and its task's id, then the command that reads the task, `loom tasks 
 and, while the reminder waits, the one that closes it, `loom tasks dismiss`. Neither
 command is printed for an inbox the namespace no longer owns.
 
-A namespace in `assist` mode with drafted answers waiting for review also prints a
-`drafts` line and one line per draft: its id, its key, whether its question is still
-kept, or the id of the missing-knowledge report it answers, and the quote check's
-verdict, with the reason of one that is not `found`. A `decided` line under the `drafts` line says
-how many drafts were accepted, rejected and rewritten by their reviewer in the last 30
-days. After the drafts come the commands that read one draft by its id and list them
-all. A namespace where no draft waits prints the first two lines when a draft was
-decided in that time, in every curator mode:
+A namespace in `assist` mode with drafted answers waiting for review also prints a `drafts` line
+with their count, and one line per draft whose cited document the request's label condition keeps:
+its id, its key, whether its question is still kept, or the id of the missing-knowledge report it
+answers, and the quote check's verdict, with the reason of one that is not `found`. The count can
+pass the lines printed. A `decided` line under the `drafts` line says how many drafts were
+accepted, rejected and rewritten by their reviewer in the last 30 days. After the drafts come the
+commands that read one draft by its id and list them all. A namespace where no draft waits prints
+the first two lines when a draft was decided in that time, in every curator mode:
 
 ```console
 drafts: 3 of 20 waiting for review
@@ -1170,10 +1170,11 @@ drafts: 3 of 20 waiting for review
 
 No question, report text, drafted answer or passage is printed. `knowledge.reports.get`
 reads the report a draft answers. `--json` prints the
-[`drafts` section](../architecture/curator.md#drafts), with each draft's question and
-the passage around its quotes, and `learnings.list` serves the drafted answer and its
-hash. To decide a draft, pass that hash to `learnings.review` as `approved_sha256`,
-signed in as a person ([drafted answers](../architecture/curator.md#the-review)).
+[`drafts` section](../architecture/curator.md#drafts), with each listed draft's
+question and the passage around its quotes, and `learnings.list` serves the drafted
+answer and its hash. To decide a draft, pass that hash to `learnings.review` as
+`approved_sha256`, signed in as a person
+([drafted answers](../architecture/curator.md#the-review)).
 
 `--section` computes and prints only the sections named, and repeats: `proposals`,
 `flagged`, `stale`, `primer`, `pin`, `unpin`, `opinions`, `budget`, `stewardship` or
@@ -1343,7 +1344,7 @@ change_request: 2 waiting, settled by writer (memory.change_request_decide)
   read one with `loom call memory.change_requests limit:=100 --namespace support` (it lists each memory with its current text, what is asked and the fingerprint `memory.change_request_decide` takes)
 duplicate: 1 waiting, settled by admin (memory.dedup_resolve)
   The row was stored as a duplicate of another live row of the namespace, the same fact in other words, and readers are served the other row in its place. An admin keeps one of the two, which deletes the other (it can be restored for 14 days), or keeps both. A duplicate whose other row was deleted is made active again by memory.resolve_orphan_duplicates.
-  read one with `loom call memory.dedup_list --namespace support` (it lists each duplicate under its canonical, with the ids and the canonical key `memory.dedup_resolve` takes)
+  read one with `loom call memory.dedup_list --namespace support` (it lists the original and its copies. Skip groups with ambiguous_ids. For `memory.dedup_resolve`, use the two ids, the original's key and the copy's pair_revision as if_match_pair)
 learning: 3 waiting, settled by admin (learnings.review)
   A seeder proposed a candidate for promotion: a fact several memories support, a rule people told an assistant, or a definition drafted from the query history or a knowledge gap, which only an admin is shown. It is not a fact, and no reader is served it until an admin promotes or rejects it.
   read one with `loom learnings show REF --source-kind SEEDER --namespace support` (REF: a row's first cell, listed with `--kind learning`; SEEDER: its producer, the cell after REF)
@@ -1377,7 +1378,7 @@ labelled_output: 1 waiting, settled by viewer (governance.declassify)
 names_replaced: 12 waiting on 1 decision, settled by writer (memory.verify)
   The memory names something a replaced or set-aside decision was about. Read the decision, then correct the memory; if a person says it still holds, confirm it with memory.verify.
   read one with `loom call memory.get_by_id memory_id=REF` (REF: a row's first cell, listed with `--kind names_replaced`; its names_replaced says what was replaced)
-nothing waiting in the other 16 kinds (-v prints each)
+nothing waiting in the other 17 kinds (-v prints each)
 $ loom worklist --namespace support --kind conflict --limit 2
 ...
 conflict: 2 of 12 listed

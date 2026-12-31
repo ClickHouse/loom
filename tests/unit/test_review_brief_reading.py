@@ -19,7 +19,7 @@ from server.code.api.models_review import CodeReviewBriefInput
 from server.code.app.index import review_brief as rb
 from server.code.domain.index import conventions as cv
 from server.code.domain.index import conventions_rules as cr
-from server.core import ch, ttl_cache
+from server.core import ch, tenant_pool, ttl_cache
 from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -181,7 +181,9 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def _op(op: str, body: dict[str, Any]) -> dict[str, Any]:
         assert op == "code.conventions"
         state["conventions"].append(body)
-        state["contexts"].append((ch.current_query_tag(), ch.quota_key_var.get()))
+        state["contexts"].append(
+            (ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key())
+        )
         if "conventions" in state.get("fail", ()):
             raise RuntimeError("conventions down")
         if "slow" in state.get("fail", ()):
@@ -535,14 +537,16 @@ async def test_at_the_running_calls_cap_a_read_starts_no_conventions_call(
 async def test_the_conventions_call_carries_no_context_of_the_read_that_started_it(
     wired: dict[str, Any],
 ) -> None:
+    """Fails when the call counts under the `-` tenant key: the calls of every org would
+    then share the slots the tenant reserve leaves one key."""
     tag, key = ch.query_tag_var.set("code.review_brief"), ch.quota_key_var.set(f"{ORG}:alice")
     try:
         await _brief(order="reading")
     finally:
         ch.query_tag_var.reset(tag)
         ch.quota_key_var.reset(key)
-    # its answer is every read's: tagged as its own and charged to the org
-    assert wired["contexts"] == [("code.review_brief.conventions", f"{ORG}:")]
+    # its answer is every read's: tagged as its own, charged to the org and counted under it
+    assert wired["contexts"] == [("code.review_brief.conventions", f"{ORG}:", ORG)]
 
 
 @pytest.mark.asyncio

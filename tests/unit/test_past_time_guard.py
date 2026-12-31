@@ -260,24 +260,25 @@ async def test_a_named_version_is_fenced_by_the_keys_lower_versions(
 
     async def bounds_and_heads(org: str, namespace: str, ids: Any, bound: int, **_: Any) -> Any:
         bounds = {
-            key: store.KeyBounds(
-                newest=history[key][0].version,
-                last_delete=None,
-                key_delete=None,
-                next_above=None,
-                anonymized_through=None,
-                high=False,
-                first_write=written,
-                newest_sha256="",
-                newest_status="active",
-            )
+            key: {
+                "n": store.KeyBounds(
+                    newest=history[key][0].version,
+                    last_delete=None,
+                    next_above=None,
+                    anonymized_through=None,
+                    high=False,
+                    first_write=written,
+                    newest_sha256="",
+                    newest_status="active",
+                )
+            }
             for key in ids
         }
-        heads = {key: store.Head(history[key][0].version, None, None, written) for key in ids}
+        heads = {
+            key: {"n": store.Head(history[key][0].version, None, None, written, "active")}
+            for key in ids
+        }
         return bounds, heads, None
-
-    async def key_bounds(org: str, namespace: str, ids: Any, bound: int, **_: Any) -> Any:
-        return (await bounds_and_heads(org, namespace, ids, bound))[0]
 
     async def fence_and_sizes(*_: Any) -> Any:
         return past_time.Fence(users=frozenset({"erased-user"})), {}
@@ -287,7 +288,6 @@ async def test_a_named_version_is_fenced_by_the_keys_lower_versions(
 
     monkeypatch.setattr(store, "versions_naming", versions_naming)
     monkeypatch.setattr(store, "bounds_and_heads", bounds_and_heads)
-    monkeypatch.setattr(store, "key_bounds", key_bounds)
     monkeypatch.setattr(past_time, "_fence_and_sizes", fence_and_sizes)
     monkeypatch.setattr(past_time, "_refused", refused)
     monkeypatch.setattr(past_time, "request_scope", lambda: None)

@@ -52,6 +52,12 @@ def test_every_org_table_of_postgres_has_one_absorb_class() -> None:
         assert len(reason) >= 20, reason
 
 
+def test_an_absorb_leaves_the_sources_embedding_routes_behind_on_both_stores() -> None:
+    assert "org_embedding_endpoints" in cc.NOT_CARRIED
+    assert "org_embedding_endpoints" in cp.LEFT_BEHIND
+    assert "org_embedding_endpoints" not in cp.sealed_columns()
+
+
 def test_the_hourly_tables_are_the_carried_tables_partitioned_by_an_hour() -> None:
     """A carried table partitioned by range of a time has its partitions for the copied
     rows' hours added first (`HOURLY`): a row of an hour this deployment holds no
@@ -529,6 +535,10 @@ def test_a_pass_under_the_postgres_authority_lands_the_originals_after_its_copy(
     monkeypatch.setattr(ia._Landing, "_track_orgs", lambda self, done, committed, say: None)
     # The check of the source before the commit and the landing has a case of its own.
     monkeypatch.setattr(ia._Landing, "refuse_taken_meanwhile", lambda self: None)
+    checked_orgs: list[list[str]] = []
+    monkeypatch.setattr(
+        ia._Landing, "_refuse_new_erasures", lambda self: checked_orgs.append(self.source_orgs)
+    )
     monkeypatch.setattr(absorb_objects, "here", lambda: None)
     monkeypatch.setattr(cc, "absorb_all", lambda a: seen.append(a) or cc.AbsorbReport())
     monkeypatch.setattr(
@@ -547,6 +557,7 @@ def test_a_pass_under_the_postgres_authority_lands_the_originals_after_its_copy(
     request = ia.Request(clickhouse="http://source:8123", live=True, dry_run=False)
     lines: list[str] = []
     landing.run(request, {}, {}, lines.append, lambda: False)
+    assert checked_orgs == ([] if postgres else [["globex"]])
     # The SLI roll-up first, in a pass while the source serves too.
     sli, a = seen
     assert sli == ("sli", ("team_telemetry", "loom_telemetry"))

@@ -120,6 +120,8 @@ BASELINE = {
     "server/core/schema/migrate.py": 6,
     "server/core/schema/table_rebuild.py": 3,
     "server/embedding/_cache.py": 1,
+    # RouteFailure.why in a job lane's ProviderUnavailableError, as embedding_route_verify's.
+    "server/embedding/routed.py": 1,
     "server/erasure/api/erasure.py": 1,
     "server/erasure/app/backends.py": 1,
     "server/erasure/app/handlers.py": 1,
@@ -132,6 +134,14 @@ BASELINE = {
     "server/identity/app/collections.py": 1,
     # consent.WrongAccount: its one Loom-written sentence, naming no account.
     "server/identity/app/delegation.py": 1,
+    # A busy RouteFailure.why in the save's 503, as embedding_route_verify's, and the
+    # ValueError of settings.content_model: it quotes the deployment's content model
+    # setting and the served model's label, never a base URL or a secret. An org admin may
+    # see a model name, which `model` already shows.
+    "server/identity/app/embedding_endpoint.py": 2,
+    # RouteFailure.why: Loom-written (a status, a kind, the org admin's own host), never
+    # the endpoint's text.
+    "server/identity/app/embedding_route_verify.py": 1,
     "server/identity/app/history_policy.py": 1,
     "server/identity/app/history_policy_ops.py": 2,
     # absorb_source.BadAddress: Loom-written, it names the address shape it expects and
@@ -548,7 +558,8 @@ except Exception:
 # A possessive ending directly after a quoted value: `{name!r}'s`, `{quoted_name(x)}'s`,
 # `{quoted_scope(org, ns)}'s`, `{entry.quoted()}'s` or `'{name}''s` in a string, the ending
 # written `'s` or `\'s`. A call is read as a quoted value where `quoted` follows no
-# lowercase letter in its name: `_unquoted(name)` gives a bare value.
+# lowercase letter in its name, which holds after an underscore, where no word boundary
+# lies: `_quoted(key)` gives a quoted value, `_unquoted(name)` a bare one.
 _POSSESSIVE_AFTER_VALUE = re.compile(
     r"(?:!r\}|(?<![a-z])quoted\w*\([^{}]*\)\}|'\{[^{}]*\}')\\?'s\b"
 )

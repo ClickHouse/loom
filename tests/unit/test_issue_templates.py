@@ -40,6 +40,51 @@ def test_report_prefills_an_existing_field() -> None:
     assert "environment" in ids
 
 
+# The four forms that ask how someone found the project. The other forms stay
+# about the problem itself. A redaction checkbox, where the form has one, stays
+# last so it covers the new text.
+DISCOVERY_FORMS = {
+    "10_question.yaml",
+    "20_feature-request.yaml",
+    "30_bug-report.yaml",
+    "70_installation-issue.yaml",
+}
+HOW_FOUND_OPTIONS = [
+    "Search engine",
+    "An AI assistant or coding agent suggested it",
+    "A list or directory (awesome list, MCP registry, plugin marketplace)",
+    "ClickHouse docs, blog or website",
+    "A colleague or my team",
+    "A post, talk or video",
+    "Other",
+]
+
+
+@pytest.mark.parametrize("path", _forms(), ids=lambda p: p.name)
+def test_discovery_fields(path: Path) -> None:
+    form = yaml.safe_load(path.read_text())
+    fields = [f for f in form["body"] if f.get("id") in {"how-found", "where-exactly"}]
+    if path.name not in DISCOVERY_FORMS:
+        assert fields == []
+        return
+    assert [f["id"] for f in fields] == ["how-found", "where-exactly"]
+    how_found, where = fields
+    assert how_found["type"] == "dropdown"
+    assert how_found["attributes"]["label"] == "How did you find ClickHouse Loom?"
+    assert how_found["attributes"]["options"] == HOW_FOUND_OPTIONS
+    assert len(set(HOW_FOUND_OPTIONS)) == len(HOW_FOUND_OPTIONS)
+    assert "default" not in how_found["attributes"]
+    assert how_found["validations"] == {"required": False}
+    assert where["type"] == "input"
+    assert where["attributes"]["label"] == "Where exactly?"
+    assert where["validations"] == {"required": False}
+    tail = [f.get("id") for f in form["body"][-3:]]
+    if form["body"][-1].get("id") == "redacted":
+        assert tail == ["how-found", "where-exactly", "redacted"]
+    else:
+        assert tail[-2:] == ["how-found", "where-exactly"]
+
+
 def test_blank_issues_off_and_security_linked() -> None:
     config = yaml.safe_load((FORMS / "config.yml").read_text())
     assert config["blank_issues_enabled"] is False

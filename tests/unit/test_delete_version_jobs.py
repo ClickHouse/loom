@@ -5,7 +5,8 @@ inserts (`server/memory/store/pg_delete_checks.py`): no statement names
 loom.delete_version_checks, a finished check deletes its ready jobs by its dedup key, a
 retry finds an open job, and the worker claims each job and runs it under the job's lease,
 failing a run that outlasted it. ClickHouse-only records each check in
-loom.delete_version_checks before its tombstone and reads the owed ones from there. The
+loom.delete_version_checks inside its tombstone's write fence, after the removal's record
+and before the tombstone, and reads the owed ones from there. The
 statements run against Postgres in tests/integration/test_delete_version_jobs_pg.py.
 
 Either record holds the caller's choice, `refuse_value`: false for a withdrawal
@@ -27,7 +28,7 @@ import pytest
 
 import server.memory.store as memory_repo
 from server.core import ch as ch_core
-from server.core import governance_journal, jobs, pg, rmt_carry
+from server.core import governance_journal, jobs, naming, pg, rmt_carry
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_crud import MemoryDeleteVersionInput, MemoryDeleteVersionOutput
@@ -124,10 +125,14 @@ def ch(monkeypatch: pytest.MonkeyPatch) -> RecordingCH:
 
 @pytest.fixture
 def tombstones(monkeypatch: pytest.MonkeyPatch) -> list[list[jobs.Spec]]:
-    """The jobs each tombstone's commit carries; the head read finds `_head()`."""
+    """The jobs each tombstone's commit carries; the head read finds `_head()`. On
+    ClickHouse the write fence's checks pass and it runs the step it is given before the
+    tombstone (`before_write`: the removal's record, then the check's row)."""
     caused: list[list[jobs.Spec]] = []
 
     async def insert(rows: Any, read: Any, **kw: Any) -> int:
+        if (admitted := kw.get("before_write")) is not None:
+            await admitted()
         caused.append(list(kw.get("caused", ())))
         return 0
 
@@ -136,6 +141,8 @@ def tombstones(monkeypatch: pytest.MonkeyPatch) -> list[list[jobs.Spec]]:
 
     monkeypatch.setattr(memory_repo, "insert_versions_over_heads", insert)
     monkeypatch.setattr(memory_repo, "get_by_key", head)
+    # A recovery's head read (`handlers._strong_head`).
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
     return caused
 
 
@@ -182,12 +189,21 @@ async def test_the_tombstones_commit_carries_the_check_and_clickhouse_takes_no_r
 async def test_clickhouse_only_records_the_check_before_the_tombstone(
     monkeypatch: pytest.MonkeyPatch, ch: RecordingCH, tombstones: list[list[jobs.Spec]]
 ) -> None:
+    """Fails when the check's `done = 0` row goes before the write fence's checks passed,
+    where a refused tombstone would leave it owed, or after the tombstone, where a failure
+    between them would leave nothing to finish the delete."""
     insert = memory_repo.insert_versions_over_heads
     at_tombstone: list[list[int]] = []
 
     async def after_the_record(rows: Any, read: Any, **kw: Any) -> int:
-        at_tombstone.append([r["done"] for r in ch.inserted(delete_checks.TABLE)])
-        return await insert(rows, read, **kw)
+        assert ch.inserted(delete_checks.TABLE) == []  # none before the fence's checks
+        step = kw["before_write"]
+
+        async def admitted() -> None:
+            await step()
+            at_tombstone.append([r["done"] for r in ch.inserted(delete_checks.TABLE)])
+
+        return await insert(rows, read, **{**kw, "before_write": admitted})
 
     async def finish(existing: Any, check: dict[str, Any], **_: Any) -> Any:
         await handlers._close_check(check)
@@ -301,9 +317,12 @@ async def test_a_refused_tombstone_owes_its_job_to_the_replacement_tombstone(
 async def test_a_retry_runs_the_check_of_an_open_job(
     monkeypatch: pytest.MonkeyPatch, ch: RecordingCH, found: bool, withdraw: bool
 ) -> None:
-    """The lookup binds the name of the call's own choice. Fails when a retry looks its
-    check up under a name that holds no choice: it would run, or answer for, the open
-    check of the other choice's removal of the version."""
+    """The lookup binds the name of the call's own choice, under the namespace and under
+    its derived shadow whatever the first finds, and runs the namespace's check. Fails
+    when a retry looks its check up under a name that holds no choice: it would run, or
+    answer for, the open check of the other choice's removal of the version. Fails too
+    when a check found under the namespace skips the shadow's lookup: the statements sent
+    would tell where a check the caller may not be served is filed."""
     own = _check(refuse_value=not withdraw)
     looked: list[tuple[Any, ...]] = []
     ran: list[dict[str, Any]] = []
@@ -313,8 +332,9 @@ async def test_a_retry_runs_the_check_of_an_open_job(
 
     async def fetchrow(sql: str, *args: Any) -> Any:
         looked.append((sql, *args))
-        spec = pg_delete_checks.job(own)
-        return {"namespace": "ns", "payload": spec.payload} if found else None
+        # With `found`, each name holds an open job of the version: the namespace's runs.
+        spec = pg_delete_checks.job({**own, "namespace": args[-1]})
+        return {"namespace": args[-1], "payload": spec.payload} if found else None
 
     async def rerun(check: dict[str, Any], **kw: Any) -> Any:
         ran.append(check)
@@ -324,10 +344,14 @@ async def test_a_retry_runs_the_check_of_an_open_job(
     monkeypatch.setattr(pg, "fetchrow", fetchrow)
     monkeypatch.setattr(handlers, "rerun_delete_check", rerun)
     out = await handlers._delete_version_locked(_delete(withdraw_version=withdraw), _identity())
-    ((sql, *args),) = looked
-    assert args == ["org", pg_delete_checks.dedup_key(own), "ns"]
-    assert args[1] != pg_delete_checks.dedup_key(_check(refuse_value=withdraw))
-    assert "state IN ('ready', 'running')" in sql and "ORDER BY created_at, id LIMIT 1" in sql
+    names = ["ns", naming.shadow_of("ns")]
+    assert [args for _sql, *args in looked] == [
+        ["org", pg_delete_checks.dedup_key({**own, "namespace": name}), name] for name in names
+    ]
+    other = _check(refuse_value=withdraw)
+    for sql, *args in looked:
+        assert args[1] != pg_delete_checks.dedup_key({**other, "namespace": args[2]})
+        assert "state IN ('ready', 'running')" in sql and "ORDER BY created_at, id LIMIT 1" in sql
     if found:
         assert out == STANDS and ran == [{**own, "done": 0}]
     else:
@@ -870,6 +894,7 @@ async def test_an_owed_check_writes_inside_its_deletes_journal_path(
 
     monkeypatch.setattr(memory_repo, "fetch_version_rows", versions)
     monkeypatch.setattr(memory_repo, "get_by_key", head)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
     monkeypatch.setattr(memory_repo, "insert_versions_over_heads", tombstoned)
     monkeypatch.setattr(memory_repo, "record_delete_check", recorded)
     monkeypatch.setattr(handlers, "_after_checked", above)

@@ -94,9 +94,13 @@ A skill package is text a reviewer can read: a `SKILL.md` and files beside it. T
 
 A team runs the [self-hosted server](../use-cases/self-hosted-clickhouse.md) on ClickHouse.
 
-For one person on one machine, [ClickHouse Loom Lite](../use-cases/loom-lite.md) is the local memory server, with no Docker and no separate database. The package is not on PyPI yet. A final release publishes it to PyPI and npm once the Pillow release Lite pins is on PyPI, and a release candidate does not. Until then, run the [full server](../getting-started/quickstart.md).
+For one person on one machine, [ClickHouse Loom Lite](../use-cases/loom-lite.md) is the local memory server, with no Docker and no separate database. The package is not on PyPI yet. A final release publishes it to PyPI and npm after the install checks pass. Until then, run the [full server](../getting-started/quickstart.md).
 
 ## FAQ
+
+### How do I check that CLAUDE.md or AGENTS.md still names real files?
+
+Paste the public repository into the [instruction file check](https://loom.clickhouse.com/agents-md-check). It lists paths that no longer exist, a CLAUDE.md past 200 lines, and lines repeated across instruction files. ClickHouse Loom checks the same paths on an indexed repository, and a lesson that names code is flagged when that code changes ([memory linked to code](../use-cases/memory-linked-to-code.md)).
 
 ### How do I roll back a skill an AI agent learned?
 

@@ -1722,6 +1722,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A namespace's label settings are served either way; this picks which namespaces
         # of its default label are named and which only counted.
         ("server/identity/app/label_settings.py", "settings_out_of", never),
+        # A consent to the org's embedding route is its namespace's own admin's to give: a
+        # role that cannot be read refuses the write with a 503 (BACKEND_UNAVAILABLE), which
+        # the request's row already counts as the server's.
+        ("server/identity/app/embedding_route_opt_in.py", "admit", never),
         # A listing the caller did not scope.
         ("server/tasks/app/inboxes.py", "handle_inbox_list", never),
         # A repository group is listed either way; this picks whether its maintainer
@@ -1797,6 +1801,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # address is shown. An unread grant keeps a frontmatter link's stored edge or warns,
         # and a write field's check answers a retryable 503 (`verified`).
         ("server/knowledge/app/link_targets.py", "_reach", never),
+        # A row a links read found (`readable_rows`) whose check could not be verified is
+        # dropped as one the caller cannot read, as `_reach` drops it: a row the caller may
+        # not read marks nothing of the request.
+        ("server/knowledge/app/link_targets.py", "_held_check", never),
         # A worker registration the op's gate admitted the caller to read: list and
         # inspect show it either way; this picks whether its binding is shown.
         ("server/knowledge/app/sources.py", "_role", never),
@@ -1858,7 +1866,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # which counts as the server's, and writes nothing.
         ("server/memory/app/snapshot_rows.py", "_by_version", never),
         # A source is listed either way; this picks whether its pending changes and
-        # exclusion rules are shown, which only an admin of the namespace sees.
+        # exclusion rules are shown, which only an admin of the namespace sees; a card
+        # write is stored either way, and this picks the view of its answer and of the
+        # refusal of its mail fields.
         ("server/knowledge/app/source_controls.py", "is_admin", never),
         # A document is listed and restored either way; this picks which of the decisions
         # mined from it, in namespaces Loom finds on its own, are counted.

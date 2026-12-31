@@ -39,7 +39,7 @@ from server.auth.jwt import TokenError, mint_token, verify_token
 from server.auth.passwords import hash_password_off_loop
 from server.core import ch_names, org_admins
 from server.core.ch import get_client
-from server.core.errors import NotFoundError, OrgExistsError
+from server.core.errors import AuthInsufficientError, NotFoundError, OrgExistsError
 from server.core.principals import USER, end_user_revocation_subject
 from server.identity.api.models_org import (
     OrgCreateInput,
@@ -454,8 +454,13 @@ async def test_once_an_absorb_claims_an_org_holding_its_start_row_nothing_here_c
             await org_claims.reissue_random(org, "operator:test")
         with acting_as(ADMIN), pytest.raises(NotFoundError):
             await handlers.handle_update(OrgUpdateInput(name=org, version=1, display_name="X"))
-        with acting_as(ADMIN), pytest.raises(NotFoundError):
-            await org_admin_changes.handle_add(OrgAdminChangeInput(org=org, subject="ann"))
+        # Only an org admin reaches the directory lookup.
+        add = OrgAdminChangeInput(org=org, subject="ann")
+        with acting_as(ADMIN), pytest.raises(AuthInsufficientError):
+            await org_admin_changes.handle_add(add)
+        owner = principal(Role.ORG_ADMIN, org=org, namespaces=())
+        with acting_as(owner), pytest.raises(NotFoundError):
+            await org_admin_changes.handle_add(add)
         assert await local_orgs.configure({org}) == []
         lines: list[str] = []
         await ia.give_rows_back(lines.append)

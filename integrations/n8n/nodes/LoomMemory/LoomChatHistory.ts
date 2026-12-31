@@ -7,6 +7,7 @@ import {
   mapChatMessagesToStoredMessages,
   mapStoredMessagesToChatMessages,
 } from "@langchain/core/messages";
+import type { INode } from "n8n-workflow";
 import { historySession, mirrored, type Protection, remember } from "../client";
 
 type Row = { memory_key: string; value?: unknown; value_truncated?: boolean };
@@ -25,6 +26,8 @@ export type PerItem = boolean | "own";
  * turns the setting reads back.
  */
 export interface HistoryReads {
+  node: INode;
+  itemIndex: number;
   /** Sends the reads, each marked as one the client makes on its own (`X-Loom-Read: automatic`). */
   reader: Agent;
   perItem: PerItem;
@@ -171,6 +174,7 @@ export class LoomChatHistory extends BaseListChatMessageHistory {
         memory_type: "episodic",
       },
       this.scope,
+      this.reads,
     );
     const kept = keptWarning(answer, this.agent.namespace, this.reads.perItem);
     if (kept) this.reads.warn(kept, "saveContext");

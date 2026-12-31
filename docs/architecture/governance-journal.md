@@ -21,9 +21,14 @@ A removal runs inside `governance_journal.removal(path, ...)`:
 
 1. Its record goes to the outbox first. When the write fails, the removal is refused
    with `BACKEND_UNAVAILABLE` and `reason: "governance_outbox_unavailable"`, which is
-   retryable, and nothing is removed. A `memory.delete` that finds only versions its
-   caller is not served removes nothing and answers as for a missing key instead, so
-   the error does not say such a version exists ([labels](labels.md#one-current-version-per-key)).
+   retryable, and nothing is removed. A memory removal of several versions writes one
+   record per version, each with its tombstone (item 3), so when a later version's record
+   fails the versions before it are gone. A `memory.delete` answers as for a missing key
+   instead when it finds only versions its caller is not served, so the error does not
+   say such a version exists, and answers a plain `BACKEND_UNAVAILABLE` when its served
+   version went before the record of another version it is served failed, or before
+   that version's tombstone was refused
+   ([labels](labels.md#one-current-version-per-key)).
 2. Its ClickHouse writes then run inside `ch.quorum_writes()` ([quorum
    writes](#quorum-writes)).
 3. A removal whose store writes its record with its first write waits for that write
@@ -36,26 +41,42 @@ A removal runs inside `governance_journal.removal(path, ...)`:
    removal and its record commit together. Under the ClickHouse authority the document
    removals (`knowledge.delete`, `knowledge.bulk_delete` and the source side of
    `knowledge.move`) have the document store write the record once its legal hold check
-   passed, right before its first write (`documents.insert_many`), so the record still
-   comes before anything is removed. The memory removals write theirs before the block
-   there, so it stays when the write fence refuses their tombstone over a head that moved
-   since its read. A block that writes before the head's commit or the store's write, or
-   makes none, writes the record on its own first (`record_pending`): a `knowledge.delete`
-   of a source with no live document, and a `knowledge.bulk_delete` that retires chunks of
-   already-deleted or orphaned sources before its tombstones, or names no live document.
-   When the block ends with no such write, or raises, the record is written on the way
-   out: a commit may have landed although its caller saw an error, and replaying a
-   restrictive record only restricts. A block that knows it removed nothing drops the
-   record instead (`removed_nothing`): a `knowledge.delete`, a `knowledge.bulk_delete` or
-   the source side of a `knowledge.move` whose tombstone the document store refused before
-   writing anything, because a legal hold was placed since the call's check or the holds
-   could not be read, or under the Postgres authority because the head moved or an erasure
-   removed the document; under the Postgres authority, a `memory.demote` that found no
-   live head and a `memory.delete_version` whose tombstone was refused and whose
-   reconciliation of the key, inside the same removal, found it moved on or erased. A
-   tombstone that reconciliation writes commits the record. Postgres keeps a row per
-   record id, so a record written twice is stored once. A failed write on the way out
-   never hides the block's own error.
+   passed, right before its first write (`documents.insert_many`), and the memory removals
+   (`memory.delete`, the versions it removes that its caller is not served, a version that
+   reads for nobody, and `memory.delete_version`) have the write fence write it once the
+   tombstone's head compare and refusal checks passed, right before the tombstone
+   (`handlers._write_tombstone_row`), so the record still comes before anything is
+   removed. The check a `memory.delete_version` owes goes right after the record, in the
+   head's transaction or inside the fence, so no check is owed without its record
+   ([lifecycle](memory-architecture.md#lifecycle)). A block that writes before the head's
+   commit or the store's write, or makes none, writes the record on its own first
+   (`record_pending`): a `knowledge.delete` of a source with no live document, and a
+   `knowledge.bulk_delete` that retires chunks of already-deleted or orphaned sources
+   before its tombstones, or names no live document. When the block ends with no such
+   write, or raises, the record is written on the way out: a commit may have landed
+   although its caller saw an error, and replaying a restrictive record only restricts. A
+   block that knows it removed nothing drops the record instead (`removed_nothing`): a
+   `knowledge.delete`, a `knowledge.bulk_delete` or the source side of a `knowledge.move`
+   whose tombstone the document store refused before writing anything, because a legal
+   hold was placed since the call's check or the holds could not be read, or under the
+   Postgres authority because the head moved or an erasure removed the document; and under
+   the Postgres authority a `memory.demote` that found no live head. A record written
+   before the refusal stays: a `knowledge.bulk_delete` that retired chunks first keeps it.
+   Postgres keeps a row per record id, so a record written twice is stored once. A failed
+   write on the way out never hides the block's own error.
+
+   A memory removal's record goes with its tombstone, so one whose tombstone raised drops
+   it (`handlers._no_record_unless_sent`): a tombstone refused over a head that moved
+   since its read, a protection placed since the call's check or a lease not taken, or
+   cancelled, removed nothing, and one that failed later holds its record already. A
+   `memory.delete_version` whose tombstone was refused over a moved head reconciles the
+   key inside the same removal: a tombstone the reconciliation writes carries the record
+   and the check after it, and the record is dropped when the reconciliation finds the
+   key moved on or erased, or fails or is cancelled before its tombstone. A memory removal of several versions (the
+   versions a `memory.delete` caller is not served, or the version under the other name)
+   records each version with its own tombstone, so no record names a version that
+   stayed, and when a version's record cannot be written, it and the versions after it
+   stay while those before it are gone.
 
 A handler that reads before it writes enters its removal once the read found something to
 remove and its preconditions held, so a refused removal writes no record:
@@ -64,21 +85,30 @@ document rules or under a legal hold; `knowledge.bulk_delete` refused by the rul
 hold; `namespace.delete` of a held namespace, whose hold check and record both run under
 the lock a hold's placement takes; a branch of `code.repo.remove` or
 `code.repo.remove_all` that cannot be retired, is under a legal hold or is too close to
-the call's write deadline, since each branch records its own removal under the same
-locks once those checks pass; a ClickHouse `memory.demote` of a key with no live shared
-row and a ClickHouse blacklist sweep that matched nothing. A connected account's stop
-records once the stop is allowed, before its fence moves and before its row and its
-sources stop. A directory's delete of an owner records the removal of the owner's source
-worker accounts, enrollment challenges, reader links and worker source rows
-(`source_worker.owner_delete`) once the owner is found revoked, before a worker is asked
-to delete a token and before a row goes: the record is filed on the org and names the
-owner and the revocation's cutoff, which are what the deletes take. `loom reconcile`
-records it again for each owner whose rows it deletes after a Postgres restore, since the
-outbox was restored with those rows. A removal whose read runs inside its own write
-records even when it finds nothing: a working-memory block delete, a blacklist sweep's
-Postgres pages and the delete of a revoked owner's source worker rows, which records for
-an owner that holds none. An allowed `knowledge.bulk_delete` records every source it
-names, found or not. Replaying such a record removes nothing.
+the call's write deadline, since each branch records its own removal under the same locks
+once those checks pass; and a ClickHouse `memory.demote` of a key with no live shared row.
+A connected account's stop records once the stop is allowed, before its fence moves and
+before its row and its sources stop. A directory's delete of an owner records the removal
+of the owner's source worker accounts, enrollment challenges, reader links and worker
+source rows (`source_worker.owner_delete`) once the owner is found revoked, before a
+worker is asked to delete a token and before a row goes: the record is filed on the org
+and names the owner and the revocation's cutoff, which are what the deletes take.
+`loom reconcile` records it again for each owner whose rows it deletes after a Postgres
+restore, since the outbox was restored with those rows. A removal whose read runs inside
+its own write records even when it finds nothing: a working-memory block delete and the
+delete of a revoked owner's source worker rows, which records for an owner that holds
+none. An allowed `knowledge.bulk_delete` records every source it names, found or not.
+Replaying such a record removes nothing. A blacklist sweep records whatever it matched, on
+either authority: it also removes matches its caller cannot read, and a record written
+only when it matched would say whether there were any. `loom reconcile` has no replay of a
+sweep: its record does not say which matches the call left live (rows past its 5,000-row
+page, contended rows, protected rows), so a replay would remove more than the call did. It
+lists each sweep record from the replay start, one that matched nothing included, for
+re-issue, exit 3, but after a ClickHouse restore under the Postgres authority, where the
+republication carries it ([replay after a restore](#replay-after-a-restore)). A sweep
+issued again matches the store that holds the live memory, the authority's heads under the
+Postgres authority, so after a Postgres restore it removes the heads the restore brought
+back, which ClickHouse still holds deleted.
 
 The identity columns of a record name the scope the removal was asked for. A
 `memory.clear` stores `*` on each open axis, in its body and its identity columns alike:
@@ -201,7 +231,7 @@ check a `memory.delete_version` owes after its tombstone runs inside
 `journalled_by("memory.delete_version")` when a retry or the `delete_version_check` worker
 runs it, outside the delete's own removal: the tombstone it writes again, the copy it
 writes back above the tombstone, what it retires and its done row are then quorum writes
-on the path of the record the delete's first call wrote.
+on the path of the record the delete's first call wrote before the check.
 `tests/unit/test_governance_removal_paths.py` finds
 each function that deletes from a content table: through its own statements, the string
 constants it names (its module's or imported ones, f-strings and tuples of table names

@@ -273,7 +273,17 @@ def no_claims(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(source_claims, "holding_sources", never)
 
 
-def test_delete_and_bulk_delete_refuse_first(held: HoldsWorld, no_claims: None) -> None:
+BULK_DELETES = pytest.mark.parametrize(
+    "bulk_delete",
+    [writes.handle_knowledge_bulk_delete, writes.handle_knowledge_bulk_delete_op],
+    ids=["in-process", "op"],
+)
+
+
+@BULK_DELETES
+def test_delete_and_bulk_delete_refuse_first(
+    held: HoldsWorld, no_claims: None, bulk_delete: Any
+) -> None:
     with pytest.raises(LegalHoldError):
         asyncio.run(
             writes.handle_knowledge_delete(
@@ -282,7 +292,7 @@ def test_delete_and_bulk_delete_refuse_first(held: HoldsWorld, no_claims: None) 
         )
     with pytest.raises(LegalHoldError) as e:
         asyncio.run(
-            writes.handle_knowledge_bulk_delete(
+            bulk_delete(
                 KnowledgeBulkDeleteInput(
                     org=ORG, namespace=NS, source_uris=["docs://free", "docs://a/2", "docs://a/2"]
                 )
@@ -320,16 +330,15 @@ def test_a_document_held_by_its_second_source_tag_is_refused(
     assert e.value.status_code == 423 and e.value.extra["hold_ids"] == ["H-9"]
 
 
-def test_a_bulk_delete_names_every_held_address(world: HoldsWorld, no_claims: None) -> None:
+@BULK_DELETES
+def test_a_bulk_delete_names_every_held_address(
+    world: HoldsWorld, no_claims: None, bulk_delete: Any
+) -> None:
     uris = [f"docs://n/{i:03}" for i in range(500)]
     held_uris = uris[::13][:37]
     world.seed(3, *(("document", u) for u in held_uris))
     with pytest.raises(LegalHoldError) as e:
-        asyncio.run(
-            writes.handle_knowledge_bulk_delete(
-                KnowledgeBulkDeleteInput(org=ORG, namespace=NS, source_uris=uris)
-            )
-        )
+        asyncio.run(bulk_delete(KnowledgeBulkDeleteInput(org=ORG, namespace=NS, source_uris=uris)))
     assert e.value.extra["held"] == held_uris and e.value.extra["held_count"] == 37
     assert e.value.message == (
         "37 of these 500 documents are on legal hold (H-3), so nothing was deleted."
@@ -912,9 +921,9 @@ def test_a_hold_placed_before_the_claim_refuses_under_it(
     assert written.document_inserts == inserts and len(written.claims.takes) == takes + 1
 
 
-# A write that keeps every source tag of docs://a/1 (or docs://a/2).
+# A write that keeps every source tag of docs://a/1 (or docs://a/2) and reads no hold:
+# a batch in an org that holds no labelled row, and a metadata edit.
 KEEPS = {
-    "add": lambda: _add("docs://a/1", ["source:a"]),
     "bulk_add": lambda: _bulk_add(_entry("docs://a/1", ["source:a", "team"])),
     "update_metadata": lambda: _metadata("docs://a/2", title="New"),
 }
@@ -928,6 +937,25 @@ def test_a_write_that_keeps_its_source_tags_reads_no_hold(
     inserts = written.document_inserts
     asyncio.run(KEEPS[write]())
     assert written.document_inserts == inserts + 1
+
+
+def test_an_add_reads_the_holds_whatever_the_address_holds(
+    held: HoldsWorld, written: _Deletes
+) -> None:
+    """`knowledge.add` decides over the head under its caller's label scope, so it reads
+    the target's holds before its claim whatever the address holds (`writes._target_holds`)
+    and again under the claim (`writes._holds_under_claim`), as `knowledge.upsert` does
+    over the wire: a head the caller is not served is checked against them, and its
+    removal decides from them, so a read sent only over such a head would tell the caller
+    it is there. Holds that cannot be read refuse an add that keeps its source tags too,
+    before its embedding and its claim, and nothing is stored."""
+    held.unreadable = True
+    before = _done(written)
+    with pytest.raises(HoldsUnreadableError) as e:
+        asyncio.run(_add("docs://a/1", ["source:a"]))
+    assert e.value.message == unreadable_message("retag")
+    assert _done(written) == before
+    assert written.documents["docs://a/1"].tags == ["source:a"]
 
 
 # ---- a move ----

@@ -37,9 +37,9 @@ every live process reads mail sources: until then the call answers 503 `OVERLOAD
 
 The preview, `knowledge.source.worker_assign_preview`, answers each mailbox's verdict and
 writes nothing. The assignment and the update answer `mailboxes` with each mailbox's
-verdict decided at the call; only a pass's last commit stores one. `knowledge.source.list`
-and `knowledge.source.inspect` show the mailboxes to a namespace admin, decided on the
-evidence the server holds.
+verdict decided at the call; only a pass's last commit stores one. An update narrowed to
+an audience leaves `mailboxes` out. `knowledge.source.list` and `knowledge.source.inspect`
+show the mailboxes to a namespace admin, decided on the evidence the server holds.
 
 ## The rules
 
@@ -83,10 +83,12 @@ Each mailbox is decided by the first rule that holds:
 A pending mailbox is stored, and every claim names it withheld until its evidence admits
 it. A refused one stops the call: the answer is 422 `VALIDATION_FAILED` with the first
 refused mailbox's `reason`, and `mailboxes` names each refused mailbox's address, rule and
-text, never whose address matched. At a pass a mailbox refused since its registration is
-named withheld: the worker sends none of its threads, a put of one is refused, and the
-threads already kept stay as they are until an admin removes them. The card shows the
-mailbox with its rule's line.
+text, never whose address matched. An update narrowed to an audience names the refused
+mailboxes among those its call sent, with the `reason` of the first of them; when it sent
+none of them the answer's `reason` is `mailboxes`, and it names no mailbox. At a pass a
+mailbox refused since its registration is named withheld: the worker sends none of its
+threads, a put of one is refused, and the threads already kept stay as they are until an
+admin removes them. The card shows the mailbox with its rule's line.
 
 ## Evidence from the worker
 

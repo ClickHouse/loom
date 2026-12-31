@@ -12,13 +12,12 @@ from typing import Any
 
 import pytest
 
-from server.core.errors import HoldsUnreadableError, LegalHoldError
+from server.core.errors import ErasureUnfinished, HoldsUnreadableError, LegalHoldError
 from server.core.store import governance_outbox
-from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput
 from server.knowledge.app import move, writes
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.legal_holds import HeldSet
-from server.knowledge.store import chunks, documents
+from server.knowledge.store import chunks, documents, erasure_hold
 from server.knowledge.store import legal_holds as holds_store
 from server.knowledge.store.documents import DocumentRow
 from server.settings import settings
@@ -103,10 +102,8 @@ async def _bulk_delete(monkeypatch: pytest.MonkeyPatch) -> None:
         return {URI: 1}
 
     monkeypatch.setattr(chunks, "count_active_by_uri", counts)
-    doc = _doc()
-    body = KnowledgeBulkDeleteInput(org=ORG, namespace=NS, source_uris=[URI])
     async with writes._removal("knowledge.bulk_delete", ORG, NS, [URI]):
-        await writes._bulk_delete_judged(body, [URI], [doc], [doc])
+        await writes._delete_stored(ORG, NS, [URI], [_doc()])
 
 
 async def _move_source(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -135,6 +132,49 @@ async def test_a_tombstone_the_store_refuses_leaves_no_record(
     assert log == []
 
 
+class _ErasureSince:
+    """The ClickHouse ledger, where an unfinished erasure of the namespace is recorded once
+    the document store has begun the tombstone's checks (`open`): after any read of the
+    caller's, so only the store's own read finds it."""
+
+    def __init__(self) -> None:
+        self.open = False
+        self.reads = 0
+
+    async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+        self.reads += 1
+        return [{"scope_type": "namespace", "scope_value": NS}] if self.open else []
+
+
+# The ledger reads of each path: a delete's and a bulk delete's before the removal begins,
+# then the store's; the move's source delete reads it in the store alone.
+LEDGER_READS = {"knowledge.delete": 2, "knowledge.bulk_delete": 2, "knowledge.move.source": 1}
+
+
+@pytest.mark.erasure_hold
+@pytest.mark.parametrize("path", list(PATHS))
+async def test_a_tombstone_an_erasure_recorded_since_holds_back_leaves_no_record(
+    log: list[tuple[str, Any]], monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """Fails when the document store writes a removal's record before its read of the
+    erasure ledger: an erasure recorded after the caller's read refuses the tombstone, the
+    document stays for the erasure to take, and the record would list a removal the call
+    did not make. Fails too when a path reads the ledger other than `LEDGER_READS` times."""
+    ledger = _ErasureSince()
+    refuse_held = documents._refuse_held
+
+    async def checks(rows: Any) -> None:
+        ledger.open = True
+        await refuse_held(rows)
+
+    monkeypatch.setattr(erasure_hold, "_default_client", lambda: ledger)
+    monkeypatch.setattr(documents, "_refuse_held", checks)
+    _holds(monkeypatch, "")
+    with pytest.raises(ErasureUnfinished):
+        await PATHS[path](monkeypatch)
+    assert log == [] and ledger.reads == LEDGER_READS[path]
+
+
 @pytest.mark.parametrize("path", list(PATHS))
 async def test_the_record_lands_right_before_the_first_write(
     log: list[tuple[str, Any]], monkeypatch: pytest.MonkeyPatch, path: str
@@ -150,3 +190,28 @@ async def test_the_record_lands_right_before_the_first_write(
     assert record["kind"] == path and record["namespace"] == NS
     assert json.loads(record["body"])["addresses"] == [address_sha256(URI)]
     assert log[1][1] == [URI]
+
+
+async def test_a_record_written_before_a_refused_tombstone_stays(
+    log: list[tuple[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a `knowledge.bulk_delete` that retired an orphaned source's chunks before
+    its tombstones loses its record once the store refuses the tombstones: the chunks are
+    gone, and only the record lets a restore take them out again."""
+    _holds(monkeypatch, "held since")
+    orphan = "doc://orphan.md"
+
+    async def counts(*a: Any, **kw: Any) -> dict[str, int]:
+        return {URI: 1, orphan: 1}
+
+    async def retire_orphans(org: str, namespace: str, uris: list[str], now: Any) -> Any:
+        log.append(("retire", list(uris)))
+        return {u: 1 for u in uris}
+
+    monkeypatch.setattr(chunks, "count_active_by_uri", counts)
+    monkeypatch.setattr(writes, "_retire_orphans", retire_orphans)
+    with pytest.raises(LegalHoldError):
+        async with writes._removal("knowledge.bulk_delete", ORG, NS, [URI, orphan]):
+            await writes._delete_stored(ORG, NS, [URI, orphan], [_doc()])
+    assert [kind for kind, _ in log] == ["record", "retire"]
+    assert log[1][1] == [orphan]

@@ -6648,6 +6648,40 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::OrgModelCallsOutput>, crate::CallFailure> {
         self.call("org.model_calls", &request, options)
     }
+    /// Call `org.set_embedding_endpoint`.
+    pub fn org_set_embedding_endpoint(
+        &self,
+        request: crate::OrgSetEmbeddingEndpointInput,
+    ) -> Result<crate::OrgEmbeddingEndpointOutput, crate::Error> {
+        self.org_set_embedding_endpoint_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.set_embedding_endpoint` with per-request options and metadata.
+    pub fn org_set_embedding_endpoint_with_options(
+        &self,
+        request: crate::OrgSetEmbeddingEndpointInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgEmbeddingEndpointOutput>, crate::CallFailure> {
+        self.call("org.set_embedding_endpoint", &request, options)
+    }
+    /// Call `org.embedding_endpoint`.
+    pub fn org_embedding_endpoint(
+        &self,
+        request: crate::OrgEmbeddingEndpointInput,
+    ) -> Result<crate::OrgEmbeddingEndpointOutput, crate::Error> {
+        self.org_embedding_endpoint_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.embedding_endpoint` with per-request options and metadata.
+    pub fn org_embedding_endpoint_with_options(
+        &self,
+        request: crate::OrgEmbeddingEndpointInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgEmbeddingEndpointOutput>, crate::CallFailure> {
+        self.call("org.embedding_endpoint", &request, options)
+    }
     /// Call `org.set_public_grants`.
     pub fn org_set_public_grants(
         &self,
@@ -7174,6 +7208,23 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::AliasConfirmOutput>, crate::CallFailure> {
         self.call("person.alias_confirm", &request, options)
+    }
+    /// Call `person.remove`.
+    pub fn person_remove(
+        &self,
+        request: crate::PersonRemoveInput,
+    ) -> Result<crate::PersonRemoveOutput, crate::Error> {
+        self.person_remove_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `person.remove` with per-request options and metadata.
+    pub fn person_remove_with_options(
+        &self,
+        request: crate::PersonRemoveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::PersonRemoveOutput>, crate::CallFailure> {
+        self.call("person.remove", &request, options)
     }
     /// Call `delegation.consent_link`.
     pub fn delegation_consent_link(

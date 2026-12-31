@@ -363,8 +363,9 @@ async def _set_record_from_messages(
     [private] = await private_echo.repeated(input.org, input.namespace, [text])
     bulk_out: MemoryBulkSetOutput | None = None
     apart: frozenset[str] = frozenset()
+    unpublished: pg_lease.PublicationPending | None = None
     if kept and not private:
-        bulk_out, apart = await write_extracted(bulk_input, attributed=attributed)
+        bulk_out, apart, unpublished = await write_extracted(bulk_input, attributed=attributed)
     results = bulk_out.written if bulk_out is not None else []
     # A refused record (a value its writer deleted, a blacklisted value, a pinned or
     # locked key, a label refused) gets no evidence, typed record or count: the message did
@@ -373,9 +374,10 @@ async def _set_record_from_messages(
     apart_links = _apart_links(written, apart, input.user_id)
     evidence_ids = await evidence.ids(fact_stored_apart=bool(apart_links))
     own_keys = [r.memory_key for r in written if r.memory_key not in apart]
+    read, by_id = _links_to_make(written, own_keys, published=unpublished is None)
     try:
         belief_source_links = await _link_written_memories_to_evidence(
-            input, own_keys, evidence_ids, apart_links=apart_links
+            input, read, evidence_ids, known_links=by_id, apart_links=apart_links
         )
     except Exception as e:  # noqa: BLE001 — a projection; the write stands
         log.warning("memory_belief_sources link failed (non-fatal): %s", e)
@@ -383,10 +385,9 @@ async def _set_record_from_messages(
             input,
             projection="memory_belief_sources",
             error=e,
-            # The retry links these keys' rows under the call's identity. Its session is
-            # named: a session id may hold the `:` that separates the source name.
+            # The retry links these keys' rows under the call's identity.
             memory_keys=own_keys,
-            payload={"evidence_ids": evidence_ids, "session_id": input.session_id},
+            payload=_link_retry(input, evidence_ids, by_id),
         )
     # The typed record follows the row: none for an unchanged entry (version 0), and none
     # for a row stored apart, which `memory_records`, keyed by namespace alone, would serve
@@ -421,7 +422,7 @@ async def _set_record_from_messages(
                 },
             )
     _account_build(llm.tokens_in, llm.tokens_out, len(written), len(msgs))
-    return MemorySetFromMessagesOutput(
+    out = MemorySetFromMessagesOutput(
         written=[r.model_copy() for r in written],
         refused=[*forgotten, *refused_facts(results)],
         applied=bulk_out.applied if bulk_out is not None else None,
@@ -439,6 +440,7 @@ async def _set_record_from_messages(
         degraded=_degradations.current(),
         under_operator_policy=bool(operator_policy),
     )
+    return pg_lease.answered(out, unpublished)
 
 
 async def _record_unextracted(
@@ -545,30 +547,37 @@ async def _project_extraction(
     waiting = set(state.proposed)
     served_memory_keys = [] if state.propose else [k for k in parents if k not in waiting]
 
+    read, by_id = _links_to_make(written, own_keys, published=state.unpublished is None)
+
     async def _project_evidence_links() -> int:
         try:
             with traced("extract.evidence_link", written=len(written)):
                 return int(
                     await _link_written_memories_to_evidence(
                         input,
-                        own_keys,
+                        read,
                         evidence_ids,
                         evidence_ids_by_memory_key=evidence_ids_by_memory_key,
                         evidence_refs_by_memory_key=evidence_refs_by_memory_key,
                         evidence_scope_by_memory_key=evidence_scope_by_memory_key,
-                        known_links=[(k, mid) for k, mid, _ in state.adopted_links],
+                        known_links=[*by_id, *((k, mid) for k, mid, _ in state.adopted_links)],
                         apart_links=apart_links,
                     )
                     or 0
                 )
         except Exception as e:  # noqa: BLE001 — a projection; the write stands
             log.warning("memory_belief_sources link failed (non-fatal): %s", e)
+            payload = _link_retry(input, evidence_ids, by_id)
+            if state.adopted_links:
+                # An adopted row keeps its own session, which the retry's read of `own_keys`
+                # does not reach: it is linked again by the key and id named here.
+                payload["adopted"] = [[k, mid] for k, mid, _ in state.adopted_links]
             await record_input_projection_failure(
                 input,
                 projection="memory_belief_sources",
                 error=e,
                 memory_keys=own_keys,  # linked again under the call's identity alone
-                payload={"evidence_ids": evidence_ids, "session_id": input.session_id},
+                payload=payload,
             )
             return 0
 
@@ -714,6 +723,21 @@ async def handle_memory_set_from_messages(
         if await private_notes.beside(_OP, reach, None) is None:
             out.dropped_private = 0
     return out
+
+
+async def replay_extraction(
+    input: MemorySetFromMessagesInput, **options: Any
+) -> MemorySetFromMessagesOutput:
+    """`handle_memory_set_from_messages` for a replay, which no client waits for: rows
+    committed but not yet published are written, with all that follows them, so its answer
+    stands. Run again, the replay would ask the model again and store what it worded anew
+    beside the first. A refusal that does not know what was stored is raised."""
+    try:
+        return await handle_memory_set_from_messages(input, **options)
+    except pg_lease.PublicationPending as e:
+        if isinstance(e.answer, MemorySetFromMessagesOutput):
+            return e.answer
+        raise
 
 
 async def _without_removed_turns(
@@ -909,9 +933,7 @@ async def _set_from_messages(
     try:
         with traced("extract.pipeline", steps=len(steps)):
             state = await run_pipeline(steps, state)
-    except BaseException as e:
-        if not isinstance(e, ExtractionError):
-            raise
+    except ExtractionError as e:
         raise HTTPException(
             status_code=502,
             detail={"code": "EXTRACTION_FAILED", "message": str(e)},
@@ -935,7 +957,7 @@ async def _set_from_messages(
     _ing_clock.finish()
 
     _account_build(state.tokens_in, state.tokens_out, len(state.written), len(msgs))
-    return MemorySetFromMessagesOutput(
+    out = MemorySetFromMessagesOutput(
         written=written,
         refused=[_RefusedFact.model_validate(r) for r in state.refused],
         applied=state.applied,
@@ -969,6 +991,7 @@ async def _set_from_messages(
         under_operator_policy=bool(operator_policy),
         **_extract_cache_fields(state),
     )
+    return pg_lease.answered(out, state.unpublished)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1163,6 +1186,28 @@ def _apart_links(
     ]
 
 
+def _links_to_make(
+    written: Iterable[_BulkSetResult], keys: list[str], *, published: bool
+) -> tuple[list[str], list[tuple[str, str]]]:
+    """Of `keys`, those whose memory id the evidence link reads in ClickHouse, and the
+    `(memory_key, memory_id)` of those it links as they are: the rows of a batch not yet
+    published, which that read would not find."""
+    if published:
+        return keys, []
+    stored = {r.memory_key: r.memory_id for r in written if r.version > 0 and r.memory_id}
+    return [k for k in keys if k not in stored], [(k, stored[k]) for k in keys if k in stored]
+
+
+def _link_retry(
+    input: Any, evidence_ids: list[str], by_id: list[tuple[str, str]]
+) -> dict[str, Any]:
+    """The payload of a failed evidence link: its evidence, the call's session, named since a
+    session id may hold the `:` that separates the source name, and, for rows not yet
+    published, their ids, which the retry waits for."""
+    waiting = {"memory_ids": [mid for _, mid in by_id]} if by_id else {}
+    return {"evidence_ids": evidence_ids, "session_id": input.session_id, **waiting}
+
+
 def _kept_user(withheld: Withheld | None) -> str:
     """The user a result row's answer keeps it for (`withheld.kept_in`); '' for none."""
     return withheld.kept_in.user_id if withheld is not None and withheld.kept_in else ""
@@ -1203,6 +1248,7 @@ from server.memory.app.session_summary import _write_session_summary  # noqa: E4
 __all__ = [
     "handle_memory_bulk_set",
     "handle_memory_set_from_messages",
+    "replay_extraction",
     "_best_support_span",
     "_evidence_ids_by_memory_key",
     "_evidence_refs_by_memory_key",

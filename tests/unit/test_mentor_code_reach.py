@@ -826,13 +826,16 @@ def test_the_agents_read_runs_outside_the_callers_context(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Every token of the agent is told from the agent's read: its statements carry
-    their own tag, the org's quota key and no caller's statement timeout. The token's part
-    runs on past the caller that started it, so its statements carry their own tag; they
-    keep that caller's quota key and statement timeout."""
+    their own tag, the org's quota key and tenant key, and no caller's statement timeout.
+    The token's part runs on past the caller that started it, so its statements carry
+    their own tag; they keep that caller's quota key, tenant key and statement timeout.
+    Fails when the agent's read counts under the `-` tenant key: the reads of every org
+    would then share the slots the tenant reserve leaves one key."""
     from server.core import ch as ch_mod
+    from server.core import tenant_pool
 
     ch = world.store(_CALLS)
-    seen: list[tuple[str, str, float]] = []
+    seen: list[tuple[str, str, str, float]] = []
     for name in ("query_all", "query_one"):
         sent = getattr(ch, name)
 
@@ -841,6 +844,7 @@ def test_the_agents_read_runs_outside_the_callers_context(
                 (
                     ch_mod.current_query_tag(),
                     ch_mod.quota_key_var.get(),
+                    tenant_pool.current_key(),
                     ch_mod.statement_timeout_var.get(),
                 )
             )
@@ -851,14 +855,15 @@ def test_the_agents_read_runs_outside_the_callers_context(
     async def pack() -> str:
         ch_mod.set_quota_key(f"{ORG}:{SUBJECT_A}")
         ch_mod.set_query_tag("context.pack req-1")
+        tenant_pool.set_key(ORG)  # as a request's tenant slot sets it
         with ch_mod.statement_timeout(0.5):
             await m.mentor_profile(ORG, NS, AGENT, auth=TOKEN_A)
         return ch_mod.current_query_tag()
 
     assert asyncio.run(pack()) == "context.pack req-1"
     assert ch.statements() == [*_AGENT_READ, *_TOKEN_ENTRY]
-    assert set(seen[:-2]) == {("insights.mentor_read", f"{ORG}:", 0.0)}
-    assert set(seen[-2:]) == {("insights.mentor_profile", f"{ORG}:{SUBJECT_A}", 0.5)}
+    assert set(seen[:-2]) == {("insights.mentor_read", f"{ORG}:", ORG, 0.0)}
+    assert set(seen[-2:]) == {("insights.mentor_profile", f"{ORG}:{SUBJECT_A}", ORG, 0.5)}
 
 
 def test_the_tokens_part_runs_as_background_work(

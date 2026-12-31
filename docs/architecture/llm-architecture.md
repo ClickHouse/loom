@@ -234,13 +234,16 @@ an inference whose callers have all been gone for one search bound
 (`LOOM_MEMORY_SEARCH_EMBED_BOUND_S`) when its turn comes does not run (`_on_query_lane`
 in `server/embedding/local.py`).
 
-`loom code backfill --embed` is the one caller that does not batch. Each of its
-processes embeds one text per inference, each inference on one thread, as many side by
-side as its share of the CPUs, and every file in flight feeds them
+A full `loom code backfill --embed` writes the structural index first. The command
+reports that lexical search can serve it, then fills the embeddings in its own process.
+That fill, and `loom code backfill --phase embed`, embed one text per inference for a
+local model, each inference on one thread, as many side by side as the process's share
+of the CPUs
 ([code index operations](../operations/code-index-operations.md#first-index)). A model
 with a token budget declines those streams and keeps one inference at a time, on the
-process's share of the CPUs, and a backfill that names no worker count starts no worker
-for it. A server process keeps one session with up to one thread per CPU in its share.
+process's share of the CPUs. A repair that embeds such a model inline and names no
+worker count starts no worker for it. A server process keeps one session with up to
+one thread per CPU in its share.
 On arm64 macOS, `local:bge-small` (also `local`) uses at most four threads per session.
 Larger thread pools can slow down both short queries and document batches.
 
@@ -910,13 +913,19 @@ delete it by key. A `memory.ask` publishes one list of keys when its window is s
 lists it: the keys of each row of the window and of each ranked row the window leaves out.
 An ask starts with an empty list, and a model call of the ask that prints memory rows while
 the list is empty runs outside the cache. A hit is listed under its own key and under the
-keys of the memories it quotes, as its leg read them: a chunk's parent memory
+keys of the memories it quotes or names, as its leg read them: a chunk's parent memory
 (`parent_memory_key`), the memories a session digest compressed, the memory a current-state
-observation repeats and the memories whose derived facts a derived aggregate lists
-(`derived_from`). A derived aggregate is a count, a sum or a date span over derived facts,
-and lists the object, amount and date of up to eight of them; a sum also prints the unit of
-the first fact that carries one, and names that fact's memory. The count, the total and a
-span's two dates are computed over every matching fact and add no key. The parent of a
+observation repeats, the memories whose derived facts a derived aggregate lists and the
+memories the note on code that moved, changed or went names (`derived_from`). A derived
+aggregate is a count, a sum or a date span over derived facts, and lists the object, amount
+and date of up to eight of them; a sum also prints the unit of the first fact that carries
+one, and names that fact's memory. The count, the total and a span's two dates are computed
+over every matching fact and add no key. The note on code that moved, changed or went
+(`code:staleness`,
+[memories linked to code](../concepts/memory.md#memories-linked-to-code)) is written from
+the code links of the memories among the first eight rows of the pool, before the window is
+cut. It prints up to eight lines, each naming a memory by its key, and carries the keys of
+those lines, so the row lists them whichever rows the window then keeps. The parent of a
 chunk of a long value is the memory it was cut from. The parent of a session passage is the
 first memory its extraction served; the other memories that extraction served are linked in
 `loom.memory_chunk_sources`, from which the chunk search reads no memory key, and no delete
@@ -950,11 +959,28 @@ of its window, the row otherwise leaving with its TTL. A typed record written fo
 is keyed by that memory. A precedent, an answer stored to serve a later ask
 ([stored answers](../features/memory/search-and-ask.md#memoryask),
 `loom.memory_ask_precedents`), lists each hit of its window under the hit's own key alone,
-since the read that serves a precedent compares that list with the fresh window. So an
+since the read that serves a precedent compares those rows with the fresh window. So an
 answer is stored as no precedent when its window holds an entity summary, or a hit that
-quotes a memory under another key (a chunk with a parent memory, a digest of memories it
-names, an observation, a derived aggregate) while no hit of the window has that memory's
-key.
+quotes or names a memory under another key (a chunk with a parent memory, a digest of
+memories it names, an observation, a derived aggregate, the note on code that moved,
+changed or went) while no hit of the window has that memory's key. A precedent also lists
+each ranked row its window leaves out, which its synthesis prompt stands for with the one
+line: under the row's key and the keys of the memories it quotes, as a cached response of
+the ask lists it, with the namespace the row is stored in (`window_namespaces`) and `named`
+where a row of the window holds its content hash (`window_sha256`). The read that serves a
+precedent compares the rows that hold a hash and no other, so those rows change neither
+which ask a precedent answers nor when it is served. A `user_id` erasure and
+`memory.redact` delete the precedent by one of their keys, and a `namespace` erasure by a
+namespace one of them is stored in.
+
+A response cached outside a settled window lists no key (`window_keys` is empty): a call of
+`memory.ask` that prints no memory row and is sent before its window is settled (the
+question's decomposition), the calls of an extraction, of its user corrections and of its
+fact verifier, and the calls `code.ask` makes before its synthesis. Such a row names no
+user and no memory. A `user_id` erasure deletes every one of the org, in
+`llm_response_cache.delete` after the rows it deletes by key and again inside
+`memory.retire`; a `namespace` erasure deletes a row by the namespace it was asked in,
+whatever it lists; a delete by one memory's key (`memory.redact`) finds none.
 
 | User         | Switch                                                                                                    |
 | ------------ | --------------------------------------------------------------------------------------------------------- |

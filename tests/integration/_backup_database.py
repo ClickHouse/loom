@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 
 from server.core import ch as ch_core
-from server.core import pg_mirrors
+from server.core import pg_mirrors, rmt_carry
 from server.settings import settings
 from tests.integration._resources import ch_client_from_env
 
@@ -132,6 +132,9 @@ async def own_database(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[OwnData
     names = (f"loom_it_backup_{suffix}", f"loom_it_backupt_{suffix}")
     created = _create(names)
     connected: list[ch_core.CHClient] = []
+    # A watcher from an earlier test can write carry_acks between the restore's
+    # TRUNCATE and RESTORE when the logical database names change.
+    rmt_carry.reset_for_tests()
     try:
         for setting, value in {
             "ch_database": names[0],
@@ -152,6 +155,7 @@ async def own_database(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[OwnData
         connected.append(own.ch)
         yield own
     finally:
+        rmt_carry.reset_for_tests()
         for ch in connected:
             await ch.disconnect()
         _drop(created)

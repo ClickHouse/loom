@@ -16,6 +16,7 @@ from typing import Any, TypedDict, cast
 from server.core import ch_params, ch_writes, label_scope
 from server.core.datetimes import naive_utc_now_ms
 from server.core.key_range import after_key_params, after_key_sql, key_range_where
+from server.core.naming import shadow_name_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain import document_links as rules
 from server.knowledge.domain.decision_links import DECISIONS_MAX
@@ -185,6 +186,7 @@ async def naming(
     limit: int | None,
     per_target: int | None = None,
     include_ended: bool = False,
+    declared_under: Sequence[label_scope.LabelScope] | None = None,
     ch: _CHClient | None = None,
 ) -> list[LinkRow]:
     """S2: the live edges of `kind` whose newest version names one of `targets` (or every
@@ -194,13 +196,28 @@ async def naming(
     bound the read): keys from those point ranges, decided on this table's newest
     versions, the exact address matched (a key collision names nothing). With
     `per_target`, at most that many of each target's, the first by declaring address, so
-    one target cannot take another's share of `limit`."""
+    one target cannot take another's share of `limit`. With `declared_under`, only the
+    edges whose declaring document, read at the addresses of those ranges and judged on
+    its newest version, one of those scopes admits: an edge they leave out takes no place
+    of `limit`."""
     wanted = [(t, (t[0], rules.target_key(org, *t))) for t in sorted(set(targets))]
     live = "" if include_ended else " AND tombstoned_at IS NULL"
+    ranges = _ranges(live)
     each, bound = "", {}
     if per_target is not None:
         each = " ORDER BY namespace, source_uri LIMIT {each:UInt32} BY target_namespace, target_uri"
         bound = {"each": per_target}
+    declared = ""
+    if declared_under is not None:
+        admitted = " OR ".join(
+            label_scope.namespaces_sql(scope, bound, prefix=f"dc{i}")
+            for i, scope in enumerate(declared_under)
+        )
+        declared = f"""AND (namespace, source_uri) IN (
+                  SELECT namespace, source_uri FROM loom.documents FINAL
+                  WHERE org = {{org:String}}
+                    AND (namespace, source_uri) IN (SELECT namespace, source_uri {ranges})
+                    AND ({admitted or "0"}))"""
     cap = "" if limit is None else "LIMIT {limit:UInt32}"
     out: list[LinkRow] = []
     for part in ch_params.chunks_multi(wanted, widths=_naming_widths):
@@ -210,11 +227,9 @@ async def naming(
             SELECT * FROM {TABLE} FINAL
             WHERE org = {{org:String}} AND kind = {{kind:String}}
               AND (org, namespace, source_uri, kind, edge_id) IN (
-                  SELECT org, namespace, source_uri, kind, edge_id FROM {TARGETS_TABLE}
-                  WHERE org = {{org:String}}
-                    AND (target_namespace, target_key) IN {{keys:Array(Tuple(String, UInt64))}}
-                    AND kind = {{kind:String}}{live})
+                  SELECT org, namespace, source_uri, kind, edge_id {ranges})
               AND (target_namespace, target_uri) IN {{targets:Array(Tuple(String, String))}}{live}
+              {declared}
               {each}
             {cap}
             """,
@@ -239,34 +254,82 @@ def _naming_widths(pair: tuple[tuple[str, str], tuple[str, int]]) -> tuple[int, 
     return ch_params.rendered_width(key), ch_params.rendered_width(target)
 
 
-async def replaced(
-    org: str, docs: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
-) -> set[tuple[str, str]]:
-    """S2 for replaces: those of `docs` a live replaces edge names."""
-    edges = await naming(org, docs, kind="replaces", limit=NAMING_MAX, ch=ch)
-    return {(e["target_namespace"], e["target_uri"]) for e in edges}
+def _ranges(live: str) -> str:
+    """S2's point ranges: the reverse table's rows of the statement's `kind` at the keys
+    of `keys`, those of live edges unless `live` is empty."""
+    return f"""FROM {TARGETS_TABLE}
+                  WHERE org = {{org:String}}
+                    AND (target_namespace, target_key) IN {{keys:Array(Tuple(String, UInt64))}}
+                    AND kind = {{kind:String}}{live}"""
 
 
-_REPLACED_TARGETS_SQL = f"""
+async def declaring_namespaces(
+    org: str, targets: Sequence[tuple[str, str]], *, kind: Kind, ch: _CHClient | None = None
+) -> set[str]:
+    """S2's point ranges: the namespaces of the documents that declare a live edge of
+    `kind` naming one of `targets`, read from the reverse table's rows alone, so they may
+    hold one whose edge has since ended or names another target with the same key. Each
+    statement, one per chunk of `targets`, keeps the first `NAMING_MAX` by name: a
+    namespace past them is not returned, so a caller that judges the declaring documents
+    by the namespaces returned (`link_targets.replacing`) counts that namespace's as
+    hidden, with no mark on its answer."""
+    keys = sorted({(t[0], rules.target_key(org, *t)) for t in targets})
+    out: set[str] = set()
+    for part in ch_params.chunks(keys):
+        rows = await (ch or _default_client()).query_all(
+            f"""
+            SELECT DISTINCT namespace {_ranges(" AND tombstoned_at IS NULL")}
+            ORDER BY namespace
+            LIMIT {{limit:UInt32}}
+            """,
+            {"org": org, "kind": kind, "keys": part, "limit": NAMING_MAX},
+        )
+        out |= {r["namespace"] for r in rows}
+    return out
+
+
+# S5's edges: the live replaces edges naming a document of the names a list reads, from
+# the reverse table's (org, target_namespace) range.
+_REPLACED_RANGE = f"""
+    FROM {TARGETS_TABLE}
+    WHERE org = {{replaced_org:String}} AND target_namespace IN {{replaced_ns:Array(String)}}
+      AND kind = 'replaces' AND tombstoned_at IS NULL"""
+# A declaring document outside the names a list's scope judges that no label hides from a
+# reader of its namespace: a plain document that carries no removal entry. A shadow's
+# document, or one that carries a removal, the list's scope cannot judge.
+_PLAIN_ELSEWHERE = (
+    "(NOT has({replaced_targets:Array(String)}, namespace)"
+    f" AND NOT {shadow_name_sql()} AND empty(reach_removed))"
+)
+
+
+def replaced_targets_sql(params: dict[str, Any], org: str, scope: label_scope.LabelScope) -> str:
+    """S5: ' AND …' keeping the documents of `org` under the names `scope` reads (its
+    targets and their readable shadows, `label_scope.read_names`) that no live replaces
+    edge names by the name they are stored under, as `naming` matches a replacer. Only an
+    edge whose declaring document no label hides from the caller counts: one `scope`'s
+    condition admits, or one of another namespace that `_PLAIN_ELSEWHERE` keeps, which
+    counts whatever the caller's grant there, as a get names such a replacer
+    `readable: false`. Keys come from the reverse table's (org, target_namespace) range,
+    decided on this table's newest versions; the declaring documents are read at the
+    addresses of that range. The replacer's liveness is not joined (a live edge implies a
+    live replacer). It binds the org and names it reads, so it needs no parameter of the
+    statement it is nested in."""
+    params["replaced_org"], params["replaced_ns"] = org, label_scope.read_names(scope)
+    params["replaced_targets"] = list(scope.targets or ())
+    admitted = label_scope.namespaces_sql(scope, params, prefix="rp")
+    return f"""
     AND (namespace, source_uri) NOT IN (
         SELECT target_namespace, target_uri FROM {TABLE} FINAL
         WHERE org = {{replaced_org:String}} AND kind = 'replaces'
           AND target_namespace IN {{replaced_ns:Array(String)}} AND tombstoned_at IS NULL
           AND (org, namespace, source_uri, kind, edge_id) IN (
-              SELECT org, namespace, source_uri, kind, edge_id FROM {TARGETS_TABLE}
+              SELECT org, namespace, source_uri, kind, edge_id {_REPLACED_RANGE})
+          AND (namespace, source_uri) IN (
+              SELECT namespace, source_uri FROM loom.documents FINAL
               WHERE org = {{replaced_org:String}}
-                AND target_namespace IN {{replaced_ns:Array(String)}}
-                AND kind = 'replaces' AND tombstoned_at IS NULL))"""
-
-
-def replaced_targets_sql(params: dict[str, Any], org: str, namespaces: Sequence[str]) -> str:
-    """S5: ' AND …' keeping the documents of `org`'s `namespaces` that no live replaces
-    edge names. Keys come from the reverse table's (org, target_namespace) range, decided
-    on this table's newest versions; the replacer's liveness is not joined (a live edge
-    implies a live replacer). It binds the org and namespaces it reads, so it needs no
-    parameter of the statement it is nested in."""
-    params["replaced_org"], params["replaced_ns"] = org, list(namespaces)
-    return _REPLACED_TARGETS_SQL
+                AND (namespace, source_uri) IN (SELECT namespace, source_uri {_REPLACED_RANGE})
+                AND ({admitted} OR {_PLAIN_ELSEWHERE})))"""
 
 
 def resting_term(org: str, namespace: str, key: str) -> Callable[[dict[str, Any]], str]:

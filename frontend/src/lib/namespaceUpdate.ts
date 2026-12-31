@@ -11,6 +11,7 @@ import { RANK, allows } from "./canCall";
 import {
   adminEverywhere,
   adminOn,
+  checkingRoles,
   claimIn,
   hasAdminClaim,
   hasOrgAdminClaim,
@@ -66,6 +67,7 @@ export const withdrawWords = ({ held, claimed = false, kind }: { held: boolean; 
  *  or the token's roles are unread (`mine` null, `tokenRolesUnread`), shown, and the server
  *  decides. */
 export function canSeeReads(whoami: WhoAmI | null, mine: MyNamespaceEntry[] | null): boolean {
+  if (whoami?.ns_roles === checkingRoles) return false;
   if (hasOrgAdminClaim(whoami) || adminEverywhere(whoami)) return true;
   if (!whoami) return false;
   if (mine === null || tokenRolesUnread(whoami, mine)) return true;
@@ -185,9 +187,10 @@ export function canChangeOrgAdmins(whoami: WhoAmI | null, org: string): boolean 
   return !!whoami?.authenticated && whoami.org === org && hasOrgAdminClaim(whoami);
 }
 
-/** Whether `whoami` is an org admin's own token of `org`, which org.owner.set and
- *  grants.create of a platform grant require (`authz.org_reach`). It reads the minted
- *  `roles`; a scoped or delegated token never passes. */
+/** Whether `whoami` is an org admin's own token of `org`, which org.owner.set,
+ *  org.platform_grants, grants.create of a platform grant and an org admin's org.delete
+ *  require (`authz.org_reach`). It reads the minted `roles`; a scoped or delegated token
+ *  never passes. */
 export function holdsOrgAdmin(whoami: WhoAmI | null, org: string): boolean {
   if (!whoami?.authenticated || whoami.org !== org || whoami.delegated || whoami.ns_roles) return false;
   return (whoami.roles ?? []).some((r) => r.toLowerCase() === "org_admin");
@@ -233,9 +236,9 @@ export const AUTO_REGISTER_TAG = "auto-registered";
 /** Whether the caller administers the namespace of `row`, as the ops behind its settings
  *  ask (`namespace.register`'s update path, `namespace.delete`). A restricted row goes by
  *  its own gate (`restrictedMisses`). A repository (a row of kind `code`) goes by the
- *  repository's own role (`roleOnRepository`): an org or platform admin's own reach covers
- *  none, neither op administers access, and a role not known there is not admin. Any other
- *  row goes by `isNamespaceAdmin`. */
+ *  repository's own role (`roleOnRepository`): an org admin's own reach covers none,
+ *  neither op administers access, and a role not known there is not admin. Any other row
+ *  goes by `isNamespaceAdmin`. */
 export function administersNamespace(
   whoami: WhoAmI | null,
   mine: MyNamespaceEntry[] | null,

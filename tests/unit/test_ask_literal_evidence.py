@@ -137,6 +137,8 @@ def test_literal_complete_reads_each_literal_and_fails_open(monkeypatch) -> None
     class _SI:
         org = "o"
         namespace = "n"
+        session_id = None
+        session_ids: tuple[str, ...] = ()
 
     calls: list[str] = []
 
@@ -206,12 +208,21 @@ def _said(
     )
 
 
-async def _read(monkeypatch: pytest.MonkeyPatch, *turns: str, user: str | None = None) -> list[str]:
+async def _read(
+    monkeypatch: pytest.MonkeyPatch,
+    *turns: str,
+    user: str | None = None,
+    session: str | None = None,
+    sessions: tuple[str, ...] = (),
+) -> list[str]:
     """The text of each turn literal completion adds for the count question, asked for
-    `user`, over a `loom.memory_evidence` that holds `turns`."""
+    `user` and bounded to `session` and to `sessions`, over a `loom.memory_evidence` that
+    holds `turns`."""
     ch = LocalCH(ddl("memory_evidence"), *turns)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
-    asked = NS(org=ORG, namespace=TEAM, user_id=user)
+    asked = NS(
+        org=ORG, namespace=TEAM, user_id=user, session_id=session, session_ids=list(sessions)
+    )
     hits = await le.literal_complete(asked, QUESTION, [], max_hits=40, held_out=True)
     return [h.content_excerpt.split("] ", 1)[1] for h in hits]
 
@@ -300,6 +311,8 @@ async def test_the_literal_read_is_limited_to_turns_inside_the_callers_reach(
                 _said(1, THEIRS, writer="process:sa:other", session="s2"),
                 _said(2, MINE, writer=me),
             ),
+            session_id=None,
+            session_ids=[],
         )
     assert [r["content"] for r in rows] == [MINE]
 
@@ -342,9 +355,70 @@ async def test_literal_completion_reads_no_turn_when_the_reach_cannot_be_read(
     monkeypatch.setattr(conversation_repo, "session_reach_rows", unread)
     monkeypatch.setattr(le, "fetch_turns_with_literal", never)
     with degradations.unit():
-        asked = NS(org=ORG, namespace=TEAM)
+        asked = NS(org=ORG, namespace=TEAM, session_id=None, session_ids=[])
         assert await le.literal_complete(asked, QUESTION, [], max_hits=5, held_out=True) == []
         assert degradations.current() == [
             "memory.ask: literal_turns_dropped"
             " (BACKEND_UNAVAILABLE: the namespace directory could not be read)"
         ]
+
+
+# ---- the session an ask is bounded to ----------------------------------------
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("bound", "read"),
+    [
+        ({}, [MINE, THEIRS, UNWRITTEN]),
+        ({"session": "s1"}, [MINE]),
+        ({"sessions": ("s1", "s3")}, [MINE, UNWRITTEN]),
+        ({"session": "s2", "sessions": ("s1", "s2")}, [THEIRS]),
+        ({"session": "s9"}, []),
+    ],
+    ids=["unbounded", "session", "session_set", "both", "another_session"],
+)
+async def test_literal_completion_reads_the_turns_of_the_sessions_the_ask_is_bounded_to(
+    monkeypatch: pytest.MonkeyPatch, bound: dict[str, Any], read: list[str]
+) -> None:
+    """The literal statement run on the table, in a namespace where every reader reads
+    every session: an ask bounded to a session, to a set of sessions or to both adds and
+    counts the turns of those sessions alone, and one bounded to neither every session's.
+    Fails when a turn of another session is a hit or a statement of the count."""
+    with reader_of(monkeypatch, ORG, TEAM, recording=True) as me:
+        got = await _read(
+            monkeypatch,
+            _said(1, MINE, writer=me),
+            _said(2, THEIRS, writer="process:sa:other", session="s2"),
+            _said(3, UNWRITTEN, writer="", session="s3"),
+            **bound,
+        )
+    assert got == read
+    assert le.LAST_LITERAL_STATEMENTS.get() == len(read)
+
+
+async def test_literal_completion_reads_no_turn_for_an_input_that_holds_no_session_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The session and the session set are read off the search input itself: an input
+    that holds neither field reads no turn, and the answer names the drop, where reading
+    every session's turns would be the other choice."""
+
+    async def never(**_: Any) -> list[dict[str, Any]]:
+        raise AssertionError("no turn is read without the session fields")
+
+    monkeypatch.setattr(le, "fetch_turns_with_literal", never)
+    monkeypatch.setattr(le, "session_reach", every_session)
+    with degradations.unit():
+        bare = NS(org=ORG, namespace=TEAM, user_id="u1")
+        assert await le.literal_complete(bare, QUESTION, [], max_hits=5, held_out=True) == []
+        assert degradations.current() == ["memory.ask: literal_turns_dropped (AttributeError)"]
+
+
+async def test_the_literal_read_refuses_a_call_that_names_no_session_bound() -> None:
+    """The session bounds are required keywords: a caller that names neither fails at the
+    call instead of reading every session's turns."""
+    with pytest.raises(TypeError, match="session_id"):
+        await le.fetch_turns_with_literal(
+            org=ORG, namespace=TEAM, literal="Chicago", limit=1, held_out=True, reach=None
+        )

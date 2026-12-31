@@ -39,7 +39,7 @@ from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.store import curator as store
 from server.memory.store import learnings
 from server.observability import capture_consent, degradations
-from server.observability.budget import budget_snapshot, namespace_over_cap
+from server.observability.budget import budget_snapshot, operation_over_share
 from server.settings import settings
 from server.workers.registry import enabled_worker_names
 
@@ -110,13 +110,13 @@ async def model_on(org: str, namespace: str) -> bool:
 
 async def under_cap(org: str, namespace: str) -> bool:
     """The curator's own spend in the namespace is under its share of the daily cost
-    cap, and the whole cap is unspent; a spend that cannot be read counts as spent."""
-    return not await namespace_over_cap(
+    cap, and the whole cap is unspent. Let the caller report an unreadable spend."""
+    return not await operation_over_share(
         org,
         namespace,
         operation=OPERATION,
         share=float(settings.curator_cap_share),
-        fail_open=False,
+        serve="uncached",
     )
 
 

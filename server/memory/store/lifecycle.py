@@ -17,7 +17,7 @@ import asyncio
 import functools
 import logging
 import math
-from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Coroutine, Mapping, Sequence
 from concurrent.futures import Executor
 from contextlib import suppress
 from contextvars import copy_context
@@ -361,14 +361,16 @@ async def write_versions_by_ids(
             if on_unconfirmed is not None
             else [r for r in rows if heads.get(_key_in_org(r), -1) <= int(r["version"])]
         )
+    revived = {str(s.memory_id) for s in sources if s.status != "active"}
     await _mirror_statuses(
-        rows, ch=ch, judged=judged, strict=strict, sequential=strong, carry=carry
+        rows, revived, ch=ch, judged=judged, strict=strict, sequential=strong, carry=carry
     )
     return len(confirmed)
 
 
 async def _mirror_statuses(
     rows: list[dict[str, Any]],
+    revived: Collection[str],
     *,
     ch: Any,
     judged: bool,
@@ -378,11 +380,15 @@ async def _mirror_statuses(
 ) -> None:
     """A status change on loom.memory mirrored onto the row memory.search reads: the pool
     filters and penalises on memory_embeddings.status, so without it search would keep
-    admitting superseded and unpenalised conflicted rows. With `carry`, every row is
-    mirrored with those columns too, since a search reads them from the vector row."""
-    mirrored = (
-        rows if carry else [r for r in rows if r.get("status") and r.get("status") != "active"]
-    )
+    admitting superseded and unpenalised conflicted rows, and keep leaving out a row made
+    active again (`revived`: the ids whose replaced version was not). With `carry`, every row
+    is mirrored with those columns too, since a search reads them from the vector row."""
+    mirrored = [
+        r
+        for r in rows
+        if carry
+        or (r.get("status") and (r["status"] != "active" or str(r.get("memory_id")) in revived))
+    ]
     if mirrored:
         await mirror_status_to_embeddings(
             mirrored, ch=ch, judged=judged, strict=strict, sequential=sequential, carry=carry
@@ -578,6 +584,8 @@ async def _insert_clickhouse_copies(
     refuse_values: bool,
     guard_heads: Mapping[IdentityKey, MemoryRow | None] | None,
     reinstates: bool,
+    before_write: Callable[[], Awaitable[None]] | None,
+    refuse_deleted_copies: bool = False,
 ) -> int:
     inserted = not rows
     count = 0
@@ -597,15 +605,17 @@ async def _insert_clickhouse_copies(
         if rows:
             heads = {identity_key(r): h for r, h in zip(rows, read, strict=True)}
             check_all = exact or bool(guard_heads)
+            copied = not check_all or refuse_deleted_copies
             await insert_memory_versions(
                 rows,
                 ch=ch,
                 expected_heads=heads if check_all else None,
-                read_heads=None if check_all else heads,
-                copies=not check_all,
+                read_heads=heads if copied else None,
+                copies=copied,
                 guard_heads=guard_heads,
                 on_inserted=mark_inserted,
                 refuse_values=refuse_values,
+                before_write=before_write,
             )
     finally:
         try:
@@ -638,6 +648,8 @@ async def insert_versions_over_heads(
     guard_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
     caused: Sequence[jobs.Spec] = (),
     reinstates: bool = False,
+    before_write: Callable[[], Awaitable[None]] | None = None,
+    refuse_deleted_copies: bool = False,
 ) -> int:
     """Write `rows`, each a copy of the authority's head beside it in `read`, drawn above
     it (`rows.version_over`) or, to yield to a write since, before the read: a copy below
@@ -668,9 +680,14 @@ async def insert_versions_over_heads(
     fencing the exact heads. `on_commit` is called once
     the rows are in, before holder cleanup or publication can fail. A commit whose
     publication is pending is done. `caused`, under Postgres: jobs enqueued in the rows'
-    commit, so both land or neither does. `reinstates`: the rows bring back older versions
-    whole (`namespace.rollback`), so a hypothesis row among them holds the status tags of
-    its old version even over a live head.
+    commit, so both land or neither does. `before_write`, on ClickHouse: awaited inside the
+    fences once their checks passed, before anything is sent (`write_fence.checked_write`).
+    `reinstates`: the rows bring back older versions whole (`namespace.rollback`), so a
+    hypothesis row among them holds the status tags of its old version even over a live
+    head. `refuse_deleted_copies`, on ClickHouse with `exact`: a live copy of a head deleted
+    since it was read is `SourceDeletedError` before the moved-head check, as the Postgres
+    commit refuses it first, so a caller that writes the batch again on it
+    (`protection_gate.rejudged`) answers alike on both.
 
     Once the rows are in, the writes that change a hypothesis's evidence are heard
     (`kind_changes`, `hear_kind_changes`), on both authorities also when a follow-up then
@@ -693,40 +710,24 @@ async def insert_versions_over_heads(
             refuse_values=refuse_values,
             guard_heads=guard_heads,
             reinstates=reinstates,
+            before_write=before_write,
+            refuse_deleted_copies=refuse_deleted_copies,
         )
-    check_memory_rows(rows)
-    heads = {identity_key(r): e for r, e in zip(rows, read, strict=True)}
-    heads.update(guard_heads or {})
-    admission = pg_memory.Admission(
-        generations=dict(policy or {}),
-        recheck=pg_memory.heads_unchanged(heads),
-        head_keys=tuple(heads),
+    if before_write is not None:
+        raise ValueError("only a ClickHouse write runs a step inside its fences")
+    committed = await _commit_over_heads(
+        rows,
+        read,
+        guard_heads=guard_heads,
+        policy=policy,
         sources=sources,
         live_source_matches=live_source_matches,
-        copies={
-            identity_key(r): e
-            for r, e in zip(rows, read, strict=True)
-            if e is not None and r.get("tombstoned_at") is None
-        },
+        documented=documented,
+        documents=documents,
+        follow_ups=then is not None,
+        refuse_values=refuse_values,
+        caused=caused,
     )
-    plain = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW
-    owed = [plain | (pg_memory.SEARCH_DOC if d else 0) for d in documented or [False] * len(rows)]
-    try:
-        committed = await pg_publish.commit(
-            rows,
-            targets=owed,
-            admission=admission,
-            documents=documents,
-            follow_ups=then is not None,
-            refuse_values=refuse_values,
-            caused=caused,
-        )
-    except pg_memory.HeadMoved:
-        raise pg_memory.AdmissionContendedError("the memory changed while it was read") from None
-    except pg_memory.AdmissionMoved:
-        raise pg_memory.AdmissionContendedError(
-            "the write policy changed while it was checked"
-        ) from None
     answer, failed, returned = 0, None, False
     try:
         if on_commit is not None:
@@ -757,6 +758,58 @@ async def insert_versions_over_heads(
     if failed is not None:
         raise failed
     return answer
+
+
+async def _commit_over_heads(
+    rows: list[dict[str, Any]],
+    read: Sequence[MemoryRow | None],
+    *,
+    guard_heads: Mapping[IdentityKey, MemoryRow | None] | None,
+    policy: Mapping[tuple[str, str], int] | None,
+    sources: Sequence[tuple[str, int]],
+    live_source_matches: Callable[[MemoryRow], bool] | None,
+    documented: Sequence[bool] | None,
+    documents: Sequence[Mapping[str, Any]],
+    follow_ups: bool,
+    refuse_values: bool,
+    caused: Sequence[jobs.Spec],
+) -> pg_memory.Committed:
+    """The Postgres commit of `insert_versions_over_heads`: `rows` over the heads `read`
+    beside them and `guard_heads`, admitted only over those very versions, with the
+    targets each row owes. A moved head or write policy is 503 `ADMISSION_CONTENDED`."""
+    check_memory_rows(rows)
+    heads = {identity_key(r): e for r, e in zip(rows, read, strict=True)}
+    heads.update(guard_heads or {})
+    admission = pg_memory.Admission(
+        generations=dict(policy or {}),
+        recheck=pg_memory.heads_unchanged(heads),
+        head_keys=tuple(heads),
+        sources=sources,
+        live_source_matches=live_source_matches,
+        copies={
+            identity_key(r): e
+            for r, e in zip(rows, read, strict=True)
+            if e is not None and r.get("tombstoned_at") is None
+        },
+    )
+    plain = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW
+    owed = [plain | (pg_memory.SEARCH_DOC if d else 0) for d in documented or [False] * len(rows)]
+    try:
+        return await pg_publish.commit(
+            rows,
+            targets=owed,
+            admission=admission,
+            documents=documents,
+            follow_ups=follow_ups,
+            refuse_values=refuse_values,
+            caused=caused,
+        )
+    except pg_memory.HeadMoved:
+        raise pg_memory.AdmissionContendedError("the memory changed while it was read") from None
+    except pg_memory.AdmissionMoved:
+        raise pg_memory.AdmissionContendedError(
+            "the write policy changed while it was checked"
+        ) from None
 
 
 async def _hear_evidence(
@@ -1087,7 +1140,6 @@ async def reopen_by_id(
     ch = ch or _default_client()
     if pg.enabled():
         return await _reopen_heads(org, namespace, memory_id, ch=ch)
-    written: list[dict[str, Any]] = []
     n = await write_versions_by_ids(
         org,
         [memory_id],
@@ -1099,11 +1151,9 @@ async def reopen_by_id(
         strict=True,
         exact=True,
         whole=True,
-        on_written=written.extend,
+        # With a listener the count is of the rows confirmed at the head.
+        on_written=lambda _: None,
     )
-    if written:
-        # write_versions_by_ids mirrors only a status other than active.
-        await mirror_status_to_embeddings(written, ch=ch, strict=True, sequential=True)
     return n > 0
 
 

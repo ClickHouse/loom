@@ -444,11 +444,11 @@ its journal row by `(org, namespace, seq, committed_at)` (`pg_memory._POINTED`):
 claim, a parked head and a republish join on it. A read by range (an admission's gap,
 `memory.history`, a redaction's reach) takes the newest copy of each seq, since a drop's
 carry-forward copies a row under its seq into the current hour. The history reads
-(`history_target`, `status_before`, `revisions_at`, the moved-source refusal) read the
-journal, then ClickHouse's `memory_versions` for what the journal no longer holds, as do
-`memory.history`'s held versions (`pg_memory.held_revisions`). A version the journal lacks
-was taken by a drop only when it is at or below its key's head and below the lowest revision
-of the key that the journal holds above its namespace's floor
+(`history_target`, `status_before`, `status_at_version`, `revisions_at`, the moved-source
+refusal) read the journal, then ClickHouse's `memory_versions` for what the journal no
+longer holds, as do `memory.history`'s held versions (`pg_memory.held_revisions`). A version
+the journal lacks was taken by a drop only when it is at or below its key's head and below
+the lowest revision of the key that the journal holds above its namespace's floor
 (`pg_memory._dropped_through`): a key's versions rise one commit at a time, a write over a
 deleted memory included, which takes a new id. Any other is a commit a failover lost, which
 history leaves out and a rollback does not serve. The journal is read by memory id, so
@@ -1339,7 +1339,118 @@ their due time and the commit's return, then every 25 ms for two lane passes, wi
 lane usually sends them, and then twice as long after each read, up to a pass, until they
 owe nothing but a deleted decision's record (`pg_publish.publish`). It answers
 `PUBLICATION_PENDING` when they still do `LOOM_PG_PUBLISH_LEASE_SECONDS` after its commit
-started. A write is in ClickHouse about one lane pass and one insert after its commit. On a
+started. A write that answered at its commit and waits for its publication later (its
+edges, a graph fence, the step after a `memory.set` answer) reads the same way, from 25 ms
+after its deliveries come due, or at once when that time has passed
+(`pg_publish.own_write_published`).
+
+A caller told not to repeat a write must not lose what follows it, so an op that answers
+`PUBLICATION_PENDING` does its other work first:
+
+- `memory.set_from_messages` writes its evidence links, raw-turn chunks, session summary,
+  typed record, user corrections and link suggestions. A step that fails is handled as it
+  is after a published batch.
+- `memory.bulk_set`, `memory.import` and `knowledge.bulk_add` write the entries that are
+  written one at a time for their labels. `memory.import` links its categories: when the
+  refusal does not say what the write stored, it reads its keys again and links those that
+  hold their item. `knowledge.bulk_add` writes the batch's audit row and applies the links of
+  the entries it left `unchanged`.
+- Every write of a document (`knowledge.upsert`, `knowledge.add`, each entry of
+  `knowledge.bulk_add`, a metadata edit, the publish of a draft) runs the effects of the
+  revision it committed, its `derived_from` and `replaces` links among them: the pass that
+  publishes the row later repairs what the text says, and no text holds the links a call
+  sent. A document written alone for its label also gets its audit row and retires the
+  document it replaces under the other name, and a published draft is recorded `published`.
+  All that follows the commit under the source's claim, the retirement first, stops 3 s
+  before the claim's block ends: the claim's own cut would answer for a write that is
+  committed. Effects cut off with no link sent are left to the anchor reconcile. An edit's
+  audit rows are written after the claim.
+- The retirement is tried once. The older document stays live when the commit and its
+  publication used up the claim's time, when the cut comes before the tombstone is
+  committed, and on any error of the retirement, which is logged. A repeat that sends
+  `expected_revision`, `derived_from` or `replaces` answers `unchanged` and does not retire
+  it; one that sends none of them stores a new revision, and retires it. The older document
+  goes with the next labelled write that stores a revision at the address, or with a delete,
+  and until then a read answers the newer of the two that its caller is served. A tombstone
+  that is committed is a delivery of its own and can publish before the new row, so a
+  listing, which reads ClickHouse alone, can miss the address until that row is published.
+
+An entry written alone that fails with a 5xx answers its own error instead, since a retry
+runs the call again. `memory.bulk_set` then restates the committed entries, `memory.import`
+leaves them `unchanged`, and `knowledge.bulk_add` leaves them `unchanged` with `replace` and
+otherwise stores them again as new revisions. A document write that fails to apply the
+links, or a metadata edit the `confirm`, it sent answers that error too, once the rest of
+the call is written (the batch's audit row, the labelled entries, the document replaced
+under the other name), and a repeat applies them. An edit that sent `reindex` too leaves the
+reindex to that repeat. The repeat does not wait for the publication: a head still owed to
+ClickHouse is read from Postgres. While a send of the first call has no answer, that call's
+claim on the source stays held, for up to 60 s, and the repeat answers 503 `source_busy`.
+So does an edit with `reindex` whose links and `confirm` applied: its metadata is committed,
+its reindex needs that claim, and the answer says to send `reindex` again and when.
+
+A `memory.bulk_set` call with an idempotency key does not run again once it has committed a
+row, published or not: a repeat answers what was committed ([idempotency](#idempotency)). The
+commit notes its rows on the request (`idempotency.committed`), and once there is one the
+call answers no 5xx for an entry, but its result:
+
+- An entry that failed before its commit, and the later ones of its key, which the call did
+  not try, are `write_refused` with the code of the 5xx, in the results or, beside a write
+  not yet published, in `refused_entries`. The caller sends those again under another key,
+  as `next` says.
+- An entry whose row is in and that failed in a later step is answered with the version and
+  id of that row, `next` naming the code.
+- When a later step of the batch itself fails, its entries are answered in the same way and
+  what the batch refused as ever, and the entries written alone are still written.
+- An entry whose commit's answer was lost may be stored. It is `write_refused`, `next` says
+  so, and its `reason` in `refused_entries` is `outcome_unknown`: the caller reads the key
+  before it sends the entry again. When that commit is the call's only one and holds every
+  entry not known to be stored, the call answers `POSTGRES_UNAVAILABLE` instead: a repeat
+  answers the commit if it landed, and runs the call if it did not. The later entries of
+  that key are not written: `write_refused` with the `reason` `not_tried`.
+
+The refusal of these three ops lists in `refused_entries` every entry the call did not store,
+or cannot say it stored, and the delivery will not bring, empty for none: each entry's
+`index` in the request, its `key` as sent (`memory_key`, `source_uri`, or the import's
+derived key) and the `reason`, one word: the verdict it has in a 200 answer (`conflict` for a
+document whose `expected_revision` is not live), or for a write refused with another error
+that error's `reason` where the server chose it, else its code (`labels.refusal_word`). The
+caller sends those again on their own once it has dealt with the reason. The list holds no
+message, which can name what another writer stored, and no reason a person wrote (a lock's).
+`memory.bulk_set` answers the list in full also when a step after the commit failed.
+`memory.import` leaves it out then: the caller reads the keys, and a repeat of the import
+runs again.
+
+The answer can take long. Each write not yet published waits up to
+`LOOM_PG_PUBLISH_LEASE_SECONDS` (5) from its commit, and up to 200 entries are written alone,
+four keys at once: about 255 seconds with the batch when every write waits it out. Entries of
+one key are written one after another, so a `memory.bulk_set` with many of one key can reach
+the call's write deadline, 600 seconds after its admission (`server/core/write_deadline.py`).
+No write starts after it: the next entry fails with 504 `REQUEST_DEADLINE`, the later ones of
+its key are not tried, and the call answers as for any 5xx, above.
+
+A 200 answered past that deadline is not stored under the call's key
+(`server/transport/post_rows.py`), nor is one whose store failed (`idempotency._pg_store`).
+A repeat under that key then answers the committed rows alone and does not name what was
+left out.
+
+The Python and TypeScript SDKs wait 300 seconds for the answer of `memory.bulk_set`
+(`Operation.client_timeout_s`) unless their caller sets a timeout. A caller that stops
+waiting first, or loses the answer another way, does not learn what `refused_entries` held:
+it reads the keys it sent.
+
+A repeat under the same idempotency key does not answer the refusal again. `memory.bulk_set`
+answers 200 `idempotent_replay: committed` with the rows it committed and no
+`refused_entries`. `memory.import` and `knowledge.bulk_add` run again: each refused entry is
+answered in the result, an import leaves the stored ones `unchanged`, and a bulk add without
+`replace` stores its documents again as new revisions.
+
+A replay of a deferred `memory.set_from_messages`, or of a session's observations, has no
+caller to answer: rows committed with a known result are written, so it is done
+(`handler.replay_extraction`), and a row stored under a run closed with `demote` or `expire`
+takes that mode from the head in Postgres. When the result is not known the replay is a
+failed attempt and runs again.
+
+A write is in ClickHouse about one lane pass and one insert after its commit. On a
 replicated ClickHouse a write also waits for its lane's confirm, up to
 `LOOM_PG_PUBLISH_CONFIRM_BUDGET_MS`, since the lane clears its memory rows and search
 documents only after it
@@ -1381,32 +1492,51 @@ A memory version write (`write_fence.checked_write`) leaves them to expire in th
 unless no insert of it can still land: it then releases them at once. It counts every
 attempt the client starts of its inserts and statements, reads aside (`ch.write_attempts`),
 and releases when it failed having started no attempt, or with every attempt it started
-known to have written nothing, which only an attempt of a guarded batch can be. One that
-ends at the driver's read of the column types, which the driver makes first for a batch
-handed none, sent no batch, whatever that read was answered. One whose batch the driver sent
-once wrote nothing when ClickHouse refused the batch before the statement ran
-(`ch_errors.refused_before_it_ran`): a read-only user (164 `READONLY`), a sign-in it does
-not accept (516 `AUTHENTICATION_FAILED`), or the missing `INSERT` grant on the table the
-batch is inserted into (a 497 `ACCESS_DENIED` that names that grant), which ClickHouse
-checks before it builds the insert's pipeline. A read-only refusal and a refused sign-in are
-read on the sentence a server gives before the statement, as the missing grant is: the same
-codes raised while a statement runs, in another sentence or with words between the sentence
-and the code's name, keep the fences. Every other attempt keeps the fences, whatever a later
-attempt was answered.
+known to have written nothing. An attempt that a check of its own ended before the send
+(the write deadline, a block's attempt check, retention stamps too old to send, a server
+clock not yet measured for a guarded batch) sent nothing; a read's is neither counted as
+started nor as having written nothing. Of the attempts that reach the driver, only one of a
+guarded batch can be known to have written nothing. One that ends at the driver's read of
+the column types, which the driver makes first for a batch handed none, sent no batch,
+whatever that read was answered. One whose batch the driver sent once wrote nothing when
+nothing of the batch could run:
+
+- ClickHouse refused the batch before the statement ran (`ch_errors.refused_before_it_ran`):
+  a read-only user (164 `READONLY`), a sign-in it does not accept (516
+  `AUTHENTICATION_FAILED`), or the missing `INSERT` grant on the table the batch is inserted
+  into (a 497 `ACCESS_DENIED` that names that grant), which ClickHouse checks before it
+  builds the insert's pipeline. A read-only refusal and a refused sign-in are read on the
+  sentence a server gives before the statement, as the missing grant is: the same codes
+  raised while a statement runs, in another sentence or with words between the sentence
+  and the code's name, keep the fences.
+- ClickHouse was too busy to admit the statement (`ch_errors.refused_at_admission`: 202
+  `TOO_MANY_SIMULTANEOUS_QUERIES`, raised only as its process list takes a statement in).
+  ClickHouse sends it with HTTP 503, which the driver raises as `OperationalError` without
+  sending the batch again, since an insert allows it no retry.
+- The batch's own guard refused it (`ch_errors.own_throw_if_refusal`: the `throwIf` of its
+  column fence or its start deadline). The guard reads only `now64(3)`, one value per
+  query, and scalar subqueries, so every row of every block gets the same verdict, and the
+  first block is refused before any reaches the table.
+- The driver opened no connection to send the batch on (`ch_errors.opened_no_connection`:
+  the transport's `ClientConnectorError`, a refused connection or a failed handshake). That
+  is no answer at all; a connection that dropped or timed out once open may have carried
+  the batch.
+
+Every other attempt keeps the fences, whatever a later attempt was answered.
 
 A refusal is read only from the driver's relay of the connected server's own answer, which
 carries the exception code in a header. An error that quotes such an answer, a status with
-no exception code, and an answer the server relays from another server keep the fences. So
-does a 497 that names another grant or another table, or whose wording Loom does not
-recognise, since it may follow the write: a view of the table reads the inserted block under
-the writer's grants once the row is in the table, so a writer who holds `INSERT` and not
-`SELECT` is refused after the row landed. A refusal that answers a send the driver made
-again by itself (after a peer close or a connection that timed out), or a reconnect, says
-nothing of the earlier send, which got no answer. The count sees such a send only as the
-driver release Loom is tested with makes it: on any other release no refused batch counts as
-having written nothing. An attempt that a check of its own ended before the send (the write
-deadline, a block's attempt check, retention stamps too old to send), and one cut by a
-cancellation or by the client's deadline, counts as started and not as having written
+no exception code, an answer the server relays from another server, and one under a status
+the driver retries (`OperationalError`) keep the fences, but for the 202 above, which
+ClickHouse sends under such a status. So does a 497 that names another grant or another
+table, or whose wording Loom does not recognise, since it may follow the write: a view of
+the table reads the inserted block under the writer's grants once the row is in the table,
+so a writer who holds `INSERT` and not `SELECT` is refused after the row landed. A refusal
+that answers a send the driver made again by itself (after a peer close or a connection
+that timed out), or a reconnect, says nothing of the earlier send, which got no answer. The
+count sees such a send only as the driver release Loom is tested with makes it: on any
+other release no refused batch counts as having written nothing. An attempt cut by a
+cancellation or by the client's deadline counts as started and not as having written
 nothing. A refused insert sent without the guard, or a refused statement, never counts as
 having written nothing: the driver can send those again without the count seeing it. The
 process's carry acknowledgement (`loom.carry_acks`), which a write renews first when it
@@ -1539,7 +1669,8 @@ sections from ClickHouse with no barrier.
 
 An ordinary new memory also answers before its embed and its conflict verdict: its row is
 committed owing its search document, with no vectors staged, and the step after its answer
-embeds it, stores its search document once the lanes published the row, then judges it.
+embeds it while it waits for the lanes to publish the row, stores its search document, then
+judges it.
 `memory.get` by key serves the committed head at once, and `memory.search` finds the row
 once its document is stored. Until then the delivery owes that document with no vectors
 staged, which its commit marks on the delivery (`vectors_follow`). No wait waits for it:
@@ -1553,6 +1684,11 @@ passes the delivery, and the search overlay leaves it out of its gap, since it h
 to score it by, so a search neither waits for it nor counts it toward the overlay's cap;
 until then both read it as any delivery owing its row. A row whose step never ran gets the
 stub the lanes send 2 s after its commit, which the embedding worker fills, with no verdict.
+A write over a key whose live head under the row's name its caller is not served
+([labels](labels.md#one-current-version-per-key)) takes this path too: once the lanes
+published its row, the gap leaves its delivery out and the head's document would serve the
+replaced value, so once the row is published its step stores a stub of the row's document
+over the head's, beside its embed and as private work, before the row's document.
 A verdict lands through commits over the heads it read, so one whose row or peer another
 write changed first is not landed, and counts as a failed step ([a verdict reached after the
 answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
@@ -1595,7 +1731,10 @@ namespace still owes a memory row. For proposals from copy rules, the barrier co
 the destination and each shadow the caller can read. It checks parked and due deliveries
 in one snapshot. After waiting it checks both again through the same generation before
 confirming replica markers. Releasing a delivery makes it due for publication. A
-delivery published during the wait can leave a marker that the queue must confirm.
+delivery published during the wait can leave a marker that the queue must confirm. A
+`memory.record.query` at a past time whose label scope leaves out a removal waits at the
+same barrier, and refuses the same way, before it reads where the record history starts,
+since that read judges each record by ClickHouse's copy of its writer's memory row.
 The graph's fences project a write's edges and facts only while the row holds its
 value (`graph_holders`):
 
@@ -1981,14 +2120,15 @@ ClickHouse retrieves and ranks; Postgres says what is current
   `loom.memory`. The chunk leg reads its chunks' parent heads by agent, user, session and
   key, a blank user or session read as `-`: it drops a chunk whose parent has a head the
   read would not serve, and keeps one whose parent has none. A chunk whose session has no
-  digest takes the newest dates over the live heads of its parent's key under any identity
+  digest takes the newest dates over the live heads of its parent's key inside the read's
+  agent, user, session and run bounds
   ([`memory.search`](memory-architecture.md#memorysearch)). `include_usage` reads the served
-  keys' live heads by namespace and key, inside the reader's user and session, the evidence
-  count the greater of the head's and its `loom.memory_usage_counters` row's. A set chunk is
-  matched against its row's head; a head read for set chunks that fails beside the chunk
-  leg's stage 2 is made again after the legs. Any other failed head read leaves out the
-  chunk rows, the counters or the set chunks it was for, noted in `degraded`, as a failed
-  ClickHouse read does.
+  keys' live heads by namespace and key, inside the reader's user, session and set of
+  sessions, the evidence count the greater of the head's and its
+  `loom.memory_usage_counters` row's. A set chunk is matched against its row's head; a head
+  read for set chunks that fails beside the chunk leg's stage 2 is made again after the
+  legs. Any other failed head read leaves out the chunk rows, the counters or the set chunks
+  it was for, noted in `degraded`, as a failed ClickHouse read does.
 - **Refill.** The check reads up to one page of replacements from the ranked remainder.
   `stale_dropped` counts the dropped hits. An ordinary replacement does not repeat the
   assembler's per-key, session and token limits. If a match by name goes stale, the
@@ -2626,7 +2766,7 @@ answers 503 POSTGRES_UNAVAILABLE at once, and its retry after the erasure refuse
 of a memory the erasure removed, and a verdict in flight that links one is reached again.
 A ClickHouse send is refused at once the same way: a lane's pass releases that namespace's
 claims and sends the rest, and the embedding worker leaves that namespace's stubs for its
-next pass. A send the open ledger row refuses (`refusals.ErasureUnfinished`) is held back
+next pass. A send the open ledger row refuses (`errors.ErasureUnfinished`) is held back
 with no attempt counted: a delivery pass and the embedding worker hold back a namespace the
 row reaches whole, as for the refusal lock. A namespace that only session erasures refuse is
 held back in part: a delivery pass releases each claim the row refuses and publishes the
@@ -2960,18 +3100,20 @@ worklist, a finding on a lost value has no `evidence`, and no report holds a los
 or a lost version number. Its counts may include a row ClickHouse kept (a kind's
 `total`, the audit's summary, the inventory's sections). An audit finding lists a
 sample from the memory tables if the authority holds a live or deleted head for the
-key that the caller may read. The audit waits for publication in the target and its
-readable shadows. One statement checks the keys of all findings under the same label
-scope (`namespace_audit.drop_unheld_samples`). A key with no visible head leaves the
-sample list. The finding keeps its count and reports `samples_complete: false`.
+key that the caller may read. The audit and the validation wait for publication in the
+target and its readable shadows, the names their checks read. One statement checks the
+keys of all findings under the same label scope (`namespace_audit.drop_unheld_samples`).
+A key with no visible head leaves the sample list. The finding keeps its count and
+reports `samples_complete: false`.
 If Postgres cannot answer, the audit omits all such samples and lists `samples` in
 `skipped`. The hot keys of `exact_key_store` are keys callers read, taken
 from the call ledger, and are listed whatever the authority holds. `memory.get` answers
 from the authority, and `memory.list` and `memory.inspect` return no row of a lost
 revision. `memory.history` lists the versions the authority's journal holds under the
 key's identity, and those it may have dropped past its horizon, in one statement for the
-page (`pg_memory.held_revisions`): a version the journal lacks is lost when it is newer than
-its key's head or than a revision of the key above the namespace's floor. It reads
+page (`pg_memory.held_revisions`), each version under the namespace it is stored in, the
+derived shadow for a labelled one: a version the journal lacks is lost when it is newer than
+its key's head or than a revision of the key above that namespace's floor. It reads
 ClickHouse again without a lost version, so the versions on either side of it are compared
 with each other and the newest one the authority holds has an open `held_for`.
 `memory.search` drops a hit whose key has no live head, and, for a key the authority still
@@ -3063,24 +3205,38 @@ each committed batch of a `namespace.restore`. The user erasure's `kinds.recompu
 finds the erased user's experiment keys in ClickHouse's `loom.memory`, whose rows the step
 before it tombstoned.
 
-The blacklist sweep waits until ClickHouse holds the memory rows committed in the
-pattern's scope (503 `PROJECTION_BEHIND` past its wait), matches there with a sequential
-read, then pages through the live heads whose memory row ClickHouse keeps refusing (a
-parked delivery) in the deliveries' key order, so a sweep takes longer with the parked
-backlog `GET /v1/health?include=postgres` reports. The delete then reads each head from the
-authority and judges it with the same RE2 match, 500 rows a commit. A head that moves
-after this read refuses the commit, and the sweep splits its rows in halves, each read and
-judged again, until the row that moved is alone; that one gets three tries. A row whose
-head moved under each of them stays, the rows after it are still judged, and the sweep's
-`error` says `ADMISSION_CONTENDED` (or the call answers it, when no row the caller reads
-was tombstoned). Under the ClickHouse authority the insert fence compares the heads, with
-the same answers. The sweep's `matched` counts what ClickHouse matched and the parked
-heads it tombstoned or left protected. A failed match query is answered in `error`. A failure while
-tombstoning is the call's error until a row may have landed, and after that the sweep
-answers what landed, with `error` set; `blacklist.add` reports either in `sweep_error` with the pattern
-kept. A commit whose answer was lost may have landed: its tombstones are in the authority,
-each with its audit row, and the answer does not count them; their `memory.tombstoned`
-events and `memory_drops` count are not sent.
+The blacklist sweep matches the authority's live heads, not ClickHouse's rows: ClickHouse
+may trail the authority, and after a restore of Postgres alone it still holds the
+tombstones of earlier sweeps over the heads the restore brought back. A head's value is
+sealed under its content key, so no SQL condition can read it. The sweep reads every live
+head of the pattern's scope (the namespace and its derived shadow, or every namespace of
+the org), 1,000 a statement in primary-key order (`pg_memory.swept_heads`). The statement
+selects only what the sweep judges: the sealed content (`enc`), as text beside its
+content key, and the status, label, writer and protection fields, with no usage counters.
+The sweep's own thread opens each page and judges each head with the write path's
+matcher, so the event loop decodes no row: RE2 for a regex, and a substring in any case
+as Python folds it. Where ClickHouse's case-insensitive search folds a character
+otherwise (a final sigma, a titlecase digraph) in a row whose stored text holds the
+character itself rather than the `\u` escape `memory.set` and `memory.bulk_set` store,
+the sweep matches what a write of the value is refused for. Of the matches the caller
+reads it keeps one more than `memory_blacklist_sweep_limit` (5,000), to tell whether
+there are more, the rows a person stands behind last, and as many of the rest. It stops
+reading once the caller's matches nobody stands behind reach that count, so a sweep takes
+longer the more live heads its scope holds. It neither reads nor waits for ClickHouse.
+The delete then reads each head from the authority again and judges it with the same
+matcher, 500 rows a commit. A head that moves after this read refuses the commit, and the
+sweep splits its rows in halves, each read and judged again, until the row that moved is
+alone; that one gets three tries. A row whose head moved under each of them stays, the
+rows after it are still judged, and the sweep's `error` says `ADMISSION_CONTENDED` (or
+the call answers it, when no row the caller reads was tombstoned). Under the ClickHouse
+authority the insert fence compares the heads, with the same answers. The sweep's
+`matched` counts the matches the caller reads, at most 5,000 a call. A failed read of the
+heads is answered in `error`. A failure while tombstoning is the call's error until a row
+may have landed, and after that the sweep answers what landed, with `error` set;
+`blacklist.add` reports either in `sweep_error` with the pattern kept. A commit whose
+answer was lost may have landed: its tombstones are in the authority, each with its audit
+row, and the answer does not count them; their `memory.tombstoned` events and
+`memory_drops` count are not sent.
 
 The record of a deleted requirement, hypothesis, experiment or decision row is retired
 once its tombstone is committed, as a target of its delivery of its own
@@ -3373,8 +3529,10 @@ ClickHouse under either authority; then:
    store (422 `VALIDATION_FAILED`; other text is kept exactly, in base64 inside the
    stored row), then inserts the new version's chunks into ClickHouse. ClickHouse reads
    them as live from the moment they land; search serves them once the commit makes
-   them the head's ([knowledge search](#knowledge-search)). A write whose document does
-   not land retires them (deletes them when an erasure removed what it was built from).
+   them the head's ([knowledge search](#knowledge-search)). A write whose document is
+   known not to have landed retires them (deletes them when an erasure removed what it
+   was built from); one whose commit's answer was lost, or whose row is still to publish,
+   keeps them.
 2. The commit locks the sources' heads in key order and replaces each only when it is
    not newer than the version the writer read (one behind it is adopted) and the new row
    is above both. Every writer stamps its version past the one it read, so a host whose
@@ -3391,9 +3549,10 @@ ClickHouse under either authority; then:
 3. Under its lease the writer inserts the `loom.documents` row and retires the source's
    older chunk versions (every writer that inserts chunks, and a delete; search serves
    the head's alone), then deletes the delivery under its token. A writer stopped after
-   the commit answers 503 `PUBLICATION_PENDING`; the `knowledge_pg_delivery` worker takes
-   the delivery once its lease ran out and publishes it from the stored row, parking it
-   after `LOOM_PG_DELIVERY_MAX_ATTEMPTS` refusals
+   the commit answers 503 `PUBLICATION_PENDING` once its other work is done
+   ([publication](#publication)); the `knowledge_pg_delivery` worker takes the delivery
+   once its lease ran out and publishes it from the stored row, parking it after
+   `LOOM_PG_DELIVERY_MAX_ATTEMPTS` refusals
    (`postgres.parked_knowledge_deliveries` in `GET /v1/health?include=postgres`);
    ClickHouse unavailable counts no attempt.
    Before its first send a pass reads the privacy removal records in state `purged` at
@@ -3471,12 +3630,15 @@ A privacy removal (`document_removals.privacy_remove`) whose call holds such a s
 refused with the 409 of a list delete before it writes a removal record, a tombstone or
 an audit row for any address of the call; `knowledge.source.set_rules` answers it for a
 `document` rule's copy with the rule stored, and a pass, a turn or an erasure step that
-removes for privacy fails where it called. The hold release leg fails with the same 409
-before it cancels a record, or marks one removed whose document is not live, at such a
-source, and the governance pass's store leg before it cancels a candidate it judged on
-the row it read, or its stale-copy step before it drops a `rule_stale` entry without a
-removal, or its owed thread purges before one is settled with nothing purged, at one:
-those records, entries and owed purges stay as they were. A user or
+removes for privacy fails where it called. A removal's delete tombstones an address only
+at the version the removal read, under either authority: an address written after that
+read answers the 409 of a moved head, and the removal's caller asks again ([removal
+records](decision-lineage.md#removal-records)). The hold release leg fails with the 409
+of a list delete before it cancels a record, or marks one removed whose document is not
+live, at such a source, and the governance pass's store leg before it cancels a candidate
+it judged on the row it read, or its stale-copy step before it drops a `rule_stale` entry
+without a removal, or its owed thread purges before one is settled with nothing purged,
+at one: those records, entries and owed purges stay as they were. A user or
 namespace erasure deletes such a head; a speaker erasure fails its `speaker.rewrite` step
 while a document it lists has one, and completes once the head is published or, for a
 document whose privacy removal is purged, deleted by the reconcile of a Postgres restore.
@@ -3656,8 +3818,11 @@ of its own in one transaction:
    document's original or author names it (`built_from`), so a commit built from a
    removed one is refused (`DocumentErased`, 404), read after the heads' locks the
    erasure holds. A write built from a version a later write replaced before the erasure
-   keeps that version's id and is refused too; one that reads after the erasure carries
-   none (a new version takes a fresh id, and a deleted document lends none) and commits.
+   keeps that version's id and is refused too. Any commit while an erasure that may reach
+   the namespace is unfinished is refused with the retryable 503 `ErasureUnfinished`
+   (`stored_hold`), read after the namespace's document lock, which the step holds alone;
+   one after the erasure completed carries no erased id (a new version takes a fresh id,
+   and a deleted document lends none) and commits.
    A version a merge folded away before the erasure leaves no id.
 3. It waits out the leases of the deliveries it removed, and of an earlier run's
    (`quiet_at`). A parked delivery has no lease of its own: the wait covers the send
@@ -3667,8 +3832,9 @@ of its own in one transaction:
    covers it too, by its own `user_id` for a user's scope, as for memory.
 
 The ClickHouse steps then remove the documents and chunks. A source written before its
-namespace had heads has no head to lock: a write of it racing the erasure is the race it
-is under the ClickHouse authority. The knowledge retention worker sweeps expired
+namespace had heads has no head to lock: its commit reads the erasure ledger after the
+namespace's document lock, so a commit the step does not wait for meets the erasure's
+ledger row and is refused. The knowledge retention worker sweeps expired
 evidence.
 
 A privacy removal's purge (`knowledge_document_purge`,

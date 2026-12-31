@@ -161,6 +161,29 @@ def test_a_field_without_a_proof_is_named_not_applied(monkeypatch: pytest.Monkey
     check_applied("knowledge.list", sent, {"ignored_args": []})
 
 
+def test_an_older_replica_that_skips_the_review_version_does_not_report_success() -> None:
+    answer = {"changed": True, "ignored_args": ["if_version"]}
+    sent = {"action": "correct", "if_version": str(2**60 + 1)}
+    with pytest.raises(NotAppliedError) as raised:
+        _post("decision.review", sent, answer)
+    assert raised.value.fields == ("if_version",) and raised.value.stored
+    assert _post("decision.review", {"action": "correct"}, answer) == answer
+    assert _post("decision.review", sent, {"changed": True}) == {"changed": True}
+
+
+def test_an_older_replica_that_honors_a_review_preview_does_not_store_a_write() -> None:
+    sent = {"action": "correct", "if_version": str(2**60 + 1), "dry_run": True}
+    answer = {"changed": False, "dry_run": True, "ignored_args": ["if_version"]}
+    with pytest.raises(NotAppliedError) as raised:
+        _post("decision.review", sent, answer)
+    err = raised.value
+    assert (err.fields, err.stored, err.retryable) == (("if_version",), False, True)
+    assert (
+        str(err)
+        == "decision.review: this server does not support if_version; it answered without it"
+    )
+
+
 def test_set_pr_decisions_read_back_not_applied() -> None:
     """Fails when a read-back switch an older replica answered without (it stores offers
     alone) reaches the caller as stored; an answer that carries `read_back` passes."""

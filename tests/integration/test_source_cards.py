@@ -135,10 +135,14 @@ def test_a_card_is_written_read_back_and_kept(
         LINTED,
     )
 
-    # A grade the model does not know is refused before anything is written.
+    # A merge can discard the previous version. Check that the accepted edit
+    # advanced the version and the refused grade left the entire latest row intact.
+    edited = _rows(ch_client, ns)[-1]
+    assert edited["version"] > row["version"]
+    assert edited["tags"] == ["team:board"]
     unknown = _post(url, admin, UPDATE, {**at, "authority": "official"})
     assert unknown.status_code == 422, unknown.text[:300]
-    assert len(_rows(ch_client, ns)) == 2
+    assert _rows(ch_client, ns)[-1] == edited
 
     # A reader sees the description, the tags and the grade, and no findings or items.
     listed = _post(url, viewer, "knowledge.source.list", {"org": ORG, "namespace": ns})

@@ -25,6 +25,7 @@ from server.memory.domain.lineage import LineageEdge, citation_prefix
 from server.memory.store import decision_reviews, decision_sources
 from server.settings import settings
 from server.workers import pass_context, supervisor
+from server.workers.registry import WorkerSpec
 from server.workers.status import PUBLIC_COUNTS
 
 AGENT = "loom-decisions"
@@ -585,11 +586,20 @@ async def test_a_capped_owners_count_publishes_its_floor_and_fails_no_leg(
     assert (world.owners, ctx.failures, ctx.public_counts["owners_capped_orgs"]) == ([4], [], 1)
     for name in ("_publish_partial", "_publish_streak", "_finish_pass"):
         monkeypatch.setattr(supervisor, name, lambda *args, **kwargs: None)
-    spec = SimpleNamespace(name=dc.WORKER, needs_llm=False)
-    streak = supervisor._after_pass(
-        spec, None, ctx, supervisor.LoopState(), started=world.clock.mono, streak=2
+
+    async def no_pass() -> None:
+        return None
+
+    failures = supervisor._FailureStreaks(ordinary=2)
+    supervisor._after_pass(
+        WorkerSpec(dc.WORKER, 3600.0, no_pass),
+        None,
+        ctx,
+        supervisor.LoopState(),
+        started=world.clock.mono,
+        failures=failures,
     )
-    assert streak == 0
+    assert failures.ordinary == 0
 
 
 async def test_a_pass_out_of_time_publishes_its_floor_and_the_next_reads_on_from_it(

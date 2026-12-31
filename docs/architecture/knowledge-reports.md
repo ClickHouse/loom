@@ -99,6 +99,26 @@ person cannot be folded still reads as a maintainer, unmatched as the reporter. 
 off no token names a caller, so every caller is the reporter, as every caller is a
 maintainer.
 
+Nor do the request's figures say it. A read addressed by a report's id decides whether the
+caller administers the namespace before the report is read, whatever the read finds, and
+for a caller who is no maintainer the read is private work (`ch.uncounted_in_request`):
+only the stored row says whether the report is the caller's, and its rows and bytes would
+tell another person's report from no report. That read counts in no `ch` or `pg` part of
+`Server-Timing` and in no statement figure of the ledger row, so another person's report
+and a missing id give the same answer, the same statements and the same figures. This
+holds for `get` (and `run.revision_runs`, which reads a report by its rule), the related
+reports a `get` lists, the related reports a submit or an update names,
+`knowledge.reports.evidence`, a `report:` reference of a correction
+([corrections](corrections.md)) and a report a suite case's origin names
+([regression suites](regression-suites.md)). A maintainer reads every report, so their
+reads stay counted. A reporter who is no maintainer loses the figures of the reads of
+reports alone: their own report's and those of the reports it relates. The role check
+does not depend on any report and stays counted, as does the rest of the request. A read
+of one report takes the label scope before the read, counted. Under ClickHouse
+`latest_many` and `reporters` take the scope inside the read, so where the request has
+not taken it before, its build is private work too; a check of it that cannot be
+verified still marks the answer the server's (`fail_closed.noting_unverified_private`).
+
 The caller must be able to read the target: a memory key is read as `memory.get` reads it
 under the body's identity tuple (`readable_version` in `server/memory/app/handlers.py`,
 which serves nothing of the row), a document as `knowledge.get` reads it. A target the
@@ -552,7 +572,8 @@ stale read (409).
 `knowledge.reports.evidence` lets the reporter add references to their own report; any
 other caller is answered not found, also while another change holds the report's claim,
 since the reporter is checked before the claim (under the Postgres authority no claim is
-waited for, and the reporter is checked on each read of the report). A report waiting for
+waited for, and the reporter is checked on each read of the report). Each read of the
+report is private work, which no figure of the request counts. A report waiting for
 evidence goes back to `taken` when a maintainer holds it, else to `open`.
 
 ## Removal requests
@@ -945,13 +966,15 @@ line read the same for both:
   build reads leave that name out, so the erasure would complete while the row names the
   user, and no census would count the row. The erasure completes on a build that reads the
   name.
-- A corrupt row fails every later run the same way after its page, until its keys are the
-  keys of its names as the newest build that has written to the table reads them. A later
-  write of the row by that build sets them, and so can an operator. `lower()` over the name
-  columns as declared, `COLLATE "C"`, lowers ASCII letters alone, so `JOSÉ@x.io` gives
-  `josÉ@x.io` there and `josé@x.io` on the server: an operator takes the key of a name
-  beyond ASCII from the function. A row whose key is folded another way stays when that
-  person is erased, and no census counts it.
+- A corrupt row fails every later run the same way after its page until a write sets its
+  keys: every write of a row sets them from the names the writing build reads, and an
+  operator can set them too. The keys the row needs are those of its names as the newest
+  build that has written to the table reads them: an older build's write, and keys an
+  operator makes of an older build's names, leave out the key of a name only the newest
+  build reads. `lower()` over the name columns as declared, `COLLATE "C"`, lowers ASCII
+  letters alone, so `JOSÉ@x.io` gives `josÉ@x.io` there and `josé@x.io` on the server: an
+  operator takes the key of a name beyond ASCII from the function. A row whose key is folded
+  another way stays when that person is erased, and no census counts it.
 
 [Troubleshooting](../operations/troubleshooting.md#a-user-erasure-fails-with-person_keys-that-name-the-user)
 has the check that tells the two kinds apart. For either kind the erasure then completes
@@ -960,7 +983,10 @@ once recovery has stopped retrying it.
 
 A change that adds a name to either table's keys, in a new column or an existing one, needs
 a [rolling-upgrade rule](rolling-upgrades.md#the-rules) of its own: a write by the build
-before it sets a row's keys from the names that build reads, without the new name's key.
+before it sets a row's keys from the names that build reads, without the new name's key. It
+also adds the name's column to that table's statement in the troubleshooting entry, where an
+operator reads the names to key by hand; `tests/unit/test_pg_reports.py` compares each
+statement with the names its table's keys hold.
 
 ## Rolling upgrades
 

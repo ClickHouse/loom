@@ -16,19 +16,15 @@ The statements apply the head check a read by key and `memory.history` apply
 (`past_time.head_verdict`) to each key's head in ClickHouse (`store._changes`): a key whose
 head is gone or one the request may not read, was stamped deleted by an erasure, has passed
 the retention window, is `high` and past its own expiry, or is ahead of the history, is on
-no page and in no count, as a key that never existed. A writer's own delete passes it, so a
-`deleted` change is listed. A key's versions under the namespace and under a shadow the
-request reads are two lines, and a delete ends its own alone: a holder's delete of their
-kept version is a change back to the shared version, dated by that delete, and a labelled
-write's tombstone of the version it moved away from changes nothing for a reader of the
-version it wrote. The page's keys are then judged by `head_verdict` itself, against the
-heads and bounds a read by key reads, the Postgres authority's under it (`_served`). The
-two agree unless a head changed between the two reads, or the authority's head is ahead of
-ClickHouse's: a key the second leaves out then has no entry, and is still counted. So a
-page holds fewer entries than `limit` only then, and can hold none while `truncated` is
-true; its cursor continues after the last key the statement named. The page is not read on
-to fill it: a short page needs the two reads of one key's head to disagree, and the cursor
-already reads on from where the page ends.
+no page and in no count, as a key that never existed. A writer's own delete passes it, so
+a `deleted` change is listed. The page's keys are then judged by `head_verdict` itself,
+against the heads and bounds a read by key reads, the Postgres authority's under it
+(`_served`). The two agree unless a head changed between the two reads, or the authority's
+head is ahead of ClickHouse's: a key the second leaves out then has no entry, and is still
+counted. So a page holds fewer entries than `limit` only then, and can hold none while
+`truncated` is true; its cursor continues after the last key the statement named. The page
+is not read on to fill it: a short page needs the two reads of one key's head to disagree,
+and the cursor already reads on from where the page ends.
 
 The answer applies the erasure fence read after its content: when the ledger names a
 user, the statements run again without that user's keys and without any key that holds
@@ -98,7 +94,9 @@ from server.memory.app.past_time import (
     _fence,
     _history_start,
     _window,
+    bounds_and_heads,
     head_verdict,
+    served_head,
 )
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import CHANGE_KINDS
@@ -224,25 +222,31 @@ async def _served(
 ) -> list[ChangedKey]:
     """The keys of `page` a read by key would serve, by the head check `memory.history`
     applies to each key it lists (`head_verdict`), reading their heads and bounds inside
-    the request's read scope and label condition (`store.bounds_and_heads`): one
+    the request's read scope and label condition (`past_time.bounds_and_heads`): one
     statement on ClickHouse, and under the Postgres authority the bounds from
-    ClickHouse's history and the heads from the authority in a second. The statement
-    that named the page applied the same check to ClickHouse's heads, so this one leaves
-    a key out only when the two differ."""
+    ClickHouse's history and the heads from the authority in a second. Each key is
+    judged by the head a read by key serves (`served_head`) and its own name's bounds,
+    which carry the key's facts across its readable names (`past_time.key_wide`). The
+    statement that named the page applied the same check to the same head of
+    ClickHouse's, so this one leaves a key out only when the two differ."""
     if not page.keys:
         return []
-    bounds, heads, _ = await store.bounds_and_heads(
+    bounds, heads, _ = await bounds_and_heads(
         input.org,
         input.namespace,
         [k.key for k in page.keys],
         query.until_ns,
         scope=request_scope(),
     )
-    return [
-        k
-        for k in page.keys
-        if head_verdict(heads.get(k.key), bounds.get(k.key), window, now) == "serve"
-    ]
+
+    def serves(key: KeyId) -> bool:
+        picked = served_head(heads.get(key, {}), now)
+        if picked is None:
+            return False
+        name, head = picked
+        return head_verdict(head, bounds.get(key, {}).get(name), window, now) == "serve"
+
+    return [k for k in page.keys if serves(k.key)]
 
 
 async def _read(
@@ -277,7 +281,6 @@ async def _read(
                 input.org,
                 input.namespace,
                 query.since_ns,
-                held=False,
                 fenced_users=fenced.fenced_users,
             )
             page = await store.changed_keys(
@@ -340,11 +343,8 @@ def _change(row: ChangedKey) -> MemoryChange:
     agent, user_id, session_id, memory_key = row.key
     recorded_after = bound_time(row.version_after)
     # A later write of a retired key carries the key's `invalid_at` forward, older than
-    # the write's own stamp: the change is then dated by the write. An after version under
-    # the other name took effect when its line last began to stand (`ChangedKey.ended`).
+    # the write's own stamp: the change is then dated by the write.
     retired_at = None if row.retired_at is None else as_aware_utc(row.retired_at)
-    ended = None if row.ended is None else bound_time(row.ended)
-    took_effect = [t for t in (retired_at, ended) if t is not None]
     return MemoryChange(
         agent=agent,
         user_id=user_id,
@@ -355,7 +355,7 @@ def _change(row: ChangedKey) -> MemoryChange:
         recorded_before=None if row.version_before is None else bound_time(row.version_before),
         version_after=row.version_after,
         recorded_after=recorded_after,
-        changed_at=max([recorded_after, *took_effect]),
+        changed_at=recorded_after if retired_at is None else max(recorded_after, retired_at),
         actor=row.actor,
         source_class=fenced_class(row.source_class),
         source_trace=trace_body(row.source_trace),

@@ -13,11 +13,11 @@ head has none, the copy states its start at the span's end: the head's text hold
 where the correction stops, and the version below still answers for the dates before
 the span.
 
-The checks are a revision's (ownership, lock, expiry, hash precondition, size, refused
-value, and the insert's own review and refusal checks), so the call writes nothing
-memory.set would refuse for the caller and the key. The head's text does not change, so
-there is no embedding call, conflict read, supersession, graph projection or webhook
-event.
+The checks are a revision's (ownership, a kind's row stored in the derived shadow, lock,
+expiry, hash precondition, size, refused value, and the insert's own review and refusal
+checks), so the call writes nothing memory.set would refuse for the caller and the key.
+The head's text does not change, so there is no embedding call, conflict read,
+supersession, graph projection or webhook event.
 """
 
 from __future__ import annotations
@@ -42,10 +42,12 @@ from server.core.errors import ValidationError
 from server.core.hashing import sha256_value
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryAmendInput, MemoryAmendOutput
+from server.memory.app import labels
 from server.memory.app.provenance import writer_actor
 from server.memory.app.set_entities import revision_entities, stored_entities
 from server.memory.app.update import (
     ambiguous_key,
+    candidate_key,
     check_update_precondition,
     enforce_char_limit,
     live_rows_for_key,
@@ -204,7 +206,8 @@ async def handle_memory_amend(input: MemoryAmendInput) -> MemoryAmendOutput:
     head = await memory_repo.get_by_id(
         memory_id,
         org=input.org,
-        namespace=input.namespace,
+        namespace=str(candidates[0]["namespace"]),
+        at_key=candidate_key(candidates[0], input.memory_key),
         fresh=True,
         strong=True,  # the head feeds a write
         scope=WHOLE_NAMESPACE,
@@ -212,6 +215,10 @@ async def handle_memory_amend(input: MemoryAmendInput) -> MemoryAmendOutput:
     if head is None:
         return _not_found(input)
     assert_own_row(head, op=_OP)
+    # A kind's row stored in the shadow, apart from its typed record, takes no new text.
+    labels.refuse_kind_row_in_shadow(
+        _OP, head.namespace, head.memory_type, head.tags, text=labels.KIND_ROW_AMEND_TEXT
+    )
     _lock.assert_unlocked(head, "value", op=_OP)
     _refuse_expired(head)
     check_update_precondition(input, head)

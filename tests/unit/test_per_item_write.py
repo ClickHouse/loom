@@ -1645,7 +1645,8 @@ async def test_a_kept_document_revision_stays_beside_the_shared_one(
     shared = _doc("team", 1)
     first = Pair(served=shared, hidden=(), live=(shared,), shared=shared)
     kept = await writes._labelled(ctx, body, label, first)
-    assert (kept.stored_in, kept.elsewhere) == ("team~derived", ())
+    removes = (kept.body._replaced, kept.body._unserved_elsewhere)
+    assert (kept.stored_in, removes) == ("team~derived", ((), ()))
     assert kept.stamp is not None and kept.stamp["user_id"] == P1
 
     held = _doc("team~derived", 2, label_set_id=label.label_set_id, entries=label.entries)
@@ -1659,7 +1660,8 @@ async def test_a_kept_document_revision_stays_beside_the_shared_one(
     plain = await labels.label_for_write(plain_ctx, labels.Declared())
     assert not labels.is_kept(plain)
     revised = await writes._labelled(plain_ctx, body, plain, pair)
-    assert (revised.stored_in, revised.elsewhere) == ("team", ())
+    removes = (revised.body._replaced, revised.body._unserved_elsewhere)
+    assert (revised.stored_in, removes) == ("team", ((), ()))
 
     labelled = _doc("team~derived", 1, label_set_id=7, entries=("team",))
     over = Pair(served=labelled, hidden=(), live=(labelled,), shared=labelled)
