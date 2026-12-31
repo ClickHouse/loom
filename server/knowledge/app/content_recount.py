@@ -708,10 +708,12 @@ async def marked_anywhere(shard_bound_s: float) -> bool:
     return any(found)
 
 
-async def _shard_marked(shard: int, refused: Collection[str], bound_s: float) -> bool:
+async def _shard_marked(shard: int, refused: Collection[str], shard_bound_s: float) -> bool:
+    """Whether `shard` holds a mark of an org that takes work, read for at most
+    `shard_bound_s`, connect, both reads and a reconnect included; False, with a warning,
+    when it raises or does not answer in time."""
     try:
-        # The bound covers the connect of a shard's first use, both reads and a reconnect.
-        async with asyncio.timeout(bound_s):
+        async with asyncio.timeout(shard_bound_s):
             c = await content_directory.writer_client(shard)
             for pass_name in (store.RECOUNT, store.UNEMBEDDED):
                 marks = await store.marks(c, pass_name)
