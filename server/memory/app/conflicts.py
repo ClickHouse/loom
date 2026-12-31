@@ -784,6 +784,7 @@ async def check_on_commit(
     label_set_id: int = 0,
     inserted: tuple[int, int] | None = None,
     per_item: Rows | None = None,
+    unlabelled_verdict: bool = False,
 ) -> ConflictResult:
     """Run the 4-step algorithm. A caller that waits raises 409 on verdict=='rejected' and
     applies merge/conflict flags on insert; one judging after its answer flags the row
@@ -843,9 +844,10 @@ async def check_on_commit(
     pinned row is weighed whenever it was written.
 
     The result's `read_ids` hold the memory id of every row of the write's scope the
-    verdict was reached on. When one of them carries a label (`audit_label.label_of`),
-    `unlabelled` holds the verdict the others reach alone, judged with the same namespace
-    values, each read once for both."""
+    verdict was reached on. `unlabelled_verdict` (a batch's check, whose audit row names
+    what it reads): when one of those rows carries a label (`audit_label.label_of`),
+    `unlabelled` holds the verdict the rows read that carry none reach alone, under the
+    same policy, allowlist and duplicate threshold, each read once for both."""
     # Non-searchable types (episodic) carry no embedding → skip cleanly.
     if not new_embedding:
         return ConflictResult(verdict="clear", peers=[])
@@ -882,8 +884,11 @@ async def check_on_commit(
         rows = await without_erased(org, namespace, rows)
         rows = fact_scope.peers_for(rows, write_scope)
         plain = [r for r in rows if audit_label.label_of(r) is None]
-        if len(plain) < len(rows):
-            # Both verdicts below judge with the same allowlist and duplicate threshold.
+        apart = unlabelled_verdict and len(plain) < len(rows)
+        if apart:
+            # Both verdicts below judge under the same policy, allowlist and duplicate
+            # threshold. A policy the gate could not read keeps the cosine path in both.
+            resolved_policy = resolved_policy or ""
             if allowlisted_keys is None:
                 allowlisted_keys = await _allowlisted_keys(org, namespace, memory_key)
             if resolved_duplicate_threshold is None:
@@ -909,7 +914,7 @@ async def check_on_commit(
         return dataclasses.replace(
             result,
             read_ids=frozenset(str(r["memory_id"]) for r in rows),
-            unlabelled=await verdict_on(plain) if len(plain) < len(rows) else None,
+            unlabelled=await verdict_on(plain) if apart else None,
         )
 
 

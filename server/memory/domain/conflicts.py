@@ -159,10 +159,12 @@ class ConflictResult:
     # batch's commit sends a gap that changed one back to its verdicts
     # (`pg_admission.batch_gap_check`).
     read_ids: frozenset[str] = frozenset()
-    # When one of those rows carries a label (`audit_label.label_of`: stored in a derived
-    # shadow, or carrying a removal), which not every reader of the namespace reads: the
-    # verdict the others reach alone. A batch's audit row names an entry by it where the
-    # two differ (`bulk_verdicts.BulkVerdictPlan.audited`). None when no such row was read.
+    # For a batch's check, when one of those rows carries a label (`audit_label.label_of`:
+    # stored in a derived shadow, or carrying a removal), which not every reader of the
+    # namespace reads: the verdict the rows read that carry none reach alone. Where the
+    # two differ, or the verdict retires or marks a peer this one does not, the batch's
+    # audit row names the entry under neither (`bulk_verdicts.BulkVerdictPlan.audited`).
+    # None otherwise.
     unlabelled: ConflictResult | None = None
 
 

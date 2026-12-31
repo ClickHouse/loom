@@ -1173,10 +1173,10 @@ def _copy_verdict(state: _BulkWriteState, plan: BulkVerdictPlan, step: _Step) ->
     res.pinned_blocker_id = src.pinned_blocker_id
     apart = id(repeated.row) in plan.decided_apart
     if src.conflict_verdict == "merge":
-        plan.file("merged", res.memory_key, apart=apart)
+        plan.file(plan.merged, plan.audited.merged, res.memory_key, apart=apart)
         _note_restatement(state, *plan.merged_into.get(id(repeated.row), ("", "")))
     elif src.conflict_verdict == "rejected":
-        plan.file("rejected_pinned", res.memory_key, apart=apart)
+        plan.file(plan.rejected_pinned, plan.audited.rejected_pinned, res.memory_key, apart=apart)
 
 
 def _carried_tags(state: _BulkWriteState, entry: Any) -> list[str]:

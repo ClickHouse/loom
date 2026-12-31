@@ -899,6 +899,7 @@ def _settle_results(state: _BulkWriteState, plan: BulkVerdictPlan) -> None:
     unmarked = {k for k in plan.conflicted if k not in still_marked}
     unrefined = {k for k in plan.refined if k not in still_refined}
     plan.conflicted = [k for k in plan.conflicted if k not in unmarked]
+    plan.audited.conflicted = [k for k in plan.audited.conflicted if k not in unmarked]
     plan.refined = [k for k in plan.refined if k not in unrefined]
     for res in state.results:
         cleared = (res.conflict_verdict == "conflict" and res.memory_key in unmarked) or (
@@ -1401,6 +1402,9 @@ async def _bulk_settle_verdicts(
     """Projection leg: settle the verdicts after the insert — refines, peer conflict
     marks, the evidence events of merges, identity duplicates and
     restatements, then the same-key winner repair. Each step fail-open."""
+    # The rows flagged before the retirements below: by the batch's same-key supersession
+    # or its own outranked pairs, whatever its verdicts.
+    flagged_before = set(state.flagged)
     if plan.refines:
         from server.memory.app.auto_resolution import record_or_owe
         from server.memory.app.conflicts import apply_refines
@@ -1466,10 +1470,11 @@ async def _bulk_settle_verdicts(
     flagged_keys = {state.key_of.get(i, "") for i in state.flagged} - {""}
     added = sorted(flagged_keys - set(plan.conflicted))
     plan.conflicted += added
-    # One whose substitution a labelled row decided is left out of the audit row, as a
-    # proposal's is (`stamp_proposals`).
-    apart = {state.key_of.get(i, "") for i in state.flagged & plan.refines_apart}
-    plan.unnamed.update(("conflicted", key) for key in added if key in apart)
+    # One flagged only by the refused retirement of a substitution a labelled row decided
+    # is left out of the audit row, as such a proposal is (`stamp_proposals`).
+    apart = (state.flagged - flagged_before) & plan.refines_apart
+    unnamed = {state.key_of.get(i, "") for i in apart}
+    plan.audited.conflicted += [key for key in added if key not in unnamed]
     # Merges and identity duplicates reinforce the row that already holds the fact. A
     # restatement is the same fact said again under the same key: the usage fold turns the
     # evidence event into memory_embeddings.reinforcement_count, the search-side boost; the
@@ -2575,6 +2580,7 @@ async def _bulk_conflict_verdicts(
         async with sem:
             try:
                 out[idx] = await check_on_commit(
+                    unlabelled_verdict=True,
                     resolved_policy=policy,
                     resolved_threshold=floor[0] if floor else None,
                     resolved_duplicate_threshold=dup_threshold,
@@ -2625,8 +2631,7 @@ async def _audit_bulk_write(
     it whatever the writer holds later."""
     from server.observability import audit as _audit
 
-    merged = plan.audited("merged")
-    rejected = plan.audited("rejected_pinned")
+    merged, rejected = plan.audited.merged, plan.audited.rejected_pinned
     if not memory_rows and not merged and not rejected:
         return
     named = memory_rows[: labels.AUDITED_ENTRIES]
@@ -2647,8 +2652,8 @@ async def _audit_bulk_write(
                 ),
                 "merged": merged[:50],
                 "rejected_pinned": rejected[:50],
-                "duplicates": len(plan.audited("duplicates")),
-                "conflicted": len(plan.audited("conflicted")),
+                "duplicates": len(plan.audited.duplicates),
+                "conflicted": len(plan.audited.conflicted),
                 "unchecked": plan.unchecked,
                 **_entry_labels(input, named),
                 # The stored rows' labels, of the rows the subject names.
