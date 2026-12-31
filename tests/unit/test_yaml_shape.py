@@ -94,7 +94,7 @@ def test_a_libyaml_parse_never_runs_the_pure_loader(monkeypatch: pytest.MonkeyPa
 
 @pytest.mark.slow
 def test_a_2_mib_document_loads_within_seconds_of_cpu_under_libyaml() -> None:
-    """The ontology file bound (2 MiB, 4,400 rich terms) parses in about 0.6 s with libyaml
+    """The ontology file bound (2 MiB, 6,400 rich terms) parses in about 0.6 s with libyaml
     in both passes, where the pure loader takes about 6 s. The bound is on the process's CPU
     time, which other work on the host does not add to."""
     term = (
