@@ -31751,6 +31751,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step. `tests/unit/test_change_read_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1209. **An erasure step that sends a statement again waits on the command it sent before it
+      is recorded as completed** (no migration, no wire field, no setting; the tag of a
+      saga's command in `system.mutations`; `mutations._submit_and_wait`): on N a statement
+      a saga sends carries its tag followed by 32 hexadecimal digits drawn for that send,
+      and N's wait after a send reads the command that carries them; N-1 sends the tag alone
+      and waits by it. Either build looks for a pending command of a statement by the tag
+      without the digits, so a step N-1 began and N runs again finds N-1's pending command
+      and waits on it, and the reverse. The rebuild tool of either build
+      (`scripts/ops/table_rebuild.py`) reads the hex after the saga as one run, so it keys a
+      command of either build by its saga. No operator step is needed. A rollback leaves
+      commands in `system.mutations` whose tag carries the digits, which N-1 finds by the
+      statement's tag, and nothing else. `tests/unit/test_erasure_mutation_wait.py` and
+      `tests/unit/test_erasure_namespace_list.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
