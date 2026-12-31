@@ -74,6 +74,8 @@ class _Planes:
         self.forms: list[str] = []  # each edge write's rewrite form
         # (key, record id, said time) of each said time given a version that stored none.
         self.stamped: list[tuple[str, str, datetime]] = []
+        # The decision's row each said time's audit row takes its label from.
+        self.stamped_rows: list[Any] = []
         self.audits: list[tuple[str, dict[str, Any]]] = []
         self.folded: list[LineageEdge] = []
         self.pinned: list[tuple[list[LineageEdge], str]] = []
@@ -297,8 +299,11 @@ class _Planes:
                 raise planes.write_errors.pop(0)
             return f"new-{len(planes.writes)}"
 
-        async def stamp_said(org: str, ns: str, key: str, rid: str, said: datetime) -> datetime:
+        async def stamp_said(
+            org: str, ns: str, key: str, rid: str, said: datetime, *, row: Any = None
+        ) -> datetime:
             planes.stamped.append((key, rid, said))
+            planes.stamped_rows.append(row)
             planes.decisions[key]["said"] = (said - T0).total_seconds() / 3600
             return said
 
@@ -989,13 +994,15 @@ async def test_a_version_that_stores_no_said_time_takes_its_author_edges_before_
 ) -> None:
     """Fails when a change is placed against the ingest time of a decision mined before
     versions were kept rather than when its document said it: a change said between the
-    two would go to history, and the older version would stay current."""
+    two would go to history, and the older version would stay current. The said time's
+    audit row takes its label from the decision's row the placement read."""
     planes.add("decision:other", said=None, ingested=9)
     planes.edges["decision:other"] = [replace(_author_edge(), said_at=None, item_time=_at(1))]
     planes.replies = [_verdict("decision:other", "changes")]
     placed = await _placed(planes.ctx(), _inp("Spill at half"), _quotes(5), None)
     assert placed == placing.Placed("version", "decision:other")
     assert planes.stamped == [("decision:other", "rid-decision:other", _at(1))]
+    assert [r.memory_key for r in planes.stamped_rows] == ["decision:other"]
     assert planes.writes == [("decision:other", False, _at(5))]
 
 

@@ -105,6 +105,9 @@ DERIVED_GROUPS_PER_PASS: Final = 50
 # The audit reason of R4w's retire: another hand deleted a row resting on a rolling copy,
 # and its edges are kept for the copy's window.
 WINDOW_DELETE: Final = "deleted_in_window"
+# The fields of an audit subject that name the decision's document: left out of a subject
+# about a decision whose label the batch did not read (`Batch.labelled`).
+DOCUMENT_FIELDS: Final = frozenset({"address_sha256", "doc_namespace"})
 
 
 @dataclass(slots=True)
@@ -176,13 +179,16 @@ class Batch:
         documents, carrying the label of the decision's head as the batch read it
         (`audit_label.with_labels`), whether or not the act wrote a row a note reaches: a
         decision carries the removal entries of the documents it is mined from, so only a
-        reader of the decision, who reads or reached the document, is served the row. A
-        key whose head the batch did not read gives the entry no reader is served
-        (`audit_label.unread_entry`)."""
+        reader of the decision, who reads or reached the document, is served the row. For
+        a key whose head the batch did not read (a purge that took the head and confirmed
+        on a later pass), whose label is not known, the subject leaves the document out
+        (`DOCUMENT_FIELDS`), which is what the label guards, and is stored as the request's
+        notes leave it: the record of the purge stays listed and tells no reader the
+        document."""
         head = self.heads.get(memory_key)
-        label = (
-            audit_label.unread_entry(self.namespace) if head is None else audit_label.label_of(head)
-        )
+        if head is None:
+            return {k: v for k, v in subject.items() if k not in DOCUMENT_FIELDS}
+        label = audit_label.label_of(head)
         return audit_label.with_labels(self.org, self.namespace, subject, [label])
 
     def first_gone(self, memory_key: str) -> DocRef:

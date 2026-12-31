@@ -4616,7 +4616,7 @@ async def _retire_versions(
     if not held or (frozen and not retire):
         return True
     current = await decision_current.retire_versions(
-        row.org, row.namespace, row.memory_key, retire, move_row=not frozen
+        row.org, row.namespace, row.memory_key, retire, move_row=not frozen, row=row
     )
     if current is None:
         window = _on_window(row, state)

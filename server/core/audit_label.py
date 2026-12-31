@@ -19,10 +19,10 @@ request its rows note the rows they serve, so the audit row of an op that writes
 carries the label of the row it read. So a label rides only an audit row that would name
 its row, and an audit row that names no labelled row is served to every reader of its
 namespace. An audit row that names a row the request may not have noted, such as a decision
-an act of the cascade wrote nothing to, or one a placement wrote a proposal on, takes that
-row's entry beside the noted ones (`with_labels`). The rows a write or delete leaves behind
-without serving them to its caller, versions under the other name or hidden from it, are
-written `unnoted`: no audit row of the request names them.
+an act of the cascade wrote nothing to, or one `loom decisions extract` changed outside any
+request, takes that row's entry beside the noted ones (`with_labels`). The rows a write or
+delete leaves behind without serving them to its caller, versions under the other name or
+hidden from it, are written `unnoted`: no audit row of the request names them.
 
 A note also marks the request as one that touched a labelled row
 (`request_work.note_labelled_row`), whatever identifiers the row carries (a working-memory

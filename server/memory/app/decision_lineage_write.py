@@ -60,7 +60,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 from fastapi import HTTPException
 
 from server.auth import machines
-from server.core import audit_label, label_scope, naming
+from server.core import label_scope, naming
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, own_write_reads
 from server.core.datetimes import as_aware_utc, utc_now
@@ -1173,7 +1173,7 @@ async def _prepared(target: _Target, *, ordered: bool) -> _Target | None:
     if authored is None:
         return target
     said = await decision_current.stamp_said(
-        org, target.row.namespace, target.key, target.record_id, authored
+        org, target.row.namespace, target.key, target.record_id, authored, row=target.row
     )
     if said is None:
         return None
@@ -1213,10 +1213,9 @@ async def _audited(
     whether this document's edge on it landed. The document is named by its address's
     hash, as `decision.cascade` names one: an audit row outlives the document's erasure.
     It carries the label of the target's row as `_reread` read it, which holds every
-    removal entry of the document's label (`audit_label.with_labels`), so only a reader
-    of the decision is served it, in a run outside a request or worker pass too
+    removal entry of the document's label (`decision_current.audit_version`), so only a
+    reader of the decision is served it, in a run outside a request or worker pass too
     (`loom decisions extract`), where no read or write notes the row."""
-    namespace = target.row.namespace
     subject = {
         "memory_key": target.key,
         "action": where,
@@ -1226,10 +1225,7 @@ async def _audited(
         "address_sha256": address_sha256(ctx.source_uri),
         "edge_landed": edge_landed,
     }
-    labels = [audit_label.label_of(target.row)]
-    await decision_current.audit_version(
-        ctx.org, namespace, audit_label.with_labels(ctx.org, namespace, subject, labels)
-    )
+    await decision_current.audit_version(ctx.org, target.row.namespace, subject, row=target.row)
 
 
 async def _propose(

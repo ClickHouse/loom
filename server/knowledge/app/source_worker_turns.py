@@ -4068,9 +4068,9 @@ async def write_copy(
     mirror's scope drops) and leaves one audit row with its label's fields, the implicit
     declaration's included, its address only by its hash, and the copy's label
     (`audit_label.subject_field`), so a copy that carries a removal entry is listed only to
-    a reader it is served to. A required suite's refusal
-    is recorded in the turn's record, then raised; ModelCallDeferred and
-    ModelEndpointInsecure (an embedding call not sent for its endpoint) go on.
+    a reader it is served to. A required suite's refusal is recorded in the turn's record,
+    then raised; ModelCallDeferred and ModelEndpointInsecure (an embedding call not sent
+    for its endpoint) go on.
 
     `quoting`: the namespace address of the copy's document and the keep-out entries that
     erased it whole, which let its own text through: a copy about to be written quotes the

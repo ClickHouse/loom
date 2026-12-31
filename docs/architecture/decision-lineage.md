@@ -607,10 +607,11 @@ A terms delete also writes one subject per derived row it purged, with
 `worker:decision-cascade`; a restore made by a request (`knowledge.restore`) writes them
 under the caller. Each subject of a pass carries the label of the decision's head as the
 pass read it, so a reader the decision's removal entries hide is not served the row,
-whether or not the act wrote a memory row; a subject about a key whose head the pass did
-not read is served to no reader ([audit rows of labelled
-rows](labels.md#audit-rows-of-labelled-rows)). A restore's subjects take the label of the
-row it restored.
+whether or not the act wrote a memory row. A subject about a key whose head the pass did
+not read leaves the document's namespace and address hash out and carries no label, so the
+record of a purge confirmed on a later pass stays listed and names no document ([audit
+rows of labelled rows](labels.md#audit-rows-of-labelled-rows)). A restore's subjects take
+the label of the row it restored.
 
 A revive goes through `memory.restore`, so a row whose text a person refused since (a
 deletion's content refusal or a blacklist pattern) or redacted since stays tombstoned
@@ -1802,9 +1803,12 @@ placement writes, each said time it stores, and each settle of a decision's vers
 writes (a version retired, the active record moved or the memory row moved), leaves a
 hash-only `decision.version` audit row: the key, the action, the records and, for a
 placement, the source's namespace, its address's hash and whether its edge landed. A
-placement's row carries the label of the decision's row it read under the lease, which
-holds every removal entry of the source's label, so only a reader of the decision is
-served it ([audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows)).
+placement's row, the row of a said time it stores and the row of a settle the extractor
+writes when a document stops stating a decision carry the label of the decision's row
+their writer read (a placement reads it under the lease, and it holds every removal entry
+of the source's label), so only a reader of the decision is served them, under
+`loom decisions extract` too, which notes nothing ([audit rows of labelled
+rows](labels.md#audit-rows-of-labelled-rows)).
 
 ## Per-item decisions
 

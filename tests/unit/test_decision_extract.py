@@ -9116,7 +9116,7 @@ def _versions(
         )
     retired: list[list[str]] = []
 
-    async def retire(org, ns, k, rids, *, move_row=True):
+    async def retire(org, ns, k, rids, *, move_row=True, row=None):
         retired.append(sorted(rids))
         return "v1"
 
@@ -9707,7 +9707,7 @@ async def test_a_failed_version_retire_keeps_the_edge_for_the_next_run(monkeypat
     _versions(monkeypatch, "decision:old", [("v1", "superseded", 1), ("v2", "active", 2)])
     _statements(monkeypatch, "decision:old", {"v2": "spill at half the limit"})
 
-    async def refused(org, ns, key, rids, *, move_row=True):
+    async def refused(org, ns, key, rids, *, move_row=True, row=None):
         raise PreconditionFailedError("the decision changed while its versions were settled")
 
     monkeypatch.setattr(decision_current, "retire_versions", refused)
@@ -9735,14 +9735,46 @@ async def test_a_row_left_on_a_retired_version_states_the_current_one_on_the_nex
 
     settle = decision_current.retire_versions
 
-    async def retire(org, ns, k, rids, *, move_row=True):
+    async def retire(org, ns, k, rids, *, move_row=True, row=None):
         moved.append(move_row)
-        return await settle(org, ns, k, rids, move_row=move_row)
+        return await settle(org, ns, k, rids, move_row=move_row, row=row)
 
     monkeypatch.setattr(decision_current, "retire_versions", retire)
     report = await _run()
     assert retired == [[]] and moved == [True] and report.retired_sources == ["decision:old"]
     assert [e.source_uri for e in world.edge_drops] == ["doc.md"] and world.deletes == []
+
+
+@pytest.mark.asyncio
+async def test_the_settle_of_a_decision_its_document_stopped_stating_takes_its_row(
+    monkeypatch,
+) -> None:
+    """Fails when the retire step settles a decision's versions without the decision's row
+    it read: the settle's `decision.version` audit row then carries no label
+    (`decision_current.audit_version`), and under `loom decisions extract`, which notes
+    nothing, every reader of the namespace would be served a row about a decision its
+    removal entry hides from some of them."""
+    from server.core import audit_label
+    from server.memory.app import decision_current
+
+    world = _World(monkeypatch, [])
+    world.record("decision:old", {"reasoning": "gone"}, reach_removed=["docs#2:default_label"])
+    row = world.rows[-1]
+    world.edges = [_edge(row, record_ids=("v1",)), _edge(row, "other.md", record_ids=("v1",))]
+    world.gone_keys = {"decision:old"}
+    _versions(monkeypatch, "decision:old", [("v1", "active", 1)])
+    _statements(monkeypatch, "decision:old", {"v1": "spill at half the limit"})
+    given: list[Any] = []
+
+    async def retire(org, ns, k, rids, *, move_row=True, row=None):
+        given.append(row)
+        return "v1"
+
+    monkeypatch.setattr(decision_current, "retire_versions", retire)
+    report = await _run()
+    assert report.retired_sources == ["decision:old"]
+    label = audit_label.label_of(row)
+    assert label is not None and [audit_label.label_of(g) for g in given] == [label]
 
 
 @pytest.mark.asyncio
@@ -9891,7 +9923,7 @@ async def test_a_decision_placed_onto_and_left_with_no_version_drops_every_live_
     ]
     _placed_change(monkeypatch, world, "proposal", "p2")
 
-    async def none_left(org, ns, k, rids, *, move_row=True):
+    async def none_left(org, ns, k, rids, *, move_row=True, row=None):
         return None
 
     monkeypatch.setattr(decision_current, "retire_versions", none_left)

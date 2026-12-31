@@ -26,7 +26,8 @@ from typing import Any
 import pytest
 
 import server.memory.store as memory_repo
-from server.core import audit_label, governance_journal
+from server.core import audit_label, governance_journal, label_scope
+from server.core.label_scope import LabelScope
 from server.core.vectors.index.domain import PURGE_DUE_BY
 from server.knowledge.app import document_state
 from server.knowledge.app.document_state import HeadFacts
@@ -1003,6 +1004,25 @@ async def test_a_terms_delete_purges_every_row_derived_from_it_first(terms: _Ter
 # The removal entry of the document a decision was mined from, which its row carries.
 REMOVAL = "docs#2:default_label"
 LABEL = {"namespace": NS, "input_namespaces": [], "label_set_id": 0, "reach_removed": [REMOVAL]}
+# A reader of the namespace that holds the removal entry, and one the removal hides.
+HOLDS_REMOVAL = LabelScope(targets=(NS,))
+HIDES_REMOVAL = LabelScope(targets=(NS,), unheld={NS: (REMOVAL,)})
+
+
+async def _served(monkeypatch: pytest.MonkeyPatch, subject: dict[str, Any]) -> list[bool]:
+    """Whether a reader that holds the removal entry, then one it hides, is served the
+    audit row `subject` is stored as (`audit_label.served`)."""
+    stored = audit.audit_row("decision.cascade", "acme", NS, CASCADE_ACTOR, subject)["subject"]
+    answers = []
+    for scope in (HOLDS_REMOVAL, HIDES_REMOVAL):
+
+        async def load(org: str, targets: Any, scope: LabelScope = scope) -> LabelScope:
+            return scope
+
+        monkeypatch.setattr(label_scope, "_loader", load)
+        (served,) = await audit_label.served("acme", [stored])
+        answers.append(served)
+    return answers
 
 
 @pytest.mark.parametrize(
@@ -1021,14 +1041,18 @@ LABEL = {"namespace": NS, "input_namespaces": [], "label_set_id": 0, "reach_remo
 )
 @pytest.mark.asyncio
 async def test_an_act_that_writes_no_row_files_its_subject_under_the_decisions_label(
-    fake: _Store, head: Any, verdict: Verdict, action: str
+    fake: _Store,
+    monkeypatch: pytest.MonkeyPatch,
+    head: Any,
+    verdict: Verdict,
+    action: str,
 ) -> None:
     """A decision whose row carries its document's removal entry, kept, or retired over the
     tombstone it already holds, once the document left every read. Fails when its
     `decision.cascade` subject holds no label: the act writes no memory row, so no note
     reaches the subject, and every reader of the namespace would be served a row naming
     the decision and its document's namespace and address hash, a reader the removal hides
-    both from included."""
+    both from included. A reader that holds the entry is served it."""
     batch = _batch(head, [_edge("a.md")], gone={"a.md"})
     assert await acts.act(batch, KEY, verdict)
     (subject,) = batch.subjects
@@ -1038,22 +1062,25 @@ async def test_an_act_that_writes_no_row_files_its_subject_under_the_decisions_l
         "docs",
     )
     assert audit_label.stored_subject("acme", NS, subject)[audit_label.FIELD] == [LABEL]
+    assert await _served(monkeypatch, subject) == [True, False]
 
 
 @pytest.mark.asyncio
-async def test_the_subject_of_a_decision_whose_head_was_not_read_is_served_to_no_reader(
-    fake: _Store,
+async def test_the_subject_of_a_decision_whose_head_was_not_read_names_no_document(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A privacy delete's second phase over a key whose head the batch did not read (an
-    earlier purge took it and left its edges). Fails when its subject carries no label:
-    the decision's label is not known, so every reader of the namespace would be served
-    the row, whatever removal the decision carried. It carries the entry no reader is
-    served."""
+    earlier purge took it and left its edges). The decision's label is not known, so the
+    subject leaves out the document's namespace and address hash, what the label would
+    keep from a reader the removal hides, and carries no label: the purge's one record
+    stays listed to every reader of the namespace. Fails when the subject names the
+    document, or when it carries a label no reader is served."""
     batch = _batch(None, [_edge("a.md")], gone={"a.md"}, causes={"a.md": ("retention", T0)})
     assert await acts.act_deletes(batch, [(KEY, Verdict("delete", "retention"))], NOW) == []
     (subject,) = batch.subjects
     assert (subject["action"], subject["memory_id"]) == ("deleted", M2)
-    assert subject[audit_label.FIELD] == [audit_label.unread_entry(NS)]
+    assert not {"address_sha256", "doc_namespace", audit_label.FIELD} & subject.keys()
+    assert await _served(monkeypatch, subject) == [True, True]
 
 
 @pytest.mark.asyncio

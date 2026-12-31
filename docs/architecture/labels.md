@@ -4843,12 +4843,15 @@ cascade and the `decision.version` row of a version or proposal a placement writ
 decision beside its document's namespace and address hash. Each carries the entry of the
 decision's row as the pass or the placement read it, beside the entries the request noted
 (`audit_label.with_labels`). A mined decision carries the removal entries of the documents
-it is mined from ([mined decisions](#mined-decisions)), so only a reader of the decision is
-served the row, also where the act writes no row a note reaches (a keep, a retire over a
-tombstone already in, the second phase of a privacy delete) and under
-`loom decisions extract`, which notes nothing. A cascade row about a key whose head the
-pass did not read carries the entry no reader is served (`audit_label.unread_entry`). A
-subject whose rows carry no label stores no `row_labels`.
+it is mined from ([mined decisions](#mined-decisions)), so only a reader of the decision
+is served the row, also where the act writes no row a note reaches (a keep, a retire over
+a tombstone already in, the second phase of a privacy delete) and under
+`loom decisions extract`, which notes nothing. The `decision.version` rows of a said time
+a placement stores and of a settle the extractor writes when a document stops stating a
+decision carry the entry of the decision's row the same way. A cascade row about a key
+whose head the pass did not read leaves the document's namespace and address hash out and
+carries no label: the record of a purge stays listed to every reader of its namespace and
+names no document. A subject whose rows carry no label stores no `row_labels`.
 
 A per-item decision is stored in its collection's mirror with no label, and only a reader
 the current list of the item it governs from admits reads it
