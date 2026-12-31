@@ -2210,6 +2210,11 @@ They answer predicate questions without parsing text.
   whose text the fence passes to a model as data
   ([provenance](../provenance.md#copied-text-reaching-a-model)).
 - `memory.set_from_messages` with `record_schema` and `memory_key` extracts one record.
+- `memory.record.query` serves the most recently updated records first, and records
+  updated in the same second in a fixed order of their ids, on every call and under
+  either storage authority: the answer to a smaller `limit` starts the answer to a larger
+  one, and a reply cut to its budget goes on from the record after the last one it
+  served.
 - Under an audience, `memory.record.query` and `memory.record.history` serve the records
   written for no one user (`user_id` `-`) that both the caller and the audience read, and
   count under `coverage.withheld.label` those a label kept from the audience. A query with

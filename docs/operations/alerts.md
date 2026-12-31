@@ -569,7 +569,9 @@ LLM is in force.
 First step: `/v1/admin/workers.status` (a platform admin's token) names the worker's last
 pass, its status and its error ([worker status](monitoring.md#worker-status)). A worker
 that fails also raises [LoomWorkerFailing](#loomworkerfailing); one whose passes stopped,
-or never end, raises only this alert: look for a pass held at its deadline or a process
+or never end, raises only this alert: look for a pass held at its deadline, a pass a lost
+lease cut after it held the workers' event loop (`LoopHeld`,
+[troubleshooting](troubleshooting.md#a-pass-holds-the-workers-event-loop)), or a process
 that stopped running it.
 
 ## LoomTraceOrphans
