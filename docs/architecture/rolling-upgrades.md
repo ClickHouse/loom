@@ -33247,6 +33247,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_past_time_name_lines.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1263. **A decision version that leaves out a person's name its field refuses leaves out
+      the person's ref and basis with it** (no migration, setting or wire field; the
+      stored version, the tags of its row and what a read serves of it differ by build). A
+      `decision.outcome`, a `decision.review` correction or accept and a narrowing's copy,
+      written over a stored record whose `owner` or `decision_maker` is a name its field
+      refuses, store the version on N with the name, its `*_ref` and its `*_basis`
+      `absent`: a read serves no such person and the row carries no people tag of theirs.
+      N-1 stores the name `absent` and keeps the ref and the basis, so its reads serve the
+      person from the ref, whose JSON holds the name, and its row keeps the tags of the
+      ref's person keys. A version N-1 stored this way is read the same by both builds,
+      the person served from its ref, until a correction or an accept on N writes the next
+      version: both read the person back from the ref and leave out all three. A
+      `decision.outcome` and a narrowing's copy on N over such a version keep the ref it
+      stores, since the name beside it is already `absent`. A name the caller sends is
+      judged by the write on both builds, and a ref or a basis its field refuses leaves
+      the name on both. `tests/unit/test_decision_restated_values.py` and
+      `tests/unit/test_decision_review_revisions.py` check N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
