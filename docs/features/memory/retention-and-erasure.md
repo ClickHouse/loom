@@ -678,9 +678,10 @@ writes over one of theirs holds none of their values
 ([typed records](writing.md#typed-records)). A record that an earlier build wrote over
 another user's record, or that the previous build writes during a rolling upgrade, can hold
 that user's values, and so can each later version of the key its own user writes, which
-keeps them, and the conflict rows that quote them. Nothing in a record tells which of its
-values came from another user, so a `user_id` erasure leaves them; a `namespace` erasure
-deletes them ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)).
+keeps them. So can the conflict rows that quote such a value: they name that record, not
+the erased user's. Nothing in a record tells which of its values came from another user,
+so a `user_id` erasure leaves them; a `namespace` erasure deletes them
+([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)).
 
 A `user_id` erasure deletes the cached `memory.ask` answers and precedents that list one
 of the user's memory keys, the key of a summary built from them, or a current-state
