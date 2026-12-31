@@ -33542,8 +33542,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       by both builds: each document target is an address, which N-1 keeps as any other,
       and a form that holds nothing yet keeps nothing until a copy is stored there. A
       caller whose labels hide no row of the namespace gets the same answer from both,
-      but for an update whose hold another admin wrote between its two passes. A
-      rollback needs no step. `tests/unit/test_removal_requests.py`,
+      but for the `target_limit` message's text and an update whose hold another admin
+      wrote between its two passes. A rollback needs no step. `tests/unit/test_removal_requests.py`,
       `tests/unit/test_legal_hold_ops.py` and `tests/unit/test_document_address.py`
       check N's side; the mixed-version gate does not check this rule.
 

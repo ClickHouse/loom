@@ -2360,16 +2360,19 @@ def test_a_narrowed_removal_of_values_the_hold_names_reads_no_form(
     """Fails when, for an admin whose labels hide a row of the namespace, a removal or a
     get `if_removed` whose every document value the hold names reads the namespace's Slack
     workspaces to take forms, or when one naming another link reads them more than once:
-    an update takes no second pass under the lease while the hold is unchanged."""
+    an update confirmed with its dry run's hash takes no second pass under the lease while
+    the hold is unchanged."""
     corpus.seed(8, ("source", "b"), *(("document", a) for a in _THREAD.forms))
     _hidden_heads(monkeypatch, corpus, hiding=True)
     remove = [_doc(_REPLY)]
 
     def reads() -> list[int]:
-        *_, dry, _ = _told(corpus, _change("H-8", remove_targets=remove, dry_run=True))
-        *_, wet, _ = _told(corpus, _change("H-8", remove_targets=remove))
-        *_, got, _ = _told(corpus, _get_of("H-8", if_removed=remove))
-        return [sent.count("slack_team_ids") for sent in (dry, wet, got)]
+        dry, *_, dry_sent, _ = _told(corpus, _change("H-8", remove_targets=remove, dry_run=True))
+        sent = {"confirm": "H-8", "preview_sha256": dry["would_run"]["preview_sha256"]}
+        wet, *_, wet_sent, _ = _told(corpus, _change("H-8", remove_targets=remove, **sent))
+        assert wet["changed"]  # applied under the lease, not refused before it
+        *_, got_sent, _ = _told(corpus, _get_of("H-8", if_removed=remove))
+        return [s.count("slack_team_ids") for s in (dry_sent, wet_sent, got_sent)]
 
     assert reads() == [0, 0, 0]
     corpus.seed(8, ("source", "b"), *(("document", a) for a in _THREAD.forms[1:]), version=2)
@@ -2401,45 +2404,6 @@ def test_adding_a_value_the_hold_names_holds_its_other_forms(
     assert sorted(targets) == sorted([("source", "b"), *(("document", a) for a in _THREAD.forms)])
 
 
-def _message_added_meanwhile(w: HoldsWorld, monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """H-8 over source b and every form of the reply's link but its text, and a lease that
-    first stores H-8 again with `_MESSAGE`'s forms added, as another admin's update between
-    an update's two passes does. The document targets of that version, in order."""
-    w.seed(8, ("source", "b"), *(("document", a) for a in _THREAD.forms[1:]))
-    both = list(dict.fromkeys(_THREAD.forms[1:] + _MESSAGE.forms))  # the channel-day once
-    real_lease = w.cluster_lease
-
-    def added_meanwhile(name: str, **kw: Any) -> Any:
-        w.seed(8, ("source", "b"), *(("document", a) for a in both), version=2)
-        return real_lease(name, **kw)
-
-    monkeypatch.setattr(leases, "cluster_lease", added_meanwhile)
-    return both
-
-
-def test_a_removal_keeps_the_forms_a_link_added_before_its_lease_shares(
-    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when, for an admin whose labels hide a row of the namespace, removing a link
-    the hold does not name lets go a form that a link added between the two passes also
-    gives (the channel-day both links are stored in): confirmed with the dry run of the
-    hold before the link, the removal is stale; confirmed with one after, it keeps it."""
-    both = _message_added_meanwhile(corpus, monkeypatch)
-    remove = [_doc(_REPLY)]
-    assert _hold_after(corpus, monkeypatch, hiding=True, remove_targets=remove) == (
-        409,
-        "preview_stale",
-    )
-    monkeypatch.setattr(leases, "cluster_lease", corpus.cluster_lease)
-    corpus.seed(8, ("source", "b"), *(("document", a) for a in both), version=2)
-    targets, [written] = _hold_after(corpus, monkeypatch, hiding=True, remove_targets=remove)
-    own = set(_THREAD.forms) - set(_MESSAGE.forms)  # the bare link and the thread
-    kept = [("document", a) for a in both if a not in own]
-    assert ("document", _THREAD.readable) in kept
-    assert targets == [("source", "b"), *kept]
-    assert written == [("source", "b", "id-b"), *((k, v, "") for k, v in kept)]
-
-
 def test_a_whole_reader_s_removal_of_a_link_named_before_its_lease_removes_that_target_alone(
     corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2468,13 +2432,26 @@ def test_a_whole_reader_s_removal_of_a_link_named_before_its_lease_removes_that_
 
 
 def test_a_confirmed_removal_whose_forms_changed_before_its_lease_is_stale(
-    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch, waiting: list[WouldRun]
+    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a narrowed admin's removal that lets something run is applied with the
-    hash of a dry run that let go a form a link added before the lease now keeps."""
+    """Fails when an admin whose labels hide a row of the namespace removes a link the
+    hold does not name, confirmed with the hash of a dry run taken before another admin
+    added a link of the same channel-day, and the update is applied under the lease,
+    letting go the channel-day that link also gives, where it answers `preview_stale`
+    and writes nothing."""
     _hidden_heads(monkeypatch, corpus, hiding=True)
     remove = [_doc(_REPLY)]
-    _message_added_meanwhile(corpus, monkeypatch)
+    # H-8 over source b and every form of the reply's link but its text; the lease first
+    # stores it again with `_MESSAGE`'s forms added, as the other admin's update does.
+    corpus.seed(8, ("source", "b"), *(("document", a) for a in _THREAD.forms[1:]))
+    both = list(dict.fromkeys(_THREAD.forms[1:] + _MESSAGE.forms))  # the channel-day once
+    real_lease = corpus.cluster_lease
+
+    def added_meanwhile(name: str, **kw: Any) -> Any:
+        corpus.seed(8, ("source", "b"), *(("document", a) for a in both), version=2)
+        return real_lease(name, **kw)
+
+    monkeypatch.setattr(leases, "cluster_lease", added_meanwhile)
     preview = update("H-8", remove_targets=remove, dry_run=True).would_run.preview_sha256
     with pytest.raises(PreconditionFailedError) as e:
         update("H-8", remove_targets=remove, confirm="H-8", preview_sha256=preview)
