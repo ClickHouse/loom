@@ -30166,7 +30166,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_embedding_route_opt_in.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1124. **A links read asks no reach for a row its label scope drops and keeps a check's
+1154. **A links read asks no reach for a row its label scope drops and keeps a check's
       notes only for a row it keeps, and an issue's keys take the aliases of the item at
       its address only where the caller may read it** (no migration, no setting, no wire
       field; no stored row changes shape; `item_links_read.visible`,
@@ -30208,7 +30208,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_bisect_causes.py` and `tests/unit/test_code_closing.py` check N's
       side; the mixed-version gate does not check this rule.
 
-1126. **A `not_linked` filter counts no candidate read of the namespaces searched and no
+1155. **A `not_linked` filter counts no candidate read of the namespaces searched and no
       check of it, and reads the links of the candidates kept by pages of those kept** (no
       migration, no setting, no wire field; no stored row changes shape;
       `link_filters._candidate_pages`, `link_filters._readable`). The filter's read of the
@@ -30229,7 +30229,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needs no step. `tests/unit/test_link_filters.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1127. **A `not_linked` filter's candidates leave out what a native withhold leaves out**
+1156. **A `not_linked` filter's candidates leave out what a native withhold leaves out**
       (no migration, no setting, no wire field; no stored row changes shape;
       `copy_freshness.Withheld.ahead_of_legs`). N's read of the documents of the
       namespaces searched leaves out, beside the copies of a source past the withhold
