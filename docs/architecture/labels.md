@@ -5052,8 +5052,13 @@ tombstoned one included.
   failure retiring a removed row's vectors or chunks among it, is logged for the operator
   once it ends, from no request (`diagnostics.private_work` with `logs_apart`), so the
   line carries no request id. A failure of the removal itself is logged the same way
-  (`diagnostics.log_apart`), with how many rows stay, and leaves what it did not remove
-  for the key's next write or delete. `knowledge.upsert` removes a document at the
+  (`diagnostics.log_apart`), with the op, how many rows stay and the error, and leaves
+  what it did not remove for the key's next write or delete. Where the request's
+  diagnostics withhold lines, inside other private work or in a request a mirror leg
+  marked, neither line names the op, a count, a key or the error's text: the lines the
+  removal logs are dropped, and its failure is one fixed line, from no request, that a
+  removal of rows a request is not served failed and they stay, with the exception's type
+  name alone. `knowledge.upsert` removes a document at the
   address, under either name, that its caller is not served under its own claim before its
   row, as the same private work, with or without a caller
   (`writes._head_after_removing_unserved`), but a removal there that cannot finish refuses
