@@ -842,10 +842,9 @@ async def handle_namespace_validate(input: NamespaceValidateInput) -> NamespaceV
     # The checks over the memory tables read what the request's label scope admits, in the
     # target and its readable shadows: the reads wait for publication in each name the
     # checks read, as `_filled` renders them, on loom.memory, which names its writer.
-    label = await label_scope.scope(input.org, [input.namespace])
     # The checks prune by the names and apply the condition to the rows they read: the
     # scope and the org decide the store figures before the first read.
-    await request_work.withhold_store_parts_under(input.org, label)
+    label = await request_work.scope_and_withhold(input.org, [input.namespace])
     names = label_scope.read_names(label_scope.without_requested(label), table="loom.memory")
     published = pg_validation.published_reads(
         input.org, names, lambda reason: rules.skip(pg_validation.PROJECTION, reason)

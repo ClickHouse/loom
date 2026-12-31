@@ -769,7 +769,7 @@ def answered_embeds(by_text: Mapping[str, list[float]]) -> Iterator[None]:
     """A search's query embed answered, in this process, with the vector `by_text` holds for
     its text; a text it holds none of loses its search's vector leg."""
 
-    async def documents_vector(text: str, model: str) -> list[float] | None:
+    async def documents_vector(text: str, model: str, *, reads: Any) -> list[float] | None:
         return by_text.get(text)
 
     with mock.patch.object(content_embedding, "documents_vector", documents_vector):

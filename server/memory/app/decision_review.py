@@ -933,7 +933,7 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
     # A new decision can change the owner without changing the statement. Keep the
     # record steady from the version check through a confirm or its repeated restamp.
     guard = (
-        decision_record_lock(row.org, row.namespace, row.memory_key)
+        decision_record_lock(row.org, target_of(row.namespace), row.memory_key)
         if _versioned(input) and not input.dry_run
         else nullcontext()
     )

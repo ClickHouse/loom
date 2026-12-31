@@ -14453,6 +14453,11 @@ fn namespace_get() {
         "namespace.get:mine_uploads"
     );
     assert_eq!(
+        encoded["embedding_route_host"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:embedding_route_host"
+    );
+    assert_eq!(
         encoded["assistant_default_namespaces"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:assistant_default_namespaces"
@@ -16256,6 +16261,11 @@ fn collection_settings_set() {
         "collection.settings_set:mine_uploads"
     );
     assert_eq!(
+        encoded["embedding_route_host"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "collection.settings_set:embedding_route_host"
+    );
+    assert_eq!(
         encoded["attribution_preview"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "collection.settings_set:attribution_preview"
@@ -16866,6 +16876,16 @@ fn org_set_embedding_endpoint() {
         "org.set_embedding_endpoint:concurrency"
     );
     assert_eq!(
+        encoded["model"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "org.set_embedding_endpoint:model"
+    );
+    assert_eq!(
+        encoded["dims"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "org.set_embedding_endpoint:dims"
+    );
+    assert_eq!(
         encoded["spaces"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "org.set_embedding_endpoint:spaces"
@@ -16945,6 +16965,16 @@ fn org_embedding_endpoint() {
         encoded["concurrency"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "org.embedding_endpoint:concurrency"
+    );
+    assert_eq!(
+        encoded["model"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "org.embedding_endpoint:model"
+    );
+    assert_eq!(
+        encoded["dims"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "org.embedding_endpoint:dims"
     );
     assert_eq!(
         encoded["spaces"],

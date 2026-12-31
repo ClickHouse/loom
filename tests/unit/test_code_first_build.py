@@ -21,6 +21,7 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.tracker.domain.errors import TrackerUnavailable
 
 ORG, NS, QA = "clickhouse", "code-clickhouse", "tracker-clickhouse"
+REPO = "ClickHouse/ClickHouse"
 MERGE = "25a638e44500860043a7d8be3f77bee63b4a3399"
 NEXT = "6621515ab836fece07ca628176010902d54fb0f9"  # master after MERGE
 STALE = "775a2917aefd14defee8f263726ca54d86bdaf4b"  # master before MERGE
@@ -174,7 +175,7 @@ def test_verdict_names_every_case() -> None:
 class _Cfg:
     def __init__(self, namespace: str, branch: str) -> None:
         self.org, self.namespace, self.git_branch = ORG, namespace, branch
-        self.git_dir, self.repo = "/mirror.git", "ClickHouse/ClickHouse"
+        self.git_dir, self.remote_repo = "/mirror.git", REPO
         self.git_remote = "https://github.com/ClickHouse/ClickHouse.git"
 
 
@@ -228,14 +229,14 @@ class _Source:
         self.fail = False
         self.calls: list[tuple[str, Any]] = []
 
-    async def builds_naming(self, org, ns, sha, pr_number=0):
-        self.calls.append(("naming", (sha, pr_number)))
+    async def builds_naming(self, org, ns, sha, pr_number=0, *, repo):
+        self.calls.append(("naming", (repo, sha, pr_number)))
         if self.fail:
             raise TrackerUnavailable("breaker open")
         return list(self.naming)
 
-    async def builds_after(self, org, ns, since, hours=72):
-        self.calls.append(("after", (since, hours)))
+    async def builds_after(self, org, ns, since, hours=72, *, repo):
+        self.calls.append(("after", (repo, since, hours)))
         if self.fail:
             raise TrackerUnavailable("breaker open")
         return list(self.after)
@@ -361,7 +362,8 @@ async def test_a_run_whose_base_is_the_merge_is_exact(wired) -> None:
     )
     # the ledger was read by number, the tracker reads carried the merge sha and the merge time
     assert repo.calls == [(118706, "")]
-    assert ("naming", (MERGE, 118706)) in src.calls and ("after", (T0, 72)) in src.calls
+    assert ("naming", (REPO, MERGE, 118706)) in src.calls
+    assert ("after", (REPO, T0, 72)) in src.calls
     assert not any(c[0] == "is-ancestor" for c in git.calls)
 
 
@@ -547,7 +549,7 @@ async def test_a_commit_whose_time_is_no_unix_time_is_dated_by_the_ledger(wired,
     assert out.sha == MERGE and out.ledger_known and not out.mirror_known
     assert out.commit_time == "" and out.containing_branches == ["master"]
     assert out.containing_namespaces == [NS] and out.nearest_namespace == NS
-    assert ("after", (T0, 72)) in src.calls
+    assert ("after", (REPO, T0, 72)) in src.calls
     assert (out.verdict, out.epistemic, out.candidates_checked) == ("built", "lower_bound", 2)
     assert out.first_build["kind"] == "carrier" and out.first_build["base_sha"] == NEXT
 
@@ -682,7 +684,7 @@ async def test_a_placed_commit_no_one_dates_is_asked_of_the_tracker_beside_an_ou
     out = await h.handle_code_first_build(
         CodeFirstBuildInput(org=ORG, namespace=NS, sha=STALE, pr_number=118800)
     )
-    assert ("naming", (STALE, 0)) in src.calls
+    assert ("naming", (REPO, STALE, 0)) in src.calls
     assert (out.verdict, out.causes, out.epistemic) == ("built", [], "exact")
     assert out.first_build["kind"] == "named" and out.own_builds == []
 
@@ -709,7 +711,7 @@ async def test_a_pull_request_the_ledger_does_not_place_lends_a_commit_no_builds
     out = await h.handle_code_first_build(
         CodeFirstBuildInput(org=ORG, namespace=NS, sha=STALE, pr_number=118800)
     )
-    assert ("naming", (STALE, 0)) in src.calls
+    assert ("naming", (REPO, STALE, 0)) in src.calls
     assert (out.verdict, out.causes) == ("not_yet_built", [])
     assert out.first_build == {} and out.own_builds == []
     assert out.sha == STALE and out.pr_number == 118800 and out.mirror_known
@@ -768,16 +770,26 @@ async def test_a_namespace_no_entry_indexes_reads_no_mirror(wired, monkeypatch, 
     from server.settings import settings
     from tests.unit.code_fixtures import repo_config
 
-    _, git, _, _ = wired
-    scalar = repo_config(org=ORG, namespace=NS, git_dir="/mirror.git", git_branch="master")
+    _, git, src, _ = wired
+    scalar = repo_config(
+        org=ORG,
+        namespace=NS,
+        git_dir="/mirror.git",
+        git_branch="master",
+        repo="acme/upstream",
+        git_remote="https://github.com/acme/fork.git",
+    )
     monkeypatch.setattr(repos, "configured_repos", lambda: [scalar])
     monkeypatch.setattr(settings, "code_org", ORG)
     monkeypatch.setattr(settings, "code_namespace", NS)
     out = await h.handle_code_first_build(CodeFirstBuildInput(org=org, namespace=ns, sha=MERGE))
     assert not out.mirror_known and git.calls == []
+    assert out.tracker_unavailable and src.calls == []
     assert out.causes[-1] == "no_git_mirror: the namespace has no repository entry"
     out = await h.handle_code_first_build(CodeFirstBuildInput(org=ORG, namespace=NS, sha=MERGE))
     assert out.mirror_known and git.calls
+    assert ("naming", ("acme/fork", MERGE, 118706)) in src.calls
+    assert ("after", ("acme/fork", T0, 72)) in src.calls
 
 
 @pytest.mark.asyncio

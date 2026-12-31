@@ -26,8 +26,8 @@ from server.memory.api.models_crud import (
     MemoryUnpinInput,
     MemoryUpdateByIdInput,
 )
+from server.memory.app import after_write, labels, write
 from server.memory.app import handlers as mem
-from server.memory.app import labels, write
 from server.memory.app import update as update_mod
 from server.memory.domain.labels import SUPERSEDED_TRACE, LabelSet
 from tests.unit.memory_store import MemoryStore, wire_memory_store
@@ -288,10 +288,10 @@ async def test_a_delete_judges_the_summaries_once_the_key_is_gone_under_both_nam
 async def test_a_kind_record_goes_under_the_target_with_a_row_deleted_in_the_shadow(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A kind row stored in the shadow, by a previous build's record op or by memory.move,
-    which keeps its source's label, has its key's records under the target, where every
-    record op writes them. Fails when they are retired under the shadow's name, which
-    holds none: the records would keep serving the deleted text under the target."""
+    """A kind row stored in the shadow, by a previous build's record op or by a copy, has
+    its key's records under the target, where every record op writes them. Fails when
+    they are retired under the shadow's name, which holds none: the records would keep
+    serving the deleted text under the target."""
     from server.core import pg
 
     asked: list[str] = []
@@ -390,6 +390,9 @@ async def test_a_set_over_a_hidden_version_answers_as_over_no_version(
     over_hidden = await mem.handle_memory_set(_body("mine"))
     first = await mem.handle_memory_set(_body("mine", key="fresh"))
     assert _reply(over_hidden) == _reply(first)
+    # The hidden version under the other name goes after the answer.
+    await after_write.drain()
+    assert after_write.pending() == 0
     live = _live(store)
     assert list(live) == [NS]
     assert live[NS]["label_set_id"] == 0 and live[NS]["input_namespaces"] == []
@@ -986,8 +989,7 @@ def _kind_write_reads(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
 
 async def _in_shadow(value: Any, memory_type: str) -> None:
     """A row of `memory_type` stored in the shadow under `LABELLED` by an in-process write
-    that sets no `_kind_row`, as a previous build, memory.move or a copy stored a kind's
-    row there."""
+    that sets no `_kind_row`, as a previous build or a copy stored a kind's row there."""
     await mem.handle_memory_set(_body(value, label=LABELLED, memory_type=memory_type))
 
 
@@ -1256,9 +1258,9 @@ async def test_a_revision_of_a_kind_row_in_the_shadow_is_refused(
 ) -> None:
     """memory.update_by_id of a decision's row stored in the shadow, or of a shadow row it
     would tag a decision, is refused 422 `label_too_wide`, cause `record`, naming no
-    namespace, with nothing stored: a previous build, memory.move or a copy stored such a
-    row there. Fails when the revision stores a decision version in the shadow, apart from
-    the namespace's record."""
+    namespace, with nothing stored: a previous build or a copy stored such a row there.
+    Fails when the revision stores a decision version in the shadow, apart from the
+    namespace's record."""
     from server.core.errors import LabelTooWideError
 
     _scope(monkeypatch, served=True)

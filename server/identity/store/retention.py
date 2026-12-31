@@ -9,11 +9,13 @@ Postgres authority both are Postgres tables (`server.core.pg_registry`,
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from server.core import governance_journal, pg, pg_org_retention, pg_registry
 from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client
+from server.core.retention_stamps import read_time
 
 # A read just after a change on another replica still sees it (SharedMergeTree, one
 # server); `ops.doctor`'s replica_consistency line names the clusters where it may not.
@@ -51,6 +53,24 @@ async def namespace_days(
                 int(r["warm_days"] or 0),
             )
     return out
+
+
+async def namespace_bounds(org: str, *, ch: _CHClient | None = None) -> tuple[int, datetime]:
+    """The shortest `retention_days` a namespace of `org` sets, registered or retired (0:
+    none sets one), and the latest time one of them lengthened what its rows keep
+    (`EPOCH`: none did), read as the stamps are."""
+    if pg.enabled():
+        days, lengthened = await pg_registry.retention_bounds(org)
+        return days, read_time(lengthened)
+    ch = ch or _default_client()
+    # An aggregate with no GROUP BY answers one row whatever the org holds.
+    [row] = await ch.query_all(
+        "SELECT minIf(retention_days, retention_days > 0) AS days,"
+        " max(retention_lengthened_at) AS lengthened"
+        " FROM loom.namespaces FINAL WHERE org = {org:String}" + _SEQUENTIAL,
+        params={"org": org},
+    )
+    return int(row["days"] or 0), read_time(row["lengthened"])
 
 
 async def org_days(orgs: list[str], *, ch: _CHClient | None = None) -> dict[str, int]:

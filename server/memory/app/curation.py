@@ -287,8 +287,7 @@ async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutpu
     base = {"o": input.org, "n": input.namespace}
     # The rows by type, the digests and the profile prune by the names and apply the label
     # condition to the rows they read: the scope and the org decide the store figures first.
-    label = await label_scope.scope(input.org, [input.namespace])
-    await request_work.withhold_store_parts_under(input.org, label)
+    label = await request_work.scope_and_withhold(input.org, [input.namespace])
     rows_by_type = await _outline_rows_by_type(ch, input.org, input.namespace)
     sessions: list[_OutlineSession] = []
     sessions_total = 0

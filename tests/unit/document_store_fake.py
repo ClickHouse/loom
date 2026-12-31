@@ -129,16 +129,16 @@ class DocumentStore:
         *,
         deleted: bool,
         own_write: bool = False,
+        ch: Any = None,
     ) -> dict[str, dict[str, Any]]:
+        """Each row's address, version and `superseded_at`, and `columns` as the row holds
+        them (None for one it does not, such as a measure of its text)."""
         found = await DocumentStore.get_many_by_uris(
             self, org, namespace, uris, include_superseded=deleted, own_write=own_write
         )
         return {
-            d.source_uri: {
-                "source_uri": d.source_uri,
-                "version": d.version,
-                "superseded_at": d.superseded_at,
-            }
+            d.source_uri: {c: getattr(d, c, None) for c in columns}
+            | {"source_uri": d.source_uri, "version": d.version, "superseded_at": d.superseded_at}
             for d in found
         }
 

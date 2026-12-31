@@ -16,6 +16,8 @@ Deploy Loom for a team, choose storage and identity settings, and maintain a run
   Install the Helm chart and select your ClickHouse and Postgres setup.
 - [Run with no network](run-with-no-network.md)
   Put the local model on the disk and refuse the server's outbound calls to hosts you did not list.
+- [Run embedding on a GPU host](embedding-on-a-gpu-host.md)
+  Move the deployment's embedding calls, or one org's, to a GPU host, with the hosts a platform admin admits.
 - [Set up single sign-on](sso.md)
   Configure OIDC for the dashboard, CLI, and MCP clients.
 - [Choose the storage authority](../architecture/storage-authority.md)

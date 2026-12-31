@@ -1185,10 +1185,9 @@ async def new_audit(inp: NamespaceAuditInput, ch: Any = None) -> _Audit:
     # The ceiling is read once: the setting is live, and the code list and the check judge
     # one value.
     ceiling = int(settings.namespace_scan_ceiling_rows)
-    scope = await label_scope.scope(inp.org, [inp.namespace])
     # The checks prune by the names and apply the condition to the rows they read: the
     # request's scope and the org decide the store figures before the first read.
-    await request_work.withhold_store_parts_under(inp.org, scope)
+    scope = await request_work.scope_and_withhold(inp.org, [inp.namespace])
     label = label_scope.without_requested(scope)
     return _Audit(ch if ch is not None else get_client(), inp, ceiling, label)
 
