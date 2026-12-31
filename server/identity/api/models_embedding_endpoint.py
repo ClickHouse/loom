@@ -21,8 +21,10 @@ from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.arguments import PerItemInput
 from server.operations.base import CREDENTIAL
 
-# The embedder a route stands in for: "served", the deployment's embedder.
-RouteRole = Literal["served"]
+# The embedder a route stands in for: "served", the deployment's embedder; "content", the
+# content namespaces' own endpoint under the Postgres authority
+# (LOOM_CONTENT_EMBEDDING_PROVIDER=compatible).
+RouteRole = Literal["served", "content"]
 # What a route does now: verified for the deployment's current embedding space, not
 # verified for it, failing (verified, but a call to it failed since it was saved and it has
 # not answered since), held by a platform admin, or unused while the deployment requires
@@ -32,6 +34,8 @@ RouteState = Literal["none", "verified", "not_verified", "failing", "held", "gat
 
 class OrgSetEmbeddingEndpointInput(PerItemInput, AudienceInput):
     org: str
+    # Which route: "served" embeds for the deployment's embedding model, "content" for the
+    # content embedding model under the Postgres authority.
     role: RouteRole = "served"
     # The endpoint's API root (https, one host, no credentials, query or fragment), whose
     # `/embeddings` answers the OpenAI embeddings request; "" clears the route.
@@ -49,6 +53,7 @@ class OrgSetEmbeddingEndpointInput(PerItemInput, AudienceInput):
 
 class OrgEmbeddingEndpointInput(PerItemInput, AudienceInput):
     org: str
+    # Which route: "served" or "content", as `org.set_embedding_endpoint` takes it.
     role: RouteRole = "served"
 
 
