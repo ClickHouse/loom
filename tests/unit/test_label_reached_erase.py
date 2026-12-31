@@ -1563,15 +1563,15 @@ async def test_a_shadows_turns_are_taken_and_counted_with_its_rows(
     taken: list[tuple[str, Any, Any, bool]] = []
 
     async def shadow_turns(
-        org: str, ns: str, named: Any, *, left: Any, apply: bool
+        org: str, ns: str, named: Any, *, reached: Any, apply: bool
     ) -> dict[str, int]:
-        taken.append((ns, named, left, apply))
+        taken.append((ns, named, reached, apply))
         return {"loom.memory_chunks": 1, "loom.memory_evidence": 1}
 
     monkeypatch.setattr(derived_erasure, "shadow_turns", shadow_turns)
     n, _detail = await _step("org")
-    left = steps_labels.reached_where("c~derived", (7, 8), (), None)
-    assert taken == [("c~derived", {"e1": {("s1", "p1")}}, left, True)]
+    reached = steps_labels.reached_where("c~derived", (7, 8), (), None)
+    assert taken == [("c~derived", {"e1": {("s1", "p1")}}, reached, True)]
     assert "turns:d" not in erased["order"] and "held:d" not in erased["order"]
     # The plan does not reach the shadow's target.
     assert erased["targets"] == [("c~derived", None)]
@@ -2398,13 +2398,13 @@ def census(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return {}
 
     async def shadow_turns(
-        org: str, ns: str, named: Any, *, left: Any, apply: bool
+        org: str, ns: str, named: Any, *, reached: Any, apply: bool
     ) -> dict[str, int]:
         assert not apply
-        seen["left"].append(left)
+        seen["reached"].append(reached)
         return {"loom.memory_evidence": len(named)} if named else {}
 
-    seen |= {"turns": {}, "turns_read": [], "left": []}
+    seen |= {"turns": {}, "turns_read": [], "reached": []}
     monkeypatch.setattr(steps_labels, "reached_turns", reached_turns)
     monkeypatch.setattr(projection_failures, "held_link_turns", held_link_turns)
     monkeypatch.setattr(derived_erasure, "shadow_turns", shadow_turns)
@@ -2477,7 +2477,7 @@ async def test_the_census_counts_the_turns_a_shadows_reached_rows_still_name(
     assert (counts[f"{prefix}loom.memory"], counts[f"{prefix}loom.memory_evidence"]) == (1, 2)
     assert census["turns_read"] == [("c~derived", [7], None)]
     # The reached chunks are counted with their table, not again with the turns.
-    assert census["left"] == [steps_labels.reached_where("c~derived", (7, 8), (), [7])]
+    assert census["reached"] == [steps_labels.reached_where("c~derived", (7, 8), (), [7])]
 
 
 def test_a_reached_residue_runs_the_step_again() -> None:

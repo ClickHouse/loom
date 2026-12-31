@@ -16,11 +16,13 @@ memory that stays still names, or a turn of the target, or of another capture th
 the same text; one whose chunk of another capture at the same place keeps a turn, or that
 deletes that chunk with the turn; one that keeps a turn only a held link of a memory it
 takes, or of one no row holds, names; one that leaves a turn only a target memory the same
-erasure takes links; under the Postgres authority, one that takes a turn a key whose head
-a revision moved off the reach links, or that reads the turns before the heads of every
-namespace went; a step that takes the facts before the turns, or the
-reached chunks before the turns, so a rerun no longer finds them, or the turns before the
-chunks that copy them, whose user a person erasure reads from the turn; one that binds
+erasure takes links; one that judges a memory by its id alone, so the shared row beside a
+person's kept version, which holds the kept version's id, keeps a turn only the kept
+version links, or loses one it links itself; under the Postgres authority, one that takes
+a turn a key whose head a revision moved off the reach links, or that reads the turns
+before the heads of every namespace went; a step that takes the facts before the turns, or
+the reached chunks before the turns, so a rerun no longer finds them, or the turns before
+the chunks that copy them, whose user a person erasure reads from the turn; one that binds
 every session of the turns to one parameter; a census that misses a turn beside a reached
 fact stored after the step.
 """
@@ -501,11 +503,11 @@ async def test_a_target_memory_the_erasure_takes_keeps_no_turn_of_the_shadow(
 
 
 def _postgres(
-    monkeypatch: pytest.MonkeyPatch, reach: dict[str, Reached], live: set[int]
+    monkeypatch: pytest.MonkeyPatch, reach: dict[str, Reached], live: set[tuple[str, int]]
 ) -> list[str]:
     """The Postgres authority over the ClickHouse copies of `reach`: the heads of the
-    memories `live` stay, and every other head the step reaches goes. The namespaces whose
-    heads the step deleted, in the order it deleted them."""
+    memories `live` (namespace, memory id) stay, and every other head the step reaches
+    goes. The namespaces whose heads the step deleted, in the order it deleted them."""
     deleted: list[str] = []
 
     async def delete_pg_reached(org: str, ns: str, _reach: Any) -> int:
@@ -515,7 +517,7 @@ def _postgres(
     async def head_keys_by_ids(org: str, ns: str, ids: Any) -> dict[str, set[str]]:
         # The turns are judged on the heads every namespace of the plan keeps.
         assert sorted(deleted) == sorted(reach), deleted
-        return {i: {"k"} for i in ids if i in {_id(m) for m in live}}
+        return {i: {"k"} for i in ids if (ns, i) in {(n, _id(m)) for n, m in live}}
 
     _reach(monkeypatch, reach)
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -526,9 +528,12 @@ def _postgres(
     return deleted
 
 
-@pytest.mark.parametrize(("live", "kept"), [(1, [(SHADOW, 1)]), (5, [])])
+@pytest.mark.parametrize(("live", "kept"), [((SHADOW, 1), [(SHADOW, 1)]), ((TARGET, 5), [])])
 async def test_under_the_postgres_authority_a_head_that_stays_keeps_the_turns_it_links(
-    ch: KeptCH, monkeypatch: pytest.MonkeyPatch, live: int, kept: list[tuple[str, int]]
+    ch: KeptCH,
+    monkeypatch: pytest.MonkeyPatch,
+    live: tuple[str, int],
+    kept: list[tuple[str, int]],
 ) -> None:
     """A revision, which keeps the memory id, moved a key's Postgres head off the reach
     before the step, and its copy has not reached ClickHouse, which still holds the reached
@@ -550,4 +555,26 @@ async def test_under_the_postgres_authority_a_head_that_stays_keeps_the_turns_it
     assert deleted == [SHADOW, TARGET]
     turns, _chunks = await _left(ch)
     assert turns == sorted([*_KEPT, *kept], key=lambda t: (t[1], t[0]))
+    assert await _residue(row) == {}
+
+
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+@pytest.mark.parametrize("linked", [False, True], ids=["unlinked", "linked"])
+async def test_a_shared_row_that_holds_a_kept_versions_id_keeps_only_the_turns_it_links(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch, *, postgres: bool, linked: bool
+) -> None:
+    """k1 of the shadow is p1's kept version of a row whose shared version in the target,
+    which the erasure leaves, holds the same memory id 1. The shared row keeps turn 1 only
+    when its own link names it: the kept version's link, which the erasure takes, does not
+    keep it through the shared row's id, under the Postgres authority, whose shared head
+    stays, as under ClickHouse."""
+    await ch.execute(_facts([(TARGET, "p1", "k1", 1, 1, 0)]))
+    if linked:
+        await ch.execute(_links([(TARGET, "k1", 1, 1)]))
+    if postgres:
+        _postgres(monkeypatch, {SHADOW: Reached((REACHED,), ())}, {(TARGET, 1)})
+    row = _row("org")
+    await _step(row)
+    turns, _chunks = await _left(ch)
+    assert turns == sorted([*_KEPT, *([(SHADOW, 1)] if linked else [])], key=lambda t: (t[1], t[0]))
     assert await _residue(row) == {}

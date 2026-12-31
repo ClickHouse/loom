@@ -244,10 +244,7 @@ def _target_reach(
     passes: Sequence[tuple[str, labels.Reached, list[int] | None]], n: str
 ) -> steps_labels.TargetReach | None:
     """The reach in `passes` of the target of the derived shadow `n`, with the set ids the
-    plan admits there; None for a namespace that is no shadow, or a target the plan does
-    not reach."""
-    if not is_shadow(n):
-        return None
+    plan admits there; None for a target the plan does not reach."""
     target = target_of(n)
     return next(((r.label_set_ids, r.entries, a) for t, r, a in passes if t == target), None)
 
@@ -326,10 +323,10 @@ async def _turns(
     held = await projection_failures.held_link_turns(org, n)
     sets, entries = r.label_set_ids, r.entries
     named = await steps_labels.reached_turns(org, n, sets, entries, admitted, target=target)
-    kept = await _kept(org, n, r, admitted, target=target, named=named, held=held)
+    kept = await _kept(org, n, r, admitted, named=named, held=held)
     taken = {eid: turn.rows for eid, turn in named.items() if eid not in kept}
-    left = steps_labels.reached_where(n, sets, entries, admitted)
-    return await derived_erasure.shadow_turns(org, n, taken, left=left, apply=apply)
+    reached = steps_labels.reached_where(n, sets, entries, admitted)
+    return await derived_erasure.shadow_turns(org, n, taken, reached=reached, apply=apply)
 
 
 async def _kept(
@@ -338,38 +335,39 @@ async def _kept(
     r: labels.Reached,
     admitted: Sequence[int] | None,
     *,
-    target: steps_labels.TargetReach | None,
     named: Mapping[str, steps_labels.NamedTurn],
     held: Mapping[str, frozenset[str] | None],
 ) -> set[str]:
     """Those of the turns the step would take in the derived shadow `n` (`named`) that a
     memory that stays still cites. A turn a link held for retry names (`held`): one of the
     target's own rows (None), whose retry links whatever row each of its keys then holds,
-    and one of rows stored apart that names a memory that stays, which its retry links. A
-    memory stays while the authority holds it, a tombstoned one too, and the step does not
-    take it; one the authority no longer holds is gone, and its retry gives it up. Under
-    the Postgres authority, whose heads are the memories, that is a head left after the
-    step's delete of the heads of every namespace, whatever its ClickHouse copy says
-    (`derived_erasure.live_ids`): so a turn a link of such a memory names stays too, one
-    whose copy reads as a version the step takes included. Without it, a row of
-    `loom.memory` the step does not take (`steps_labels.staying_ids`)."""
+    and one of rows stored apart that names a memory of the shadow that stays, which its
+    retry links. A memory stays while the authority holds it, a tombstoned one too, and
+    the step does not take it; one the authority no longer holds is gone, and its retry
+    gives it up. Under the Postgres authority, whose heads are the memories, that is a
+    head left after the step's delete of the heads of every namespace, whatever its
+    ClickHouse copy says (`derived_erasure.live_ids`): so a turn a link of such a memory
+    names stays too, one whose copy reads as a version the step takes included. Without
+    it, a row of `loom.memory` the step does not take (`steps_labels.staying_ids`). A
+    memory is its namespace and id, since a person's kept version in the shadow and the
+    shared row beside it in the target can hold one id."""
     from server.memory.app import derived_erasure  # it imports the saga's steps
 
     kept = {eid for eid in named if eid in held and held[eid] is None}
-    asked: dict[str, frozenset[str]] = {}
+    asked: dict[str, frozenset[tuple[str, str]]] = {}
     for eid in named:
-        if names := held.get(eid):
-            asked[eid] = names
-    wanted: set[str] = set().union(*asked.values())
+        if names := held.get(eid):  # the ids of rows stored apart, in the shadow
+            asked[eid] = frozenset((n, mid) for mid in names)
+    wanted: set[tuple[str, str]] = set().union(*asked.values())
     if pg.enabled():
         wanted.update(*(turn.ids for turn in named.values()))
-        staying = await derived_erasure.live_ids(org, [n, target_of(n)], wanted)
+        staying = await derived_erasure.live_ids(org, wanted)
         kept.update(eid for eid, turn in named.items() if turn.ids & staying)
     else:
+        ids = {mid for _, mid in wanted}
         sets, entries = r.label_set_ids, r.entries
-        staying = await steps_labels.staying_ids(
-            org, n, sets, entries, admitted, target=target, ids=wanted
-        )
+        stay = await steps_labels.staying_ids(org, n, sets, entries, admitted, ids=ids)
+        staying = frozenset((n, mid) for mid in stay)
     return kept | {eid for eid, names in asked.items() if names & staying}
 
 
