@@ -60,11 +60,16 @@ describe("OwnerAddress", () => {
     vi.mocked(api.getOrgOwner).mockResolvedValue({ org: "acme", owner_email: "ann@x.com" });
     render(<OwnerAddress org="acme" whoami={whoami} />);
     expect(await screen.findByText("ann@x.com")).toBeInTheDocument();
-    expect(
-      screen.getByText("Only an org admin of acme, signed in on their own token, changes it."),
-    ).toBeInTheDocument();
     expect(screen.queryByLabelText("New owner address")).toBeNull();
     expect(screen.queryByRole("button", { name: "Save address" })).toBeNull();
+  });
+
+  it("shows the address with sign-in off, where the server refuses the change, and says the change needs sign-in on", async () => {
+    vi.mocked(api.getOrgOwner).mockResolvedValue({ org: "acme", owner_email: "ann@x.com" });
+    render(<OwnerAddress org="acme" whoami={{ authenticated: false }} />);
+    expect(await screen.findByText("ann@x.com")).toBeInTheDocument();
+    expect(screen.getByText("Changing it needs a server with sign-in on.")).toBeInTheDocument();
+    expect(screen.queryByLabelText("New owner address")).toBeNull();
   });
 
   it("says when the org has none", async () => {

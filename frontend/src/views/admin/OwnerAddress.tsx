@@ -1,9 +1,10 @@
 /**
  * Users › Operator access › Owner address: the email the org's owner claim was made for,
  * which org.create named or a self-service sign-up verified. After that only the org's own
- * admins change it, each on their own sign-in: org.owner.set refuses every token but an org
- * admin's own of the org (`authz.org_reach`), such as a token of another org, a scoped or a
- * delegated one. The panel shows such a token the address without the change.
+ * admins change it, each on their own sign-in: org.owner.set takes only an org admin's own
+ * token of the org (`authz.org_reach`), with sign-in on. Users mounts this panel for that
+ * token alone, or with sign-in off, where org.owner.get answers and the change is refused,
+ * so the change shows for that token alone.
  */
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -98,9 +99,7 @@ export function OwnerAddress({ org, whoami }: { org: string; whoami: WhoAmI | nu
               </Button>
             </div>
           ) : (
-            <p className="mt-3 text-sm text-text-muted">
-              Only an org admin of {org}, signed in on their own token, changes it.
-            </p>
+            <p className="mt-3 text-sm text-text-muted">Changing it needs a server with sign-in on.</p>
           )}
         </>
       )}

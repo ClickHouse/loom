@@ -236,9 +236,9 @@ export const AUTO_REGISTER_TAG = "auto-registered";
 /** Whether the caller administers the namespace of `row`, as the ops behind its settings
  *  ask (`namespace.register`'s update path, `namespace.delete`). A restricted row goes by
  *  its own gate (`restrictedMisses`). A repository (a row of kind `code`) goes by the
- *  repository's own role (`roleOnRepository`): an org or platform admin's own reach covers
- *  none, neither op administers access, and a role not known there is not admin. Any other
- *  row goes by `isNamespaceAdmin`. */
+ *  repository's own role (`roleOnRepository`): an org admin's own reach covers none,
+ *  neither op administers access, and a role not known there is not admin. Any other row
+ *  goes by `isNamespaceAdmin`. */
 export function administersNamespace(
   whoami: WhoAmI | null,
   mine: MyNamespaceEntry[] | null,

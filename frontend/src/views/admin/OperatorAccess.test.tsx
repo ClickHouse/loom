@@ -71,31 +71,11 @@ describe("OperatorAccess", () => {
     expect(ends - before).toBeLessThanOrEqual(7 * 86_400_000 + 60_000);
   });
 
-  it.each([
-    ["a delegated", { ...orgAdmin, delegated: true }],
-    ["a scoped", { ...orgAdmin, ns_roles: { team: "admin" } }],
-  ])("reads nothing for %s org admin token and offers it no grant", async (_, whoami: WhoAmI) => {
-    // org.platform_grants and grants.create of a platform grant refuse it
-    // (`authz.org_reach`).
-    render(<OperatorAccess org="acme" whoami={whoami} />);
-    expect(
-      await screen.findByText("Only an org admin of acme, signed in on their own token, lists them."),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText("Only an org admin of acme, signed in on their own token, gives an operator access."),
-    ).toBeInTheDocument();
-    expect(platform.listPlatformGrants).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: "Give access" })).toBeNull();
-    expect(screen.queryByLabelText("Operator")).toBeNull();
-  });
-
-  it("lists the grants with sign-in off, where the server refuses a grant, and offers no form", async () => {
+  it("lists the grants with sign-in off, where the server refuses a grant, and says so in place of the form", async () => {
     render(<OperatorAccess org="acme" whoami={{ authenticated: false }} />);
     expect(await screen.findByText("platform:ops-1")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "End access" })).toBeInTheDocument();
-    expect(
-      screen.getByText("Only an org admin of acme, signed in on their own token, gives an operator access."),
-    ).toBeInTheDocument();
+    expect(screen.getByText("Giving an operator access needs a server with sign-in on.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Give access" })).toBeNull();
     expect(screen.queryByLabelText("Operator")).toBeNull();
   });

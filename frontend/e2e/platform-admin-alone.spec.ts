@@ -21,7 +21,9 @@ test("Users shows a platform admin alone the deployment's tabs and reads none of
 }) => {
   const paths = pathsOf(page);
   await installApi(page, { platformAdminAlone: true });
-  await page.goto("/admin/users");
+  // A tab mounts its panels only while selected, so the case asks for Operator access:
+  // Users drops that tab for this sign-in and opens Credentials.
+  await page.goto("/admin/users?tab=operators");
   await expect(page.getByRole("tablist", { name: "Users" }).getByRole("tab")).toHaveText(["Credentials", "Bots"]);
   // Credentials opens on the deployment's own list.
   await expect(page.getByText("No stored credentials")).toBeVisible();

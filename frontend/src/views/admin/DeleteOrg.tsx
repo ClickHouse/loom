@@ -172,9 +172,10 @@ export function ReceiptDialog({ org, onClose }: { org: OrgDeleted; onClose: () =
 }
 
 /** Users › Operator access › Delete org: an org admin's deletion of its own org, which
- *  always takes the grace. org.delete takes an org admin's deletion only on its own token
- *  (`holdsOrgAdmin`), so the button shows for that token alone; that token is refused once
- *  the org is suspended. */
+ *  always takes the grace. org.delete takes it only on an org admin's own token of the org
+ *  (`authz.org_reach`), with sign-in on, and refuses that token once the org is suspended.
+ *  Users mounts this panel for that token or with sign-in off, so the button shows for that
+ *  token alone. */
 export function DeleteOrg({ org, whoami }: { org: string; whoami: WhoAmI | null }) {
   const [asking, setAsking] = useState(false);
   const [deleted, setDeleted] = useState<OrgDeleted | null>(null);
@@ -202,9 +203,7 @@ export function DeleteOrg({ org, whoami }: { org: string; whoami: WhoAmI | null 
           </Button>
         </div>
       ) : (
-        <p className="mt-3 text-sm text-text-muted">
-          Only an org admin of {org}, signed in on their own token, deletes it here.
-        </p>
+        <p className="mt-3 text-sm text-text-muted">Deleting the org needs a server with sign-in on.</p>
       )}
       {asking && (
         <DeleteOrgDialog

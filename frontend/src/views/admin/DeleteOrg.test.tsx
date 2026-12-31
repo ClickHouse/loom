@@ -89,15 +89,9 @@ describe("DeleteOrg", () => {
     expect(screen.getByRole("dialog", { name: "Delete acme" })).toBeInTheDocument();
   });
 
-  it.each([
-    ["a delegated org admin token", { ...orgAdmin, delegated: true }],
-    ["a scoped org admin token", { ...orgAdmin, ns_roles: { team: "admin" } }],
-    ["an auth-off server's user", { authenticated: false }],
-  ])("offers %s no deletion", (_, whoami: WhoAmI) => {
-    render(<DeleteOrg org="acme" whoami={whoami} />);
-    expect(
-      screen.getByText("Only an org admin of acme, signed in on their own token, deletes it here."),
-    ).toBeInTheDocument();
+  it("says with sign-in off, where the server refuses it, that the deletion needs sign-in on", () => {
+    render(<DeleteOrg org="acme" whoami={{ authenticated: false }} />);
+    expect(screen.getByText("Deleting the org needs a server with sign-in on.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Delete org…" })).toBeNull();
   });
 });
