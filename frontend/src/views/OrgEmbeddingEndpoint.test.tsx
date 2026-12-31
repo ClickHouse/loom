@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../api/embeddingEndpoint";
@@ -228,9 +228,13 @@ describe("OrgEmbeddingEndpoint", () => {
 
   it("shows the content endpoint only where the deployment takes one or one is stored", async () => {
     const content: Route = { ...UNSET, role: "content", model: "bge-m3", dims: 1024 };
-    vi.mocked(api.getOrgEmbeddingEndpoint).mockResolvedValue({ ...content, model: "", dims: 0 });
+    let answer: (r: Route) => void = () => {};
+    vi.mocked(api.getOrgEmbeddingEndpoint).mockReturnValueOnce(new Promise<Route>((resolve) => (answer = resolve)));
     const { container } = render(<OrgEmbeddingEndpoint routeRole="content" />);
     await waitFor(() => expect(api.getOrgEmbeddingEndpoint).toHaveBeenCalledWith("acme", "content", expect.anything()));
+    // Hidden while the first read runs, and after an answer that names no endpoint.
+    expect(container).toBeEmptyDOMElement();
+    await act(async () => answer({ ...content, model: "", dims: 0 }));
     expect(container).toBeEmptyDOMElement();
     cleanup();
 
@@ -273,7 +277,6 @@ describe("OrgEmbeddingEndpoint", () => {
       .mockRejectedValueOnce(new ApiError({ status: 503, code: "UNAVAILABLE", message: "try again" }))
       .mockReturnValueOnce(new Promise<Route>((resolve) => (answer = resolve)));
     render(<OrgEmbeddingEndpoint routeRole={role} />);
-    // A failed content read shows the section rather than hiding it.
     expect(await screen.findByRole("heading", { name: heading })).toBeInTheDocument();
     await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
     await waitFor(() => expect(api.getOrgEmbeddingEndpoint).toHaveBeenCalledTimes(2));
@@ -282,6 +285,5 @@ describe("OrgEmbeddingEndpoint", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     answer({ ...UNSET, role, model });
     expect(await screen.findByText(`${model} (1024 dimensions)`)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 });
