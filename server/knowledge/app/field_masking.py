@@ -39,7 +39,7 @@ from typing import Any, Final
 from pydantic import BaseModel
 
 from server.auth import field_access
-from server.auth.fail_closed import noting_failures
+from server.auth.fail_closed import keeping_unverified, noting_failures
 from server.core import grant_cache
 from server.core.ch import decision_reads, query_tag
 from server.core.error_summary import error_summary
@@ -657,7 +657,8 @@ async def _items(org: str, keys: Iterable[Item], counts: Counter[str]) -> dict[I
     keys = sorted(set(keys))
     if not keys:
         return {}
-    masking = await masking_for(org, {ns for ns, _ in keys})
+    with keeping_unverified():
+        masking = await masking_for(org, {ns for ns, _ in keys})
     if masking.empty():
         return {}
     hiding = [k for k in keys if masking.names(k[0])]
@@ -1198,7 +1199,8 @@ async def refuse_hidden(
     or for a namespace an export shows its caller that declares no class (the personal
     collection of an exported user), so it tells nothing of a namespace the caller does
     not read."""
-    masking = await masking_for(org, namespaces)
+    with keeping_unverified():
+        masking = await masking_for(org, namespaces)
     hidden = sorted(
         (ns in masking.unverified, ns, cls)
         for ns, names in masking.hidden.items()
@@ -1358,7 +1360,8 @@ async def mask_live_results(found: Sequence[tuple[str, LegResult]]) -> list[LegR
     scopes = sorted(
         {(org, r.namespace) for org, r in found if r.table is not None and r.table.rows}
     )
-    maskings = await asyncio.gather(*(masking_for(org, [ns]) for org, ns in scopes))
+    with keeping_unverified():
+        maskings = await asyncio.gather(*(masking_for(org, [ns]) for org, ns in scopes))
     hidden = {(org, ns): m.names(ns) for (org, ns), m in zip(scopes, maskings, strict=True)}
     counts: Counter[str] = Counter()
     out = []
