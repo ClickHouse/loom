@@ -377,7 +377,12 @@ async def _write_back(
         return _answer(doc, restored=False, reason="not_restorable")
     # Only once the restore stands: one taken back leaves the delete's records in place.
     ctx = WriteContext.stored(
-        row, route="knowledge.restore", actor=writer_actor(), prior=doc, inert_edges="revive"
+        row,
+        route="knowledge.restore",
+        actor=writer_actor(),
+        prior=doc,
+        inert_edges="revive",
+        answers=False,
     )
     assert ctx.row is not None  # a stored write carries its row
     await document_effects.guarded(
