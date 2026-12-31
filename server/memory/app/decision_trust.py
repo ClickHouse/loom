@@ -15,14 +15,15 @@ reads nothing else.
 A page is read in rounds, never per row: the edges of the extractor's rows, the review
 records of every decision, for a quote's link the facts of the documents they cite, and
 for a person's kept version of a mined decision the head of the shared row beside it,
-side by side; then the lineage of each kept version whose shared row the request is
-served (`_lineage_served`); then, when an edge names the versions it supports, the
-active records and proposals that tell which edge speaks (`_versions_round`); then the
-facts of a document a speaking edge quotes that no row cites. A document in another
-namespace than the decision's serves its facts and links only to a caller who may read
-that namespace; its recorded participant emails and person keys decide only whether the
-caller took part, and are never served. Nothing here raises: a read that fails leaves its
-fields at their defaults and names itself in `degraded` (`decision_trust: …`).
+side by side, a kept version keeping the lineage read for it only while the request is
+served that shared row (`_lineage_served`); then, when an edge names the versions it
+supports, the active records and proposals that tell which edge speaks
+(`_versions_round`); then the facts of a document a speaking edge quotes that no row
+cites. A document in another namespace than the decision's serves its facts and links only
+to a caller who may read that namespace; its recorded participant emails and person keys
+decide only whether the caller took part, and are never served. Nothing here raises: a
+read that fails leaves its fields at their defaults and names itself in `degraded`
+(`decision_trust: …`).
 """
 
 from __future__ import annotations
@@ -672,9 +673,10 @@ def _kept(row: Row) -> bool:
 
 
 def _waits_for_shared(row: Row) -> bool:
-    """Whether a mined `row` takes its lineage only once `_lineage_served` finds it may:
-    one stored in the derived shadow that is a person's kept version (`_kept`), or that
-    carries no label entries to tell (`input_namespaces`), as a listing's row does."""
+    """Whether a mined `row` keeps the lineage read for it only once `_lineage_served`
+    finds it may: one stored in the derived shadow that is a person's kept version
+    (`_kept`), or that carries no label entries to tell (`input_namespaces`), as a
+    listing's row does."""
     if not is_shadow(str(_field(row, "namespace"))):
         return False
     return _field(row, "input_namespaces") is None or _kept(row)
@@ -690,16 +692,6 @@ class _Lineage(NamedTuple):
     docs: CitedDocs
     rederiving: frozenset[str] | None
 
-    def joined(self, other: _Lineage) -> _Lineage:
-        """This and `other`, read for other rows: re-derivations unread if either read
-        failed, so no review action rests on a read that did not run."""
-        rederiving = None
-        if self.rederiving is not None and other.rederiving is not None:
-            rederiving = self.rederiving | other.rederiving
-        return _Lineage(
-            {**self.rows, **other.rows}, {**self.edges, **other.edges}, self.docs, rederiving
-        )
-
 
 async def _lineage_served(
     org: str, waiting: Mapping[str, Row], *, timeout_s: float | None
@@ -710,12 +702,12 @@ async def _lineage_served(
     at its identity in the namespace: the lineage is the shared row's, and a later revision
     of that row adds its evidence's removals, which a kept version, never revised by it,
     does not carry. So a kept version beside a shared row the request may not read takes
-    none of it, as one beside no shared row, and no read beside it depends on that row's
-    edges. A row that carries no label entries is told by its own head: a labelled shared
-    version, not kept, takes the lineage as its own. One head read per trust call whose rows
-    hold such a row (`reads.served_live_heads`). A read that fails, or runs past
-    `timeout_s`, takes none of their lineage and names `decision_trust: shared_rows_unread`
-    in `degraded`."""
+    none of it, as one beside no shared row, and no read after it depends on that row's
+    edges (`_lineage_round`). A row that carries no label entries is told by its own head:
+    a labelled shared version, not kept, takes the lineage as its own. One head read per
+    trust call whose rows hold such a row (`reads.served_live_heads`). A read that fails,
+    or runs past `timeout_s`, takes none of their lineage and names
+    `decision_trust: shared_rows_unread` in `degraded`."""
     if not waiting:
         return {}
     shared = {mid: (org, *_stored_key(r)) for mid, r in waiting.items()}
@@ -741,6 +733,52 @@ async def _lineage_served(
         return head is not None and head.memory_id == mid
 
     return {mid: r for mid, r in waiting.items() if takes(mid)}
+
+
+async def _lineage_round(
+    org: str,
+    mined: Mapping[str, Row],
+    cited: Mapping[str, set[str]],
+    page: set[str],
+    *,
+    with_facts: bool,
+    for_emails: bool,
+    rederiving: bool,
+    timeout_s: float | None,
+) -> _Lineage:
+    """The lineage of the `mined` decisions (memory id -> row): their edges and the
+    documents `cited` names (`_read_round`) and, with `rederiving`, which of them are being
+    stated again (`rederiving_of`), read beside the head read that decides which rows that
+    wait for their shared row keep theirs (`_lineage_served`), each within `timeout_s`. A
+    waiting row that read does not take drops its row, its key's edges unless another row
+    holds that key, and its re-derivation, so no read after this one depends on its shared
+    row's edges. Its edges and re-derivations are read whatever the head read finds: the
+    statements sent are the same whether its shared row is served, hidden or absent."""
+    waiting = {m: r for m, r in mined.items() if _waits_for_shared(r)}
+    (edges, docs), stated, served = await asyncio.gather(
+        _read_round(
+            org,
+            mined,
+            cited,
+            page,
+            with_facts=with_facts,
+            for_emails=for_emails,
+            timeout_s=timeout_s,
+        ),
+        rederiving_of(org, mined.values(), timeout_s=timeout_s)
+        if rederiving
+        else skipped(frozenset[str]()),
+        _lineage_served(org, waiting, timeout_s=timeout_s),
+    )
+    dropped = waiting.keys() - served.keys()
+    rows = {m: r for m, r in mined.items() if m not in dropped}
+    held = {_stored_key(r) for r in rows.values()}
+    return _Lineage(
+        rows,
+        {k: e for k, e in edges.items() if k in held},
+        docs,
+        None if stated is None else stated - dropped,
+    )
 
 
 def _mined_key(key: MemoryKey) -> bool:
@@ -1218,42 +1256,18 @@ async def trust_fields(
     cited = _cited_uris(cites.values()) if actions or "quote" in wanted else {}
     people_wanted = bool(wanted & PEOPLE_WIRE)
 
-    async def lineage_of(
-        rows: Mapping[str, Row], cites: Mapping[str, set[str]], bound: float | None
-    ) -> _Lineage:
-        (edges, docs), rederiving = await asyncio.gather(
-            _read_round(
-                org,
-                rows,
-                cites,
-                page,
-                with_facts=with_facts,
-                for_emails=actions,
-                timeout_s=bound,
-            ),
-            rederiving_of(org, rows.values(), timeout_s=bound)
-            if rows and ("rederiving" in wanted or actions)
-            else skipped(frozenset[str]()),
-        )
-        return _Lineage(dict(rows), edges, docs, rederiving)
-
-    async def lineage_round() -> _Lineage:
-        # The other rows' lineage, and the documents every row cites, are read beside the
-        # head read that decides which waiting rows take their lineage; only those rows'
-        # reads wait for it.
-        waiting = {m: r for m, r in mined.items() if _waits_for_shared(r)}
-        now = {m: r for m, r in mined.items() if m not in waiting}
-        first, served = await asyncio.gather(
-            lineage_of(now, cited, timeout_s),
-            _lineage_served(org, waiting, timeout_s=timeout_s),
-        )
-        if not served:
-            return first
-        return first.joined(await lineage_of(served, {}, _left(deadline)))
-
     # A page of recorded decisions reads their review records alone.
     (lineage, edges, docs, rederiving), reviews, records, proposals = await asyncio.gather(
-        lineage_round()
+        _lineage_round(
+            org,
+            mined,
+            cited,
+            page,
+            with_facts=with_facts,
+            for_emails=actions,
+            rederiving="rederiving" in wanted or actions,
+            timeout_s=timeout_s,
+        )
         if mined
         else skipped(_Lineage({}, {}, CitedDocs(set(), {}, set()), frozenset())),
         _review_round(

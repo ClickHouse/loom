@@ -680,12 +680,6 @@ async def test_a_page_that_serves_no_quote_reads_no_cited_document(reads):
     assert not any("decision_source_unverified" in n for n in noted)
 
 
-def _classed(*namespaces: str) -> list[Any]:
-    from server.core.field_classes import Declaration
-
-    return [Declaration(ns, "customer", "customer_id", "facet:plans/customer") for ns in namespaces]
-
-
 @pytest.mark.asyncio
 async def test_a_kept_version_and_the_shared_one_on_one_page_each_take_their_own_fields(
     monkeypatch: pytest.MonkeyPatch,
@@ -1807,17 +1801,19 @@ async def test_a_kept_version_beside_its_served_shared_row_takes_its_lineage(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("shared", ["hidden", "another_id", "unread"])
 @pytest.mark.parametrize("labelled", [True, False])
-async def test_a_kept_version_beside_no_served_shared_row_reads_none_of_its_lineage(
+async def test_a_kept_version_beside_no_served_shared_row_takes_none_of_its_lineage(
     reads, monkeypatch: pytest.MonkeyPatch, shared: str, labelled: bool
 ):
     """The caller is served the kept version but not the shared row beside it: one under
     a removal the kept version does not carry, or a row of another id at the key, or a
     head read that failed. The kept version takes no origin, quote, flag or re-derivation
-    of the namespace's key, and no read of its edges or re-derivations is made, as for a
-    kept version beside no shared row; the failed read is named in `degraded`. A kept
-    version that carries its label, as a memory row a read asks review actions on does,
-    reads no pending proposal either. Fails when a kept version reads the namespace's
-    lineage whatever the shared row's reach."""
+    of the namespace's key, as a kept version beside no shared row: its edges and
+    re-derivations are read once, beside the head read, whatever that finds, and dropped,
+    so no read follows from them (no version or proposal of the edge, no document it
+    quotes); the failed read is named in `degraded`. A kept version that carries its
+    label, as a memory row a read asks review actions on does, reads no pending proposal
+    either. Fails when a kept version keeps the namespace's lineage whatever the shared
+    row's reach."""
     row = _row(cite=None)
     kept = _kept(reads, row, served=False, labelled=labelled)
     if shared == "another_id":
@@ -1839,34 +1835,84 @@ async def test_a_kept_version_beside_no_served_shared_row_reads_none_of_its_line
     assert got == {}
     asked = [(ORG, *_key(row))] if labelled else sorted([(ORG, *_key(kept)), (ORG, *_key(row))])
     assert reads.shared_calls == [asked]
-    assert (reads.edge_calls, reads.rederiving_calls, reads.pending_calls) == (0, 0, [])
+    assert (reads.edge_calls, reads.rederiving_calls) == (1, 1)
+    assert (reads.proposal_calls, reads.pending_calls, reads.facts_calls) == ([], [], [])
     assert any("decision_trust: shared_rows_unread" in n for n in noted) == (shared == "unread")
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_the_head_read_names_each_live_heads_id_and_label_entries(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Under the Postgres authority the head read a kept version's lineage waits for
+    (`reads.served_live_heads`) takes each head's id, deletion and label entries from the
+    authority's head as it stores it (`pg_memory.guidance_heads_in`): the shared row names
+    its id and no entry, the kept version its id and its kept entry, and a deleted head is
+    absent. Fails when the authority's head carries no column the read judges by, which
+    takes a deleted shared row as served or a kept version as the shared one."""
+    from server.core import pg
+    from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+    from server.memory.store import pg_memory
+    from server.memory.store import reads as store_reads
+
+    shared = (ORG, NS, EXTRACTOR_AGENT, "-", "-", "beta-date")
+    kept = (ORG, shadow_of(NS), *shared[2:])
+    gone = (*shared[:5], "launch")
+    beta, launch = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
+    entries = ["team#7", label_scope.kept_entry("ann")]
+
+    def head(key: tuple[str, ...], memory_id: str, **over: Any) -> dict[str, Any]:
+        """The head of `key` as `_GUIDANCE_HEADS` selects it: its typed columns and its
+        stored row, sparse and without its sealed text."""
+        names = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+        row = dict(zip(names, key, strict=True))
+        row |= {"memory_id": memory_id, "memory_type": "decision", "version": 2}
+        row |= {"content_sha256": "c" * 64, **over}
+        stored = pg_memory.sparse_row(pg_memory.encode_row(row))
+        typed = {c: row.get(c) for c in TYPED_HEAD_FIELDS}
+        return {**typed, "procedural": False, "row": stored, "content_key": None}
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        return [
+            head(shared, beta),
+            head(kept, beta, label_set_id=7, input_namespaces=entries),
+            head(gone, launch, tombstoned_at=datetime(2026, 1, 2, 3, 4, 5)),
+        ]
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows={shadow_of(NS): (7,)})
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    got = await store_reads.served_live_heads([shared, kept, gone])
+    assert got == {shared: LiveHead(beta, ()), kept: LiveHead(beta, tuple(entries))}
 
 
 @pytest.mark.asyncio
 async def test_a_listed_shadow_row_whose_own_head_is_unread_takes_no_lineage(reads):
     """A listing's row in the derived shadow carries no label entries, and its own head is
     not served (gone since it was listed): whether it is a kept version is not known, so it
-    reads none of the namespace's lineage, though the shared row beside it is served. Fails
-    when such a row is taken as the shared version."""
+    takes none of the namespace's lineage, read beside its head read, though the shared row
+    beside it is served. Fails when such a row is taken as the shared version."""
     row = _row(cite=None)
     kept = {**row, "namespace": shadow_of(NS)}
     reads.shared[(ORG, *_key(row))] = LiveHead(row["memory_id"], ())
     _with_edge(reads, row, _edge(row))
     assert await trust_fields(ORG, [kept]) == {}
-    assert reads.edge_calls == 0
+    assert reads.edge_calls == 1
 
 
 @pytest.mark.asyncio
-async def test_the_head_read_of_a_kept_versions_shared_row_holds_up_no_other_read(
+async def test_a_kept_versions_lineage_is_read_beside_the_head_read_of_its_shared_row(
     reads, monkeypatch: pytest.MonkeyPatch
 ):
     """One call reads the extractor's decision `launch`, stored in its target, beside a
-    kept version of `beta-date`. The head read of the kept version's shared row takes 0.7 s
-    of a 1 s bound and each edge read 0.5 s: the target row's edges are read beside the
-    head read and speak, and only the kept version's, which wait for it, run past the
-    bound. Fails when every lineage read waits for the head read, which leaves the target
-    row 0.3 s. Time moves only while every task waits."""
+    kept version of `beta-date` whose shared row the caller is served. The head read of
+    that shared row takes 0.7 s of a 1 s bound and each edge read 0.5 s: every row's edges
+    are read beside the head read, so both rows speak and the call takes 0.7 s. Fails when
+    the kept version's lineage reads wait for the head read, which leaves them 0.3 s. Time
+    moves only while every task waits."""
     launch, row = _row("launch"), _row()
     kept = _kept(reads, row)
     _with_edge(reads, launch, _edge(launch))
@@ -1890,9 +1936,9 @@ async def test_the_head_read_of_a_kept_versions_shared_row_holds_up_no_other_rea
     monkeypatch.setattr(decision_trust.time, "monotonic", clock.monotonic)
     with idle_time(asyncio.get_running_loop(), clock), degradations.scoped() as noted:
         got = await trust_fields(ORG, [launch, kept], timeout_s=1.0)
-    assert got[launch["memory_id"]].origin == "meeting"
-    assert kept["memory_id"] not in got
-    assert any("decision_trust: edges_unread" in n for n in noted), noted
+    assert [got[r["memory_id"]].origin for r in (launch, kept)] == ["meeting", "meeting"]
+    assert not any("decision_trust: edges_unread" in n for n in noted), noted
+    assert clock.t == pytest.approx(1000.7), "the lineage was read beside the head read"
 
 
 @pytest.mark.asyncio

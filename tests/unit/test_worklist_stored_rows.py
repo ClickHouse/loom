@@ -6,8 +6,9 @@ person's kept version there shares the shared row's identity and memory id. Each
 item takes the trust fields, the kind state and the served reads of its own stored row: a
 kept version and the shared one beside it each answer their own, and a row the caller may
 not read (another person's kept version, a target row under a removal the caller does not
-hold) is not listed and moves no other item's field, no count and no statement. A version only an open publication request lets in is listed by a review kind
-alone, and takes no trust field and no kind state.
+hold) is not listed and moves no other item's field, no count and no statement. A version
+only an open publication request lets in is listed by a review kind alone, and takes no
+trust field and no kind state.
 
 The world: `d1` and `h1` each hold a shared row in `n` and the caller's kept version in
 the shadow under set 7, with the same id. `d2` holds a shared row beside a version of set
@@ -400,6 +401,48 @@ def test_a_requested_decision_takes_no_trust_field_and_no_degraded_note(
         f: type(item).model_fields[f].default for f in fields
     }
     assert noted == []
+
+
+@pytest.mark.parametrize(
+    ("memory_type", "shared", "asked"),
+    [("hypothesis", "refuted", "supported"), ("experiment", "planned", "done")],
+)
+def test_a_requested_hypothesis_or_experiment_takes_no_kind_state(
+    monkeypatch: pytest.MonkeyPatch, trust: _Trust, memory_type: str, shared: str, asked: str
+) -> None:
+    """The proposed `h3` waits under `proposal` in `n`, beside a version of it only an
+    open publication request lets the caller read, which waits there too, as the Review
+    queue counts it. The kind-state read reports on the namespace's rows, so it reads no
+    head for the requested version, which carries no kind state, while the shared row
+    takes its own. Fails when the requested version is passed to the kind-state read."""
+    heads = worklist_app.kind_state_heads
+    asked_keys: list[tuple[str, ...]] = []
+
+    async def recording(keys: Any) -> Any:
+        asked_keys.extend(keys)
+        return await heads(keys)
+
+    def tags(status: str) -> list[str]:
+        return [f"kind-status:{status}", "kind-status-by:writer"]
+
+    monkeypatch.setattr(worklist_app, "kind_state_heads", recording)
+    out, _ = _run(
+        monkeypatch,
+        _row("h3", 3, memory_type=memory_type, tags=tags(shared), status="proposed"),
+        _row(
+            "h3",
+            3,
+            namespace=_SHADOW,
+            label=9,
+            memory_type=memory_type,
+            tags=tags(asked),
+            status="proposed",
+        ),
+        kind="proposal",
+    )
+    states = sorted(str(i.kind_state and i.kind_state.status) for i in out.items)
+    assert states == sorted(["None", shared])
+    assert asked_keys == [("o", "n", "bot", "-", "-", "h3")]
 
 
 def test_a_served_total_that_cannot_be_read_answers_none(

@@ -883,6 +883,20 @@ async def _entries(
         return _unavailable(kind, e)
 
 
+async def _served_total(org: str, namespace: str, since: date) -> int | None:
+    """Every served read since `since` of a row the caller may read, of any key
+    (`served.read_sum`): what a row's served count is a share of, and what tells an
+    unserved list from a namespace that records nothing. It is read apart from the
+    ranking, after it, within its own 2 s; a read that fails answers None and names
+    `namespace.worklist: served_total_unread` in `degraded`."""
+    try:
+        return await served.read_sum(org, namespace, since)
+    except Exception as e:  # noqa: BLE001 — the served total never fails the worklist
+        log.warning("worklist served total could not be read: %s", type(e).__name__)
+        degradations.partial("namespace.worklist", "served_total_unread", e)
+        return None
+
+
 async def waiting(
     org: str,
     namespace: str,
@@ -931,18 +945,7 @@ async def waiting(
         if any(k.row for k in readable)
         else ({}, [], 0)
     )
-    # Every served read of the window of a row the caller may read, of any key: what a
-    # row's served count is a share of, and what tells an unserved list from a namespace
-    # that records nothing. It reads the rows apart from the ranking, within 2 s; past that
-    # the answer names no total.
-    served_total: int | None = 0
-    if not count_only:
-        try:
-            served_total = await served.read_sum(org, namespace, since, scope=scope)
-        except Exception as e:  # noqa: BLE001 — the served total never fails the worklist
-            log.warning("worklist served total could not be read: %s", type(e).__name__)
-            degradations.partial("namespace.worklist", "served_total_unread", e)
-            served_total = None
+    served_total = 0 if count_only else await _served_total(org, namespace, since)
     runs_evidence, items = await _with_runs(org, namespace, since, items)
     for k in listers:
         read[k.kind] = await _entries(

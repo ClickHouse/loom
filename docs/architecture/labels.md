@@ -3577,20 +3577,23 @@ does every decision trust read that lacks the head's columns, a search hit's, a
 `memory.related`, search, `context.pack`, `conflicts.list`, `namespace.worklist` and
 `memory.evidence`, the row it finds under an open user or session axis included, key each
 such row by the name it is stored under, a shadow's included, so the head they read is that
-of the row served. A decision's edges, re-derivations and active record are stored under its namespace's key
-whichever name holds its row, and are read there (`decision_trust._stored_key`), as
-`decision.review` reads them (`decision_review._key_of`), the record under the namespace's
-label scope, and a live row under each name takes them: a scope built for a shadow's own
-name would admit every record stored there. A decision's people come from that record, and a
-person's kept version, its person's own, waits for no review kind (`decision_trust._kept`).
-A kept version takes the decision's edges and re-derivations only while the request is
-served the shared row beside it, the live head of its id at its identity in the namespace
-(`decision_trust._lineage_served`, one head read per trust call whose rows hold a kept
-version, sent beside the reads of the other rows' lineage and of the documents the rows
-cite): a later revision of the shared row adds its evidence's removals, which the kept
-version does not carry, so a kept version beside a shared row the request may not read
-takes none of its lineage, as one beside no shared row. A row that carries no label
-entries, as a listed row does, is told a kept version by its own head in the same read.
+of the row served. A decision's edges, re-derivations and active record are stored under its
+namespace's key whichever name holds its row, and are read there
+(`decision_trust._stored_key`), as `decision.review` reads them (`decision_review._key_of`),
+the record under the namespace's label scope, and a live row under each name takes them: a
+scope built for a shadow's own name would admit every record stored there. A decision's
+people come from that record, and a person's kept version, its person's own, waits for no
+review kind (`decision_trust._kept`). A kept version keeps the decision's edges and
+re-derivations only while the request is served the shared row beside it, the live head of
+its id at its identity in the namespace (`decision_trust._lineage_served`, one head read per
+trust call whose rows hold a kept version): a later revision of the shared row adds its
+evidence's removals, which the kept version does not carry, so a kept version beside a
+shared row the request may not read takes none of its lineage, as one beside no shared row.
+Its edges and re-derivations are read beside that head read, whatever it finds, and dropped
+when it does not take them, before any read that follows from an edge
+(`decision_trust._lineage_round`), so the statements sent are the same whether the shared
+row is served, hidden or absent. A row that carries no label entries, as a listed row does,
+is told a kept version by its own head in the same read.
 Its review records are kept by the name the row is stored under and its id, in a table that
 holds no label, while a row key in a shadow holds the versions of one label set after
 another (a person's kept version, then their labelled revision of it, which a share or a
@@ -5862,16 +5865,20 @@ test fails any function under `server/` that calls `pair_of` without either.
   `namespace.worklist` lists each stored version that waits, so it can list both too, and
   every read beside its ranking keys an item by the name its row is stored in
   (`Listed.namespace`): its trust fields (`decision_trust.apply_page_trust` reads a page
-  whose id is served under two names in one call per name), its kind state (the head of
-  its whole identity under that name, `reads.kind_state_heads`), its served reads (the
-  ledger's reads of the copies of its key stored under that name, `served.by_key_sql`
-  with `by_name`) and its changed evidence (the curator's citing rows by id, name and
-  key). `served_total` sums the reads of the rows of the namespace and its shadow the caller may read (`served.read_sum`), so a
-  row under a removal the caller lacks adds nothing; a sum not read within its two
-  seconds answers null, named in `degraded`. A caller who may read every row of the
-  namespace and none of the shadow (`LabelScope.plain`) is summed from the ledger alone,
-  with no read of the rows, so the reads of rows since erased or purged count too; any
-  other caller's sum matches each read to a stored row.
+  whose id is served under two names in one call per name), its kind state (the head of its
+  whole identity under that name, `reads.kind_state_heads`), its served reads (the ledger's
+  reads of the copies of its key stored under that name, `served.by_key_sql` with `by_name`)
+  and its changed evidence (the curator's citing rows by id, name and key). A mined decision
+  whose document is gone while a person keeps it (`decision_sources.kept_edges`) is found at
+  its edge's key, which is the namespace's (`curator_citing.stale_citing`), so a labelled
+  one stored in the shadow, listed under the shadow's name, matches no such finding and is
+  not listed under `evidence_changed`. `served_total` sums the reads of the rows of the
+  namespace and its shadow the caller may read (`served.read_sum`), so a row under a removal
+  the caller lacks adds nothing; a sum not read within its two seconds answers null, named
+  in `degraded`. A caller who may read every row of the namespace and none of the shadow
+  (`LabelScope.plain`) is summed from the ledger alone, with no read of the rows, so the
+  reads of rows since erased or purged count too; any other caller's sum matches each read
+  to a stored row.
 - **Write.** `Pair.others` never returns a kept-side version. A kept write tombstones
   nothing; a write served the shared version supersedes the other shared versions as
   above and leaves the kept version live and unchanged.
@@ -6496,27 +6503,27 @@ heads a hit's code links and the out-of-date marks are read from,
 (`label_scope.without_requested`), nor does a search: the scope its legs read under
 (`retrieval.label.labelled`), the usage counters of its hits and a parked page's label test
 (`guidance._label_denied`) hold none. The worklist's stale verifications and duplicates, and
-`memory.dedup_list`, report on the namespace's rows too, and list no requested version,
-and `memory.dedup_resolve` settles none; nor do the worklist's reads beside its ranking (its
+`memory.dedup_list`, report on the namespace's rows too, and list no requested version, and
+`memory.dedup_resolve` settles none; nor do the worklist's reads beside its ranking (its
 served reads, kind states and trust fields): a requested version its review kinds list
-counts none of its reads and is left out of the kind-state and trust reads, so it carries
-no kind state and no trust field, and adds no degraded note. `memory.inspect`,
-`memory.lineage`, the curator's and the mentor's reads, a namespace's summary, taxonomy and tuning reads, `memory.ask`'s
-lookups and `memory.aggregate` read no requested version either, nor does a read that
-picks rows to delete, to check a write against, or to cite as evidence. The triples are
-read once per request (`namespace_labels.requested_rows`), and each open request is
-checked again against the holder's grants, lists and sources before it admits anyone
-(`publish_requests.still_holds`), so a holder who loses one of them stops reading the row
-while the request stays open. A caller named in no request issues no statement for them:
-the org's open requests by holder are one value of the grant cache
+counts none of its reads and is left out of the kind-state and trust reads, so it carries no
+kind state and no trust field, and adds no degraded note. `memory.inspect`,
+`memory.lineage`, the curator's and the mentor's reads, a namespace's summary, taxonomy and
+tuning reads, `memory.ask`'s lookups and `memory.aggregate` read no requested version
+either, nor does a read that picks rows to delete, to check a write against, or to cite as
+evidence. The triples are read once per request (`namespace_labels.requested_rows`), and
+each open request is checked again against the holder's grants, lists and sources before it
+admits anyone (`publish_requests.still_holds`), so a holder who loses one of them stops
+reading the row while the request stays open. A caller named in no request issues no
+statement for them: the org's open requests by holder are one value of the grant cache
 (`grant_cache.PUBLICATION_REQUESTS`), which opening or closing a request drops in its
 process and moves the watermark of for every other, with no grant map dropped and no policy
 moved. `memory.get_by_id` and the disclosure read of `memory.update_by_id` find the row by
 its id through the request (`namespace_for_id(..., via_request=True)`), then serve it only
 when a grant of the caller reaches its namespace or it is the requested version
 (`id_namespace.requested_only`); every other op addressed by id, an as-of read among them,
-answers the row as missing. Like every op by id, the lookup through the request leaves out
-a soft-deleted namespace, whose shadow's requests `namespace.delete` leaves open. A read of
+answers the row as missing. Like every op by id, the lookup through the request leaves out a
+soft-deleted namespace, whose shadow's requests `namespace.delete` leaves open. A read of
 the requests or a check of a holder that fails admits no one, and marks the reply the
 server's.
 

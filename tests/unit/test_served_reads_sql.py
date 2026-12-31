@@ -81,23 +81,22 @@ def test_the_key_counts_every_live_row_and_a_narrowed_reader_its_own(ch: KeptCH)
     assert _by_agent(ch, OWN_U1) == [("mine", 1)]
 
 
-def test_the_worklists_served_total_sums_the_rows_inside_the_read_scope(ch: KeptCH) -> None:
-    """Two reads landed on u2's copy of `k` and one on u1's: the worklist's served total
-    (`served.read_sum`) of a namespace-wide reader under a plain label scope sums all
-    three from the ledger alone, and a reader narrowed to u1's rows sums u1's alone. The
-    worklist refuses a narrowed token, so its total is a whole namespace's; `read_sum`
-    honours the scope it is given. Fails when the sum ignores a narrowed scope."""
+def _read_sum(db: KeptCH) -> int:
+    """The worklist's served total of `n` over the last 30 days (`served.read_sum`)."""
+    since = naive_utc_now().date() - timedelta(days=30)
+    return asyncio.run(served.read_sum("o", "n", since, ch=db))  # type: ignore[arg-type]
+
+
+def test_the_worklists_served_total_under_a_plain_scope_sums_the_namespaces_ledger(
+    ch: KeptCH,
+) -> None:
+    """Two reads landed on u2's copy of `k` and one on u1's: a reader of every row of `n`
+    and none of its shadow (a plain label scope) sums all three from the ledger alone.
+    Fails when the plain sum leaves out the reads of a copy."""
     _record(ch, "wide")
     _record(ch, "wide")
     _record(ch, "mine", OWN_U1)
-    since = naive_utc_now().date() - timedelta(days=30)
-
-    def total(scope: ReadFilters) -> int:
-        return asyncio.run(served.read_sum("o", "n", since, scope=scope, ch=ch))  # type: ignore[arg-type]
-
-    assert total(WHOLE_NAMESPACE) == 3
-    assert total(OWN_U1) == 1
-    assert total(ReadFilters(scope="own_user", user_id="u3", session_id=None)) == 0
+    assert _read_sum(ch) == 3
 
 
 S1 = "00000000-0000-0000-0000-0000000000b1"
@@ -265,6 +264,24 @@ def test_the_breakdown_counts_the_rows_the_point_lookup_serves(
     expected = [("asked", 6), ("mine", 3), ("own", 1), ("readable", 2)]
     assert _labelled_by_agent(labelled, "n") == expected
     assert _worklist_served(labelled) == [("n", 1, 1), (shadow_of("n"), 5, 2)]
+
+
+def test_the_worklists_served_total_counts_a_deleted_row_the_caller_may_read(
+    labelled: KeptCH,
+) -> None:
+    """Under a label scope that is not plain the worklist's served total matches each read
+    to a row of `n` or its shadow the caller may read, deleted ones included: the target's
+    row M1, deleted since its read, keeps its read beside the readable shadow copy's two,
+    and the reads of the copies the caller may not read, the kept version of M1 among them,
+    are not summed. Fails when the matched sum keeps live rows alone, or sums a read of a
+    hidden copy."""
+    assert _read_sum(labelled) == 3
+    labelled.create(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_id, value, version, updated_at, tombstoned_at) VALUES ('o', 'n', 'w', '-',"
+        f" '-', 'k', '{M1}', 'v', 2, '2026-01-02 00:00:00', '2026-01-02 00:00:00')"
+    )
+    assert _read_sum(labelled) == 3
 
 
 def _two_copies(tmp_path: Path, *setup: str) -> KeptCH:

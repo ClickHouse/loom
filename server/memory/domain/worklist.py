@@ -1023,9 +1023,8 @@ class Waiting:
     and the other entries listed under the limit in that order, the kinds that were not
     read, the kind names the call gave that the table does not hold, the served reads in
     the window of the rows the caller may read (None when they could not be summed),
-    whether the run numbers could be read, and the
-    namespace's fallback steward with what keeps it from acting ('' for none, None when
-    no stewardship derivation was read)."""
+    whether the run numbers could be read, and the namespace's fallback steward with what
+    keeps it from acting ('' for none, None when no stewardship derivation was read)."""
 
     kinds: list[Counted]
     items: list[Listed]
