@@ -192,8 +192,7 @@ def decide[R: HeldVersion](
     truncated: bool = False,
     readable: Iterable[R] | None = None,
 ) -> Decision[R]:
-    """What the key whose held versions are `rows` answers at K about V. `rows` may come
-    in any order; rows that share a version are walked in the order given.
+    """What the key whose held versions are `rows` (any order) answers at K about V.
 
     `served` is the set of statuses the calling op serves, or None for every status;
     `ends_apply` and `expiry_applies` say whether its read with no time field hides a
@@ -210,7 +209,7 @@ def decide[R: HeldVersion](
     newest_first = sorted(rows, key=lambda r: r.version, reverse=True)
     held = None if readable is None else list(readable)
     dated_by = newest_first if held is None else sorted(held, key=lambda r: r.version, reverse=True)
-    # The rows the caller may read, by identity: rows that share a version may differ.
+    # The rows the caller may read, by identity.
     kept = None if held is None else {id(r) for r in held}
 
     def answer(verdict: Verdict, row: R, last_delete: R | None = None) -> Decision[R]:

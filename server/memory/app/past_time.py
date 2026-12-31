@@ -386,19 +386,11 @@ def judge(
     judges the version that decides, one withheld for its unstated start too: one it
     leaves out answers as a key that never existed. A delete decides as the delete it
     is, which serves no version, so a hidden version never gives its place to the
-    version below it. Of rows that share a version, those `label` admits are walked
-    first, so a hidden row of the version that decides gives its place to a readable one,
-    as it would were it never written. The fields of the answer, and the version a list
-    judges a key the rule served nothing of by (`newest`), are read from the versions
-    `label` admits alone."""
-    judged = sorted(
-        ((r, label_scope.admits(r, label, table="loom.memory_versions")) for r in rows),
-        key=lambda pair: (pair[0].version, pair[1]),
-        reverse=True,
-    )
-    rows = [r for r, _ in judged]
-    readable = [r for r, admitted in judged if admitted]
-    newest = readable[0] if readable else None
+    version below it. The fields of the answer, and the version a list judges a key the
+    rule served nothing of by (`newest`), are read from the versions `label` admits
+    alone."""
+    readable = [r for r in rows if label_scope.admits(r, label, table="loom.memory_versions")]
+    newest = max(readable, key=lambda r: r.version, default=None)
 
     def absent(*gaps: str, verdict: Verdict | None = None) -> KeyAnswer:
         if verdict is None:
@@ -1810,22 +1802,20 @@ async def heads_behind(
     of that key answers (`head_verdict`), or `not_retained` under a window that has
     passed. `after` and `up_to` bound the keys to those one page covers, and `keeps` the
     heads to those whose label columns it keeps (`store.heads_behind`). With `listed` (a
-    list) the keys also include those the page leaves out for a hidden version that
-    decides at the bound, where a namespace without the hidden versions lists the key,
-    and whose head the history is behind or the window removes: the head check answers
-    for them before the label check, as for the rest.
+    list) the answers also include the keys the page leaves out for a hidden version that
+    decides at the bound, where a namespace without the hidden versions lists the key
+    (`store.HiddenKey`), judged as a read by key judges them (`judge_names`): the head a
+    read by key serves today (`served_head`), under the head check of its name
+    (`head_verdict`), which answers before the label check. One counts where that check
+    answers `pending` or `not_retained`.
 
     A list and a search name their keys from the history, so neither names such a key.
     Each counts these answers in its coverage, which then says that it may miss a key.
-    The erasure fence is read after the heads, and a key it drops is left out, as a key
-    that never existed. One the list adds for a hidden deciding version is judged by
-    whether a consolidation wrote a version of it under any name, hidden or not, but for
-    another person's kept version, as the fence leaves those out: every version at or
-    below the bound, where a read by key judges its 256 newest under each name, and the
-    namespace without the hidden versions only the versions it reads. One with no
-    readable history row under the head's name is judged by its identity alone, as in
-    that namespace. `narrow` says how the caller asks
-    for less when the statement passes a ceiling of one request."""
+    The erasure fence is read after the heads, and only when one of them counts, and a
+    key it drops is left out, as a key that never existed: one the list adds for a hidden
+    deciding version by `Head.consolidated` too, one with no readable history row under
+    the head's name by its identity alone, as in that namespace. `narrow` says how the
+    caller asks for less when the statement passes a ceiling of one request."""
     from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 
     # The statement judges the window at the instant the answers do.
@@ -1834,7 +1824,7 @@ async def heads_behind(
     if listed:
         asked = store.Listed(instants.world, None if window is None else window.days, now)
     with sequential_reads(), caller_shaped(narrow=narrow):
-        heads = await store.heads_behind(
+        found = await store.heads_behind(
             query,
             instants.record_ns,
             scope=request_scope(),
@@ -1845,7 +1835,21 @@ async def heads_behind(
             keeps=keeps,
             listed=asked,
         )
-    if not heads:
+    # Each head counted with the bounds of its name: None for a head the history holds
+    # no readable row of under its name.
+    counted: list[tuple[KeyId, Head, KeyBounds | None]] = []
+    for key, held in found.items():
+        if not isinstance(held, store.HiddenKey):
+            counted.append((key, held, None))
+            continue
+        today = served_head(held.heads, now)
+        if today is not None:
+            name, head = today
+            if head_verdict(head, held.bounds.get(name), window, now) in _BEHIND:
+                counted.append((key, head, held.bounds.get(name)))
+        if held.behind is not None:
+            counted.append((key, held.behind, None))
+    if not counted:
         return ()
     fence = await _fence(query.org, query.namespace, started_s)
     label = await label_scope.scope(query.org, [query.namespace])
@@ -1853,7 +1857,7 @@ async def heads_behind(
         judge(
             key,
             [],
-            None,
+            bounds,
             head,
             instants,
             window=window,
@@ -1862,9 +1866,14 @@ async def heads_behind(
             stated_dates_only=False,
             now=now,
         )
-        for key, head in heads.items()
+        for key, head, bounds in counted
     )
     return tuple(answer for answer in answers if not answer.dropped)
+
+
+# What the head check answers for a key the history is behind or the window removes,
+# before the label check: what `heads_behind` counts.
+_BEHIND = ("pending", "not_retained")
 
 
 async def read_scope(

@@ -1,6 +1,6 @@
 """A read that scans a namespace, with no key or id to locate (`memory.list`'s page and its
-counts, a search's candidate legs, a count of a namespace's rows), prunes by the namespace
-names alone and applies the label condition after it reads, so the rows and bytes it reads
+counts, a past-time list's naming and heads statements, a search's candidate legs, a count
+of a namespace's rows), prunes by the namespace names alone and applies the label condition after it reads, so the rows and bytes it reads
 grow with a row the caller is not served: another label set's row in the derived shadow,
 or a row of the namespace carrying a removal the caller does not hold. Those figures reach
 the caller in the `ch` and `pg` parts of `Server-Timing` and the request's ledger row. So a
@@ -27,6 +27,7 @@ import tempfile
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -58,7 +59,9 @@ from server.memory.app.search import (
 from server.memory.app.search.anchor_pool import _run_anchor_pool
 from server.memory.app.search.digest_descent import _run_digest_descent
 from server.memory.app.search.key_match import _key_match_rows
+from server.memory.domain.past_time import list_served_statuses
 from server.memory.domain.search_types import Looked, SearchQuery
+from server.memory.store import past_time as past_store
 from server.memory.store import pg_memory, reads
 from server.memory.store.entities import held_entity_spellings
 from server.observability.event_args import request_work_columns
@@ -198,6 +201,46 @@ async def _past_shared_legs(ch: WorldCH) -> Any:
     return await past_time._shared_legs(input, search, shared, VECTOR, "m", 10)
 
 
+def _past_scope() -> past_store.ScopeQuery:
+    """A past-time list of the whole of NS about the record alone."""
+    return past_store.ScopeQuery(
+        ORG, NS, "*", "*", "*", head=past_store.HeadFilters(list_served_statuses())
+    )
+
+
+async def _past_named(ch: WorldCH) -> Any:
+    """A past-time list's statement that names its keys, which a page that names none
+    sends alone."""
+    return await past_store.keys_at(
+        _past_scope(),
+        time.time_ns(),
+        scope=WHOLE_NAMESPACE,
+        after=None,
+        limit=10,
+        since_s=int(time.time()),
+        margin_s=60,
+        world=None,
+        ch=ch,
+    )
+
+
+async def _past_heads(ch: WorldCH, *, listed: bool) -> Any:
+    """The statement that reads the heads the history lacks, a list's (`listed`) or a
+    search's."""
+    asked = past_store.Listed(None, None, datetime.now(UTC)) if listed else None
+    return await past_store.heads_behind(
+        _past_scope(),
+        time.time_ns(),
+        scope=WHOLE_NAMESPACE,
+        after=None,
+        up_to=None,
+        since_s=int(time.time()),
+        margin_s=60,
+        listed=asked,
+        ch=ch,
+    )
+
+
 # Each scan of NS under the request's label scope, run with the client it reads through.
 READERS: dict[str, Read] = {
     # memory.list's page and counts, and the counts of a namespace's rows
@@ -296,6 +339,10 @@ READERS: dict[str, Read] = {
         org=ORG, namespace=NS, ch=ch
     ),
     "past-time legs": _past_legs,
+    # a past-time list's statements, of a page that names no key too
+    "past-time list naming": _past_named,
+    "past-time list heads": lambda ch: _past_heads(ch, listed=True),
+    "past-time search heads": lambda ch: _past_heads(ch, listed=False),
     "entity spellings": lambda ch: held_entity_spellings(
         ch, org=ORG, namespaces=[NS], spellings=["employer"]
     ),

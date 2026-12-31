@@ -267,9 +267,8 @@ version has not reached the history: the key answers `pending`, and `memory.hist
 lists none of its versions, as where the hidden version was never written. A hidden
 version first written before the time asked does not make a key with no version then
 answer `not_retained`, and a hidden bounded correction does not move the start of the
-version above it. Of two rows of one version, the read judges one the caller may read.
-A hidden version that decides the time asked still answers as a key that never
-existed.
+version above it. A hidden version that decides the time asked still answers as a key
+that never existed.
 
 A row drawn from documents read through their own access lists ([which reads serve
 per-item content](../../architecture/access-lists.md#which-reads-serve-per-item-content))
@@ -351,15 +350,18 @@ namespace that never held it, though the statement's rows and bytes read still i
 its versions. A key whose versions are all hidden from the caller, with a readable
 newest version the history lacks, adds a `pending` gap, as it does where those versions
 were never written. So does a key the statement leaves out for a hidden version that
-decides then under the name of a row the caller reads today, which its readable versions
-there alone would have named, where no other name names the key, when that row's
-version is above every version of the key under its name the caller may read, whenever
-that row was first written; a `retention_window` gap counts it instead when the
-retention window removes that row. A read of the key by its key answers the same, and so
-does a namespace without the hidden versions, except while a user erasure is unfinished
-and a consolidation wrote a hidden version of the key at or below the time asked: a read
-by key then drops the key, and so does the list when a hidden version decides, where
-that namespace counts the key; a key whose versions are all hidden still adds `pending`.
+decides then under one name, which its readable versions there alone would have named,
+where no other name names the key, when the row a read of the key serves today (of the
+key's rows the caller reads, under any name, a deleted one too) is above every version of
+the key under its name the caller may read, whenever that row was first written; a
+`retention_window` gap counts it instead when the retention window removes that row. A
+read of the key by its key answers the same, and so does a namespace without the hidden
+versions, except while a user erasure is unfinished and a consolidation wrote a hidden
+version of the key at or below the time asked: a read by key then drops the key, and so
+does the list when a hidden version decides, where that namespace counts the key; a key
+whose versions are all hidden still adds `pending`. The other counts that can still
+differ from that namespace's are listed under
+[reading labelled rows](../../architecture/labels.md#reading-labelled-rows).
 The statement also leaves out the keys of a user whose erasure is unfinished. It matches
 the user id as the erasure spells it: a key of that user under another spelling of the
 id, and a key with a version a consolidation wrote, are named and then dropped after
@@ -395,9 +397,10 @@ over 50,000 keys of 100 versions each it read 15.1 million rows, and the stateme
 that search 5.1 million. Over the whole scope of 3,000,000 keys with four versions each,
 first written over 100 days, one key in ten with a newest version the caller may not read
 above versions it may, at a time when a tenth of the keys were written, it read 30.7
-million rows and held 466 MB in 1.8 s, where the statement without that search read 15.0
-million rows and held 461 MB in 1.6 s. At a time after every key was written it read 39.0
-million rows and held 1.1 GB in 2.1 s, and the statement that names the keys held 2.0 GB.
+million rows and held 459 MB, where the statement without that search read 15.0 million
+rows and held 416 MB. At a time after every key was written it read 39.0 million rows and
+held 943 MB, where the statement without that search held 415 MB, and the statement that
+names the keys held 2.0 GB.
 Its cost without labels is measured below.
 
 Under the Postgres memory authority that statement reads ClickHouse's copy of the rows.
