@@ -2327,6 +2327,18 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   holds 8.8 GB of int8 vectors. With `--real-documents` it also runs the generator's
   filtered check, which rung `H3` rests on ([below](#rung-h3)); `--vectors` must then hold
   the 363,254 held-out rows alone, since a slice of a longer file splits its documents.
+- The calibration grid crosses the generator's topics and its document and chunk spreads
+  with its query model: a query is a chunk of a new document, or it is drawn apart from
+  the documents, the sum of 2 to 6 corpus documents' centres moved by a spread. A spec
+  is dropped once its loss over its smaller sizes passes the best whole loss so far, so
+  the pick is the grid's exact minimum. The output records the real figures at each size,
+  which the loss and the check read. Each generator measurement is kept in
+  `rig.measured.jsonl` beside the output, which a rerun reads back, so a rerun or a wider
+  grid measures nothing twice; start a new output after a change to the rig's records.
+  With `--check-only` it stops after the generator's checks, the filtered one included,
+  and skips the growth sizes, which rung `L`'s run measures from the checked spec: about 2
+  hours at 4 BLAS threads (`OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4`), about 4.5 GB at
+  its peak.
 - `run` draws its corpus from the generator the `--rig` output checked, and refuses one
   that failed the check. It loads the corpus through the content writers onto the
   ClickHouse and Postgres in its environment, which must be the ladder's own and migrated:

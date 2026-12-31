@@ -2,8 +2,9 @@
 rung refused before anything is created, rung H3 refused on a generator its gates cannot
 rest on, rung L refused without a rig and on a generator its rig did not check, its results
 saved after each row and kept by a resumed run of the same draw, the vector-growth leg on
-small real and generated vectors and the generator's filtered check on the held-out vectors
-alone, rung H1's results and points saved as it measures them, kept services dropped with
+small real and generated vectors over its calibration grid, its measurements kept and read
+back, its check alone, and the generator's filtered check on the held-out vectors alone,
+rung H1's results and points saved as it measures them, kept services dropped with
 their hours in the spend, the growth fit over every file's points with the generator section
 rung H3 reads, refused over generator points of another spec than the rig's, the judge's
 exit codes on merged results files and sections read whole, and rung L's share grants,
@@ -569,11 +570,118 @@ def test_the_saver_makes_its_files_directory_when_made(tmp_path) -> None:
     assert json.loads(out.read_text()) == {"searches": [1]}
 
 
+def _small_grid(monkeypatch) -> None:
+    """The rig's grid cut to one spec of today's queries and one anchored."""
+    monkeypatch.setattr(cli, "GRID_TOPICS", (32,))
+    monkeypatch.setattr(cli, "GRID_DOC_SPREADS", (0.6,))
+    monkeypatch.setattr(cli, "GRID_CHUNK_SPREADS", (0.4,))
+    monkeypatch.setattr(cli, "GRID_ANCHORS", (2,))
+    monkeypatch.setattr(cli, "GRID_QUERY_SPREADS", (0.5,))
+
+
+def test_the_calibration_grid_holds_todays_queries_and_the_anchored_ones() -> None:
+    grid = cli.calibration_grid(3, 64)
+    documents = {(s.topics, s.doc_spread, s.chunk_spread) for s in grid}
+    queries = [(s.query_anchors, s.query_spread) for s in grid]
+    per_document = 1 + len(cli.GRID_ANCHORS) * len(cli.GRID_QUERY_SPREADS)
+
+    assert {(s.seed, s.dims) for s in grid} == {(3, 64)}
+    assert len(documents) == len(cli.GRID_TOPICS) * 4 * 3
+    assert max(s.topics for s in grid) == 8192
+    assert max(s.doc_spread for s in grid) == 1.0
+    assert {s.chunk_spread for s in grid} == {0.3, 0.4, 0.5}
+    assert len(grid) == len(set(grid)) == len(documents) * per_document
+    # A document spec's query models run together, today's first.
+    assert queries[:per_document] == [
+        (0, 0.0),
+        *((a, q) for a in cli.GRID_ANCHORS for q in cli.GRID_QUERY_SPREADS),
+    ]
+    assert min(a for a, _ in queries if a) == 2
+    assert max(a for a, _ in queries) == 6
+    assert (min(q for a, q in queries if a), max(q for _, q in queries)) == (0.3, 1.0)
+
+
+def test_a_measurement_is_kept_beside_the_output_and_read_back(tmp_path) -> None:
+    path = cli.measured_path(str(tmp_path / "rig.json"))
+    specs = [corpus.Spec(topics=t, query_anchors=a) for t in (8, 16) for a in (0, 4)]
+    asked: list[tuple[corpus.Spec, float]] = []
+
+    def measure(spec: corpus.Spec, n: float) -> dict[str, float]:
+        asked.append((spec, n))
+        return {"rows": n * spec.topics + spec.query_anchors, "never": float("inf")}
+
+    first = cli.cached(path, measure, queries=8, seed=1)
+    got = {(spec, n): dict(first(spec, n)) for spec in specs for n in (100, 200)}
+    assert first(specs[0], 100) == got[specs[0], 100]
+    assert len(asked) == 8
+
+    assert path == tmp_path / "rig.measured.jsonl"
+    again = cli.cached(path, measure, queries=8, seed=1)
+    assert {(spec, n): dict(again(spec, n)) for spec in specs for n in (100, 200)} == got
+    assert len(asked) == 8  # a second pass measures nothing
+    # Figures of other queries or another training seed are not this run's.
+    cli.cached(path, measure, queries=9, seed=1)(specs[0], 100)
+    cli.cached(path, measure, queries=8, seed=2)(specs[0], 100)
+    assert len(asked) == 10
+
+
+def test_the_rigs_check_alone_writes_the_spec_and_its_checks_and_no_growth(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(cli, "REAL_SIZES", (100, 200, 400, 1000))
+    monkeypatch.setattr(cli, "HELD_OUT", 1500)
+    monkeypatch.setattr(cli, "GENERATOR_SIZES", (1500, 3000))
+    monkeypatch.setattr(cli.fits, "RESAMPLES", 50)
+    _small_grid(monkeypatch)
+    drawn: list[tuple[int, bool]] = []
+    real_records = cli._generator_records
+
+    def records(spec: corpus.Spec, n: int, count: int, seed: int, *, codes: bool = True):
+        drawn.append((n, codes))
+        return real_records(spec, n, count, seed, codes=codes)
+
+    monkeypatch.setattr(cli, "_generator_records", records)
+    spec = corpus.Spec(seed=9, dims=24, topics=32)
+    vectors, queries = tmp_path / "v.npy", tmp_path / "q.npy"
+    np.save(vectors, np.concatenate([corpus.document_vectors(spec, d) for d in range(250)]))
+    np.save(queries, np.asarray([q.vector for q in corpus.queries(spec, 8)]))
+    out = tmp_path / "rig.json"
+    argv = [
+        *("rig", "--vectors", str(vectors), "--real-queries", str(queries)),
+        *("--queries", "8", "--check-only", "--out", str(out)),
+    ]
+
+    assert cli.main(argv) == 0
+
+    found = json.loads(out.read_text())
+    assert sorted(found) == ["generator_check", "real_figures", "spec"]
+    assert list(found["real_figures"]) == ["100", "200", "400", "1000", "1500"]
+    assert sorted(found["real_figures"]["1500"]) == sorted(cli.FIGURES)
+    assert found["spec"] in [asdict(s) for s in cli.calibration_grid(0, 24)]
+    assert [c["name"] for c in found["generator_check"]] == [
+        fits.CALIBRATED,
+        *fits.GENERATOR_FIGURES,
+    ]
+    assert not cli.points_path(str(out)).exists()
+    # Each spec at each calibration size it reached, and the pick at the held-out size with
+    # its codes: no growth size.
+    assert drawn[-1] == (1500, True)
+    assert {n for n, _ in drawn} <= {100, 200, 400, 1000, 1500}
+    lines = cli.measured_path(str(out)).read_text().splitlines()
+    assert len(lines) == len(drawn)
+
+    drawn.clear()
+    assert cli.main(argv) == 0
+    assert drawn == []  # a rerun measures nothing
+    assert json.loads(out.read_text()) == found
+
+
 def test_the_rig_fits_real_and_generated_vectors(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(cli, "REAL_SIZES", (100, 200, 400, 1000))
     monkeypatch.setattr(cli, "HELD_OUT", 1500)
     monkeypatch.setattr(cli, "GENERATOR_SIZES", (200, 600, 2000))
     monkeypatch.setattr(cli.fits, "RESAMPLES", 50)
+    _small_grid(monkeypatch)
     spec = corpus.Spec(seed=9, dims=24, topics=32)
     real = np.concatenate([corpus.document_vectors(spec, d) for d in range(250)])[:1600]
     vectors, queries = tmp_path / "v.npy", tmp_path / "q.npy"
@@ -635,6 +743,8 @@ def test_the_rig_needs_the_real_queries_with_the_real_vectors(tmp_path) -> None:
         cli.main(["rig", "--vectors", str(tmp_path / "v.npy"), "--out", str(tmp_path / "o")])
     with pytest.raises(SystemExit, match="--real-documents goes with --vectors"):
         cli.main(["rig", "--real-documents", str(tmp_path / "d.npy"), "--out", str(tmp_path / "o")])
+    with pytest.raises(SystemExit, match="--check-only checks the generator against --vectors"):
+        cli.main(["rig", "--check-only", "--out", str(tmp_path / "o")])
 
 
 def test_the_rigs_generated_vectors_are_the_corpuss() -> None:
@@ -658,6 +768,7 @@ def test_the_rig_writes_the_generators_filtered_check_with_the_real_documents(
     monkeypatch.setattr(cli, "HELD_OUT", 8000)
     monkeypatch.setattr(cli, "GENERATOR_SIZES", (1000, 3000, 10_000))
     monkeypatch.setattr(cli.fits, "RESAMPLES", 50)
+    _small_grid(monkeypatch)
     spec = corpus.Spec(seed=9, dims=24, topics=32)
     real, _, documents = cli._generated(spec, 8000)
     paths = {name: tmp_path / f"{name}.npy" for name in ("v", "q", "d")}
@@ -681,6 +792,13 @@ def test_the_rig_writes_the_generators_filtered_check_with_the_real_documents(
     assert {p.source for p, _ in points} == {fits.REAL, fits.GENERATOR}
     for p, m in points:
         assert m.get("spec") == (found["spec"] if p.source == fits.GENERATOR else None)
+    # The check alone stops after the filtered check.
+    alone = tmp_path / "check.json"
+    assert cli.main([*argv[:-2], "--check-only", "--out", str(alone)]) == 0
+    checked = json.loads(alone.read_text())
+    kept = ("spec", "generator_check", "real_figures", "filtered_check")
+    assert checked == {k: found[k] for k in kept}
+    assert not cli.points_path(str(alone)).exists()
 
 
 @pytest.mark.parametrize(
