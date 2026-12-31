@@ -1261,9 +1261,9 @@ its lists. The restored shard's `vector_codes_org` rows of those orgs then go, w
 not they held a set, and so do the restored namespaces' rows on their other shards: no set
 holds them, and a training that reuses a dropped set's generation number deletes other
 generations' rows only on the shards where a namespace of the org serves, which the restored
-ones do not until the run ends. A cell move refuses an org whose documents live in content
-shards, so a set never moves. The deletes of sets and org rows run under the housekeeping
-path `knowledge.org_lists` of the governance journal.
+ones do not until the run ends. A move of an org between cells carries its sets as a
+`fenced` table ([moving an org](cells.md#content-shards)). The deletes of sets and org rows
+run under the housekeeping path `knowledge.org_lists` of the governance journal.
 
 ## A content search
 
