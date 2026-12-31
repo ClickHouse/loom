@@ -1610,26 +1610,28 @@ one read, with every field row, and lands only while the record is still at the 
 its caller read; a record moved since is left for its caller to read again. Without
 `scrub` that insert is the whole write: both record tables serve the new row under
 `FINAL`, no mutation is queued, and the record-time history keeps the earlier rows, so a
-read at an earlier time serves what it served then. With `scrub`, the erasure form, the
-records' rows below the new version in the three record tables and the conflict rows
-naming them are then deleted, one lightweight `DELETE` per table for the call, and an
-emptied required field is written `absent`. A change that would leave the key two active
-records is refused, and a call that sets a status lands whole or leaves every record: its
-insert lands only while every record still stands at the version read, judged in that one
-statement, so a swap of the active record never lands half over a write that landed
-before it. ClickHouse holds no lock of the key and the rewrite takes none, so another
-write of the key can still land inside the statement unless the caller holds that write's
-lock; a caller that sets a status serialises its writes of the key. Under the Postgres
-memory authority the key's held head and the pending `record.publish` rows of the records
-are rewritten first, under the key's record lock, and a record the authority holds at
-another version than the one read, or one made active while the head is a record the call
-leaves, is left for its caller to read again; a record made active on a key that holds no
-head becomes its head. In either form a value a change brings is judged as a write's, and
-one the stored record already holds that its field refuses is carried, not refused: a field
-row that holds it is written again as stored, and with no field row the value is written
-`absent` and null in the record's JSON, so one such value never leaves a key's records
-unwritten. The JSON a record write or a rewrite stores holds an infinity or a NaN as its
-text, which keeps it text ClickHouse's JSON functions read.
+read at an earlier time serves what it served then. With `scrub`, the erasure form, a copy
+of each new row is kept in the record-time history at the version its record was first
+written at, so the record keeps the stamp by which a redaction pairs it with a memory
+version, and the records' other rows below the new version in the three record tables and
+the conflict rows naming them are then deleted, one lightweight `DELETE` per table for the
+call, and an emptied required field is written `absent`. A change that would leave the key
+two active records is refused, and a call that sets a status lands whole or leaves every
+record: its insert lands only while every record still stands at the version read, judged
+in that one statement, so a swap of the active record never lands half over a write that
+landed before it. ClickHouse holds no lock of the key and the rewrite takes none, so
+another write of the key can still land inside the statement unless the caller holds that
+write's lock; a caller that sets a status serialises its writes of the key. Under the
+Postgres memory authority the key's held head and the pending `record.publish` rows of the
+records are rewritten first, under the key's record lock, and a record the authority holds
+at another version than the one read, or one made active while the head is a record the
+call leaves, is left for its caller to read again; a record made active on a key that
+holds no head becomes its head. In either form a value a change brings is judged as a
+write's, and one the stored record already holds that its field refuses is carried, not
+refused: a field row that holds it is written again as stored, and with no field row the
+value is written `absent` and null in the record's JSON, so one such value never leaves a
+key's records unwritten. The JSON a record write or a rewrite stores holds an infinity or
+a NaN as its text, which keeps it text ClickHouse's JSON functions read.
 `decision_sources.stamp_versions` empties the quotes that support only some versions (a
 quote naming no version supports its edge's versions, or the key's active record on an edge
 that names none) and, on an edge left with no quote or supporting no other version, the
@@ -3024,11 +3026,12 @@ Then:
 
 1. The records of the versions that stay and change are restamped
    (`records.restamp_records`): an emptied people field in the erasure form, which
-   deletes the record's lower rows and the conflict rows holding an emptied person
-   (every conflict row naming the record when an emptied field holds a value no person
-   key reaches: a due date, or a person or group named without keys), and the
-   `source_gone` mark alone, set or taken off, by an insert, so that record's history
-   stays.
+   writes the record's new row again at the version it was first written at, keeps that
+   copy and deletes the record's other lower rows and the conflict rows holding an
+   emptied person (every conflict row naming the record when an emptied field holds a
+   value no person key reaches: a due date, or a person or group named without keys),
+   and the `source_gone` mark alone, set or taken off, by an insert, so that record's
+   history stays.
 2. The versions are settled (`decision_current.retire_versions`): a retired version is
    tombstoned, and each purged one is held until its purge with an empty interval (its
    `valid_to` at its own start), superseded when it was active, so `memory.record.query`

@@ -4620,11 +4620,14 @@ async def live_revisions(
     An id-only request cites the newest visible key for each id. Review excludes
     expired rows before choosing the head. Findings can cite them.
     With `noted`, note the served head's label for an audit that names this key. The rows
-    are read under `revision_scope` on loom.memory."""
+    are read under `revision_scope` on loom.memory, whose condition applies to the rows
+    the names prune to, so that scope decides the request's store figures before the read
+    (`request_work.withhold_store_parts_under`)."""
     if not memory_ids and not identities:
         return []
     ch = ch or _default_client()
     label = await revision_scope(org, namespace)
+    await request_work.withhold_store_parts_under(org, label)
     ids_only = bool(memory_ids) and not identities
     # The ID limit must follow the same per-key choice on both stores. Otherwise
     # a copy that lost its key can crowd out the only served key for that ID.
@@ -4694,6 +4697,24 @@ async def live_revisions(
         r["hash_withheld"] = _hash_withheld(r, hash_max_bytes)
     hashable = [r for r in rows if not r["hash_withheld"]]
     hashes = await _served_hashes(org, label, hashable, hash_max_bytes, ch, heads, include_expired)
+    _cite_rows(rows, hashes, heads, org=org, namespace=namespace, noted=noted, ids_only=ids_only)
+    return rows
+
+
+def _cite_rows(
+    rows: list[dict[str, Any]],
+    hashes: dict[RevisionKey, str],
+    heads: dict[KeyInNamespace, dict[str, Any]] | None,
+    *,
+    org: str,
+    namespace: str,
+    noted: bool,
+    ids_only: bool,
+) -> None:
+    """Turn `live_revisions`' rows into citations in place: set the served hash, rename `id`
+    to `memory_id`, set `stored_namespace` on an id-only row from another namespace, with
+    `noted` note the served head's label for the audit, and drop the columns a citation
+    does not carry."""
     for r in rows:
         r["content_sha256"] = hashes.get(_revision_key(r), "")
         r["memory_id"] = r.pop("id")
@@ -4707,7 +4728,6 @@ async def live_revisions(
         if ids_only and r["namespace"] != namespace:
             r["stored_namespace"] = r["namespace"]
         del r["namespace"], r["sensitivity"], r["value_len"], r["redacted"]
-    return rows
 
 
 def _hash_withheld(r: dict[str, Any], hash_max_bytes: int) -> str:
@@ -4744,7 +4764,7 @@ async def _served_hashes(
     revisions: list[dict[str, Any]],
     max_bytes: int,
     ch: _CHClient,
-    heads: dict[RowKey, dict[str, Any]] | None,
+    heads: dict[KeyInNamespace, dict[str, Any]] | None,
     include_expired: bool,
 ) -> dict[RevisionKey, str]:
     """The hash memory.get serves for each exact copy of a revision: the hash

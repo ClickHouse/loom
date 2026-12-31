@@ -1258,15 +1258,19 @@ the target, found by its stamp and the text it states, once that version is reda
 this call or an earlier one, and is not of the live head's run of copies. The record of a
 version no redaction scrubbed stays even when it states the redacted text. A record that
 could be either of two versions with its text, an earlier one and a later one, goes only
-once both are redacted. A record whose text no version under the target holds, written
-beside a version stored in the derived shadow, goes only with a redaction of that version. A
-version stored in the derived shadow keeps no record, so the count does not depend on one
-the caller is not served. The key's other records keep every field; a conflict row that
-named the deleted record goes with it, and so does a decision proposal built on it
+once both are redacted. A record a person erasure emptied states no text and is paired
+with the version it was written with by the stamp it was first written at, which the
+erasure's rewrite keeps; it goes only with a call that names that version, or an earlier
+one whose text that version copies, and a removal an earlier call left pending for it
+waits for such a call. A record whose text no version under the target holds, written
+beside a version stored in the derived shadow, goes only with a redaction of that version.
+A version stored in the derived shadow keeps no record, so the count does not depend on
+one the caller is not served. The key's other records keep every field; a conflict row
+that named the deleted record goes with it, and so does a decision proposal built on it
 (`loom.decision_proposals`), which holds the record with the changes its source stated. A
 decision's lineage edges stay: their quotes are the source document's words, which the
-decision cascade empties once the document is removed for privacy, and so does an erasure of
-the document's writer or namespace.
+decision cascade empties once the document is removed for privacy, and so does an erasure
+of the document's writer or namespace.
 
 A record under a schema named `requirement`, `hypothesis`, `experiment` or `decision` is
 that kind's record here, whether Loom or a caller registered the schema
