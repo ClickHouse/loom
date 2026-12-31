@@ -3700,10 +3700,27 @@ async def _vector_retirement(client: _SettingsRecorder) -> None:
 async def _erasure_refusal_capture(client: _SettingsRecorder) -> None:
     """A user erasure's capture of the refusals the user's rows hold, with ClickHouse
     alone: the summaries other users hold of the user's memory rows and search
-    documents, then a page of each source, at sequential consistency. The fence its
-    drain takes is the unit suite's lease store, not the recorder."""
-    await refusal_steps.capture_user("acme", "ada")
-    assert len(client.sent) == len(refusal_steps._sources()) + 2, client.sent
+    documents, then a page of each source, at sequential consistency. The page of the
+    user's memory rows holds one, whose refusals are inserted: a write, sent without the
+    setting. The fence its drain takes is the unit suite's lease store, not the
+    recorder."""
+    columns = ("namespace", "agent", "user_id", "session_id", "memory_key", "version")
+    key = ("team", "bot", "ada", "-", "k", 1)
+    row = {"org": "acme", **dict(zip(columns, key, strict=True)), "value_json": "{}"}
+    page = [{**row, "value": '"a value"', "page_key": key}]
+    inserts: list[tuple[str, Any]] = []
+
+    async def insert(table: str, rows: Any, settings: Any = None, **_: Any) -> None:
+        inserts.append((table, ch.query_settings(settings).get("use_query_condition_cache")))
+
+    read: list[str] = []
+    answers = {"AS page_key FROM loom.memory_versions": page}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", _answering(client, answers, read))
+        patch.setattr(client, "insert", insert)
+        await refusal_steps.capture_user("acme", "ada")
+    assert len(read) == len(refusal_steps._sources()) + 2, read
+    assert inserts == [("loom.memory_refusals", None)]
     assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
 
 
