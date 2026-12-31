@@ -1136,7 +1136,8 @@ resumes at the round, a first-index slice keeps its cursor, a shipped batch wait
 before it writes its file-row tombstones, and a dependents batch raises before its caller
 settles its paths, which stay queued, owed or in a slice that keeps its cursor. The
 reconcile heal and the backfill read `RoundReads.unwritten` instead: a heal counts the round
-as an error, a re-chunk walk keeps its cursor at the batch, and the backfill stops at it.
+as an error, a re-chunk walk keeps its cursor at the batch and fails the pass's ingest tier,
+and the backfill stops at it.
 
 The table is sorted `(org, namespace, facet_kind, name, path, ordinal)`, so a match by
 key is a primary-key range. The reads by path (`code/store/index/contracts.py`, 100
