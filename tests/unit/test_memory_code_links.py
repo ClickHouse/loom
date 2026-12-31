@@ -541,6 +541,63 @@ async def test_a_pass_with_no_judgement_leaves_a_changed_revise_claim_due(world)
     assert world.judged == [] and _cleared(world) == ["gone"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("policy", "judged"), [(code_change.REVISE, ["labelled", "plain"]), (code_change.FLAG, [])]
+)
+async def test_a_labelled_memory_is_judged_under_its_targets_policy(world, policy, judged) -> None:
+    """A labelled memory is stored in its target's derived shadow, which holds no registry
+    row, and its links carry the shadow's name: the pass rules it by the target's policy,
+    as reads do. Fails when the policy is looked up under the shadow's name, which reads
+    the default and clears the mark unjudged."""
+    world.rows.update(
+        labelled=_row("labelled", namespace=shadow_of("agent-a")), plain=_row("plain")
+    )
+    world.states.update(labelled=["changed"], plain=["changed"])
+    world.policy["agent-a"] = policy
+    result = await _apply()
+    assert world.judged == judged and result.suggested == len(judged)
+    assert _cleared(world) == ["labelled", "plain"]
+    (link,) = [r for r in world.cleared if r["memory_id"] == "labelled"]
+    # the correction lands on the labelled memory's own link, which a read serves beside
+    # that memory alone
+    want = "the fix" if judged else ""
+    assert (link["namespace"], link["suggestion"]) == (shadow_of("agent-a"), want)
+
+
+@pytest.mark.asyncio
+async def test_a_kept_version_is_not_judged_while_the_shared_row_is_live(
+    world, monkeypatch
+) -> None:
+    """A person's kept version sits in the shadow at the shared row's identity, with its
+    memory_id. A read serves a link by that id and the inputs it was made from, so a
+    correction on the kept version's links can reach the shared row's readers: while two
+    live heads hold the id, the pass leaves it due, behind the rest, and judges neither."""
+    then = _checked_long_ago(monkeypatch)
+    world.rows["m"] = _row("m")
+    world.states["m"] = ["changed"]
+    world.policy["agent-a"] = code_change.REVISE
+    kept = _row("m", namespace=shadow_of("agent-a"))
+    reads = code_links.store.for_memories
+
+    async def for_memories(org, ids):
+        rows = await reads(org, ids)
+        return rows + [a | {"namespace": kept["namespace"]} for a in rows]
+
+    async def heads(org, selected):
+        return [world.rows["m"], kept]
+
+    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
+    monkeypatch.setattr(code_links.store, "memory_heads", heads)
+    result = await _apply()
+    assert world.judged == [] and not result.suggested and not result.errors
+    assert sorted(r["namespace"] for r in world.cleared) == ["agent-a", shadow_of("agent-a")]
+    assert all(
+        (r["policy_due"], r["suggestion"]) == (1, "") and r["checked_at"] > then
+        for r in world.cleared
+    )
+
+
 def _checked_long_ago(monkeypatch) -> datetime:
     """Every link the world reads last checked at one old time, which it returns."""
     reads, then = code_links.store.for_memories, datetime(2026, 1, 1)
@@ -2637,13 +2694,14 @@ def _changed_link(**change: Any) -> dict[str, Any]:
 
 
 async def _refingerprinted(monkeypatch, row, policies, defs, has=None) -> dict[str, Any]:
-    """`row` as one re-hash pass writes it, its namespace under `policies`."""
+    """`row` as one re-hash pass writes it, its namespace under `policies`, which the
+    registry answers for the namespaces asked for."""
 
     async def stale(org, cns, version, *, after, limit):
         return [row], None
 
     async def policies_of(org, nss):
-        return policies
+        return {ns: p for ns, p in policies.items() if ns in nss}
 
     written: list[dict[str, Any]] = []
 
@@ -2680,11 +2738,19 @@ async def test_a_method_its_renamed_class_carried_stays_changed(monkeypatch) -> 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("policies", "due"), [({"ns": "revise"}, 1), ({}, 0)])
+@pytest.mark.parametrize("namespace", ["ns", shadow_of("ns")])
 async def test_a_link_new_rules_read_changed_is_due_under_revise(
-    monkeypatch, policies, due
+    monkeypatch, policies, due, namespace
 ) -> None:
+    """A labelled memory's link carries its target's derived shadow, and is due under the
+    target's policy: the shadow holds no registry row."""
     row = _changed_link(
-        memory_id="m", version=1, state="fresh", body_hash="old", checked_hash="old"
+        memory_id="m",
+        version=1,
+        state="fresh",
+        body_hash="old",
+        checked_hash="old",
+        namespace=namespace,
     )
     link = await _refingerprinted(monkeypatch, row, policies, _differs_by_commit)
     assert (link["state"], link["policy_due"]) == ("changed", due)
