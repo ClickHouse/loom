@@ -33434,7 +33434,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step. `tests/unit/test_decision_trust.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1267. **A `memory.for_file` holds the request's store figures back where a row it reads may
+1270. **A `memory.for_file` holds the request's store figures back where a row it reads may
       be one its caller is not served** (no migration, no setting, no stored form, no wire
       field; `request_work.withhold_store_parts_under`,
       `request_work.withhold_store_parts_in`). N holds back the statement count, rows and
@@ -33451,7 +33451,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_for_file_store_figures.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1268. **The links reads of a symbol's lessons and of a code answer's path hint count in no
+1271. **The links reads of a symbol's lessons and of a code answer's path hint count in no
       figure of their request** (no migration, no setting, no stored form, no wire field;
       `ch.uncounted_in_request`). N reads a file's links to code for a symbol's lessons
       (`code_plane_reads._lesson_links`: the three statements of `code_links.for_paths`,
