@@ -539,18 +539,21 @@ def _granted_from(maps: Iterable[GrantMap]) -> set[str]:
 async def _granted_namespaces(org: str, subjects: list[str]) -> set[str]:
     """Namespaces of `org` where any of `subjects`, in any case, holds a live grant, read
     from ClickHouse: under Postgres the grants' head holds the rows, and its callers take
-    the grant maps instead."""
-    from server.core.ch import get_client
+    the grant maps instead. The table is sorted by `(org, namespace, subject)`, so the read
+    takes in every grant row of the org, whoever holds it: inside a request it is private
+    work (`ch.uncounted_in_request`), and a failed read still raises."""
+    from server.core.ch import get_client, uncounted_in_request
     from server.core.grant_sql import LIVE_GRANT
 
-    rows = await get_client().query_all(
-        """
-        SELECT DISTINCT namespace
-        FROM (SELECT * FROM loom.namespace_grants FINAL)
-        WHERE org = {org:String} AND lower(subject) IN {subs:Array(String)} AND {live}
-        """.replace("{live}", LIVE_GRANT),
-        params={"org": org, "subs": [s.lower() for s in subjects]},
-    )
+    with uncounted_in_request():
+        rows = await get_client().query_all(
+            """
+            SELECT DISTINCT namespace
+            FROM (SELECT * FROM loom.namespace_grants FINAL)
+            WHERE org = {org:String} AND lower(subject) IN {subs:Array(String)} AND {live}
+            """.replace("{live}", LIVE_GRANT),
+            params={"org": org, "subs": [s.lower() for s in subjects]},
+        )
     return {str(r["namespace"]) for r in rows if r.get("namespace")}
 
 
@@ -631,7 +634,7 @@ async def listing_hidden_from(org: str) -> list[str]:
 async def restricted_hidden(org: str) -> tuple[list[str], bool]:
     """(`restricted_namespaces_hidden_from`'s list, whether a grant among them could not
     be read), for a caller that answers differently when it could not tell."""
-    from server.auth.authz import restricted_verdict
+    from server.auth.authz import held_grants, restricted_verdict
     from server.observability import degradations
     from server.operations.base import Role
 
@@ -648,10 +651,13 @@ async def restricted_hidden(org: str) -> tuple[list[str], bool]:
         note_answered_unverified()
         return ["*"], False
     # A listing the caller did not scope: a namespace left out does not mark the request
-    # the server's, and one whose grant could not be read is noted.
+    # the server's, and one whose grant could not be read is noted. Each verdict takes the
+    # caller's grant map, read once, and when the map is read, reads no namespace's grant
+    # rows.
     hidden, unverified = [], False
+    grants = await held_grants(auth, org) if names else None
     for ns in sorted(names):
-        verdict = await restricted_verdict(auth, Role.VIEWER, org, ns)
+        verdict = await restricted_verdict(auth, Role.VIEWER, org, ns, grants=grants)
         unverified |= verdict is None
         if not verdict:
             hidden.append(ns)
@@ -895,14 +901,15 @@ async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
     `ClassificationUnavailable` when the repository registry cannot be read and
     `BackendUnavailableError` when a grant map or the label state cannot."""
     from server.auth import sharing
-    from server.auth.authz import note_admitted, restricted_verdict
+    from server.auth.authz import held_grants, note_admitted, restricted_verdict
     from server.operations.base import Role
 
     org = gate.org
     try:
         restricted = await directory().is_restricted(org, ns)
         if restricted:
-            verdict = await restricted_verdict(gate.auth, Role.VIEWER, org, ns)
+            grants = await held_grants(gate.auth, org)
+            verdict = await restricted_verdict(gate.auth, Role.VIEWER, org, ns, grants=grants)
             if not verdict:
                 return verdict
     except ClassificationUnavailable:

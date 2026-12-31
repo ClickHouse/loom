@@ -66,9 +66,9 @@ pending ones, and `show` looks among the newest 500 of each status; `--source-ki
 narrows that read to one producer. Without `--apply` the three print what they would
 decide and send nothing.
 
-`loom curator status --namespace NS` prints, for each draft that waits, whether its
-quotes still stand in the document it cites, and with `--json` its question and the
-passage it quotes.
+`loom curator status --namespace NS` prints, for each waiting draft it lists,
+whether its quotes still stand in the document it cites, and with `--json` its
+question and the passage it quotes.
 
 `--json` prints the operation's answer: for `list` the listing, for `show` and for a
 write without `--apply` the candidate as it was read, and with `--apply` the write's

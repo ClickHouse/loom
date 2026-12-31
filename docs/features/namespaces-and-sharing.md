@@ -448,6 +448,12 @@ answers, as [the attribution opt-out](#attribution-opt-out) shows.
 | `declassify_review`                                     | Governance | admin     | no      | `declassify_review=true`                   |
 | `decision_categories`                                   | Governance | admin     | no      | `decision_categories:='["billing"]'`       |
 | `mine_uploads`                                          | Governance | admin     | no      | `mine_uploads=true`                        |
+| `embedding_route_host`                                  | (none)     | admin     | no      | `embedding_route_host=embed.example.com`   |
+
+`embedding_route_host` lets the org's embedding route at that host embed a collection, a
+restricted namespace, a repository or a namespace with a default label; only the
+namespace's own admin sets it, never an org admin through the org-wide reach
+([opting in](../architecture/embedding-routes.md#opting-in)).
 
 The five label fields are explained in [labels](../architecture/labels.md#default-label):
 `working_for` needs a default label, `declassify_role` takes `group:<id>` on a collection
@@ -804,7 +810,11 @@ server only its own machine reaches ([the one user](../architecture/security.md#
 sign-in off refuses it. With sign-in on, `memory.copy_to` and `memory.cross_promote` label the copy as the caller's
 write into the target that read the source row: it carries the source namespace's [default
 label](../architecture/labels.md#default-label) and every label and removal the row carries
-([labels](../architecture/labels.md#lapsed-removals)). The Python SDK reaches it through `agent.client`:
+([labels](../architecture/labels.md#lapsed-removals)). A copy keeps the source's type and tags, so a copy of a
+decision's, requirement's, hypothesis's or experiment's row, or of one tagged a decision, whose label names a namespace
+or a person is refused 422 `label_too_wide` with `detail.cause` `record`: such a row is stored in its namespace, beside
+its typed record ([typed records](../architecture/labels.md#typed-records)). The Python SDK reaches it through
+`agent.client`:
 
 ```python
 from loom import Agent
@@ -1287,8 +1297,9 @@ switch of **Add memory** on, is about the team's namespace and is kept out of it
 
 - **Where it lives.** In the person's own namespace, whatever namespace the call names. A
   person who has none gets one with the first note. The save says `private: true` and names
-  the namespace; an answer without it did not keep the note private. A service account
-  cannot keep one: 403 `PRIVATE_UNAVAILABLE`.
+  the namespace; an answer without it did not keep the note private. A service account, or
+  an operator of the deployment in an org other than its own, cannot keep one: 403
+  `PRIVATE_UNAVAILABLE`.
 - **Who can read it.** The person, the agents that use their token, the organisation's
   admins, and anyone the person gave access to that namespace. The team cannot, its
   namespace's admins included. A read of the team's namespace by the note's owner shows
@@ -1726,10 +1737,14 @@ memories that agents
 [ask a person to change](memory/conflicts-and-refusal.md#asking-for-a-change)
 ([below](#changes-agents-ask-for-in-the-worklist)). The `names_replaced` kind is the
 memories that name something a replaced or set-aside decision was about
-([below](#names-of-a-replaced-decision-in-the-worklist)). The order of kinds is fixed and
+([below](#names-of-a-replaced-decision-in-the-worklist)). The `skill_evidence_changed`
+kind is the published skills whose cited evidence has changed or is gone, settled by
+saving a new draft (`skill.save`) or archiving the skill
+([skills](skills.md#see-which-revisions-were-fetched)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
 misleading memories, changed evidence, changed upstreams, entity suggestions, stale document
-sections, possibly stale terms, reports, answer reports, stale verifications, reviews,
+sections, possibly stale terms, published skills whose cited evidence changed, reports,
+answer reports, stale verifications, reviews,
 decisions that wait for review, decisions whose owner left, orphaned decisions, decisions
 whose owner lost access, proposals, kinds and links Loom suggested, changes agents ask for,
 duplicates, learnings, drafted answers, proposed live operations, skill drafts, document
@@ -1788,7 +1803,7 @@ read failed is named there with `cause: unavailable` and the error's `code`, the
 response's `degraded` list names it too, and the other kinds answer. A kind in
 `not_listed` has no total: nothing in the answer says
 whether anything of it waits. Every kind above is listed to every viewer, except
-`skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
+`skill_evidence_changed`, `skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
 `entity_suggestion`, `stale_term`, `report`, `answer_report`, `decision_orphaned`,
 `duplicate`, `curator_draft`, `live_operation`, `suite_draft`, `extractor_audit_due`,
 `channel_pending_notice`, `channel_proposed`, `observed_waiting`,
@@ -1972,8 +1987,10 @@ stops counting once its own row names another owner, as when a correction or the
 that recorded it records it again with its new owner as the same agent, user and session,
 or once it is superseded, rejected, conflicted, deleted, expired or past its stated
 validity, or has a known outcome; a decision of the same key another writer records is a
-row of its own and leaves it counted. When the directory cannot be read the kind is in
-`not_listed` with `cause: unavailable`. After each `decision_cascade` pass, the gauge
+row of its own and leaves it counted. A decision a labelled write stored in the
+namespace's derived shadow is not counted, since `decision.review` corrects no decision
+stored there. When the directory cannot be read the kind is in `not_listed` with
+`cause: unavailable`. After each `decision_cascade` pass, the gauge
 `loom.decision.owners_inactive` counts the open
 decisions whose owner left longer than `memory_decision_owner_inactive_alert_days` ago
 in every org of the namespace directory, and
@@ -2386,8 +2403,10 @@ by its kind and status (`experiment (done)`) and a link by its relation's words 
 key at its other end (`supports hyp:cache`, or `hyp:cache rests on this` for a link into
 the row). `waiting_since` is when the suggestion was made or last refreshed. A
 suggestion the caller may not be shown, because a row it names is unreadable or changed,
-is counted and never listed. An entry carries no text of either row, nor the model's
-reason or quote.
+is counted and never listed. The entries are the first `limit` the caller may be shown
+among the newest 500 pending suggestions: an older one is counted and not listed, and
+`memory.suggestions` reads on to it from its `next_cursor`. An entry carries no text of
+either row, nor the model's reason or quote.
 
 An accept takes the suggestion's `content_sha256` as `approved_sha256`, which no entry
 carries: `loom call memory.suggestions limit:=100` lists the suggestions in the same
@@ -2447,7 +2466,11 @@ to a missing-knowledge report that still wait for review: a candidate that is pe
 and holds its text. A decided draft is not listed, and neither is one whose text an
 erasure blanked. It is listed to an admin of the namespace (`listing_role: admin`), the
 role that reads a draft. A writer or a viewer gets the kind in `not_listed` with
-`cause: role`, and learns neither a draft nor a count.
+`cause: role`, and learns neither a draft nor a count. An entry names no document and
+holds no text, so an admin whose label condition leaves out the document a draft cites
+is listed its entry too: `learnings.list` leaves that draft out for them, and
+`learnings.review` answers 404
+([the candidate](../architecture/curator.md#the-candidate)).
 
 Each one is an entry: `target_kind` is `memory`, `target_key` and `label` the key the
 answer would be written under, `ref` the candidate's id, which `learnings.review` takes,

@@ -1348,7 +1348,7 @@ def test_the_census_reads_the_row_level_keys_from_one_slice_statement() -> None:
 
 
 @pytest.mark.asyncio
-async def test_integrity_repair_cli_dry_run_lists_and_apply_reemits(monkeypatch) -> None:
+async def test_integrity_repair_cli_dry_run_lists_and_apply_reemits(monkeypatch, capsys) -> None:
     from server.cli import ops as cli_ops
     from server.memory.store import integrity as repo
 
@@ -1370,6 +1370,10 @@ async def test_integrity_repair_cli_dry_run_lists_and_apply_reemits(monkeypatch)
     async def _drift(*, limit, org=None, namespace=None, ch=None):
         return []
 
+    async def _links(*, limit, org=None, namespace=None, ch=None):
+        assert (org, namespace, limit) == ("dev", "td-1", 5)
+        return [{"org": "dev", "namespace": "td-1", "relation": "depends_on", "n": 3}]
+
     async def _repair(rows, *, ch=None, dry_run=False):
         calls.append(("repair", len(rows)))
         counts["dim0_with_vector"] = 0
@@ -1378,11 +1382,14 @@ async def test_integrity_repair_cli_dry_run_lists_and_apply_reemits(monkeypatch)
     monkeypatch.setattr(repo, "integrity_counts", _counts)
     monkeypatch.setattr(repo, "dim0_with_vector_rows", _rows)
     monkeypatch.setattr(repo, "drift_sample", _drift)
+    monkeypatch.setattr(repo, "dangling_links", _links)
     monkeypatch.setattr(repo, "repair_dim0_rows", _repair)
     args = SimpleNamespace(org="dev", namespace="td-1", limit=10, show=5, dry_run=True)
     assert await cli_ops._integrity_repair_run(object(), args) == 1  # dry run with rows → non-zero
     assert calls == [("rows", "dev", "td-1", 10)]
+    assert "relation=depends_on     links=     3" in capsys.readouterr().out
     args.dry_run = False
+    # Links at a memory that is gone are listed and leave the exit code at 0.
     assert await cli_ops._integrity_repair_run(object(), args) == 0
     assert calls[-1] == ("repair", 2)
 

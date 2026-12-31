@@ -82,6 +82,7 @@ from server.core.errors import (
     BackendUnavailableError,
     ChecksRequiredError,
     DocumentLockedError,
+    EmbeddingRouteHeld,
     EmbedTimeoutError,
     ErasureUnfinished,
     HoldsUnreadableError,
@@ -186,6 +187,7 @@ from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, OlderNotRetired
 from server.knowledge.store.ingestions import Lane
 from server.knowledge.store.pg_documents import HeadMoved
+from server.llm import customer
 from server.memory.domain.provenance import kept_text_class
 from server.observability import metrics
 from server.observability.otel import traced
@@ -1587,7 +1589,7 @@ async def _publish(
                 answers=False,
             )
             await _current(job)  # a deleted job writes no document row
-            values = await _insert_held(job, parsed, revision, now, prior)
+            values = await _insert_held(job, parsed, row, now, prior)
             in_flight = True
             try:
                 landed = await _insert_landing(row, prior, parsed.admission, values)
@@ -1613,23 +1615,30 @@ async def _publish(
 
 
 async def _insert_held(
-    job: dict[str, Any], parsed: Parsed, revision: int, at: datetime, prior: DocumentRow | None
+    job: dict[str, Any],
+    parsed: Parsed,
+    row: DocumentInsertRow,
+    at: datetime,
+    prior: DocumentRow | None,
 ) -> screening.HeldWrite:
     """The held rows of the values the version's text holds (`screening.held_rows`), put
-    in before the document row, since a person's list of held values joins on its
+    in before `row`, the document row, since a person's list of held values joins on its
     revision; taken back when their own insert fails. They store the author the document
-    row stores over `prior` (`_stored_author`)."""
+    row stores over `prior` (`_stored_author`) and its label; a job decides over the head
+    as read, so it carries every row its text keeps a placeholder of."""
     values = await screening.held_write(
         await screening.held_rows(
             parsed.screened,
             org=job["org"],
             namespace=job["namespace"],
             source_uri=job["source_uri"],
-            revision=revision,
+            revision=int(row["revision"]),
             chunk_of=_chunk_of(parsed),
             author=_stored_author(job, prior, parsed),
             actor=str(job["actor"]),
             at=at,
+            label=held_items.label_of(row),
+            scope=None,
         )
     )
     try:
@@ -2012,6 +2021,16 @@ async def _after_failure(job: dict[str, Any], e: Exception, *, refund: bool = Tr
         return await _run_again(job)
     if isinstance(e, ErasureUnfinished):
         return await _erasure_wait(job, e)
+    if isinstance(e, EmbeddingRouteHeld | customer.SwitchUnread):
+        # The org's embedding route held the call, or a fail-closed copy is unread (the
+        # embedding routes, the model-call switch or the extraction policies): this job
+        # waits, no attempt spent, and no other org's.
+        if isinstance(e, EmbeddingRouteHeld):
+            wait_s = e.hold_s
+        else:
+            wait_s = settings.model_calls_policy_refresh_seconds
+        held = dependency_holds.held_for("embedder", wait_s)
+        return await _hold(job, str(e), held, refund=refund)
     if isinstance(e, _TRANSIENT):
         # A dependency confirmed down holds the job uncharged; one that answers (this
         # job's own input draws the failure) charges it. An extractor is asked, and held,

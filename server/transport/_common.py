@@ -627,7 +627,9 @@ def begin_call() -> None:
     """`begin_request` for one MCP entry, and the request-scoped state a batch would carry
     over: it runs its entries in one task, so the previous entry's hint, traffic class,
     consumer, runs, budget shape, source, read scope and request tag would otherwise ride
-    every later row, audit row and statement. Each HTTP request runs in its own context.
+    every later row, audit row and statement. An entry also starts with no memory keys
+    published, so a model response it caches lists the keys of its own entry alone. Each
+    HTTP request runs in its own context.
 
     `mcp._dispatch_batch` calls it as each entry starts, so the entry's screen, rate
     charge and routing run clean; `mcp._dispatch_request` for each message it serves,
@@ -641,7 +643,9 @@ def begin_call() -> None:
     from server.core import source_context
     from server.core.ch import set_query_tag
     from server.core.logging_config import request_id_var
+    from server.core.request_ids import unbind_call
     from server.identity.domain.read_scope import clear_request_read_filters
+    from server.llm.cache import set_window_keys
     from server.observability.budget_shape import note_budget_shape
     from server.observability.consumer import set_current_consumer
     from server.observability.ledger import set_hint_context
@@ -662,10 +666,14 @@ def begin_call() -> None:
     set_claim_stamped(False)
     note_budget_shape("")
     source_context.note("")
+    # A cached model response lists the memory keys its own entry published, or none.
+    set_window_keys(())
     # The gate binds a call's own scope; a row filed with none takes the token's alone.
     clear_request_read_filters()
-    # An entry that files a row tags its statements with its own id (`bind_request`).
+    # An entry that files a row tags its statements with its own id and call tag
+    # (`bind_request`).
     request_id_var.set(None)
+    unbind_call()
     set_query_tag("")
 
 

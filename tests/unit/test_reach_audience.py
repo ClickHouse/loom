@@ -673,6 +673,23 @@ def test_two_requests_never_share_a_cut_and_a_request_s_tasks_do() -> None:
     assert asyncio.run(both()) == [True, False]
 
 
+def test_a_held_cut_stays_in_its_block_and_one_noted_apart_stays_apart() -> None:
+    """A cut noted inside `withheld_held` goes into the dict it yields and not to the
+    request; one noted inside a `noted_apart` block within it stays in that block alone.
+    Fails when `noted_apart` leaves the enclosing hold in force, so a count that serves the
+    request nothing adds its cuts to a check's held ones."""
+    with reach.bound(_group()):
+        with reach.withheld_held() as held:
+            reach.note_withheld("col-held")
+            with reach.noted_apart():
+                reach.note_withheld("col-apart")
+                assert reach.withheld_namespaces() == {"col-apart"}
+            assert held == {"col-held": "audience"}
+        assert not reach.audience_cut()
+        reach.note_withheld("col-k")
+        assert reach.withheld_namespaces() == {"col-k"}
+
+
 def _ticks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     from server.observability import metrics
 

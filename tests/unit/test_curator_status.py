@@ -255,11 +255,11 @@ def _gates(
             raise restricted
         return restricted
 
-    async def namespace_over_cap(org: str, ns: str, **kw: Any) -> bool:
+    async def operation_over_share(org: str, ns: str, **kw: Any) -> bool:
         assert kw == {
             "operation": "worker.curator",
             "share": float(settings.curator_cap_share),
-            "fail_open": False,
+            "serve": "uncached",
         }
         return over_cap
 
@@ -276,7 +276,7 @@ def _gates(
     monkeypatch.setattr(gates, "fleet_at", fleet_at)
     monkeypatch.setattr(gates.namespace_classification, "is_restricted", is_restricted)
     monkeypatch.setattr(gates, "no_model_error", lambda: no_model)
-    monkeypatch.setattr(gates, "namespace_over_cap", namespace_over_cap)
+    monkeypatch.setattr(gates, "operation_over_share", operation_over_share)
     monkeypatch.setattr(gates, "current_guide", current_guide)
     monkeypatch.setattr(settings, "knowledge_gaps_enabled", gaps)
     monkeypatch.setattr(gates.capture_consent, "level_uncached", answering(capture))
@@ -412,10 +412,19 @@ def _draft_reads(
     `questions` as the question of each gap the gaps list still shows, or what that
     read raises, `checks` as the quote check's answers for the tokens of the
     document at each address, and `decided` as the drafts accepted, rejected and
-    rewritten in the last 30 days, or what that count raises. Returns the addresses
-    checked, in order."""
+    rewritten in the last 30 days, or what that count raises. The label condition
+    keeps each cited document: a test that leaves one out answers that check itself,
+    after this. Returns the addresses checked, in order."""
+    from server.knowledge.store import documents
+
     held = rows or []
     checked: list[str] = []
+
+    async def label_split(org: str, ns: str, uris: list[str]) -> tuple[dict[str, Any], set[str]]:
+        assert (org, ns) == (ORG, NS)
+        return {}, set()
+
+    monkeypatch.setattr(documents, "label_split", label_split)
 
     async def curator_draft_decisions(org: str, ns: str) -> dict[str, int]:
         assert (org, ns) == (ORG, NS)
@@ -1140,7 +1149,7 @@ async def test_every_prerequisite_is_listed_once_with_who_changes_it(
         "fleet_at",
         "namespace_classification",
         "no_model_error",
-        "namespace_over_cap",
+        "operation_over_share",
         "current_guide",
         "document_reads",
         "source_access",
@@ -1210,9 +1219,7 @@ async def test_an_unreadable_prerequisite_is_unmet(monkeypatch: pytest.MonkeyPat
         monkeypatch.setattr(gates, "get_client", Unreadable)
 
     def spend() -> None:
-        # The real guard over a spend read that fails.
-        monkeypatch.setattr(gates, "namespace_over_cap", budget.namespace_over_cap)
-        monkeypatch.setattr(budget, "operation_over_share", failing)
+        monkeypatch.setattr(gates, "operation_over_share", failing)
 
     unread: dict[str, Any] = {
         "fleet_ready": fleet,
@@ -1248,6 +1255,7 @@ async def test_an_unreadable_prerequisite_is_unmet(monkeypatch: pytest.MonkeyPat
     # read as unmet; the others end in their own gate, as the worker's do.
     assert {code: notes for code, notes in noted.items() if notes} == {
         "mode": ["curator.status: prerequisite_unread (mode)"],
+        "under_cap": ["curator.status: prerequisite_unread (under_cap)"],
         "guide": ["curator.status: prerequisite_unread (guide)"],
         "capture_on": ["curator.status: prerequisite_unread (capture_on)"],
         "shared_documents": ["curator.status: prerequisite_unread (shared_documents)"],
@@ -4697,6 +4705,37 @@ async def test_the_drafts_section_counts_the_namespace_and_lists_the_named(
     assert (await _status(sections=["proposals"])).drafts is None
 
 
+async def test_the_drafts_section_lists_a_draft_where_the_request_reads_its_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the section lists a draft whose cited document the request's label
+    condition leaves out, checks that draft's quotes, drops it from the count of the
+    drafts that wait, or checks the listed addresses in more than one call."""
+    from server.knowledge.store import documents
+
+    asked: list[tuple[str, str, list[str]]] = []
+
+    async def label_split(
+        org: str, namespace: str, source_uris: list[str]
+    ) -> tuple[dict[str, Any], set[str]]:
+        asked.append((org, namespace, list(source_uris)))
+        return {}, {"kb://doc-2.md"}
+
+    _store(monkeypatch)
+    text = "The refund window is 30 days."
+    checked = _draft_reads(
+        monkeypatch,
+        rows=[_draft(n, tokens=(_token(4, 13),)) for n in (1, 2, 3)],
+        checks={f"kb://doc-{n}.md": [_found(text, 4, 17)] for n in (1, 2, 3)},
+    )
+    monkeypatch.setattr(documents, "label_split", label_split)
+    out = (await _status(sections=["drafts"])).drafts
+    assert out is not None
+    assert (out.open, [item.candidate_id for item in out.items]) == (3, [_id(1), _id(3)])
+    assert asked == [(ORG, NS, ["kb://doc-1.md", "kb://doc-2.md", "kb://doc-3.md"])]
+    assert checked == ["kb://doc-1.md", "kb://doc-3.md"]
+
+
 async def test_a_report_s_draft_names_its_report_and_keeps_its_question_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -4951,6 +4990,38 @@ async def test_an_unread_drafts_section_is_said(monkeypatch: pytest.MonkeyPatch)
     ]
 
 
+async def test_a_drafts_section_whose_label_check_fails_is_said(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the section lists a draft, or reads as no draft waiting, while the
+    check of the documents its drafts cite could not be made, or when that fails the
+    op."""
+    from server.knowledge.store import documents
+
+    _store(monkeypatch)
+    _draft_reads(monkeypatch, rows=[_draft(1)])
+
+    async def label_split(org: str, ns: str, uris: list[str]) -> Any:
+        raise ConnectionError("no answer")
+
+    monkeypatch.setattr(documents, "label_split", label_split)
+    degradations.begin()
+    out = await _status(sections=["drafts", "proposals"])
+    assert out.drafts is not None and out.proposals is not None
+    assert out.drafts.model_dump() == {
+        "open": 0,
+        "cap": 20,
+        "items": [],
+        "unavailable": "unreadable",
+        "accepted_30d": 0,
+        "rejected_30d": 0,
+        "rewritten_30d": 0,
+    }
+    assert [note.split(" (")[0] for note in degradations.current()] == [
+        "curator.status: drafts_unread"
+    ]
+
+
 async def test_a_drafts_evidence_passage_masks_the_values_of_a_class_the_request_does_not_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -5121,12 +5192,12 @@ async def test_a_joined_excerpt_is_read_against_the_stored_words_of_each_passage
     world = classed_world(
         monkeypatch, [Declaration(NS, "customer", "customer_id", "facet:plans/customer")]
     )
-    world.value("kb://doc-1.md", "ACME Corp.", ns=NS)
+    world.value("kb://doc-1.md", "ACME Corp", ns=NS)
     world.value("kb://doc-2.md", "ACME North Region West", ns=NS)
-    # Two passages that touch after `Corp.`, cut from `alpha ACME Corp.\u338f beta gamma`.
-    touching = "alpha ACME Corp.kg beta gamma"
+    # Two passages that touch after `Corp`, cut from `alpha ACME Corp\u338f beta gamma`.
+    touching = "alpha ACME Corpkg beta gamma"
     at = touching.index("kg")
-    cuts = [(0, at, "alpha ACME Corp.\u338f"), (at, len(touching), "Corp.\u338f beta gamma")]
+    cuts = [(0, at, "alpha ACME Corp\u338f"), (at, len(touching), "Corp\u338f beta gamma")]
     own = "the plan of ACME North Region West is annual"
     # Three excerpts. The middle one is two passages that overlap on `beta`: the first is
     # its own stored words, the later one was cut from `beta \u2116ACME Corp. gamma`.
