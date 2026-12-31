@@ -131,7 +131,7 @@ from server.memory.api.models_labels import (
     WayForward,
     Withheld,
 )
-from server.memory.app import run_reads
+from server.memory.app import after_write, run_reads
 from server.memory.domain import labels as rules
 from server.memory.domain.decision_schema import is_decision
 from server.memory.domain.labels import (
@@ -162,7 +162,7 @@ from server.memory.domain.run_reads import (
 from server.memory.store import label_item_sets, label_item_sets_pg, label_sets, label_sets_pg
 from server.memory.store.label_sets import RemovalKey
 from server.memory.store.reads import shadow_set_rows
-from server.observability import metrics, run_context
+from server.observability import degradations, metrics, run_context
 from server.observability.invocation import call_transport
 from server.operations.base import Role
 from server.settings import settings
@@ -2033,14 +2033,24 @@ KIND_ROW_SHADOW_TEXT: Final = (
     KIND_ROW_STORED + " This row is stored apart from the namespace, under a label, so a "
     "version {op} wrote from it would be stored apart too. Nothing was written. Write the "
     "content again from a call that reads none of the label and is served no labelled "
-    "version of the key, or save it with memory.set under another type."
+    "version of the key, or save it with memory.set under a type of no kind and without the "
+    "`decision` tag."
+)
+# memory.amend of such a row: it corrects a past span and keeps the current text, so the
+# way out is the current text written where a record pairs with it, then amended there.
+KIND_ROW_AMEND_TEXT: Final = (
+    KIND_ROW_STORED + " This row is stored apart from the namespace, under a label, so a "
+    "correction memory.amend wrote of it would be stored apart too. Nothing was written. "
+    "Write the key's current text again from a call that reads none of the label and is "
+    "served no labelled version of the key, then amend that."
 )
 # A copy of a kind's or a decision's row whose label stores it apart
 # (`_copied_kind_row`).
 KIND_COPY_APART_TEXT: Final = (
     KIND_ROW_STORED + " A copy keeps its source's type and tags, and this copy's label "
     "names namespaces or a person not every reader of the destination reads: {names}. "
-    "Nothing was copied. Save the content there with memory.set under another type."
+    "Nothing was copied. Save the content there with memory.set under a type of no kind "
+    "and without the `decision` tag."
 )
 
 
@@ -2051,15 +2061,20 @@ def is_kind_row(memory_type: str, tags: Collection[str]) -> bool:
 
 
 def refuse_kind_row_in_shadow(
-    op: str, namespace: str, memory_type: str, tags: Collection[str]
+    op: str,
+    namespace: str,
+    memory_type: str,
+    tags: Collection[str],
+    *,
+    text: str = KIND_ROW_SHADOW_TEXT,
 ) -> None:
-    """Refuse 422 `label_too_wide`, cause `record`, a revision or a restore of a kind's or
-    a decision's row stored in a derived shadow (`naming.is_shadow`): one a previous build
-    stored there, or a correction plan's item, a disclosure's copy of a kept row or
-    namespace.restore, which judge no kind's row. The refusal names none of its label,
-    which the caller may not read."""
+    """Refuse 422 `label_too_wide`, cause `record`, a revision, an amend or a restore of a
+    kind's or a decision's row stored in a derived shadow (`naming.is_shadow`): one a
+    previous build stored there, or a memory.consolidate summary or namespace.restore, which
+    judge no kind's row, in `text` (`KIND_ROW_AMEND_TEXT` for an amend). The refusal names
+    none of its label, which the caller may not read."""
     if naming.is_shadow(namespace) and is_kind_row(memory_type, tags):
-        raise not_carried(KIND_ROW_SHADOW_TEXT.replace("{op}", op), (), cause="record")
+        raise not_carried(text.replace("{op}", op), (), cause="record")
 
 
 def _copied_kind_row(src: Any, label: LabelSet) -> LabelSet:
@@ -2960,6 +2975,60 @@ async def supersede_other_name(rows: Sequence[MemoryRow], op: str) -> None:
         log.warning("%s: a version under the other name was left: %s", op, error_summary(e))
 
 
+# Not a setting: how many tombstones of hidden versions under the other name a process runs
+# at once (`supersede_hidden`). Past it a version is left live, as a tombstone that fails
+# leaves it, for the key's next keyed write or delete.
+_HIDDEN_SUPERSEDES_MAX = 64
+_superseding: set[asyncio.Task[Any]] = set()
+
+
+def supersede_hidden(rows: Sequence[MemoryRow], op: str) -> None:
+    """`supersede_other_name` of `rows`, versions under the other name that the request is
+    not served, which a write at a new key has none of, as the process's work after the
+    answer rather than the request's. It is a task the request does not wait for
+    (`after_write.schedule`, whose `drain` lets it land at shutdown), queued with no
+    request bag bound, so it is no step of the request (`write_trace.timed_step`), and run
+    uncounted (`ch.uncounted_in_request`) with a note list of its own
+    (`degradations.scoped`): its statements, under Postgres its commit and the wait for
+    its publication included, count for no request and add nothing to its time, carry the
+    op and no request id in `system.query_log`, and record no span, and no note of it
+    reaches the request's `degraded`. Its log lines, a failure's warning included, are
+    logged once it ends, for the operator. The caller's row is stored first; a crash or a
+    failure before the tombstone lands leaves two live versions, which reads resolve by
+    the served one. At most `_HIDDEN_SUPERSEDES_MAX` run at once on a process: past it
+    the versions are left live, with an operator's warning and a count by op
+    (`loom.labels.supersede_left_live`). The bound is the process's alone, never the
+    verdict steps' (`set_after_answer.answers_before_verdict`), which a later write would
+    then wait for and answer."""
+    if not rows:
+        return
+    loop = asyncio.get_running_loop()
+    # A task of a closed loop never ends: only this loop's live ones count.
+    _superseding.difference_update(
+        [t for t in _superseding if t.done() or t.get_loop() is not loop]
+    )
+    if len(_superseding) >= _HIDDEN_SUPERSEDES_MAX:
+        log.warning(
+            "%s: %d version(s) under the other name left live, %d tombstones running",
+            op,
+            len(rows),
+            len(_superseding),
+        )
+        metrics.count_labels_supersede_left_live(op, len(rows))
+        return
+    with request_work.bind(None):
+        task = after_write.schedule(_supersede_uncounted(rows, op), name=f"{op}.supersede-hidden")
+    # Only narrows the type: `schedule` returns None with no running loop, and there is one.
+    if task is not None:
+        _superseding.add(task)
+        task.add_done_callback(_superseding.discard)
+
+
+async def _supersede_uncounted(rows: Sequence[MemoryRow], op: str) -> None:
+    with degradations.scoped(), uncounted_in_request():
+        await supersede_other_name(rows, op)
+
+
 # The label sets and removal entries this process stored or found live, so a later write
 # of the same label writes neither again. Put only once both inserts were acknowledged.
 # Each is keyed by its target's incarnation, which an erasure of the target moves before it
@@ -3751,6 +3820,8 @@ async def view_of(
             int(rules.column(row, "label_set_id", 0) or 0),
             str(rules.column(row, "memory_id", "") or ""),
             hash_text(rules.column(row, "content_sha256", "")),
+            memory_type=str(rules.column(row, "memory_type", "") or ""),
+            tags=list(rules.column(row, "tags", ()) or ()),
         )
         if disclosable
         else disclosure.NO_FACTS

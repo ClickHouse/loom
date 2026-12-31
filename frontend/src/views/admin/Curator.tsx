@@ -549,9 +549,9 @@ function mirroredSource(status: CuratorStatus): { note: string; waiting: number 
   return { note, waiting };
 }
 
-/** The curator's drafted answers that wait for review, against the most that may, each
- *  with the way to its review in the Learnings tab. `mirrored` adds its two lines at the
- *  foot. */
+/** The count of the curator's drafted answers that wait for review, against the most
+ *  that may, and each one the section lists with the way to its review in the Learnings
+ *  tab. `mirrored` adds its two lines at the foot. */
 function DraftedAnswersCard({
   drafts,
   mirrored,
@@ -1342,12 +1342,13 @@ function PinsToRemoveCard(props: Omit<Parameters<typeof FindingsCard>[0], "title
 
 /**
  * Curator: what in the namespace needs a person, one card per section of the report: the
- * proposal queue in counts, the drafted answers that wait for review, each with the way to
- * its review, the items under stewardship in counts with the weekly reminder,
- * the facts that need a second look, the facts out of date, the startup budget, and the
- * facts to pin or unpin. A finding's key opens the fact in the
+ * proposal queue in counts, the drafted answers that wait for review in a count, each one
+ * the report lists with the way to its review, the items under stewardship in counts with
+ * the weekly reminder, the facts that need a second look, the facts out of date, the
+ * startup budget, and the facts to pin or unpin. A finding's key opens the fact in the
  * memory drawer, where it is edited, pinned or unpinned; the panel changes no memory. The
- * startup budget and the pins to remove each start a skill draft, which the skill editor saves.
+ * startup budget and the pins to remove each start a skill draft, which the skill editor
+ * saves.
  *
  * A key can be held by more than one agent, user or session, and the drawer reads and
  * writes one of them. So a finding opens by its id: the fact's holder is read first, and

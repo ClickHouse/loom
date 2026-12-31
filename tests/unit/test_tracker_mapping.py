@@ -246,6 +246,30 @@ def test_the_check_names_what_is_missing_and_what_defaults() -> None:
 # ---- the report: mapped, stubbed, and the views case unchanged ------------------------
 
 
+@pytest.mark.parametrize("mapped", [False, True])
+async def test_build_history_requires_a_mapped_repository(monkeypatch, mapped) -> None:
+    from server.tracker.domain.errors import NotProvided
+    from server.tracker.store.source import contract_reports
+    from tests.unit._tracker_statements import REPO, SOURCE, capture, configure
+
+    ns = "tracker-builds"
+    configure(monkeypatch, {ns: {"repos": [REPO]}})
+    mapping = _acme_mapping()
+    builds = m.TableMap("acme.runs", {"commit_sha": "sha", "version": "tag"})
+    if mapped:
+        builds.columns["repo"] = {"lit": REPO}
+    mapping.tables["version_history"] = builds
+    live = {**ACME_LIVE, "acme.runs": {"sha": "String", "tag": "String"}}
+    report = rc.diff_mapped(SOURCE, "loom", mapping, live)
+    assert report.ok
+    monkeypatch.setattr(contract_reports, "cached", lambda credential: report)
+    sent, error = await capture(monkeypatch, ns, "builds_naming", restricted=set())
+    if mapped:
+        assert error is None and len(sent) == 1 and sent[0].params["repo"] == REPO
+    else:
+        assert not sent and isinstance(error, NotProvided)
+
+
 def test_a_mapped_report_rewrites_logical_tables_and_stubs_the_rest() -> None:
     rep = rc.diff_mapped("acme", "acme", _acme_mapping(), ACME_LIVE)
     assert (

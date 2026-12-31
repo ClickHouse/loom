@@ -72,6 +72,8 @@ class Record:
         self.reads = 0  # statements that read record rows
         self.limits: list[int] = []  # the rows each of them asked for
         self.bound: list[tuple[str, ...] | None] = []  # the namespaces each was bound to
+        # The namespaces each check of a Loom principal was bound to (None: the whole org).
+        self.asked: list[Any] = []
         # The person row: the identifiers the preview was asked for, hashed.
         self.person: speaker_added.PersonRecord | None = speaker_added.PersonRecord(
             at=SAID,
@@ -129,7 +131,8 @@ def record(monkeypatch: pytest.MonkeyPatch) -> Record:
     async def _authorized(org, namespaces, caller):
         return None
 
-    async def _loom(org, email):
+    async def _loom(org, email, *, namespaces=None):
+        rec.asked.append(namespaces)
         return email == "Ana@example.com"
 
     async def _canonical(org, email):
@@ -149,7 +152,7 @@ def record(monkeypatch: pytest.MonkeyPatch) -> Record:
 async def _person(scope: str, caller: AuthInfo | None) -> pe.Person:
     """The export's person as a first page reads it, its Loom user ids resolved."""
     p = await pe.person(ORG, scope, caller)
-    return replace(p, loom_users=await pe.loom_users(ORG, p.scope))
+    return replace(p, loom_users=await pe.loom_users(p))
 
 
 async def test_a_record_holding_none_of_the_namespaces_refuses_the_export_as_stale(
@@ -432,7 +435,8 @@ async def test_a_request_naming_someone_the_preview_was_not_asked_for_is_refused
 async def test_the_person_reads_by_the_namespaces_the_record_still_holds(record: Record) -> None:
     """A namespace the record no longer holds is unchecked, read in one statement; the
     per-user subjects are the person's Loom user ids, as their rows are filed, for an
-    org-wide requester alone."""
+    org-wide requester alone, and a namespace admin asks who is a Loom user of the
+    namespaces exported alone."""
     record.marked = {"support"}
     org_admin = await _person(_scope(), _auth(Role.ORG_ADMIN))
     assert (org_admin.namespaces, org_admin.unchecked) == (("support",), ("sales",))
@@ -443,6 +447,8 @@ async def test_the_person_reads_by_the_namespaces_the_record_still_holds(record:
     )
     assert admin.view == "namespace_admin" and admin.user_ids == ()
     assert admin.loom_users == ("ana",)
+    # The org admin asks of the whole org, the namespace admin of the namespaces exported.
+    assert record.asked == [None, ("support",)]
     platform = await pe.person(ORG, _scope(), None)
     assert platform.view == "platform_admin" and platform.org_wide
     assert platform.loom_users == ()  # resolved by the first page alone
@@ -898,7 +904,7 @@ async def test_a_person_exports_page_audits_its_high_added_row_as_a_read_by_key(
     async def _no_ids(p):
         return []
 
-    async def _no_user(org, email):
+    async def _no_user(org, email, **_k):
         return False
 
     monkeypatch.setattr(h.audit, "emit_many", _emit_many)
@@ -992,7 +998,7 @@ async def test_a_person_exports_page_audits_its_high_derived_rows_as_reads_by_ke
     async def _no_ids(p):
         return []
 
-    async def _no_user(org, email):
+    async def _no_user(org, email, **_k):
         return False
 
     monkeypatch.setattr(pe.pg, "enabled", lambda: False)
@@ -1244,7 +1250,7 @@ async def test_a_person_export_answers_the_person_sections_and_records_no_identi
     async def _no_ids(p):
         return []
 
-    async def _no_user(org, email):
+    async def _no_user(org, email, **_k):
         return False
 
     monkeypatch.setattr(h, "_section_page", _section)
@@ -1351,7 +1357,7 @@ async def test_a_continuation_reads_the_loom_user_ids_its_cursor_carries(
     asked: list[str] = []
     positions: list[Any] = []
 
-    async def _loom(org, email):
+    async def _loom(org, email, **_k):
         asked.append(email)
         return True
 

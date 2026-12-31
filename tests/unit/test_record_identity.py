@@ -768,8 +768,14 @@ def test_memory_record_write_refuses_an_experiments_assessment_id() -> None:
     assert ch.inserts == []
 
 
-def test_a_decision_record_still_supersedes_key_wide() -> None:
+def test_a_decision_record_still_supersedes_key_wide(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.memory.store.key_write_lock import record_lock_name
+    from tests.unit.claims_fake import held_leases
+
+    taken = held_leases(monkeypatch)
     ch = _KindCH({("agent-a", "-", "-"): {"outcome": "rollback"}})
     out = _kind_write("decision", "agent-b", {"outcome": "hotfix"}, ch, ["outcome"])
+    assert [lock.name for lock in taken] == [record_lock_name("o", "n", "decision", "hyp:x")]
+    assert taken[0].released
     assert "agent" not in ch.reads[0] and "agent" not in ch.executes[0]
     assert out.superseded_record_id == "rec-0"

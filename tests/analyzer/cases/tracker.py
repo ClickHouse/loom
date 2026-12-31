@@ -13,9 +13,10 @@
 - The tracker registry: the keyed read of the store a binding reads now.
 
 - A tracker binding on Loom's store: an item read by ref over both families with their
-  facets, a derived table read by a facet value, a list read by one facet column, and a
-  read of the `edges` projection (strong links, `moved` aliases and readable ends), each
-  under the plain label condition and under one that admits the read namespace's shadow.
+  facets, build history by repository, a release read by a facet value, a list read by
+  one facet column and a read of the `edges` projection (strong links, `moved` aliases
+  and readable ends). Each runs with the plain label condition and with one that admits
+  the read namespace's shadow.
 
 The statements of `TrackerSource` over an external database run at that database, not
 here; the corpus holds loom's side."""
@@ -127,6 +128,7 @@ async def _feed_clock(ch: RecordingCH, c: dict[str, Any]) -> None:
 # code-host defaults, a facet column a list reads by and a derived release table, from
 # release facets or from the issues' links to release boards (`LINK_RELEASES`).
 LOOM_TRACKER = "qa-n"
+BUILD_REPO = "acme/widgets"
 LOOM_SPEC = {
     "read_namespaces": [NS],
     "columns": {
@@ -149,6 +151,22 @@ LOOM_SPEC = {
         }
     },
 }
+BUILD_SPEC = {
+    "read_namespaces": [NS],
+    "tables": {
+        "version_history": {
+            "family": "change",
+            "columns": {
+                "repo": "item:container",
+                "pull_request_number": "item:pr_number",
+                "commit_sha": "facet:commit",
+                "parent_commits_sha": "facet:parents",
+                "check_start_time": "item:created_at",
+                "version": "facet:version",
+            },
+        },
+    },
+}
 LINK_RELEASES = {
     "family": "issue",
     "explode_links": "member_of",
@@ -165,12 +183,12 @@ LINK_RELEASES = {
 
 
 @contextmanager
-def _loom_binding(shadows: bool, links: bool = False) -> Iterator[None]:
-    """The binding registered, its release table read from links when `links`, the app's
-    gate over it with the caller's view of the read namespace, the namespace's relation
-    registry (no derived rule) and the extractor versions serving strong links (none)
-    given, and the label loader admitting the read namespace's shadow when `shadows`;
-    every piece put back after."""
+def _loom_binding(shadows: bool, raw: dict[str, Any]) -> Iterator[None]:
+    """Register the binding with the caller's view of the read namespace.
+
+    The gate has no derived relations or strong link extractors. The label loader
+    admits the read namespace's shadow only when `shadows` is set.
+    """
     from server.auth import authz
     from server.core import label_scope, naming
     from server.core.label_scope import LabelScope
@@ -217,7 +235,6 @@ def _loom_binding(shadows: bool, links: bool = False) -> Iterator[None]:
         store_source.reset_cache_for_tests()
         registry_sources.reset_for_tests(rows)
 
-    raw = {**LOOM_SPEC, "tables": {"release_items": LINK_RELEASES}} if links else LOOM_SPEC
     spec = store_loom.filled(store_loom.StoreSpec.model_validate(raw))
     row = DbSource(
         org=ORG,
@@ -228,7 +245,7 @@ def _loom_binding(shadows: bool, links: bool = False) -> Iterator[None]:
         database="",
         user="",
         password="",
-        namespaces={LOOM_TRACKER: {"repos": ["acme/widgets"], "restricted": False}},
+        namespaces={LOOM_TRACKER: {"repos": [BUILD_REPO], "restricted": False}},
         store="loom",
         store_spec_json=spec.stored,
     )
@@ -268,12 +285,23 @@ def _loom_binding(shadows: bool, links: bool = False) -> Iterator[None]:
 async def _loom_store(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.tracker.store.source import TrackerSource
 
-    with _loom_binding(c["shadows"], c["links"]):
+    raw = {**LOOM_SPEC, "tables": {"release_items": LINK_RELEASES}} if c["links"] else LOOM_SPEC
+    with _loom_binding(c["shadows"], raw):
         source = TrackerSource(ORG, LOOM_TRACKER)
         await source.items_by_number(ORG, LOOM_TRACKER, [7])
         await source.release_items(ORG, LOOM_TRACKER, "26.1")
         await source.open_issues_by_component(ORG, LOOM_TRACKER, "Formats")
         await source.duplicate_gold(ORG, LOOM_TRACKER, limit=5)
+
+
+async def _build_history(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.tracker.store.source import TrackerSource
+
+    with _loom_binding(c["shadows"], BUILD_SPEC):
+        source = TrackerSource(ORG, LOOM_TRACKER)
+        for sha, pr in (("abc1234", 0), ("", 7), ("abc1234", 7)):
+            await source.builds_naming(ORG, LOOM_TRACKER, sha, pr, repo=BUILD_REPO)
+        await source.builds_after(ORG, LOOM_TRACKER, datetime(2026, 9, 1), repo=BUILD_REPO)
 
 
 def cases() -> list[Case]:
@@ -284,6 +312,12 @@ def cases() -> list[Case]:
             "server.tracker.domain.store_loom",
             _loom_store,
             {"shadows": (False, True), "links": (False, True)},
+        ),
+        Case(
+            "tracker_build_history",
+            "server.tracker.store.source.builds",
+            _build_history,
+            {"shadows": (False, True)},
         ),
         Case("tracker_embed", EMBED_MODULE, _embed, {"walled": (False, True)}),
         Case("code_backport_gaps", GAPS_MODULE, _gaps, {"wanted": (False, True)}),
