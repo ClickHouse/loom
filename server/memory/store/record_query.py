@@ -3,7 +3,9 @@ predicates over the typed field rows (one row per record), the count of its
 active records, the check of the records whose writer's memory row the request
 may not read, what a read for an audience left out of memory.record.query and
 memory.record.history (`audience_cost`, `history_audience_cost`), and the conflicts
-between the field values of records the request reads (`record_conflicts`)."""
+between the field values of records the request reads (`record_conflicts`). A read that
+an erasure's fence holds users or the decision extractor for leaves their records out
+(`_unfenced`)."""
 
 from __future__ import annotations
 
@@ -26,7 +28,12 @@ from server.memory.domain.temporal_sql import record_holds_sql
 from server.memory.store import pg_records
 from server.memory.store.reads import label_heads_by_identity_keys
 from server.memory.store.rows import as_uuid, identity_key
-from server.memory.store.sql import _SEQUENTIAL, FINAL_INDEX_MAX_KEYS
+from server.memory.store.sql import (
+    _SEQUENTIAL,
+    FINAL_INDEX_MAX_KEYS,
+    unfenced_extractor_sql,
+    unfenced_user_sql,
+)
 
 
 def _live_record(alias: str = "") -> str:
@@ -392,10 +399,12 @@ def _build_record_query_at(
     applied at that world time: a decision's one a key by its interval
     (`_DECIDERS_BY_INTERVAL`), a requirement's, hypothesis's or experiment's one a key and
     writer (`_WRITER_DECIDERS`), any other's one a key (`_DECIDERS`). Each row carries the
-    version row chosen, whether a later version exists (`since`, `next_version`), and
-    under `world` where its start came from (`valid_basis`). Pure, with every value
-    bound, as `_build_record_query` is. `label` is the request's label scope of the
-    namespace: a record whose row at the bound it leaves out is not served."""
+    version row chosen, its writer, by which the erasure fence drops it
+    (`past_time_records._withheld`), whether a later version exists (`since`,
+    `next_version`), and under `world` where its start came from (`valid_basis`). Pure,
+    with every value bound, as `_build_record_query` is. `label` is the request's label
+    scope of the namespace: a record whose row at the bound it leaves out is not
+    served."""
     params: dict[str, Any] = {
         "org": input.org,
         "schema": input.schema_name,
@@ -428,6 +437,7 @@ def _build_record_query_at(
         "r.status AS status, r.valid_at AS valid_at, r.valid_to AS valid_to, "
         "r.version AS version, r.next_version AS next_version, "
         "r.retired_now AS retired_now, r.user_id AS user_id, r.source_class AS source_class, "
+        "r.identity_agent AS identity_agent, r.session_id AS session_id, "
         "multiIf(r.next_version = 0, 'current', r.retired_now, 'deleted', 'changed') AS since, "
         f"{basis} AS valid_basis "
         f"FROM ({source}) AS r "
@@ -527,6 +537,25 @@ def judges_writers(label: label_scope.LabelScope, namespace: str) -> bool:
     return bool(label_scope.removals_and(label, namespace, {}))
 
 
+def _unfenced(
+    fenced_users: Sequence[str], params: dict[str, Any], *, extractor: bool = False
+) -> str:
+    """The term that leaves out of a read of records, or of their versions, the rows an
+    erasure's fence holds, as `memory.record.query` at a past time drops a record of
+    theirs (`past_time.Fence.drops_writer`): those of `fenced_users`, the users the fence
+    holds, lowercased (`sql.unfenced_user_sql`), and with `extractor` those the decision
+    extractor wrote, which a speaker erasure's fence holds (`sql.unfenced_extractor_sql`).
+    Its values are bound in `params`; empty for no user and no extractor, which binds
+    nothing."""
+    term = ""
+    if fenced_users:
+        params["users"] = list(fenced_users)
+        term += f" AND {unfenced_user_sql('users')}"
+    if extractor:
+        term += f" AND {unfenced_extractor_sql('identity_agent', params)}"
+    return term
+
+
 async def record_history_start(
     org: str,
     namespace: str,
@@ -549,13 +578,10 @@ async def record_history_start(
     read says where the history it is served starts. It reads the namespace's whole range
     of the history, so a caller reads it only when its answer is needed. `fenced_users`
     are the users an erasure's fence holds, lowercased: their records are left out, as the
-    read drops them."""
+    read drops them (`_unfenced`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    terms = ""
-    if fenced_users:
-        terms = " AND lower(user_id) NOT IN {users:Array(String)}"
-        params["users"] = list(fenced_users)
+    terms = _unfenced(fenced_users, params)
     judged = judges_writers(label, namespace)
     if judged:
         terms += _hidden_by_writer(label, namespace, params)
@@ -673,26 +699,37 @@ ORDER BY detected_at DESC, schema_name, memory_key, field_name
 LIMIT {limit:UInt32}"""
 
 # The records a conflict row may quote to a request whose label scope leaves out rows of
-# the namespace: each record whose own row the condition admits after FINAL (`/*label*/`),
-# less, while it leaves out a removal of the namespace, each active record whose writer's
-# memory row at the key the request may not read (`_HIDDEN_BY_WRITER`), as
-# memory.record.query and memory.record.history leave them out (`hidden_records`).
+# the namespace, or that an erasure's fence holds users or the decision extractor for:
+# each record whose own row the condition admits (`/*label*/`), after FINAL where it reads
+# a label column (`/*final*/`), less the records of those writers (`_unfenced`), and,
+# while the scope leaves out a removal of the namespace, each active record whose
+# writer's memory row at the key the request may not read (`_HIDDEN_BY_WRITER`), as
+# memory.record.query and memory.record.history leave them out (`hidden_records`). A
+# condition that reads no label column needs no FINAL: a record's id, namespace and
+# writer are the same in every version.
 _QUOTED_RECORDS = (
-    "SELECT record_id FROM loom.memory_records FINAL WHERE org = {org:String} AND /*label*/"
+    "SELECT record_id FROM loom.memory_records/*final*/ WHERE org = {org:String} AND /*label*/"
 )
 
 
 async def record_conflicts(
-    input: Any, label: label_scope.LabelScope, *, ch: _CHClient | None = None
+    input: Any,
+    label: label_scope.LabelScope,
+    fenced_users: Sequence[str] = (),
+    *,
+    fenced_extractor: bool = False,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The conflict rows of memory.record.conflicts, `input.limit` + 1 at most, under
     `label`, the request's label scope of `input.namespace`. A conflict row carries no
     label columns and quotes the values of the two records its fold compared, so while the
-    scope leaves out rows of the namespace (`LabelScope.narrows`) a row is taken only when
-    both are records the request reads (`_QUOTED_RECORDS`), every read of records limited
-    by the request's schema and key filters. The judgement runs before the LIMIT, so the
-    page and whether more follow are those of a namespace that never held a record the
-    request may not read. Where it reads the writers' rows it runs as
+    scope leaves out rows of the namespace (`LabelScope.narrows`), while `fenced_users`,
+    the users an erasure's fence holds, lowercased, name any, or with `fenced_extractor`,
+    which a person erasure's fence sets for the decision extractor's records, a row is
+    taken only when both are records the request reads (`_QUOTED_RECORDS`), every read of
+    records limited by the request's schema and key filters. The judgement runs before
+    the LIMIT, so the page and whether more follow are those of a namespace that never
+    held a record the request may not read. Where it reads the writers' rows it runs as
     `record_history_start` does: a decision statement at sequential consistency, by the
     copy of those rows ClickHouse holds, which under the Postgres authority a caller first
     waits for (`judges_writers`)."""
@@ -700,8 +737,10 @@ async def record_conflicts(
     keyed = _record_keys(params, input.schema_name, input.memory_key)
     terms = keyed + (" AND resolved_at IS NULL" if input.open_only else "")
     judged = judges_writers(label, input.namespace)
-    if label.narrows:
-        quoted = _QUOTED_RECORDS + keyed
+    if label.narrows or fenced_users or fenced_extractor:
+        final = " FINAL" if label.reads_labels else ""
+        quoted = _QUOTED_RECORDS.replace("/*final*/", final) + keyed
+        quoted += _unfenced(fenced_users, params, extractor=fenced_extractor)
         if judged:
             quoted += _hidden_by_writer(
                 label,
@@ -734,15 +773,16 @@ async def history_audience_cost(
     org: str, record_id: str, label: label_scope.LabelScope, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The versions of `record_id` a read of its history for an audience left out, each
-    its version and writer's user, among those memory.record.history serves
-    (`SERVED_VERSIONS`): those of the label sets the request's caller reads and its
-    audience does not (`label_scope.withheld_scope`), and those written for one user under
-    `label`, the request's label scope of the record's namespace."""
+    its version and writer (`identity_agent`, `user_id`, `session_id`), among those
+    memory.record.history serves (`SERVED_VERSIONS`): those of the label sets the
+    request's caller reads and its audience does not (`label_scope.withheld_scope`), and
+    those written for one user under `label`, the request's label scope of the record's
+    namespace."""
     params: dict[str, Any] = {"org": org, "ids": [record_id]}
     served = label_scope.namespaces_sql(label, params)
     held = label_scope.namespaces_sql(label_scope.withheld_scope(label), params, prefix="lw")
     return await (ch or _default_client()).query_all(
-        "SELECT toString(version) AS version, user_id "
+        "SELECT toString(version) AS version, identity_agent, user_id, session_id "
         "FROM loom.memory_record_versions FINAL "
         f"WHERE org = {{org:String}} AND ({held} OR ({served} AND user_id != '-')) "
         f"AND record_id IN {{ids:Array(UUID)}} AND {SERVED_VERSIONS}",
