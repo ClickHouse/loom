@@ -2725,7 +2725,8 @@ rule to run it keeps waiting
 set to the hold id and `preview_sha256` set to that hash. Without them it answers
 `CONFIRM_REQUIRED`; when what would run changed since the preview, it answers 409
 `PRECONDITION_FAILED`, `detail.reason` `preview_stale`, and the caller previews again. When
-nothing waits, the change applies at once.
+nothing waits, the change applies at once. A change whose counts are withheld always
+waits for `confirm`.
 
 **Listing every namespace.** `list` with `namespaces: ["*"]` leaves out restricted
 namespaces and collections the caller is not a member of, and answers `partial: true`
@@ -2735,6 +2736,11 @@ when it did.
 `knowledge.source.inspect` answer `on_hold` and `hold_ids` (and a source's
 `documents_on_hold`) to a namespace admin only, and on no read narrowed to an audience. A
 writer's refused delete says a namespace admin preserves the document, and nothing more.
+A hold's counts cover every document it preserves, those an admin's labels hide from them
+included, so an admin whose labels may hide a document of the namespace reads the hold
+with every count null and `counts_withheld: true`, and its document list holds only the
+documents they read. A source's `documents_on_hold` counts the documents its caller reads
+([counts and labels](../../architecture/legal-holds.md#counts-and-labels)).
 
 ```bash
 loom holds list --namespace legal

@@ -394,10 +394,13 @@ open. The head stores the document key wrapped by AES key wrap under its source 
 subkey, 40 bytes, with the source key's `key_no`; the source keys are in Postgres ([storage
 authority](storage-authority.md#content-shard-keys)).
 
-A reader reads the source keys its heads name by number in one statement, unwraps each
-document key it needs and opens the rows, holding the keys for that request alone. A number
-the statement does not return was erased: its rows answer as missing. A key wrap or a tag
-that does not check is an internal error, logged without key or content.
+A reader reads the source keys its heads name by number in one Postgres statement, a deleted
+key an active legal hold keeps included, unwraps each document key it needs and opens the
+rows, holding the keys for that request alone. A version whose source key the statement does
+not return opens through the `held_keys` row a document hold keeps of it
+(`shard_holds.held_document_keys`, [holds on content
+shards](legal-holds.md#holds-on-content-shards)), or its rows answer as missing. A key wrap
+or a tag that does not check is an internal error, logged without key or content.
 
 The vectors of record, their codes and the centres are plaintext, since ClickHouse computes
 their distances in the search statement; the erasure passes remove them as they remove
@@ -449,7 +452,8 @@ name in one Postgres statement. Versions whose keys pass what one form field car
 many statements as their keys need (`ch_params.chunks`). A read of the preview alone takes
 chunk 0 and the segments that start within the first `PREVIEW_BYTES` characters: a character
 takes at least one byte, so they hold the preview's bytes. A version the shard does not
-hold, whose newest head holds no wrapped key, whose source key was deleted, or whose rows
+hold, whose newest head holds no wrapped key, whose source key was deleted and which neither
+a legal hold's kept source key nor a document hold's `held_keys` row opens, or whose rows
 are not each of its chunks once from 0 is left out, and its caller answers it as missing, so
 one version a write left short does not fail the rest of a page. A preview read leaves such
 a version out too: the number covers the rows it does not open. A wrapped key or a segment
@@ -1336,9 +1340,8 @@ reference, and the segments of the page candidates by their document versions, w
 check's result then joins. A mirrored copy also passes the cell's check of its stored list
 (`access_scope.mirror_admitted`). The margin replaces what the check refused, in order, and
 one more statement a shard reads their segments; only when the margin runs out does a refill
-round check the next `content_refill_heads`, at most `content_refill_rounds` of them. One
-Postgres statement reads the page's source keys, and each document key is unwrapped and its
-segments opened.
+round check the next `content_refill_heads`, at most `content_refill_rounds` of them. The
+page's segments open under their document keys ([sealing](#sealing)).
 
 The search answers by its deadline. Its stages run in turn: the query's embeds beside the
 scope's term statistics and each shard's plan; the candidate statements; rescoring, its
@@ -1465,22 +1468,23 @@ check is the page's: access, label scope, withholding and, for a shared-only rea
 heads. A document's head is its newest row that is not `withdrawn`, the state that closes a
 batch that did not land, as the writer reads it (`content_batch.current`); an erased or
 taken-back document has no head and is served by no read. No predicate reads a sealed
-column: the process opens the segments under the version's document key, from one Postgres
-statement for the source keys, and leaves out what the read does not serve.
+column: the process opens the segments under the version's document key
+([sealing](#sealing)) and leaves out what the read does not serve.
 
-A get is one statement on the document's shard and one Postgres statement. The statement
-reads the document's head rows by key, each version's newest. Access is judged on the
-document's newest head whatever version is served: it passes the head check as a fetch by
-address, and its `hidden_visible` lists the passages shown, so a principal removed from it
-reads no version. The served version is the current one (a deleted one too with
-`include_superseded`), the newest of a `revision`, or the one live at `known_as_of`, never
-an erased or withdrawn one. A version's `content_version` is its writer's clock in
-nanoseconds, which merges keep, so the version live at a time is the newest one written by
-then, unless its newest head row deleted it by then; merges keep only each version's newest
-head row, so a restore hides the deletion before it, and a metadata change of a deleted head
-dates the deletion at that change. The same statement reads the served version's segments by
-`segments`' key. A version whose rows are not each of its chunks once from 0, or whose key
-is gone, reads as missing. The served text is cut of the hidden passages its segments carry,
+A get is one statement on the document's shard, and its document key opens as a reader's
+does ([sealing](#sealing)). The statement reads the document's head rows by key, each
+version's newest. Access is judged on the document's newest head whatever version is served:
+it passes the head check as a fetch by address, and its `hidden_visible` lists the passages
+shown, so a principal removed from it reads no version. The served version is the current
+one (a deleted one too with `include_superseded`), the newest of a `revision`, or the one
+live at `known_as_of`, never an erased or withdrawn one. A version's `content_version` is
+its writer's clock in nanoseconds, which merges keep, so the version live at a time is the
+newest one written by then, unless its newest head row deleted it by then; merges keep only
+each version's newest head row, so a restore hides the deletion before it, and a metadata
+change of a deleted head dates the deletion at that change. The same statement reads the
+served version's segments by `segments`' key. A version whose rows are not each of its
+chunks once from 0, or whose document key neither its source key nor a `held_keys` row
+opens, reads as missing. The served text is cut of the hidden passages its segments carry,
 by their exact spans, as the cell's reads cut a document's (`hidden_text.served`): a passage
 is cut unless the newest head shows it or a person's call over HTTP sets `include_hidden`,
 which is refused before any read otherwise, and a hidden slide or sheet is kept and listed.
@@ -1512,9 +1516,9 @@ of a shard that read that many. The page keeps the documents in key order while 
 all shards together, fits `knowledge_content_grep_page_chars`, and at least the first, so a
 page holds at most that much text, or one document, however many shards it reads; then one
 text statement a shard holding a kept document reads the kept documents' newest heads,
-checks them again and reads the passing ones' segments, and one Postgres statement reads
-their source keys. Each document's served text is cut as a get cuts it and scanned line by
-line in key order. No page starts after grep's deadline. The first page's statements and
+checks them again and reads the passing ones' segments, which open under their document keys
+([sealing](#sealing)). Each document's served text is cut as a get cuts it and scanned line
+by line in key order. No page starts after grep's deadline. The first page's statements and
 scan run whatever the clock says, so a call moves past its cursor; every other statement,
 the first narrowing too, has the time left as its limit: a first narrowing past it pages
 every document instead, and a later statement past it ends the call at the last page read.

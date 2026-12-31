@@ -1342,8 +1342,8 @@ async def _revise_apart(
     `ContendedBeforeCommitError` when that version is not `row`, and holds its commit to
     the heads it read (`MemorySetInput._revises`): another request's write or delete since
     the revision read `row`, which the version's unsent fields come from, stores nothing.
-    Its publication is left to the commit check, as a revision's is: under a review rule
-    new text is refused there, never held as a proposal the answer cannot name."""
+    Its publication is left to the commit check, which under a review rule refuses new text
+    as it refuses a revision in place."""
     body = await _apart_input(input, row, op=op)
     try:
         with review_policy.require_publication():
