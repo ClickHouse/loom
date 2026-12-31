@@ -250,6 +250,10 @@ export function waitingDeletions(
 /** Why a hold or a preview gives no count (`counts_withheld`). */
 export const COUNTS_WITHHELD = "Counts withheld: your labels may hide a document of this namespace.";
 
+/** Why a source read gives no waiting deletions (`hold_counts_withheld`). */
+export const WAITING_WITHHELD =
+  "Deletions waiting on legal holds aren't counted: your labels may hide a document of this namespace.";
+
 /** Nothing waits on the change: it needs no confirmation. Never so for a preview that
  *  withholds its counts, which may let a deletion run. */
 export function nothingRuns(w: WouldRun): boolean {

@@ -704,12 +704,14 @@ async def _counted(org: str, namespaces: Iterable[str]) -> _Counted:
 
 
 async def _held_back(org: str) -> None:
-    """Before a hold op's first statement: hold the request's store figures back where the
-    org may hold a labelled row (`request_work.withhold_store_parts_in`), since its reads
-    take every row of the namespace whatever the caller reads, and note whether its audit
-    row may record the hold's counts (`_counts_recorded`)."""
-    await request_work.withhold_store_parts_in(org)
-    _counts_recorded.set(not await label_scope.may_hold_labelled_rows(org))
+    """Before a hold op's first statement: where the org may hold a labelled row
+    (`label_scope.may_hold_labelled_rows`), hold the request's store figures back
+    (`request_work.withhold_store_parts`), since its reads take every row of the namespace
+    whatever the caller reads, and record no count in its audit row (`_counts_recorded`)."""
+    labelled = await label_scope.may_hold_labelled_rows(org)
+    if labelled:
+        request_work.withhold_store_parts()
+    _counts_recorded.set(not labelled)
 
 
 async def _counting(org: str, namespaces: Iterable[str]) -> _Counted:
@@ -749,12 +751,13 @@ async def page_coverage(
         return {}
     pairs = [(h.namespace, h.hold_no) for h in holds]
     whole = [h for h in holds if h.namespace in counted.whole]
-    combos = await store.page_source_combos(org, [(h.namespace, h.hold_no) for h in whole])
+    countable = [(h.namespace, h.hold_no) for h in whole]
+    combos = await store.page_source_combos(org, countable) if countable else {}
     presence = await store.page_document_presence(
         org, pairs, admits=counted.admits(h.namespace for h in holds)
     )
     repos = (
-        await store.page_repository_counts(org, [(h.namespace, h.hold_no) for h in whole])
+        await store.page_repository_counts(org, countable)
         if any(t.kind == "repository" for h in whole for t in h.targets)
         else {}
     )
@@ -893,13 +896,14 @@ async def deferred_by_hold(
 
 
 async def waiting_by_hold(
-    org: str, holds: Sequence[Hold]
+    org: str, holds: Sequence[Hold], scope: LabelScope | None = None
 ) -> dict[tuple[str, int], list[WaitingErasure]] | None:
     """Per (namespace, hold number), the erasures waiting on documents each hold keeps:
     the rows naming one of its source targets, at one of its document targets or in the
-    document set of one of its repository targets, each counted once. One statement for
-    a page of holds. A released hold answers []; None, noted in `degraded`, when the
-    count is unread."""
+    document set of one of its repository targets, each counted once; with `scope`, the
+    caller's, a document of a derived shadow only where the caller is served its head.
+    One statement for a page of holds. A released hold answers []; None, noted in
+    `degraded`, when the count is unread."""
     active = [h for h in holds if h.state == "active" and h.hold_no]
     out: dict[tuple[str, int], list[WaitingErasure]] = {
         (h.namespace, h.hold_no): [] for h in holds if h.hold_no
@@ -907,7 +911,9 @@ async def waiting_by_hold(
     if not active:
         return out
     try:
-        rows = await store.waiting_erasure_counts(org, sorted({h.namespace for h in active}))
+        rows = await store.waiting_erasure_counts(
+            org, sorted({h.namespace for h in active}), scope=scope
+        )
     except Exception as e:  # noqa: BLE001 — a read never fails on holds
         log.warning("waiting erasures unread: %s", type(e).__name__)
         degradations.partial("knowledge", "hold_counts_unread", e)
@@ -1252,7 +1258,7 @@ async def _answered(hold: Hold, counted: _Counted, *, written: bool) -> HoldOut:
         hold,
         cov,
         await deferred_by_hold(hold.org, counts),
-        await waiting_by_hold(hold.org, counts),
+        await waiting_by_hold(hold.org, counts, counted.scope),
         titles_hidden=hidden,
         counted=counted,
     )
@@ -1271,7 +1277,7 @@ async def _answered_stored(hold: Hold, counted: _Counted) -> HoldOut:
         hold,
         cov,
         await deferred_by_hold(hold.org, counts),
-        await waiting_by_hold(hold.org, counts),
+        await waiting_by_hold(hold.org, counts, counted.scope),
         titles_hidden=hidden,
         counted=counted,
     )
@@ -1473,7 +1479,9 @@ async def would_run(
         if addresses
         else {}
     )
-    erasures = await store.would_run_erasures(org, namespace, hold.hold_no, keys)
+    erasures = await store.would_run_erasures(
+        org, namespace, hold.hold_no, keys, scope=counted.scope
+    )
     still = await store.still_held_addresses(
         org, namespace, hold.hold_no, keys, limit=MAX_PREVIEW_ADDRESSES + 1
     )
@@ -1876,13 +1884,14 @@ async def handle_knowledge_legal_hold_list(
     names = list(dict.fromkeys(h.namespace for h in holds))
     counted = await _counted(org, names)
     # Only a namespace whose counts the page answers reads them, and bounds the page.
-    sizes = await store.document_rows(org, [ns for ns in names if ns in counted.whole])
+    bounded = [ns for ns in names if ns in counted.whole]
+    sizes = await store.document_rows(org, bounded) if bounded else {}
     kept = _page_kept(holds, sizes)
     more = len(rows) > input.limit or len(kept) < len(holds)
     covered = await page_coverage(org, kept, counted)
     counts = [h for h in kept if h.namespace in counted.whole]
     deferred = await deferred_by_hold(org, counts)
-    waiting = await waiting_by_hold(org, counts)
+    waiting = await waiting_by_hold(org, counts, counted.scope)
     last = kept[-1] if kept else None
     # Each hold by its own namespace.
     hidden = await _titles_hidden(org, sorted({h.namespace for h in kept}))

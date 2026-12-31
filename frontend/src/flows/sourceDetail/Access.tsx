@@ -38,7 +38,7 @@ import {
   type SourceCaller,
 } from "../../lib/knowledgeSources";
 import { cascadeLine } from "../../lib/deletedDocuments";
-import { waitingDeletions } from "../../lib/legalHolds";
+import { WAITING_WITHHELD, waitingDeletions } from "../../lib/legalHolds";
 import { documentRulesNewestFirst, documentRuleWhen, rulesInOrder } from "../../lib/sourceRules";
 import { useStore } from "../../lib/state";
 import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui";
@@ -202,7 +202,10 @@ export function Access({
                 {detail.documents_on_hold === 1 ? "is" : "are"} preserved
               </div>
             ) : null}
-            {waiting.total ? (
+            {detail.hold_counts_withheld ? (
+              // The deletions that wait count every document's: never read as none.
+              <div>{WAITING_WITHHELD}</div>
+            ) : waiting.total ? (
               <div>
                 {waiting.total.toLocaleString()} {waiting.total === 1 ? "deletion waits" : "deletions wait"} on legal
                 holds ({waiting.byCause}){" "}

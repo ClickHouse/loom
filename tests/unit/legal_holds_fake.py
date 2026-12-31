@@ -615,11 +615,19 @@ def world(monkeypatch: pytest.MonkeyPatch) -> HoldsWorld:
         "deferred_on_document_targets",
         "deferred_causes",
         "held_count_of_source",
-        "repository_counts",
         "page_repository_counts",
         "on_hold_by_source",
     ):
         monkeypatch.setattr(store, name, _counted(w, name, getattr(w, name)))
+
+    async def repository_counts(org: str, ns: str, rids: list[str]) -> dict[str, int]:
+        """No statement for no repository, as the store sends none."""
+        if not rids:
+            return {}
+        w.statements.append("repository_counts")
+        return await w.repository_counts(org, ns, rids)
+
+    monkeypatch.setattr(store, "repository_counts", repository_counts)
     for name in ("list_sources", "active_sources_in", "latest_source"):
         monkeypatch.setattr(sources_store, name, _counted(w, name, getattr(w, name)))
     monkeypatch.setattr(

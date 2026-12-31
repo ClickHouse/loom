@@ -2178,3 +2178,57 @@ def test_a_shadows_waiting_documents_count_on_its_namespaces_holds(
         )
     )
     assert erasures == [(ERASURE, "", 2, int(x["x"]))]
+
+
+# The shadow's documents under two label sets, and one erasure waiting on each and on the
+# namespace's document at the first one's address.
+_LABELLED_SHADOW = f"""
+INSERT INTO loom.documents
+  (org, namespace, source_uri, title, tags, label_set_id, version, superseded_at, ingested_at)
+VALUES
+  ('acme', '{SHADOW}', 'docs://u2', 'U2', ['source:a'], 7, 1, NULL, '2026-12-01 10:00:00'),
+  ('acme', '{SHADOW}', 'docs://u3', 'U3', ['source:a'], 9, 1, NULL, '2026-12-01 10:00:00')
+"""
+_LABELLED_WAITS = f"""
+INSERT INTO loom.erasure_hold_waits
+  (org, namespace, erasure_id, source_uri, source_name, scope_type, reference, hold_ids,
+   turns, state, version)
+VALUES
+  ('acme', 'team', '{ERASURE}', 'docs://u2', 'a', 'namespace', '', [7], 0, 'waiting', 1),
+  ('acme', '{SHADOW}', '{ERASURE}', 'docs://u2', 'a', 'namespace', '', [7], 0, 'waiting', 1),
+  ('acme', '{SHADOW}', '{ERASURE}', 'docs://u3', 'a', 'namespace', '', [7], 0, 'waiting', 1)
+"""
+
+
+@pytest.mark.legal_holds  # the store's own hold reads, not the suite's stand-ins
+def test_a_shadows_waiting_document_counts_only_where_the_caller_is_served_its_head(
+    ch: clickhouse_local.KeptCH,
+) -> None:
+    """Fails when the waiting erasures of a caller's scope count a shadow document whose
+    label set the scope does not read, though its label state hides nothing (set 9 is
+    one this process has not loaded), or leave out one whose set it reads."""
+    for rows in (_LABELLED_SHADOW, clickhouse_local.ddl("erasure_hold_waits"), _LABELLED_WAITS):
+        asyncio.run(ch.execute(rows))
+    whole = LabelScope(targets=("team",), shadows={SHADOW: (7,)}, loaded={SHADOW: frozenset({7})})
+    assert label_scope.keeps_every_row(whole, "team")
+    none = LabelScope(targets=("team",))
+
+    def waiting(scope: LabelScope | None) -> int:
+        got = asyncio.run(store.waiting_erasure_counts(ORG, ["team"], scope=scope, ch=ch))  # type: ignore[arg-type]
+        return sum(n for *_, n, _turns in got)
+
+    assert (waiting(None), waiting(whole), waiting(none)) == (3, 2, 1)
+    gone = [target_key(t) for t in (Target("source", "a"), Target("document", "docs://u2"))]
+
+    def finishing(scope: LabelScope | None) -> list[tuple[str, str, int, int]]:
+        return asyncio.run(store.would_run_erasures(ORG, "team", 7, gone, scope=scope, ch=ch))  # type: ignore[arg-type]
+
+    (x,) = asyncio.run(
+        ch.query_all(
+            "SELECT bitXor(cityHash64('docs://u2'), cityHash64({s:String}, 'docs://u2')) AS x",
+            {"s": SHADOW},
+        )
+    )
+    assert finishing(whole) == [(ERASURE, "", 2, int(x["x"]))]
+    assert [n for _, _, n, _ in finishing(None)] == [3]
+    assert [n for _, _, n, _ in finishing(none)] == [1]

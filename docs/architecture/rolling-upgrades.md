@@ -30282,23 +30282,38 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (no migration, no setting, no stored form; wire fields `counts_withheld` on a hold
       and on `would_run`, `hold_counts_withheld` on a source entry, and every hold count
       nullable; `label_scope.keeps_every_row`). For a caller whose label scope may hide a
-      row of the namespace or of its derived shadow, N answers `knowledge.legal_hold.place`,
-      `update`, `release`, `list` and `get` with every count null and
-      `counts_withheld: true`, runs none of the statements that count, and answers a
-      `would_run` whose `preview_sha256` binds the hold and the removed targets alone and
-      which always needs `confirm`; N-1 answers every count, over documents that caller cannot read, and a
-      hash over them. A dry run on one build and its confirm on the other is therefore 409
-      `preview_stale` for such a caller, who previews again; a change with nothing waiting
-      applies at once on N-1 where N asks for `confirm`. N lists in `get` and titles in a
-      document target only the documents the caller is served, and counts a source's
-      `documents_on_hold` over those alone, leaving out its `deferred_deletions` with
-      `hold_counts_withheld: true`; N-1 lists, titles and counts every held document. N
-      records a hold op's counts in its audit row only in an org that may hold no labelled
-      row, and holds the op's store figures back elsewhere; N-1 records and reports them
-      always. A caller whose labels hide nothing reads the same answer, hash and audit
-      subject on both. A client that reads an absent `counts_withheld` as false shows N-1's
-      counts as before. A rollback needs no step. `tests/unit/test_hold_counts_served.py`
-      and `tests/unit/test_legal_holds_local_ch.py` check N's side; the mixed-version gate
+      row of the namespace or of its derived shadow, N answers
+      `knowledge.legal_hold.place`, `update`, `release`, `list` and `get` with every count
+      null and `counts_withheld: true`, runs none of the statements that count, and
+      answers a `would_run` whose `preview_sha256` binds the hold and the removed targets
+      alone and which always needs `confirm`; N-1 answers every count, over documents that
+      caller cannot read, and a hash over them. A dry run on one build and its confirm on
+      the other is therefore 409 `preview_stale` for such a caller, who previews again,
+      and a change with nothing waiting applies at once on N-1 where N asks for
+      `confirm`. For every caller, N counts a waiting erasure's document in the shadow
+      only where the caller is served its head; N-1 counts every one. N lists in `get`
+      and titles in a document target only the documents the caller is served, and
+      counts a source's `documents_on_hold` over those alone, leaving out its
+      `deferred_deletions` with `hold_counts_withheld: true`; N-1 lists, titles and counts
+      every held document. In an org that may hold a labelled row, or whose label state
+      cannot be read (`label_scope.may_hold_labelled_rows`), N records a hold op's counts
+      in its audit row as null for every caller, a caller who reads every row included,
+      and holds the op's store figures back, so the audit row there keeps no record of
+      what a placement covered or a release let run; N-1 records and reports them. In
+      any other org a caller reads the same answer, hash and audit subject on both.
+      N's null counts reach N-1's clients too. N-1's dashboard throws while it renders a
+      hold whose counts are withheld: in the holds list, in the hold's panel and in the
+      placement dialog's coverage. Its release and removal dialog, opened on a panel
+      N-1 answered and previewed by N, reads the withheld preview as one with nothing
+      waiting, sends the change without `confirm`, and is refused `CONFIRM_REQUIRED` at
+      each try until a reload serves N's dashboard. A Rust SDK of N-1 refuses the
+      answer, since a count it reads as a number is null. A Go SDK of N-1 reads the null
+      counts as 0. An older `loom holds` prints "Covers 0 documents" and "Nothing waits
+      on it."; N refuses its change without `confirm`, after which it asks for the hold
+      id at a terminal and sends the dry run's hash, or prints the command that does. A
+      Python or TypeScript client of N-1 gets null where its types say a number. A
+      rollback needs no step. `tests/unit/test_hold_counts_served.py` and
+      `tests/unit/test_legal_holds_local_ch.py` check N's side; the mixed-version gate
       does not check this rule.
 
 ## What checks them

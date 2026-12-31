@@ -555,6 +555,21 @@ def test_show_prints_an_admins_view_with_a_cancel_command_that_reads_back(
     assert lines[6].startswith("Deferred by legal holds: 2 (")
 
 
+def test_show_says_an_admins_deferred_deletions_are_withheld_not_none(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an admin whose labels may hide a document of the namespace reads the
+    deferred deletions the server leaves out as none waiting."""
+    view = {**_admin_view(), "deferred_deletions": None, "hold_counts_withheld": True}
+    wired(ScriptedServer(knowledge_source_inspect=[view]))
+    code, out, _ = _run(capsys, "show")
+    assert code == 0
+    assert out.splitlines()[6] == (
+        "Deferred by legal holds: counts withheld, your labels may hide a document of this "
+        "namespace."
+    )
+
+
 @pytest.mark.parametrize(
     ("served", "line"),
     [

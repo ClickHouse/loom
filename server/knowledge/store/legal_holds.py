@@ -845,22 +845,54 @@ _NAMESPACE_WAITS = (
 )
 
 
+def _served_waits(
+    scope: LabelScope | None, namespaces: Sequence[str], params: dict[str, Any]
+) -> str:
+    """With `scope`, the request's label scope of `namespaces`, an `AND …` clause that
+    keeps a waiting row of one of their derived shadows only where the scope admits the
+    shadow's head at its address (`label_scope.namespaces_sql` over the readable shadows):
+    a row whose document carries a set the request does not read, one this process has not
+    loaded, or one no longer stored, is left out, whatever the scope's label state says.
+    The heads are read at the waiting addresses alone. '' without a scope: every row."""
+    if scope is None:
+        return ""
+    params["w_shadows"] = sorted({shadow_of(n) for n in namespaces})
+    served = label_scope.namespaces_sql(scope, params, shadows_only=True, prefix="ws")
+    return (
+        " AND (namespace NOT IN {w_shadows:Array(String)} OR (namespace, source_uri) IN "
+        "(SELECT namespace, source_uri FROM loom.documents FINAL WHERE org = {org:String} "
+        "AND source_uri IN (SELECT source_uri "
+        "FROM loom.erasure_hold_waits FINAL WHERE org = {org:String} "
+        f"AND namespace IN {{w_shadows:Array(String)}} AND state = 'waiting') AND {served}))"
+    )
+
+
 async def would_run_erasures(
-    org: str, namespace: str, hold_no: int, gone: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    hold_no: int,
+    gone: Sequence[str],
+    *,
+    scope: LabelScope | None = None,
+    ch: _CHClient | None = None,
 ) -> list[tuple[str, str, int, int]]:
     """Per erasure, (erasure_id, reference, documents, XOR of their address hashes) of the
     waiting documents, the namespace's and its derived shadow's, the removal of the targets
     `gone` lets finish: exact, whatever their number. A shadow document's hash takes its
-    namespace too, so it never cancels the namespace's document at the same address. A
-    decision statement, read at sequential consistency as the holds are: its erasures say
-    whether the change needs its confirm."""
+    namespace too, so it never cancels the namespace's document at the same address. With
+    `scope`, the caller's label scope, a shadow document counts only where the caller is
+    served its head (`_served_waits`). A decision statement, read at sequential consistency
+    as the holds are: its erasures say whether the change needs its confirm."""
+    params = _let_go_params(org, namespace, hold_no, gone, shadow=True)
+    served = _served_waits(scope, [namespace], params)
     with sequential_reads(), decision_reads():
         rows = await _ch(ch).query_all(
             "SELECT toString(erasure_id) AS eid, any(reference) AS reference, "
             "uniqExact(namespace, source_uri) AS documents, groupBitXor(if(namespace = "
             "{ns:String}, cityHash64(source_uri), cityHash64(namespace, source_uri))) AS x "
-            f"{_NAMESPACE_WAITS} AND {_LET_GO_RECORDS} GROUP BY erasure_id ORDER BY erasure_id",
-            params=_let_go_params(org, namespace, hold_no, gone, shadow=True),
+            f"{_NAMESPACE_WAITS} AND {_LET_GO_RECORDS}{served} "
+            "GROUP BY erasure_id ORDER BY erasure_id",
+            params=params,
         )
     return [(str(r["eid"]), str(r["reference"]), int(r["documents"]), int(r["x"])) for r in rows]
 
@@ -886,17 +918,24 @@ async def still_held_wait_addresses(
 
 
 async def waiting_erasure_counts(
-    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    scope: LabelScope | None = None,
+    ch: _CHClient | None = None,
 ) -> list[tuple[str, str, str, str, str, str, int, int]]:
     """(namespace, erasure_id, reference, source_name, document_uri, repo_id, documents,
     turns) of the waiting rows of `namespaces` and of their derived shadows, a shadow's
     under its namespace, whose holds keep its documents: grouped by the source a row
     names, by address only for a row on a `document` target, and by repository only for
     a row in the document set of a `repository` target, so the answer is bounded by the
-    holds."""
+    holds. With `scope`, the caller's label scope, a shadow's row counts only where the
+    caller is served its head (`_served_waits`)."""
     if not namespaces:
         return []
     names = sorted({*namespaces, *map(shadow_of, namespaces)})
+    params = held_params(org, names, owners={})
+    served = _served_waits(scope, namespaces, params)
     with sequential_reads():
         rows = await _ch(ch).query_all(
             # The address and the repository are picked in a subquery: grouping by an
@@ -911,9 +950,9 @@ async def waiting_erasure_counts(
             f"{REPO_ID_SQL}, '') AS repo_id "
             "FROM loom.erasure_hold_waits FINAL "
             "WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} "
-            "AND state = 'waiting') "
+            f"AND state = 'waiting'{served}) "
             "GROUP BY namespace, erasure_id, source_name, document_uri, repo_id",
-            params=held_params(org, names, owners={}),
+            params=params,
         )
     return [
         (

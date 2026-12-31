@@ -142,8 +142,8 @@ are the namespace's own, so its wait rows count under the namespace: an erasure'
 `held_skipped` and `waiting_on_holds`, and, for a caller whose labels hide no document of
 the namespace ([counts and labels](#counts-and-labels)), a hold's `waiting_erasures` and a
 release's `would_run.erasures`, where a shadow document counts apart from the namespace's
-document at the same address. A hold's coverage counts the namespace's own documents
-alone.
+document at the same address and only where the caller is served its head. A hold's
+coverage counts the namespace's own documents alone.
 
 ### Held values
 
@@ -561,10 +561,17 @@ from them, and no label of the shadow is unread, capped or judged per item. To a
 admin, `place`, `update`, `release`, `list` and `get` answer the hold with
 `counts_withheld: true` and every count null: `documents`, each target's
 `coverage[].documents`, `deferred_deletions`, `waiting_erasures` and `conflicts`, and in
-`would_run` `deferred_deletions`, `decisions_*`, `erasures`, `still_held` and
-`documents_let_go`. The statements that would count are not run. The decision is made
-from the label state alone, before any count is read, so the answer does not depend on
-whether a hidden document is held.
+`would_run` `deferred_deletions`, `decisions_*`, `erasures`, `still_held`,
+`documents_let_go` and `let_go_kept`. The statements that would count are not run. The
+decision is made from the label state alone, before any count is read, so the answer does
+not depend on whether a hidden document is held.
+
+The label state names the sets this process loaded, so it cannot vouch for a shadow
+document stored under a set it has not loaded yet, or under one no longer stored. The
+statements that count the shadow's waiting documents (`waiting_erasure_counts`,
+`would_run_erasures`) therefore take the caller's scope too, and count a shadow
+document only where the caller is served its head (`_served_waits`): a caller whose
+counts are whole is answered no row they cannot read either.
 
 A withheld `would_run` always needs `confirm`: its `preview_sha256` binds the hold and
 the targets the change removes, with no count, so the confirm goes stale only when those
@@ -582,10 +589,13 @@ so a caller whose labels may hide a document of the namespace gets none, and
 Every reader of a namespace's audit lists the same row, so a hold op's audit subject
 records its counts (a placement's `documents`, a release's or an update's
 `would_run.documents` and `would_run.erasures`) only in an org where no reader can be
-hidden a row (`label_scope.may_hold_labelled_rows` is false), and null elsewhere. In such
-an org, every hold op holds its store figures back from `Server-Timing` and the request
-ledger before its first statement (`request_work.withhold_store_parts_in`), since its
-reads cover rows the caller may not read.
+hidden a row (`label_scope.may_hold_labelled_rows` is false). In an org that may hold a
+labelled row, or whose label state cannot be read, they are null for every caller, a
+caller who reads every row included: the audit row there keeps no record of what a
+placement covered or what a release let run. Such an org's hold ops also hold their
+store figures back from `Server-Timing` and the request ledger before their first
+statement (`request_work.withhold_store_parts`), since their reads cover rows the caller
+may not read.
 
 `knowledge.legal_hold.list` with `namespaces: ["*"]` lists the holds of every namespace of
 the org that the caller may read. It needs an org admin signed in itself or a platform

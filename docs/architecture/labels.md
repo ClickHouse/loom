@@ -3633,12 +3633,14 @@ A legal hold preserves every document of its scope, a copy under a removal and a
 document in the derived shadow included, and its counts are the record of what it
 preserves. The hold ops answer them only to a caller whose label scope keeps every row of
 the namespace and of its shadow (`label_scope.keeps_every_row`), and answer them null with
-`counts_withheld: true` to any other admin, before any count is read. A hold's document
-list and a document target's title take the caller's removal condition, and so does a
-source's `documents_on_hold`; a source's `deferred_deletions` counts every document's
-records and is withheld from such a caller with `hold_counts_withheld: true`. A hold op's
-audit row records its counts only in an org that may hold no labelled row
-([legal holds](legal-holds.md#counts-and-labels)).
+`counts_withheld: true` to any other admin, before any count is read. A shadow's waiting
+document counts only where the caller is served its head, since the label state cannot
+vouch for a set this process has not loaded. A hold's document list and a document
+target's title take the caller's removal condition, and so does a source's
+`documents_on_hold`; a source's `deferred_deletions` counts every document's records and
+is withheld from such a caller with `hold_counts_withheld: true`. A hold op's audit row
+records its counts only in an org that may hold no labelled row, and none for any caller
+elsewhere ([legal holds](legal-holds.md#counts-and-labels)).
 
 ### The request ledger of labelled rows
 
