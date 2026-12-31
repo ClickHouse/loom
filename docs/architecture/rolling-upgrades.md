@@ -32142,7 +32142,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_correction_reads_work.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1195. **A bare decision key's namespace hints run apart from the request** (no migration, no
+1223. **A bare decision key's namespace hints run apart from the request** (no migration, no
       setting, no stored form, no wire field; `decision_targets.namespace_hints`). N runs
       the whole hint pass of a knowledge get's Rests on entries and of a knowledge write's
       links, the org-wide lookup of the namespaces holding an active record at the key
