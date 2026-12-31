@@ -355,8 +355,8 @@ async def test_a_callers_figures_do_not_tell_a_decision_of_a_namespace_it_may_no
     read (`secret`). Three worlds: a decision the caller is served, the same beside a
     retired edge whose row is in `secret`, and that edge alone, where no key is in a
     namespace the caller reads. With a caller, the request's `Server-Timing` is the same
-    in all three and carries no store figure: fails when a call reads before it holds
-    the figures back, or holds none (`_hold_figures`)."""
+    in all three and carries no store figure: fails when a call holds none
+    (`_hold_figures`); the next case fails when it holds them only after a read."""
     monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
     monkeypatch.setattr(label_scope, "_labels_possible", _unlabelled)
     heads_of = decision_lineage._heads
@@ -369,6 +369,33 @@ async def test_a_callers_figures_do_not_tell_a_decision_of_a_namespace_it_may_no
             await _run(call)
             timings.append(server_timing_header(1, narrowed=False))
     assert timings == ["app;dur=1"] * 3, timings
+
+
+@pytest.mark.parametrize(
+    "call",
+    ["restorable_counts", "restore_for_document", "removal_effects"],
+)
+async def test_a_call_that_fails_after_its_edges_read_answers_no_store_figure(
+    monkeypatch: pytest.MonkeyPatch, call: str
+) -> None:
+    """With a caller, a label scope that cannot be built raises once the edges at the
+    document's address are read: the request's error answer carries no store figure of
+    that read. Fails when a call holds the figures back only after a read, which the
+    raise then never reaches (`_hold_figures`)."""
+
+    async def unread(org: str, targets: Any) -> LabelScope:
+        raise RuntimeError("label state unread")
+
+    monkeypatch.setattr(label_scope, "_loader", unread)
+    served = _served()
+    _Restore(monkeypatch, [_retired(served)], [served])
+    if call == "removal_effects":
+        _Removal(monkeypatch)  # its live edges, which a removal preview reads
+    _counting_reads(monkeypatch, decision_lineage._heads)
+    with _request():
+        with pytest.raises(RuntimeError, match="label state unread"):
+            await _run(call)
+        assert server_timing_header(1, narrowed=False) == "app;dur=1"
 
 
 def _shadow_doc(uri: str, at: datetime) -> dict[str, Any]:

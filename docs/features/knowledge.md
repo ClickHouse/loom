@@ -13008,8 +13008,11 @@ document removed for privacy is not listed, one stored in the namespace's derive
 included, whose privacy record is filed under the shadow's name. It combines with no
 filter, order or delimiter but `uri_prefix` (`VALIDATION_FAILED`, reason
 `filter_combination`). Each row carries `deleted_at`; `deleted_by`, the person whose
-delete, move, exclusion or source removal deleted it, answered to the namespace's writers ('' for other callers and for a
-sync's own delete); `deleted_source`; `moved_to`, for a moved document the namespace it
+delete, move, exclusion or source removal deleted it, answered to the namespace's writers
+('' for other callers and for a sync's own delete, and for the older of a document
+deleted in the namespace and one deleted in its derived shadow at the same address, both
+on the page, where the delete found for it came at or after the newer one's deletion,
+since a delete's record does not say which of the two it removed); `deleted_source`; `moved_to`, for a moved document the namespace it
 went to when the caller reads it; `decisions_retired`, the decisions the cascade
 retired for it; of those and the ones it has not retired yet, `decisions_restorable`,
 the ones a restore now brings back, with `decisions_restorable_until` and
