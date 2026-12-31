@@ -55,6 +55,9 @@ ORG = "acme"
 VALUE = "ACME-1234"
 SHA = "a" * 64
 QUOTE = "the plan is the annual one"
+# Letters of a script that writes vowel signs, in alphabet order: three consonants, a
+# vowel sign and three more consonants are one word as written.
+_L1, _SIGN, _L2 = "\u0915\u0916\u0917", "\u093e", "\u091a\u091b\u091c"
 # The stored words of a passage that is its own: its compared form is the stored text.
 _OWN: Any = object()
 
@@ -227,6 +230,24 @@ async def test_a_corrections_passage_reads_the_word_edges_of_the_stored_words_it
     world.reads.clear()
     ((shown,),) = await citation_passage.masked(ORG, [[check]], written=False)
     assert (shown, world.reads) == (check, [])
+
+
+async def test_a_corrections_passage_reads_a_word_with_the_marks_written_in_it(
+    world: ClassedWorld,
+) -> None:
+    """Fails when the passage around a quote does not read `masked` in place of the whole
+    word a value is written in beside a combining mark, when the quote's span does not
+    select the quote, or when the passage is not counted once."""
+    world.value("t/1", _L1)
+    word = f"{_L1}{_SIGN}{_L2}"
+    check = _checked("t/1", _document(word))
+    assert word in check.passage
+
+    ((shown,),) = await citation_passage.masked(ORG, [[check]], written=False)
+
+    ((low, high),) = shown.quote_spans
+    assert (shown.passage, shown.passage[low:high]) == (check.passage.replace(word, MASKED), QUOTE)
+    assert world.counted == [("customer_id", "corrections", 1)]
 
 
 async def test_a_corrections_passage_whose_stored_words_are_not_known_reads_masked_whole(
