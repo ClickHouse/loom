@@ -991,8 +991,8 @@ source runs none.
   `loom.knowledge.revalidation` counts the outcomes by kind
   ([telemetry](../features/observability/telemetry.md#backlogs-and-process-state)).
   Each statement of the pass, the revalidator's writes included, carries the turn's
-  `log_comment` with ` knowledge.revalidation` appended as its third word, so
-  `splitByChar(' ', log_comment)[3] = 'knowledge.revalidation'` finds them in
+  `log_comment` with ` knowledge.revalidation` appended as its fourth word, so
+  `splitByChar(' ', log_comment)[4] = 'knowledge.revalidation'` finds them in
   `system.query_log`, a statement digest or call site appended after it included
   ([query attribution](clickhouse.md#query-attribution)).
 
@@ -2958,9 +2958,10 @@ other kinds read every copy each turn: a `linear` turn of projects lists every d
 and retires on every complete listing, a `notion` turn reads its copies before it lists, and a
 mirrored, crawled or Slack turn reads every copy's list or day. The reads and the count
 are decision statements: they decide what is absent, the room left and what is
-unchanged. Each turn's statements carry `worker.<worker>.turn st_<id>` as their
-`log_comment`, whose id is the `request_id` of the turn's ledger row that names the
-source, so `system.query_log` gives the rows a turn read, per source; its start's carry
+unchanged. Each turn's statements carry `worker.<worker>.turn st_<id> <call tag>` as
+their `log_comment`, whose id and call tag are the `request_id` and `call_tag` of the
+turn's ledger row that names the source, so `system.query_log` gives the rows a turn read,
+per source; its start's carry
 `worker.<worker>:<source id>`, or `worker.<worker>` alone in a turn the request worker
 starts, whose marker names no source id. A mirrored turn's carry none: it runs as
 private work, which sends each of its statements with an empty `log_comment`.
@@ -3317,6 +3318,18 @@ the redirect URI registered with the store is built from it, never from a reques
   source's namespace is stopped (written inactive under the source lease,
   `status: owner_inactive`) and goes as a removed source does, so a missed hook fails
   closed.
+- A subject's revocation stops the connections it ends in the org it holds in, and reads
+  no other org's: `person.remove`, an org admin's `/v1/admin/revoke_subject` and a
+  revocation an identity provider's security event sends stop that org's, and an end
+  user's key those of the org it names. The same subject name in another org is another
+  person, whose connections stay. A revocation that holds in every org (an operator's with
+  no org, a service account's, the deployment's SCIM token's) reads every org's
+  connections and stops each one that the revocations in its own org end; in a request that
+  work is the request's private work, which counts in none of its figures ([query
+  attribution](clickhouse.md#query-attribution)). In one org the stop's statements carry
+  `knowledge.connected_accounts.stop_subjects` after the request's tag (private work sends
+  the op alone), and every statement the request sends after the stop carries the
+  request's own tag.
 
 A connected source reads the person's own files, the files and folders shared with them,
 their recordings folder, and the pages and projects they can read. It reads no
@@ -3914,10 +3927,11 @@ list that names it do, and no caller is an administrator of a mirrored source (e
 administrator: an update answers a chat source's channels and items as a list does, as to
 a reader who is no administrator, a confirmation names in `confirmed` and
 `proposed_channels` the channels that view shows, its audit row names no other channel,
-and a refusal of the update names a channel only by the id the call sent
-([reading for an audience](sharing.md#reading-for-an-audience)). An agent that calls these
-ops through `loom_op` gets the answer the same caller gets over HTTP: the handlers apply
-the view, and the transport adds and removes nothing.
+and a refusal of the update names a channel only by the id the call sent; an update of a
+tracker source in the mirror answers no team item in `items`, `added` or `removed`, and
+its audit row names none ([reading for an audience](sharing.md#reading-for-an-audience)).
+An agent that calls these ops through `loom_op` gets the answer the same caller gets over
+HTTP: the handlers apply the view, and the transport adds and removes nothing.
 
 ### The mirror
 
@@ -5242,7 +5256,8 @@ row.
 
 A feed source's state is one row of `loom.permission_feeds` per (mirror, source): the cursor
 the feed resumes from, the start of its last complete permissions listing (`t0`), how far
-the feed is drained, and when a gap was found since. It holds evidence while `t0` is at most
+the feed is drained, when a gap was found since, and the page size of its next drain
+(`page_size`, 0 for the setting's). It holds evidence while `t0` is at most
 `knowledge_source_feed_listing_max_age_seconds` (7 days) old, the feed is drained to within
 `knowledge_source_acl_stale_seconds` of now, and no gap was recorded since the listing.
 Missing or older evidence admits nobody. A mirror leg reads the rows of its feed sources in
@@ -5256,31 +5271,41 @@ Each mirror turn of a feed source drains the feed first, for at most half of wha
 the pass, so a backlog longer than a pass still leaves the turn's listing and the other
 sources their time. It reads the change list from the row's cursor a page at a time: a page
 asks each corpus the source reads (each shared drive item's, and the account's own for its
-other items) for its changes, 1,000 a request, and stops asking it once more than its even
-share of `knowledge_source_feed_changes_per_page`, at least 1, are in: at most that share
-and 1,000 more for each corpus. Each changed file comes with its permissions where Drive
-gives them (it leaves them out for a shared drive's files and for a file the account may not
-share, whose list is read on its own then), and the turn has the namespace's writer write a
-head row for the copy's live content version with the new list's access group. A removed
-file's copy takes `unread`. A rate limit or a refused credential on a list read, a list read
-that gets no answer, or one answered with a 5xx while the feed is drained to within half of
+other items) for its even share of the row's page size, at least 1, and stops asking it once
+more than the share are in. Each request asks for one more than the share, at most 1,000, so
+a share below 1,000 takes one request when Drive fills it, and a corpus gives at most twice
+its share and one more. Each changed file comes with its permissions where Drive gives them
+(it leaves them out for a shared drive's files and for a file the account may not share,
+whose list is read on its own then), and the turn has the namespace's writer write a head
+row for the copy's live content version with the new list's access group. A removed file's
+copy takes `unread`. The drain checks its time before each list read on its own: a page
+whose reads do not fit is left unapplied, since a smaller page from the same cursor may hold
+an older change of a file. The page size starts at `knowledge_source_feed_changes_per_page`.
+A drain whose first page was cut halves it, since that page did not fit a drain, but not
+below one change for each corpus, since a smaller page still asks each corpus for one; a cut
+after pages were applied only says the drain's time ran out and keeps it; a drain that
+applies pages with none cut doubles it back toward the setting's. The drain writes a changed
+size to the row in one statement, so a turn that ends before its state is written keeps it
+too. A rate limit or a refused credential on a list read, a list read that gets no answer,
+or one answered with a 5xx while the feed is drained to within half of
 `knowledge_source_acl_stale_seconds` leaves its page unapplied and ends the drain, and the
 next turn reads the page again. No answer is the store's state, not the file's, so it ends
 the page at its first read whatever the feed's age: a stalled permissions endpoint costs a
-turn one read's timeout. Past half the bound a 5xx is asked once more after the pace; a
-second one, like a list the store refuses (a 4xx, a redirect, a body that is not JSON),
-leaves the copy with no list (`unread`, or a connected source's owner alone) until a later
-read of its list, counted in the turn's note: a file whose read keeps answering a 5xx holds
-the page back only until the feed is half the bound behind, not until the source's evidence
-lapses. Only once the writer acknowledged every head row of a page (the batch's head insert
-landed and its lease was still held) does one statement move the row's cursor and drained
-time past it. A batch whose outcome is unknown, or one a writer refused, leaves both where
-they were, and the next turn reads the page again, so the feed never counts a revocation as
-drained before its head row is written. A read of the change list ends with its drained time
-at the read's start only when every corpus answered its end; a read cut at the page bound
-moves the cursor alone. A refused token, a shared drive the account no longer sees, or a
-cursor that lacks a token of a corpus the source reads now records a gap in the statement
-that finds it.
+turn one read's timeout. Past half the bound a 5xx is asked once more after the pace, until
+the first file of the page asked twice in vain, after which the rest of the page asks once;
+a 5xx at the last ask, like a list the store refuses (a 4xx, a redirect, a body that is not
+JSON), leaves the copy with no list (`unread`, or a connected source's owner alone) until a
+later read of its list, counted in the turn's note: a file whose read keeps answering a 5xx
+holds the page back only until the feed is half the bound behind, not until the source's
+evidence lapses. Only once the writer acknowledged every head row of a page (the batch's
+head insert landed and its lease was still held) does one statement move the row's cursor
+and drained time past it. A batch whose outcome is unknown, or one a writer refused, leaves
+both where they were, and the next turn reads the page again, so the feed never counts a
+revocation as drained before its head row is written. A read of the change list ends with
+its drained time at the read's start only when every corpus answered its end; a read cut at
+the page bound moves the cursor alone. A refused token, a shared drive the account no longer
+sees, or a cursor that lacks a token of a corpus the source reads now records a gap in the
+statement that finds it.
 
 The turn's list reads are the permissions listing. Every turn takes a fresh cursor of the
 feed before its list reads, so a change made while they run is drained after them. A cycle
@@ -5568,13 +5593,15 @@ answers, counts and facets judge an observed copy alike:
 - A bot under a person's delegation reads as that person (`reader_subject`); a bot on its
   own and a service token hold no presenter row and read nothing.
 - `ReadPlan.unpresented` lists, for a plan that read its sources and a caller who could
-  present (`source_access.could_present`: a primary sign-in session, or a token that
-  reads as its creator, held by no bot and acting for nobody), each observed source
-  whose row of theirs is neither presenting nor waiting. The search renderer adds a
-  `connect_to_read` note for each that the search's source filter selects
-  (`knowledge_search.connect_notes`, through `CoverageNotes.add`), so every search path
-  and its fallback carry the notes beside the other producers'. A re-prepare from a
-  pinned snapshot reads the observed sources' collections too, so the notes stay.
+  present (`source_access.could_present`: in its own org, and there a primary sign-in
+  session or a token that reads as its creator, held by no bot and acting for nobody),
+  each observed source whose row of theirs is neither presenting nor waiting. An operator
+  reading another org's namespace through a platform grant gets no note:
+  `knowledge.source.presenter_set` takes its person in the token's own org alone. The
+  search renderer adds a `connect_to_read` note for each that the search's source filter
+  selects (`knowledge_search.connect_notes`, through `CoverageNotes.add`), so every
+  search path and its fallback carry the notes beside the other producers'. A re-prepare
+  from a pinned snapshot reads the observed sources' collections too, so the notes stay.
 
 An observed source's listing pass builds a cover (`source_covering.cover_for`) of the
 tenant its options keep and hands it to `observed_listing.run_pass`, binding none, so the

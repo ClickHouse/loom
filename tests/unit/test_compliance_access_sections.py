@@ -21,6 +21,7 @@ from server.auth.context import set_current_auth
 from server.auth.directory import ClassificationUnavailable
 from server.core import ch
 from server.core.errors import BackendUnavailableError
+from server.core.grant_cache import GrantMap
 from server.insights.app import compliance_sections as sections
 from server.operations import registry
 from server.operations.base import Role
@@ -182,7 +183,9 @@ async def test_a_scope_that_hid_namespaces_for_a_failed_read_stops_the_plan(
         async def repositories(self, org: str) -> list[str]:
             return []
 
-    async def unread_grant(auth: Any, role: Role, org: str, namespace: str) -> bool | None:
+    async def unread_grant(
+        auth: Any, role: Role, org: str, namespace: str, *, grants: GrantMap | None = None
+    ) -> bool | None:
         fail_closed.note_unreadable()  # as a grant read that fails notes it
         return None
 

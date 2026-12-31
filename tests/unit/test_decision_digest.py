@@ -6,7 +6,11 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from server.memory.domain.decision_digest import claims_digest, normalize, outcome_digest
+from server.memory.domain.decision_digest import (
+    claims_digest,
+    normalize,
+    outcome_digest,
+)
 
 RECORD: dict[str, Any] = {
     "category": "deploy",
@@ -70,3 +74,55 @@ def test_outcome_digest_reads_realized_outcome_and_success() -> None:
     assert outcome_digest(RECORD | {"scenario": "other"}) == outcome_digest(RECORD)
     # A success that is not a boolean reads as none.
     assert outcome_digest(done | {"success": "yes"}) == digests[2]
+
+
+# Fixed records and the claims and outcome digests stored for them: an edge holds both,
+# and builds compare them.
+_WIDE = RECORD | {
+    "scenario": "ﬁle  Retry\n",
+    "outcome": "日本語 と emoji 🚀",
+    "reasoning": "naïve café",
+}
+_DONE = RECORD | {"realized_outcome": "Rolled back — 2 régions", "success": False}
+_PINNED = [
+    ({}, "deededb26174112db34661e21947e64e", "c3a310bc2a4f31ef2a14e578090bcd65"),
+    (RECORD, "6912ac550d2d89671e9559b50f0eaf08", "c3a310bc2a4f31ef2a14e578090bcd65"),
+    (_WIDE, "9645a321bc5c13d121325131033c35c6", "c3a310bc2a4f31ef2a14e578090bcd65"),
+    (
+        RECORD | {"alternatives": "hotfix\nwait"},
+        "5f5b0a10d42f7f84c69fa64015740610",
+        "c3a310bc2a4f31ef2a14e578090bcd65",
+    ),
+    (
+        RECORD | {"realized_outcome": "Rolled out to all regions", "success": True},
+        "6912ac550d2d89671e9559b50f0eaf08",
+        "9f599785dda09d3ba478498e57bac374",
+    ),
+    (_DONE, "6912ac550d2d89671e9559b50f0eaf08", "b74a0b7739e4463550315e610609e528"),
+    (
+        RECORD | {"realized_outcome": "Rolled out", "success": "yes"},
+        "6912ac550d2d89671e9559b50f0eaf08",
+        "e98a2fe5d05c753798d6d9f82a3c967b",
+    ),
+]
+
+
+def test_the_digests_of_fixed_records_stay_what_they_are() -> None:
+    """Fails when a digest of a record changes: a stored edge holds the digests an
+    earlier build computed, so every decision would read as changed."""
+    for record, claims, outcome in _PINNED:
+        assert (claims_digest(record), outcome_digest(record)) == (claims, outcome)
+
+
+def test_a_digest_is_computed_over_any_text() -> None:
+    """Fails when a digest raises over a text strict UTF-8 cannot encode, half of a
+    surrogate pair, or gives it the digest of another text: the text without the half,
+    with `?` or the replacement character in its place, the half's escape as text, or the
+    other half."""
+    half = "roll\ud800back"
+    others = ["rollback", "roll?back", "roll\ufffdback", "roll\\ud800back", "roll\udc00back"]
+    for field, digest in (("reasoning", claims_digest), ("realized_outcome", outcome_digest)):
+        own = digest(RECORD | {field: half})
+        assert HEX32.fullmatch(own)
+        assert own not in {digest(RECORD | {field: other}) for other in others}
+    assert HEX32.fullmatch(claims_digest(RECORD | {"alternatives": [half]}))

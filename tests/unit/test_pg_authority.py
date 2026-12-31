@@ -7271,17 +7271,19 @@ async def test_a_snapshot_under_postgres_reads_the_authoritys_heads(
     ]
     asked: list[Any] = []
 
-    async def _page(org: str, ns: str, *, after: Any = None) -> list[dict[str, Any]]:
+    async def _page(
+        org: str, ns: str, label: Any, *, after: Any = None
+    ) -> tuple[list[dict[str, Any]], Any]:
         asked.append((ns, after))
-        return pages[len(asked) - 1]
+        page = pages[len(asked) - 1]
+        return page, (page[-1]["k"] if page else None)
 
     # The derived shadow, of whose rows the request reads none, is counted for its kept
     # heads by one statement and not paged: it holds none.
     counted = AsyncMock(return_value=0)
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_memory, "live_heads_in", _page)
+    monkeypatch.setattr(pg_memory, "served_heads_page", _page)
     monkeypatch.setattr(pg_memory, "kept_head_count", counted)
-    monkeypatch.setattr(snapshot_rows, "identity_key", lambda row: row["k"])
     read = await snapshot_rows.read_namespace(None, org="o", namespace="n")
     assert [r["k"] for r in read.rows] == [1, 2, 3]
     assert asked == [("n", None), ("n", 1), ("n", 3)]
@@ -7454,7 +7456,7 @@ async def test_a_by_id_write_under_postgres_is_confirmed_unless_overtaken(
     read = {"m1": 5, "m2": 9}  # m2's head moved past the version drawn for it
 
     async def _row(mid: str, **_: Any) -> Any:
-        return SimpleNamespace(memory_id=mid, version=read[mid])
+        return SimpleNamespace(memory_id=mid, version=read[mid], status="active")
 
     async def _insert(*_: Any, **__: Any) -> None:
         return None
@@ -8216,6 +8218,7 @@ def _head(mid: str, value: str, memory_type: str = "semantic") -> Any:
         version=1,  # below every version a tombstone draws
         memory_key=f"k-{mid}",
         memory_type=memory_type,
+        status="active",
         value_text=json.dumps(value),
     )
 

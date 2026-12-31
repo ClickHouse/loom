@@ -31,6 +31,7 @@ const UNSET: Route = {
   admitted_host: "",
   admitted_private: false,
   note: NOTE,
+  generation: 0,
   updated_by: "",
   updated_at: null,
 };
@@ -41,6 +42,7 @@ const SAVED: Route = {
   concurrency: 8,
   spaces: [{ model: "text-embedding-3-large", dims: 1024, verified_at: "2026-01-02T03:04:05" }],
   state: "verified",
+  generation: 1,
   updated_by: "ops@acme.example",
   updated_at: "2026-01-02T03:04:05",
 };
@@ -94,6 +96,7 @@ describe("OrgEmbeddingEndpoint", () => {
         api_key: "org-key",
         fallback_to_deployment: false,
         concurrency: 8,
+        expected_generation: 0,
       }),
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -123,6 +126,7 @@ describe("OrgEmbeddingEndpoint", () => {
         base_url: "https://gpu.acme.example/v1",
         fallback_to_deployment: true,
         concurrency: 8,
+        expected_generation: 1,
       }),
     );
     const url = within(dialog).getByLabelText("Endpoint URL");
@@ -160,7 +164,12 @@ describe("OrgEmbeddingEndpoint", () => {
       expect(call).toEqual([
         "acme",
         "served",
-        { base_url: "https://gpu.acme.example/v1", fallback_to_deployment: false, concurrency: 8 },
+        {
+          base_url: "https://gpu.acme.example/v1",
+          fallback_to_deployment: false,
+          concurrency: 8,
+          expected_generation: 1,
+        },
       ]);
     }
   });
@@ -185,6 +194,44 @@ describe("OrgEmbeddingEndpoint", () => {
       cleanup();
     }
     expect(api.setOrgEmbeddingEndpoint).not.toHaveBeenCalled();
+  });
+
+  it("shows what is stored when the server refuses a Test, a save or a Clear of a route changed since it was read", async () => {
+    const changed = new ApiError({
+      status: 409,
+      code: "PRECONDITION_FAILED",
+      message: "the embedding route of org acme changed since it was read, so nothing was saved: read it again",
+      detail: { reason: "embedding_route_changed" },
+    });
+    const cleared = { ...UNSET, generation: 2, updated_by: SAVED.updated_by, updated_at: SAVED.updated_at };
+    const line = "The embedding endpoint was changed since this page read it; the panel now shows what is stored.";
+    const actions: [string, () => Promise<void>][] = [
+      ["Test", async () => userEvent.click(screen.getByRole("button", { name: "Test" }))],
+      ["Clear", async () => userEvent.click(screen.getByRole("button", { name: "Clear" }))],
+      [
+        "Change",
+        async () => {
+          await userEvent.click(screen.getByRole("button", { name: "Change…" }));
+          const dialog = await screen.findByRole("dialog", { name: "Change the embedding endpoint" });
+          await userEvent.click(within(dialog).getByRole("button", { name: "Test & save" }));
+        },
+      ],
+    ];
+    for (const [name, act] of actions) {
+      // The panel's read, a Test's own read, then the read after the refusal.
+      vi.mocked(api.getOrgEmbeddingEndpoint).mockResolvedValueOnce(SAVED);
+      if (name === "Test") vi.mocked(api.getOrgEmbeddingEndpoint).mockResolvedValueOnce(SAVED);
+      vi.mocked(api.getOrgEmbeddingEndpoint).mockResolvedValueOnce(cleared);
+      vi.mocked(api.setOrgEmbeddingEndpoint).mockRejectedValueOnce(changed);
+      render(<OrgEmbeddingEndpoint />);
+      await screen.findByText("Verified");
+      await act();
+      expect(await screen.findByRole("alert")).toHaveTextContent(line);
+      expect(await screen.findByText("Not set")).toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(vi.mocked(api.setOrgEmbeddingEndpoint).mock.lastCall?.[2]).toMatchObject({ expected_generation: 1 });
+      cleanup();
+    }
   });
 
   it("lists each verified space apart when two store under one model label", async () => {
@@ -212,7 +259,12 @@ describe("OrgEmbeddingEndpoint", () => {
     expect(confirmAction).toHaveBeenLastCalledWith(
       expect.objectContaining({ title: "Clear the embedding endpoint of acme?", confirmLabel: "Clear", danger: true }),
     );
-    await waitFor(() => expect(api.setOrgEmbeddingEndpoint).toHaveBeenCalledWith("acme", "served", { base_url: "" }));
+    await waitFor(() =>
+      expect(api.setOrgEmbeddingEndpoint).toHaveBeenCalledWith("acme", "served", {
+        base_url: "",
+        expected_generation: 1,
+      }),
+    );
     expect(await screen.findByText("Not set")).toBeInTheDocument();
   });
 
@@ -263,6 +315,7 @@ describe("OrgEmbeddingEndpoint", () => {
         base_url: "https://gpu.acme.example/v1",
         fallback_to_deployment: false,
         concurrency: 4,
+        expected_generation: 0,
       }),
     );
     expect(toast).toHaveBeenCalledWith("The content embedding endpoint of acme passed the test and is saved", "ok");

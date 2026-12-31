@@ -399,7 +399,7 @@ async def login_emails(org: str, subjects: list[str], *, ch: _CHClient | None = 
     It reads the addresses of the admins a join mails (none of them the caller) and of the
     admins a source's removal mails, or the caller's own address for an org deletion's
     receipt. Inside a request it is private work and the request counts none of it: under
-    ClickHouse-only the statement reads every account of the org and every org's SSO links
+    ClickHouse-only the statement reads every account of the org and the org's SSO links
     (`VERIFIED_EMAIL_SQL`), and under the Postgres authority, for a join or a source's
     removal it reads other admins' addresses. A failure still raises."""
     subs = [s.lower() for s in subjects]

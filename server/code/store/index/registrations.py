@@ -1,7 +1,8 @@
 """Registration facts (loom.code_registrations): each file's live rows, which the per-file
 key-diff compares a parse with and `tombstone_file` retires with a deleted file, the rows
 that name a function and those at a key (`server/code/app/registrations.py`), the files whose
-facts are still to read, and the paths whose rows outlived their file.
+facts are still to read. The paths whose rows outlived their file are read in files.py
+(`orphan_paths`).
 
 A read by path or by key runs with exact mode off (`EXACT_OFF`): both are sort-key columns."""
 
@@ -152,31 +153,3 @@ class RegistrationsMixin(CodeRepoBase):
                 "retry_s": retry_s,
             },
         )
-
-    async def orphan_registration_paths(
-        self, org: str, ns: str, grace_s: int, limit: int
-    ) -> list[str]:
-        """The first `limit` paths with live rows and no live `code_files` row whose
-        newest row is older than `grace_s` seconds, in path order: a file deleted while a
-        build that does not retire them served, or while the facts were off. A file being
-        ingested writes these rows before its file row, so its young rows are kept."""
-        rows = await self._ch.query_all(
-            f"""
-            SELECT path
-            FROM loom.code_registrations FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND tombstoned_at IS NULL
-              AND path NOT IN (
-                  SELECT path FROM loom.code_files FINAL
-                  WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                    AND tombstoned_at IS NULL
-              )
-            GROUP BY path
-            HAVING max(version) < toUnixTimestamp64Nano(now64(9)) - {{grace_s:UInt32}} * 1000000000
-            ORDER BY path
-            LIMIT {{limit:UInt32}}
-            {EXACT_OFF}
-            """,
-            {"org": org, "ns": ns, "grace_s": grace_s, "limit": limit},
-        )
-        return [str(r["path"]) for r in rows]
