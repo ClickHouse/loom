@@ -207,7 +207,7 @@ async def test_memory_states_classifies_every_changed_condition(
         return out
 
     async def fake_heads(
-        org: str, ns: str, ids: Any, *, strong: bool = False
+        org: str, ns: str, ids: Any, *, strong: bool = False, live_first: bool = False
     ) -> dict[str, MemoryRow]:
         if ns == VAULT:
             return {mid: _row(mid, namespace=VAULT) for mid in ids}
@@ -378,7 +378,7 @@ async def test_event_check_clears_after_confirmation_and_verification(
         return {pair: pair for pair in pairs}
 
     async def fake_heads(
-        org: str, ns: str, ids: Any, *, strong: bool = False
+        org: str, ns: str, ids: Any, *, strong: bool = False, live_first: bool = False
     ) -> dict[str, MemoryRow]:
         if ns == VAULT:
             return {mid: _row(mid, namespace=VAULT) for mid in ids}

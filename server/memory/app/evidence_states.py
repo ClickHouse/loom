@@ -17,6 +17,7 @@ from typing import Any
 
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import code_link_reads, code_state, event_ref_reads, id_liveness, upstream
+from server.memory.app.id_liveness import Pair
 from server.memory.domain import code_change, protection, record_kinds
 from server.memory.domain.temporal_sql import SUPERSEDED_STATUS, past_end
 from server.memory.store import reads as memory_reads
@@ -32,8 +33,6 @@ CONTRADICTED = "contradicted"
 UPSTREAM_CHANGED = "upstream_changed"
 OUT_OF_DATE = "out_of_date"
 GONE = "gone"
-
-Pair = tuple[str, str]
 
 
 def _row_state(row: MemoryRow) -> str:
@@ -161,9 +160,11 @@ async def memory_states(org: str, pairs: Sequence[Pair], *, strong: bool) -> dic
     names and condition `resolve_live` reads: a head stored in the namespace's derived
     shadow answers with its own state while the scope reads its label set, and one the
     scope leaves out resolves to nothing and reads `gone`, with no read of its own, as a
-    memory no row holds does. So a state is `gone` where `resolve_live` finds nothing, and
-    otherwise only when the head was deleted, rejected or redacted between the two reads.
-    The marks are judged on the head as stored and answered for the pair it resolves."""
+    memory no row holds does. An id held under two keys is read at its newest head that is
+    neither rejected nor redacted (`live_first`), the kind of head `resolve_live` found it
+    through. So a state is `gone` where `resolve_live` finds nothing, and otherwise only
+    when the head was deleted, rejected or redacted between the two reads. The marks are
+    judged on the head as stored and answered for the pair it resolves."""
     if not pairs:
         return {}
     resolved = await id_liveness.resolve_live(org, pairs, strong=strong)
@@ -180,7 +181,9 @@ async def memory_states(org: str, pairs: Sequence[Pair], *, strong: bool) -> dic
     ns_list = sorted(by_ns)
     ns_heads = await asyncio.gather(
         *(
-            memory_reads.heads_by_ids(org, ns, sorted(set(by_ns[ns])), strong=strong)
+            memory_reads.heads_by_ids(
+                org, ns, sorted(set(by_ns[ns])), strong=strong, live_first=True
+            )
             for ns in ns_list
         )
     )

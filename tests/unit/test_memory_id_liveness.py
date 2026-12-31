@@ -105,7 +105,9 @@ class _Stores:
             label: LabelScope | None = None,
         ) -> list[IdHead]:
             assert org == "o" and strong
-            # The request's scope of the namespaces read, with no requested version.
+            # A scope of the namespaces read, here the plain one, as no loader is
+            # installed; `test_evidence_states_labels.py` checks that a loaded scope's
+            # requested versions are left out.
             assert label == LabelScope(targets=tuple(namespaces or ()))
             self.head_reads.append((list(ids), list(namespaces or [])))
             return [
