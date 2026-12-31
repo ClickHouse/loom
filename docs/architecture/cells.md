@@ -2916,6 +2916,12 @@ another org.
   so `org.update state=suspended` of an active org writes none. A cell's copy of the row
   holds no schedule, so a carry after a directory restore that posts `active` or
   `suspended` clears it too ([reconciling](#reconciling-after-a-restore-or-a-claim)).
+- **The version.** A call may name the row's `version` its caller read. A call that would
+  write a row at another version is refused with 409 `PRECONDITION_FAILED`, reason
+  `version`, as `org.update` is; one that changes nothing answers the row as it is, so a
+  resend of a call that landed still answers the deletion under way. The Orgs page's delete
+  and start name the version of the row they show, so neither deletes an org another
+  platform admin reactivated since the page loaded.
 - **The write.** On a cell, the cell that serves the call asks the router: the first cell
   for a platform admin, and the org's own cell for an org admin, as for its other org
   admin changes. The router accepts `POST /cells/v1/cells/<cell>/orgs/delete` from the
