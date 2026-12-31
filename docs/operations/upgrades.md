@@ -4519,6 +4519,12 @@ them, and reports no residue: that build's erasure has no step for the table. Re
 such erasure again once the newer build serves alone
 ([live broker](../architecture/live-broker.md#rolling-upgrades), rule 591).
 
+A namespace or user erasure the previous build completes once the label heads exist
+(migration 547), during the rollout or after a rollback, leaves the rows of its scope in
+`loom.document_label_heads`: addresses, versions, label columns and writers, no text, and
+reports no residue. Request each such erasure again once the newer build serves alone
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 1149).
+
 Do not roll back past the build that adds the label columns (migration 350) while a row
 carries a label or a `reach_removed` entry, or a namespace's label settings name a default
 label: an older build rewrites such rows without the columns and serves the namespace

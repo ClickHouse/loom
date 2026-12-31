@@ -29968,16 +29968,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       mixed-version gate does not check this rule.
 
 1148. **The held list's pages and `held_now` leave out the held values of a document the
-      caller's labels hide** (no migration, no stored form, no wire field;
+      caller's labels hide** (no stored form beyond rule 1149's table, no wire field;
       `held_items.listed` and `held_items.held_counts` take the caller's scope, and
       `sources._count_held` calls `documents.judged_scope` before its count). Where the
       caller's scope leaves rows of the namespace out, N reads a page of
       `knowledge.source.held`'s list and the count of `knowledge.source.list` with a term
       that keeps a held row only where the condition admits the newest `loom.documents` row
-      of its document, a deleted one included, each statement under the live setting
-      `knowledge_source_held_max_rows_to_read`, which N-1 does not read. Past it N refuses
-      the list (422 `SCOPE_TOO_LARGE`, `held_list_too_large`) and answers `held_now` null,
-      where N-1 answers both. N-1 reads every held row of the source: its
+      of its document, a deleted one included, as `loom.document_label_heads` holds it
+      (rule 1149). N-1 reads every held row of the source: its
       list counts a hidden document's rows toward the five pages a call reads, so it can
       answer fewer items, or none, with a `next_cursor`, where N lists the values after
       them, and its `held_now` counts them, up to 201. N also holds back the statement
@@ -29989,6 +29987,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       of the same key order. Both builds write the same rows. No operator step is needed,
       and a rollback needs no step: N-1 answers as before and leaves nothing for N to read
       again. `tests/unit/test_held_rows_label_aware.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1149. **Each document's newest row is kept in `loom.document_label_heads`** (migration
+      `547_document_label_heads.sql`: the table, its view `loom.document_label_heads_mv`
+      and a copy of the newest row of every document `loom.documents` holds; no setting,
+      no wire field). Once the migration ran, the view writes the row of every insert into
+      `loom.documents` there, N-1's inserts included, so the table holds every document's
+      newest row whichever build wrote it. No view sees a delete. N writes an address's row
+      again from the newest row left after each delete of `loom.documents` rows at known
+      addresses (`document_label_heads.refresh`: a restore that takes itself back, a
+      document purge, a purge of named revisions), and its erasure deletes the rows of its
+      scope with the documents'. N-1 does neither. After N-1's restore takes itself back,
+      the document's row there is the deleted row's until the document's next write, so
+      N's held list and `held_now` judge its held values by that row. After N-1's document
+      purge, the purged address keeps its row, which holds the address, the version, the
+      label columns and the writer, no text; the purge took the held values it was read
+      for. After N-1's purge of named revisions the row is a purged one's only where a
+      newer head was not yet published, until it is. N-1's erasure and its census do not
+      know the table, so a namespace or user erasure N-1 completes leaves the rows of its
+      scope and records `completed` (rule 14), and `loom erasure-re-verify` does not
+      delete them. Request each such erasure again once N serves alone. An address with no row there keeps none of its
+      held values for a reader whose labels hide rows of the namespace, which fails closed:
+      a document whose newest row N's user erasure deleted, while another writer's older
+      row stays, until its next write. N-1 reads nothing of the table. A rollback leaves the
+      table and its view in place; the view keeps writing rows, N-1 deletes none, and
+      once N serves again each erasure N-1 completed meanwhile is requested again.
+      `tests/unit/test_document_label_heads.py`, `tests/unit/test_held_rows_label_aware.py`
+      and `tests/unit/test_knowledge_restore_local_ch.py` check N's side; the mixed-version
       gate does not check this rule.
 
 ## What checks them

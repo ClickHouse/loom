@@ -1230,6 +1230,9 @@ _CENSUS: tuple[Substrate, ...] = (
         speaker_step="speaker.rewrite",
     ),
     Substrate("loom.document_blobs", None, "documents.tombstone", None),
+    # Each document's newest row as its view copies it: the address, the label columns and
+    # the writer, no text. A user's row is that of a document whose newest row they wrote.
+    Substrate("loom.document_label_heads", UID, "documents.tombstone", "documents.tombstone"),
     # Lineage edges of mined decisions: quotes are document text, and `speaker` and
     # `speaker_keys` the outcome quote's speaker label and person keys. Every row of the
     # scope counts. In the user scope the edges holding text of the user's documents count:

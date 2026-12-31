@@ -2699,6 +2699,10 @@ _CAPTURE_TURNS = (
     "namespace alone, the check of who may delete a session counts one only for its writer "
     "and an admin, and an erasure or the chunk repair finds them by session or id"
 )
+_LABEL_COPY = (
+    "a copy of each document's newest label columns, read only to judge the held rows of "
+    "the document by the head it copies; no read serves its rows"
+)
 _DOCUMENT_PART = (
     "part of a document's stored form (bytes, parses, anchors, links, marks, drafts, held "
     "values, tables), written with the document and read through it"
@@ -2978,6 +2982,10 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
             _PIPELINE,
         ),
         "loom.memory_user_corrections": _OWN_CORRECTIONS,
+        # Each document's newest row of `loom.documents`, its label columns among them, which
+        # its view copies: only the held rows' label term reads it, to judge a held row by
+        # the row it copies, and no read serves a row of it.
+        "loom.document_label_heads": _LABEL_COPY,
         "loom.memory_evidence": _CAPTURE_TURNS,
         **dict.fromkeys(
             (

@@ -905,6 +905,9 @@ TABLE_MODULES: dict[str, str] = {
     # A removed document's purge deletes every version and copy, a withheld one too, and
     # its residue check counts what is left.
     "server/knowledge/store/document_purge.py": "retirement and sync, count",
+    # A delete's refresh of the label heads copies the newest row each address still
+    # stores, a withheld copy's too, and answers no row.
+    "server/knowledge/store/document_label_heads.py": "writer",
     # The document check's statements, the near-duplicate rule's too: a report names no
     # address the inspection hides, and its counts count every live document.
     "server/knowledge/store/document_links.py": "through: knowledge.app.inspect._Inspect.named",
@@ -919,8 +922,9 @@ TABLE_MODULES: dict[str, str] = {
     # A facets dataset's statement reads the chunks under the count set's terms, which
     # `facet_reads.count_set` takes from a search's scope.
     "server/knowledge/store/facet_query.py": "through: knowledge.app.search._where",
-    # The held list's page and the held values' count read the held rows' documents only
-    # to keep the rows the label condition admits; the count names no document.
+    # The held list's page and the held values' count read the label heads of the held
+    # rows' documents only to keep the rows the label condition admits; the count names
+    # no document.
     "server/knowledge/store/held_items.py": "label term, count",
     "server/knowledge/store/inspect.py": "store",
     "server/knowledge/store/item_links.py": "through: knowledge.app.link_filters._not_linked",

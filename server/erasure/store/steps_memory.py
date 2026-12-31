@@ -116,6 +116,7 @@ from server.erasure.store.scope_reads import (
 )
 from server.knowledge.domain.chunk_terms import CHUNK_ROWS, FENCE_SECONDS, TERM_ROWS, TERMS
 from server.knowledge.domain.ingest_states import OPEN_STATES
+from server.knowledge.domain.label_heads import TABLE as LABEL_HEADS_TABLE
 from server.knowledge.domain.owed_originals import (
     INGESTION_SHAS,
     JOB_SHAS,
@@ -2564,14 +2565,18 @@ async def delete_documents_by_namespace(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Delete the namespace's whole-document rows, every version."""
-    return await count_then_mutate(
+    """Delete the namespace's whole-document rows, every version, then each document's
+    label head (`loom.document_label_heads`), which its view wrote from them."""
+    n = await count_then_mutate(
         "loom.documents",
         count_where=ORG_NS,
         mutation="DELETE",
         mutation_where=ORG_NS,
         params={"org": org, "ns": namespace},
         ch=ch,
+    )
+    return n + await delete_scoped(
+        LABEL_HEADS_TABLE, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
     )
 
 
@@ -2620,16 +2625,29 @@ async def delete_documents_by_user(
     ch: _CHClient | None = None,
 ) -> int:
     """Delete every version of the documents the user wrote, in any namespace of the org,
-    after superseding another writer's versions that one of theirs replaced."""
+    after superseding another writer's versions that one of theirs replaced, then the
+    label head (`loom.document_label_heads`) of each document whose newest row the user
+    wrote. Such a document keeps no label head until its next write: another writer's
+    version, superseded, stays, and the held rows' label term keeps none of its held
+    values for a reader whose labels hide rows of the namespace."""
     ch = ch or _default_client()
     await supersede_replaced_by_user(org, user_id, ch=ch)
-    return await count_then_mutate(
+    n = await count_then_mutate(
         "loom.documents",
         count_where=ORG_UID,
         mutation="DELETE",
         mutation_where=ORG_UID,
         params={"org": org, "uid": user_id},
         final=False,  # every version the user wrote, the replaced ones too
+        ch=ch,
+    )
+    return n + await count_then_mutate(
+        LABEL_HEADS_TABLE,
+        count_where=ORG_UID,
+        mutation="DELETE",
+        mutation_where=ORG_UID,
+        params={"org": org, "uid": user_id},
+        final=False,
         ch=ch,
     )
 

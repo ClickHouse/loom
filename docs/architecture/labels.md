@@ -1326,8 +1326,9 @@ no audit row.
 
 Where the scope leaves rows of that namespace out, the statement that reads a page of the
 list (`held_items.listed`) keeps a held row only where the condition admits the newest
-`loom.documents` row of its document, a deleted one included, read by key at the
-addresses of the source's held rows past the page's position. So a hidden document's rows
+`loom.documents` row of its document, a deleted one included, as
+`loom.document_label_heads` holds it, read by key at the addresses of the source's held
+rows past the page's position. So a hidden document's rows
 fill no page, end no run of the list's five pages and place no cursor: the items,
 `next_cursor` and the statements a list sends are those of a source that holds no such
 row. `held_now` on `knowledge.source.list` counts the same way (`held_items.held_counts`),
@@ -1338,22 +1339,29 @@ hides still fills the list's pages, though none of its values is listed, and cou
 scope that leaves no row of the namespace out sends the statements it would send with no
 label, which read no document.
 
-Each of those two statements reads at most `knowledge_source_held_max_rows_to_read` rows.
-`loom.documents` is partitioned by month, so each held address costs a granule of it in
-every partition, up to the namespace's documents. Past the budget the list is refused
-(422 `SCOPE_TOO_LARGE`, `reason` `held_list_too_large`) and `held_now` is null, rather
-than either answer from part of the rows.
+`loom.document_label_heads` holds one row a document: its key, version, revision,
+deletion, writer and label columns, as its view (`document_label_heads_mv`) copies them
+inside every insert into `loom.documents`, and `FINAL` keeps the newest. It has no
+partition key, so the two statements read the granules of the held addresses there,
+whatever months the document's versions were written in, and no more rows than the
+namespace's documents; `loom.documents`, partitioned by month, would cost a granule of
+every partition for each address. No view sees a delete, so a delete of `loom.documents`
+rows at known addresses (a restore that takes itself back, a document purge, a purge of
+named revisions) writes those addresses' rows again from the newest row left
+(`document_label_heads.refresh`), and an erasure deletes the rows of its scope with the
+documents'. A held value whose document has no row there is left out of both, which fails
+closed: under the Postgres authority a document not yet published to `loom.documents`,
+and a document whose newest row a user's erasure took while another writer's older row
+stays, until its next write.
 
 Each of these reads takes that scope, and holds the store figures back by it and the org
 (`documents.judged_scope`), before its first read of the held rows: a release or a purge
 reads a hidden document's held row by its id and then judges it, and the list's page and
 the count read past a hidden document's held rows and its row to leave them out. So neither
 `Server-Timing` nor the ledger row carries a statement count, rows or bytes read that tell
-such a row from none. Three channels still depend on the reads a hidden row adds: the
+such a row from none. Two channels still depend on the reads a hidden row adds: the
 request's time (`app` and `handler` in `Server-Timing`, `latency_ms` on the ledger row),
-the ledger row's `out_ch_share_wait_ms` and `out_ch_share_peak`, and whether the list's
-page or the count passes its rows budget, which counts the held rows and the namespace's
-document rows, hidden ones included.
+and the ledger row's `out_ch_share_wait_ms` and `out_ch_share_peak`.
 
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only
