@@ -3331,11 +3331,12 @@ written with, by its stamp and its text. Every record is stored under the target
 carries no label that names a namespace, and so is the row it is written with.
 `memory.record.write` refuses such a label, and every write of a decision's or another
 kind's row refuses one stored apart (`label_too_wide`, `detail.cause` `record`) before
-anything is stored: a `memory.set` path (`memory.set`, `memory.pin`, `memory.bulk_set`'s
-labelled entries, the kind and decision ops, `decision.review`'s corrections and accepted
-revisions, an accepted user correction's write, a curated document's import, a correction
-plan's item, a kept row's disclosure copy, a `memory.move` whose written row is one, or
-whose source is one while it keeps a redirect), each of which sets
+anything is stored: a `memory.set` path (`memory.set`, `memory.pin`, the labelled entries
+of `memory.bulk_set`, `memory.import` and `memory.set_from_messages` written alone, the
+kind and decision ops, `decision.review`'s corrections and accepted revisions, an accepted
+user correction's write, a curated document's import, a correction plan's item, a kept
+row's disclosure copy, a `memory.move` whose written row is one, or whose source is one
+while it keeps a redirect), each of which sets
 `MemorySetInput._kind_row` (judged again by the type a classify hook gives), whose label,
 joined with that of the version of the key it is served, is stored apart
 (`write._set_fetch_existing`), and again by its final type and tags when a held restatement
@@ -3381,8 +3382,10 @@ after another call's row, or its row was stamped above a head from a faster cloc
 that no version before it states goes with the earliest later version that does. A record
 whose text no version holds is paired with none: a previous build wrote it beside a version
 it stored in the shadow, and it goes only when that version is redacted, which names its
-text. A record an erasure scrubbed, whose texts are emptied, goes with the newest live
-version at or before its stamp, and so does a record that states no text.
+text. A record that states no text goes with the newest live version at or before its
+stamp, and so does a record an erasure scrubbed, whose texts are emptied: the erasure writes
+it again above every version then written (`records.restamp_records`), so it goes with the
+version live when the erasure ran.
 
 A record is deleted when the version it was written with is redacted, by this call (the
 named one or one of its later copies) or by an earlier one, and is not of the run of
