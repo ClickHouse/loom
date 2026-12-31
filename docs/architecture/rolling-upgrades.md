@@ -34646,6 +34646,71 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_ask_precedents.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1315. **A labelled write meets the pinned rows and the conflict peers of the label set its
+      row stores** (no migration, no setting, no wire field;
+      `conflict_candidates.pinned_key_holders`, `pg_memory.pinned_key_heads` and
+      `set_commit._label_set_id`). N reads the pinned rows that hold a write's key among the
+      rows the write is judged beside (`label_scope.beside_write`): the target's and, for a
+      row stored in the shadow, those of its own label set there where the request reads
+      that set, under any per-item mode, or where its scope leaves that set out with no
+      check that judged it and the caller holds every entry of it now
+      (`conflict_candidates._reads_unseen`: an entry the scope did not find held is asked of
+      the gate, and a set of items needs every item admitting the caller, as the write's own
+      settlement found, a share's and an update's joined label too), and for a write with no
+      caller, keeping one pinned row of each name and judging the write beside each; where
+      the request's label sets could not be read and its scope does not read that set, or
+      the gate cannot answer for an entry of that set, or a restore or an update keeps its
+      row's label of items whose check could not be verified, it refuses the write 503
+      `label_state_unavailable` before reading any. So `memory.set`, a `memory.bulk_set`
+      entry written alone, an update, a restore and a copy of a labelled row are refused 409
+      `PINNED_CONFLICT` beside another identity's pinned row of that set, and an agent's new
+      pin 423 (`pin_guard.pin_refusal`) beside a person's row of it. N judges a restatement
+      of the text the served version, or the row revised, holds as a new text, beside a pin
+      of either name, where the label it stores drops an entry or the items of that version
+      (`pin_guard.reaches_past`): `memory.set`'s labelled revision of the writer's kept
+      version and its disclosure, a share (`memory.update_by_id` with `per_item_outcome` set
+      to `labelled`, its dry run too), a labelled row's disclosure by id, its preview too,
+      before the row is rewritten, and the preview of a person's disclosure of their kept
+      row to its own target while `memory.set` is served that row, as its copy's
+      `memory.set` judges it; N-1 lets each pass. N's `memory.set` takes its conflict peers
+      by the set its row stores, the computed label with the served version's added; N-1
+      takes them by the computed label. N-1 reads no pinned row of the shadow for such a
+      write, so the same write served by an N-1 replica stands beside that pin, lands where
+      the request's label sets or the gate could not be read or its check of item sets
+      verified, and is weighed against the rows of the label it computed, until every
+      replica runs N. Both builds read the same stored columns and store nothing new, so a
+      rollback needs no step and no operator step is needed. `tests/unit/test_pin_guard.py`,
+      `tests/unit/test_per_item_write.py`, `tests/unit/test_kept_share.py`,
+      `tests/unit/test_copy_labels.py` and `tests/unit/test_label_storage_rows.py` check N's
+      side; the mixed-version gate does not check this rule.
+
+1316. **Where a row may be hidden from the request, a window of the worklist's walk is one
+      statement** (no migration, no setting, no stored form, no wire field;
+      `operator_edges.edge_window`). In every namespace of an org that may hold a labelled
+      row, N-1 reads where a window ends over every edge row, then, where that finds one,
+      again over the counted edges out of keys that hold a row the request reads, then the
+      window's edges; N reads the window's first 100,001 such edge rows and the rest of the
+      last one's key, under FINAL, in one statement, and the next window starts past that
+      key. On N that filtered window read is `edge_window`, and `window_end` and
+      `counted_edge_window` serve only the path where no row can be hidden. So on N-1 alone
+      an edge out of a row the caller cannot read can add a statement to the walk, and its
+      time, by taking the namespace past a window's edge rows; on N the statements the walk
+      sends follow only the edges out of rows the caller reads. N-1 counts a window's rows
+      with no FINAL, so an author row of an edge that a merge has not replaced yet counts
+      where N counts only the row that replaced it, if that row is live: until such rows
+      merge, the two builds can end a window at different keys, so one can answer
+      `upstream_changed` capped, or `memory.health`'s `upstream_flagged_lower_bound` true,
+      where a window's prefilter of 2,000 keys fills on that build alone, and a curator
+      pass on each can store a different `worklist.upstream_changed` count in the
+      namespace's daily row of `loom.namespace_finding_counts`. N reads the namespace's
+      rows for the served keys once a window, where N-1 reads them twice for every window
+      whose every-row bound finds an end, so N's walk reaches further within its slice and
+      can answer whole where N-1 answers a floor. Elsewhere both builds send the same
+      statements. Neither build writes a row of its own here, so a rollback needs no step,
+      and the upgrade needs no operator step. `tests/unit/test_upstream_name_lists.py`,
+      `tests/unit/test_operator_edges_reads.py` and `tests/unit/test_upstream_worklist.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 1315. **`knowledge.source.list` counts an admin grant it could not verify as the server's
       failure** (no migration, no setting, no stored form, no wire field;
       `sources._WorkerViewer.list_admin`). On a request not narrowed to an audience, N

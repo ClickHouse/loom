@@ -1021,6 +1021,28 @@ async def test_live_key_heads_keep_one_status_in_the_statement(fake: _PG) -> Non
     assert args == ("o", "n", ["k"]) and "status" not in sql
 
 
+async def test_the_pinned_heads_of_a_key_are_read_under_both_names_in_one_statement(
+    fake: _PG,
+) -> None:
+    """Fails when the pin guard's read of the Postgres heads names the target alone, or
+    sends a statement per name: a labelled write's holders include the pinned heads of
+    its own label set in the shadow, and no head of another set is read. The names are a
+    term of their own beside the condition (`label_scope.pg_namespaces_with_key`), so each
+    key is a lookup per name."""
+    fake.rows = [_record(_head(namespace="n~derived", pinned=True, label_set_id=7))]
+    guarded = LabelScope(targets=("n",), shadows={"n~derived": (7,)})
+    (head,) = await pg_memory.pinned_key_heads("o", guarded, ["k2", "k1", NUL])
+    assert (head["namespace"], head["label_set_id"]) == ("n~derived", 7)
+    sql, args = fake.only()
+    assert args == ("o", ["k1", "k2"], ["n"], "n~derived", [7], ["n", "n~derived"])
+    assert "(namespace = ANY($6::text[]) AND (namespace = ANY($3::text[]) OR" in sql
+    assert "OR (namespace = $4::text AND" in sql
+    assert "(row->>'pinned')::boolean" in sql and "tombstoned_at' IS NULL" in sql
+    fake.calls.clear()
+    assert await pg_memory.pinned_key_heads("o", guarded, [NUL]) == []
+    assert fake.calls == []
+
+
 async def test_the_proposal_guard_reads_both_names_through_the_label_scope(
     fake: _PG, monkeypatch: pytest.MonkeyPatch
 ) -> None:

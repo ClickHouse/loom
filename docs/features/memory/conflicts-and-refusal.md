@@ -452,14 +452,40 @@ A pin is a write-time rule, not a ranking hint:
   the same 409. The row can be the writer's own, the same user's under another agent or
   session, or a shared one. Another user's own pinned row refuses nothing and is never
   named. A pinned row of another agent or session that the caller may not read refuses,
-  with `pinned_blocker_id` and `peer_ids` empty, the pinned text itself too. Another
+  with `pinned_blocker_id` and `peer_ids` empty, the pinned text itself too. A write whose
+  row is labelled ([labels](../../architecture/labels.md#storing-a-labelled-write)) is
+  guarded by the namespace's pinned rows and by the pinned rows of its own label set, which
+  every reader of the write reads, where the caller reads that set, or holds every
+  namespace and person it names now while its label scope leaves the set out unchecked. A
+  set whose items the request's label scope checked and refused is never read. Each of
+  those pinned rows is judged, so a write that says the namespace's pinned text again is
+  still refused beside another text pinned in its own set. A `memory.set` whose own reads
+  gave its label items is guarded by the pins of that set whatever `include_per_item`
+  says, when every item admits the caller, and so is an update whose own reads gave it a
+  label, stored joined with its row's. A restore, and an update that keeps its row's
+  label, store a label whose items the request may not have checked: where the check
+  stopped at a bound, or the request checks no item under a `none` ceiling, it meets none
+  of that set's pins; where the check could not be verified, it is refused 503
+  `label_state_unavailable`. A copy computes its own label, which carries no items. Such a
+  refusal names the row as a namespace's does, unless the request leaves that row out; a
+  pinned row of another label set, which other readers read, guards nothing against it,
+  and an unlabelled write meets no labelled pin. Where the namespace's label sets could
+  not be read, or a grant the write's own set names could not be checked, a labelled write
+  is refused 503 `label_state_unavailable` and nothing is written: resend it. Another
   agent's or session's write is stored beside the pinned row once that row is past its
-  `valid_to` or `expires_at`, or when the write's own `valid_to` has passed; a `memory.set`
-  by the row's own agent, user and session, which would replace its text, is still refused.
+  `valid_to` or `expires_at`, or when the write's own `valid_to` has passed; a
+  `memory.set` by the row's own agent, user and session, which would replace its text, is
+  still refused.
 - A byte-identical restatement passes: of the writer's own pinned row, which keeps its
-  pin, and of the pinned text by another writer, whose row stands beside it. An update
-  that changes only tags or other fields of a row beside the pin passes as well, unless
-  it moves the row into the pinned row's scope, as new scope tags or
+  pin, and of the pinned text by another writer, whose row stands beside it. A restatement
+  stored for readers its served version did not reach is new to them and is judged as a
+  new text: a labelled revision or a share of the writer's kept row (`memory.update_by_id`
+  with `per_item_outcome` set to `labelled`), and a disclosure, through `memory.set` or of
+  a labelled row by id. A declassification (`governance.declassify`) is not judged beside
+  pinned rows: a person who holds the declassify role rewrites the rows it selects in
+  bulk, confirmed by the hash of a preview, and never selects a row whose label carries
+  items. An update that changes only tags or other fields of a row beside the pin passes
+  as well, unless it moves the row into the pinned row's scope, as new scope tags or
   `memory.apply_everywhere` do, or brings the row's text back to reads, as `revive=true`
   does for an expired row. A head the caller's label scope leaves out, which a read
   answers as missing, restates nothing, so its own value is refused as a changed one is,
@@ -570,7 +596,8 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
   team rules without the writer role, for a memory the caller may not read, for a memory
   stored apart from its namespace because of its
   [label](../../architecture/labels.md#one-current-version-per-key), for a text written from
-  a namespace the memory's readers may not read, for a text that no request stores (below),
+  a namespace the memory's readers may not read or stored under a label, the write's own or
+  the one it keeps from the version it replaces, for a text that no request stores (below),
   for a write refused because its text is close to a pinned memory under another key, for
   one memory of a call over many, or before every replica can store a request.
 - **What is refused.** A memory that is neither pinned nor protected answers 409
