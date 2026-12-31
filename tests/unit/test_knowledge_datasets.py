@@ -19,6 +19,7 @@ import pytest
 
 from server.core.ch import sequential_reads_active
 from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.label_scope import LabelScope
 from server.knowledge.api.models_knowledge import (
     KnowledgeDatasetApproveInput,
     KnowledgeDatasetGetInput,
@@ -454,7 +455,7 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Stores:
             return None
         # The ingest's own write: the uploader's identity, as the job's rows carry it.
         return SimpleNamespace(
-            version=s.doc_version, revision=3, format="csv", agent="a", user_id="u",
+            org=org, version=s.doc_version, revision=3, format="csv", agent="a", user_id="u",
             session_id="-", actor="user:u", source_class="imported", doc_id="doc-1",
             source_uri=uri, tags=[], metadata="{}", ingestion_id="i-1", superseded_at=None,
             namespace=ns, content_sha256="a" * 64, protected_by="", protected_at=None,
@@ -1027,6 +1028,275 @@ def test_a_withheld_copy_answers_as_a_missing_document(
     refuse_reads(monkeypatch, documents_repo, "get_one")
     assert (_get(source_uri=uri), _run_approve(wanted)) == absent
     assert len(stores.served(100)) == 1 and stores.forgotten == []
+
+
+# ---- a document the caller is not served ------------------------------------------
+
+# A removal entry the document carries.
+_REMOVED = "legal#0:r"
+# Scopes whose condition leaves that document out: one of a reader who does not hold the
+# removal, and one whose removals could not be read.
+_HIDING = {
+    "leaves the removal out": LabelScope(targets=("ns",), unheld={"ns": (_REMOVED,)}),
+    "removals unread": LabelScope(targets=("ns",), summary_unread=True),
+}
+# Each approval, by what it names: the inferred types, a retype, a snapshot that no longer
+# serves and a column the dataset does not have.
+_APPROVALS: dict[str, dict[str, Any]] = {
+    "the inferred types": {},
+    "a retype": {"columns": {"amount": "number"}},
+    "a stale snapshot": {"snapshot_id": "1"},
+    "an unknown column": {"columns": {"nope": "number"}},
+}
+
+
+@dataclass
+class _Counted:
+    """What the counted reads of an approval sent, in order: each store read's name and
+    whether the request held its figures back when it ran; and the removal entries the
+    document at the address carries."""
+
+    sent: list[tuple[str, bool]] = field(default_factory=list)
+    removed: list[str] = field(default_factory=list)
+
+
+def _counted(
+    stores: Stores, monkeypatch: pytest.MonkeyPatch, scope: LabelScope, *, postgres: bool
+) -> _Counted:
+    """The request's label scope of the target is `scope`. Each read of the document, its
+    withheld state and its datasets counts in the request as a store statement would: 100
+    bytes for each row it finds and, under the Postgres authority, a statement there too."""
+    from server.core import label_scope, request_work
+    from server.knowledge.app import copy_freshness
+    from server.knowledge.store import documents as documents_repo
+
+    counted = _Counted()
+    get_one, at_version = documents_repo.get_one, repo.at_version
+
+    def note(name: str, rows: int) -> None:
+        counted.sent.append((name, request_work.store_parts_withheld()))
+        request_work.note_ch_summary(
+            {"read_rows": rows, "read_bytes": 100 * rows, "elapsed_ns": 1_000_000}
+        )
+        if postgres:
+            request_work.note_pg_statement(1.0)
+
+    async def hidden(org: str, ns: str, uri: str, **_: Any) -> bool:
+        note("copy_freshness.hidden", 0)  # the tags read of a native withhold
+        return False
+
+    async def read_document(org: str, ns: str, uri: str, **kw: Any) -> Any:
+        doc = await get_one(org, ns, uri, **kw)
+        if doc is not None:
+            doc.reach_removed = list(counted.removed)
+        note("documents.get_one", int(doc is not None))
+        return doc
+
+    async def read_datasets(org: str, ns: str, uri: str, v: int, **kw: Any) -> Any:
+        rows = await at_version(org, ns, uri, v, **kw)
+        note("datasets.at_version", len(rows))
+        return rows
+
+    async def scope_of(org: str, names: Any) -> LabelScope:
+        assert (org, list(names)) == ("o", ["ns"])
+        return scope
+
+    if postgres:
+        _on_pg(stores, monkeypatch)
+    monkeypatch.setattr(copy_freshness, "hidden", hidden)
+    monkeypatch.setattr(documents_repo, "get_one", read_document)
+    monkeypatch.setattr(repo, "at_version", read_datasets)
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+    return counted
+
+
+def _approve_in_request(inp: KnowledgeDatasetApproveInput) -> tuple[Any, ...]:
+    """One approval in its own HTTP request: its answer (or the refusal it raised), its
+    `Server-Timing`, the store figures of its ledger row (`out_ch_*`, `out_pg_*`), whether
+    it held them back, and the subject its audit row stores (`audit.op_subject` of the
+    input, with the labels the request noted)."""
+    from server.core import audit_label, ch, request_work
+    from server.observability.audit import input_subject
+    from server.observability.event_args import request_work_columns
+    from server.transport.http import server_timing_header
+
+    async def run() -> tuple[Any, ...]:
+        bag = request_work.RequestWork()
+        with (
+            request_work.http_owner({}),
+            request_work.bind(bag),
+            ch.query_tag("knowledge.dataset_approve req-1"),
+        ):
+            try:
+                answer: Any = (await app.handle_knowledge_dataset_approve(inp)).model_dump()
+            except (PreconditionFailedError, ValidationError) as e:
+                answer = (type(e).__name__, str(e))
+            timing = server_timing_header(5, narrowed=False)
+            subject = audit_label.stored_subject("o", "ns", input_subject(inp))
+        ledger = {
+            k: v
+            for k, v in request_work_columns(bag).items()
+            if k.startswith(("out_ch_", "out_pg_"))
+        }
+        return answer, timing, ledger, bag.store_parts_withheld, subject
+
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize("approval", list(_APPROVALS))
+@pytest.mark.parametrize("scope", list(_HIDING))
+@pytest.mark.parametrize("postgres", [True, False], ids=["postgres", "clickhouse"])
+def test_a_document_the_caller_is_not_served_answers_as_a_missing_one(
+    stores: Stores,
+    monkeypatch: pytest.MonkeyPatch,
+    postgres: bool,
+    scope: str,
+    approval: str,
+) -> None:
+    """Fails when an approval reads a document that carries a removal its caller does not
+    hold, or any removal while its caller's removals are unread, and goes on: it would
+    approve or retype a dataset of a document the caller cannot read, refuse a stale
+    snapshot or an unknown column of it, and count its reads in the request's figures. The
+    answer, the audit row's subject, `Server-Timing`, the ledger row's store figures, the
+    reads sent and the rows written are those of an address that holds nothing, the
+    figures are held back, and no counted read runs before the hold."""
+    counted = _counted(stores, monkeypatch, _HIDING[scope], postgres=postgres)
+    inp = _approve_input(stores, **_APPROVALS[approval])
+    before = (list(stores.catalog), list(stores.rows))
+    stores.doc_version = 0
+    missing, missing_sent = _approve_in_request(inp), list(counted.sent)
+    stores.doc_version, counted.removed, counted.sent = 100, [_REMOVED], []
+    hidden = _approve_in_request(inp)
+    assert hidden == missing
+    assert counted.sent == missing_sent
+    assert missing[0] == {"found": False, "dataset": None, "retyped": False}
+    assert missing[1:4] == ("app;dur=5", {}, True)
+    assert "row_labels" not in missing[4]
+    assert all(held for _, held in counted.sent)
+    assert (stores.catalog, stores.rows, stores.forgotten) == (*before, [])
+
+
+@pytest.mark.parametrize("postgres", [True, False], ids=["postgres", "clickhouse"])
+def test_a_document_hidden_once_the_claim_is_taken_answers_as_one_deleted_there(
+    stores: Stores, monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Fails when the approval's read under the source's claim finds the document carrying
+    a removal its caller does not hold, placed after the first read, and switches the
+    dataset, or answers otherwise than a delete placed there: the same answer, audit
+    subject, `Server-Timing`, ledger store figures and reads sent, nothing switched, and
+    the retype's rows, written before the claim, deleted."""
+    counted = _counted(stores, monkeypatch, _HIDING["leaves the removal out"], postgres=postgres)
+    (row,) = stores.served(100)
+    inp = _approve_input(stores, columns={"amount": "number"})
+
+    def deleted() -> None:
+        stores.doc_version = 0
+
+    stores.in_claim = deleted
+    gone, gone_sent = _approve_in_request(inp), list(counted.sent)
+    stores.doc_version, counted.sent = 100, []
+    stores.in_claim = lambda: counted.removed.append(_REMOVED)
+    hidden = _approve_in_request(inp)
+    assert hidden == gone
+    assert [name for name, _ in counted.sent] == [name for name, _ in gone_sent]
+    assert gone[0] == {"found": False, "dataset": None, "retyped": False}
+    assert gone[1:4] == ("app;dur=5", {}, True) and "row_labels" not in gone[4]
+    assert stores.served(100) == [row]
+    assert len(stores.forgotten) == 2 and row["snapshot_id"] not in stores.forgotten
+    assert {r["snapshot_id"] for r in stores.rows} == {row["snapshot_id"]}
+
+
+@pytest.mark.parametrize("postgres", [True, False], ids=["postgres", "clickhouse"])
+def test_an_approval_whose_label_state_cannot_be_read_refuses_before_any_read(
+    stores: Stores, monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Fails when an approval whose caller's label scope cannot be built reads or writes
+    anything, or answers anything but the 503 that says the label state could not be read:
+    nothing decides which document it may serve."""
+    from server.auth.namespace_labels import LabelStateUnavailable
+    from server.core import label_scope
+
+    counted = _counted(stores, monkeypatch, LabelScope(targets=("ns",)), postgres=postgres)
+
+    async def unreadable(org: str, names: Any) -> LabelScope:
+        raise LabelStateUnavailable()
+
+    monkeypatch.setattr(label_scope, "scope", unreadable)
+    before = (list(stores.catalog), list(stores.rows))
+    with pytest.raises(LabelStateUnavailable) as refused:
+        _approve_in_request(_approve_input(stores, columns={"amount": "number"}))
+    assert refused.value.status_code == 503
+    assert counted.sent == []
+    assert (stores.catalog, stores.rows, stores.forgotten) == (*before, [])
+
+
+# What an approval of a served document names: a dataset it has, which it approves, and
+# one it does not have, which it answers as not found.
+_SERVED_APPROVALS: dict[str, tuple[dict[str, Any], bool]] = {
+    "a dataset it has": ({}, True),
+    "a dataset it does not have": ({"dataset_id": "ds_nope"}, False),
+}
+
+
+@pytest.mark.parametrize("approval", list(_SERVED_APPROVALS))
+@pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
+@pytest.mark.parametrize("postgres", [True, False], ids=["postgres", "clickhouse"])
+def test_an_approval_of_a_served_document_is_audited_under_its_label(
+    stores: Stores,
+    monkeypatch: pytest.MonkeyPatch,
+    postgres: bool,
+    possible: bool,
+    approval: str,
+) -> None:
+    """Fails when an approval of a document its caller is served that carries a removal
+    writes an audit row with no label, which every reader of the namespace is then served,
+    a reader the removal leaves out included, whether it approves a dataset or finds none;
+    or when the plain filter keeps its figures in an org that may hold a labelled row or
+    loses them in one that holds none."""
+    from server.core import label_scope
+
+    counted = _counted(stores, monkeypatch, LabelScope(targets=("ns",)), postgres=postgres)
+    asked: list[str] = []
+
+    async def labels_possible(org: str) -> bool:
+        asked.append(org)
+        return possible
+
+    monkeypatch.setattr(label_scope, "_labels_possible", labels_possible)
+    counted.removed = [_REMOVED]
+    names, found = _SERVED_APPROVALS[approval]
+    answer, timing, ledger, held, subject = _approve_in_request(_approve_input(stores, **names))
+    assert answer["found"] is found
+    assert answer["dataset"] is None or answer["dataset"]["schema_state"] == "approved"
+    (label,) = subject["row_labels"]
+    assert (label["namespace"], label["reach_removed"]) == ("ns", [_REMOVED])
+    assert held is possible and set(asked) == {"o"}
+    assert all(h is possible for _, h in counted.sent)
+    if possible:
+        assert (timing, ledger) == ("app;dur=5", {})
+    else:
+        assert "ch;" in timing and ledger["out_ch_statements"] == str(len(counted.sent))
+        assert ("pg;" in timing) is postgres
+
+
+async def _always_possible(org: str) -> bool:
+    return True
+
+
+@pytest.mark.parametrize("postgres", [True, False], ids=["postgres", "clickhouse"])
+def test_an_approval_is_audited_under_the_label_the_claims_read_finds(
+    stores: Stores, monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Fails when the audit row of an approval takes the label of the document as first read
+    alone: a removal its caller holds, placed before the claim, leaves the row it switches
+    under that label, and every reader of the namespace would be served the audit row."""
+    counted = _counted(stores, monkeypatch, LabelScope(targets=("ns",)), postgres=postgres)
+    monkeypatch.setattr("server.core.label_scope._labels_possible", _always_possible)
+    stores.in_claim = lambda: counted.removed.append(_REMOVED)
+    answer, *_, subject = _approve_in_request(_approve_input(stores))
+    assert answer["found"] and answer["dataset"]["schema_state"] == "approved"
+    (label,) = subject["row_labels"]
+    assert (label["namespace"], label["reach_removed"]) == ("ns", [_REMOVED])
 
 
 # ---- deleting snapshots ---------------------------------------------------------

@@ -701,12 +701,11 @@ async def test_a_requirement_published_after_the_plan_stops_the_rollback_and_the
         (audit,) = _audited(queue, "namespace.rollback", 1)
         assert (audit["reinstate"], audit["remove"], audit["completed"]) == (1000, 0, False)
 
-        # The requirement is in force at the next plan, which lists the held key. The plan
-        # compares versions, so it names the keys already rolled back again; they serve
-        # the text asked for and are not held. Its apply writes nothing.
+        # The next plan skips the keys already rolled back. The new requirement
+        # holds one of the remaining keys, so applying this plan writes nothing.
         listed = [_held_entry(KEY, first[KEY], revision=2)]
         plan = _plan(queue, as_of)
-        assert (plan["reinstate"], plan["held"], plan["held_total"]) == (1500, listed, 1)
+        assert (plan["reinstate"], plan["held"], plan["held_total"]) == (len(left), listed, 1)
         detail = _refusal(_rollback(queue, as_of, dry_run=False))
         assert (detail["held"], detail["held_total"]) == (listed, 1)
         assert _heads(queue) == heads
@@ -715,7 +714,10 @@ async def test_a_requirement_published_after_the_plan_stops_the_rollback_and_the
         # With results for the listed hash the same rollback is written to its end.
         queue.record(listed[0]["content_sha256"], revision=2)
         applied = _plan(queue, as_of, dry_run=False)
-        assert (applied["reinstate"], applied["held_total"]) == (1500, 0)
+        assert (applied["reinstate"], applied["held_total"]) == (len(left), 0)
         assert {k: v[1] for k, v in _serving(queue, first).items()} == first
         audits = _audited(queue, "namespace.rollback", 2)
-        assert [(a["reinstate"], a["completed"]) for a in audits] == [(1000, False), (1500, True)]
+        assert [(a["reinstate"], a["completed"]) for a in audits] == [
+            (len(landed), False),
+            (len(left), True),
+        ]

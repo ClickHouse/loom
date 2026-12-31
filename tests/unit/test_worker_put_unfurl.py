@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from server.core.errors import LoomServerError, SecretRefusedError
+from server.core.label_scope import LabelScope
 from server.knowledge.app import ingest_lane, screening
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import unfurl as unfurl_app
@@ -130,7 +131,11 @@ def batch(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return unfurl_app.Unfurled(content, sections, {"fetched": len(fetched)})
 
     async def screen_until_refused(
-        _org: str, _ns: str, texts: list[tuple[str, str, str, str]], pol: Any
+        _org: str,
+        _ns: str,
+        texts: list[tuple[str, str, str, str]],
+        pol: screening.ScreenPolicy,
+        scope: LabelScope | None = None,
     ) -> tuple[list[screening.Screened], SecretRefusedError | None]:
         if state["screen_error"] is not None:
             raise state["screen_error"]

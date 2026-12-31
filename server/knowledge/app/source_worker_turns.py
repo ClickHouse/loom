@@ -131,7 +131,7 @@ from itertools import batched, islice
 from typing import Any, Final, Literal, NamedTuple
 
 from server.auth import agents, authz, machines
-from server.auth.context import current_auth, current_caller
+from server.auth.context import caller_in, current_auth
 from server.core import ch_params, instances, leases, naming, request_work, source_context
 from server.core.background import create_deferred_task
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
@@ -4315,7 +4315,7 @@ def worker_commit_audit_subject(
         "namespace": input.namespace,
         "name": domain.normalize_name(input.name),
         "source_id": response["source_id"],
-        "worker_subject": current_caller()[0],
+        "worker_subject": caller_in(input.org),
         "done": input.done,
         "listing": input.listing,
         "error": input.error,

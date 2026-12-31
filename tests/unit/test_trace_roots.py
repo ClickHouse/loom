@@ -376,7 +376,7 @@ async def test_a_card_probe_is_one_background_root(monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr(catalog_probe, "run", _traced)
     with capture(monkeypatch) as cap:
-        await catalog_probe._run_noted(SimpleNamespace())
+        await catalog_probe._run_noted(SimpleNamespace(org="acme"))
     _under_one_background_root(cap, "catalog_probe", "inner")
 
 
