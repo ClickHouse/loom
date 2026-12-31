@@ -3929,8 +3929,10 @@ a reader who is no administrator, a confirmation names in `confirmed` and
 `proposed_channels` the channels that view shows, its audit row names no other channel,
 and a refusal of the update names a channel only by the id the call sent; an update of a
 tracker source in the mirror answers no team item in `items`, `added` or `removed`, and
-its audit row names none ([reading for an audience](sharing.md#reading-for-an-audience)).
-An agent that calls these ops through `loom_op` gets the answer the same caller gets over
+its audit row names none; an update of a tracker or a recording source in the mirror
+answers an empty `probe`, and an update of a recording source names in `config` only the
+people the call sent ([reading for an audience](sharing.md#reading-for-an-audience)). An
+agent that calls these ops through `loom_op` gets the answer the same caller gets over
 HTTP: the handlers apply the view, and the transport adds and removes nothing.
 
 ### The mirror

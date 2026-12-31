@@ -10,7 +10,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,7 +24,7 @@ import server.auth.authz as authz
 from server.auth import reach
 from server.auth.authz import Role, check_authorized
 from server.auth.jwt import AuthInfo
-from server.core import instances, leases, rmt_carry
+from server.core import instances, leases, request_work, rmt_carry
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
     BadConfigError,
@@ -6330,6 +6330,68 @@ def test_only_a_namespace_administrator_is_shown_the_people_a_source_reads(
     assert shown == [{"provider": "zoom", "scope": "users", "backfill_days": 90}] * 2
     with acting_as(_auth(Role.ADMIN)):
         assert asyncio.run(answers()) == [config] * 2
+
+
+@contextlib.contextmanager
+def _group_audience(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A request bound to a group audience that reads the namespace, which narrows it."""
+
+    async def read_by(org: str, audience: reach.Audience) -> frozenset[str]:
+        return frozenset({NS})
+
+    # The gate asks whether the audience reads the namespace.
+    monkeypatch.setattr(reach, "_namespaces", read_by)
+    audience = reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g"))
+    with request_work.bind(request_work.RequestWork()), reach.bound(audience):
+        yield
+
+
+def test_an_update_narrowed_to_an_audience_names_only_the_people_of_a_config_the_call_sent(
+    fake: _Store, scoped: dict[str, Any], no_grant_reads: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An update narrowed to an audience that sends no `config` answers a recording
+    source's config as a list answers it to that audience, without the people it reads
+    and leaves out, from the answer of a call that changes nothing and from a card
+    update's alike. One that sends `config` answers the config it stored, whole, and its
+    audit row keeps each list of people as a count and a digest. An update that is not
+    narrowed answers the whole config."""
+    from server.knowledge.domain import recording_scope
+    from tests.unit.principals import acting_as
+
+    config = BY_SCOPE | {"exclude_users": ["linus@example.com"]}
+    asyncio.run(
+        app.handle_knowledge_source_add(_add_calls(config | {"participants_notified": True}))
+    )
+
+    async def answers(body: KnowledgeSourceUpdateInput) -> tuple[Any, dict[str, Any], Any]:
+        out = await app.handle_knowledge_source_update(body)
+        subject = app.source_update_audit_subject(body, out.model_dump())
+        listed = await app.handle_knowledge_source_list(
+            KnowledgeSourceListInput(org=ORG, namespace=NS)
+        )
+        return out.config, subject, listed.sources[0].config
+
+    unsent = [_update_calls(mine_decisions=False), _update_calls(rate_budget={"declared_rps": 0.5})]
+    narrower = config | {"users": PEOPLE[:2]}
+    with acting_as(_auth(Role.ADMIN)):
+        for body in unsent:
+            with _group_audience(monkeypatch):
+                answered, _, listed = asyncio.run(answers(body))
+            assert answered == listed == {"provider": "zoom", "scope": "users", "backfill_days": 90}
+            assert not recording_scope.PEOPLE_KEYS & answered.keys()
+        for body in unsent:
+            answered, _, listed = asyncio.run(answers(body))
+            assert answered == listed == config
+        for sent in (config, narrower):
+            with _group_audience(monkeypatch):
+                answered, subject, _ = asyncio.run(answers(_update_calls(config=sent)))
+            assert answered == sent == fake.rows[(ORG, NS, "calls")].config
+            kept = {key: subject["config"][key] for key in ("users", "exclude_users")}
+            assert kept == {
+                key: recording_scope.audit_config(sent)[key] for key in ("users", "exclude_users")
+            }
+            assert [kept[key]["count"] for key in kept] == [len(sent["users"]), 1]
+            assert not any(person in json.dumps(subject) for person in sent["users"])
 
 
 # ------------------------------------------------------------------ a recording source of an account
