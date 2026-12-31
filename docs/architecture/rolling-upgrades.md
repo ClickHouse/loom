@@ -30020,49 +30020,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_hidden_head_write_work.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1149. **A links read asks no reach for a row its label scope drops and keeps a check's
-      notes only for a row it keeps, and an issue's keys take the aliases of the item at
-      its address only where the caller may read it** (no migration, no setting, no wire
-      field; no stored row changes shape; `item_links_read.visible`,
-      `link_targets.readable_rows`, `reach.withheld_held`,
-      `item_links_read.address_keys`). N's check of the rows a links read found asks the
-      gate for the caller's reach only of the rows its label scope admits; N-1 asks it of
-      every ordinary row, so a row the label scope drops (a derived shadow's row of a set
-      the caller lacks, a row with a removal entry it does not hold) runs the gate on its
-      namespace there. N holds back what each check of those rows notes until the withheld
-      copies are read, which it also reads in a namespace the request's audience cut, and
-      notes it only for a namespace with a row that read keeps; N-1 notes every check. So
-      a dropped row, or one withheld from reads, leaves on N-1 alone a
-      `namespace.platform_access` audit row and a check the stored answer of an idempotent
-      call records, for an operator a platform grant admits on its namespace, and the
-      audience's cut of that namespace, which marks the reply's coverage; a dropped row
-      also reads the namespace's withheld copies on N-1 alone. N checks the pages
-      `knowledge.inspect` lists as built from a document, the documents resting on a
-      decision and the replacers `links_read.serve` serves to a get, a search page or a
-      list the same way, and counts those checks and withheld-copies reads in no part of
-      the request; N-1 counts them. N-1 checks a replacer as an address a page names, so a
-      withheld replacer leaves its namespace's audit pair, recorded check and audience
-      cut, and counts its gate and withheld-copies statements, on N-1 alone. A read that
-      checks addresses a caller or a stored link names, such as `knowledge.inspect`'s text
-      check or a confirm, notes every check that admits on both. The keys of an issue a
-      closure or a bisect reads the links at take, on N, the aliases of the item stored at
-      its address only when the caller may read that item live, and on N-1 those of
-      whatever item is stored there; so a readable `fixes` or `caused_by` link toward the
-      alias of an item the caller may not read, a deleted one included, adds a change to
-      the closure or names a cause on N-1 and not on N. N reads that item's aliases as the
-      request's own work, and only for an item the caller may read. Every read of links
-      takes the first two: `knowledge.get` with `links`, a search's link expansion and
-      link filters, the decision chain, a tracker's edges and item graph over Loom's
-      store, the mention reads of entity suggestions and address decisions, a source
-      profile's and an extractor audit's link reads, `code.bisect_candidates` and the
-      closing reads. While both serve, a request's answer, audit rows, recorded checks,
-      coverage and figures follow the build that served it. A rollback needs no step.
-      `tests/unit/test_item_links_labelled.py`, `tests/unit/test_links_read.py`,
-      `tests/unit/test_resting_documents.py`, `tests/unit/test_check_texts.py`,
-      `tests/unit/test_bisect_causes.py` and `tests/unit/test_code_closing.py` check N's
-      side; the mixed-version gate does not check this rule.
-
-1150. **A document's replacer that a label hides from the reader is named nowhere,
+1149. **A document's replacer that a label hides from the reader is named nowhere,
       and the replacers are read as private work** (no migration, no setting,
       no wire field; no stored row changes shape; `links_read._replacers`,
       `links_read._naming`, `links_read.superseded`, `documents.label_hidden`,
@@ -30105,7 +30063,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_links_read.py` and `tests/unit/test_links_read_replaces.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1151. **A read at a past time leaves out another person's kept version of a key** (no
+1150. **A read at a past time leaves out another person's kept version of a key** (no
       migration, no setting, no wire field, no stored form; `label_scope.unkept_and`). N's
       statements behind `memory.get`, `memory.list`, `memory.history`, `memory.search`,
       `memory.changes`, `namespace.history_coverage` and the ladder a run's items are read
@@ -30122,7 +30080,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and needs no step. `tests/unit/test_past_time_kept_versions.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1152. **An extractor audit's reads of its samples count in no request's work** (no
+1151. **An extractor audit's reads of its samples count in no request's work** (no
       migration, no setting, no wire field; no stored row changes shape;
       `link_audits._picked`, `link_audits._stored_sample`). Inside an HTTP request, N runs
       as private work (`item_links_read.uncounted`) a `knowledge.links.audit` `sample`
@@ -30143,7 +30101,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_link_audits_app.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1153. **A namespace's consent to its org's embedding route is written only once every
+1152. **A namespace's consent to its org's embedding route is written only once every
       live build keeps it** (`538_namespace_embedding_route_host.sql`,
       `209_namespace_embedding_route_host.sql`;
       `governance_fields.EMBEDDING_ROUTE_HOST_MIGRATION`; `namespace.register` and
@@ -30166,49 +30124,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_embedding_route_opt_in.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1154. **A links read asks no reach for a row its label scope drops and keeps a check's
-      notes only for a row it keeps, and an issue's keys take the aliases of the item at
-      its address only where the caller may read it** (no migration, no setting, no wire
-      field; no stored row changes shape; `item_links_read.visible`,
-      `link_targets.readable_rows`, `reach.withheld_held`,
-      `item_links_read.address_keys`). N's check of the rows a links read found asks the
-      gate for the caller's reach only of the rows its label scope admits; N-1 asks it of
-      every ordinary row, so a row the label scope drops (a derived shadow's row of a set
-      the caller lacks, a row with a removal entry it does not hold) runs the gate on its
-      namespace there. N holds back what each check of those rows notes until the withheld
-      copies are read, which it also reads in a namespace the request's audience cut, and
-      notes it only for a namespace with a row that read keeps; N-1 notes every check. So
-      a dropped row, or one withheld from reads, leaves on N-1 alone a
-      `namespace.platform_access` audit row and a check the stored answer of an idempotent
-      call records, for an operator a platform grant admits on its namespace, and the
-      audience's cut of that namespace, which marks the reply's coverage; a dropped row
-      also reads the namespace's withheld copies on N-1 alone. N checks the pages
-      `knowledge.inspect` lists as built from a document, the documents resting on a
-      decision and the replacers `links_read.serve` serves to a get, a search page or a
-      list the same way, and counts those checks and withheld-copies reads in no part of
-      the request; N-1 counts them. N-1 checks a replacer as an address a page names, so a
-      withheld replacer leaves its namespace's audit pair, recorded check and audience
-      cut, and counts its gate and withheld-copies statements, on N-1 alone. A read that
-      checks addresses a caller or a stored link names, such as `knowledge.inspect`'s text
-      check or a confirm, notes every check that admits on both. The keys of an issue a
-      closure or a bisect reads the links at take, on N, the aliases of the item stored at
-      its address only when the caller may read that item live, and on N-1 those of
-      whatever item is stored there; so a readable `fixes` or `caused_by` link toward the
-      alias of an item the caller may not read, a deleted one included, adds a change to
-      the closure or names a cause on N-1 and not on N. N reads that item's aliases as the
-      request's own work, and only for an item the caller may read. Every read of links
-      takes the first two: `knowledge.get` with `links`, a search's link expansion and
-      link filters, the decision chain, a tracker's edges and item graph over Loom's
-      store, the mention reads of entity suggestions and address decisions, a source
-      profile's and an extractor audit's link reads, `code.bisect_candidates` and the
-      closing reads. While both serve, a request's answer, audit rows, recorded checks,
-      coverage and figures follow the build that served it. A rollback needs no step.
-      `tests/unit/test_item_links_labelled.py`, `tests/unit/test_links_read.py`,
-      `tests/unit/test_resting_documents.py`, `tests/unit/test_check_texts.py`,
-      `tests/unit/test_bisect_causes.py` and `tests/unit/test_code_closing.py` check N's
-      side; the mixed-version gate does not check this rule.
-
-1155. **A `not_linked` filter counts no candidate read of the namespaces searched and no
+1153. **A `not_linked` filter counts no candidate read of the namespaces searched and no
       check of it, and reads the links of the candidates kept by pages of those kept** (no
       migration, no setting, no wire field; no stored row changes shape;
       `link_filters._candidate_pages`, `link_filters._readable`). The filter's read of the
@@ -30229,7 +30145,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needs no step. `tests/unit/test_link_filters.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1156. **A `not_linked` filter's candidates leave out what a native withhold leaves out**
+1154. **A `not_linked` filter's candidates leave out what a native withhold leaves out**
       (no migration, no setting, no wire field; no stored row changes shape;
       `copy_freshness.Withheld.ahead_of_legs`). N's read of the documents of the
       namespaces searched leaves out, beside the copies of a source past the withhold
@@ -30251,7 +30167,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_link_filter_candidates_sql.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1157. **The generic reads at exact identity keys hold the request's store figures back where
+1155. **The generic reads at exact identity keys hold the request's store figures back where
       a row at a key may be one its caller is not served** (no migration, no setting, no
       stored form, no wire field; `request_work.withhold_store_parts_in` and
       `withhold_store_parts_under`). N holds back the statement count, rows and bytes read
@@ -30277,7 +30193,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_identity_key_reads_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1158. **The automatic key axis decides only for a caller who reads every row of the
+1156. **The automatic key axis decides only for a caller who reads every row of the
       namespace** (no migration, no stored form, no new setting; one wire field removed;
       `key_axis.reads_every_row`, `key_axis.resolve_key_axis`,
       `request_work.note_key_axis`). Under `LOOM_MEMORY_SEARCH_KEY_AXIS=auto`, N decides the
@@ -30297,7 +30213,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       operator step. `tests/unit/test_key_axis_auto.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1159. **A `memory.move` with a `value` stores the mover's label joined with its row's**
+1157. **A `memory.move` with a `value` stores the mover's label joined with its row's**
       (no migration, setting or wire field; the label a destination row stores, the move's
       audit receipt, its refusals and the counters they reach differ by build). On N the
       destination of a move that sends a `value` is labelled as `memory.set` labels a
@@ -30347,7 +30263,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_labelled_row_rewrites.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1160. **A mark episode of a document stored in a derived shadow, open or closed, is served
+1158. **A mark episode of a document stored in a derived shadow, open or closed, is served
       to the readers of the document version it belongs to** (migration
       `539_document_mark_labels.sql`: `label_set_id`, `reach_removed` and `withheld` on
       `loom.document_marks`, metadata only; no setting, no wire field;

@@ -460,7 +460,7 @@ const restExcept = (n: number, total: number) =>
   `Showing the first ${n} of ${total}. Settle these to list the rest, ` +
   "except suggestions that name memories you cannot read or that changed since.";
 
-/** The line where List all lists none of a count above the suggestions a list read examines. */
+/** The line where a read lists none of a count above the suggestions a list read examines. */
 const NEWEST_NOT_SHOWN =
   "The newest 500 suggestions name memories you cannot read or that changed since. " +
   "The Review queue's Suggestions tab reads the older ones.";
@@ -1961,7 +1961,7 @@ describe("Assistant: the worklist card", () => {
     expect(card).not.toHaveTextContent("The count includes");
   });
 
-  // Fails when the line is read off the card's first answer and not the List all answer,
+  // Fails when the line is read off a first answer that lists rows, not the List all answer,
   // when an answer that ends before the limit it was asked with reads as cut there, when
   // one that fills the limit says that settling its rows lists every other one counted, or
   // when one that ends before the limit under a count above the 500 suggestions a list read
@@ -2008,9 +2008,45 @@ describe("Assistant: the worklist card", () => {
       expect(cutLine(card, SUGGESTED)?.textContent ?? null).toBe(cutAt);
       expect(readButton(card, SUGGESTED)).toBeNull();
       expect(tabLink(card)?.textContent ?? null).toBe(unlisted === NEWEST_NOT_SHOWN ? OPEN_SUGGESTIONS : null);
+      // The heading, which takes the focus where the answer lists no row, is read with the line.
+      expect(within(card).getByRole("heading", { name: SUGGESTED })).toHaveAccessibleDescription(unlisted ?? "");
       // A hundred rows take jsdom longer to draw than the default allows on a busy runner.
     },
     20_000,
+  );
+
+  // Fails when a first answer that lists none of the suggestions it counts is read as cut,
+  // over a List all that would examine the same suggestions and list none again: a read
+  // that lists no row examined every suggestion of its scan, whatever its limit. Fails too
+  // when the line is not the one the count picks, when the heading is read without it, or
+  // when another kind that lists no row is read so: no scan bounds its read.
+  it.each<[string, number, string]>([
+    ["a list read examines whole", 37, COUNT_INCLUDES],
+    ["of all a list read examines", 500, COUNT_INCLUDES],
+    ["above all a list read examines", 501, NEWEST_NOT_SHOWN],
+  ])(
+    "says what the suggestions' count holds where the card's own read lists no row of a count %s",
+    async (_what, total, line) => {
+      const card = await openWorklist({
+        ...WORKLIST,
+        kinds: [
+          ...WORKLIST.kinds,
+          suggestions(total, { truncated: true }),
+          kind("audit_note", 40, { truncated: true }),
+        ],
+      });
+      expect(drawn(card)).toHaveLength(0);
+      expect(unlistedLine(card)?.textContent).toBe(line);
+      expect(cutLine(card, SUGGESTED)).toBeNull();
+      expect(readButton(card, SUGGESTED)).toBeNull();
+      expect(tabLink(card)?.textContent ?? null).toBe(line === NEWEST_NOT_SHOWN ? OPEN_SUGGESTIONS : null);
+      expect(within(card).getByRole("heading", { name: SUGGESTED })).toHaveAccessibleDescription(line);
+      expect(cutLine(card, "Audit note")?.textContent).toBe("Showing 0 of 40");
+      expect(readButton(card, "Audit note")).not.toBeNull();
+      expect(unlistedLine(card, "Audit note")).toBeNull();
+      expect(vi.mocked(namespaceWorklist)).toHaveBeenCalledTimes(1);
+      expect(await axeViolations(card)).toEqual([]);
+    },
   );
 
   // Fails when a kind with no words for what its count holds beyond its rows is read as the
@@ -2028,7 +2064,8 @@ describe("Assistant: the worklist card", () => {
   // Fails when the link under the newest suggestions opens another tab or page, when it
   // stays a link while the card's links are off, or when the line leaves with it: the
   // sentence names the tab for a reader who has no link. Fails too when the focus the List
-  // all button held is dropped: no row takes it there.
+  // all button held is dropped, when the heading that takes it, no row being there, is read
+  // without the line, or when another stop stands between the heading and the link.
   it("opens the Suggestions tab where List all lists none of the newest suggestions", async () => {
     const navigate = vi.fn();
     useStore.setState({ navigate });
@@ -2047,9 +2084,15 @@ describe("Assistant: the worklist card", () => {
     await userEvent.click(within(section(card, SUGGESTED)).getByRole("button", { name: `List all: ${SUGGESTED}` }));
     await waitFor(() => expect(drawn(card)).toHaveLength(0));
     expect(unlistedLine(card)?.textContent).toBe(NEWEST_NOT_SHOWN);
-    // The link is the next stop after the heading.
-    expect(within(card).getByRole("heading", { name: SUGGESTED })).toHaveFocus();
+    // The region that said how many rows show left with the button: the heading is read
+    // with the line.
+    const heading = within(card).getByRole("heading", { name: SUGGESTED });
+    expect(heading).toHaveFocus();
+    expect(heading).toHaveAccessibleDescription(NEWEST_NOT_SHOWN);
     expect(await axeViolations(card)).toEqual([]);
+    // The link is the next stop after the heading.
+    await userEvent.tab();
+    expect(tabLink(card)).toHaveFocus();
     await userEvent.click(within(section(card, SUGGESTED)).getByRole("button", { name: OPEN_SUGGESTIONS }));
     expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", { query: { tab: "suggestions" } });
 
@@ -2057,6 +2100,12 @@ describe("Assistant: the worklist card", () => {
     act(() => useStore.setState({ identity: { org: "dev", namespace: "other", agent: "loom-ui" } }));
     expect(tabLink(card)).toBeNull();
     expect(unlistedLine(card)?.textContent).toBe(NEWEST_NOT_SHOWN);
+  });
+
+  // Fails when the line prints the scan raw ("1500"): the card groups every count it
+  // prints, and the pages are held to the grouped number.
+  it("prints the scan of the newest suggestions grouped, as the card's counts", () => {
+    expect(newestNotShown(1500)).toBe(NEWEST_NOT_SHOWN.replace("500", "1,500"));
   });
 
   // Fails when the dashboard page quotes the line on what the suggestions' count includes,

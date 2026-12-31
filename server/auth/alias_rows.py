@@ -52,7 +52,13 @@ from typing import Any
 from server.auth import aliases, machines, pg_alias_rows
 from server.auth.oauth_store import token_id
 from server.core import boot_copies, ch_params, grant_cache, leases, mode_steps, pg
-from server.core.ch import decision_reads, get_client, own_write_reads, sequential_reads
+from server.core.ch import (
+    decision_reads,
+    get_client,
+    own_write_reads,
+    sequential_reads,
+    uncounted_in_request,
+)
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now_ms, to_naive_utc
 from server.core.errors import GrantBusyError, PreconditionFailedError, ValidationError
@@ -182,15 +188,17 @@ async def admitted(
     active account (any account with `include_inactive`) with a verified email, and whose
     address no other account holds (`_holders`). One decision statement on the store `own`
     reads, on `ch` under ClickHouse-only, none for no pairs; raises when it cannot be
-    read."""
+    read. Private work inside a request, as the account registry's reads for one subject
+    are (`aliases._rows`)."""
     if not pairs:
         return {}
     addresses = sorted({address for _, address in pairs})
     persons = sorted({person.lower() for person, _ in pairs})
     if pg.enabled():
-        accounts = await pg_alias_rows.accounts(None, org, addresses, persons)
+        with uncounted_in_request():
+            accounts = await pg_alias_rows.accounts(None, org, addresses, persons)
     else:
-        with decision_reads():
+        with decision_reads(), uncounted_in_request():
             accounts = await _accounts_in_clickhouse(ch, org, addresses, persons)
     eligible = {
         str(a["owner_email"]).lower(): str(a["owner_email"])
