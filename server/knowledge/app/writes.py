@@ -5650,13 +5650,13 @@ async def _store_bulk_under_claim(
     held rows go but those of the values the entry's own screen held (`_rows_in`). The
     head's whole-row read under the claims (`heads_under_claim`'s `unserved`), the
     removals, the end and that retirement run as private work, so the request counts the
-    statements a call at addresses that hold nothing counts. An entry over
-    such a head that the target's holds keep, read again under the claims whatever the
-    entries are over when the scope may hide a head (`_Bulk.hides_heads`,
-    `_holds_under_claim`), is refused 422 `row_key_held` and stores nothing
-    (`_unserved_held`); one whose head's removal is refused stores nothing and answers as
-    a single write does (`_head_stayed`); the other entries go on. No head here is a kept
-    version: the batch reads the target alone, and a kept version is stored apart.
+    statements a call at addresses that hold nothing counts. An entry over such a head
+    that the target's holds keep, read again under the claims whatever the entries are
+    over when the scope may hide a head (`_Bulk.hides_heads`, `_holds_under_claim`), is
+    refused 422 `row_key_held` and stores nothing (`_unserved_held`); one whose head's
+    removal is refused stores nothing and answers as a single write does
+    (`_head_stayed`); the other entries go on. No head here is a kept version: the batch
+    reads the target alone, and a kept version is stored apart.
 
     A source worker's batch (`b.source`) writes none of `writing` after the first entry
     the review refuses here. The entries of a commit whose rows are in answer `published`
@@ -6022,12 +6022,11 @@ async def _insert_bulk(
     (`_commit_bulk_rows`), then for the rows that are in their turn maps `carried` and
     what follows their screens over the heads they decided over (`seen`) and the deleted
     documents they were not served (`left`), by source_uri (`_rows_in`); the entries
-    committed. A commit that answers
-    PUBLICATION_PENDING is published by the delivery worker, which publishes the document
-    rows alone. The chunks of rows that did not land go before the error answers, and
-    their held rows are taken back (`HeldWrite.undo`), but for an entry the commit left
-    out, whose chunks and held rows went already. `row` follows the commit's attempts and
-    the addresses it found moved."""
+    committed. A commit that answers PUBLICATION_PENDING is published by the delivery
+    worker, which publishes the document rows alone. The chunks of rows that did not land
+    go before the error answers, and their held rows are taken back (`HeldWrite.undo`),
+    but for an entry the commit left out, whose chunks and held rows went already. `row`
+    follows the commit's attempts and the addresses it found moved."""
     if not stored:
         return []
     pending = list(stored)  # `_commit_bulk_rows` takes out each entry it leaves out
