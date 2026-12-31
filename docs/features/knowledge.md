@@ -4033,10 +4033,11 @@ part the call retires only the parts you named; the source's next turn retires t
   stores nothing and answers `unchanged`, so the worker needs no change.
   `knowledge.source.worker.claim` retires any copy of a listed document before it
   answers a turn, which removes one an upload in flight wrote while the document was
-  being listed. The claim names the listed documents to the worker, which reads none
-  of them: a listed document costs no fetch and takes none of the turn's uploads. An
-  entry listed by its address alone names no upstream id, so the worker fetches and
-  uploads that document each turn and is answered `unchanged`.
+  being listed. The claim names the upstream id of each listed document whose entry
+  keeps one, and the worker reads none of those: such a document costs no fetch and
+  takes none of the turn's uploads. An entry listed by its address alone names no
+  upstream id, so the worker fetches and uploads that document each turn and is
+  answered `unchanged`.
 - **A source added with a shared credential.** The copy is retired, and the sync
   worker's turns store no document at a listed address: one is counted among the
   turn's skipped documents and is not fetched.

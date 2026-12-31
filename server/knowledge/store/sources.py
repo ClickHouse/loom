@@ -3227,7 +3227,8 @@ async def copies_named(
     """{address: copy} of the live documents the sync wrote at `uris` that are one
     source's own (`_named_copy_rows`). A copy the request's label scope `scope` leaves out
     (`label_scope.admits`) is left out, as an address with no copy; None keeps every copy,
-    for a caller that acts on each whatever a reader may see."""
+    for a caller that acts on each whatever a reader may see (a retention plan), and for a
+    mirrored source's exclusion, whose mirror copies carry no label column."""
     rows = await _named_copy_rows(org, namespace, uris, tag=tag, prefix=prefix, ch=ch)
     return {
         str(r["source_uri"]): NamedCopy(

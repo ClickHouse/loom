@@ -1111,20 +1111,15 @@ def test_a_part_the_caller_s_labels_hide_is_neither_retired_nor_answered(
 
     monkeypatch.setattr(documents_repo, "label_hidden", label_hidden)
     # A retired copy leaves its head, deleted, with its metadata, as a tombstone does.
-    deleted: dict[str, dict[str, Any]] = {}
     delete = lane.bulk_delete
 
     async def tombstoned(input: Any, **kw: Any) -> None:
         for uri in input.source_uris:
             if uri in lane.docs:
-                deleted[uri] = {**lane.docs[uri], "superseded_at": world.now}
+                heads[uri] = dict(lane.docs[uri])
         await delete(input, **kw)
 
-    async def head_facts(org: str, namespace: str, keys: Any) -> dict[str, dict[str, Any]]:
-        return {u: lane.docs.get(u) or deleted[u] for u in keys if u in lane.docs or u in deleted}
-
     monkeypatch.setattr(ops.kh, "handle_knowledge_bulk_delete", tombstoned)
-    monkeypatch.setattr(documents_repo, "head_facts", head_facts)
     named = 2 - hidden  # a part the caller reads
     title = lane.docs[uris[named]]["title"]
     answer = exclusions._exclude(add=[uris[named]])

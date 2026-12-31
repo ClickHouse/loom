@@ -823,7 +823,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.knowledge.store.sources:_named_copy_rows": (
         "a source's live copies at named addresses: `copies_named` applies the request's label "
         "test (`label_scope.admits`) to its rows for a namespace source's exclusion, and keeps "
-        "every copy for a retention plan, which acts on each whatever a reader may see"
+        "every copy for a retention plan, which acts on each whatever a reader may see, and "
+        "for a mirrored source's exclusion, whose mirror copies carry no label column"
     ),
     "server.knowledge.store.sources:source_documents": (
         "a source's sync and retirement read every copy the source wrote, which they keep or "
