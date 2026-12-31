@@ -217,9 +217,6 @@ class _FakeCH:
         self.warn_calls = 0
         self.inserted: list[tuple[str, list[dict]]] = []
         self.watermarks: list[dict] = []  # loom.acl_versions, the grant writes' announcements
-        # The rows of `absorbs_here.unlanded`'s read: absorbs begun here and not landed.
-        self.absorbs: list[dict] = []
-        self.claim_reads = 0
 
     async def query_one(self, sql, params=None):  # type: ignore[no-untyped-def]
         if self.fail:
@@ -229,11 +226,6 @@ class _FakeCH:
             return {"n": len(self.others), "sample": list(self.others)}
         self.probe_calls += 1
         return {"active": self.active} if self.exists else None
-
-    async def query_all(self, sql, params=None, **_):  # type: ignore[no-untyped-def]
-        assert "loom.move_partitions" in sql
-        self.claim_reads += 1
-        return self.absorbs
 
     async def insert(self, table, rows, settings=None):  # type: ignore[no-untyped-def]
         if table == "loom.acl_versions":
@@ -410,53 +402,6 @@ async def test_bootstrap_quiet_on_steady_state_boot(  # type: ignore[no-untyped-
 
     assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
     assert ch.warn_calls == 0
-
-
-async def test_the_bootstrap_waits_while_an_absorb_brings_its_org(  # type: ignore[no-untyped-def]
-    bootstrap, monkeypatch
-) -> None:
-    """Fails when the bootstrap writes the row of an org an absorb begun here brings: each
-    of the absorb's passes deletes the org's rows here as its own copies, and the cached
-    bootstrap would not write it again. Nothing is cached, so the call after the absorb
-    lands writes the row."""
-    from server.settings import settings
-
-    ch = _FakeCH()
-    ch.absorbs = [
-        {"move_id": "absorb:d2:x", "orgs": f'["{settings.self_signup_org}"]', "source": ""}
-    ]
-    _wire(monkeypatch, ch)
-
-    await bootstrap.ensure_default_namespace_cached()
-    assert ch.inserted == [] and ch.claim_reads == 1 and not bootstrap._bootstrapped
-    ch.absorbs = []
-    await bootstrap.ensure_default_namespace_cached()
-    assert [t for t, _ in ch.inserted] == ["loom.namespaces", "loom.namespace_grants"]
-    assert ch.claim_reads == 2 and bootstrap._bootstrapped
-
-
-async def test_no_claim_is_read_for_a_live_row_or_where_no_pass_deletes_it(  # type: ignore[no-untyped-def]
-    bootstrap, monkeypatch
-) -> None:
-    """Fails when the bootstrap reads an absorb's claim where no pass deletes the row: a
-    cell or a Postgres deployment runs no such pass, and a live row needs no write."""
-    from server.core import org_admins
-    from server.settings import settings
-
-    claimed = [{"move_id": "absorb:d2:x", "orgs": f'["{settings.self_signup_org}"]', "source": ""}]
-    live = _FakeCH(exists=True, active=True)
-    live.absorbs = claimed
-    _wire(monkeypatch, live)
-    await bootstrap.ensure_default_namespace_cached()
-    assert live.claim_reads == 0 and bootstrap._bootstrapped
-
-    monkeypatch.setattr(bootstrap, "_bootstrapped", False)
-    monkeypatch.setattr(org_admins, "local", lambda: False)
-    missing = _FakeCH()
-    missing.absorbs = claimed
-    _wire(monkeypatch, missing)
-    await bootstrap.ensure_default_namespace_cached()
-    assert missing.claim_reads == 0 and len(missing.inserted) == 2
 
 
 def test_description_is_not_hardcoded_to_local() -> None:

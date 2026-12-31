@@ -478,20 +478,22 @@ instead of replacing:
   org gets, waits until the absorb lands: a sign-up with no invitation link answers 503, a
   first single sign-on sign-in is asked to sign in again, and no personal namespace is
   made, so a private save answers 503 too and whoami's `private_notes` says `absorb`
-  (`server/core/absorbs_here.py`). The rows the server makes for itself in the org wait as
-  well: with auth off, the default namespace's row is written by the first boot or
-  dashboard page load after the absorb lands, and a security canary round there runs no
-  check (`absorb_unlanded`). An invitation is a row of its org, which the checks refuse. A
-  token of the org issued elsewhere, such as an upstream minter's, is otherwise not
-  refused: an account it registers (`namespace.register`) and its writes under its
-  namespace claims land, and the absorb's next pass deletes them, so point the org's
-  clients here once it lands. Two cases are not covered: an import, or a first account of
-  these kinds, that checked before the absorb's claim and writes after the pass's second
-  check, and N-1, serving beside N while a rollout runs a `--live` pass, whose
-  `org.create`, first accounts and import worker read no absorb's claim: no import, merge
-  or org create names the orgs of an absorb under way, and no first account is made in
-  one. Rows of orgs new here collide with none: ids are random, every content key starts
-  with `org`, and accounts are rows of their org. Each source partition's rows of the orgs
+  (`server/core/absorbs_here.py`). A security canary round there runs no check and
+  stores nothing until then (`absorb_unlanded`, named in its log line). With auth off
+  here every call without a token writes in `self_signup_org`, so every pass refuses that
+  org (`instance_absorb._refuse_auth_off_org`): keep auth on from the first pass until
+  the absorb lands. An invitation is a row of its org, which the checks refuse. A token of
+  the org issued elsewhere, such as an upstream minter's, is otherwise not refused: an
+  account it registers (`namespace.register`) and its writes under its namespace claims
+  land, and the absorb's next pass deletes them, as it deletes what a call that names the
+  org writes with auth off, so point the org's clients here once it lands. Two cases are
+  not covered: an import, or a first account of these kinds, that checked before the
+  absorb's claim and writes after the pass's second check, and N-1, serving beside N
+  while a rollout runs a `--live` pass, whose `org.create`, first accounts and import
+  worker read no absorb's claim: no import, merge or org create names the orgs of an
+  absorb under way, and no first account is made in one. Rows of orgs new here collide
+  with none: ids are random, every content key starts with `org`, and accounts are rows
+  of their org. Each source partition's rows of the orgs
   are read into a staging copy of this deployment's table, checked there against the
   source's by count and row-hash sum (the source's part set unchanged across the read and
   the check; a collapsing engine's rows copied a part at a time in block order and read

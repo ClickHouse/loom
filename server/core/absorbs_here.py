@@ -4,10 +4,11 @@ copies a row of them, and until its cutover lands (its `loom.deployment_moves` r
 target reads `moved`) each of its passes deletes those orgs' rows here as its own copies.
 A row of one of those orgs that anything else writes here is deleted by its next pass, so
 an import into one, an org created or signed up under one's name, a start's row or an org
-admin row written for one and another absorb of one refuse, and under the ClickHouse
-authority a person's first account in one (a sign-up, a first single sign-on sign-in, a
-personal namespace), the auth-off default namespace's row and a security canary round
-wait; a token of one issued elsewhere is otherwise not refused
+admin row written for one and another absorb of one refuse, as does an absorb of
+`self_signup_org` while auth is off (every call without a token writes in it), and under
+the ClickHouse authority a person's first account in one (a sign-up, a first single
+sign-on sign-in, a personal namespace) and a security canary round wait
+(`org_admins.absorb_brings`); a token of one issued elsewhere is otherwise not refused
 (docs/architecture/deployment-moves.md). The absorb's own checks and the server's read
 the claims with the one statement below."""
 

@@ -2537,6 +2537,49 @@ def test_a_resumed_pass_checks_this_postgres_for_the_orgs_new_to_the_absorb(
     assert checks == [(["acme", "sandbox"], ["sandbox"]), (["acme"], ["acme"])]
 
 
+@pytest.mark.parametrize("postgres", [False, True])
+def test_every_pass_refuses_the_org_calls_without_a_token_write_in_while_auth_is_off(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Fails when a pass takes `self_signup_org` while auth is off here: every call without
+    a token writes in that org, and each pass deletes its orgs' rows here as its own copies.
+    A first pass and a resumed one refuse it before reading this deployment, under either
+    authority; with auth on, or for another org, the pass goes on."""
+
+    class Side:
+        def check(self, orgs: list[str], fresh: list[str]) -> tuple[int, dict[str, str]]:
+            return 0, {}
+
+        def serving(self) -> list[str]:
+            return []
+
+        def plan(self, orgs: list[str], live: bool, copied: bool) -> dict[str, int]:
+            return {}
+
+    auth = {"on": False}
+    monkeypatch.setattr(settings, "self_signup_org", "acme")
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: auth["on"])
+    asked = _resumed_preflight(monkeypatch, set(), {})
+    request = ia.Request(clickhouse="http://source:8123", live=True)
+    recorded = {cc.ORGS_RECORD: cc.Done(json.dumps(["acme"]), 1, 0)}
+
+    def preflight(orgs: list[str], done: dict[Any, Any]) -> dict[str, int]:
+        checked = _checked(Side() if postgres else None)
+        return ia._preflight(request, checked, orgs, done, False, lambda line: None, own="")
+
+    for done in ({}, recorded):
+        with pytest.raises(ia.AbsorbRefused) as refused:
+            preflight(["acme", "sandbox"], done)
+        assert str(refused.value).startswith(
+            "with auth off here, every call without a token writes in org 'acme' "
+            "(self_signup_org), and an absorb lands orgs that are new here"
+        )
+    assert asked == []
+    assert preflight(["sandbox"], {}) == {} and asked == [["sandbox"]]
+    auth["on"] = True
+    assert preflight(["acme"], recorded) == {}
+
+
 def test_a_pass_refuses_while_a_process_of_the_source_beats_in_its_postgres(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

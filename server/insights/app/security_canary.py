@@ -34,7 +34,7 @@ from server.auth.grant_claims import account_change
 from server.auth.jwt import mint_token, new_jti
 from server.auth.self_signup import provision_account
 from server.clients._http import own_address_client
-from server.core import absorbs_here, hosts, leases, naming, org_admins, org_registry
+from server.core import hosts, leases, naming, org_admins, org_registry
 from server.core.background import TaskSet
 from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.datetimes import as_aware_utc, utc_now
@@ -622,9 +622,7 @@ async def _precheck(org: str, a: str, b: str) -> str:
         return canary.BASE_URL_UNSET
     if not settings.auth_actually_required():
         return canary.AUTH_OFF
-    # With no router under the ClickHouse authority, each pass of an absorb begun here
-    # deletes the org's rows as its own copies (`absorbs_here`), the canary's among them.
-    if org_admins.local() and await absorbs_here.unlanded(get_client(), [org]):
+    if await org_admins.absorb_brings(org):
         return canary.ABSORB_UNLANDED
     return await ensure(org, a, b)
 
@@ -691,10 +689,13 @@ async def _finish(
     org: str, round_id: str, started_at: datetime, ran: list[str], results: dict[str, Verdict]
 ) -> None:
     rows = canary.round_rows(org, round_id, started_at, utc_now(), results, ran)
-    try:
-        await store.insert_round(rows)
-    except Exception as e:  # noqa: BLE001 — the round's verdicts still reach the metrics
-        log.warning("security canary round %s: its rows were not stored: %s", round_id, e)
+    # An absorb's next pass would delete the rows (`_precheck`): the log line tells it.
+    stored = ("not_run", canary.ABSORB_UNLANDED) not in results.values()
+    if stored:
+        try:
+            await store.insert_round(rows)
+        except Exception as e:  # noqa: BLE001 — the round's verdicts still reach the metrics
+            log.warning("security canary round %s: its rows were not stored: %s", round_id, e)
     for row in rows:
         metrics.record_security_canary_check(row["check"], row["result"])
     out = canary.outcome(rows)
@@ -706,13 +707,15 @@ async def _finish(
         [f"{check} ({why})" for check, why in out.not_run],
         extra={"round_id": round_id, "passed": len(out.passed), "failed": list(out.failed)},
     )
-    with own_write_reads():  # read straight after this process wrote the round
-        await refresh()
+    if stored:
+        with own_write_reads():  # read straight after this process wrote the round
+            await refresh()
 
 
 async def run_round(org: str, round_id: str) -> dict[str, Verdict]:
-    """One round of the planned checks in `org`, its rows stored whatever happens to it: a
-    check it did not finish by its deadline is not_run (`timeout`)."""
+    """One round of the planned checks in `org`, its rows stored whatever happens to it,
+    but in an org an absorb brings (`_precheck`): a check it did not finish by its deadline
+    is not_run (`timeout`)."""
     set_query_tag("security_canary.round")
     started_at = utc_now()
     ran = planned()

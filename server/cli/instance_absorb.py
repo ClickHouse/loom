@@ -1370,6 +1370,7 @@ def _preflight(
     # which joins the record unchecked otherwise, and whose rows here each pass's copy
     # would then delete as its own.
     here = [request.as_org] if request.as_org else orgs
+    _refuse_auth_off_org(here)
     fresh = sorted(set(here) - set(cc.recorded_orgs(done))) if resuming else here
     if copied and fresh:
         # Before the checks of those orgs, whose advice is an abandon, which refuses now.
@@ -1411,6 +1412,22 @@ def _preflight(
     sli = checked.telemetry.there
     _plan(src, source, orgs, request, resuming, say, sli=sli, postgres=side is not None)
     return side.plan(orgs, request.live, copied) if side is not None else {}
+
+
+def _refuse_auth_off_org(orgs: Sequence[str]) -> None:
+    """Refuse, on every pass, the org that every call without a token writes in while auth
+    is off here (`self_signup_org`): that org is never new here, and each pass deletes the
+    rows of its orgs here as its own copies."""
+    from server.settings import settings
+
+    org = settings.self_signup_org
+    if org in orgs and not settings.auth_actually_required():
+        raise AbsorbRefused(
+            f"with auth off here, every call without a token writes in {_orgs_named([org])} "
+            "(self_signup_org), and an absorb lands orgs that are new here: turn auth on here "
+            "and keep it on until the absorb lands, or on ClickHouse alone land the org under "
+            "another name with --as-org"
+        )
 
 
 def _wait_for_erasures(

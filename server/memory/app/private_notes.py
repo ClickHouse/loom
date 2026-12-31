@@ -38,7 +38,7 @@ from server.auth.personal_namespace import (
     personal_candidates,
 )
 from server.auth.sharing import PERSONAL_ALIAS
-from server.core import absorbs_here, label_scope, org_admins, request_work
+from server.core import label_scope, org_admins, request_work
 from server.core.ch import NoRoom, get_client, pool_has_room, stops_when_cut
 from server.core.datetimes import iso_utc_ms
 from server.core.errors import (
@@ -449,7 +449,7 @@ async def why_not(auth: AuthInfo | None, org: str, *, provision: bool = False) -
         if provision:
             return "no_home", ""
         # The first note's home waits for an absorb that brings the org (`_home_or_new`).
-        if org_admins.local() and await absorbs_here.unlanded(get_client(), [org]):
+        if await org_admins.absorb_brings(org):
             return "absorb", ""
         return ("" if _reaches_new_home(auth, Role.WRITER, org, person) else "no_reach_yet"), ""
     return ("" if await allowed(auth, Role.WRITER, org, home) else "no_reach"), home

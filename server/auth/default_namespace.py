@@ -26,7 +26,7 @@ import asyncio
 import logging
 from typing import Any
 
-from server.core import absorbs_here, org_admins, pg, pg_registry
+from server.core import pg, pg_registry
 
 log = logging.getLogger(__name__)
 
@@ -156,17 +156,6 @@ async def ensure_default_namespace_cached() -> None:
             # active=false row): (re)provision. The insert is a new RMT
             # version, so reactivation is the same write as creation.
             if existing is None or not existing.get("active"):
-                # With no router under the ClickHouse authority, each pass of an absorb
-                # begun here deletes the org's rows as its own copies (`absorbs_here`).
-                # Nothing is cached: the next boot or page load writes the row once it lands.
-                if org_admins.local() and await absorbs_here.unlanded(ch, [org]):
-                    log.info(
-                        "the auth-disabled namespace %s/%s waits for the absorb that brings "
-                        "its org",
-                        org,
-                        namespace,
-                    )
-                    return
                 await provision_account(
                     org=org,
                     namespace=namespace,

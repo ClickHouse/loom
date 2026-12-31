@@ -208,7 +208,7 @@ def test_whoami_tells_a_person_with_no_home_of_the_absorb_their_first_note_waits
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: True)
     monkeypatch.setattr(private_notes, "ready", yes)
     monkeypatch.setattr(private_notes, "home_of", home_of)
-    monkeypatch.setattr(private_notes, "get_client", lambda: claims)
+    monkeypatch.setattr(org_admins, "get_client", lambda: claims)
     monkeypatch.setattr(org_admins, "local", lambda: local)
     ann = AuthInfo(
         subject=ANN, org=ORG, namespaces=["*"], roles=[Role.WRITER], is_service_account=False

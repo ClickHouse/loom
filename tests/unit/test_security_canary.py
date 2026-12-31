@@ -749,7 +749,7 @@ def round_env(monkeypatch) -> dict[str, Any]:
         return env["fleet"]
 
     monkeypatch.setattr(app, "ensure", ensure)
-    monkeypatch.setattr(app, "get_client", _Claims)
+    monkeypatch.setattr(app.org_admins, "get_client", _Claims)
     monkeypatch.setattr(app.machines, "fleet_at", fleet_at)
     monkeypatch.setattr(app.machines, "get", get)
     monkeypatch.setattr(app.machines, "live_roles", live_roles)
@@ -1010,18 +1010,18 @@ async def test_auth_off_or_no_address_sends_nothing(round_env, monkeypatch) -> N
 
 
 async def test_a_round_waits_while_an_absorb_brings_the_canary_org(round_env, monkeypatch) -> None:
-    """Fails when a round makes the canary's namespaces and principal in an org an absorb
-    begun here brings: each of the absorb's passes deletes the org's rows here as its own
-    copies. No round reads the claim under the Postgres authority or on a cell, where no
-    pass deletes rows."""
+    """Fails when a round writes a row in an org an absorb begun here brings, its own
+    results or the canary's namespaces and principal: each of the absorb's passes deletes
+    the org's rows here as its own copies. Its checks still count as not run. No round
+    reads the claim under the Postgres authority or on a cell, where no pass deletes rows."""
     from server.core import org_admins
 
     round_env["absorbs"] = [{"move_id": "absorb:d2:x", "orgs": f'["{ORG}"]', "source": ""}]
-    await app.run_round(ORG, ROUND)
-    assert set(_results(round_env).values()) == {("not_run", "absorb_unlanded")}
-    assert round_env["ensured"] == [] and "server" not in round_env
+    got = await app.run_round(ORG, ROUND)
+    assert set(got.values()) == {("not_run", "absorb_unlanded")}
+    assert round_env["rows"] == [] and round_env["ensured"] == [] and "server" not in round_env
+    assert round_env["counted"] == [(check, "not_run") for check in got]
     assert round_env["claim_reads"] == 1
-    round_env["rows"].clear()
     monkeypatch.setattr(org_admins, "local", lambda: False)
     await app.run_round(ORG, ROUND)
     assert round_env["claim_reads"] == 1 and round_env["ensured"] == [(A, B)]

@@ -5,10 +5,9 @@ a redeem spends its claim once under the org's lease and makes the owner's accou
 again, a sign-up refuses a name already in use (a table the first attach scans holds it),
 removing an org admin ends only that org's org_admin tokens of the subject, an absorb
 counts an org that holds only the row a start gave it as new here, deleting that row once it
-claims the org, while the auth-off bootstrap and whoami's private notes wait for it, a
-create that names an owner address keeps it and mails a claim bound to it, under a test
-mailer, and an org in use with no row has no owner address while a name in no use answers
-404. Needs LOOM_CH_HOST."""
+claims the org, while whoami's private notes wait for it, a create that names an owner
+address keeps it and mails a claim bound to it, under a test mailer, and an org in use with
+no row has no owner address while a name in no use answers 404. Needs LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -496,25 +495,21 @@ async def test_once_an_absorb_claims_an_org_holding_its_start_row_nothing_here_c
     assert (got.origin, got.version, got.owner_claim_version) == ("config", 1, 0)
 
 
-async def test_the_auth_off_bootstrap_and_whoami_wait_for_the_absorb_that_claims_their_org(
-    ch: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+async def test_whoami_waits_for_the_absorb_that_claims_its_org(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the auth-off bootstrap writes the default namespace's row of an org an
-    absorb begun here claims, which the absorb's next pass deletes as its own copy and the
-    cached bootstrap never writes again, or when whoami tells a person with no own namespace
-    there that a private note can be kept while the save that makes it answers 503. Once the
-    absorb lets the org go, the bootstrap writes the row."""
-    from server.auth import default_namespace
+    """Fails when whoami tells a person with no own namespace in an org an absorb begun here
+    claims that a private note can be kept, while the save that makes the namespace answers
+    503. Once the absorb lets the org go, the note can be kept."""
     from server.cli import consolidate_ch as cc
     from server.memory.app import private_notes
 
     async def ready() -> bool:
         return True  # no server heartbeats here
 
-    org = unique_org("bootstrap")
+    org = unique_org("whoami")
     key = f"absorb:d2:{org}"
-    monkeypatch.setattr(settings, "self_signup_org", org)
-    monkeypatch.setattr(default_namespace, "_bootstrapped", False)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: True)
     monkeypatch.setattr(private_notes, "ready", ready)
     ann = AuthInfo(
         subject="ann@example.test",
@@ -523,18 +518,8 @@ async def test_the_auth_off_bootstrap_and_whoami_wait_for_the_absorb_that_claims
         roles=[Role.WRITER],
         is_service_account=False,
     )
-
-    async def row() -> Any:
-        return await ch.query_one(
-            "SELECT active FROM loom.namespaces FINAL "
-            "WHERE org = {org:String} AND namespace = {ns:String}",
-            params={"org": org, "ns": settings.default_namespace},
-        )
-
     cc.claim_orgs(ch_client, "loom", key, [org])
     try:
-        await default_namespace.ensure_default_namespace_cached()
-        assert await row() is None and not default_namespace._bootstrapped
         assert await private_notes.availability(ann, org) == {
             "available": False,
             "why": "absorb",
@@ -542,8 +527,6 @@ async def test_the_auth_off_bootstrap_and_whoami_wait_for_the_absorb_that_claims
         }
     finally:
         cc.forget_claim(ch_client, "loom", key)
-    await default_namespace.ensure_default_namespace_cached()
-    assert (await row())["active"] and default_namespace._bootstrapped
     assert (await private_notes.availability(ann, org))["available"]
 
 
