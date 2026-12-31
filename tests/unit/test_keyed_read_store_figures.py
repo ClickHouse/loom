@@ -5,17 +5,23 @@ key that the caller is not served: another label set's version of the key in the
 shadow. Those figures reach the caller in the `ch` and `pg` parts of `Server-Timing` and
 the request's ledger row. So a request whose label scope can leave such a row out holds
 its store figures back (`request_work.withhold_store_parts`), decided by the scope and
-never by what the read found. A read of a key's or an id's heads whatever its caller reads
-(a write's head read, its own-writer read, the pair read under both names, a Postgres
-record write's head) holds them back in an org that may hold a labelled row, and an id's
-org-wide holder lookup and the reach checks of the holders it finds run apart from the
-request: uncounted, on copies of its memos, noting nothing on it.
+never by what the read found. A read under the plain filter or a shadow's own name holds
+them back in an org that may hold a labelled row: a table sorts by namespace name, so once
+the parts merge, a granule at the edge of a namespace's rows can hold rows of a derived
+shadow sorted beside it, which a read at any key there reads too. A read of a key's or an
+id's heads whatever its caller reads (a write's head read, its own-writer read, the pair
+read under both names, a Postgres record write's head) holds them back in an org that may
+hold a labelled row, and an id's org-wide holder lookup and the reach checks of the
+holders it finds run apart from the request: uncounted, on copies of its memos, noting
+nothing on it.
 
 A defect these fail on: a read at keys or ids under a scope that reads a label set of the
-shadow, that leaves rows of the namespace out by their removals, or that names a shadow,
-whose request keeps its store figures, under either memory authority; a write's head read
-or own-writer read that keeps them in an org that may hold a labelled row, or holds them
-back in one that holds none; a read under the plain filter that holds them back; a choice
+shadow or that leaves rows of the namespace out by their removals, or, in an org that may
+hold a labelled row, under the plain filter or a scope that names a shadow, whose request
+keeps its store figures, under either memory authority; a write's head read or own-writer
+read that keeps them in an org that may hold a labelled row; a read under the plain filter
+or a shadow's name, a write's head read or an own-writer read that holds them back in an
+org that holds none; a choice
 that follows whether the read found a row; a `memory.get_by_id`, `memory.update_by_id`,
 `memory.dedup_resolve` or Postgres `memory.record.write` whose figures tell a row its
 caller is not served from no row; a check of a namespace an in-process caller named that
@@ -205,36 +211,74 @@ async def test_a_read_at_keys_under_a_scope_that_leaves_rows_out_holds_its_figur
 
 @pytest.mark.usefixtures("clickhouse_authority")
 @pytest.mark.parametrize("name", sorted(READS))
-async def test_a_read_at_keys_under_the_plain_filter_keeps_its_figures(
-    name: str, scope_of: Callable[[LabelScope], None]
+@pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
+async def test_a_read_at_keys_under_the_plain_filter_holds_them_where_labels_may_be(
+    name: str,
+    possible: bool,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
 ) -> None:
+    """The plain filter names no shadow, but once the parts merge a granule at the edge of
+    the namespace's rows can hold rows of a derived shadow sorted beside it: the org
+    decides."""
     scope_of(PLAIN)
-    assert not await _withheld(READS[name])
+    asked = org_labels(possible)
+    assert await _withheld(READS[name]) is possible
+    assert set(asked) == {ORG}
 
 
 @pytest.mark.usefixtures("clickhouse_authority")
 @pytest.mark.parametrize(
-    ("scope", "held"),
-    [(LEAVES_REMOVED_OUT, True), (READS_A_SET, False), (PLAIN, False)],
-    ids=["leaves removed rows out", "reads a set", "plain"],
+    ("scope", "possible", "held"),
+    [
+        (LEAVES_REMOVED_OUT, False, True),
+        (READS_A_SET, True, True),
+        (READS_A_SET, False, False),
+        (PLAIN, True, True),
+        (PLAIN, False, False),
+    ],
+    ids=[
+        "leaves removed rows out",
+        "reads a set, org may hold labels",
+        "reads a set, org holds none",
+        "plain, org may hold labels",
+        "plain, org holds none",
+    ],
 )
-async def test_a_read_of_a_namespaces_own_heads_holds_its_figures_back_where_it_can_leave_one(
-    scope: LabelScope, held: bool, scope_of: Callable[[LabelScope], None]
+async def test_a_read_of_a_namespaces_own_heads_holds_its_figures_back_by_its_scope(
+    scope: LabelScope,
+    possible: bool,
+    held: bool,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
 ) -> None:
-    """`own_heads_by_ids` reads no shadow row (`label_scope.without_shadows`): a scope that
+    """`own_heads_by_ids` names no shadow (`label_scope.without_shadows`): a scope that
     leaves removed rows of the namespace out holds the figures back, and one whose only
-    rows to leave out are a shadow's reads none of them and keeps them."""
+    rows to leave out are a shadow's holds them where the org may hold a labelled row, as
+    the plain filter does, since a merged granule at the edge of the namespace's rows can
+    hold rows of a shadow sorted beside it."""
     scope_of(scope)
+    org_labels(possible)
     assert await _withheld(lambda ch: memory_repo.own_heads_by_ids(ORG, NS, [MID], ch=ch)) is held
 
 
 @pytest.mark.usefixtures("clickhouse_authority")
-async def test_a_read_under_a_shadows_own_name_holds_its_figures_back() -> None:
-    """A scope of the shadow's own name reads every row there, whatever set it carries."""
+@pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
+async def test_a_read_under_a_shadows_own_name_holds_its_figures_back_where_labels_may_be(
+    possible: bool, org_labels: Callable[[bool], list[str]]
+) -> None:
+    """A scope of the shadow's own name reads every row there, whatever set it carries, in
+    an org that may hold one; in an org with no label set and no removal entry the shadow
+    holds no row."""
+    asked = org_labels(possible)
     in_shadow = memory_repo.Identity(org=ORG, namespace=SHADOW, agent="a")
-    assert await _withheld(
-        lambda ch: memory_repo.get_by_key(in_shadow, "k", scope=WHOLE_NAMESPACE, ch=ch)
+    assert (
+        await _withheld(
+            lambda ch: memory_repo.get_by_key(in_shadow, "k", scope=WHOLE_NAMESPACE, ch=ch)
+        )
+        is possible
     )
+    assert set(asked) == {ORG}
 
 
 @pytest.mark.usefixtures("clickhouse_authority")
@@ -272,9 +316,22 @@ async def test_the_scope_decides_never_the_row_found(
     assert await _withheld(READS["get_by_key"], ch)
 
 
-@pytest.mark.parametrize("scope", [READS_A_SET, PLAIN], ids=["reads a set", "plain"])
+@pytest.mark.parametrize(
+    ("scope", "possible"),
+    [(READS_A_SET, True), (READS_A_SET, False), (PLAIN, True), (PLAIN, False)],
+    ids=[
+        "reads a set, org may hold labels",
+        "reads a set, org holds none",
+        "plain, org may hold labels",
+        "plain, org holds none",
+    ],
+)
 async def test_the_postgres_authority_holds_them_back_as_clickhouse_does(
-    scope: LabelScope, scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
+    scope: LabelScope,
+    possible: bool,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def none(*_: Any, **__: Any) -> Any:
         return None
@@ -288,8 +345,9 @@ async def test_the_postgres_authority_holds_them_back_as_clickhouse_does(
     monkeypatch.setattr(pg_memory, "heads_for_identity", nothing)
     monkeypatch.setattr(pg_memory, "live_versions_by_ids", nothing)
     scope_of(scope)
+    org_labels(possible)
     for name in ("get_by_key", "get_by_id", "get_many_by_keys", "versions_by_ids"):
-        assert await _withheld(READS[name]) is (scope is READS_A_SET), name
+        assert await _withheld(READS[name]) is (scope is READS_A_SET or possible), name
 
 
 # The reads of a key's or an id's heads whatever the caller reads: a write's head read and
@@ -540,8 +598,9 @@ async def test_a_read_by_id_tells_no_kept_version_or_unreachable_copy_on_clickho
 ) -> None:
     """The lookup of the id's holders reads every namespace's heads of it: a kept version
     in the shadow adds a row and a second statement that reads the shadow's id under its
-    target, and a restored copy a row. A caller under the plain filter keeps its figures,
-    the same with and without either."""
+    target, and a restored copy a row. The caller keeps its figures, the same with and
+    without either: the fixture stubs the row's own read (`memory_repo.get_by_id`), and
+    the lookup runs as private work, which holds nothing back."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
     got = {}
     for case, heads in HOLDERS.items():
@@ -878,7 +937,8 @@ def _items(*names: str) -> tuple[ItemRef, ...]:
 # the other namespace's each hold one naming GATE that carries two items, the other's
 # naming PLATFORM too, and beside it the other shadow holds one naming CUT. The caller's
 # item check admits the other namespace's items alone, each by a platform grant on their
-# collection: NS's scope reads the plain filter, and its answer keeps its figures.
+# collection: NS's scope reads the plain filter, and where the org check answers no its
+# answer keeps its figures.
 _LABEL_SETS: dict[str, list[tuple[int, tuple[str, ...], int]]] = {
     SHADOW: [(11, (GATE,), 111)],
     shadow_of(OTHER): [(21, (GATE, PLATFORM), 121), (22, (CUT,), 0)],
@@ -1040,7 +1100,9 @@ async def _labelled_get_by_id(
 
 
 async def test_a_read_by_id_beside_a_copy_in_a_shadow_reads_what_it_reads_alone(
-    labelled: list[tuple[str, Any, bool]], monkeypatch: pytest.MonkeyPatch
+    labelled: list[tuple[str, Any, bool]],
+    org_labels: Callable[[bool], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """MID's row in NS, alone and beside a copy in the other namespace's shadow, which the
     caller does not reach. Beside it, the holder lookup builds the other namespace's
@@ -1051,8 +1113,10 @@ async def test_a_read_by_id_beside_a_copy_in_a_shadow_reads_what_it_reads_alone(
     within the whole item-row bound, the size of one set, and reads the requests as a read
     alone does: the same statements counted, rows and bytes, the same answer and served
     namespaces. Nothing the lookup's scopes note stays on the request either: no platform
-    grant, no handler check of the items' collection and no audience cut."""
+    grant, no handler check of the items' collection and no audience cut. The org check
+    answers no, so the read of NS's row keeps its figures: a hold would be the lookup's."""
     monkeypatch.setattr(label_scope, "LABEL_ITEM_ROWS_LOADED_MAX", 2)
+    org_labels(False)
     got = {}
     counted = {}
     for case, heads in {
@@ -1422,16 +1486,30 @@ async def test_a_read_of_the_past_finds_an_ids_holders_uncounted(
 
 
 @pytest.mark.usefixtures("clickhouse_authority")
-@pytest.mark.parametrize("scope", [READS_A_SET, PLAIN], ids=["reads a set", "plain"])
+@pytest.mark.parametrize(
+    ("scope", "possible"),
+    [(READS_A_SET, True), (PLAIN, True), (PLAIN, False)],
+    ids=["reads a set", "plain, org may hold labels", "plain, org holds none"],
+)
 async def test_dedup_resolves_pair_read_tells_no_hidden_head(
-    scope: LabelScope, scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
+    scope: LabelScope,
+    possible: bool,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """memory.dedup_resolve reads the two ids under the namespace and the shadow's names
     its scope reads, and judges each head after: a head of a set the caller does not read
     that holds an id grows what that statement reads. Under a scope that reads a set the
-    answer holds the store figures back; under the plain filter the statement reads the
-    namespace alone and the answer keeps them."""
+    answer holds the store figures back. Under the plain filter it holds them back in an
+    org that may hold a labelled row, where a merged granule at the edge of the namespace's
+    rows can hold a shadow's rows, and keeps them in an org that holds none, where no shadow
+    row is."""
     scope_of(scope)
+    org_labels(possible)
+    worlds = {"alone": [(NS, 0)]}
+    if possible:
+        worlds["beside a hidden head"] = [(NS, 0), (SHADOW, 2)]
     asked = MemoryDedupResolveInput(
         org=ORG,
         namespace=NS,
@@ -1441,7 +1519,7 @@ async def test_dedup_resolves_pair_read_tells_no_hidden_head(
         confirm_canonical_key="k",
     )
     timing = {}
-    for case, heads in {"alone": [(NS, 0)], "beside a hidden head": [(NS, 0), (SHADOW, 2)]}.items():
+    for case, heads in worlds.items():
         ch = _HeadsCH(heads)
         monkeypatch.setattr("server.memory.store.reads._default_client", lambda ch=ch: ch)
         with _request():
@@ -1450,8 +1528,8 @@ async def test_dedup_resolves_pair_read_tells_no_hidden_head(
                 await dedup._checked_pair(asked, label)
             assert refused.value.status_code == 404
             timing[case] = server_timing_header(1, narrowed=False)
-    assert timing["alone"] == timing["beside a hidden head"]
-    assert ("ch;" in timing["alone"]) is (scope is PLAIN)
+    assert len(set(timing.values())) == 1, timing
+    assert ("ch;" in timing["alone"]) is not possible
 
 
 def _record_write(monkeypatch: pytest.MonkeyPatch, head: dict[str, bool]) -> None:
