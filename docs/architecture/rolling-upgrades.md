@@ -33118,6 +33118,59 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_record_conflicts_label_scope.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1259. **The worklist holds the request's store figures back before its citing read, its
+      ranking and its served sum** (no migration, no setting, no stored form, no wire field;
+      `worklist.waiting`, `worklist.ranked`, `served.read_sum`,
+      `request_work.scope_and_withhold`, `request_work.withhold_store_parts_under`). Each
+      reads by name and applies the label condition after the read; under the plain filter
+      each reads the namespace's name alone, and a merged granule there can hold its
+      shadow's first rows. N holds back the statement count, rows and bytes read of a
+      `namespace.worklist` request that reads any of them, under a scope whose condition
+      reads a label column, and, in an org that may hold a labelled row, under any other
+      scope, a `count_only` call's included. The hold comes before the first of them, so a
+      call cancelled during the citing read or failing after it holds back what the citing
+      read counted. Its `Server-Timing` carries no `ch` or `pg` part and its ledger row no
+      `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts
+      them where no other read of the call holds them back, so while both builds serve, the
+      figures N-1 reports for such a call still grow with a row of the namespace or its
+      shadow that the caller is not served. Holding the figures back changes no response
+      body and no memory row. A rollback needs no step.
+      `tests/unit/test_unkeyed_scan_store_figures.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1260. **A check that could not verify inside a mirror read's private work marks the
+      answer the server's** (no migration, no setting, no stored form, no wire field;
+      `fail_closed.keeping_unverified`, `request_work.mark_answered_unverified`,
+      `source_access.prepare`, `ReadPlan.check`, `ReadPlan.admits`,
+      `source_access.current_access_admits`, `links_read.superseded`). On N, a check that
+      keeps its mark carries it to the request whatever private work surrounds it, and
+      source access's plan preparation, checks, counts and fresh list check and a search's
+      `current` prior keep theirs: a bot's mapped user whose person lookup failed, a
+      connected source whose index could not be verified for the caller, a gate check that
+      could not verify, and a failed read of a search's replacers. So a listing, a dry
+      run's sample of a mirrored source, a search and its render under a plan that binds a
+      mirror, a memory read under a label scope whose rows carry items, and a
+      `context.pack` count such a request as the server's failure in its ledger row's
+      `status_class` (the deployment's event views). A plan that serves a mirrored copy
+      marks the request as a mirror's, and the SLOs leave marked requests out. Two plans
+      do not mark it: one prepared only to count the copies a per-item scope that serves
+      no item leaves out, as `context.pack`'s under its default scope, and one that only
+      checks the items of a request's own rows (`PerItemScope.checks_rows`), as a memory
+      read's label scope does for a request that serves only its own per-item rows. Where
+      nothing else marks such a request, its failure counts in the SLOs too. A
+      `context.pack` whose plan does not mark it runs its sections outside private work,
+      where the mentor section's label scope (`mentor._label_scope`) reads the kept mark
+      and answers none: the mentor's read counts no labelled row and keeps its profile
+      briefly, so the pack's `mentor` section can differ from N-1's. N's fresh re-read of
+      a copy for a bot looks up every user the bot's mapping names, where N-1 looks up
+      only those the copy's list names; both admit the same copies. N-1 drops the mark
+      inside that private work and counts the request as answered. Both builds write the
+      same data rows, and only the ledger row's `status_class` and that `mentor` section
+      differ by the replica while both serve. A rollback needs no step.
+      `tests/unit/test_fail_closed_private_work.py`, `tests/unit/test_readplan_mapped.py`
+      and `tests/unit/test_links_read_replaces.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 1259. **The link read of the hits a search annotates, a session start lists and
       `memory.ask` grounds holds the request's store figures back where a link it reads may
       be one the answer leaves out** (no migration, no setting, no stored form, no wire
