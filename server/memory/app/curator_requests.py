@@ -15,8 +15,9 @@ shared scope that is not marked `high`, whose text is not empty and does not rea
 sensitive, and that has no stored opinion on its content at the guide's revision is
 asked about. An id of another namespace, a missing one and a malformed one read the
 same, with no key. Under the Postgres memory authority the reads start once ClickHouse
-holds every revision the namespace committed (`pg_validation.published_reads`); past
-that wait, or with Postgres down, the call answers that 503.
+holds every revision the namespace committed that the caller's label scope admits
+(`pg_validation.published_reads`); past that wait, or with Postgres down, the call answers
+that 503.
 
 The request row holds ids, keyed hash prefixes and counts. The requester is named in
 the audit row alone, which holds counts and the request's id (docs/architecture/curator.md).
@@ -92,7 +93,8 @@ async def handle_curator_opinions_request(
     input: CuratorOpinionsRequestInput,
 ) -> CuratorOpinionsRequestOutput:
     # As `curator.status`: under the Postgres memory authority the reads start once
-    # ClickHouse holds every revision the namespace committed, or the call answers 503.
+    # ClickHouse holds every revision the namespace committed that the caller's label
+    # scope admits, or the call answers 503.
     scope = await pg_validation.caller_scope(input.org, [input.namespace])
     async with pg_validation.published_reads(input.org, [input.namespace], scope=scope):
         return await _request(input)

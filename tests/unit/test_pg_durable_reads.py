@@ -203,7 +203,8 @@ _CALLERS = {
     "stores nothing",
     "server/memory/app/search/pg_validation.py": "filters what a search serves; "
     "`admit_review_rows` only holds a read until ClickHouse has the namespaces' memory rows, "
-    "and refuses it while a delivery is parked; sends nothing",
+    "and refuses it while a delivery is parked; `unsettled` only withholds a duplicate "
+    "group's bulk review while ClickHouse trails the heads; sends nothing",
     "server/memory/app/sensitivity_sweep.py": "closes facts only of a version ClickHouse holds",
     "server/memory/app/served_duplicates.py": "hides the duplicates a search pooled; sends nothing",
     "server/memory/app/snapshot_rows.py": "a snapshot to the caller; a restore commits",

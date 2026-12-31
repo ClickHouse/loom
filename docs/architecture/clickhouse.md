@@ -4851,13 +4851,15 @@ address, the replaces edges and their declaring namespaces read inside a request
 reads below that take in other principals' rows, and the lookup of the namespaces that hold
 an id an op is addressed by, with each holder's reach check:
 `reads.live_heads` with no namespace, `id_namespace._holders_verdicts`, and
-`past_time.namespaces_of_id` for a read at a past time; `ch.uncounted_in_request`; for a
+`past_time.namespaces_of_id` for a read at a past time; `ch.uncounted_in_request`, and
+for a document write's effects on other documents, and its wave that holds a derived
+shadow's document, `context.uncounted_apart` in `document_effects`; for a
 links read's pages and the reads that find its starting items, `knowledge.links.read`,
 `knowledge.links.expand`, `knowledge.links.filter`, `knowledge.links.derived` or
 `code.bisect.causes`, and the op itself for a tracker's edges, the decision chain, the
 code plane's closing read, the pages built from a document that `knowledge.inspect` lists
 and the documents that rest on a decision, `knowledge.links.audit` for an extractor audit's walk, its read
-and check of a sample to label and its label counts, and `knowledge.source.update` for a
+and check of a sample to label and the reads and checks of its counts, and `knowledge.source.update` for a
 source profile preview's sample and its checks, of which the tags reads of a native
 withhold send `copy_withheld_tags`), it sends no `query_id` of Loom's (ClickHouse assigns
 one), and it records no span. A refusal's write of its pattern's hit

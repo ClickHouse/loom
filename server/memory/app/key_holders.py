@@ -49,8 +49,8 @@ async def keys_held(org: str, namespace: str, memory_keys: Sequence[str]) -> set
     """The keys among `memory_keys` at which the namespace holds a row that is not
     deleted, under any agent, user or session, and that the request's label condition
     admits. Under the Postgres authority the read starts once ClickHouse holds every
-    revision the namespace committed, or fails (`published_reads`). No key, no
-    statement."""
+    revision the namespace committed that the caller's label scope admits, or fails
+    (`published_reads`). No key, no statement."""
     keys = sorted({k for k in memory_keys if k})
     if not keys:
         return set()
@@ -122,20 +122,19 @@ async def keys_read(
     served, since nothing tells whether the row retention or an erasure removed was
     labelled, nor is any key once a read fails. Under the Postgres authority the reads
     start once ClickHouse holds every revision committed in the namespace and its shadow
-    that the label scope admits, or fail (`published_reads` with that `scope`). A session's
-    digest is proved over the whole namespace
-    (`WHOLE_NAMESPACE`): every op that lists the keys refuses a request bound below it, and
-    run.complete names none. The chunks are read first, then the rest side by side,
-    as private work (`diagnostics.private_work`), with the op in each statement's
-    `log_comment` (`ch.op_named`) and its log records kept: which reads run, and what they
-    read, follow the kinds of key listed and the rows hidden from the request, so none of it
-    reaches the request's `Server-Timing`. The label scope is taken first, where its notes
-    reach the request, and the wait for Postgres runs next, as private work: both run with
-    or without a key, so neither the scope's notes nor a refusal while ClickHouse lags tell
-    a list of keys all hidden from the request from an empty one. No key, no other
-    statement."""
+    that the request's label scope admits, or fail (`published_reads`). A session's digest
+    is proved over the whole namespace (`WHOLE_NAMESPACE`): every op that lists the keys
+    refuses a request bound below it, and run.complete names none. The chunks are read
+    first, then the rest side by side, as private work (`diagnostics.private_work`), with
+    the op in each statement's `log_comment` (`ch.op_named`) and its log records kept: which
+    reads run, and what they read, follow the kinds of key listed and the rows hidden from
+    the request, so none of it reaches the request's `Server-Timing`. The label scope is
+    taken first, where its notes reach the request, and the wait for Postgres runs next, as
+    private work: both run with or without a key, so neither the scope's notes nor a refusal
+    while ClickHouse lags tell a list of keys all hidden from the request from an empty one.
+    No key, no other statement."""
     # The scope is taken here, where its notes reach the request; the reads use it.
-    label = await label_scope.scope(org, [namespace])
+    scope = await label_scope.scope(org, [namespace])
     asked = {k for k in keys if k}
     chunk_at = {k: split_chunk_key(k) for k in asked if k.startswith("chunk:")}
     observed = {
@@ -151,7 +150,7 @@ async def keys_read(
     live = asked.intersection(live_only)
     shadow = naming.shadow_of(namespace)
     with private_work(logs_after=True), op_named():
-        async with pg_validation.published_reads(org, [namespace, shadow], scope=label):
+        async with pg_validation.published_reads(org, [namespace, shadow], scope=scope):
             if not asked:
                 return set()
             found = await memory_repo.read_chunks(org, namespace, pairs)
@@ -195,24 +194,24 @@ async def run_keys_served(
 ) -> tuple[list[str], set[str]]:
     """The distinct keys memory.search returned under `run_id` in `namespace` that `judge`
     serves (default `keys_read`), in key order, at most `cut`, and the keys of `also` it
-    serves, judged with the first page. The trace log is read `TRACE_KEYS_PAGE` keys a
-    page (`run_trace_keys`), each page judged before the next is read, until `cut` keys
-    are served or a page comes back short, so a key left out takes no place in the cut,
-    and no bound but the keys' own decides which served keys are read. A page past the
-    first is read only because keys left out made the cut short, so it and its judgment
-    are private work. So is the first: its statement runs on every call, but the bytes it reads
-    include those of keys hidden from the request. Each runs with the op in its statements'
+    serves, judged with the first page. The trace log is read `TRACE_KEYS_PAGE` keys a page
+    (`run_trace_keys`), each page judged before the next is read, until `cut` keys are
+    served or a page comes back short, so a key left out takes no place in the cut, and no
+    bound but the keys' own decides which served keys are read. A page past the first is
+    read only because keys left out made the cut short, so it and its judgment are private
+    work. So is the first: its statement runs on every call, but the bytes it reads include
+    those of keys hidden from the request. Each runs with the op in its statements'
     `log_comment` and its log records kept (`ch.op_named`, `private_work`'s `logs_after`).
     The label scope is taken first, on the request, then the wait for Postgres
-    (`published_reads` of the namespace and its shadow, under that scope, so it waits for
-    no revision the caller does not read), once for the run, before its first
-    page, which each page's judgment finds taken; each page is judged even when it lists no
-    key. So neither the scope's notes nor a refusal while ClickHouse lags tell a run whose
-    keys are all hidden from one that recalled none, nor a run of one page from one of
-    more. `since`, a time before the run began, lets each read skip the rows
-    logged before it; with none, each page reads every row the namespace's log keeps."""
+    (`published_reads` of the revisions of the namespace and its shadow that the request's
+    label scope admits), once for the run, before its first page, which each page's judgment
+    finds taken; each page is judged even when it lists no key. So neither the scope's notes
+    nor a refusal while ClickHouse lags tell a run whose keys are all hidden from one that
+    recalled none, nor a run of one page from one of more. `since`, a time before the run
+    began, lets each read skip the rows logged before it; with none, each page reads every
+    row the namespace's log keeps."""
     judged_by = judge or partial(keys_read, org, namespace)
-    label = await label_scope.scope(org, [namespace])
+    scope = await label_scope.scope(org, [namespace])
     served: list[str] = []
     pending = {k for k in also if k}
     held: set[str] = set()
@@ -220,9 +219,8 @@ async def run_keys_served(
     with private_work(logs_after=True), op_named():
         # One wait for the whole run, before its first page; each page's judgment finds it
         # taken. Whether it fails follows the lag alone, not how many pages keys left out took.
-        async with pg_validation.published_reads(
-            org, [namespace, naming.shadow_of(namespace)], scope=label
-        ):
+        names = [namespace, naming.shadow_of(namespace)]
+        async with pg_validation.published_reads(org, names, scope=scope):
             while True:
                 page = await memory_repo.run_trace_keys(
                     org, namespace, run_id, after, TRACE_KEYS_PAGE, since=since, ch=ch

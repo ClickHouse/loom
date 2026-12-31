@@ -3110,8 +3110,8 @@ settings:
   # or cursor page can exceed it. 0 = unlimited. [restart]
   # code_search_places_token_budget: 600
 
-  # Maximum lines in the full body of the leading search place. 0 = omit the full body.
-  # [restart]
+  # Maximum lines of extra source in an MCP search place: a full body, or the excerpt
+  # around a statement of a named function. 0 = no extra source. [restart]
   # code_search_places_source_max_lines: 30
 
   # Maximum distinct query words used to select matching lines in search places.
@@ -4799,8 +4799,9 @@ settings:
   # content_rescore_limit: 2000
 
   # Residual standard deviations of the code score's fit to the int8 score that the best
-  # unrescored candidate is given: rescoring stops once that estimate is less than the
-  # 10th rescored score. A calibration of the codes' error against int8. [live]
+  # unrescored candidate is given: rescoring stops once the rounds have sent the
+  # search's fusion depth and that estimate is less than the 10th rescored score. A
+  # calibration of the codes' error against int8. [live]
   # content_rescore_margin: 4.0
 
   # Threads a content search's candidate statement runs on, half a 62-vCPU search

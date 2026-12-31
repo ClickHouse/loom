@@ -261,7 +261,7 @@ class _Restores:
         return sorted(key for key in self.absent if key[1] in at)
 
 
-async def _hold_store_figures(org: str, namespace: str) -> None:
+async def _hold_store_figures(org: str, namespace: str) -> label_scope.LabelScope:
     """Hold the request's store figures back for a read of `namespace` at a past time,
     decided by the request's label scope there and the org before the read's first
     statement, whatever it finds (`request_work.withhold_store_parts_under`). Its
@@ -271,8 +271,9 @@ async def _hold_store_figures(org: str, namespace: str) -> None:
     retirement reads and the start of retained history pass over, and rows of a derived
     shadow sorted beside the namespace in a granule a read takes. The head reads hold the
     figures back by the same rule (`source_claims.served_document`, `served_heads`), but a
-    search whose legs find no hit and a read of a withheld address reach none."""
-    await request_work.withhold_store_parts_under(org, await label_scope.scope(org, [namespace]))
+    search whose legs find no hit and a read of a withheld address reach none. Returns that
+    scope, which the read's wait for publication follows (`published_reads`)."""
+    return await request_work.scope_and_withhold(org, [namespace])
 
 
 async def history_start(org: str, namespace: str) -> datetime | None:
@@ -288,8 +289,9 @@ async def history_start(org: str, namespace: str) -> datetime | None:
 
 async def get_past(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     """`knowledge.get` with `known_as_of` or `revision`. Under the Postgres authority
-    the read starts once ClickHouse holds what the namespace committed, or answers 503
-    PROJECTION_BEHIND; every statement reads with sequential consistency."""
+    the read starts once ClickHouse holds what the namespace committed that the caller's
+    label scope admits, or answers 503 PROJECTION_BEHIND; every statement reads with
+    sequential consistency."""
     if input.known_as_of is not None and input.revision is not None:
         raise AsOfAmbiguousError(
             "known_as_of asks for the document as recorded at a time and revision names "
@@ -302,8 +304,7 @@ async def get_past(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             "document was deleted"
         )
     asked = None if input.known_as_of is None else _Asked.at(input.known_as_of)
-    await _hold_store_figures(input.org, input.namespace)
-    scope = await pg_validation.caller_scope(input.org, [input.namespace])
+    scope = await _hold_store_figures(input.org, input.namespace)
     async with pg_validation.published_reads(input.org, [input.namespace], scope=scope):
         with sequential_reads(), query_tag("knowledge.past_time.get"):
             if asked is not None:
@@ -586,7 +587,8 @@ async def passages_as_served(
     `knowledge.get(revision=...)` returns it.
 
     Under the Postgres authority the read starts once ClickHouse holds what the
-    namespace committed, or answers 503 PROJECTION_BEHIND."""
+    namespace committed that the caller's label scope admits, or answers 503
+    PROJECTION_BEHIND."""
     # served: hidden_text.served
     served = await copy_freshness.served(org, namespace, list(named))
     scope = await pg_validation.caller_scope(org, [namespace])
@@ -690,8 +692,7 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     request = await live.resolve_search(input.model_copy(update={"namespace_scope": "this"}))
     input = request.input
     org, ns = input.org, input.namespace
-    await _hold_store_figures(org, ns)
-    scope = await pg_validation.caller_scope(org, [ns])
+    scope = await _hold_store_figures(org, ns)
     async with pg_validation.published_reads(org, [ns], scope=scope):
         with sequential_reads(), query_tag("knowledge.past_time.search"):
             embedder = get_embedder()

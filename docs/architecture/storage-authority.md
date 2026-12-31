@@ -1219,7 +1219,10 @@ sequenceDiagram
      read, which refuse new shared content from a writer they cover with 403
      `AUTH_INSUFFICIENT`, then the required suite's answer read before the transaction,
      which refuses new served content under a covered key with 409 `CHECKS_REQUIRED` and
-     nothing committed;
+     nothing committed. A commit with `Admission.heads_first`, an exact batch of
+     `namespace.rollback`, rechecks its heads before the admission too, after the
+     deleted-copy check, so a head moved since its read refuses it before the protection,
+     the review rules or the suite judges that head, and before the held answer;
    - one statement (`pg_memory._WRITE`) locks each namespace's generation row where it
      still holds the judged generation and, only when every one does, advances each by the
      number of rows it writes there, upserts the heads, inserts the revisions and their

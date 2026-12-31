@@ -1528,7 +1528,7 @@ The report's `coverage` lists the rules that ran (`rules_run`) and those that co
 (`rules_skipped`, also in `skipped` with the reason). Both name the evidence read
 (`evidence`) and, for `namespace.audit`, its summary reads, which most findings are
 measured against, and under the Postgres authority `projection`, the wait for ClickHouse
-to publish what the namespace committed
+to publish what the namespace committed that the caller's label scope admits
 ([storage authority](../architecture/storage-authority.md)). Under the Postgres
 authority `rules_skipped` also names `samples` when Postgres did not answer which
 sampled keys the authority holds; every sample read from the memory tables is then left
@@ -2586,12 +2586,14 @@ a viewer gets the kind in `not_listed` with `cause: role`.
 
 Each version is one entry: `target_kind` is `extractor`, `target_key` and `ref` are
 `<source>/<id>@<version>`, `agent` is `-` and `revision` is the version. `state` says why
-it waits: `too_few_labels`, `below_floor`, or `undecided` when it has enough labels and
-neither passes nor falls below the floor. `label` names the source, the extractor and the
-correct labels that would promote it, or says that no number would and the rule must
-change. `waiting_since` is when the source's profile was last applied, or when the source
-was added for a profile never applied. The entries are ordered by source and extractor;
-`total` is exact and `capped` is never set.
+it waits, the version's verdict: `below_floor`, or `undecided` when it has too few labels
+or neither passes nor falls below the floor. `label` names the source and the extractor
+and what settles the version, or says that no number of correct labels would at this
+floor. Neither answers a count of the version's labels, which would count samples an admin
+may not read: an admin's own counts are on Review queue → Link audits. `waiting_since` is
+when the source's profile was last applied, or when the source was added for a profile
+never applied. The entries are ordered by source and extractor; `total` is exact and
+`capped` is never set.
 
 A version leaves the kind when its labels pass it (`settle_op: knowledge.links.audit`,
 `settle_role: admin`), labelled on the dashboard's Review queue → Link audits, or when the
@@ -2760,7 +2762,9 @@ The kind is listed to a writer of the namespace (`listing_role: writer`), by the
 corrections, and a writer the ones that writer's own principal opened. A writer whose
 call names no principal, or whose principal is spelled as a pipeline's actor, gets a
 total of 0. A viewer gets the kind in `not_listed` with `cause: role`, and learns neither
-a correction nor a count.
+a correction nor a count. A writer's read counts in no figure of the request, since it
+reads other people's corrections too
+([who reads a correction](../architecture/corrections.md#who-reads-a-correction)).
 
 Each one is an entry: `target_kind` is `correction`, `target_key` and `ref` the
 correction's id, `agent` `-` and `revision` null. `state` is `interrupted` for a
@@ -2984,8 +2988,8 @@ are refused. It changes nothing it reads and gives no recall credit. Like
   between the listing and the citation read have no hash. `complete` is false when
   the listing holds fewer rows than the view, the view's counts could not be read, or,
   under the Postgres authority, ClickHouse could not be shown to hold what the
-  namespace committed: the wait ran out or Postgres did not answer (`skipped` names
-  `projection`).
+  namespace committed that the caller's label scope admits: the wait ran out or
+  Postgres did not answer (`skipped` names `projection`).
 - **`activity`**: the calls the ledger files under the subject per operation in
   `window_seconds` (default 7 days), attempted and succeeded, without worker rows or the
   calls of the dashboard, the assistant and the command line's inspection commands. The ledger files a call under the `agent`,

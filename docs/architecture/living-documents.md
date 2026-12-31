@@ -1713,7 +1713,9 @@ holds nothing.
 
 **Flag precision.** For each repository of the namespace's scope the caller reads,
 `check_rules.precision` folds the closed parts by channel, state, change kind,
-definition kind and closer: a close by a text or anchor change (or a removed section
+definition kind and closer (a `replaced` close under no closer: its closer is the
+replacer's writer, and a close event names no edge by which to tell whether the caller
+reads the replacer): a close by a text or anchor change (or a removed section
 over code that is gone) is a true flag, a confirm or turning automatic anchors off a
 false one, a text change of no visible word `format_only`, a part whose code returned
 `returned`, and the rest `other`, all three beside the ratio. A moved part counts under
@@ -2387,6 +2389,12 @@ observation of a page that is not live is skipped. A part is raised only on a tr
 gone, or a revised source that moved on again; a reindex or a same-revision edit raises
 nothing, and a source back to the text used marks its part `returned`. A source part's
 key is its `edge_id` and its `row_version` the edge's version read under the claim.
+Inside a request the reverse read and the effect waves, with the closes a write's new
+replaces edges add, run uncounted in it (`document_effects._write_effects`,
+[reading a shadow](labels.md#reading-a-shadow)): the pages they read, claim and write
+include those in namespaces and derived shadows the caller may not read, so none of their
+statements, rows or bytes count in its `Server-Timing` or ledger row, and its spans and
+metrics leave them out: the mark counters do not count the parts they raise and close.
 
 **The links leg.** The `code_doc_anchors_reconcile` pass gives a fifth of its budget to
 `link_pass.verify_links`, which pages each org's live edges from the `links` cursor with
@@ -2524,15 +2532,17 @@ replacer whose newest row, a deleted one included, a label hides from the reader
 (`documents.label_hidden`: a derived shadow's row of a set the reader lacks, a row that
 carries a removal it does not hold) is named nowhere `serve` answers: it is left out
 with its edges before anything else is read of it, so it is no document's replacer and
-the `replaced` close its write made stays on the mark naming no replacer, and it runs
-no reach check and is not titled. One the label condition keeps that the reader cannot
-read is served as `readable: false` alone, as an unreadable source is named by its
-state: a document of a namespace the reader holds no grant on, or a copy withheld from
-reads. A document stored in a derived shadow is served `readable: false` too, even to
-a reader who holds its set, which is a known gap: its reach is asked of the shadow's
-name, which the gate refuses every caller, where `item_links_read.visible` asks it
-of the shadow's target. A search's `current` prior ranks a hit by the same replacers
-(`links_read.superseded`). Every reader of the reverse read judges each edge's declaring
+the `replaced` close its write made stays on the mark naming no replacer or writer
+(`marks_read._names_closer`), and it runs no reach check and is not titled. One the
+label condition keeps that the reader cannot read is served as `readable: false`
+alone, as an unreadable source is named by its state: a document of a namespace the
+reader holds no grant on, or a copy withheld from reads; a `replaced` close it made
+names no writer either. A document stored in a derived shadow is served
+`readable: false` too, and a `replaced` close it made names no writer, even to a
+reader who holds its set, which is a known gap that fails closed: its reach is asked
+of the shadow's name, which the gate refuses every caller, where
+`item_links_read.visible` asks it of the shadow's target. A search's `current` prior
+ranks a hit by the same replacers (`links_read.superseded`). Every reader of the reverse read judges each edge's declaring
 document after it, so the reverse read (`links_read._naming`), the replacers' label check,
 reach checks, withheld-copies reads and titles reads, and the search prior's read of
 the live replacers count in no part of the request (`item_links_read.uncounted`). What

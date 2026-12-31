@@ -400,7 +400,7 @@ async def test_a_wait_over_the_revisions_its_caller_reads_reads_and_confirms_tho
         audit = pg_memory.AUDIT_ROW
         assert not await pg_memory.unpublished_any(ORG, ["a"], audit, marked=False, parked=False)
         assert await pg_memory.unpublished_any(ORG, ["a"], audit, marked=True, parked=False)
-        assert await pg_memory.unpublished_any(ORG, None, searched, marked=False, parked=False)
+        assert await pg_memory.unpublished_any(ORG, [shadow], searched, marked=False, parked=False)
         row = pg_memory.MEMORY_ROW
         assert not await pg_memory.unpublished_any(OTHER, ["b"], row, marked=True, parked=False)
         assert await pg_memory.unpublished_any(OTHER, ["b"], row, marked=True, parked=True)
@@ -707,13 +707,13 @@ async def test_a_search_barrier_finds_a_parked_write_through_its_index(
                     ORG, namespaces, searched, marked=False, scope=scope, parked=kind
                 )
                 assert found is not None
-                owes = namespaces is None or "s" in namespaces
+                owes = "s" in namespaces
                 assert found.revisions == ([pg_memory.Unpublished("s", 1, 0)] if owes else [])
                 return found.parked
 
             sent.clear()
             for kind in ("heads", "history"):
-                assert await held(["p"], kind) and await held(None, kind), kind
+                assert await held(["p"], kind), kind
                 assert await held(["w"], kind, holds), kind
                 assert not await held(["q", "r", "s", "w"], kind), kind
             assert await held(["u", "v"], "history") and not await held(["u", "v"], "heads")

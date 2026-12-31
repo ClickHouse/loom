@@ -195,12 +195,17 @@ def test_the_served_keys_are_judged_after_published_reads_of_the_namespace_and_i
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when `keys_read` judges keys before ClickHouse holds what the namespace and
-    its derived shadow committed that the caller's label scope admits, under the Postgres
-    authority, where a key moved behind a label the caller holds is still read as plain;
-    when it waits under no label scope, so a revision the caller does not read can hold it;
-    or when it serves a key once the wait fails. A key no row holds is not served."""
+    its derived shadow committed that the request's label scope admits, under the Postgres
+    authority, where a key is judged by a row that a write the request reads replaced, or
+    serves a key once the wait fails. A write the scope leaves out is not waited for: the
+    key is judged as ClickHouse held it before that write. A key no row holds is not
+    served."""
     trail: list[Any] = []
     behind = False
+    label = LabelScope(targets=(NS,), unheld={NS: ("src#1:everyone",)})
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        return label
 
     @asynccontextmanager
     async def published(org: str, namespaces: Any, *args: Any, **kw: Any) -> AsyncIterator[None]:
@@ -214,13 +219,12 @@ def test_the_served_keys_are_judged_after_published_reads_of_the_namespace_and_i
         trail.append(("read", sorted(keys)))
         return memory_repo.HiddenKeys(set(), {"k"}, {"k": [{"memory_key": "k"}]})
 
+    monkeypatch.setattr(label_scope, "scope", scope)
     monkeypatch.setattr(pg_validation, "published_reads", published)
     monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
     assert asyncio.run(key_holders.keys_read(ORG, NS, ["k", "gone", ""])) == {"k"}
-    (_, *wait), *rest = trail
-    assert wait[:3] == [ORG, [NS, shadow_of(NS)], ()] and rest == [("read", ["gone", "k"]), "left"]
-    # The wait follows the scope the call loaded of the namespace.
-    assert list(wait[3]) == ["scope"] and wait[3]["scope"].targets == (NS,)
+    waited = ("wait", ORG, [NS, shadow_of(NS)], (), {"scope": label})
+    assert trail == [waited, ("read", ["gone", "k"]), "left"]
     behind = True
     with pytest.raises(ProjectionBehindError):
         asyncio.run(key_holders.keys_read(ORG, NS, ["k"]))
