@@ -12,10 +12,10 @@ A defect these fail on: a narrowed request whose ledger row differs between a wo
 another user's row of the namespace and one without, or carries a store figure, whatever
 it reads (a list by recency or by score, its counts and its poll, a key read, a search
 leg, a decision read), its first statement failing or not, pinned to a user or not; a
-scope that does not resolve that keeps its figures; a `loom` prompt or `loom_activate`
-call of a narrowed token whose profile render reads with the figures counted; and a
-request that reads the whole namespace that holds them back in an org with no labelled
-row.
+scope that does not resolve that keeps its figures; a handshake, `loom` prompt or
+`loom_activate` call of a narrowed token whose profile render reads with the figures
+counted; and a request that reads the whole namespace that holds them back in an org with
+no labelled row.
 """
 
 from __future__ import annotations
@@ -48,6 +48,7 @@ from server.observability.event_args import request_work_columns
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import gates, mcp_primer
 from server.transport.http import server_timing_header
+from server.transport.mcp_config import served_legacy_versions
 from tests.unit._mcp_request import handle_request
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read
@@ -309,8 +310,15 @@ async def test_a_scope_that_does_not_resolve_holds_the_figures_back(
 
 
 # The MCP requests that render the caller's profile into the primer, with no op gate, and
-# file a ledger row for it.
+# file a ledger row for it: the handshake's instructions too.
 PRIMERS: dict[str, dict[str, Any]] = {
+    "initialize": {
+        "method": "initialize",
+        "params": {
+            "protocolVersion": served_legacy_versions()[0],
+            "clientInfo": {"name": "client"},
+        },
+    },
     "the loom prompt": {"method": "prompts/get", "params": {"name": "loom"}},
     "loom_activate": {
         "method": "tools/call",
@@ -361,10 +369,10 @@ def primer_steps(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[tuple[str, bo
 async def test_the_primers_profile_render_holds_a_narrowed_tokens_figures(
     primer: str, narrowed: str | None, primer_steps: list[tuple[str, bool]]
 ) -> None:
-    """The `loom` prompt and `loom_activate` render the caller's profile under the token's
-    own scope: a token pinned to a user, or read to one session, holds the request's
-    figures back before the render and in the row the primer files; one that reads the
-    whole namespace keeps them."""
+    """The handshake, the `loom` prompt and `loom_activate` render the caller's profile
+    under the token's own scope: a token pinned to a user, or read to one session, holds
+    the request's figures back before the render and in the row the primer files; one that
+    reads the whole namespace keeps them."""
     auth = _token(narrowed)
     with acting_as(auth):
         answer = await handle_request({"jsonrpc": "2.0", "id": 1, **PRIMERS[primer]}, auth=auth)
