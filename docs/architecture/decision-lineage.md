@@ -2452,11 +2452,15 @@ reader still reads, so it is split by version rather than moved whole.
   of the mirror otherwise is a mined decision, and the part goes beside it at once
   (below). A row under any memory id the collection's key has held, which a move of the
   decision whole stopped before its records leaves, is no copy: the move goes on from
-  it. A decision nothing stays of waits so too, before any writer's own edit is read,
-  rather than moving whole beside such a row at its keeping part's key, which may be a
-  copy an earlier run made of that part (below), unless that copy is whole, which takes
-  only the review records it lacks. The retirement worker counts the decisions so left
-  (below), and no answer names them. Most such waits end on their own: a pending send
+  it. A decision nothing stays of waits so too, rather than moving whole beside such a
+  row at its keeping part's key, which may be a copy an earlier run made of that part
+  (below), unless that copy is whole, which takes only the review records it lacks.
+  The retirement worker counts the decisions left `unrecorded` (below), and no answer
+  names them. When the key holds a record of that copy, the copy is the run's own and
+  the decision is purged whole once it is done, so its writer's own edit is read first
+  and leaves it `edited` (below). When the key holds no record, the row may be another
+  writer's, and without it the decision would move whole with its edit, so no edit is
+  read until a record tells. Most such waits end on their own: a pending send
   lands with the publish loop, and a mining cut off before its record is mined again at
   the next pass, whose record, which takes no precondition, states the row when that
   mining derives the same key. These do not: a mining's row whose record never lands,
@@ -2521,13 +2525,13 @@ reader still reads, so it is split by version rather than moved whole.
   removed under the decision's review lease, as a move's copy left behind is
   ([path changes](#path-changes), Copies left behind; `decision_moves.remove_moved`),
   and no part is copied onto it. The decision is left `busy` while any of it is left,
-  and `refused` while a write made at its key since keeps it, those rows staying;
-  otherwise no row of the mirror keeps the decision's memory id while the collection
-  holds it. A key the mirror holds otherwise leaves the decision as it is, named
-  `refused`. A part's first copy waits (`busy`) while a decision's `restates` or
-  `revises` link names its key, or those links cannot be read
-  (`decision_lineage_links.key_named`): a purge there confirmed with a holder's set not
-  sent leaves such a link, which would name the copy.
+  and `refused` while a write made at its key since keeps it, those rows staying, or
+  `edited` either way when its split would lose a writer's own edit (below); otherwise
+  no row of the mirror keeps the decision's memory id while the collection holds it. A
+  key the mirror holds otherwise leaves the decision as it is, named `refused`. A part's
+  first copy waits (`busy`) while a decision's `restates` or `revises` link names its
+  key, or those links cannot be read (`decision_lineage_links.key_named`): a purge there
+  confirmed with a holder's set not sent leaves such a link, which would name the copy.
 - **Nothing stays.** When no version stays, the part holding every version, the
   originating item's first, keeps the decision's memory id: the other parts are copied,
   then the decision moves whole ([path changes](#path-changes)) to the decision's base key
@@ -2703,16 +2707,21 @@ reader still reads, so it is split by version rather than moved whole.
   (`decision_narrowing.NAMED_REASONS`). It names no decision left `refused` or
   `unrecorded`, as it names none left `busy` or `later`, and no answer, sync state or
   log names one at any run: rows of the mirror that admin may not be admitted to decide
-  both, one bit per decision that every run reads again. The run reads a writer's own
-  edit (`decision_narrowing._edit_lost`) after it removes what an earlier move left in
-  the mirror and after it checks whether a part's earlier copy waits on a record, so a
-  decision those leave `refused`, `busy` or `unrecorded` first is not named `edited`,
-  though its split would lose an edit: a mirror row can leave unnamed a decision that
-  would otherwise be named. A decision is left `refused` for what the mirror holds at the
-  key its part's copy or its move goes to (another decision's rows, records or blacklist,
-  or a write made there since), such as a decision mined from an item's copy, which that
-  item's list alone reads ([labels](labels.md#mined-decisions)), and `unrecorded` for a
-  row no record states at a part's key. An answer must not depend on a row its caller
+  both, one bit per decision that every run reads again. A decision whose split would
+  lose a writer's own edit is left `edited`, and named: the run reads the edit first
+  (`decision_narrowing._edit_lost`), and only a decision with no such edit is left
+  `busy` or `refused` for what an earlier move left in the mirror, or `unrecorded` for
+  the run's own earlier copy of a part waiting on a record, so neither leaves unnamed a
+  decision that a run without the row deciding it names. An edit that cannot be read
+  yet, its memory version not in ClickHouse, leaves the decision `busy` whatever those
+  answer. The one wait that comes first is on a row with no record at the keeping
+  part's key of a decision nothing stays of (above): without that row the decision
+  moves whole with its edit and is not named, so naming it `edited` would name it for
+  the row. A decision is left `refused` for what the mirror holds at the key its part's
+  copy or its move goes to (another decision's rows, records or blacklist, or a write
+  made there since), such as a decision mined from an item's copy, which that item's
+  list alone reads ([labels](labels.md#mined-decisions)), and `unrecorded` for a row no
+  record states at a part's key. An answer must not depend on a row its caller
   cannot read
   ([access follows the source](document-sources.md#access-follows-the-source)). The
   refusal itself stands, whoever made the switch: a copy written over another decision

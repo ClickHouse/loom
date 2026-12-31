@@ -8249,7 +8249,7 @@ def _pr_edge(key: str, memory_id: str, **over: Any) -> lineage.LineageEdge:
 
 def _history(cand: dict[str, Any], *, user_id: str = "-") -> RecordHistory:
     fields = _same_fields(cand)
-    return RecordHistory(1, json.dumps(fields), datetime(2026, 9, 1), user_id, "-", 3)
+    return RecordHistory(1, json.dumps(fields), datetime(2026, 9, 1), user_id, "-", 3, False)
 
 
 def _held_ids(state: Any) -> set[str]:
