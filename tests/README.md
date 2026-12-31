@@ -60,7 +60,7 @@ A unit file whose cases run this tree's code as real processes stays in `tests/u
 
 Each helper is narrow and typed, and a new one comes with a test of its own; a module with none is held by the tests that import it. A helper builds the input or plays a boundary; the scenario and its assertions stay in the test.
 
-`tests/unit/test_unit_helper_table.py` checks this table: every underscore module of `tests/unit` has one row, every row names a file, and every function of a listed module is annotated.
+`tests/unit/test_unit_helper_table.py` checks this table: every underscore module of `tests/unit` has one row, every row names one Python file that exists, and every function of a listed module is annotated.
 
 | Module                                 | What it gives a test                                                                                                                                                                                    |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
