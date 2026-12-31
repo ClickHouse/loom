@@ -946,8 +946,8 @@ async def _as_answered(
     )
     ledger = [scoped_ledger_row(r, readable, org) for r in evt_rows]
     counted = await counted_sources(org, events, readable, op="erasure.export")
-    # An erasure's counts, to a caller from whom no row is hidden (auth off) alone.
-    reads_counts = auth_context.current_auth() is None
+    # An erasure's or a source purge's counts go only to a request that reads every copy.
+    reads_counts = auth_context.reads_every_copy()
     # A hold op's counts, by the caller's label scope of the namespace the row is filed
     # under.
     holds = await legal_holds.audit_counts_shown(

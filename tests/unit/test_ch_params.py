@@ -28,6 +28,7 @@ from server.core.ch_params import (
     one_of,
     one_of_by_statement,
     one_of_unfolded,
+    spelled_in,
     text,
     text_tuple,
     url_width,
@@ -317,6 +318,51 @@ def test_the_unfolded_form_holds_for_each_listed_value_and_an_empty_list_stays_p
     ]
     assert any("Filter column" in line and re.search(r"\bn\)", line) for line in plan), plan
     assert not any("subquery" in line for line in plan), plan
+
+
+def test_spelled_in_tests_one_subquery_over_the_parameters_one_of_cuts() -> None:
+    """Fails when `spelled_in` binds a list in another text than one `IN` subquery folding
+    every parameter with `lowerUTF8`, or cuts a longer list differently from `one_of`."""
+    assert spelled_in("c", [], "p") == (
+        "lowerUTF8(c) IN (SELECT lowerUTF8(arrayJoin(arrayConcat({p:Array(String)}))))",
+        {"p": []},
+    )
+    sql, params = spelled_in("c", _LONG, "hidden")
+    assert sql == (
+        "lowerUTF8(c) IN (SELECT lowerUTF8(arrayJoin(arrayConcat("
+        "{hidden:Array(String)}, {hidden_1:Array(String)}))))"
+    )
+    assert params == one_of("x", _LONG, "hidden")[1]
+
+
+@_binary
+def test_spelled_in_holds_for_a_name_of_each_parameter_in_a_lowerutf8_case_and_none_of_an_empty_list() -> (
+    None
+):
+    """On the `clickhouse` binary `spelled_in` holds for a value that is a name of any of
+    its parameters in a case `lowerUTF8` folds onto it, U+019B against a name bound with
+    U+A7DC included, and for no other value; over an empty list it holds for none. Fails
+    when a parameter past the first is left out of the subquery, when one side is compared
+    unfolded, or when an empty list binds no parameter."""
+    clickhouse_local.assert_folds_apart()
+    newer = f"{clickhouse_local.NEWER_CAPITAL}mile"
+    term, params = spelled_in("name", [*_LONG, newer], "p")
+    assert len(params) == 2
+    other_case = f"{clickhouse_local.NEWER_CAPITAL_LOWERED}MILE"
+    probes = [_LONG[0].upper(), _LONG[-1], other_case, "absent"]
+    select = (
+        "SELECT name, {term} AS listed FROM (SELECT arrayJoin({{probes:Array(String)}}) AS name)"
+    )
+    rows = clickhouse_local.run([], select.format(term=term), {**params, "probes": probes})
+    assert {r["name"]: bool(r["listed"]) for r in rows} == {
+        _LONG[0].upper(): True,
+        _LONG[-1]: True,
+        other_case: True,
+        "absent": False,
+    }
+    empty, none = spelled_in("name", [], "p")
+    rows = clickhouse_local.run([], select.format(term=empty), {**none, "probes": probes})
+    assert [bool(r["listed"]) for r in rows] == [False] * len(probes)
 
 
 def test_pairs_are_bound_as_tuples_in_parameters_that_each_fit() -> None:

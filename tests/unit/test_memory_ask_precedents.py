@@ -2,9 +2,11 @@
 
 A synthesized answer is served again, without an LLM call, only when the
 fresh synthesis window is byte-identical to the evidence it was written
-from: same (namespace, key) set, same content_sha256 per key. Everything
-else — an edited memory, a key that left or entered the window, an unhashed
-row, an expired row — is a miss and the ask synthesizes.
+from: same (namespace, key) set, same content_sha256 per key, and for a
+superseded row the same row that replaced it and the same day it was
+replaced. Everything else — an edited memory, a key that left or entered
+the window, an unhashed row, an expired row — is a miss and the ask
+synthesizes.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from server.memory.api.models_ask import MemoryAskInput
 from server.memory.domain import precedents as pure
 from server.memory.domain.precedents import Evidence, Precedent
 from server.memory.store import ask_precedents as repo
+from server.memory.store import reads
 from tests.unit import clickhouse_local
 
 needs_clickhouse = pytest.mark.skipif(
@@ -33,6 +36,9 @@ needs_clickhouse = pytest.mark.skipif(
 
 H1 = "a" * 64
 H2 = "b" * 64
+# What a superseded row holds of its state: the row that replaced it and the day.
+_REPLACED_BY = "22222222-2222-4222-8222-222222222222"
+_STATE = f"{_REPLACED_BY} 2026-01-05"
 # Two ranked rows a window leaves out, as a precedent lists them: one stored in `b`.
 _NAMED = frozenset({("b", "m4"), ("ns", "m3")})
 
@@ -163,6 +169,22 @@ def test_evidence_lists_a_named_row_beside_the_hashed_rows_and_reads_it_back_apa
     assert read.verifiable
 
 
+def test_a_superseded_row_is_listed_under_a_hash_of_its_content_hash_and_its_state() -> None:
+    """A row that is not superseded is listed under its content hash, and a superseded
+    row under a hash of that with the row that replaced it and the day it was replaced:
+    another row or another day gives another hash. A row with no content hash stays
+    unhashed whatever its state, so a window that holds one is not verifiable. Fails when
+    the hash is the content hash whatever the state, or when a row with no content hash
+    is hashed."""
+    assert pure.row_sha256(H1) == H1
+    assert pure.row_sha256(H1, _STATE) == hashlib.sha256(f"{H1}\n{_STATE}".encode()).hexdigest()
+    another_row = "33333333-3333-4333-8333-333333333333 2026-01-05"
+    another_day = f"{_REPLACED_BY} 2026-01-06"
+    assert len({pure.row_sha256(H1, s) for s in ("", _STATE, another_row, another_day)}) == 4
+    assert pure.row_sha256("0", _STATE) == "0" and pure.row_sha256("", _STATE) == ""
+    assert not Evidence({("ns", "m1"): pure.row_sha256("0", _STATE)}).verifiable
+
+
 def test_validity_requires_the_same_keys_with_the_same_hashes() -> None:
     p = _prec()
     assert pure.validity(p, _ev(m1=H1, m2=H2)) == ""
@@ -238,6 +260,29 @@ def test_evidence_for_reads_live_rows_by_key_and_keeps_only_the_asked_pairs() ->
     assert asyncio.run(repo.evidence_for("o", [], ch=ch)) == Evidence({})
 
 
+def test_evidence_for_lists_a_superseded_row_under_the_hash_of_its_state() -> None:
+    """The read answers the content hash for a row that is not superseded and, for a
+    superseded row, the hash of its content hash and its state; a row with no content
+    hash stays unhashed, so the evidence is not verifiable. Its statement tests a row's
+    time as a search does. Fails when the read lists a superseded row under its content
+    hash alone, and when the statement drops the test of a row's time."""
+    ch = _StubCH(
+        rows=[
+            {"namespace": "ns", "memory_key": "m1", "content_sha256": H1, "replaced": ""},
+            {"namespace": "ns", "memory_key": "m2", "content_sha256": H2, "replaced": _STATE},
+            {"namespace": "ns", "memory_key": "m3", "content_sha256": "0", "replaced": _STATE},
+        ]
+    )
+    ev = asyncio.run(repo.evidence_for("o", [("ns", "m1"), ("ns", "m2"), ("ns", "m3")], ch=ch))
+    assert ev.hashes == {
+        ("ns", "m1"): H1,
+        ("ns", "m2"): pure.row_sha256(H2, _STATE),
+        ("ns", "m3"): "0",
+    }
+    assert not ev.verifiable
+    assert reads.CURRENT_ROWS in ch.queries[0][0]
+
+
 def test_evidence_for_leaves_out_a_row_probation_holds_when_asked() -> None:
     """The same statement reads whether each row is one memory.ask's probation holds; with
     `hold_unattested` such a row is absent, which the validity check reads as a changed
@@ -306,9 +351,16 @@ _SHADOW_ROWS = [
 _SHADOW_IDENTS = [("n", "k0"), (_SHADOW, "mine"), (_SHADOW, "theirs"), (_SHADOW, "asked")]
 
 
-def _evidence_under(monkeypatch: pytest.MonkeyPatch, scope: Any) -> Evidence:
-    """`evidence_for` of `_SHADOW_IDENTS` on clickhouse-local over `_SHADOW_ROWS`, under the
-    label scope `scope`."""
+def _evidence_under(
+    monkeypatch: pytest.MonkeyPatch,
+    scope: Any,
+    rows: list[dict[str, Any]] = _SHADOW_ROWS,
+    idents: list[tuple[str, str]] = _SHADOW_IDENTS,
+    *,
+    hold_unattested: bool = False,
+) -> Evidence:
+    """`evidence_for` of `idents` on clickhouse-local over `rows`, under the label scope
+    `scope`, with the probation hold when `hold_unattested`."""
     from server.core import label_scope
     from tests.unit.item_link_rows import insert_sql
 
@@ -317,8 +369,8 @@ def _evidence_under(monkeypatch: pytest.MonkeyPatch, scope: Any) -> Evidence:
 
     monkeypatch.setattr(label_scope, "scope", loaded)
     ddl = clickhouse_local.ddl("memory")
-    ch = clickhouse_local.LocalCH(ddl, insert_sql("loom.memory", _SHADOW_ROWS))
-    return asyncio.run(repo.evidence_for("o", _SHADOW_IDENTS, ch=ch))  # type: ignore[arg-type]
+    ch = clickhouse_local.LocalCH(ddl, insert_sql("loom.memory", rows))
+    return asyncio.run(repo.evidence_for("o", idents, hold_unattested=hold_unattested, ch=ch))  # type: ignore[arg-type]
 
 
 @needs_clickhouse
@@ -369,6 +421,92 @@ def test_evidence_for_hashes_the_callers_own_row_of_a_set_read_on_its_own_rows(
     )
     ev = _evidence_under(monkeypatch, scope)
     assert ev.hashes == {("n", "k0"): H1, (_SHADOW, "mine"): H2}
+
+
+def _timed_row(key: str, sha: str, *, n: int, **columns: Any) -> dict[str, Any]:
+    """A row of the namespace `n` with the columns a read takes its state and its time
+    from: active, updated on 2026-02-03 and with no expiry or stated validity, unless
+    `columns` say otherwise."""
+    return {
+        **_memory_row(key, "n", sha, "sa:y", n=n),
+        "status": "active", "superseded_by": "", "invalid_at": None,
+        "updated_at": "2026-02-03 10:00:00", "expires_at": None, "valid_to": None,
+        **columns,
+    }  # fmt: skip
+
+
+@needs_clickhouse
+def test_evidence_for_reads_a_rows_state_and_time_from_its_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On the table's own columns: an active or conflicted row is listed under its
+    content hash; a superseded row under the hash of its content hash, the row that
+    replaced it and the day it became invalid; a superseded row that names neither under
+    the day it was updated; a row past its expiry or its stated validity is absent, and
+    one with both ahead is listed. Fails when the statement reads no state, reads one
+    for a row that is not superseded, reads the day from another column than the first
+    of `invalid_at`, `updated_at` and `created_at` the row holds, or drops the test of a
+    row's time."""
+    from server.core.label_scope import LabelScope
+
+    past, ahead = "2020-01-01 00:00:00", "2099-01-01 00:00:00"
+    rows = [
+        _timed_row("k0", H1, n=1),
+        _timed_row(
+            "old", H2, n=2,
+            status="superseded", superseded_by=_REPLACED_BY, invalid_at="2026-01-05 10:00:00",
+        ),
+        _timed_row("older", H1, n=3, status="superseded"),
+        _timed_row("expired", H1, n=4, expires_at=past),
+        _timed_row("ended", H1, n=5, valid_to=past),
+        _timed_row("timed", H2, n=6, expires_at=ahead, valid_to=ahead),
+        _timed_row("both", H2, n=7, status="conflicted"),
+    ]  # fmt: skip
+    idents = [("n", str(row["memory_key"])) for row in rows]
+    ev = _evidence_under(monkeypatch, LabelScope(targets=("n",)), rows, idents)
+    assert ev.hashes == {
+        ("n", "k0"): H1,
+        ("n", "old"): pure.row_sha256(H2, _STATE),
+        ("n", "older"): pure.row_sha256(H1, " 2026-02-03"),
+        ("n", "timed"): H2,
+        ("n", "both"): H2,
+    }
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("column", ["valid_to", "expires_at"])
+def test_evidence_for_reads_a_held_row_past_its_time_under_the_hold_alone(
+    monkeypatch: pytest.MonkeyPatch, column: str
+) -> None:
+    """The key `k0` holds a row of each of two identities: the row of `u1` is one
+    probation holds (`external`, no attestation) and is past its `valid_to` or its
+    `expires_at`, and the row of `u2` is inside its time. The key `old` holds one row,
+    held and past its time as the row of `u1` is, and the key `ended` one row past its
+    time that probation does not hold. The key `kept` holds a row inside its time, and
+    another org holds a row at it, held and past its time. With `hold_unattested` the
+    read answers the pair of `kept` alone, and without it those of `k0` and `kept`,
+    each under the content hash of its row inside its time. Fails when the statement
+    tests the time of a row probation holds under the hold, reads a row past its time
+    without the hold or one probation does not hold under it, or reads a held row of
+    another org."""
+    from server.core.label_scope import LabelScope
+
+    held_past = {"user_id": "u1", "source_class": "external", column: "2020-01-01 00:00:00"}
+    rows = [
+        _timed_row("k0", H1, n=1, **held_past),
+        _timed_row("k0", H2, n=2, user_id="u2", source_class="asserted"),
+        _timed_row("old", H1, n=3, **held_past),
+        _timed_row("ended", H2, n=4, **{**held_past, "source_class": "asserted"}),
+        _timed_row("kept", H2, n=5, user_id="u2", source_class="asserted"),
+        {**_timed_row("kept", H1, n=6, **held_past), "org": "p"},
+    ]
+    scope, idents = LabelScope(targets=("n",)), [("n", k) for k in ("k0", "old", "ended", "kept")]
+    held = _evidence_under(monkeypatch, scope, rows, idents, hold_unattested=True)
+    assert held.hashes == {("n", "kept"): H2}
+    assert _evidence_under(monkeypatch, scope, rows, idents).hashes == {
+        ("n", "k0"): H2,
+        ("n", "kept"): H2,
+    }
 
 
 def test_lookup_store_and_touch_round_trip_through_the_row_shape() -> None:
@@ -471,6 +609,14 @@ def prec_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def fake_over_cap(org: str, ns: str, *, user_id: str = "") -> bool:
         return False
 
+    def replaced(key: str) -> str:
+        """What the row at `key` holds of its state, as the hit of that key serves it:
+        the row that replaced it and the day, '' for a row that is not superseded."""
+        for hit in env.hits:
+            if hit.memory_key == key and getattr(hit, "status", "") == "superseded":
+                return f"{hit.superseded_by or ''} {str(hit.superseded_at or '')[:10]}"
+        return ""
+
     class _CH:
         async def query_all(self, sql: str, params: dict[str, Any] | None = None):
             keys = (params or {}).get("keys", [])
@@ -488,6 +634,7 @@ def prec_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
                     "memory_key": k,
                     "content_sha256": env.hashes[k],
                     "held": int(k in env.held),
+                    "replaced": replaced(k),
                 }
                 for k in keys
                 if k in env.hashes

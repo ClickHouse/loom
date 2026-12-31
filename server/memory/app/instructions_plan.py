@@ -76,7 +76,7 @@ from server.memory.app.instructions import (
     normalise_repo,
     resolve_namespaces,
 )
-from server.memory.app.reinforcement import fetch_reinforcement, takes_fold
+from server.memory.app.reinforcement import fetch_folds
 from server.memory.domain import served_label
 from server.memory.domain.event_refs import EventFlag, phrase
 from server.memory.domain.instruction_lines import (
@@ -756,23 +756,19 @@ class _Planner:
         self.scanned.truncated |= len(self.auto) > HEAD_POOL
 
     async def _read_helped(self, memories: list[_Memory]) -> dict[Key, int]:
-        """Each memory's score as last folded, as the fact leg takes it
-        (`reinforcement.takes_fold`): a row folded for another memory of the key, in another
-        session, or for none, is not its own. A memory of a derived shadow takes no folded
-        score and ranks by its write's count, so the shadow's folded rows are not read: the
-        fold keeps one row an identity, with no session and no label column, so its rank
-        would move with a copy the caller is not served."""
+        """Each memory's score as last folded, by the rule of `usage_score.helped_sql`: the
+        fold's row of that memory under the name it is stored in, never one of another copy
+        of its key, in another session, under the other name or under other labels. A
+        pinned memory ranks by its write's count."""
         helped = {m.key: m.reinforcement for m in memories}
-        asked = [m for m in memories if not m.pinned and not is_shadow(m.namespace)]
-        folded = await fetch_reinforcement(
-            get_client(),
-            org=self.org,
-            namespaces=[m.namespace for m in asked],
-            memory_keys=[m.memory_key for m in asked],
-        )
-        for m in asked:
-            hit = folded.get((m.namespace, m.agent, m.user_id, m.memory_key))
-            if hit is not None and takes_fold(m.namespace, hit, (m.memory_id,)):
+        ranked = {
+            (m.namespace, m.agent, m.user_id, m.memory_key, m.memory_id): m
+            for m in memories
+            if not m.pinned
+        }
+        folded = await fetch_folds(get_client(), org=self.org, keys=ranked)
+        for own, hit in folded.items():
+            if (m := ranked.get(own)) is not None:
                 helped[m.key] = max(m.reinforcement, hit.score)
         return helped
 

@@ -376,6 +376,7 @@ _CH_FENCED = (
     "memory_embeddings",
     "memory_event_refs",
     "memory_extraction_queue",
+    "memory_folds",
     "memory_instruction_refs",
     "memory_ivf",
     "memory_projection_failures",

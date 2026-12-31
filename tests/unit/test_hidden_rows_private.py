@@ -81,6 +81,33 @@ async def test_a_document_delete_over_a_hidden_document_counts_as_one_over_none(
     assert hidden.withheld
 
 
+@pytest.mark.parametrize("marked", [False, True], ids=["unmarked", "marked"])
+async def test_a_document_delete_over_a_held_hidden_document_logs_it_from_no_request(
+    world: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, marked: bool
+) -> None:
+    """Fails when knowledge.delete, at an address whose document under the derived shadow
+    the caller is not served is under a legal hold, removes that document, or logs its
+    failure under the request's id or not at all; or, in a request a mirror leg marked,
+    whose diagnostics withhold lines, names the op, the count or the error's type, which
+    tells a hold on a document the caller cannot read from a store failure: there the line
+    is the fixed text alone."""
+    from tests.unit import test_label_one_document as docs
+
+    caplog.set_level(logging.WARNING)
+    docs._scope(monkeypatch, served=False)
+    world.put(docs._doc(docs.SHADOW, 2, "source:wiki"))
+    world.held_sources.add("wiki")
+    hidden = await _call(_Running(), docs._delete, caplog, marked=marked)
+    assert list(world.live) == [docs.SHADOW] and hidden.logs == []
+    line = (
+        "a removal of rows a request is not served failed, and they stay for the next write "
+        "or delete"
+        if marked
+        else "knowledge.delete: 1 row(s) the request is not served stay: LegalHoldError status 423"
+    )
+    assert hidden.apart == [line]
+
+
 # ------------------------------------------------------------- working memory, ClickHouse
 
 

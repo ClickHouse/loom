@@ -723,3 +723,59 @@ async def test_a_copy_judges_the_fields_it_sets_itself(
         )
     assert _refused(refused) == (400, "BAD_FIELD_VALUE", "scope")
     assert seen == [] and await _records(local) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_record_over_stored_text_utf8_cannot_encode_stores_the_next_version(
+    local: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`decision.record` at the key of a decision whose stored reasoning holds half of a
+    surrogate pair, with its own reasoning sent: the write compares the claims of the
+    stored record with its own and stores the next version by one row write, and the
+    record it supersedes keeps what it stored. Fails when the write raises over the
+    stored text."""
+    from server.memory.app import decision as h
+
+    await ensure_kind_schema("o", "n", KINDS["decision"])
+    await _held_decision(local, {**_SEEDED, "reasoning": "it takes two minutes\ud800"})
+    seen = _set_into(local, monkeypatch)
+    out = await h.handle_decision_record(record_input(**_SEEDED, caused_by=[], influenced_by=[]))
+    assert out.memory_key == _KEY and out.superseded_prior is True
+    assert len(seen) == 1
+    records = await _records(local)
+    assert set(records) == {"active", "superseded"}
+    active = json.loads(records["active"]["text"])
+    assert {k: active[k] for k in _SEEDED} == _SEEDED and records["active"]["readable"]
+    assert json.loads(records["superseded"]["text"])["reasoning"] == "it takes two minutes\ud800"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["realized_outcome", "reasoning"])
+async def test_an_outcome_over_stored_text_utf8_cannot_encode_stores_the_next_version(
+    local: KeptCH, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """`decision.outcome` over a decision whose stored realized outcome or reasoning
+    holds half of a surrogate pair: the write compares the outcome of the stored record
+    with its own and stores the next version by one row write, with the outcome it
+    sends and the reasoning, which it keeps and its field refuses, `absent`; the record
+    it supersedes keeps what it stored. Fails when the write raises over the stored
+    text."""
+    from server.memory.api.models_decision import DecisionOutcomeInput
+    from server.memory.app import decision as h
+
+    await ensure_kind_schema("o", "n", KINDS["decision"])
+    await _held_decision(local, {**_SEEDED, name: "done\ud800"})
+    seen = _set_into(local, monkeypatch)
+    out = await h.handle_decision_outcome(
+        DecisionOutcomeInput(org="o", namespace="n", memory_key=_KEY, realized_outcome="ok")
+    )
+    assert out.updated is True and len(seen) == 1
+    records = await _records(local)
+    assert set(records) == {"active", "superseded"}
+    active = json.loads(records["active"]["text"])
+    assert active["realized_outcome"] == "ok" and records["active"]["readable"]
+    assert active["reasoning"] == (None if name == "reasoning" else _SEEDED["reasoning"])
+    assert records["active"]["states"]["reasoning"] == (
+        "absent" if name == "reasoning" else "value"
+    )
+    assert json.loads(records["superseded"]["text"])[name] == "done\ud800"
