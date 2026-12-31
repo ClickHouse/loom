@@ -6831,15 +6831,16 @@ as the server's. A source's `disclosure` control, set by a namespace admin with
 `knowledge.source.update` on a mirrored source, the only kind whose items carry lists, is
 `declassify_role` (the default) or `off`, which no holder overrides. No refusal names an
 item. The preview runs the checks too, so it counts a target's readers only for a caller
-who could confirm. A labelled row's disclosure, its preview included, is then judged as
-the row it would store, without its items, beside the pinned rows of its key
-(`disclose_row._refuse_beside_pin`): another identity's pin of another text among the
-rows that label is judged beside refuses it 409 `PINNED_CONFLICT` before anything is
-written, as for any text new to the readers it reaches ([reading labelled
-rows](#reading-labelled-rows)). Where the request's label sets could not be read and its
-scope does not read the set that label names, or the gate could not answer for an entry of
-that set, the disclosure and its preview are refused 503 `label_state_unavailable`, with
-nothing stored. A kept row's copy meets that guard on `memory.set`'s path.
+who could confirm. A labelled row's disclosure, its preview included, and a kept row's
+preview are then judged as the row they would store, without its items or its kept
+entry, beside the pinned rows of its key (`disclose_row._refuse_beside_pin`): another
+identity's pin of another text among the rows that label is judged beside refuses it 409
+`PINNED_CONFLICT` before anything is written, as for any text new to the readers it
+reaches ([reading labelled rows](#reading-labelled-rows)). Where the request's label sets
+could not be read and its scope does not read the set that label names, or the gate could
+not answer for an entry of that set, it is refused 503 `label_state_unavailable`, with
+nothing stored. A kept row's confirm meets that guard on `memory.set`'s path, over the
+version it is served.
 
 The confirm then writes:
 

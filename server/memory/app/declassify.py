@@ -693,13 +693,9 @@ async def _rewrite(
 
 def drop_items_label(row: MemoryRow) -> label_rules.LabelSet:
     """The label `drop_items` stores `row` with: the row's label, written by a person, as a
-    disclosure stores it (`label_rules.disclosed_label`)."""
+    disclosure stores it, with the row's run (`label_rules.disclosed_by_person`)."""
     entries, removed = label_rules.row_label(row)
-    return label_rules.disclosed_label(
-        label_rules.LabelSet(
-            entries, removed, "person", "person", derived_from_run=row.derived_from_run
-        )
-    )
+    return label_rules.disclosed_by_person(entries, removed, derived_from_run=row.derived_from_run)
 
 
 async def drop_items(org: str, target: str, row: MemoryRow) -> label_rules.LabelSet | None:

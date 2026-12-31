@@ -383,12 +383,10 @@ KIND_ROW_DISCLOSURE_TEXT: Final = KIND_ROW_PUBLISH_TEMPLATE.replace(
 
 
 def copy_label(entries: Sequence[str], removed: Sequence[str] = ()) -> label_rules.LabelSet:
-    """The label a disclosure publishes a row of the label `entries` and the removals
-    `removed` under, without its items or a kept entry (`label_rules.disclosed_label`): a
-    kept row's copy's, and a labelled row's rewritten in place."""
-    return label_rules.disclosed_label(
-        label_rules.LabelSet(tuple(entries), tuple(removed), "person", "person")
-    )
+    """The label a kept row's disclosure publishes its copy under, the row of the label
+    `entries` and the removals `removed`: without its items or its kept entry
+    (`label_rules.disclosed_by_person`)."""
+    return label_rules.disclosed_by_person(entries, removed)
 
 
 def kind_disclosure_refusal(
@@ -399,13 +397,13 @@ def kind_disclosure_refusal(
     text: str = KIND_ROW_DISCLOSURE_TEXT,
 ) -> LabelTooWideError | None:
     """The 422 `label_too_wide`, cause `record`, of a disclosure of a decision's or another
-    kind's row (`labels.is_kind_row`) of the label `entries` that would store it apart, in
-    the target's shadow: the label it is published under (`copy_label`, as
-    `label_rules.disclosed_label` gives it for a kept row's copy and a labelled row
-    rewritten in place) still names a namespace, and its typed record is stored in the
-    namespace. Its preview and confirm raise it, a request for its publication too (with
-    its own `text`), and its facts offer neither. None for any other row. The names are
-    those of the row's own label, which its caller reads."""
+    kind's row (`labels.is_kind_row`) of the label `entries` that would store it apart,
+    in the target's shadow: the label it is published under (`copy_label`; a labelled
+    row rewritten in place takes the same label with its run,
+    `label_rules.disclosed_by_person`) still names a namespace, and its typed record is
+    stored in the namespace. Its preview and confirm raise it, a request for its
+    publication too (with its own `text`), and its facts offer neither. None for any
+    other row. The names are those of the row's own label, which its caller reads."""
     if not labels.is_kind_row(memory_type, tags):
         return None
     label = copy_label(entries)

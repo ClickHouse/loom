@@ -18,7 +18,7 @@ from server.auth import authz, namespace_labels
 from server.auth.namespace_labels import NamespaceLabelFacts
 from server.core import label_scope, naming, per_item_scope, request_work
 from server.core.datetimes import naive_utc_now
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, LabelTooWideError
 from server.core.hashing import served_row_value, sha256_value
 from server.core.label_scope import AdmitContext, ItemRef, LabelScope
 from server.core.per_item_scope import Items, PerItemScope, Rows
@@ -1676,47 +1676,9 @@ async def test_a_labelled_rows_disclosure_meets_a_pin_of_another_text_its_new_re
     per_item = _reading_both(pins, monkeypatch)
     said = {"value": _PINNED, "content_sha256": sha256_value(_PINNED)}
     row = _labelled_head(_PER_ITEM).model_copy(update=said)
-    text = {"value": pinned_text, "content_sha256": sha256_value(pinned_text)}
-    pin = (
-        _pinned_in(_SHADOW, 3, agent="pinner-3", **_set_columns(_HELD), **text)
-        if where == "own-set"
-        else _pinned_in("n", 3, **text)
-    )
-    await _hold(pins, pin)
-    rewritten: list[str] = []
-
-    async def read_row(_input: Any) -> Any:
-        return disclose_row._Read(row, "n", ())
-
-    async def nothing(*_: Any, **__: Any) -> None:
-        return None
-
-    async def revised(_org: str, _row: Any) -> RevisedRow:
-        return RevisedRow(
-            items=(ItemRef("kb", "https://wiki.example.com/p"),), kept=False, person="", home="n"
-        )
-
-    async def decide(_subject: Any, _sent: Any, *, dry_run: bool, preview_sha256: Any) -> Any:
-        return DisclosurePreview(item_count=1, preview_sha256="0" * 64) if dry_run else None
-
-    async def stored(subject: Any) -> Any:
-        return subject
-
-    async def drop_items(_org: str, target: str, disclosed: Any) -> LabelSet:
-        rewritten.append(str(disclosed.memory_id))
-        return LabelSet(entries=_HELD, reach_removed=(), writer_rule="person", writer_kind="person")
-
-    monkeypatch.setattr(disclose_row, "get_client", lambda: pins.ch, raising=False)
-    monkeypatch.setattr(disclose_row, "_read_row", read_row)
-    monkeypatch.setattr(disclose_row, "gate_row", nothing)
-    monkeypatch.setattr(disclose_row.labels, "revised_row", revised)
-    monkeypatch.setattr(disclose_row.disclosure, "decide", decide)
-    monkeypatch.setattr(disclose_row.disclosure, "with_item_set", stored)
-    monkeypatch.setattr(disclose_row.disclosure, "record", nothing)
-    monkeypatch.setattr(disclose_row.declassify, "drop_items", drop_items)
-    sent = Disclosure(target="n", disclose_items=["p"])
-    asked = {"dry_run": True} if dry_run else {"preview_sha256": "0" * 64}
-    call = MemoryUpdateByIdInput(org="o", memory_id=row.memory_id, disclosure=sent, **asked)
+    await _hold(pins, _disclosure_pin(where, pinned_text))
+    rewritten = _disclosing(pins, monkeypatch, row, kept=False)
+    sent, call = _disclosure_call(row, dry_run=dry_run)
     with per_item_scope.bound(per_item):
         if pinned_text == _PINNED:
             out = await disclose_row.handle_disclosure_by_id(call, sent)
@@ -1727,6 +1689,126 @@ async def test_a_labelled_rows_disclosure_meets_a_pin_of_another_text_its_new_re
     assert refused.value.status_code == 409
     assert refused.value.detail["pinned_blocker_id"] == _PIN
     assert rewritten == []
+
+
+# The kept row a disclosure copies: `_HELD` and the caller's kept entry, with items.
+_KEPT = (*_HELD, label_scope.kept_entry("alice"))
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.parametrize("where", ["own-set", "target"])
+@pytest.mark.parametrize("pinned_text", [_OTHER, _PINNED], ids=["another-text", "its-text"])
+async def test_a_kept_rows_disclosure_preview_meets_the_pin_its_copy_meets(
+    pins: Any, monkeypatch: pytest.MonkeyPatch, where: str, pinned_text: str
+) -> None:
+    """Fails when the preview of a kept row's disclosure by id meets no pinned row: the copy
+    its confirm writes on memory.set's path, without the items or the kept entry, reaches
+    readers the kept row does not, so another identity's pin of another text, in the set
+    the copy is stored with or in the target, refuses that confirm 409, and the preview
+    answers as its confirm would. A pin of its own text refuses nothing, and the preview
+    answers."""
+    per_item = _reading_both(pins, monkeypatch)
+    said = {"value": _PINNED, "content_sha256": sha256_value(_PINNED)}
+    row = _labelled_head(label_scope.label_identity(_KEPT, _ITEMS), _KEPT).model_copy(update=said)
+    await _hold(pins, _disclosure_pin(where, pinned_text))
+    copied = _disclosing(pins, monkeypatch, row, kept=True)
+    sent, call = _disclosure_call(row, dry_run=True)
+    with per_item_scope.bound(per_item):
+        if pinned_text == _PINNED:
+            out = await disclose_row.handle_disclosure_by_id(call, sent)
+            assert out.dry_run and out.disclosure_preview is not None
+            return
+        with pytest.raises(HTTPException) as refused:
+            await disclose_row.handle_disclosure_by_id(call, sent)
+    assert refused.value.status_code == 409
+    assert refused.value.detail["pinned_blocker_id"] == _PIN
+    assert copied == []
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.parametrize("dry_run", [False, True], ids=["confirm", "preview"])
+@pytest.mark.parametrize("kept", [False, True], ids=["labelled", "kept"])
+async def test_a_kind_rows_disclosure_beside_a_pin_is_refused_as_a_kind_row(
+    pins: Any, monkeypatch: pytest.MonkeyPatch, kept: bool, dry_run: bool
+) -> None:
+    """Fails when a disclosure by id of a decision's row, whose disclosed label still names
+    `_HELD` and so stores it apart, beside another identity's pin of another text in the
+    target answers the pin's 409, not the kind row's 422 `label_too_wide`, cause `record`:
+    the kind refusal, judged on the row alone, runs before the pins are read, and nothing
+    is written."""
+    per_item = _reading_both(pins, monkeypatch)
+    said = {"value": _PINNED, "content_sha256": sha256_value(_PINNED), "memory_type": "decision"}
+    entries = _KEPT if kept else _HELD
+    row = _labelled_head(label_scope.label_identity(entries, _ITEMS), entries)
+    row = row.model_copy(update=said)
+    await _hold(pins, _disclosure_pin("target", _OTHER))
+    written = _disclosing(pins, monkeypatch, row, kept=kept)
+    sent, call = _disclosure_call(row, dry_run=dry_run)
+    with per_item_scope.bound(per_item), pytest.raises(LabelTooWideError) as refused:
+        await disclose_row.handle_disclosure_by_id(call, sent)
+    assert (refused.value.extra["cause"], refused.value.extra["namespaces"]) == ("record", ["n2"])
+    assert written == []
+
+
+def _disclosure_pin(where: str, text: str) -> dict[str, Any]:
+    """Another identity's pinned row of the key with the text `text`: in the shadow's set
+    of `_HELD`, the one a disclosed row is stored with (`own-set`), or in the target."""
+    said = {"value": text, "content_sha256": sha256_value(text)}
+    if where == "own-set":
+        return _pinned_in(_SHADOW, 3, agent="pinner-3", **_set_columns(_HELD), **said)
+    return _pinned_in("n", 3, **said)
+
+
+def _disclosing(
+    pins: Any, monkeypatch: pytest.MonkeyPatch, row: MemoryRow, *, kept: bool
+) -> list[str]:
+    """A disclosure by id of `row` to `n`, which the caller reads and may disclose, a `kept`
+    row or a labelled one with one item: the ids of the rows its confirm rewrote in place
+    or copied."""
+    written: list[str] = []
+
+    async def read_row(_input: Any) -> Any:
+        return disclose_row._Read(row, "n", ())
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    async def revised(_org: str, _row: Any) -> RevisedRow:
+        item = ItemRef("kb", "https://wiki.example.com/p")
+        return RevisedRow(items=(item,), kept=kept, person="alice" if kept else "", home="n")
+
+    async def decide(_subject: Any, _sent: Any, *, dry_run: bool, preview_sha256: Any) -> Any:
+        return DisclosurePreview(item_count=1, preview_sha256="0" * 64) if dry_run else None
+
+    async def stored(subject: Any) -> Any:
+        return subject
+
+    async def drop_items(_org: str, target: str, disclosed: Any) -> LabelSet:
+        written.append(str(disclosed.memory_id))
+        return LabelSet(entries=_HELD, reach_removed=(), writer_rule="person", writer_kind="person")
+
+    async def publish_copy(copied: Any, target: str, items: Any) -> dict[str, Any]:
+        written.append(str(copied.memory_id))
+        return {"memory_id": str(copied.memory_id), "namespace": target}
+
+    monkeypatch.setattr(disclose_row, "get_client", lambda: pins.ch, raising=False)
+    monkeypatch.setattr(disclose_row, "_read_row", read_row)
+    monkeypatch.setattr(disclose_row, "gate_row", nothing)
+    monkeypatch.setattr(disclose_row.labels, "revised_row", revised)
+    monkeypatch.setattr(disclose_row.disclosure, "decide", decide)
+    monkeypatch.setattr(disclose_row.disclosure, "with_item_set", stored)
+    monkeypatch.setattr(disclose_row.disclosure, "record", nothing)
+    monkeypatch.setattr(disclose_row.declassify, "drop_items", drop_items)
+    monkeypatch.setattr(disclose_row, "_publish_copy", publish_copy)
+    monkeypatch.setattr(disclose_row.publish_requests, "close_on_disclosure", nothing)
+    return written
+
+
+def _disclosure_call(row: MemoryRow, *, dry_run: bool) -> tuple[Disclosure, MemoryUpdateByIdInput]:
+    """The disclosure of `row`'s one item to `n`, and its call: a preview, or its confirm."""
+    sent = Disclosure(target="n", disclose_items=["p"])
+    asked = {"dry_run": True} if dry_run else {"preview_sha256": "0" * 64}
+    return sent, MemoryUpdateByIdInput(org="o", memory_id=row.memory_id, disclosure=sent, **asked)
 
 
 # Scopes that leave out a set of `_HELD` and `_ITEMS` with no check of its items: a mode

@@ -2991,11 +2991,14 @@ class BackendUnavailableError(LoomServerError):
     org's namespace label settings could not be read, or hold more rows than one read takes
     (docs/architecture/labels.md): nothing was decided, so resend the call. A labelled
     memory write (`memory.set`, a `memory.bulk_set` entry written alone, an update, a
-    restore, a copy) answers it so when the label sets of its target's derived shadow, or
+    restore, a copy, a share of a kept row with `memory.update_by_id` and
+    `per_item_outcome: labelled`, its dry run too, and a labelled row's disclosure by id,
+    its preview too) answers it so when the label sets of its target's derived shadow, or
     a grant one of them or the write's own set names, could not be read and the request's
     label scope does not read the write's own set: its pin guard cannot tell whether the
-    caller reads that set, so nothing was written, whatever pinned memories the set holds.
-    An update or a restore of a row whose label carries items answers it so too where the
+    caller reads that set, so no row was written, whatever pinned memories the set holds.
+    A share's write refused so has stored its row's label set, which serves no row. An
+    update or a restore of a row whose label carries items answers it so too where the
     request's check of the item sets could not be verified and neither read nor refused
     that row's set.
 

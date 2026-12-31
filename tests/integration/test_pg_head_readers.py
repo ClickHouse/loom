@@ -227,6 +227,46 @@ async def test_a_reader_serves_the_same_row_from_a_slim_head(conn: Any, reader: 
     await _same_for_slim_heads(conn, lambda: _READERS[reader](conn))
 
 
+async def test_a_pin_guard_reads_the_pinned_heads_of_the_target_and_its_set_alone(
+    conn: Any,
+) -> None:
+    """Fails when `pg_memory.pinned_key_heads` leaves out the target's pinned head of `k`
+    beside the one of the shadow's set the guard's scope reads, or reads a pinned head of
+    another set of the shadow, of another key, an unpinned head or a tombstoned one: the
+    scope reads `n` and the set `n2#0` of its shadow, and the statement keeps the live
+    pinned heads of `k` under those names alone, from a full head and a slim one. KEY, the
+    fixture's head of `k` in `n`, is live and unpinned too."""
+    held, other = ("n2#0",), ("fin#0",)
+    held_set, other_set = (label_scope.label_identity(entries, 0) for entries in (held, other))
+    shadow = shadow_of("n")
+    pinned = {"pinned": 1}
+    heads: dict[str, tuple[tuple[str, ...], dict[str, Any]]] = {
+        "target": (("o", "n", "b", "u1", "s1", "k"), pinned),
+        "shadow": (
+            ("o", shadow, "c", "u1", "s1", "k"),
+            pinned | {"label_set_id": held_set, "input_namespaces": list(held)},
+        ),
+        "another set": (
+            ("o", shadow, "d", "u1", "s1", "k"),
+            pinned | {"label_set_id": other_set, "input_namespaces": list(other)},
+        ),
+        "another key": (("o", "n", "e", "u1", "s1", "j"), pinned),
+        "unpinned": (("o", "n", "f", "u1", "s1", "k"), {"pinned": 0}),
+        "tombstoned": (("o", "n", "g", "u1", "s1", "k"), pinned | {"tombstoned_at": UPDATED}),
+    }
+    ids = {
+        name: uuid.UUID(f"00000000-0000-4000-8000-{10 + n:012d}") for n, name in enumerate(heads)
+    }
+    for n, (name, (key, over)) in enumerate(heads.items()):
+        await _head(conn, key, ids[name], seq=10 + n, **over)
+    await seal_as_boot(conn)
+    guarded = LabelScope(targets=("n",), shadows={shadow: (held_set,)})
+    got = await _same_for_slim_heads(conn, lambda: pg_memory.pinned_key_heads("o", guarded, ["k"]))
+    assert sorted(str(h["memory_id"]) for h in got) == sorted(
+        str(ids[name]) for name in ("target", "shadow")
+    )
+
+
 # A head between KEY and OTHER in key order that carries the removal `_EVERY_TERM` leaves
 # out, so a page of it alone serves no head.
 HIDDEN = ("o", "n", "a", "u1", "s1", "m")
