@@ -88,8 +88,6 @@ STATEMENTS = {("requirement.record", ""): 52, ("memory.set_aside", ""): 26}
 # Registries a process reads again once its copy is older than a period, by whichever
 # request comes first after it: no statement of the op.
 REFRESH_READS = (
-    "SELECT count() AS n, sum(version) AS s FROM loom.blacklist_version",
-    "SELECT pattern_id, org, namespace, pattern, pattern_type, scope, reason FROM loom.blacklist",
     "SELECT org FROM loom.org_model_calls",
     "SELECT org, namespace, webhook_id",
     "SELECT filename FROM loom._migrations",

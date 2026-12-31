@@ -73,7 +73,7 @@ from tests.unit.ch_fake import RecordingCH
 SEED = "docs/seed.md"
 # The reader's check of a link's ends and the request's label scopes, before a world stands
 # in for them.
-_READABLE = link_targets.readable
+_READABLE_ROWS = link_targets.readable_rows
 _LABEL_SCOPE = label_scope.scope
 
 
@@ -1248,7 +1248,7 @@ async def test_a_hidden_starting_item_costs_what_a_missing_one_does(
         return _counted(call)
 
     monkeypatch.setattr(item_links_read.documents, "head_columns", _counted(world.head_columns))
-    monkeypatch.setattr(link_targets, "readable", _READABLE)
+    monkeypatch.setattr(link_targets, "readable_rows", _READABLE_ROWS)
     monkeypatch.setattr(link_targets, "row_reach", asked(reach))
     monkeypatch.setattr(link_targets.copy_freshness, "served", asked(served))
     world.doc("docs/hidden.md")

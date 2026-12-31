@@ -558,6 +558,10 @@ PG_ORG_CONTENT: dict[str, str] = {
         "the content shard step, once no shard holds a row of the org: each row names where "
         "the org's rows are (`content_directory.forget_org`)."
     ),
+    "loom.content_moves": (
+        "the content shard step, before the namespaces' rows: a flipped move's row names the "
+        "source copy the step waits for (`content_directory.forget_org`)."
+    ),
     "loom.content_shards": (
         "the content shard step, once each dedicated database is dropped "
         "(`content_directory.forget_org`)."
