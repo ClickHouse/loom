@@ -32740,7 +32740,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_legal_holds_local_ch.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1243. **A session erasure's receipt and audit rows hold no count, and a session delete
+1245. **A session erasure's receipt and audit rows hold no count, and a session delete
       never counts the org's transfer bundles** (no migration, no setting, no wire field;
       `receipts.uncounted`, `failure_reason.uncounted_reason`). N answers a session
       erasure in `erasure.status`, `erasure.list` and `erasure.request` with
