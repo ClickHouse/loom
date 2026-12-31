@@ -105,8 +105,9 @@ Use a disposable namespace on your deployment, with a writer token for the agent
    [offline verifier](../features/observability/audit.md#verifying-offline) checks stored
    row hashes; read the audit page's failure modes before treating the trail as complete.
 4. As the namespace admin, [erase the disposable namespace](../features/memory/retention-and-erasure.md#erasure)
-   and check for `status="completed"`, `residue_count=0` and `verified_at`. Save the
-   receipt before the request ledger expires. Erasure retains audit rows and excludes
+   and check for `status="completed"` and `verified_at`; a signed-in caller's receipt
+   leaves the counts out (`counts_withheld`). Save the receipt before the request ledger
+   expires. Erasure retains audit rows and excludes
    backups; [retention and erasure](../features/memory/retention-and-erasure.md#limits)
    describes the boundary.
 

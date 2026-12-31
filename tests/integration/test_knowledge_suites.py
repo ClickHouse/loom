@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._eventually import acl_change_adopted, wait_until
 from tests.integration._resources import past_rate_limit_sync, unique_org
 
@@ -566,7 +567,8 @@ def test_namespace_erasure_removes_suites(url: str, mint_test_token: Any, ch_cli
         {"org": org, "scope_type": "namespace", "scope_value": ns, "requester": "ops"},
     )
     assert erased["status"] == "completed", erased
-    steps = {s["step"]: s for s in erased["steps"]}
+    erasure_counts.withheld(erased)
+    steps, _ = erasure_counts.kept(ch_client, erased["erasure_id"])
     assert steps["knowledge_suites.delete"]["rows_affected"] == 3
     assert _rows(ch_client, org, ns) == [] and _rows(ch_client, org, ns, "shipping") == []
     assert _ok(url, admin, "knowledge.suites.list", base)["suites"] == []
@@ -795,7 +797,8 @@ def test_a_namespace_erasure_deletes_the_document_selection(
         {"org": org, "scope_type": "namespace", "scope_value": ns, "requester": "ops"},
     )
     assert erased["status"] == "completed", erased
-    steps = {s["step"]: s for s in erased["steps"]}
+    erasure_counts.withheld(erased)
+    steps, _ = erasure_counts.kept(ch_client, erased["erasure_id"])
     assert steps["knowledge_suites.delete"]["rows_affected"] == 2
     assert _stored(ch_client, org, ns) == []
     held = ch_client.query(
