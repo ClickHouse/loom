@@ -56,9 +56,11 @@ class Mutation:
 
 
 class FakeCH:
-    """A table whose partitions each hold one part; `built` maps a partition to
-    the names its part stores, and `older` a partition that also holds an older
-    part, `<partition>_0_0_0`, to the names that one stores. `lucky` counts the
+    """A table whose partitions each hold one part, or two with `older`; `built`
+    maps a partition to the names its part stores, and `older` a partition that
+    also holds an older part, `<partition>_0_0_0`, to the names that one stores.
+    A mutation of a partition renames each of its parts, as ClickHouse does, the
+    name ending in the mutation's number. `lucky` counts the
     probes of a part with the bloom filter index that keep it whole by chance,
     and `unseen` the probes after each mutation that find no part, as on a
     replica that has not loaded the mutated part yet, once `unseen_from` probes
@@ -89,8 +91,11 @@ class FakeCH:
         self.built, self.deaf, self.reads, self.stale = built, deaf or set(), reads, stale
         self.lucky, self.unseen, self.unseen_left = lucky, unseen, unseen_first
         self.unseen_from, self.answered_left = unseen_from, 0
-        self.names = {p: f"{p}_1_1_0" for p in built}
         self.replaced, self.older = replaced or {}, older or {}
+        # The current name of each partition's part, and of its older part.
+        self.names = {p: f"{p}_1_1_0" for p in built}
+        self.older_names = {p: f"{p}_0_0_0" for p in self.older}
+        self.version = 1  # the number of the latest mutation
         self.index_names = ["content_excerpt_cased_text", BLOOM, "memory_key_ngram"]
         self.bloom_probes: list[tuple[str, str]] = []
         self.alters: list[str] = []
@@ -119,8 +124,10 @@ class FakeCH:
             return self._Result([(n,) for n in self.index_names])
         if "SELECT partition_id, name\n" in sql:
             listed = [(p, n) for p in sorted(self.view) for n in self._parts(p)]
+            if self.replaced:
+                self.version += 1
             for p, names in self.replaced.items():
-                self.names[p], self.built[p] = f"{p}_1_1_0_2", set(names)
+                self.names[p], self.built[p] = self._renamed(self.names[p]), set(names)
             self.replaced = {}
             return self._Result(listed)
         if "SELECT name\n    FROM system.parts\n" in sql:
@@ -151,7 +158,7 @@ class FakeCH:
             elif self.unseen_left:
                 self.unseen_left -= 1
                 return nothing
-            if BLOOM not in (self.older[p] if part == f"{p}_0_0_0" else self.view[p]):
+            if BLOOM not in (self.older[p] if part == self.older_names.get(p) else self.view[p]):
                 return self._Result([(_granules(BLOOM, 8, 8),)])
             whole = self.lucky > 0
             self.lucky -= whole
@@ -194,6 +201,11 @@ class FakeCH:
         self.old_checks = self.stale
         self.unseen_left, self.answered_left = self.unseen, self.unseen_from
         partition = command.split("IN PARTITION ID '")[1].split("'")[0]
+        if partition in self.built:
+            self.version += 1
+            self.names[partition] = self._renamed(self.names[partition])
+            if partition in self.older:
+                self.older_names[partition] = self._renamed(self.older_names[partition])
         if partition in self.built and partition not in self.deaf:
             for name in ("content_excerpt_cased_text", "content_excerpt_cased", BLOOM):
                 if f" {name} IN PARTITION" in command:
@@ -201,8 +213,12 @@ class FakeCH:
                     self.older.get(partition, set()).add(name)
 
     def _parts(self, partition: str) -> list[str]:
-        older = [f"{partition}_0_0_0"] if partition in self.older else []
+        older = [self.older_names[partition]] if partition in self.older else []
         return [*older, self.names[partition]]
+
+    def _renamed(self, part: str) -> str:
+        """`part` as the latest mutation writes it."""
+        return f"{'_'.join(part.split('_')[:4])}_{self.version}"
 
 
 def _partitions(alters: list[str]) -> list[str]:
@@ -444,15 +460,17 @@ def test_a_part_the_plan_never_finds_counts_as_unbuilt(clock: ManualClock) -> No
     assert clock.t == 60.0
 
 
-def test_a_part_found_with_the_index_is_probed_once() -> None:
-    # The partition holds an older part with the index and a part without it, which a
-    # mutation renames right after the plan lists it. The plan lists the parts again, the
-    # partition is built, and its check lists them once more: the older part is probed on
-    # the first of those polls only.
-    ch = FakeCH({"202401": set()}, older={"202401": {BLOOM}}, replaced={"202401": set()})
+def test_a_part_found_with_the_index_is_probed_once_in_a_check() -> None:
+    # The partition holds an older part with the index and a part without it, and the
+    # build renames both. The check's first poll finds the renamed older part with the
+    # index, then the newer part without it, as a replica serving the parts from before
+    # the build answers, and polls again: the older part is not probed on that poll.
+    ch = FakeCH({"202401": set()}, older={"202401": {BLOOM}}, stale=1)
     assert mp.main([*BLOOM_ARGS, "--yes"], ch=ch) == 0
     assert len(ch.alters) == 1
-    assert [part for part, _ in ch.bloom_probes].count("202401_0_0_0") == 1
+    probed = [part for part, _ in ch.bloom_probes]
+    assert probed.count("202401_0_0_0") == 1  # the plan's probe
+    assert probed.count("202401_0_0_0_2") == 1
 
 
 def test_the_check_after_a_build_waits_out_one_window(clock: ManualClock) -> None:

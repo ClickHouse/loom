@@ -121,8 +121,8 @@ class Build:
             for name in (column, *self.others[i]):
                 if not bc.NAME.fullmatch(name):
                     raise Refused(f"loom.{self.table}: {name!r} cannot go into the probe of {i}")
-        # (part, index) pairs a probe found the part to have. A part's name is never
-        # reused for other contents, so a later poll or pass skips them.
+        # (part, index) pairs whose part a probe found with the index. A part's name is
+        # never reused for other contents, so a later poll or pass skips them.
         self.has_index: set[tuple[str, str]] = set()
 
     def q(self, sql: str, **params: Any) -> list[Any]:
