@@ -247,3 +247,28 @@ async def test_function_typed_parameter_does_not_hide_a_direct_call() -> None:
     repo = _Go()
     repo.files[repo.api] = "package dispatch\n\nfunc Send(fn ...func()) string { return encode() }"
     assert "Send` calls `3 → proj/codec.go:2 encode" in await repo.render()
+
+
+@pytest.mark.parametrize("counted", [False, True])
+async def test_go_same_name_in_a_callback_cannot_prove_a_direct_call(counted: bool) -> None:
+    repo = _Go(counted=counted)
+    repo.files[repo.go_test] = (
+        'package dispatch\nimport ("testing"; "reflect")\n'
+        "func TestDelivery(t *testing.T) { _ = func() { Send() }; "
+        "reflect.ValueOf(make(chan int, 1)).Send(reflect.ValueOf(1)) }"
+    )
+    text = await repo.render()
+    assert text.splitlines()[1:] == blend_map_entries(repo.summaries, repo.callers, {})
+
+
+@pytest.mark.parametrize("counted", [False, True])
+async def test_go_direct_use_after_a_nested_use_needs_its_own_edge(counted: bool) -> None:
+    repo = _Go(counted=counted)
+    repo.files[repo.go_test] = (
+        'package dispatch\nimport "testing"\n'
+        "func TestDelivery(t *testing.T) { _ = func() { Send() }\nSend() }"
+    )
+    repo.symbols[2]["end_line"] = 4
+    assert "TestDelivery" not in await repo.render()
+    repo.sites.append({**repo.sites[1], "line": 4})
+    assert "TestDelivery` calls `Send` at `4 Send()" in await repo.render()

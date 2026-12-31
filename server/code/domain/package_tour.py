@@ -283,6 +283,7 @@ class Route(NamedTuple):
     target: Row
     test: Row
     use: Row
+    other_uses: tuple[Row, ...] = ()
 
 
 def _inside(site: Row, symbol: Row) -> bool:
@@ -302,7 +303,7 @@ def routes(
     tests: dict[str, Row],
 ) -> list[Route]:
     """A test must call one end of this exact edge. Neither a name nor a directory is a link."""
-    tested: dict[str, tuple[Row, Row]] = {}
+    tested: dict[str, list[tuple[Row, Row]]] = {}
     for use in uses:
         test = tests.get(use["from_symbol_id"])
         if (
@@ -314,7 +315,7 @@ def routes(
             and test["path"].isprintable()
             and _test_function(test)
         ):
-            tested.setdefault(use["to_symbol_id"], (test, use))
+            tested.setdefault(use["to_symbol_id"], []).append((test, use))
     by_id = unique_spans(entries)
     found: list[Route] = []
     for site in sites:
@@ -328,11 +329,14 @@ def routes(
             and example
             and target["kind"] in ("function", "method")
             and caller["path"].endswith(".go") == target["path"].endswith(".go")
-            and caller["path"].endswith(".go") == example[0]["path"].endswith(".go")
+            and caller["path"].endswith(".go") == example[0][0]["path"].endswith(".go")
             and production(target["path"])
             and _inside(site, caller)
         ):
-            found.append(Route(caller, site, target, *example))
+            test, use = example[0]
+            # A callback may precede an immediate call in this same test.
+            other = tuple(u for t, u in example[1:8] if t is test)
+            found.append(Route(caller, site, target, test, use, other))
     found.sort(
         key=lambda r: (
             not r.entry["manifest"],
@@ -370,7 +374,9 @@ def _quote(source: Excerpts, path: str, number: int) -> str:
     return f"{number} {line}"
 
 
-def _go_body(symbol: Row, source: Excerpts, *, line: int = 0, callee: str = "") -> bool:
+def _go_body(
+    symbol: Row, source: Excerpts, *, sites: tuple[Row, ...] = (), callee: str = ""
+) -> Row | None:
     """Check the indexed span for a body and, when requested, a direct call.
 
     The index can give calls inside callbacks to the enclosing declaration.
@@ -378,21 +384,21 @@ def _go_body(symbol: Row, source: Excerpts, *, line: int = 0, callee: str = "") 
     """
     start, end = symbol["start_line"], symbol["end_line"]
     if symbol["kind"] != "function" or not 0 <= end - start <= 512:
-        return False
+        return None
     lines = source.get(symbol["path"], {})
     try:
         text = "\n".join(lines[n] for n in range(start, end + 1))
     except KeyError:
-        return False
+        return None
     if len(text) > 64_000:
-        return False
+        return None
     data = ("package tour\n" + text + "\n").encode()
     try:
         root = lang_go.parse_go(symbol["path"], data).tree.root_node
     except bounded_parse.ParseTimeout:
-        return False
+        return None
     if root.has_error:
-        return False
+        return None
     for decl in root.named_children:
         if decl.type not in ("function_declaration", "method_declaration"):
             continue
@@ -400,41 +406,44 @@ def _go_body(symbol: Row, source: Excerpts, *, line: int = 0, callee: str = "") 
         body = decl.child_by_field_name("body")
         if body is None or name is None or name.text != symbol["name"].encode():
             continue
-        if not line:
-            return True
-        pending = [body]
-        # A synthetic package clause occupies row zero.
-        row = line - start + 1
+        if not sites:
+            return symbol
+        # The index stores line numbers. Reject a matching name on a line
+        # shared by a direct call and a call inside a function literal.
+        direct: set[int] = set()
+        nested: set[int] = set()
+        pending = [(body, False)]
         while pending:
-            node = pending.pop()
-            if node.type == "func_literal" or not node.start_point.row <= row <= node.end_point.row:
-                continue
-            if node.type == "call_expression" and node.start_point.row == row:
-                if lang_go.go_callee(node, data)[0] == callee:
-                    return True
-            pending.extend(node.named_children)
-    return False
+            node, inside = pending.pop()
+            inside = inside or node.type == "func_literal"
+            if node.type == "call_expression" and lang_go.go_callee(node, data)[0] == callee:
+                # The synthetic package clause occupies row zero.
+                (nested if inside else direct).add(start + node.start_point.row - 1)
+            pending.extend((child, inside) for child in node.named_children)
+        allowed = direct - nested
+        return next((site for site in sites if site["line"] in allowed), None)
+    return None
 
 
 def _lines(
     route: Route, source: Excerpts, compact: bool, token_budget: int
 ) -> tuple[str, list[str], str] | None:
-    entry, site, target, test, use = route
+    entry, site, target, test, use, other = route
     called = entry if use["to_symbol_id"] == entry["symbol_id"] else target
     call = _quote(source, entry["path"], site["line"])
-    usage = _quote(source, test["path"], use["line"])
     # The symbol store also holds overload declarations. A missing or
     # ellipsis-only ending cannot establish an implementation.
     end = source.get(target["path"], {}).get(target["end_line"], "").strip()
     if target["path"].endswith(".go"):
-        if not (
-            _go_body(entry, source, line=site["line"], callee=target["name"])
-            and _go_body(target, source)
-            and _go_body(test, source, line=use["line"], callee=called["name"])
-        ):
+        if not _go_body(entry, source, sites=(site,), callee=target["name"]):
             return None
+        verified = _go_body(test, source, sites=(use, *other), callee=called["name"])
+        if verified is None or not _go_body(target, source):
+            return None
+        use = verified
     elif not end or end.startswith("#") or re.search(r"\.\.\.[ \t;]*(?:#.*)?$", end):
         return None
+    usage = _quote(source, test["path"], use["line"])
     definition = _quote(source, target["path"], target["start_line"])
     if (
         not call
