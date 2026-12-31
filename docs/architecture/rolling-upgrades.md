@@ -30533,7 +30533,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       are the same on both. A rollback needs no step. `tests/unit/test_item_links_read.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1163. **A read of `loom.memory` by exact key narrows through a bloom filter index both
+1165. **A read of `loom.memory` by exact key narrows through a bloom filter index both
       builds use** (migration `542_memory_key_bloom.sql`; no wire field, no stored row
       changes shape): the migration adds the skip index `memory_key_bloom`, a
       `bloom_filter(0.001)` on `memory_key`, and changes metadata only. No statement of
