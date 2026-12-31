@@ -33949,7 +33949,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_copy_labels.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1285. **The audit row of a `memory.bulk_set` or `knowledge.bulk_add` batch carries the
+1291. **The audit row of a `memory.bulk_set` or `knowledge.bulk_add` batch carries the
       label of every row it counts** (no migration, no setting, no stored form, no wire
       field; `bulk_set._audit_bulk_write`, `writes._audit_batch`). N's `memory.bulk_set`
       row, which the batches of `memory.import` and `memory.set_from_messages` write too,
