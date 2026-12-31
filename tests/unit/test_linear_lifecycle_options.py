@@ -304,7 +304,9 @@ def test_the_audit_rows_of_a_source_with_member_access_name_each_team_item_by_it
     """The audit rows of the add of a tracker source with member access, of a dry run of
     it and of its updates name each team item by its type, a public team's included. So
     does the row of an update that leaves the source with project items alone, for the
-    team items it removes; that row names the project item as the answer does."""
+    team items it removes; that row names the project item as the answer does. The row
+    of a later update that names a team again, and of one that replaces a held team
+    item, names each team item by its type."""
     eng = tracker.team(1, "ENG")
     ops = tracker.team(2, "OPS", visibility="private")
     sec = tracker.team(3, "SEC", visibility="private")
@@ -338,6 +340,15 @@ def test_the_audit_rows_of_a_source_with_member_access_name_each_team_item_by_it
     assert (subject["added"], subject["removed"]) == ([project], [by_type, by_type])
     assert eng not in json.dumps(subject) and sec not in json.dumps(subject)
     assert _stored(world).access == domain.MIRRORED_ACCESS
+    assert _stored(world).kind_options["private_teams"] == {"access": "members"}
+
+    again = {"type": "team", "id": ops}
+    out, subject = _update_row(_update(add_items=[again], remove_items=[project]))
+    assert (subject["added"], subject["removed"]) == ([by_type], [project])
+    assert ops not in json.dumps(subject)
+    out, subject = _update_row(_update(add_items=[{**again, "include": ["issues"]}]))
+    assert (subject["added"], subject["removed"]) == ([by_type], [by_type])
+    assert ops not in json.dumps(subject)
 
 
 @pytest.mark.parametrize("options", [{}, NAMESPACE], ids=["no_option", "attested"])

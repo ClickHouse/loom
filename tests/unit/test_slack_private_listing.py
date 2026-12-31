@@ -673,6 +673,7 @@ def test_the_audit_row_of_an_add_names_each_channel_item_of_a_source_with_member
         assert subject["access"] == "mirrored"
     else:
         assert subject["items"] == [out.items[0], {"type": "follow"}]
+    assert len(subject["items"]) == len(out.items)
     assert subject["dry_run"] is dry_run
     assert app.source_add_audit_subject(body, arg_check.served(out)[1]) == subject
 

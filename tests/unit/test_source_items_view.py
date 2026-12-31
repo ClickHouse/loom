@@ -17,7 +17,13 @@ from server.knowledge.app import catalog, mirrors, source_access, source_items_v
 from server.knowledge.app.source_items_view import ItemsView
 from server.knowledge.domain import kinds, listing_visibility
 from server.knowledge.domain.access_list import AccessList, to_json
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.native_proof import NATIVE_PERSON_LISTING
+from server.knowledge.domain.sources import (
+    ITEM_FIELDS,
+    PRIVATE_OPTION,
+    KnowledgeSource,
+    mirror_capable,
+)
 from server.observability import degradations
 from server.settings import settings
 
@@ -653,8 +659,13 @@ def test_an_audit_row_names_whole_the_items_a_list_shows_a_reader_no_copy_admits
     """An audit row names whole the items a list shows a reader of the namespace whom no
     copy admits, and every other item by its type: of a chat source of member access, of
     private channels the namespace reads and of public channels, and of a tracker source
-    of member access and of one the namespace reads, with team items and with the
-    workspace item."""
+    of member access and of one the namespace reads, with team items no turn has listed
+    and with the workspace item."""
+    # A later item type of the tracker kind fails here: its author decides how a row names it.
+    assert set(ITEM_FIELDS["linear"]) == {"project", "team", "workspace"}
+    # A kind with a private option that the mirror can hold without it fails here: the author
+    # who proves that access decides how a row names its items.
+    assert not any(mirror_capable(k) or k in NATIVE_PERSON_LISTING for k in PRIVATE_OPTION)
     reader = source_items_view.Seen(frozenset(), "knowledge.source.list")
     chat = [
         {"type": "channel", "id": SECRET, "read_from": "2026-12-01T00:00:00+00:00"},
