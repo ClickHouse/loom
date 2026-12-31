@@ -94,6 +94,7 @@ NO_OUTCOME = {
     "org.domain.verify",
     "org.register_ontology",
     "org.scim.issue",
+    "org.set_embedding_endpoint",
     "org.set_inherited_ontology",
     "org.set_model_calls",
     "org.set_public_grants",

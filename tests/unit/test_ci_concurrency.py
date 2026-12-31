@@ -1,4 +1,4 @@
-"""A closed pull request retires its CI without taking a branch's slot."""
+"""CI groups retire stale checks while preserving release builds."""
 
 import re
 from pathlib import Path
@@ -51,6 +51,41 @@ def test_only_pull_requests_cancel_the_previous_run_in_their_group(
         assert expression_value(concurrency["cancel-in-progress"], context) is (
             event == "pull_request"
         )
+
+
+@pytest.mark.parametrize(
+    ("event", "ref", "attempt", "message", "group"),
+    [
+        ("push", "refs/heads/main", "1", "Update docs (#2)", "refs/heads/main"),
+        ("push", "refs/heads/main", "1", "Change the server (#3)", "refs/heads/main"),
+        ("push", "refs/heads/main", "1", "Release 1.5.0", "abc"),
+        ("push", "refs/heads/main", "1", "Release 1.5.0 (#4)\n\nDetails", "abc"),
+        ("push", "refs/heads/main", "1", "", "abc"),
+        ("push", "refs/heads/main", "2", "Change the server (#3)", "abc"),
+        ("push", "refs/heads/release/1.5", "1", "Backport", "abc"),
+        ("schedule", "refs/heads/main", "1", "", "abc"),
+        ("workflow_dispatch", "refs/heads/main", "1", "", "abc"),
+        ("pull_request", "refs/pull/42/merge", "1", "", "refs/pull/42/merge"),
+    ],
+)
+def test_docker_smoke_groups_only_ordinary_main_pushes_by_branch(
+    event: str, ref: str, attempt: str, message: str, group: str
+) -> None:
+    workflow = yaml.load((_WORKFLOWS / "docker-smoke.yml").read_text(), Loader=yaml.BaseLoader)
+    values = {
+        "github.event_name": event,
+        "github.ref": ref,
+        "github.run_attempt": attempt,
+        "github.event": SimpleNamespace(head_commit=SimpleNamespace(message=message)),
+        "github.sha": "abc",
+    }
+    context = {"N": None, "C": values.__getitem__}
+    policy = workflow["concurrency"]
+    rendered = re.sub(
+        r"\${{(.*?)}}", lambda m: str(expression_value(m[1], context)), policy["group"]
+    )
+    assert rendered == f"docker-smoke-{group}"
+    assert expression_value(policy["cancel-in-progress"], context) is (event == "pull_request")
 
 
 def test_close_uses_only_the_pr_number_and_runs_no_code() -> None:

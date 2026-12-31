@@ -177,7 +177,7 @@ def _head(r: _Row) -> dict[str, Any]:
 class _Authority:
     """A fake of the Postgres authority's reads of its heads of `loom.memory`: the heads
     at exact identity keys, whatever their label (`heads_by_keys`, which the store judges
-    after), and the live heads at some keys in a status asked that a label scope's
+    after), and the live heads at some keys in a served status that a label scope's
     condition keeps on `loom.memory`, as `label_scope.admits` keeps a fetched one on that
     table, cut to `per` a key by identity (`readable_key_heads`;
     `test_each_postgres_read_binds_the_condition_for_its_table_in_one_statement` pins its
@@ -213,12 +213,11 @@ class _Authority:
         *,
         label: LabelScope,
         scope: ReadFilters,
-        statuses: Any,
         first: tuple[str, str, str] | None,
         per: int,
         **_: Any,
     ) -> list[dict[str, Any]]:
-        # No row here expires or ends, so `current` keeps them all.
+        # No row here expires or ends, so the expiry and validity test keeps them all.
         def identity(h: dict[str, Any]) -> tuple[str, str, str]:
             return h["agent"], h["user_id"], h["session_id"]
 
@@ -227,7 +226,7 @@ class _Authority:
                 h
                 for h in self._live(org, scope)
                 if h["memory_key"] in keys
-                and h["status"] in statuses
+                and h["status"] in SERVED_STATUSES
                 and label_scope.admits(h, label, table="loom.memory")
             ),
             key=lambda h: (h["memory_key"], identity(h) != first, identity(h), h["namespace"]),
@@ -386,9 +385,7 @@ async def test_each_postgres_read_binds_the_condition_for_its_table_in_one_state
     statuses = sorted(SERVED_STATUSES)
     await pg_memory.key_heads_by_name(ORG, [key], label=label, scope=own)
     await pg_memory.served_key_heads(ORG, [key], label=label, scope=own)
-    await pg_memory.readable_key_heads(
-        ORG, ["k"], label=label, scope=own, statuses=statuses, current=True, first=first, per=7
-    )
+    await pg_memory.readable_key_heads(ORG, ["k"], label=label, scope=own, first=first, per=7)
     # the values bound ahead of the condition and after it, and whether a deleted head is read
     expected: tuple[tuple[list[Any], list[Any], bool], ...] = (
         (by_key, [], True),

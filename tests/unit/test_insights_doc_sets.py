@@ -1136,9 +1136,10 @@ def ready(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 def test_a_call_without_sets_runs_and_answers_as_the_sql_alone(ready: dict[str, Any]) -> None:
     sql = "SELECT count() FROM loom.documents"
     out = asyncio.run(app.handle_insights_query(_query(sql)))
-    assert "org = {tenant:String} AND namespace = {scope:String}" in ready["sql"]
+    # The documents' rows carry labels: the namespace condition is the caller's scope's.
+    assert "org = {tenant:String} AND (namespace = {ls_t0:String})" in ready["sql"]
     assert "superseded_at IS NULL" in ready["sql"]
-    assert ready["params"] == {"tenant": "acme", "scope": "ns"}
+    assert ready["params"] == {"tenant": "acme", "ls_t0": "ns"}
     assert ready["external_data"] is None
     assert out.sql_digest == text_digest(sql)
     assert (out.doc_sets, out.statement, out.coverage) == ([], "", None)

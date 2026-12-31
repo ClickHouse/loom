@@ -2314,26 +2314,29 @@ when the next is due:
   "Undecided proposals every reader here sees" with the rule's undecided proposals that
   every reader of the namespace reads, those that run found and those it wrote. Neither
   count depends on who ran the rule or who reads it, and a labelled proposal is in
-  neither. Writes that failed are counted on the same line.
+  neither. Writes that failed are counted on the same line for a reader of the source:
+  those of memories that carry no removal entry. A reader of the source sees every failed
+  write it reads, those of memories that carry a removal included, in the run's answer,
+  and in Past runs where it is shown the source's counts (below).
 - "Last run", a time and one of the lines below, for a run that waited, stopped or failed.
 - "Last run by hand" in place of "Last run" when that run was the owner's own. A restricted
   namespace stops only a scheduled or requested run.
 - "Next run" and a time. A due time that has passed reads "due now". A paused rule and a
   rule with no schedule keep their last run line and show no due time.
 
-| Line                                                                                                                                              | The last run                                                                                                             |
-| ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| Waiting: the rule holds 25 undecided proposals, its limit, counting any that some readers do not see. Decide some and the next run proposes more. | Proposed nothing, because the rule held its 25 undecided proposals, some of them perhaps in rows a reader does not read. |
-| Stopped: the owner no longer reads the source or writes here by a grant.                                                                          | Was refused: the owner lost a grant on the source or on this namespace.                                                  |
-| Stopped: the owner's sign-in was revoked or deactivated after they scheduled it.                                                                  | Was refused: the owner can no longer sign in.                                                                            |
-| Stopped: a scheduled run never reads a restricted namespace.                                                                                      | Was refused: the source or this namespace is restricted.                                                                 |
-| Stopped: the rule selects more than 1,000 memories. Narrow it.                                                                                    | Was refused: a run never covers a part of what a rule selects.                                                           |
-| Stopped: read receipts are off, so the served-to condition cannot be checked.                                                                     | Was refused: a condition on recorded reads cannot be checked.                                                            |
-| Stopped: this server cannot read what the rule selects.                                                                                           | Was refused: the stored conditions hold one this build does not know.                                                    |
-| Failed: the owner's access could not be checked. It is tried again within the hour.                                                               | Failed while reading the owner's access.                                                                                 |
-| Failed. It is tried again within the hour.                                                                                                        | Failed for another reason. The server log holds it.                                                                      |
-| Stopped. The reason is shown to the rule's owner and to readers of the source.                                                                    | Was refused or failed, and the viewer neither owns the rule nor reads its source.                                        |
-| Stopped for a reason this dashboard does not know, with the code.                                                                                 | Has an outcome or a reason a later build of the server names.                                                            |
+| Line                                                                                                                                              | The last run                                                                                                                                  |
+| ------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Waiting: the rule holds 25 undecided proposals, its limit, counting any that some readers do not see. Decide some and the next run proposes more. | Proposed nothing, because the rule held its 25 undecided proposals when the run started, some of them perhaps in rows a reader does not read. |
+| Stopped: the owner no longer reads the source or writes here by a grant.                                                                          | Was refused: the owner lost a grant on the source or on this namespace.                                                                       |
+| Stopped: the owner's sign-in was revoked or deactivated after they scheduled it.                                                                  | Was refused: the owner can no longer sign in.                                                                                                 |
+| Stopped: a scheduled run never reads a restricted namespace.                                                                                      | Was refused: the source or this namespace is restricted.                                                                                      |
+| Stopped: the rule selects more than 1,000 memories. Narrow it.                                                                                    | Was refused: a run never covers a part of what a rule selects.                                                                                |
+| Stopped: read receipts are off, so the served-to condition cannot be checked.                                                                     | Was refused: a condition on recorded reads cannot be checked.                                                                                 |
+| Stopped: this server cannot read what the rule selects.                                                                                           | Was refused: the stored conditions hold one this build does not know.                                                                         |
+| Failed: the owner's access, or the labels that decide what the run reads, could not be checked. It is tried again within the hour.                | Failed while reading the owner's access, or a label scope or label state the run reads.                                                       |
+| Failed. It is tried again within the hour.                                                                                                        | Failed for another reason. The server log holds it.                                                                                           |
+| Stopped. The reason is shown to the rule's owner and to readers of the source.                                                                    | Was refused or failed, and the viewer neither owns the rule nor reads its source.                                                             |
+| Stopped for a reason this dashboard does not know, with the code.                                                                                 | Has an outcome or a reason a later build of the server names.                                                                                 |
 
 When the deployment makes no scheduled run
 ([the switch](../architecture/copy-rules.md#the-switch)), the page says above the rules
@@ -2348,12 +2351,15 @@ were proposed, held back and failed. Kind reads "Preview", "Run" for the owner's
 "Scheduled" for a run the schedule started, or "Requested" for a run a service account
 asked for. By names who asked for a preview and the owner on whose authority a run was
 made; a requested run reads the owner, then "requested by" and the account. A preview's
-count reads as what it would have proposed. The counts of a rule's source namespace go only to a reader
-of that namespace: for anyone else the Held back cell reads "withheld", and so does the
-Proposed cell of a preview, while a run's Proposed and Failed cells keep their counts,
-which record what was written into this namespace. A record the dashboard cannot read
-shows when and by whom alone. The list covers every rule of the namespace, a deleted rule's included, and has no
-filter by rule. A namespace that holds no rule shows it under the empty state.
+count reads as what it would have proposed. The counts of a rule's source namespace go
+only to a reader of that namespace who holds every removal entry of it, while the org's
+removals can be read and number no more than `LOOM_LABEL_REMOVALS_MAX` ([who reads a
+run's record](../architecture/copy-rules.md#who-reads-a-runs-record)): for anyone else the
+Held back and Failed cells read "withheld", and so does the Proposed cell of a preview,
+while a run's Proposed cell keeps its count, which records what was written into this
+namespace. A record the dashboard cannot read shows when and by whom alone. The list
+covers every rule of the namespace, a deleted rule's included, and has no filter by rule.
+A namespace that holds no rule shows it under the empty state.
 
 A repository index and a tracker namespace hold no copy rule: with one in the header the
 page says what the namespace holds instead. A server that does not serve the copy rule
@@ -3238,15 +3244,15 @@ row explains why and names the **Backup owner** when one is available. **No revi
 means the item has no assigned owner. **Review owner unavailable** means Loom could
 not check the assignment. A review, a report or another entry about a memory or a
 document carries the same line. Two lines of numbers follow. The first holds the window's
-numbers, which are the key's: "Served N× to A agents, of the namespace's M reads in the
-last D days", then the runs the key was served to, "R runs: P passed, F failed, U ungraded
-of K readable here", with "(newest E examined)" when the key has more runs than were
-examined and "K of E examined runs are stored in this namespace" when some are stored
-elsewhere. "runs: not recorded" means the deployment records no read receipts, and "runs:
-not available" that the read failed; neither is a count of 0, which reads "no run". The
-second line holds the row's own all-time used and harm totals, when it was last written
-and, under Stale verifications, who verified it and when. Under Evidence changed it
-starts with what happened to the document the fact cites, "Source changed" or "Source
+numbers, which are the key's: "Served N× to A agents, of the M reads of rows you can
+read in the last D days", then the runs the key was served to, "R runs: P passed, F
+failed, U ungraded of K readable here", with "(newest E examined)" when the key has more
+runs than were examined and "K of E examined runs are stored in this namespace" when some
+are stored elsewhere. "runs: not recorded" means the deployment records no read receipts,
+and "runs: not available" that the read failed; neither is a count of 0, which reads "no
+run". The second line holds the row's own all-time used and harm totals, when it was last
+written and, under Stale verifications, who verified it and when. Under Evidence changed
+it starts with what happened to the document the fact cites, "Source changed" or "Source
 gone"; the card names no document. A row whose key was served to a
 run has a **Runs** link, which opens the memory drawer on its Served revisions section. A
 legend under the sections says what served, runs, used and harm count, with the server's
@@ -3270,7 +3276,8 @@ is an answer the curator drafted that waits for review: it shows the key the ans
 would be written under and "Waiting for review", and opens the Review queue's Learnings
 tab at that candidate, where an admin reads and decides it. The tab lists the newest 50
 pending learnings, so a draft older than those is not on it until newer ones are decided.
-The row shows no word of the draft. A row under
+Nor is a draft whose cited document the admin's label condition leaves out. The row shows
+no word of the draft. A row under
 Skill drafts shows the skill's name, its revision and "Waiting for review", and opens the
 skill's page on Changes at that revision. Writers can approve another person's draft.
 An administrator can publish it, send it back or approve it so the author can publish.
@@ -3329,11 +3336,11 @@ list is a line with no count that names the kind and the role it needs ("not sho
 your role (needs admin)."), and a kind whose read failed is a line such as "Reviews:
 could not be read."; the other kinds are
 listed, and with nothing in them the card says "Nothing waits in the kinds you can list."
-instead of "Nothing waits for a decision in this namespace.". Where the namespace
-recorded no served read in the window the card says so once, above the sections, and its
-rows carry no recall count. The card settles nothing: a namespace admin gets **Open in
-Review queue**, and any other role reads that a namespace admin resolves conflicts and
-decides proposals there. A token limited to one
+instead of "Nothing waits for a decision in this namespace.". Where no served read of a
+row the reader can read is recorded in the window the card says so once, above the
+sections, and its rows carry no recall count. The card settles nothing: a namespace
+admin gets **Open in Review queue**, and any other role reads that a namespace admin
+resolves conflicts and decides proposals there. A token limited to one
 user or session is
 told that the worklist needs a token for the whole namespace, and nothing is read. In
 front of a server that does not serve the operation yet the card says that the worklist is
@@ -4245,11 +4252,11 @@ The To decide tabs, in order:
 - **Other**: what waits in the kinds the Review queue counts that have no tab of their
   own, a section per kind, headed as on the Worklist card (Contradicted by the user,
   Misleading memories, Evidence changed, Possibly stale sections, Possibly stale terms,
-  Stale verifications, Reviews, Draft suite cases, Channels waiting for their notice and
-  Questions). A section says why its rows wait, and each row opens where it is settled: a
-  misleading memory opens [Clean up](#clean-up) at its row. A question is named by its
-  text, as on the Worklist card, and a question whose text could not be read by its
-  inbox. A kind whose count was cut short before it found any is named ("Evidence
+  Stale skill evidence, Stale verifications, Reviews, Draft suite cases, Channels waiting
+  for their notice and Questions). A section says why its rows wait, and each row opens
+  where it is settled: a misleading memory opens [Clean up](#clean-up) at its row. A
+  question is named by its text, as on the Worklist card, and a question whose text could
+  not be read by its inbox. A kind whose count was cut short before it found any is named ("Evidence
   changed: the count was cut short before it found any.").
 
 The Browse tabs, each shown to a role that reads it; an address that names one the role
@@ -4884,7 +4891,8 @@ the list's own are shown. A request that ended is shown for an hour after it was
 namespace with no request shows no line unless a read failed, and then the line is that
 failure and **Retry**; an empty list and a role below admin show none.
 
-The **Learnings** tab (`?tab=learnings`) shows a namespace admin each
+The **Learnings** tab (`?tab=learnings`) lists a drafted answer for a namespace admin
+whose label condition keeps the document it cites. It shows each
 [answer the curator drafted](memory/writing.md#a-drafted-answer-to-a-repeated-question)
 with the badge **Curator draft** and, under its key, the question it answers. The key
 opens the review in the row, and `/admin/review_queue?tab=learnings&candidate=<id>`

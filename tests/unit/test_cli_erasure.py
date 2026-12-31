@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import cli, cli_erasure
+from loom import cli, cli_erasure, cli_erasure_saga
 
 from server.cli.login import SDK_COMMANDS
 from server.erasure.domain.failure_reason import NONCURRENT_UNEXPIRED_REASON
@@ -1617,6 +1617,48 @@ def test_status_counts_the_stores_with_nothing_left_on_one_line(
         "  Earlier versions not counted",
         "  150 more stores with nothing left",
     ]
+
+
+WITHHELD_STATUS = {
+    **REACHED_STATUS,
+    "failure_reason": "verify.residue: ErasureResidueError",
+    "residue": {},
+    "residue_count": 0,
+    "counts_withheld": True,
+    "waiting_on_holds": [{"hold_id": "H-7", "namespace": "docs", "documents": 0, "turns": 0}],
+    "copies_reached": [
+        {"store": "loom.chunks", "label": "Chunks", "residue": None, "rows": None, "step": "x"},
+        {"store": "loom.memory", "label": "Memory", "residue": None, "rows": None, "step": "y"},
+        {
+            "store": "process_caches",
+            "label": "Server caches",
+            "residue": None,
+            "gone_by": "2026-12-03T10:17:05.000Z",
+            "note": "ttl",
+        },
+    ],
+}
+
+
+def test_status_and_request_say_the_counts_are_withheld(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `loom erasure status` prints a receipt whose counts are withheld from
+    its caller as one with nothing to count: a failed one with a bare reason and no word
+    of its counts, its stores as "not counted", or a hold's wait as 0 documents.
+    `loom erasure request` prints its answer through the same lines."""
+    wired((200, WITHHELD_STATUS))
+    assert cli.main(["erasure", "status", "7c2d"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert [line for line in lines if line.startswith("Counts: withheld")]
+    assert not [line for line in lines if line.startswith("Residue found")]
+    assert "Left behind: nothing outside legal holds · documents wait on H-7" in lines
+    assert lines[lines.index("Stores reached:") + 1 :] == [
+        "  Server caches withheld · gone by 2026-12-03 10:17 UTC · expire by time",
+        "  2 more stores, counts withheld",
+    ]
+    answer = {k: v for k, v in WITHHELD_STATUS.items() if k != "found"}
+    assert [x for x in cli_erasure_saga.status_lines(answer) if x.startswith("Counts: withheld")]
 
 
 def test_list_by_email_refuses_an_answer_that_did_not_filter_by_it(
