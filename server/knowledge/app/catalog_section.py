@@ -86,6 +86,7 @@ from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.catalog import IndexEntry
 from server.llm import customer
+from server.llm.embedding_route import Reads
 from server.memory.api.models_loom_search import CatalogSearchHit
 from server.memory.app import read_receipts
 from server.memory.app.loom_search.sections import (
@@ -390,7 +391,7 @@ async def search(
     embedder = get_embedder()
     failed: str | None = None
     try:
-        vector = await bounded_embed(embedder, query)
+        vector = await bounded_embed(embedder, query, reads=Reads.of(org, namespaces))
     except Exception as e:  # noqa: BLE001 — a query with no vector still finds the cards it names
         failed = error_code(e)
         rows = await catalog_store.search_exact(

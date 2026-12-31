@@ -21,6 +21,8 @@ from tests.unit.schema_ddl import columns
 N1_ABSENT = ("prompt_id", "tool_call_id", "bot", "audience", "unpriced_calls", "cost_by_model")
 # A column's type ends where its first modifier starts.
 _MODIFIER = re.compile(r" (?:DEFAULT|MATERIALIZED|ALIAS|CODEC)\b")
+# A `UUID` column reads no empty text: the driver writes an empty value as the zero UUID.
+_ZERO_UUID = "00000000-0000-0000-0000-000000000000"
 
 
 def event_row(**fields: Any) -> dict[str, Any]:
@@ -64,8 +66,13 @@ def insert_sql(table: str, rows: Sequence[dict[str, Any]]) -> str:
     read as its column's type in schemas/schema.sql."""
     declared = columns(table.removeprefix("loom."))
     names = list(rows[0])
-    structure = ", ".join(f"{n} {_MODIFIER.split(declared[n], maxsplit=1)[0]}" for n in names)
-    data = "\n".join(json.dumps({n: _json(r[n]) for n in names}) for r in rows)
+    types = {n: _MODIFIER.split(declared[n], maxsplit=1)[0] for n in names}
+    structure = ", ".join(f"{n} {types[n]}" for n in names)
+
+    def value(name: str, v: Any) -> Any:
+        return _ZERO_UUID if types[name] == "UUID" and v == "" else _json(v)
+
+    data = "\n".join(json.dumps({n: value(n, r[n]) for n in names}) for r in rows)
     listed = ", ".join(names)
     # A tuple is written as a JSON array, in its elements' order.
     return (

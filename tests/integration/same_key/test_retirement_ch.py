@@ -97,29 +97,34 @@ async def test_an_undo_never_overwrites_a_conditional_revision_made_while_it_ran
         if_match_sha256=read_live.content_sha256,
     )
     revising: list[asyncio.Task[Any]] = []
-    locks, read = restore.key_write_lock.key_write_locks, M.get_by_key
-    hold = locks.hold
+    lock, read = restore._key_lock, restore._read_restorable
+    locked = False
+
+    async def revise() -> None:
+        revising.append(asyncio.create_task(handle_memory_update_by_id(revision)))
+        await asyncio.wait(revising, timeout=5)
 
     @contextlib.asynccontextmanager
-    async def revise_then_hold(*args: Any) -> Any:
-        # Only the Undo's call starts the revision; the revision's own goes straight on.
-        if not revising:
-            revising.append(asyncio.create_task(handle_memory_update_by_id(revision)))
-            await asyncio.wait(revising, timeout=5)
-        async with hold(*args):
-            yield
+    async def observed_lock(*args: Any, **kwargs: Any) -> Any:
+        nonlocal locked
+        if revised == "before_the_lock":
+            await revise()
+        async with lock(*args, **kwargs):
+            locked = True
+            try:
+                yield
+            finally:
+                locked = False
 
     async def read_then_revise(*args: Any, **kwargs: Any) -> Any:
         row = await read(*args, **kwargs)
-        if not revising:
-            revising.append(asyncio.create_task(handle_memory_update_by_id(revision)))
-            await asyncio.wait(revising, timeout=5)
+        # The first read only routes the restore. The Undo reads again under the lock.
+        if locked and not revising:
+            await revise()
         return row
 
-    if revised == "before_the_lock":
-        monkeypatch.setattr(locks, "hold", revise_then_hold)
-    else:
-        monkeypatch.setattr(M, "get_by_key", read_then_revise)
+    monkeypatch.setattr(restore, "_key_lock", observed_lock)
+    monkeypatch.setattr(restore, "_read_restorable", read_then_revise)
     undone = await handle_memory_restore(_undo(org, japanese))
     assert (await revising[0]).updated
     head = await M.get_by_id(

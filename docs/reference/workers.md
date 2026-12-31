@@ -374,6 +374,7 @@ adding its row.
 | `discussion_turn_backfill` | Gives the transcripts an older build wrote their turn maps: a Zoom transcript by one read of the store while it has the transcript, a Meet export from its stored text… | `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED` | False | fixed | 600 |
 | `doc_decision_links` | Decision links: marks every document resting on a decision that changed since the document was written or confirmed, within a minute of the change; a namespace whose memory and record writes, edges… | `LOOM_CODE_DOC_ANCHORS_ENABLED` | True | `LOOM_CODE_DOC_DECISION_LINKS_INTERVAL_SECONDS` | 20 |
 | `document_blob_gc` | Document-original sweep: `loom.document_blobs` rows no live document names, and bucket objects no row names. | `LOOM_DOCUMENT_BLOB_GC_ENABLED` | True | `LOOM_DOCUMENT_BLOB_GC_INTERVAL_SECONDS` | 3600 |
+| `embedding_route_recheck` | Re-verifies every org's embedding route against the deployment's vectors (docs/architecture/embedding-routes.md#rechecks). | always on |  | fixed | 60 |
 | `embedding_worker` | Embedding recovery worker. | `LOOM_EMBEDDING_WORKER_ENABLED` | True | `LOOM_EMBEDDING_WORKER_INTERVAL_SECONDS` | 5 |
 | `entities_vector_index` | Build, verify and drop the entity vector index (entity vectors) of each namespace whose entity method is `hnsw`. | always on |  | fixed | 60 |
 | `entity_catalog` | Refresh each entity catalogue an approved live source spec declares, every `knowledge_entity_catalog_refresh_s` (docs/features/knowledge.md#entity-catalogues). | always on |  | fixed | 60 |
