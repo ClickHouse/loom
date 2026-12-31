@@ -471,12 +471,13 @@ async def decisions_behind_page(
 ) -> list[tuple[str, str]]:
     """Up to `batch` (namespace, source_uri) keys after `after`, in key order, whose live
     record has `parse_version = version` and names decisions (`_NAMES_DECISIONS`): the
-    records the opening of the decision links gate re-parses. The PREWHERE is explicit: under
-    FINAL the planner moves at most sort-key conditions there, and only on a release whose
-    `optimize_move_to_prewhere_if_final` default is on, and `parse_version` is not in the
-    sort key. So `org` and `parse_version` are read first, the other columns only for the
-    rows at `version`. As `parse_version` is checked ahead of FINAL, a key whose newest
-    version is later but an older one matches may come back; the caller re-reads it."""
+    records the opening of the decision links gate re-parses. The PREWHERE is explicit so
+    that `org` and `parse_version` are read first and the other columns only for the rows at
+    `version`: under FINAL the planner moves only sort-key conditions there, and only where
+    `optimize_move_to_prewhere_if_final` is on (not the default on every supported release);
+    `parse_version` is not in the sort key. As `parse_version` is checked ahead of FINAL, a
+    key whose newest version is later but an older one matches may come back; the caller
+    re-reads it."""
     since = (
         f" AND {after_key_sql(('namespace', 'source_uri'), ('String', 'String'))}" if after else ""
     )

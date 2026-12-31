@@ -2624,10 +2624,10 @@ read records before its position as current. A page of the reconcile reads the g
 for which records are behind and the version its waves write; the decisions item waits
 while the gate reads closed. The item pages those records with
 `document_parses.decisions_behind_page`, which names `org` and `parse_version` in an
-explicit `PREWHERE`: under `FINAL` the planner moves at most sort-key conditions there, and
-only on a release whose `optimize_move_to_prewhere_if_final` default is on, and
-`parse_version` is not in the sort key; a key it returns from an older version is read again
-by `needs`.
+explicit `PREWHERE`. Under `FINAL` the planner moves only sort-key conditions there, and
+only where `optimize_move_to_prewhere_if_final` is on, which is not the default on every
+supported release; `parse_version` is not in the sort key. Since `parse_version` is checked
+ahead of `FINAL`, a key the page returns from an older version is read again by `needs`.
 Once every such record is at least version 7, an item costs one scan of the org's prefix of
 `document_parses` before its short page ends it.
 
