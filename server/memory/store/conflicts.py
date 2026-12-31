@@ -156,14 +156,17 @@ async def list_conflicted(
 async def ids_in_scope(
     ch: _CHClient, org: str, namespace: str, memory_ids: list[str], scope: ReadFilters
 ) -> set[str]:
-    """The ids among `memory_ids` whose rows lie inside `scope`, and whose newest version
-    the namespace's label scope admits: every id given, with no statement, while neither
-    scope leaves a row of the namespace out. A `conflict_with` names no row of a derived
-    shadow: a flag reads and writes its rows by their namespace and flags none stored in a
-    shadow (`conflicts.mark_peers_conflicted`), so the label scope leaves out such an id
-    only by a removal the request does not hold (`LabelScope.narrows`). A row's
-    `conflict_with` has no cap, so the ids are bound a slice at a time; no id, no
-    statement."""
+    """The ids among `memory_ids` held under a key inside `scope` whose newest version of
+    the id the namespace's label scope admits: every id given, with no statement, while
+    neither scope leaves a row of the namespace out. Each key that holds an id is judged
+    alone, as `reads.statuses_by_ids` judges it: a namespace restored into itself under
+    another agent holds an id under two keys, and a version the label scope leaves out
+    under one hides no version it admits under the other, which a read by id serves. A
+    `conflict_with` names no row of a derived shadow: a flag reads and writes its rows by
+    their namespace and flags none stored in a shadow (`conflicts.mark_peers_conflicted`),
+    so the label scope leaves out such an id only by a removal the request does not hold
+    (`LabelScope.narrows`). A row's `conflict_with` has no cap, so the ids are bound a
+    slice at a time; no id, no statement."""
     ids = set(memory_ids)
     if not ids:
         return set()
@@ -177,7 +180,7 @@ async def ids_in_scope(
         FROM loom.memory
         PREWHERE org = {{org:String}} AND /*key*/
         WHERE memory_id IN {{ids:Array(UUID)}}{scope_and(scope, params)}
-        GROUP BY namespace, memory_id
+        GROUP BY namespace, agent, user_id, session_id, memory_key, memory_id
         HAVING /*label*/
         """,
         label_scope.without_requested(label),
