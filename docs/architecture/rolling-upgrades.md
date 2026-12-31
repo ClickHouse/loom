@@ -29972,6 +29972,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needs no step. `tests/unit/test_past_time_list_hidden_keys.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1148. **A whole-namespace search refused past the scope ceiling names its count only to a
+      caller whose labels hide no row of the namespace** (no migration, no setting, no
+      stored form; one field of an error left out). Both builds refuse the same requests
+      on the same kept count, with the same message and `ceiling`. For the 422
+      `SCOPE_TOO_LARGE` of a `memory.search` or `memory.search_trace`, N loads the
+      caller's label scope, so a refusal can send the scope's statements and count them in
+      `Server-Timing`, and leaves `vector_rows` out when that scope leaves out rows of the
+      namespace itself. N-1 sends `vector_rows` to every caller and loads no scope.
+      No Loom client or the dashboard reads the field. While both serve, the same refusal
+      carries it or not by the replica it reaches. A rollback needs no step.
+      `tests/unit/test_search_scope_bounds.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
