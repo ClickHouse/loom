@@ -33625,7 +33625,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_per_item_decision_reads.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1275. **A completed namespace or namespace-list erasure tells an org admin the counts of
+1279. **A completed namespace or namespace-list erasure tells an org admin the counts of
       the erased namespaces' own rows where the state its run recorded shows none could be
       hidden** (no migration, no setting, no wire field; `count_readers.cut_for`,
       `count_readers.NAMESPACE_STEPS`, `count_readers.NAMESPACE_STORES`,
