@@ -3017,6 +3017,7 @@ Search the namespace's memories.
 | `entity_type` | `str \| None` | `None` | Only memories whose entities include an entity of this type or a subtype; a name or an alias. |
 | `coverage` | `Literal['summary', 'full']` | `'summary'` | How much the coverage block lists: `summary`, within 1,000 characters, or `full`. |
 | `snippet_chars` | `int \| None` | `None` | Limit each full or excerpt hit to this many characters around query terms. |
+| `omit_below_threshold` | `bool \| None` | `None` | Leave out the hits flagged `below_threshold` and count them in `below_threshold_dropped`; `abstain` and its code and reason stay as they are. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -3068,6 +3069,7 @@ Search the namespace's memories.
 | `fallback_budget_exhausted` | `bool` | True when a fallback leg was denied by the round or wall-clock cap. |
 | `fallback_elapsed_ms` | `int` | Wall-clock milliseconds spent in the fallback cascade. |
 | `type_check` | `TypeCheck \| None` | How entity_type was applied: namespaces where it was checked on ranked hits alone, namespaces not searched because the type is unknown or pending there, and whether some hits could not be checked and were left out. |
+| `below_threshold_dropped` | `int \| None` | Under `omit_below_threshold`, the hits flagged `below_threshold` that this answer left out of `results`. |
 | `retrieval_plan` | `str` | Planner diagnostics: pre-execution shape estimate + best-effort actual work. |
 | `retrieval_cost_estimate` | `dict[str, Any]` | Pre-execution work estimate: budget_class, llm_calls, embedding_calls, vector / lexical / graph / structured queries, candidate_pool, top_k. |
 | `retrieval_work` | `dict[str, Any]` | Work actually done: per-stage counters (e.g. `<stage>_added`), fallback LLM and vector-query use against their budgets, and `llm_calls_total`. |

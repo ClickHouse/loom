@@ -7881,6 +7881,10 @@ settings:
   # embedder derives its own. [restart]
   # memory_search_abstain_threshold: 0.3
 
+  # memory.search leaves the hits flagged `below_threshold` out of `results`. A call's
+  # `omit_below_threshold` overrides. False serves them flagged. [live]
+  # memory_search_omit_below_threshold: false
+
   # Identifier-grounding abstain: when the query carries a salient identifier (PR/issue
   # number, test id, @handle) and no returned hit contains any of them, abstain with
   # abstain_code "entity_absent" regardless of the top cosine — catches the on-topic but

@@ -692,6 +692,10 @@ class MemorySearchInput(MemorySearchFields, ReplyChars, PerItemInput, AudienceIn
             "Omit to keep the prefix."
         ),
     )
+    # Leave out the hits flagged `below_threshold` and count them in
+    # `below_threshold_dropped`; `abstain` and its code and reason stay as they are.
+    # None = the deployment default (LOOM_MEMORY_SEARCH_OMIT_BELOW_THRESHOLD, off).
+    omit_below_threshold: bool | None = None
 
 
 # The hit fields that ride only under `include_usage`.
@@ -1477,6 +1481,11 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     # namespaces not searched because the type is unknown or pending there, and whether
     # some hits could not be checked and were left out. Set only with entity_type.
     type_check: TypeCheck | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Under `omit_below_threshold`, the hits flagged `below_threshold` that this answer
+    # left out of `results`. Absent otherwise.
+    below_threshold_dropped: int | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # Planner diagnostics: pre-execution shape estimate + best-effort actual work.
     retrieval_plan: str = ""
     # Pre-execution work estimate: budget_class, llm_calls, embedding_calls,

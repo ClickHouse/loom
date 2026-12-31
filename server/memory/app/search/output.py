@@ -428,10 +428,12 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     total = len(parked_rows) - withheld if withheld else int(payload.get("candidates_total") or 0)
     if input.snippet_chars is not None:
         input = input.model_copy(update={"query": payload.get("query") or input.query})
+    # Read with the flagged rows: a page that omits them all has not exhausted the list.
+    verdict = _page_verdict(hits, nxt, offset)
+    dropped_flagged = _omit_flagged_page(input, hits, served_at)
     unit_counts = await _shape_page_hits(
         hits, _page_source_input(input, payload), ranked=not payload.get("reply_cut")
     )
-    verdict = _page_verdict(hits, nxt, offset)
     checked = type_check.parked(payload.get("type_check"), readable)
     out = MemorySearchOutput(
         results=hits,
@@ -454,6 +456,7 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         retrieval_risk=verdict.retrieval_risk,
         score_explanation=verdict.score_explanation,
         type_check=checked,
+        below_threshold_dropped=dropped_flagged,
     )
     # Kept apart from `type_check`, as a first page keeps it (`_build_search_output`).
     out._pass_type_check = None if checked is None else checked.model_copy(deep=True)
@@ -485,6 +488,21 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     stopped = tuple(ns for ns in payload.get("tier_stopped") or () if ns in readable)
     out._looked = Looked(unreached=stopped, token_tiers=True)
     return out
+
+
+def _omit_flagged_page(
+    input: MemorySearchInput, hits: list[_MemorySearchHit], served_at: list[int]
+) -> int | None:
+    """Under `omit_below_threshold`, take the rows flagged `below_threshold` out of a parked
+    page's `hits`, and their places out of `served_at`; answers how many. None when the
+    call did not ask."""
+    if not input.omit_below_threshold:
+        return None
+    kept = [(at, hit) for at, hit in zip(served_at, hits, strict=True) if not hit.below_threshold]
+    dropped = len(hits) - len(kept)
+    served_at[:] = [at for at, _ in kept]
+    hits[:] = [hit for _, hit in kept]
+    return dropped
 
 
 async def serve_parked_rows(
@@ -1257,6 +1275,7 @@ def _build_search_output(
         namespaces_searched=_namespaces_searched,
         namespaces_skipped=run.namespaces_skipped,
         results=final_hits,
+        below_threshold_dropped=ctx.below_threshold_dropped,
         chunk_share=_chunk_share(final_hits, int(getattr(input, "top_k", 0) or len(final_hits))),
         bodies_returned=_unit_bodies[0],
         bodies_elided=_unit_bodies[1],
@@ -1374,7 +1393,7 @@ async def _finish_search_output(
         return
     # A consistency retry replaces its parent only with hits. An empty retry is
     # discarded, so only the parent records this search and its possible gap.
-    if input._pass_depth and not _output.results:
+    if input._pass_depth and not (_output.results or _output.below_threshold_dropped):
         return
     if getattr(input, "paging", False) and ctx.page_tail:
         try:

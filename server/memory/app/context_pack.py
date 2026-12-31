@@ -1910,6 +1910,8 @@ async def _pack_decisions_from_hits(
     `search`'s verdict, as the memories section's does."""
     from server.memory.app.search.scoring import one_per_key
 
+    if _omit_abstained(st, "decisions", search):
+        return
     input = st.input
     # a decision recorded in several sessions is one line
     decision_hits = one_per_key(decision_hits, input.namespace)
@@ -2578,6 +2580,25 @@ async def _pack_memories(st: _PackState) -> None:
     _put_memories(st, out, hits, actors, tags_of)
 
 
+def _omit_abstained(st: _PackState, name: str, search: MemorySearchOutput) -> bool:
+    """Whether `omit_abstained` leaves section `name` out: its `search` abstained. The
+    section then has no body and no line counted as served, and keeps the verdict in
+    `section_meta`."""
+    if not (st.input.omit_abstained and search.abstain):
+        return False
+    st.section_meta[name] = {
+        "source_count": 0,
+        "citations": [],
+        "truncated": False,
+        "char_count": 0,
+        "abstain": True,
+        "abstain_reason": search.abstain_reason,
+        "retrieval_confidence": search.retrieval_confidence,
+        "retrieval_risk": search.retrieval_risk,
+    }
+    return True
+
+
 def _line_group(h: Any, namespace: str) -> str:
     """The packing group of a hit's line: its resource, else its source and namespace. A
     governed definition is a group of its own, so the per-group cap never moves one below
@@ -2602,6 +2623,8 @@ def _put_memories(
     budget. The search's `identity` block prints nothing but one line for each name a
     person marked not an entity: first in the section, inside its budget, or alone when
     no hit is printed."""
+    if _omit_abstained(st, "memories", out):
+        return
     input = st.input
     hidden = "\n".join(
         hidden_name_line(entry.asked, entry.namespace, input.namespace)

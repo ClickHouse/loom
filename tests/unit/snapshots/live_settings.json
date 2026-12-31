@@ -650,6 +650,7 @@
  "memory_search_key_match_min_strength",
  "memory_search_key_match_mode",
  "memory_search_max_pool_top_k",
+ "memory_search_omit_below_threshold",
  "memory_search_org_vector_slots",
  "memory_search_per_key_cap",
  "memory_search_pool_multiplier_deep",

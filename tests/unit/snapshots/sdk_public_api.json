@@ -3682,6 +3682,7 @@
           "include_decisions",
           "namespace_scope",
           "reviewed_only",
+          "omit_abstained",
           "include_vocabulary",
           "include_per_item",
           "user_id",

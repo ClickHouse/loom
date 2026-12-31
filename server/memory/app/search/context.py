@@ -133,6 +133,9 @@ class SearchContext:
     # The served rows in the order they had before `kinds_first`: the reader block reads them
     # in this order, as `memory.ask` does. Empty = the served order.
     reader_order: list[_MemorySearchHit] = field(default_factory=list)
+    # The served rows `omit_below_threshold` left out (`verdict.omit_flagged`); None = the
+    # call did not ask.
+    below_threshold_dropped: int | None = None
     # What the term leg did (`MemorySearchOutput.term_leg`), set when it is joined.
     term_leg_status: TermLegStatus = "off"
     # Under the Postgres authority: the hits validation dropped (`pg_validation`).

@@ -180,7 +180,7 @@ async def _consistency_reread(
         reread, reread_noted = await _sequential_pass(
             reread_input, search_budget, "fresh-hit sequential re-read"
         )
-        if reread is not None and reread.results:
+        if reread is not None and (reread.results or reread.below_threshold_dropped):
             reread.retrieval_work = {
                 **dict(reread.retrieval_work or {}),
                 "read_your_writes_fresh_hit": True,
@@ -201,7 +201,9 @@ async def _consistency_reread(
         retry_result, retry_noted = await _sequential_pass(
             reread_input, search_budget, "sequential-consistency retry"
         )
-        if retry_result is not None and retry_result.results:
+        if retry_result is not None and (
+            retry_result.results or retry_result.below_threshold_dropped
+        ):
             log.info(
                 "memory.search: sequential-consistency retry found %d hit(s) the first "
                 "pass missed (lagging replica)",

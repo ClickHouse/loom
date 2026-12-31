@@ -7039,6 +7039,9 @@ class MemorySearchSettings(BaseModel):
     # scalar gate for fake embedders or LOOM_ADAPTIVE_THRESHOLDS=false; a
     # calibrated namespace or embedder derives its own.
     memory_search_abstain_threshold: float = 0.30
+    # memory.search leaves the hits flagged `below_threshold` out of `results`. A call's
+    # `omit_below_threshold` overrides. False serves them flagged.
+    memory_search_omit_below_threshold: Annotated[bool, LIVE] = False
 
     # Identifier-grounding abstain: when the query carries a salient
     # identifier (PR/issue number, test id, @handle) and no returned hit
