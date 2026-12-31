@@ -1285,12 +1285,12 @@ async def heads_behind(
     after it, as the naming statement does: only such a key can have its deciding version
     hidden. It reads the history's range three times, the third time only those
     partitions, and holds one row a grouped name and key and one a grouped key beside the
-    set of the history's keys, and the heads of the keys it returns. Its limit counts heads and takes every
-    head of the last key (`WITH TIES`), so no key comes with part of its heads. It runs
-    with the query condition cache off (`ch.decision_settings`). A head the request may
-    not read is left out. The history's rows are those the request may read, so another
-    person's kept version is no row of it: a head whose key the history holds only such
-    a version of under the head's name is named here."""
+    set of the history's keys, and the heads of the keys it returns. Its limit counts
+    heads and takes every head of the last key (`WITH TIES`), so no key comes with part of
+    its heads. It runs with the query condition cache off (`ch.decision_settings`). A
+    head the request may not read is left out. The history's rows are those the request
+    may read, so another person's kept version is no row of it: a head whose key the
+    history holds only such a version of under the head's name is named here."""
     ch = ch or _default_client()
     params = _reduction_params(query, record_ns, since_s, margin_s)
     params["page"] = HEADS_BEHIND_MAX

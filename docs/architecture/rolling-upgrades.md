@@ -31459,19 +31459,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       span end only when the correction is one the caller may read, so about a world time
       N can serve the version above a hidden correction where N-1 serves the one below it.
       `memory.changes` on N judges a head by its name's newest version and newest delete
-      the caller may read, so a key whose history holds a hidden version above a readable
-      head the history lacks has no entry on N where N-1 lists it. On `memory.list`, N's
-      statement that reads the heads the history lacks also counts, as `pending` or
-      `retention_window`, a key the naming statement leaves out for a hidden version that
-      decides at the record time under a name, where no other name passes the key and a
-      namespace without the hidden versions lists it, by the head a read by key serves
-      today under any name, a deleted one too, whenever it was first written. It drops
-      such a key under a user erasure when a consolidation wrote a version of it under any
-      name, hidden or not, but for another person's kept version: every version at or
-      below the record time, where a read by key judges its 256 newest under each name. A
-      key with no readable history row keeps the judgement of a namespace without the
-      hidden versions under the fence. A read by key answers the same for that key on both
-      builds. N-1 counts no gap for it, so `complete`, the gap counts and the coverage
+      the caller may read, so a key whose history holds, after the window, a hidden version
+      above a readable head the history lacks has no entry on N where N-1 lists it. On
+      `memory.list`, N's statement that reads the heads the history lacks also counts, as
+      `pending` or `retention_window`, a key the naming statement leaves out for a hidden
+      version that decides at the record time under a name, where no other name passes the
+      key and a namespace without the hidden versions lists it, by the head a read by key
+      serves today under any name, a deleted one too, whenever it was first written. It
+      drops such a key under a user erasure when a consolidation wrote a version of it
+      under any name, hidden or not, but for another person's kept version: every version
+      at or below the record time, where a read by key judges its 256 newest under each
+      name. A key with no readable history row keeps the judgement of a namespace without
+      the hidden versions under the fence. A read by key answers the same for that key on
+      both builds. N-1 counts no gap for it, so `complete`, the gap counts and the coverage
       sentence of a list page can differ between builds. N holds the store figures of a
       list page back under a scope that can leave a row out, and in an org that may hold a
       labelled row, a page that names no key too, where N-1 reports that page's `ch` part

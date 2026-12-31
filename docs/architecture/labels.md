@@ -1913,23 +1913,23 @@ The other labelled tables follow the same placement:
   bound can be such a key, so the statement groups by name and key those keys alone, found
   in the partitions written by the settle window after the bound: it reads the history's
   range three times, the third time only those partitions, and holds one row a grouped
-  name and key and one a grouped key beside the set of the history's keys. Beside the fence, four counts and
-  one read of a page still differ from that namespace's. A key so counted takes no place
-  among the 1,000 keys a page judges without listing, where that namespace names and
-  judges it, and its heads take places among the 1,000 heads the statement reads, which
-  bound the keys it counts, where that namespace counts it beside them. Where the head a
-  read by key serves today is one the head check serves, the page counts no gap for such
-  a key, though when no name serves a version at the bound a read by key can answer
-  another name's `pending` or `not_retained` (`app.past_time._picked`), as that namespace
-  counts it. Under a per-item scope the statement keeps each head by its label columns
-  (`keeps`) before the page picks the one a read by key serves today, where that
-  namespace's page judges the key by its newest readable version at the bound (`lists`),
-  which differ when the key's label set changed between the two. A page that counts such
-  a key reads the erasure ledger to judge it, where that namespace reads the key's
-  versions to judge it instead. Both statements still read every version in the scope's
-  range, hidden ones included, with their label columns, and the naming statement with
-  `as_of` their start columns too, so their rows and bytes grow with hidden versions: the
-  request holds its store figures back by its scope (`past_time.keys_at`,
+  name and key and one a grouped key beside the set of the history's keys. Beside the
+  fence, four counts and one read of a page still differ from that namespace's. A key so
+  counted takes no place among the 1,000 keys a page judges without listing, where that
+  namespace names and judges it, and its heads take places among the 1,000 heads the
+  statement reads, which bound the keys it counts, where that namespace counts it beside
+  them. Where the head a read by key serves today is one the head check serves, the page
+  counts no gap for such a key, though when no name serves a version at the bound a read
+  by key can answer another name's `pending` or `not_retained` (`app.past_time._picked`),
+  as that namespace counts it. Under a per-item scope the statement keeps each head by its
+  label columns (`keeps`) before the page picks the one a read by key serves today, where
+  that namespace's page judges the key by its newest readable version at the bound
+  (`lists`), which differ when the key's label set changed between the two. A page that
+  counts such a key reads the erasure ledger to judge it, where that namespace reads the
+  key's versions to judge it instead. Both statements still read every version in the
+  scope's range, hidden ones included, with their label columns, and the naming statement
+  with `as_of` their start columns too, so their rows and bytes grow with hidden versions:
+  the request holds its store figures back by its scope (`past_time.keys_at`,
   `past_time.heads_behind`), a page that names no key too. Some keys whose deciding
   version is hidden are still named, read and then dropped: with `as_of`, a key whose head
   starts after the world time and whose readable live version does not decide, which also

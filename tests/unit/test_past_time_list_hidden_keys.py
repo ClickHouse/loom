@@ -639,7 +639,7 @@ async def test_a_hidden_row_of_the_head_version_changes_no_page(
     gap while it is not, and never counted as `below_precision`. Fails when the statement
     that names the keys judges the head version by every row of it: the two rows differ,
     so it names the key whatever the readable row passes and the page adds
-    `below_precision`, and when the walk may take the hidden row, which hides the key."""
+    `below_precision`."""
     other = "superseded" if readable_status == "active" else "active"
     readable = _readable(way, across=True, status=readable_status)
     runs = [

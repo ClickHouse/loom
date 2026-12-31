@@ -1336,13 +1336,16 @@ async def test_the_statements_head_check_is_the_one_a_read_by_key_applies() -> N
 async def test_a_hidden_version_above_a_readable_head_leaves_its_history_behind(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A key whose head the reader reads is above every version of its history the reader
-    reads, below a version written under a removal the reader does not hold, has no entry
-    and counts in no change, as in the namespace without the hidden version: the head
-    check judges the history behind the head (`head_verdict` over the versions the reader
-    reads, as `bounds_and_heads` reads them), as a read by key does. Fails when the
-    statement's head check takes the name's newest version and newest delete from every
-    version: the hidden one is above the head, so the key is listed as added."""
+    """A key with a version the reader reads in the window, a head the reader reads above
+    it that the history lacks, and above the head a version written after the window
+    under a removal the reader does not hold, has no entry and counts in no change, as
+    in the namespace without the hidden version: the head check judges the history
+    behind the head (`head_verdict` over the versions the reader reads, as
+    `bounds_and_heads` reads them), as a read by key does. Fails when the statement's
+    head check takes the name's newest version and newest delete from every version:
+    the hidden one is above the head, so the key is listed as added. Within the window
+    the hidden version would be the one the window's end picks, which the reader does
+    not read, so the key would be left out either way."""
     from server.core import label_scope
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store import past_time as store
@@ -1370,7 +1373,7 @@ async def test_a_hidden_version_above_a_readable_head_leaves_its_history_behind(
             f"INSERT INTO loom.memory ({columns}) VALUES {row(_V2)}",
         )
         query = ChangeQuery(
-            "o", "ns", None, None, None, _V1 - 1, _V3 + 1, now_s=int(_NOW.timestamp())
+            "o", "ns", None, None, None, _V1 - 1, _V1 + 1, now_s=int(_NOW.timestamp())
         )
         page = await store.changed_keys(
             query, scope=WHOLE_NAMESPACE, kinds=[], after=None, limit=20, ch=ch

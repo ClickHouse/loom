@@ -1,10 +1,11 @@
 """A read that scans a namespace, with no key or id to locate (`memory.list`'s page and its
 counts, a past-time list's naming and heads statements, a search's candidate legs, a count
-of a namespace's rows), prunes by the namespace names alone and applies the label condition after it reads, so the rows and bytes it reads
-grow with a row the caller is not served: another label set's row in the derived shadow,
-or a row of the namespace carrying a removal the caller does not hold. Those figures reach
-the caller in the `ch` and `pg` parts of `Server-Timing` and the request's ledger row. So a
-request whose label scope can leave such a row out holds its store figures back
+of a namespace's rows), prunes by the namespace names alone and applies the label
+condition after it reads, so the rows and bytes it reads grow with a row the caller is
+not served: another label set's row in the derived shadow, or a row of the namespace
+carrying a removal the caller does not hold. Those figures reach the caller in the `ch`
+and `pg` parts of `Server-Timing` and the request's ledger row. So a request whose label
+scope can leave such a row out holds its store figures back
 (`request_work.withhold_store_parts_under`), decided by the scope and the org before the
 read. The plain filter holds them back too where the org may hold a labelled row: a
 namespace's merged granule holds its shadow's first rows beside its own last. In an org
