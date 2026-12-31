@@ -10,7 +10,10 @@ part that lacks it keeps every granule, which `EXPLAIN indexes = 1` reports. A
 text index is exact, so one probe of a partition counts the parts it selected.
 A bloom filter keeps a block of granules whose filter holds the value by chance,
 so a part is probed alone and lacks the index when every one of `BLOOM_PROBES`
-fresh values keeps each of its granules. Pure: callers run the statements.
+fresh values keeps each of its granules. A probe of a part that a merge or a
+mutation has replaced finds no part: a mutation renames every part it applies
+to, a part whose rows it leaves alone included, and builds no skip index the
+part lacked. Pure: callers run the statements.
 """
 
 from __future__ import annotations
@@ -70,6 +73,14 @@ PART_NAMES_SQL = """
     WHERE active AND database = currentDatabase() AND table = {table:String}
       AND NOT startsWith(name, 'patch')
     ORDER BY partition_id, name
+"""
+
+PARTITION_PART_NAMES_SQL = """
+    SELECT name
+    FROM system.parts
+    WHERE active AND database = currentDatabase() AND table = {table:String}
+      AND partition_id = {partition:String} AND NOT startsWith(name, 'patch')
+    ORDER BY name
 """
 
 # A part with the index keeps all its granules on one probe only when the filter of each

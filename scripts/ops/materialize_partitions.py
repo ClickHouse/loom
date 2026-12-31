@@ -33,16 +33,18 @@ in partition order (the oldest month first for a monthly key):
    keeps no granule of a part that has the index, bar a bloom filter's false
    positives, `server.core.schema.build_check`), checking again for up to
    `--settle-s`, since a replica can serve the old parts for a few seconds
-   after the mutation is done. A bloom filter is probed a part at a time, and a
-   listed part the probe does not find counts as unconfirmed until a later
-   check lists the parts again. A build issued right after its `ADD INDEX` can
+   after the mutation is done. A build issued right after its `ADD INDEX` can
    write nothing on ClickHouse Cloud, so a partition still missing something
    gets the mutation once more, then fails the run.
 
 A rerun skips the finished partitions and waits for a partition's mutation
 that a stopped run left running instead of issuing another, so the run can
 be stopped (Ctrl-C) and started again. An index is a text index or a bloom
-filter on a String column; the run refuses any other.
+filter on a String column; the run refuses any other. A bloom filter is probed
+a part at a time, and a mutation (an erasure step) renames every part it
+applies to, so a probe can find no part: the plan and the check then list the
+partition's parts again every `--poll-s` for up to `--settle-s`, and count a
+part still not found as lacking the index.
 
 Exit codes: 0 done or nothing to do, 3 refused, 4 needs `--yes`,
 7 a partition still misses something, 8 a mutation failed or was not listed.
@@ -123,10 +125,13 @@ class Build:
     def q(self, sql: str, **params: Any) -> list[Any]:
         return list(self.ch.query(sql, parameters=params, settings=CONSISTENT).result_rows)
 
-    def missing(self, only: str | None = None, *, confirm: bool = False) -> dict[str, list[str]]:
+    def missing(
+        self, only: str | None = None, *, until: float | None = None
+    ) -> dict[str, list[str]]:
         """partition -> the columns and indexes some of its active parts lack,
-        in every partition, or in `only` when it is given. With `confirm`, a part
-        a bloom filter's probe does not find counts as lacking it."""
+        in every partition, or in `only` when it is given. A part a bloom
+        filter's probe does not find is looked for again until `until`, or for
+        --settle-s (`lacks`)."""
         parts = {str(p): int(n) for p, n in self.q(bc.PARTS_SQL, table=self.table)}
         if only is not None:
             parts = {p: n for p, n in parts.items() if p == only}
@@ -141,30 +146,60 @@ class Build:
                 if bc.parts_lacking_index(plan, name):
                     out.setdefault(partition, []).append(name)
         if self.blooms:
+            listed: dict[str, list[str]] = {}
             for partition, part in self.q(bc.PART_NAMES_SQL, table=self.table):
-                if str(partition) not in parts:
+                listed.setdefault(str(partition), []).append(str(part))
+            for partition, names in listed.items():
+                if partition not in parts:
                     continue
                 for name in self.blooms:
-                    if name in out.get(str(partition), []):
-                        continue
-                    if self.lacks(str(part), name, confirm=confirm):
-                        out.setdefault(str(partition), []).append(name)
+                    if name not in out.get(partition, []) and self.lacks(
+                        partition, names, name, until
+                    ):
+                        out.setdefault(partition, []).append(name)
         return out
 
-    def lacks(self, part: str, name: str, *, confirm: bool) -> bool:
-        """Whether `part` lacks the bloom filter index `name`: each of
-        `bc.BLOOM_PROBES` lookups of a fresh value kept every granule of it. A
-        part the probe does not find, which a merge replaced or the answering
-        replica has not loaded, lacks it only when the build is being `confirm`ed:
-        the check then reads the parts again on its next poll."""
+    def lacks(self, partition: str, parts: list[str], name: str, until: float | None) -> bool:
+        """Whether a part of `partition`, listed as `parts`, lacks the bloom
+        filter index `name`. A part the probe does not find, which a merge or a
+        mutation (an erasure step's) replaced or the answering replica has not
+        loaded, sends the check back to the partition's parts, listed again every
+        --poll-s until `until`, or for --settle-s from the first such part; a
+        part still not found then counts as lacking the index."""
+        deadline = until
+        found: set[str] = set()
+        while True:
+            unseen = False
+            for part in parts:
+                if part in found:
+                    continue
+                whole = self.kept_whole(part, name)
+                if whole:
+                    return True
+                if whole is None:
+                    unseen = True
+                else:
+                    found.add(part)
+            if not unseen:
+                return False
+            if deadline is None:
+                deadline = time.monotonic() + self.args.settle_s
+            if time.monotonic() >= deadline:
+                return True
+            time.sleep(self.args.poll_s)
+            rows = self.q(bc.PARTITION_PART_NAMES_SQL, table=self.table, partition=partition)
+            parts = [str(p) for (p,) in rows]
+
+    def kept_whole(self, part: str, name: str) -> bool | None:
+        """Whether each of `bc.BLOOM_PROBES` lookups of a fresh value kept every
+        granule of `part`, so it lacks the index `name`; None when the probe does
+        not find the part."""
         for _ in range(bc.BLOOM_PROBES):
             sql = bc.bloom_probe_sql(f"loom.{self.table}", self.blooms[name], self.others[name])
             plan = "\n".join(str(r[0]) for r in self.q(sql, part=part))
             whole = bc.part_kept_whole(plan, name)
-            if whole is None:
-                return confirm
             if not whole:
-                return False
+                return whole
         return True
 
     def materialize(self, partition: str, names: list[str]) -> str:
@@ -228,7 +263,7 @@ class Build:
         parts for a few seconds after the mutation is done."""
         deadline = time.monotonic() + self.args.settle_s
         while True:
-            names = self.missing(partition, confirm=True).get(partition, [])
+            names = self.missing(partition, until=deadline).get(partition, [])
             if not names or time.monotonic() >= deadline:
                 return names
             time.sleep(self.args.poll_s)

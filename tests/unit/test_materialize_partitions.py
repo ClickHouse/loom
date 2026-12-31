@@ -2,8 +2,9 @@
 per partition, in partition order, checked, retried once, and nothing issued
 without --yes. A replica that lists the mutation or its parts late gets no
 second mutation, and neither does a partition whose mutation still runs. A
-bloom filter index is probed a part at a time, and a part whose filter holds
-the probe's value by chance is probed again. The run on clickhouse-local:
+bloom filter index is probed a part at a time, a part whose filter holds the
+probe's value by chance is probed again, and a part a probe does not find sends
+the plan and the check back to the partition's parts. The run on clickhouse-local:
 tests/unit/test_memory_key_reads_cost.py."""
 
 from __future__ import annotations
@@ -59,7 +60,10 @@ class FakeCH:
     the names its part stores. `lucky` counts the probes of a part with the
     bloom filter index that keep it whole by chance, and `unseen` the probes
     after each mutation that find no part, as on a replica that has not loaded
-    the mutated part yet. `reads` spells what
+    the mutated part yet; `unseen_first` counts such probes from the start.
+    `replaced` maps a partition whose part a merge or another mutation replaces
+    right after the first listing of the parts to the names the replacement
+    stores; a probe of the replaced part's name finds no part. `reads` spells what
     successive reads of system.mutations show of each mutation the script
     issues, its last letter repeating: '-' not listed (a replica that has not
     fetched it, or a killed one), 'r' running, 'd' done, 'f' failing. A
@@ -75,9 +79,13 @@ class FakeCH:
         stale: int = 0,
         lucky: int = 0,
         unseen: int = 0,
+        unseen_first: int = 0,
+        replaced: dict[str, set[str]] | None = None,
     ) -> None:
         self.built, self.deaf, self.reads, self.stale = built, deaf or set(), reads, stale
-        self.lucky, self.unseen, self.unseen_left = lucky, unseen, 0
+        self.lucky, self.unseen, self.unseen_left = lucky, unseen, unseen_first
+        self.names = {p: f"{p}_1_1_0" for p in built}
+        self.replaced = replaced or {}
         self.index_names = ["content_excerpt_cased_text", BLOOM, "memory_key_ngram"]
         self.bloom_probes: list[tuple[str, str]] = []
         self.alters: list[str] = []
@@ -105,7 +113,13 @@ class FakeCH:
         if "system.data_skipping_indices" in sql:
             return self._Result([(n,) for n in self.index_names])
         if "SELECT partition_id, name\n" in sql:
-            return self._Result([(p, f"{p}_1_1_0") for p in sorted(self.view)])
+            listed = [(p, self.names[p]) for p in sorted(self.view)]
+            for p, names in self.replaced.items():
+                self.names[p], self.built[p] = f"{p}_1_1_0_2", set(names)
+            self.replaced = {}
+            return self._Result(listed)
+        if "SELECT name\n    FROM system.parts\n" in sql:
+            return self._Result([(self.names[parameters["partition"]],)])
         if "FROM system.parts\n" in sql:
             # Every check of the parts starts with this read.
             self.view = self.old_parts if self.old_checks else self.built
@@ -121,10 +135,11 @@ class FakeCH:
                 ]
             )
         if sql.startswith("EXPLAIN") and "part" in parameters:
-            p = parameters["part"].split("_")[0]
-            self.bloom_probes.append((p, sql))
-            if self.unseen_left:
-                self.unseen_left -= 1
+            part = parameters["part"]
+            p = part.split("_")[0]
+            self.bloom_probes.append((part, sql))
+            if self.unseen_left or part != self.names[p]:
+                self.unseen_left -= bool(self.unseen_left)
                 return self._Result([(json.dumps([{"Plan": {"Node Type": "ReadNothing"}}]),)])
             if BLOOM not in self.view[p]:
                 return self._Result([(_granules(BLOOM, 8, 8),)])
@@ -337,8 +352,8 @@ def test_a_bloom_filter_index_is_built_a_partition_at_a_time() -> None:
     assert all(BLOOM in names for names in ch.built.values())
     # A part that lacks the index keeps every granule on each of the probes, one that has
     # it drops them on the first, and each probe reads through the bloom filter alone.
-    probed = [p for p, _ in ch.bloom_probes]
-    assert probed[:7] == ["202401"] * 3 + ["202402"] * 3 + ["202403"]
+    probed = [part for part, _ in ch.bloom_probes]
+    assert probed[:7] == ["202401_1_1_0"] * 3 + ["202402_1_1_0"] * 3 + ["202403_1_1_0"]
     sql = ch.bloom_probes[0][1]
     assert "use_primary_key = 0" in sql
     assert "ignore_data_skipping_indices = 'content_excerpt_cased_text,memory_key_ngram'" in sql
@@ -371,7 +386,7 @@ def test_the_bloom_probe_judges_a_part_by_its_granules() -> None:
     assert bc.part_kept_whole(_granules(BLOOM, 0, 0), BLOOM) is None
     assert bc.part_kept_whole(json.dumps([{"Plan": {"Node Type": "ReadNothing"}}]), BLOOM) is None
     # A plan that never consulted the index keeps what it reads.
-    unconsulted = [{"Type": "PrimaryKey", "Initial Granules": 5, "Selected Granules": 5}]
+    unconsulted = [{"Type": "PrimaryKey", "Initial Granules": 8, "Selected Granules": 5}]
     assert bc.part_kept_whole(json.dumps([{"Plan": {"Indexes": unconsulted}}]), BLOOM) is True
 
 
@@ -391,6 +406,27 @@ def test_a_part_the_check_does_not_find_is_not_taken_for_built(
     assert mp.main([*BLOOM_ARGS, "--yes"], ch=ch) == code
     assert len(ch.alters) == alters
     assert clock.t == waited
+
+
+@pytest.mark.parametrize(("replacement", "code", "probes"), [(set(), 4, 3), ({BLOOM}, 0, 1)])
+def test_a_part_replaced_while_the_plan_probes_is_judged_by_its_replacement(
+    replacement: set[str], code: int, probes: int
+) -> None:
+    # A mutation (an erasure step) or a merge replaces the listed part before its probe,
+    # which finds no part. The plan lists the partition's parts again and probes the
+    # replacement: one a mutation wrote lacks the index as its source did, one a merge
+    # wrote has it.
+    ch = FakeCH({"202401": set()}, replaced={"202401": replacement})
+    assert mp.main(BLOOM_ARGS, ch=ch) == code
+    assert [part for part, _ in ch.bloom_probes] == ["202401_1_1_0"] + ["202401_1_1_0_2"] * probes
+
+
+def test_a_part_the_plan_never_finds_counts_as_unbuilt(clock: ManualClock) -> None:
+    # Every probe finds no part, as on a replica that lists parts it has not loaded: the
+    # plan lists the partition's parts again for --settle-s, then lists the partition.
+    ch = FakeCH({"202401": {BLOOM}}, unseen_first=99)
+    assert mp.main(BLOOM_ARGS, ch=ch) == 4
+    assert clock.t == 60.0
 
 
 def test_a_name_the_probe_cannot_carry_is_refused(capsys: pytest.CaptureFixture[str]) -> None:

@@ -379,7 +379,10 @@ The run checks each part with an `EXPLAIN` that reads the part's `memory_key_blo
 1.8 bytes a row (1.5% of the table there): roughly one statement per part a pass, three
 for a part without the index. A run makes two passes, the plan and each partition's check
 after its build. On those 2 million rows, a pass over 86 parts took 0.3 s and read
-3.6 MiB.
+3.6 MiB. A mutation of `loom.memory` renames every part it applies to, those whose rows it
+leaves alone included, and builds no skip index into them, so a probe can find no part
+while an erasure step runs: the run then lists that partition's parts again every
+`--poll-s` for up to `--settle-s`, and counts a part still not found as lacking the index.
 
 A mutation of `loom.memory` issued meanwhile, an erasure step among them, changes the
 building partition's parts only once its build ends, so an erasure of rows in that

@@ -16,7 +16,9 @@ rows.
   and builds nothing in the stored part, a part inserted after it has the index, and
   `scripts.ops.materialize_partitions` builds it in the stored part with one mutation; the
   build finds a stored part of one session without the index, whose granules the sort key
-  alone would drop for the probe's value, and refuses an index its probe cannot judge.
+  alone would drop for the probe's value, and a stored part that a delete renames between
+  the plan's listing of the parts and its probe, and refuses an index its probe cannot
+  judge.
 
 A defect these fail on: no index on the exact key, one a FINAL read does not use, or a
 build that leaves a stored part without it.
@@ -31,6 +33,7 @@ import pytest
 
 from scripts.ops import materialize_partitions as mp
 from server.core.label_scope import LabelScope
+from server.core.schema import build_check as bc
 from server.core.schema.table_rebuild import OK, REFUSED, UNCONFIRMED
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.store import private_notes, reads, usage
@@ -212,6 +215,32 @@ def test_a_stored_part_of_one_session_is_found_without_the_index(tmp_path: Path)
     assert mp.main([*args, "--yes"], ch=Synced(tmp_path)) == OK
     [build] = _issued(tmp_path)
     assert f"MATERIALIZE INDEX {INDEX} IN PARTITION ID" in build
+    assert mp.main(args, ch=Synced(tmp_path)) == OK
+
+
+class Erased(Synced):
+    """`Synced` that deletes the key's row, as an erasure step does, right after the build
+    first lists the parts: the delete renames the stored part and builds no index into it."""
+
+    listed = False
+
+    def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
+        found = super().query(sql, parameters, settings)
+        if sql == bc.PART_NAMES_SQL and not self.listed:
+            self.listed = True
+            self.command(f"DELETE FROM loom.memory WHERE memory_key = '{KEY}'")
+        return found
+
+
+def test_a_stored_part_a_delete_renames_while_the_plan_probes_is_found_without_the_index(
+    tmp_path: Path,
+) -> None:
+    _stored(tmp_path, _INSERT)
+    args = ["--table", "memory", "--index", INDEX, "--poll-s", "0"]
+    assert mp.main(args, ch=Erased(tmp_path)) == UNCONFIRMED
+    [delete] = _issued(tmp_path)
+    assert "_row_exists" in delete
+    assert mp.main([*args, "--yes"], ch=Synced(tmp_path)) == OK
     assert mp.main(args, ch=Synced(tmp_path)) == OK
 
 
