@@ -32234,7 +32234,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_narrowing.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1225. **A links read asks no reach for a row its label scope drops and keeps a check's
+1227. **A links read asks no reach for a row its label scope drops and keeps a check's
       notes only for a row it keeps, and an issue's keys take the aliases of the item at
       its address only where the caller may read it** (no migration, no setting, no wire
       field; no stored row changes shape; `item_links_read.visible`,
@@ -32276,7 +32276,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_bisect_causes.py` and `tests/unit/test_code_closing.py` check N's
       side; the mixed-version gate does not check this rule.
 
-1226. **An org's extractor serving index is read in no request's work** (no migration,
+1228. **An org's extractor serving index is read in no request's work** (no migration,
       no setting, no wire field; no stored row changes shape;
       `link_audits._shared_read`). N reads an org's serving index in a context of its own
       whichever caller starts the read: a links read, `knowledge.source.list` or the
@@ -32299,7 +32299,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_link_audits_app.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1227. **An extractor audit's counts, interval and labels to promote are of the samples its
+1229. **An extractor audit's counts, interval and labels to promote are of the samples its
       caller may read, and the source list and the worklist answer none of them** (no
       migration, no setting; `knowledge.source.list` answers three fields fewer; no stored
       row changes shape; `link_audits._counted`, `link_audits.counted_samples`,
