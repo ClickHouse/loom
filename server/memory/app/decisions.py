@@ -16,10 +16,11 @@ from __future__ import annotations
 import json
 import unicodedata
 from collections.abc import Collection, Mapping, Sequence
-from typing import Any
+from typing import Any, Final
 
 from fastapi import HTTPException
 
+from server.memory.domain.decision_people import FIELD_KEYS
 from server.memory.domain.decision_schema import SCHEMA_FIELDS, Stage
 from server.memory.domain.decision_statement import alternatives, collapse_ws
 from server.memory.domain.entity_sentinels import public_entities
@@ -135,6 +136,11 @@ def _judged(spec: Mapping[str, Any], value: Any) -> None:
     )
 
 
+# The record keys beside a person's name, which a version that leaves the name out holds
+# no value of.
+_BESIDE_NAME: Final = {name: FIELD_KEYS[name][1:] for name in ("decision_maker", "owner")}
+
+
 def restated(payload: Mapping[str, Any], *, sent: Collection[str]) -> dict[str, Any]:
     """`payload`, the record of a version written over a stored record, as the version
     restates it. `sent` names the fields the version's caller set, every field for a
@@ -146,7 +152,9 @@ def restated(payload: Mapping[str, Any], *, sent: Collection[str]) -> dict[str, 
     fields take. A value under a name of `sent` stays, for the write to judge, also when
     it equals the stored one. The two are told by the name alone, never by comparing the
     values, so each composer names in `sent` every field its caller can set. The
-    alternatives are judged as the text the record stores."""
+    alternatives are judged as the text the record stores. A person's name left out takes
+    the reference and basis beside it: the reference names the person too, and a read
+    takes the person from it first."""
     out = dict(payload)
     for spec in SCHEMA_FIELDS:
         name = spec["name"]
@@ -157,6 +165,7 @@ def restated(payload: Mapping[str, Any], *, sent: Collection[str]) -> dict[str, 
             _judged(spec, value)
         except HTTPException:
             out[name] = None
+            out.update({key: None for key in _BESIDE_NAME.get(name, ()) if key in out})
     return out
 
 
