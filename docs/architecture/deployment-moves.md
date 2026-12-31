@@ -473,11 +473,20 @@ instead of replacing:
   SharedMergeTree and on one server; on a self-managed ReplicatedMergeTree cluster a
   replica can miss a claim no quorum wrote (`loom doctor`'s `replica_consistency` line).
   An import or a merge into such an org, and an org created or signed up under its name,
-  are refused as well (`server/core/absorbs_here.py`). Two cases are not: an import that
-  checked before the absorb's claim and writes after the pass's second check, and N-1,
-  serving beside N while a rollout runs a `--live` pass, whose `org.create`, sign-up and
-  import worker read no absorb's claim: no import, merge, org create or sign-up names the
-  orgs of an absorb under way. Rows of orgs new here collide with none: ids are random,
+  are refused as well. Under the ClickHouse authority a person's first account there, made
+  by a sign-up, a first single sign-on sign-in or the personal namespace a token of the
+  org gets, waits until the absorb lands: a sign-up with no invitation link answers 503, a
+  first single sign-on sign-in is asked to sign in again, and no personal namespace is
+  made, so a private save answers 503 too (`server/core/absorbs_here.py`); an invitation
+  is a row of its org, which the checks refuse. A token of the org issued elsewhere, such
+  as an upstream minter's, is otherwise not refused: an account it registers
+  (`namespace.register`) and its writes under its namespace claims land, and the absorb's
+  next pass deletes them, so point the org's clients here once it lands. Two cases are not
+  covered: an import, or a first account of these kinds, that checked before the absorb's
+  claim and writes after the pass's second check, and N-1, serving beside N while a rollout
+  runs a `--live` pass, whose `org.create`, first accounts and import worker read no
+  absorb's claim: no import, merge or org create names the orgs of an absorb under way, and
+  no first account is made in one. Rows of orgs new here collide with none: ids are random,
   every content key starts with `org`, and accounts are rows of their org. Each source
   partition's rows of the orgs are read into a staging copy of this deployment's table,
   checked there against the source's by count and row-hash sum (the source's part set

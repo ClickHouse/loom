@@ -7,8 +7,9 @@ the namespace and the key replaced (the key a move writes the decision at, its o
 narrowing's, under its list origin) and every other column kept, the memory id among them;
 and, for a narrowing's copy of some versions into a new decision of the mirror, its review
 records under the copy's id and key, the reason and note kept only on a record about the
-copy's own versions, and the read of the key's versions that, with its records, tells a
-writer's own edit apart.
+copy's own versions, the read of the key's versions that, with its records, tells a
+writer's own edit apart, and the read of what each version's row cites, which tells a
+mining's records from a copy's.
 
 Each copy reads its rows in an inner query, so the replaced namespace never stands in for
 the stored one in its filter, and is counted first: a copy whose insert wrote fewer rows
@@ -68,6 +69,15 @@ LIMIT {{lim:UInt32}}"""
 _HISTORY: Final = f"""
 SELECT version, toStringCutToZero(content_sha256) AS sha, value = {{mark:String}} AS redacted,
   toString(memory_id) AS mid
+FROM loom.memory_versions FINAL
+WHERE {_OWN_KEY}
+ORDER BY version
+LIMIT {{lim:UInt32}}"""
+# Each of them with its content hash, the memory id it is held under and what its row
+# cites.
+_CITATIONS: Final = f"""
+SELECT version, toStringCutToZero(content_sha256) AS sha, toString(memory_id) AS mid,
+  source_resource_id AS cites
 FROM loom.memory_versions FINAL
 WHERE {_OWN_KEY}
 ORDER BY version
@@ -286,6 +296,31 @@ async def key_history(
         frozenset(int(r["version"]) for r in rows if r["redacted"]),
         frozenset(str(r["mid"]) for r in rows),
     )
+
+
+class CitedVersion(NamedTuple):
+    """One version of a decision key ClickHouse holds: its number, content hash and memory
+    id, and the document its row cites (`source_resource_id`)."""
+
+    version: int
+    content_sha256: str
+    memory_id: str
+    cites: str
+
+
+async def key_citations(
+    org: str, namespace: str, memory_key: str, *, ch: _CHClient | None = None
+) -> list[CitedVersion]:
+    """Every version of the extractor's key in `namespace` with what its row cites, oldest
+    first. A key holding more than `KEY_VERSIONS_MAX` versions raises: a version left out
+    would go unjudged."""
+    params = _params(org, namespace, memory_key) | {"lim": KEY_VERSIONS_MAX + 1}
+    rows = await (ch or _default_client()).query_all(_CITATIONS, params)
+    if len(rows) > KEY_VERSIONS_MAX:
+        raise RuntimeError(f"decision {memory_key!r} holds more than {KEY_VERSIONS_MAX} versions")
+    return [
+        CitedVersion(int(r["version"]), str(r["sha"]), str(r["mid"]), str(r["cites"])) for r in rows
+    ]
 
 
 async def copied_keys(

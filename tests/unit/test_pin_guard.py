@@ -1010,7 +1010,7 @@ def _updating(
     monkeypatch.setattr(update_mod, "refuse_blacklisted", nothing)
     monkeypatch.setattr(update_mod, "update_sensitivity", level)
     monkeypatch.setattr(update_mod, "get_embedder", lambda: None)
-    monkeypatch.setattr(update_mod, "refuse_hidden_text", past)
+    monkeypatch.setattr(update_mod, "unserved_over", past)
     return MemoryUpdateByIdInput(org="o", memory_id=head.memory_id, **(sent or {"value": _OTHER}))
 
 
