@@ -586,6 +586,7 @@ async def _insert_clickhouse_copies(
     reinstates: bool,
     before_write: Callable[[], Awaitable[None]] | None,
     refuse_deleted_copies: bool = False,
+    heads_first: bool = False,
 ) -> int:
     inserted = not rows
     count = 0
@@ -616,6 +617,7 @@ async def _insert_clickhouse_copies(
                 on_inserted=mark_inserted,
                 refuse_values=refuse_values,
                 before_write=before_write,
+                heads_first=heads_first,
             )
     finally:
         try:
@@ -650,6 +652,7 @@ async def insert_versions_over_heads(
     reinstates: bool = False,
     before_write: Callable[[], Awaitable[None]] | None = None,
     refuse_deleted_copies: bool = False,
+    heads_first: bool = False,
 ) -> int:
     """Write `rows`, each a copy of the authority's head beside it in `read`, drawn above
     it (`rows.version_over`) or, to yield to a write since, before the read: a copy below
@@ -687,7 +690,11 @@ async def insert_versions_over_heads(
     head. `refuse_deleted_copies`, on ClickHouse with `exact`: a live copy of a head deleted
     since it was read is `SourceDeletedError` before the moved-head check, as the Postgres
     commit refuses it first, so a caller that writes the batch again on it
-    (`protection_gate.rejudged`) answers alike on both.
+    (`protection_gate.rejudged`) answers alike on both. `heads_first`, with `exact` on
+    ClickHouse and under Postgres: the heads are compared before the admission, after that
+    copy check, so a moved head refuses with `HeadChangedError` whatever a review rule, a
+    protection or a required suite would make of it, and none of them judges it; without
+    it a head protected since is judged and refused as protected.
 
     Once the rows are in, the writes that change a hypothesis's evidence are heard
     (`kind_changes`, `hear_kind_changes`), on both authorities also when a follow-up then
@@ -712,6 +719,7 @@ async def insert_versions_over_heads(
             reinstates=reinstates,
             before_write=before_write,
             refuse_deleted_copies=refuse_deleted_copies,
+            heads_first=heads_first,
         )
     if before_write is not None:
         raise ValueError("only a ClickHouse write runs a step inside its fences")
@@ -727,6 +735,7 @@ async def insert_versions_over_heads(
         follow_ups=then is not None,
         refuse_values=refuse_values,
         caused=caused,
+        heads_first=heads_first,
     )
     answer, failed, returned = 0, None, False
     try:
@@ -773,10 +782,13 @@ async def _commit_over_heads(
     follow_ups: bool,
     refuse_values: bool,
     caused: Sequence[jobs.Spec],
+    heads_first: bool,
 ) -> pg_memory.Committed:
     """The Postgres commit of `insert_versions_over_heads`: `rows` over the heads `read`
     beside them and `guard_heads`, admitted only over those very versions, with the
-    targets each row owes. A moved head or write policy is 503 `ADMISSION_CONTENDED`."""
+    targets each row owes, the heads compared before the admission with `heads_first`
+    (`Admission.heads_first`). A moved head (`HeadChangedError`) or write policy is 503
+    `ADMISSION_CONTENDED`."""
     check_memory_rows(rows)
     heads = {identity_key(r): e for r, e in zip(rows, read, strict=True)}
     heads.update(guard_heads or {})
@@ -791,6 +803,7 @@ async def _commit_over_heads(
             for r, e in zip(rows, read, strict=True)
             if e is not None and r.get("tombstoned_at") is None
         },
+        heads_first=heads_first,
     )
     plain = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW
     owed = [plain | (pg_memory.SEARCH_DOC if d else 0) for d in documented or [False] * len(rows)]
@@ -805,7 +818,7 @@ async def _commit_over_heads(
             caused=caused,
         )
     except pg_memory.HeadMoved:
-        raise pg_memory.AdmissionContendedError("the memory changed while it was read") from None
+        raise pg_memory.HeadChangedError("the memory changed while it was read") from None
     except pg_memory.AdmissionMoved:
         raise pg_memory.AdmissionContendedError(
             "the write policy changed while it was checked"

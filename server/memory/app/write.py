@@ -166,13 +166,13 @@ async def _supersede_other_name(w: _SetWrite) -> None:
     """Tombstone the key's live versions under the other name than the row `w` stored
     (`labels.supersede_other_name`, which logs a failure and leaves it): those the caller
     is served on the request, and the rest after the answer as the process's work
-    (`labels.supersede_hidden`), so the request sends, counts and waits for what a write
-    at a new key does. A proposal, sent or made one by the review rule and stored as a
-    duplicate too, retires no fact: an accepted version under the other name stays live,
-    which past the proposal's guard (`_refuse_proposal_over_fact`) is one the caller is
-    not served. Under Postgres each tombstone is its own commit, after the row's: a
-    commit's idempotency record names every revision it holds, which a replay of the
-    write answers with, and its erasure and refused-value checks judge every row, so a
+    (`labels.supersede_hidden`, on the request past its bound), so the request sends and
+    counts what a write at a new key does. A proposal, sent or made one by the review rule
+    and stored as a duplicate too, retires no fact: an accepted version under the other
+    name stays live, which past the proposal's guard (`_refuse_proposal_over_fact`) is one
+    the caller is not served. Under Postgres each tombstone is its own commit, after the
+    row's: a commit's idempotency record names every revision it holds, which a replay of
+    the write answers with, and its erasure and refused-value checks judge every row, so a
     version the caller is not served would be named to it or refuse its write."""
     if w.pair is None:
         return
@@ -181,7 +181,7 @@ async def _supersede_other_name(w: _SetWrite) -> None:
     if w.input.proposed:
         others = tuple(r for r in others if not review_policy.holds_fact(r))
     await labels.supersede_other_name(w.pair.admitted(others), MEMORY_SET)
-    labels.supersede_hidden(w.pair.hidden_of(others), MEMORY_SET)
+    await labels.supersede_hidden(w.pair.hidden_of(others), MEMORY_SET)
 
 
 def served_sha256(row: Any) -> str:

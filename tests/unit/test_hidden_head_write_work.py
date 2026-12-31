@@ -1581,6 +1581,53 @@ async def test_a_write_removes_a_hidden_document_under_the_other_name_as_private
     assert ("store documents.insert_one", True) in over_hidden  # its tombstone
 
 
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+async def test_a_hidden_documents_removal_logs_notes_and_learns_nothing_of_the_request(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when what the removal of another label's document under the other name, which
+    a `knowledge.upsert`'s writer is not served, logs, notes or learns reaches the request
+    (`writes._head_after_removing_unserved`): a line with the request id, a `degraded`
+    note or a memo of the request, none of which a write at an empty address leaves. Its
+    line is logged for the operator once the removal ends, from no request."""
+    from server.observability import degradations
+    from tests.unit.test_hidden_removals_private import _call, _Running
+
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, _upsert_op)
+    remove = writes._remove_landed_over
+
+    async def noted(org: str, ns: str, doc: DocumentRow, held: Any) -> DocumentRow | None:
+        writes.log.warning("the removal's line")
+        degradations.note("documents", "removal", "its note", health=False)
+        request_work.memo("removal")["learned"] = doc.version
+        return await remove(org, ns, doc, held)
+
+    monkeypatch.setattr(writes, "_remove_landed_over", noted)
+
+    async def upsert() -> tuple[dict[str, Any], dict[str, list[str]]]:
+        """The answer, and what each memo of the request learned, by key."""
+        out = await _upsert_op()
+        bag = request_work.current()
+        assert bag is not None
+        learned = {name: sorted(map(repr, memo)) for name, memo in bag.memos.items()}
+        return out.model_dump(exclude={"doc_id"}), learned
+
+    running = _Running()
+    names[SHADOW][HIDDEN[1]] = _theirs()
+    hidden = await _call(running, upsert, caplog)
+    gone = names[SHADOW][HIDDEN[1]]
+    _emptied(docs, seam, names)
+    none = await _call(running, upsert, caplog)
+    assert hidden.answer == none.answer
+    assert "removal" not in hidden.answer[1]
+    # The harness has no fleet to read: both writes log that alike, with the request id.
+    assert (hidden.logs, hidden.notes, hidden.scheduled) == (none.logs, none.notes, none.scheduled)
+    assert hidden.notes == [] and hidden.withheld is none.withheld
+    assert hidden.apart.count("the removal's line") == 1
+    assert gone.superseded_at is not None
+
+
 async def _pending_op() -> None:
     """`_upsert_op`, its row committed and still to publish (`_rows_pending`), which it
     answers."""

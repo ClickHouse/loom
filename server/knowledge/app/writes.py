@@ -35,6 +35,7 @@ from contextlib import (
 )
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
+from functools import partial
 from itertools import islice
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, TypeGuard
 
@@ -206,7 +207,7 @@ from server.memory.domain.provenance import (
     kept_text_class,
     stricter_class,
 )
-from server.observability import audit, metrics
+from server.observability import audit, degradations, metrics
 from server.observability.event_args import validation_error_text
 from server.observability.otel import traced
 from server.settings import settings
@@ -2482,11 +2483,22 @@ async def _head_after_removing_unserved(
     before its claim (`_labelled`, `_other_name_held`), so the removed `head` stays gone
     while the hold stands. The removals and the reads after them run as private work,
     under the op's name (`ch.op_named`): a write at an address that holds nothing sends
-    none of them, so the request's counted statements, spans and metrics leave them out."""
+    none of them, so the request's counted statements, spans and metrics leave them out.
+    They read and fill copies of the request's memos (`request_work.memos_apart`), their
+    notes reach no `degraded`, and what they log is logged once they end from no request
+    (`private_work` with `logs_apart`), so no line with the request id tells such a
+    document from none."""
     if any(_covers(held, doc) for doc in unserved):
         raise _row_key_held()
     await _refuse_served_held(org, served, held, scope)
-    with private_work(logs_after=True), op_named(), own_write_reads(), _unread_holds_refuse():
+    with (
+        degradations.scoped(),
+        private_work(logs_apart=True),
+        op_named(),
+        request_work.memos_apart(),
+        own_write_reads(),
+        _unread_holds_refuse(),
+    ):
         for doc in unserved:
             left = await _remove_landed_over(org, ns, doc, held)
             if doc is head:
@@ -4050,17 +4062,19 @@ async def handle_knowledge_delete(
     fails it, since reads would serve it next: a hold placed since the check (423),
     holds that cannot be read (503), a head that moved, or one ClickHouse does not hold
     (409). With none served it removes the ones it is not served, a hold on one of those
-    keeping it, and then runs as for a missing document: the namespace's orphan chunks
-    at the address go, unless a hidden document there holds them. A failure removing a
-    document the caller is not served is logged and leaves it (`_remove_hidden`), so no
-    answer tells it from none. A head the caller is not served that a writer taking no
-    claim stored since the address was read is left, and the delete runs as for a
-    deleted one: it answers as none and removes the other name's document. The
-    namespace's legal holds cover the address under both names. They are checked before
-    the claim on the address and the namespace's own head, read through the request's
-    label scope, so a head the caller is not served reads as none and no refusal says
-    more of it than of none; a served document under the shadow, deleted or removed with
-    the one deleted, is checked again under the claim on its own source tags.
+    keeping it, and then runs as for a missing document: the namespace's orphan chunks at
+    the address go, unless a hidden document there holds them, a case whose statements
+    differ from a missing document's. The removal of a document the caller is not served
+    runs as private work (`_remove_hidden`), and a failure removing one is logged and
+    leaves it, so no answer tells it from none and its removal counts in no figure of the
+    request. A head the caller is not served that a writer taking no claim stored since the
+    address was read is left, and the delete runs as for a deleted one: it answers as none
+    and removes the other name's document. The namespace's legal holds cover the address
+    under both names. They are checked before the claim on the address and the namespace's
+    own head, read through the request's label scope, so a head the caller is not served
+    reads as none and no refusal says more of it than of none; a served document under the
+    shadow, deleted or removed with the one deleted, is checked again under the claim on
+    its own source tags.
     """
     require_live_card_writer(input.source_uri, writer_actor())
     org, uri = input.org, input.source_uri
@@ -4104,17 +4118,16 @@ async def handle_knowledge_delete(
 
 async def _remove_hidden(org: str, docs: Sequence[DocumentRow]) -> None:
     """`_remove_unserved` of `docs`, documents a delete's caller is not served, each on its
-    own: a failure leaves the document and is logged, never raised, since an error would
-    tell the caller the address holds a document it cannot read. What stays goes with the
-    next delete or write of the address; reads resolve the two names by the served one."""
+    own, on the request and before the answer, as private work (`labels.remove_unserved`),
+    so the delete sends and counts what it does over none of them: a failure leaves the
+    document and is logged for the operator from no request, never raised, since an error
+    would tell the caller the address holds a document it cannot read. What stays goes
+    with the next delete or write of the address; reads resolve the two names by the
+    served one."""
     for doc in docs:
-        try:
-            await _remove_unserved(org, doc)
-        except Exception as e:  # noqa: BLE001 — the answer must not reveal a hidden document
-            log.warning(
-                "knowledge.delete: a document the caller is not served stays: %s",
-                error_summary(e),
-            )
+        await write_labels.remove_unserved(
+            "knowledge.delete", 1, partial(_remove_unserved, org, doc)
+        )
 
 
 async def _remove_unserved(org: str, doc: DocumentRow, *, held: HeldSet | None = None) -> None:
