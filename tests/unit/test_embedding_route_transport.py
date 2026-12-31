@@ -18,6 +18,7 @@ import pytest
 
 from server.clients import embedding_route as transport
 from server.clients.embedding_route import Call, RouteFailure
+from server.core import tenant_pool
 from server.core.hosts import Admission
 from server.settings import settings
 
@@ -673,6 +674,24 @@ def test_every_route_shares_the_process_reply_buffers(monkeypatch) -> None:
     asyncio.run(many())
     assert transport.calls_at_once() == 2
     assert most() == 2
+
+
+def test_a_quiet_org_can_use_the_last_reply_buffer_under_the_reserve(monkeypatch) -> None:
+    monkeypatch.setattr(tenant_pool, "serving", lambda: True)
+    monkeypatch.setattr(settings, "tenant_pool_reserve", 0.25)
+    monkeypatch.setattr(settings, "embedding_route_reply_buffer_mb", 7)
+
+    async def two() -> None:
+        deadline = asyncio.get_running_loop().time() + 5
+        buffers = transport._buffer()
+        async with transport._started(_call(org="a"), deadline):
+            assert buffers.full("a")
+            assert not buffers.full("b")
+            async with transport._started(_call(org="b"), deadline):
+                assert buffers.held == {"a": 1, "b": 1}
+        assert buffers.in_use == 0
+
+    asyncio.run(two())
 
 
 def test_a_call_that_finds_no_free_buffer_in_time_is_busy(monkeypatch) -> None:

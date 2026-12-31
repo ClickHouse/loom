@@ -5,18 +5,23 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+import aiohttp
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError, DataError, OperationalError
 
 from server.core.ch_errors import (
     error_code,
     error_name,
+    is_throw_if_refusal,
+    opened_no_connection,
+    own_throw_if_refusal,
     refused_a_row,
+    refused_at_admission,
     refused_before_it_ran,
     timed_out,
 )
 from server.core.errors import BackendTimeoutError
-from tests.unit.ch_fake import chdb_error, server_error
+from tests.unit.ch_fake import chdb_error, no_connection, server_error
 
 
 def test_error_code_reads_the_server_code_or_none() -> None:
@@ -106,6 +111,80 @@ def test_a_read_only_user_or_a_refused_sign_in_is_refused_before_the_statement_r
         "it in the configuration file.\n\n. (REQUIRED_PASSWORD)"
     )
     assert not _before_it_ran(server_error(hinted, 194))
+
+
+_TOO_BUSY = "Too many simultaneous queries. Maximum: 100. (TOO_MANY_SIMULTANEOUS_QUERIES)"
+
+
+# ClickHouse answers 202 with HTTP 503 (`exceptionCodeToHTTPStatus`), a status the driver
+# raises as `OperationalError`.
+_BUSY_STATUS = 503
+
+
+def test_a_server_too_busy_to_admit_the_statement_refused_it_before_it_ran() -> None:
+    """Fails when a 202 the connected server answered, under the 503 it is sent with, does
+    not read as a refusal at admission, in whatever sentence: a server raises it only as
+    its process list takes the statement in. Fails too when one relayed from another
+    server, a 503 with no exception code (a proxy's) or an answer with no server text
+    reads as one, or when the refusals before the statement take it in."""
+    busy = server_error(_TOO_BUSY + _VERSION, 202, status=_BUSY_STATUS)
+    assert isinstance(busy, OperationalError) and refused_at_admission(busy)
+    assert refused_at_admission(server_error(_TOO_BUSY, 202, status=_BUSY_STATUS, detail="scrub"))
+    insert_queries = (
+        "Too many simultaneous insert queries. Maximum: 10. (TOO_MANY_SIMULTANEOUS_QUERIES)"
+    )
+    assert refused_at_admission(server_error(insert_queries, 202, status=_BUSY_STATUS))
+    assert refused_at_admission(server_error(_TOO_BUSY, 202))  # under another status
+    relayed = f"Received from replica-2:9000. DB::Exception: {_TOO_BUSY}"
+    assert not refused_at_admission(server_error(relayed, 202, status=_BUSY_STATUS))
+    proxy = server_error(_TOO_BUSY, 202, status=_BUSY_STATUS, with_header=False)
+    assert not refused_at_admission(proxy)
+    assert not refused_at_admission(server_error(_TOO_BUSY, 202, status=503, detail=False))
+    assert not refused_at_admission(server_error("Memory limit exceeded", 241, status=503))
+    assert not _before_it_ran(busy) and not _before_it_ran(server_error(_TOO_BUSY, 202))
+
+
+_FENCE = "rmt carry fence"
+
+
+def test_a_guards_throw_if_counts_only_as_the_servers_own_answer() -> None:
+    """Fails when the guard's `throwIf` reads as the connected server's own refusal in a
+    form other than the driver's relay with the exception-code header: a status with no
+    exception code, one the driver raises as `OperationalError`, or an answer relayed
+    from another server. Any of those keeps a write's fences."""
+    own = server_error(f"{_FENCE}: while executing 'FUNCTION throwIf'. ")
+    assert own_throw_if_refusal(own, _FENCE)
+    assert not own_throw_if_refusal(own, "rmt carry deadline")
+    bare = server_error(f"{_FENCE}. ", with_header=False)
+    assert is_throw_if_refusal(bare, _FENCE) and not own_throw_if_refusal(bare, _FENCE)
+    for other in (
+        server_error(f"{_FENCE}. ", status=503),
+        server_error(f"Received from replica-2:9000. DB::Exception: {_FENCE}. "),
+        server_error(f"{_FENCE}. ", detail=False),
+    ):
+        assert not own_throw_if_refusal(other, _FENCE), other
+
+
+def _raised_from(cause: BaseException) -> OperationalError:
+    try:
+        raise OperationalError("Network Error") from cause
+    except OperationalError as e:
+        return e
+
+
+def test_only_a_request_no_connection_was_opened_for_reads_as_one_never_sent() -> None:
+    """Fails when the driver's error for a request its transport opened no connection
+    for does not read as such, or when one whose connection was open does: a request on
+    a connection that dropped, was reset or timed out may have reached the server."""
+    assert opened_no_connection(no_connection())
+    for once_open in (
+        aiohttp.ServerDisconnectedError(),
+        aiohttp.ServerTimeoutError("Timeout on reading data from socket"),
+        aiohttp.ClientOSError(104, "Connection reset by peer"),
+    ):
+        assert not opened_no_connection(_raised_from(once_open)), once_open
+    assert not opened_no_connection(OperationalError("Network Error"))
+    assert not opened_no_connection(DatabaseError("Network Error"))
 
 
 @pytest.mark.parametrize(

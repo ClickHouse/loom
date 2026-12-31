@@ -2055,7 +2055,9 @@ class MemoryClient:
         Returns `{cleared_at, rows_affected: {table: count}, total, locked_skipped,
         skipped_protected}`; locked rows stay and are counted in `locked_skipped`, and so
         do those only a person may change (`skipped_protected`), but on a person's own
-        call.
+        call. Where the caller's label scope leaves out a row of the namespace,
+        `rows_affected` is `{}` and every count 0, since a count could tell of a row the
+        caller is not served.
         History remains, but restoration and re-writing refused content are
         blocked. For physical erasure across stores use `erasure.request_user_id` or
         `erasure.request_namespace`.

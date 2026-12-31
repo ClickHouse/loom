@@ -374,7 +374,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `live_specs` | `ReplacingMergeTree(version)` | `(org, namespace, source_name, spec_digest, operation)` |  |  |  |
 | `llm_response_cache` | `ReplacingMergeTree(created_at)` | `(model, key)` |  | `created_at + toIntervalDay(7)` |  |
 | `machine_identities` | `ReplacingMergeTree(version)` | `name` |  |  |  |
-| `memory` | `ReplacingMergeTree(version)` | `(org, namespace, agent, user_id, session_id, memory_key)` | `toYYYYMM(created_at)` |  | 15 skip index (bloom_filter, minmax, ngrambf_v1, set) |
+| `memory` | `ReplacingMergeTree(version)` | `(org, namespace, agent, user_id, session_id, memory_key)` | `toYYYYMM(created_at)` |  | 16 skip index (bloom_filter, minmax, ngrambf_v1, set) |
 | `memory_ask_precedents` | `ReplacingMergeTree(version)` | `(org, namespace, precedent_key)` |  | `created_at + toIntervalDay(30)` |  |
 | `memory_belief_sources` | `ReplacingMergeTree(created_at)` | `(org, namespace, memory_key, evidence_id)` |  |  |  |
 | `memory_categories` | `ReplacingMergeTree(created_at)` | `(org, namespace, memory_key, category_id)` |  |  |  |
@@ -504,7 +504,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `speaker_outside_rows` | `ReplacingMergeTree(version)` | `(org, namespace, row_key, erasure_id)` |  |  | 1 skip index (bloom_filter) |
 | `speaker_suppressions` | `ReplacingMergeTree(version)` | `(org, namespace, entry_id)` |  |  |  |
 | `sql_access` | `ReplacingMergeTree(updated_at)` | `(user_name, org, namespace)` |  |  | 1 projection |
-| `sso_links` | `ReplacingMergeTree(version)` | `(email, org, namespace)` |  |  | 1 projection |
+| `sso_links` | `ReplacingMergeTree(version)` | `(email, org, namespace)` |  |  | 2 projection |
 | `stewardship_events` | `MergeTree` | `(org, namespace, target_kind, target_key, agent, at)` |  |  |  |
 | `storage_authority` | `ReplacingMergeTree(epoch)` | `tuple()` |  |  |  |
 | `stored_advice` | `ReplacingMergeTree(computed_at)` | `(org, namespace, kind, agent, window_seconds)` |  | `toDateTime(computed_at) + toIntervalDay(7)` |  |

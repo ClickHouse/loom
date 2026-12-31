@@ -45,6 +45,7 @@ from bench import content_scale_slices as slices
 from server.core import ch, content_directory, pg
 from server.core.read_envelope import LegCoverage
 from server.embedding import content as content_embedding
+from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import content_search, vector_training
 from server.knowledge.app import content_writer as cw
 from server.knowledge.domain import vector_lists
@@ -849,8 +850,14 @@ async def test_a_search_returns_its_time_and_whether_its_answer_lost_a_part(monk
     run = _run()
     seen: dict[str, Any] = {}
 
-    async def search(org, namespaces, text, caller, *, limit, whole_org):
-        seen.update(org=org, text=text, whole_org=whole_org, tag=ch.current_query_tag())
+    async def search(org, namespaces, text, caller, *, limit, whole_org, lexical_weight):
+        seen.update(
+            org=org,
+            text=text,
+            whole_org=whole_org,
+            lexical_weight=lexical_weight,
+            tag=ch.current_query_tag(),
+        )
         return _content(("partial", "deadline"))
 
     monkeypatch.setattr(content_search, "search", search)
@@ -863,6 +870,8 @@ async def test_a_search_returns_its_time_and_whether_its_answer_lost_a_part(monk
         "text": "a b",
         "whole_org": True,
         "tag": "content-ladder:p:1",
+        # The weight `knowledge.search` serves, so the ladder measures what the op serves.
+        "lexical_weight": KnowledgeSearchInput.model_fields["lexical_weight"].default,
     }
 
 

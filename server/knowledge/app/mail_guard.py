@@ -122,7 +122,11 @@ async def _require_at(migration: int) -> None:
 async def facts_for(org: str, addresses: Collection[str]) -> Facts:
     """What the person stores of `org` hold of every form of `addresses`: each store read
     once over the whole form set, side by side. A store that cannot be read answers
-    `UNREADABLE`, which refuses every mailbox."""
+    `UNREADABLE`, which refuses every mailbox. The reads are private work inside a request
+    (`ch.uncounted_in_request`): every store holds other people's addresses, and under
+    ClickHouse-only the accounts and the aliases at an address are read from every one
+    of the org (`alias_rows`), the provisioning store's users from every part that may
+    hold one, so the request that decides counts none of them."""
     from server.knowledge.app import org_identity  # it imports sources, which imports this module
 
     forms = sorted(rules.forms_of(addresses))
@@ -131,18 +135,19 @@ async def facts_for(org: str, addresses: Collection[str]) -> Facts:
     by_hash = {address_hash(org, f): f for f in forms}
     cell = {address_hash(scim.CELL, f): f for f in forms}
     try:
-        async with asyncio.TaskGroup() as group:
-            provisioned = group.create_task(scim.addresses_held(org, forms))
-            accounts = group.create_task(alias_rows.held_by_accounts(org, forms))
-            released = group.create_task(alias_rows.released_by_accounts(org, forms))
-            aliases = group.create_task(alias_rows.addresses_named(org, forms))
-            directory = group.create_task(org_identity.known_address(org, sorted(by_hash)))
-            history = group.create_task(
-                person_addresses.held(
-                    [*((org, h) for h in by_hash), *((scim.CELL, h) for h in cell)]
+        with ch.uncounted_in_request():
+            async with asyncio.TaskGroup() as group:
+                provisioned = group.create_task(scim.addresses_held(org, forms))
+                accounts = group.create_task(alias_rows.held_by_accounts(org, forms))
+                released = group.create_task(alias_rows.released_by_accounts(org, forms))
+                aliases = group.create_task(alias_rows.addresses_named(org, forms))
+                directory = group.create_task(org_identity.known_address(org, sorted(by_hash)))
+                history = group.create_task(
+                    person_addresses.held(
+                        [*((org, h) for h in by_hash), *((scim.CELL, h) for h in cell)]
+                    )
                 )
-            )
-            kept_out = group.create_task(speaker_entries.emails_held(org, sorted(by_hash)))
+                kept_out = group.create_task(speaker_entries.emails_held(org, sorted(by_hash)))
     except ExceptionGroup as e:  # every failed read, whatever it raised: none admits a mailbox
         failed = sorted({type(x).__name__ for x in e.exceptions})
         log.warning("mail guard facts unavailable: %s", ", ".join(failed))

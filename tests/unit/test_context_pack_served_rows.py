@@ -684,3 +684,54 @@ def test_a_place_is_listed_only_for_a_record_the_read_of_its_file_prints(
         )
     ).rendered
     assert ("`load` dropped the last row." in block) is listed
+
+
+def test_overflow_pointers_keep_the_passage_receipt(monkeypatch: pytest.MonkeyPatch) -> None:
+    hits = [
+        _passage(f"doc://d{i}", i, f"Tip {i}. " + "x" * 300, 0.9 - i / 10, section="Start")
+        for i in range(3)
+    ]
+    budgets = {"knowledge": 150}
+    plain = _pack_of_passages(monkeypatch, hits, section_token_budgets=budgets)
+    out = _pack_of_passages(
+        monkeypatch, hits, section_token_budgets=budgets, overflow_pointers=True
+    )
+    assert len(plain._served_items) == 1
+    assert out.rendered.count("x" * 300) == 1
+    assert "knowledge:ns/doc://d2#Start" in out.rendered
+    assert out._served_items == [Item(DOCUMENT, "ns", f"doc://d{i}", 4, i) for i in range(3)]
+    assert out.section_meta["knowledge"]["evidence_truncated"]
+
+
+def test_a_move_note_never_stands_in_for_its_memory() -> None:
+    from server.memory.app.context_pack import _put_memories
+
+    moved = [{"was_path": "v1/" + "a" * 80, "path": "v2/" + "b" * 80}]
+    hit = _fact("moved", "Use the new reader. " + "x" * 400, 0.9, code_moved=moved, version=1)
+    state = _PackState(
+        ContextPackInput(org="o", namespace="ns", agent="a", overflow_pointers=True),
+        {"memories": 80},
+    )
+    search = MemorySearchOutput.model_construct(results=[hit], abstain=False)
+    _put_memories(state, search, [hit], {}, {id(hit): ()})
+    assert "memories" not in state.sections
+    assert "memories" not in state.item_receipts
+
+
+def test_memory_pointer_keeps_its_row_version_and_skips_partial_constraints() -> None:
+    from server.memory.app.context_pack import _put_memories
+
+    hits = [
+        _fact("first", "full " + "a" * 225, 0.9, version=1),
+        _fact("rule", "Deploy. " + "b" * 280, 0.8, _row_tags=("constraint",), version=2),
+        _fact("last", "Read the guide. " + "c" * 280, 0.7, version=3),
+    ]
+    state = _PackState(
+        ContextPackInput(org="o", namespace="ns", agent="a", overflow_pointers=True),
+        {"memories": 100},
+    )
+    search = MemorySearchOutput.model_construct(results=hits, abstain=False)
+    _put_memories(state, search, hits, {}, {id(h): () for h in hits})
+    out = _render_checked_pack(state, None, None)
+    assert "Read the guide." in out.rendered and "Deploy." not in out.rendered
+    assert out._served_items == [Item(MEMORY, "ns", "first", 1), Item(MEMORY, "ns", "last", 3)]

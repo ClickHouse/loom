@@ -4168,13 +4168,12 @@ async def test_search_never_serves_a_hit_the_authority_moved_past(
         ("other", "lunch is at noon"),
     ):
         assert (await call("memory.set", _set(ns, key, value))).status_code == 200
+    # Both searches need the same indexed document. Only its Postgres head moves.
+    await _published(pg_conn, org, ns)
     query = {"namespace": ns, "agent": "a", "query": "when do deploys run", "top_k": 5}
     before = (await call("memory.search", query)).json()
     assert "deploy" in [h["memory_key"] for h in before["results"]], before
     assert before["stale_dropped"] == 0
-    # The search may have scored the writes from Postgres: ClickHouse must hold their
-    # documents before the head moves, or no lane sends one to drop.
-    await _published(pg_conn, org, ns)
     await pg_conn.execute(
         "UPDATE loom.memory_current SET version = version + 1, content_sha256 = 'changed', "
         "row = jsonb_set(row, '{version}', to_jsonb(version + 1)) "

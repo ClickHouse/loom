@@ -198,18 +198,23 @@ def would_run_sha256(
     erasures: Iterable[tuple[str, int, int]],
     still_held: Iterable[tuple[str, int]],
     truncated: bool,
+    withheld: bool = False,
 ) -> str:
     """The hash a confirming update or release sends: over the hold, the targets it lets
     go, and exact aggregates of what that lets run (each kept group's count and XOR of
     record hashes, each waiting erasure's count and XOR), never an address list, so it
-    covers every record whatever their number."""
-    body = {
+    covers every record whatever their number. With `withheld`, for a caller whose
+    counts are withheld, the aggregates are empty and the body says so: the hash binds
+    the hold and the targets alone, so it tells nothing of what they let run."""
+    body: dict[str, Any] = {
         "deferred_deletions": dict(counts),
         "groups": sorted([list(g) for g in groups]),
         "erasures": sorted([list(e) for e in erasures]),
         "still_held": sorted([list(s) for s in still_held]),
         "truncated": truncated,
     }
+    if withheld:
+        body["withheld"] = True
     digest = hashlib.sha256(b"loom-hold-release:v1\n")
     digest.update(label.encode() + b"\n")
     digest.update(",".join(sorted(removed_keys)).encode() + b"\n")

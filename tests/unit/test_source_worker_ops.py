@@ -36,8 +36,10 @@ from server.core.errors import (
     ModelCallRefused,
     ModelEndpointInsecure,
     OverloadedError,
+    classified,
 )
 from server.core.hashing import sha256_document_text
+from server.core.label_scope import ItemRef
 from server.core.principals import actor_for
 from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, Limit, Limiter, op_class_for
 from server.knowledge.api.models_source_worker import (
@@ -90,7 +92,7 @@ from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.sources import SUBJECT_SOURCES_MAX, SubjectSource
-from server.memory.domain.labels import LabelSet
+from server.memory.domain.labels import ItemEntry, LabelSet
 from server.observability import ledger, metrics
 from server.observability.budget_shape import current_budget_shape
 from server.observability.events import AgentEvent
@@ -4388,6 +4390,87 @@ def test_a_copy_whose_label_names_a_namespace_is_refused(
         0,
     )
     assert detail["namespaces"] == ["r1"]
+    assert library.copies(src.source_id) == [] and library.audits == []
+
+
+def worker_reads(monkeypatch: pytest.MonkeyPatch, *, lost: str = "") -> None:
+    """The worker's item reads: one item of an access mirror, as a document served to it
+    through a labelled row leaves (the item and no entry of the mirror); or, with `lost`,
+    none and a marker of lost item reads, under its writer identity key (`identity`) or
+    under the run of the MCP session it calls in (`run`). A read returns a marker only for
+    a key it reads. The newest marker's time reads as unknown."""
+    item = ItemRef("acl-" + "ab" * 12, "https://docs.example.com/1")
+    session = "run:session-1"
+
+    async def reads(org: str, key: str, *, extra_keys: Any = (), **_: Any) -> Any:
+        keys = (key, *extra_keys)
+        if lost == "identity":
+            writer = next(k for k in keys if k.startswith("wid:"))
+            gone = frozenset({writer})
+            return dataclasses.replace(kh.write_labels._NO_READS, run_key=key, items_lost=gone)
+        if lost == "run":
+            gone = frozenset({session} & set(keys))
+            return dataclasses.replace(kh.write_labels._NO_READS, run_key=key, items_lost=gone)
+        entry = ItemEntry(item, "", "", "", datetime(2026, 1, 1), key)
+        return dataclasses.replace(kh.write_labels._NO_READS, run_key=key, items=(entry,))
+
+    async def lost_at(org: str, key: str) -> None:
+        return None
+
+    async def no_begin(org: str, run_id: str, **_: Any) -> None:
+        return None  # the session's run has no begin row: it is the caller's own
+
+    if lost == "run":
+        monkeypatch.setattr(kh.write_labels.run_context, "current_session_run", lambda: "session-1")
+        monkeypatch.setattr(kh.write_labels.run_reads, "family_of_run", no_begin)
+    monkeypatch.setattr(kh.write_labels.run_reads, "marked_reads", reads)
+    monkeypatch.setattr(kh.write_labels.run_reads, "identity_lost_at", lost_at)
+
+
+@pytest.mark.parametrize(
+    ("lost", "text"),
+    [("", "COPY_FROM_ITEMS_TEXT"), ("run", "COPY_ITEMS_LOST_TEXT")],
+)
+def test_an_upload_drawn_from_items_stores_no_copy(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch, lost: str, text: str
+) -> None:
+    """Fails when an upload its worker's per-item reads attribute is stored or audited: the
+    copy would be stored in the namespace, where no item's list decides who reads it. An
+    upload whose run lost item reads is refused the same way, as that one document: no
+    resend passes such a hold, so a 503 would stop the source's sync at it."""
+    src = world.assign()
+    claim = _claim().claim
+    worker_reads(monkeypatch, lost=lost)
+    with pytest.raises(LoomServerError) as refused:
+        _put(claim, _upload("page-1"))
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["reason"], detail["message"]) == (
+        422,
+        "derived_from_mirror",
+        getattr(kh.write_labels, text),
+    )
+    assert library.copies(src.source_id) == [] and library.audits == []
+
+
+def test_an_upload_held_by_its_writer_identitys_lost_reads_waits_for_the_window(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an upload whose writer identity lost item reads within the window is
+    stored, or answered as no resend passes: every upload of that writer passes once those
+    reads leave the window, so it answers a retryable 503 that says how long."""
+    src = world.assign()
+    claim = _claim().claim
+    worker_reads(monkeypatch, lost="identity")
+    with pytest.raises(LoomServerError) as held:
+        _put(claim, _upload("page-1"))
+    detail = classified(held.value.to_detail(), held.value.status_code)
+    window = int(settings.labels_token_run_window_s)
+    assert (held.value.status_code, detail["reason"], detail["retry_after_s"]) == (
+        503,
+        "derivation_pending",
+        window,
+    )
+    assert (detail["category"], detail["retryable"]) == ("dependency", True)
     assert library.copies(src.source_id) == [] and library.audits == []
 
 

@@ -122,6 +122,7 @@ export class Loom implements INodeType {
               wait_for_verdict: true,
             },
             scope,
+            { node: this.getNode(), itemIndex: i },
           );
         } else {
           const query = String(this.getNodeParameter("query", i));
@@ -140,7 +141,10 @@ export class Loom implements INodeType {
         output.push({ json: result as INodeExecutionData["json"], pairedItem: { item: i } });
       } catch (error) {
         const failure = error instanceof Error ? error : new Error(String(error));
-        if (!this.continueOnFail()) throw new NodeOperationError(this.getNode(), failure, { itemIndex: i });
+        if (!this.continueOnFail()) {
+          if (failure instanceof NodeOperationError) throw failure;
+          throw new NodeOperationError(this.getNode(), failure, { itemIndex: i });
+        }
         output.push({ json: { error: failure.message }, pairedItem: { item: i } });
       }
     }

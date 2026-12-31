@@ -36,7 +36,7 @@ from typing import Any
 
 from server.auth import aliases, authz, revocation, sharing
 from server.auth.single_user import acting_subject, single_user_person
-from server.core import audit_label, label_scope, naming, pg
+from server.core import audit_label, label_scope, naming, pg, request_work
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc
 from server.core.error_summary import error_summary
@@ -549,7 +549,11 @@ async def attention(org: str, namespace: str, now: datetime) -> Attention:
     reads the plain filter, so it counts what a reader of no label who holds every
     removal would: it leaves out an item stored in the namespace's derived shadow, which
     a reader of its label is listed, and counts one whose row carries a removal, which a
-    caller who lacks it is not."""
+    caller who lacks it is not. The items are read whatever their targets the scope
+    admits, and the targets' reads follow them, so the scope the targets are judged by
+    decides the request's store figures before the items are read
+    (`request_work.withhold_store_parts_under`)."""
+    await request_work.withhold_store_parts_under(org, await revision_scope(org, namespace))
     with own_write_reads():
         rows = await store.namespace_state(org, namespace, _STATE_CAP)
     if len(rows) >= _STATE_CAP:
