@@ -178,8 +178,9 @@ describe("Memories: filtering by tags", () => {
     );
     await userEvent.type(screen.getByLabelText("Search memories"), "tag:kind:artifact agent:claude-desktop");
     expect(await screen.findByText("far_away")).toBeInTheDocument();
-    // The row shows once the tag is typed and read; the read that names the agent too is
-    // sent after the last key.
+    // The keys of ` agent:` change no filter, so on a host that takes longer than the
+    // view's pause for them the tag alone is read first, and the stub's row shows at that
+    // read. The read that names the agent is sent a pause after the last key.
     await waitFor(() =>
       expect(vi.mocked(listMemories).mock.calls.at(-1)?.[2]).toMatchObject({
         tags: ["kind:artifact"],
