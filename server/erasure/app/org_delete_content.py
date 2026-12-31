@@ -259,9 +259,11 @@ def _logged_as_wait(org: str, shard_id: int, e: Exception) -> bool:
     """Whether `e`, raised by a read of pooled shard `shard_id`, is the shard not answering,
     which this logs as the org's wait, as for an unread cache. A shard lost for good waits
     until a whole restore replaces it, which `_pooled` then leaves out. Any other failure is
-    the caller's to raise."""
+    the caller's to raise, logged here with the shard and what failed under it: the step's
+    round records the error's own text, which names neither."""
     cause = ch_errors.shard_cause(e)
     if not ch_errors.no_answer(cause):
+        log.warning("org_delete: org %r fails on pooled shard %d: %s", org, shard_id, cause)
         return False
     log.warning(
         "org_delete: org %r waits for pooled shard %d, which does not answer: %s",

@@ -940,15 +940,6 @@ def _connect_failed(cause: BaseException) -> BackendUnavailableError:
     return wrapped
 
 
-def _not_host_port() -> BackendUnavailableError:
-    """What a shard's client raises for a registry row edited by hand to name a service
-    endpoint that is not host:port."""
-    source = Shard(4, "pooled", "", "w1", "shard_4", "active", 1 << 40)
-    with pytest.raises(BackendUnavailableError) as e:
-        content_directory.writer_route(source, Warehouse("w1", "no-port", "no-port"))
-    return e.value
-
-
 _NETWORK = "Code: 210. DB::NetOpException: lost (NETWORK_ERROR)"
 
 
@@ -987,8 +978,6 @@ async def test_a_set_back_whose_source_does_not_answer_names_its_cause_and_whole
         BackendTimeoutError("a read ran past its deadline"),
         # A connect the source answered with an error of its own.
         _connect_failed(DatabaseError("Code: 516. DB::Exception: Authentication failed")),
-        # A source the registry names by an endpoint no connect can reach.
-        _not_host_port(),
     ],
 )
 async def test_a_set_back_whose_source_answers_with_an_error_fails_with_it(
@@ -999,6 +988,20 @@ async def test_a_set_back_whose_source_answers_with_an_error_fails_with_it(
     with pytest.raises(type(failure)) as raised:
         await restore._set_back(_move())
     assert raised.value is failure
+
+
+async def test_a_set_back_whose_source_endpoint_is_not_host_port_fails_with_it(
+    source_read: list[BaseException],
+) -> None:
+    # A registry row edited by hand to such an endpoint: the source was never asked, so
+    # nothing shows it lost, and a whole restore of it would delete its copy.
+    source = Shard(4, "pooled", "", "w1", "shard_4", "active", 1 << 40)
+    with pytest.raises(BackendUnavailableError) as routed:
+        content_directory.writer_route(source, Warehouse("w1", "no-port", "no-port"))
+    source_read.append(routed.value)
+    with pytest.raises(BackendUnavailableError) as raised:
+        await restore._set_back(_move())
+    assert raised.value is routed.value
 
 
 def test_the_command_refuses_a_replaced_shards_flags_in_a_dry_run_too(

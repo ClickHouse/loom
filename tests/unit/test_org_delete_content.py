@@ -577,21 +577,12 @@ async def test_a_keeper_that_does_not_answer_holds_the_shard_step_before_any_dro
     assert ("drop_database", "acme-wh", "acme_db") in world.calls
 
 
-def _not_host_port() -> BackendUnavailableError:
-    """What a shard's client raises for a registry row edited by hand to name a service
-    endpoint that is not host:port."""
-    with pytest.raises(BackendUnavailableError) as e:
-        content_directory.writer_route(POOLED, Warehouse("pool", "no-port", "no-port"))
-    return e.value
-
-
 @pytest.mark.parametrize(
     "failure",
     [
         server_error("Table c8.placement does not exist", code=60),
         _failed_connect(server_error("Authentication failed", code=516)),
         RuntimeError("a program error"),
-        _not_host_port(),
     ],
 )
 async def test_a_pooled_shard_that_answers_with_an_error_fails_the_shard_step(
@@ -605,6 +596,31 @@ async def test_a_pooled_shard_that_answers_with_an_error_fails_the_shard_step(
     record = _record("content_shards", content={"org_id": 7})
     with pytest.raises(type(failure)):
         await odc.shard_step(record, _ample)
+    assert world.calls == []
+
+
+async def test_a_pooled_shard_whose_endpoint_is_not_host_port_fails_the_shard_step_naming_it(
+    world: _World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a pooled shard whose registry row was edited by hand to a service endpoint
+    that is not host:port is taken for one that does not answer, which the deletion would
+    wait on for good, with no round; or when no log line names the shard and the endpoint,
+    which the error's own text, the round's reason, does not."""
+    world.warehouses["pool"] = Warehouse("pool", "no-port", "no-port")
+
+    async def writer_client(shard_id: int) -> int:
+        shard = world.shards[shard_id]
+        content_directory.writer_route(shard, world.warehouses[shard.warehouse])
+        return shard_id
+
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    record = _record("content_shards", content={"org_id": 7})
+    with caplog.at_level("WARNING", logger=odc.log.name):
+        with pytest.raises(BackendUnavailableError, match="host:port"):
+            await odc.shard_step(record, _ample)
+    assert "org 'acme' fails on pooled shard 1: " in caplog.text
+    assert "endpoint 'no-port'" in caplog.text
+    assert "waits for" not in caplog.text
     assert world.calls == []
 
 

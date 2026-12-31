@@ -879,8 +879,9 @@ def test_a_single_service_warehouse_serves_both_roles_from_its_one_endpoint() ->
 
 
 def _refused_for_its_endpoint(e: BackendUnavailableError) -> None:
-    """A 503 as for a service that does not answer, whose cause tells a step that waits for
-    one (`ch_errors.shard_cause`) that this one will not answer later either."""
+    """The error of a service that does not answer (a request answers 503), whose cause
+    tells a step that waits for one (`ch_errors.shard_cause`) that this one will not answer
+    later either."""
     assert e.status_code == 503
     cause = ch_errors.shard_cause(e)
     assert isinstance(cause, ShardRefused)

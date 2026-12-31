@@ -369,7 +369,8 @@ def _ranges(value: Any) -> tuple[ShardRange, ...]:
 # -- routing to a shard -------------------------------------------------------------------
 
 
-def _endpoint(name: str) -> tuple[str, int] | None:
+def _parsed_endpoint(name: str) -> tuple[str, int] | None:
+    """`name` as (host, port), or None when it is not `host:port`."""
     host, sep, port = name.rpartition(":")
     if not sep or not host or not port.isdigit() or not 0 < int(port) < 65536:
         return None
@@ -378,10 +379,11 @@ def _endpoint(name: str) -> tuple[str, int] | None:
 
 def _host_port(endpoint: str) -> tuple[str, int]:
     """`endpoint` as (host, port). BackendUnavailableError for one that is not `host:port`,
-    which only a registry row edited by hand holds (`check_warehouse`): a 503 as for a
-    service that does not answer, but its cause, a ShardRefused, tells a step that waits for
-    such a service (`ch_errors.shard_cause`) that this one will not answer later either."""
-    found = _endpoint(endpoint)
+    which only a registry row edited by hand holds (`check_warehouse`): a statement routed
+    there fails as one sent to a service that does not answer does, but the error's cause, a
+    ShardRefused, tells a step that waits for such a service (`ch_errors.shard_cause`) that
+    this one will not answer later either."""
+    found = _parsed_endpoint(endpoint)
     if found is None:
         raise BackendUnavailableError(
             "a content warehouse service has no host:port endpoint"
@@ -393,8 +395,7 @@ def _host_port(endpoint: str) -> tuple[str, int]:
 
 
 def _route(shard: Shard, endpoint: str) -> tuple[str, int, str]:
-    host, port = _host_port(endpoint)
-    return host, port, shard.database
+    return (*_host_port(endpoint), shard.database)
 
 
 def writer_route(shard: Shard, warehouse: Warehouse) -> tuple[str, int, str]:
@@ -489,7 +490,7 @@ def check_warehouse(
     `host:port`, or search replicas not at least 1 with the most no fewer."""
     if not name:
         raise ShardRefused("a warehouse needs a name")
-    if not (_endpoint(writer) and _endpoint(search)):
+    if not (_parsed_endpoint(writer) and _parsed_endpoint(search)):
         raise ShardRefused("a warehouse service's endpoint is host:port")
     least, most = search_replicas
     if not 1 <= least <= most:
