@@ -685,12 +685,13 @@ erasure step that retries, an erasure that writes heads with no count correction
 namespace with a `pass_marks` row of pass `recount`
 (`server/knowledge/store/content_postings.py`, `mark_recount`).
 
-The `content_recount` worker runs under the Postgres authority, at start and then every
-`knowledge_content_recount_interval_seconds`, a pass running up to
-`knowledge_content_recount_pass_seconds` (`server/knowledge/app/content_recount.py`), on
-each shard's writer service ([warehouse services](content-directory.md#warehouse-services)),
-since it writes the corrections its reads decide. It reads the marks of `active` namespaces
-whose org takes work and recounts each in steps, but leaves the mark of a namespace a
+The `content_recount` worker runs under the Postgres authority, every
+`knowledge_content_recount_interval_seconds` and at start when a serving shard holds a mark
+of an org that takes work, a pass running up to `knowledge_content_recount_pass_seconds`
+(`server/knowledge/app/content_recount.py`), on each shard's writer service
+([warehouse services](content-directory.md#warehouse-services)), since it writes the
+corrections its reads decide. It reads the marks of `active` namespaces whose org takes work
+and recounts each in steps, but leaves the mark of a namespace a
 [split](#a-namespace-larger-than-a-shard) moved buckets off the shard until its drop, since
 the split took those buckets out of the counts at its flip and their rows wait there for the
 drop. What `term_df` should hold of a term is counted from the postings of the namespace's
@@ -1682,8 +1683,8 @@ on the writer service, the sample (`recall_samples:<model>`), those rows
 probes it read (`recall_probes:<model>`), under the slice's model, and nothing else. A
 sample that should have held none is not counted.
 
-The `content_recall` worker runs once a day under the Postgres authority, and at start. On
-each shard's writer service it reads each active slice's counts under each model of the last
+The `content_recall` worker runs once a day under the Postgres authority. On each shard's
+writer service it reads each active slice's counts under each model of the last
 `content_recall_window_days`, those since that model's newest complete row and probes mark
 were last written (`vector_codes.recall_windows`), and judges only the window of the model
 the content directory names as the namespace's serving one. A slice with at least

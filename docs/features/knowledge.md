@@ -10960,10 +10960,14 @@ decision, whichever writer stores it: a sync, a push or an upload.
 A repeated release or purge stores no new decision and finishes what an interrupted one
 left: the rewrite, and for a purge the deletion of older versions. A release of a purged
 value, or a purge of a released one, is refused (422, `reason` `held_item_purged` or
-`held_item_released`). An unknown id, and on
-a mirrored source a value of a document the admin may not read, answer 404 alike; a
-mirrored source's list leaves out such values with no count, and `held_now` is null for
-it. A value that cannot be opened, because the secret it was sealed under is not set,
+`held_item_released`). An unknown id, a value of a document whose
+[labels](../architecture/labels.md#reading-labelled-rows) hide it from the admin, a
+deleted one included, and on a mirrored source a value of a document the admin may not
+read, answer 404 alike, before the confirm and the legal holds are checked. The list leaves
+out such values with no count. `held_now` is null for a mirrored source, and on a namespace
+source it still counts every held value, those of documents the admin's labels hide
+included. Where labels can hide a document of the namespace, the call's `Server-Timing`
+carries no `ch` or `pg` part. A value that cannot be opened, because the secret it was sealed under is not set,
 answers 503 `BACKEND_UNAVAILABLE` with `reason: "sealing_unavailable"`, `retryable:
 false` and no retry hint; nothing is written. Until every replica screens, the op answers
 503 `OVERLOADED` (`reason: "rollout_incomplete"`). A release or a purge waits longer, until
