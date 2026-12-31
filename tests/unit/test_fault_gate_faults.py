@@ -516,6 +516,33 @@ def _wait(monkeypatch: pytest.MonkeyPatch, step: str, *states: str) -> Runner:
     return runner
 
 
+async def test_f4_names_the_step_org_d_is_at_once_its_stop_wait_is_past_its_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _wait(monkeypatch, "purging").until_org_d_left_wait()
+    with pytest.raises(GateError, match="still at no row after 40 min"):
+        await _wait(monkeypatch, "").until_org_d_left_wait()
+    with pytest.raises(GateError, match="still at wait after 40 min"):
+        await _wait(monkeypatch, org_deletions.WAIT).until_org_d_left_wait()
+
+
+@pytest.mark.parametrize("immediate", [True, False])
+async def test_f4_deletes_org_d_at_once_where_its_step_says_so(immediate: bool) -> None:
+    sent: dict[str, dict[str, Any]] = {}
+
+    async def call(url: str, op: str, body: dict[str, Any], **_: Any) -> Any:
+        sent[op] = body
+        return SimpleNamespace(status=200, body={"version": 3})
+
+    deployment = _Deleted("")
+    deployment.servers = cast(Any, {"A": SimpleNamespace(url="http://a")})
+    workload = SimpleNamespace(client=SimpleNamespace(call=call), stopped_orgs=set())
+    await Runner(deployment, cast(Workload, workload), 0).suspend_and_delete_d(immediate)
+    org = {"name": schedule.ORGS[3]}
+    at_once = {"immediate": True, "reason": "fault gate"} if immediate else {}
+    assert sent["org.delete"] == {**org, **at_once}
+
+
 async def test_the_f4_wait_leaves_failed_erasures_to_the_oracle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

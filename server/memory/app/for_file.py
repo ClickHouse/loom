@@ -1436,10 +1436,11 @@ async def _linked(
     links of every memory namespace linked to the file, a shadow's and those of namespaces
     the caller cannot read among them: `nss` prunes nothing inside the path's granules. So
     the read counts in none of the request's figures (`ch.uncounted_in_request`), in any
-    org. Whether the heads read after it runs (`current_links`) follows the links of `nss`
-    it finds, whose memories can be rows the caller is not served, so the request holds its
-    store figures back by the scope of `nss` and the org before the links are read
-    (`request_work.withhold_store_parts_under`)."""
+    org. The heads of the links found (`current_links`) are read under the scope of `nss`,
+    and whether that read runs follows the links too, so the request holds its store
+    figures back by that scope and the org before the links are read
+    (`request_work.withhold_store_parts_under`), as the reads of their rows beside this one
+    do (`_held_terms`)."""
     from server.memory.app.code_link_reads import current_links, readable_namespaces
     from server.memory.store import code_links
 

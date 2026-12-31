@@ -504,7 +504,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `speaker_outside_rows` | `ReplacingMergeTree(version)` | `(org, namespace, row_key, erasure_id)` |  |  | 1 skip index (bloom_filter) |
 | `speaker_suppressions` | `ReplacingMergeTree(version)` | `(org, namespace, entry_id)` |  |  |  |
 | `sql_access` | `ReplacingMergeTree(updated_at)` | `(user_name, org, namespace)` |  |  | 1 projection |
-| `sso_links` | `ReplacingMergeTree(version)` | `(email, org, namespace)` |  |  | 1 projection |
+| `sso_links` | `ReplacingMergeTree(version)` | `(email, org, namespace)` |  |  | 2 projection |
 | `stewardship_events` | `MergeTree` | `(org, namespace, target_kind, target_key, agent, at)` |  |  |  |
 | `storage_authority` | `ReplacingMergeTree(epoch)` | `tuple()` |  |  |  |
 | `stored_advice` | `ReplacingMergeTree(computed_at)` | `(org, namespace, kind, agent, window_seconds)` |  | `toDateTime(computed_at) + toIntervalDay(7)` |  |

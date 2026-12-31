@@ -8,7 +8,8 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence
 from typing import Any, NamedTuple
 
-from server.core import org_registry, pg
+from server.core import label_scope, org_registry, pg
+from server.core.label_scope import LabelScope, admits
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.excerpt import ESCAPED_TEXT_RE2
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
@@ -63,13 +64,18 @@ async def find_expired_candidates(
     batch_size: int = 500,
     org_filter: str | None = None,
     namespace_filter: str | None = None,
+    label: LabelScope | None = None,
     refused: Sequence[str],
     ch: _CHClient | None = None,
 ) -> list[MemoryRow]:
     """Due expiries and observation demotions, oldest deadline first.
 
     The sweep checks locks before the limit, then reads the full version it
-    will update. Refused orgs wait without taking a slot.
+    will update. Refused orgs wait without taking a slot. `label`, the request's scope of
+    `namespace_filter` (`memory.sweep_expired`), leaves out the rows of the namespace it
+    leaves out by their removal entries (`label_scope.removals_and`), before the limit:
+    such a row is no candidate of its caller's pass, and takes no slot of one. The worker
+    passes none, and reads every row.
     """
     ch = ch or _default_client()
     # Under the ClickHouse authority a namespace with `retention_days` is deleted by its
@@ -89,6 +95,8 @@ async def find_expired_candidates(
     if namespace_filter:
         extra += " AND namespace = {ns_filter:String}"
         params["ns_filter"] = namespace_filter
+        if label is not None:
+            extra += label_scope.removals_and(label, namespace_filter, params)
     extra += org_registry.ch_refused_sql("org", refused, params)
     # DateTime wraps at 2106. A future timer must never take a due row's
     # slot. Count fixed days in seconds, as the head recheck does.
@@ -400,12 +408,18 @@ async def find_memories_to_reindex(
     embedding_model: str,
     force: bool,
     limit: int,
+    label: LabelScope,
     after: ReindexPosition | None = None,
     ch: _CHClient | None = None,
 ) -> tuple[list[dict[str, Any]], ReindexPosition | None]:
     """memory.reindex's input below `after`, a walk in two parts, and the position of the
     page's last row when the page is full (None once the walk ended). Each row carries
-    the epoch seconds of its position (`created_at_s`, `ReindexPosition.of`).
+    the epoch seconds of its position (`created_at_s`, `ReindexPosition.of`). Both parts
+    read the namespace's own rows that `label`, the caller's scope of it, keeps: a row it
+    leaves out by its removal entries (`label_scope.removals_and`) is read as no row, so
+    the set of rows walked holds none the caller is not served. A page's end and the
+    position returned can still follow a vector row of a hidden key that does not carry
+    the key's removal, such as an older version until its merge (`_escaped_documents`).
 
     1. The namespace's live memories, newest first, as embedding-mirror rows
        (`_EMBEDDING_MIRROR_COLUMNS`). Without `force`, only memories (by the whole identity:
@@ -431,7 +445,14 @@ async def find_memories_to_reindex(
     position: ReindexPosition | None = None
     if after is None or after.at != DOCUMENT_WALK:
         rows = await _memories_to_reindex(
-            org, namespace, embedding_model, force=force, limit=limit, after=after, ch=ch
+            org,
+            namespace,
+            embedding_model,
+            force=force,
+            limit=limit,
+            label=label,
+            after=after,
+            ch=ch,
         )
         if len(rows) >= limit:
             position = ReindexPosition.of(rows[-1])
@@ -443,6 +464,7 @@ async def find_memories_to_reindex(
             embedding_model,
             force=force,
             limit=limit - len(rows),
+            label=label,
             after=after,
             ch=ch,
         )
@@ -450,7 +472,7 @@ async def find_memories_to_reindex(
             position = ReindexPosition.of(documents[-1])
         else:
             position = end
-        rows += await _document_rows(org, namespace, embedding_model, documents, ch=ch)
+        rows += await _document_rows(org, namespace, embedding_model, documents, label, ch=ch)
     return await _with_versions(org, namespace, embedding_model, rows, ch=ch), position
 
 
@@ -461,10 +483,14 @@ async def _memories_to_reindex(
     *,
     force: bool,
     limit: int,
+    label: LabelScope,
     after: ReindexPosition | None,
     ch: _CHClient,
 ) -> list[dict[str, Any]]:
-    """Part 1 of `find_memories_to_reindex`: a page of memories below `after`."""
+    """Part 1 of `find_memories_to_reindex`: a page of memories below `after`, of those
+    `label` keeps, judged on the head (`FINAL`)."""
+    params: dict[str, Any] = {}
+    removals = label_scope.removals_and(label, namespace, params)
     missing_only = (
         ""
         if force
@@ -492,12 +518,13 @@ async def _memories_to_reindex(
         WHERE m.org = {{org:String}} AND m.namespace = {{ns:String}}
           AND m.tombstoned_at IS NULL
           AND m.sensitivity != 'high'
-          AND m.memory_type NOT IN {{unsearchable:Array(String)}}{missing_only}{below}
+          AND m.memory_type NOT IN {{unsearchable:Array(String)}}{removals}{missing_only}{below}
         ORDER BY m.created_at DESC, m.agent DESC, m.user_id DESC, m.session_id DESC,
                  m.memory_key DESC
         LIMIT {{lim:UInt32}}
         """,
         params={
+            **params,
             "org": org,
             "ns": namespace,
             "model": embedding_model,
@@ -515,6 +542,7 @@ async def _escaped_documents(
     *,
     force: bool,
     limit: int,
+    label: LabelScope,
     after: ReindexPosition | None,
     ch: _CHClient,
 ) -> tuple[list[dict[str, Any]], ReindexPosition | None]:
@@ -526,7 +554,13 @@ async def _escaped_documents(
     The window's end is read from the key columns alone, without FINAL and in the table's
     own order, so ClickHouse stops at it (a key's older rows only shorten the window). The
     excerpts are read under FINAL with every condition on the sorting key a PREWHERE, the
-    window's bounds included, so only the window's granules are read."""
+    window's bounds included, so only the window's granules are read. Both reads take the
+    removal term of `label`: the window counts only the vector rows it keeps, and the
+    excerpts are judged on the head. A hidden key's vector row that does not carry its
+    removal still counts in the window, so it can move where the window ends: an older
+    version until its merge, whose head the excerpts leave out, or a head without it, which
+    takes a place among the excerpts until `_document_rows` leaves its memory out. Neither
+    reaches a page."""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -534,12 +568,14 @@ async def _escaped_documents(
         "scopes": ["shared"] if force else ["private", "shared"],
         **(after._asdict() if after else {}),
     }
+    removals = label_scope.removals_and(label, namespace, params)
     above = f"\n          AND {_AFTER}" if after else ""
     ends = await ch.query_all(
         f"""
         SELECT agent, user_id, session_id, memory_key FROM loom.memory_embeddings
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND scope IN {{scopes:Array(String)}} AND embedding_model = {{model:String}}{above}
+          AND scope IN {{scopes:Array(String)}}
+          AND embedding_model = {{model:String}}{above}{removals}
         ORDER BY agent, user_id, session_id, scope, embedding_model, memory_key
         LIMIT 1 OFFSET {{last:UInt32}}
         """,
@@ -558,7 +594,7 @@ async def _escaped_documents(
         PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND scope IN {{scopes:Array(String)}} AND embedding_model = {{model:String}}{above}{up_to}
         WHERE tombstoned_at IS NULL AND embedding_dim > 0
-          AND match(content_excerpt, {{escaped:String}})
+          AND match(content_excerpt, {{escaped:String}}){removals}
         ORDER BY agent, user_id, session_id, memory_key
         LIMIT {{lim:UInt32}}
         """,
@@ -577,20 +613,22 @@ async def _document_rows(
     namespace: str,
     embedding_model: str,
     documents: list[dict[str, Any]],
+    label: LabelScope,
     *,
     ch: _CHClient,
 ) -> list[dict[str, Any]]:
     """The rows of part 2's `documents`, in their order: a memory's live, embedded head as
     its mirror row, a live shared copy's vector row (`shared.reindex_copies`); a key with
-    neither is left out."""
+    neither is left out, and so is a memory head `label` leaves out, one written since
+    its vector was read or whose vector does not carry its removal."""
     from server.memory.store.shared import reindex_copies
 
     private = [(org, namespace, *key_in_namespace(d)) for d in documents if d["scope"] != "shared"]
     shared = [d["memory_key"] for d in documents if d["scope"] == "shared"]
+    heads = [r for r in await memory_mirror_rows_for_keys(private, ch=ch) if admits(r, label)]
     found = {
         key_in_namespace(r): r
-        for r in await memory_mirror_rows_for_keys(private, ch=ch)
-        + await reindex_copies(org, namespace, embedding_model, shared, ch=ch)
+        for r in heads + await reindex_copies(org, namespace, embedding_model, shared, ch=ch)
     }
     return [
         {**row, "stored_excerpt": d["stored_excerpt"], "created_at_s": d["created_at_s"]}

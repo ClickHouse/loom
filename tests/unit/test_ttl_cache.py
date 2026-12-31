@@ -509,6 +509,7 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/auth/keyring.py::_hmac_usable": "none: the signing secret a setting holds",
     "server/auth/keyring.py::_key_id": "none: a signing key's public PEM",
     "server/auth/keyring.py::_pem_root": "none: the signing secret a setting holds",
+    "server/cli/_client.py::_opener": "none: whether a request skips the proxy",
     "server/clients/bedrock.py::_connection": "none: a region a setting names",
     "server/clients/github_issues.py::_exist_query": (
         "none: a count of issues, at most `EXIST_BATCH`"

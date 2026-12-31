@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type CodeRepoSummary, listCodeRepos } from "../api";
 import { listLegalHolds, placeLegalHold, updateLegalHold, type LegalHold } from "../api/legalHolds";
 import { listKnowledgeSources } from "../api/knowledgeSources";
+import { COUNTS_WITHHELD } from "../lib/legalHolds";
 import {
   coverageLine,
   NOT_IN_RELEASE,
@@ -318,5 +319,10 @@ describe("PlaceLegalHoldDialog: mirrored sources and repository documents", () =
         documents: 2,
       }),
     ).toBe("Covers 2 documents: repository 9dc8f06881 2");
+  });
+
+  it("gives no count for a hold that withholds its counts", () => {
+    const withheld = { ...DRAFT, coverage: [{ target: "source:a", documents: null }], documents: null };
+    expect(coverageLine({ ...withheld, counts_withheld: true })).toBe(COUNTS_WITHHELD);
   });
 });

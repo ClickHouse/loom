@@ -188,11 +188,12 @@ class _Table:
         return max(rows, key=lambda r: r["version"]) if rows else None
 
     def made_by(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        """The tokens `subs` (any, when absent) made, revoked or not;
-        unexpired, when `sql` says so."""
+        """The tokens `subs` (any, when absent) made, revoked or not; unexpired, when `sql`
+        says so; of the org `org`, when `sql` names it."""
         subs = params.get("subs")
         unexpired = "expires_at > now()" in sql
         by_lineage = "hasAny(lineage" in sql
+        in_org = "org = {org:String}" in sql
         return [
             r
             for r in self.heads()
@@ -202,6 +203,7 @@ class _Table:
                 or (by_lineage and set(r["lineage"]) & set(subs))
             )
             and not (unexpired and r["expires_at"] and r["expires_at"] <= datetime.now())
+            and not (in_org and r["org"] != params["org"])
         ]
 
     def heads(self) -> list[dict[str, Any]]:

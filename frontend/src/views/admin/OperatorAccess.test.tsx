@@ -34,7 +34,7 @@ afterEach(() => {
 
 describe("OperatorAccess", () => {
   it("lists the org's live grants and ends one once confirmed", async () => {
-    render(<OperatorAccess org="acme" />);
+    render(<OperatorAccess org="acme" signInOff={false} />);
     expect(await screen.findByText("platform:ops-1")).toBeInTheDocument();
     expect(screen.getByText("ticket 42")).toBeInTheDocument();
     expect(platform.listPlatformGrants).toHaveBeenCalledWith("acme", expect.anything());
@@ -47,7 +47,7 @@ describe("OperatorAccess", () => {
 
   it("gives a grant spelled platform:<subject>, with an expiry and the reason", async () => {
     vi.mocked(platform.listPlatformGrants).mockResolvedValue({ org: "acme", grants: [], truncated: false });
-    render(<OperatorAccess org="acme" />);
+    render(<OperatorAccess org="acme" signInOff={false} />);
     expect(await screen.findByText("No operator reaches a namespace of acme.")).toBeInTheDocument();
     const give = screen.getByRole("button", { name: "Give access" });
     expect(give).toBeDisabled();
@@ -68,6 +68,15 @@ describe("OperatorAccess", () => {
     expect(ends - before).toBeLessThanOrEqual(7 * 86_400_000 + 60_000);
   });
 
+  it("lists the grants with sign-in off, where the server refuses a grant, and says so in place of the form", async () => {
+    render(<OperatorAccess org="acme" signInOff />);
+    expect(await screen.findByText("platform:ops-1")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "End access" })).toBeInTheDocument();
+    expect(screen.getByText("Giving an operator access needs a server with sign-in on.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Give access" })).toBeNull();
+    expect(screen.queryByLabelText("Operator")).toBeNull();
+  });
+
   it("ends the longest grant short of the server's bound", () => {
     const now = Date.parse("2026-01-01T00:00:00Z");
     expect(platform.platformGrantExpiry(7, now)).toBe("2026-01-08T00:00:00.000Z");
@@ -76,7 +85,7 @@ describe("OperatorAccess", () => {
 
   it("says when the list could not be read", async () => {
     vi.mocked(platform.listPlatformGrants).mockRejectedValue(new Error("down"));
-    render(<OperatorAccess org="acme" />);
+    render(<OperatorAccess org="acme" signInOff={false} />);
     expect(await screen.findByText("Couldn't load the operator grants")).toBeInTheDocument();
   });
 });

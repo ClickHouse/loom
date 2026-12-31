@@ -1034,7 +1034,9 @@ async def test_the_conflict_verdicts_that_write_or_hold_are_named(harness, monke
         return "conflict"
 
     monkeypatch.setattr("server.memory.app.conflicts.mark_peers_conflicted", _mark)
-    rec.verdicts[same] = ConflictResult(verdict="merge", peers=[], existing_memory_id="m-keep")
+    rec.verdicts[same] = ConflictResult(
+        verdict="merge", peers=[], existing_memory_id="m-keep", existing_namespace="personal"
+    )
     rec.verdicts[near] = ConflictResult(verdict="duplicate", peers=[], duplicate_of_id="m-peer")
     rec.verdicts[other] = ConflictResult(
         verdict="conflict",
@@ -1255,7 +1257,7 @@ async def test_a_dry_run_answers_every_outcome_the_real_run_does(harness) -> Non
         verdict="rejected", peers=[], pinned_blocker_id="m-pin"
     )
     rec.verdicts[texts["same"]] = ConflictResult(
-        verdict="merge", peers=[], existing_memory_id="m-keep"
+        verdict="merge", peers=[], existing_memory_id="m-keep", existing_namespace="personal"
     )
     rec.verdicts[texts["near"]] = ConflictResult(
         verdict="duplicate", peers=[], duplicate_of_id="m-peer"

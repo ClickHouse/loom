@@ -161,15 +161,13 @@ def route_operation(template: str) -> str:
 
 async def tag_route(request: Request) -> None:
     """Router dependency: the handler's ClickHouse statements carry
-    `<operation> <request_id>`, the operation of the route the router matched.
-    `async`, so the tag is bound in the handler's own context: a plain `def`
-    dependency runs in a worker thread, whose binding the handler never sees."""
-    from server.core.ch import set_query_tag
-    from server.core.logging_config import request_id_var
+    `<operation> <request_id> <call tag>`, the operation of the route the router matched
+    (`request_ids.tag_request`). `async`, so the tag is bound in the handler's own context:
+    a plain `def` dependency runs in a worker thread, whose binding the handler never
+    sees."""
+    from server.core.request_ids import tag_request
 
-    operation = route_operation(request.scope["route"].path)
-    request_id = request_id_var.get()
-    set_query_tag(f"{operation} {request_id}" if request_id else operation)
+    tag_request(route_operation(request.scope["route"].path))
 
 
 async def subject_aliases_of(org: str, subject: str) -> list[str]:
