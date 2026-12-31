@@ -1220,11 +1220,11 @@ The leg marks the pass behind, so the next one runs
 `knowledge_source_governance_behind_interval_seconds` later, only for work a pass can do at
 once: a full page of holds, which more may follow, holds, shards or namespaces the pass's
 time ran out before, and a namespace's walk its share cut when the rows it read last held
-one no hold names, as those after them may. A hold on a namespace being moved, restored or
-dropped, a walk cut over rows a hold still names, and a failure that stops either step, do
-not: each can last, and the worker would otherwise run every leg at the shorter interval for
-as long as it does. A full page counts whatever became of its holds, so a page or more of
-holds that stay in place keeps the pass at that interval.
+one no hold names, as those after them may. A hold on a namespace that is not active, a walk
+cut over rows a hold still names, and a failure that stops either step, do not: each can
+last, and the worker would otherwise run every leg at the shorter interval for as long as it
+does. A full page counts whatever became of its holds, so a page or more of holds that stay
+in place keeps the pass at that interval.
 
 **A content restore** replays the batch logs, which carry the `held_keys` and waiting rows
 but no `erased` head of the rule, so it applies the rule again to each namespace it brings

@@ -1305,6 +1305,33 @@ async def test_a_walk_its_share_cuts_marks_the_pass_behind_by_the_waits_it_read_
     assert (result.waits, result.left) == (ran, behind)
 
 
+@pytest.mark.parametrize("own", [False, True], ids=["none-of-its-own", "after-a-free-one"])
+async def test_a_walk_cut_over_waits_another_shard_owns_keeps_the_mark_of_its_own_read_last(
+    waits: _Waits, slow: ManualClock, fakes: _Fakes, own: bool
+) -> None:
+    """Fails when waits a shard does not own decide the mark of a walk its share cuts. From
+    a split's flip to its drop the source copy keeps the moved bucket's waits, which the
+    target runs: marked for them, every pass until the drop would come sooner, and
+    unmarked after a free wait of its own, the free ones after it would wait for the
+    worker's interval. The mark is that of the shard's own waits read last."""
+    fakes.entries = [
+        Directory(**{**TEAM.__dict__, "shards": (ShardRange(0, 0, 0), ShardRange(1, 1, 1))})
+    ]
+    kept, moved = bytes(16), [b"\xff" + bytes([n]) * 15 for n in range(8)]
+    # Shard 0 keeps bucket 0 and the moved bucket's waits; the target has run its copies.
+    waits.rows = {11: [_wait(2, k) for k in ([kept] if own else []) + moved]}
+    waits.copies = {1: {}}
+    # The salt draws the last wait with `kept` there, so the round reads it first, and the
+    # first without it; the shards come in their order.
+    waits.draw = lambda n: 8 if n > 2 else 0
+    result = content_holds.Released()
+    # The time of six page reads, three a shard.
+    await ce.finish_waits(result, slow.t + 6)
+    assert waits.seen == ([kept, moved[0]] if own else moved[1:4])
+    assert waits.erased == ([(11, [kept])] if own else [])
+    assert (result.waits, result.left) == (int(own), own)
+
+
 async def test_a_namespace_with_more_waits_than_a_page_is_walked_round_from_the_one_drawn(
     waits: _Waits, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -321,8 +321,9 @@ async def _finish_on(
     `content_hold_release_page` at a time in key order, until they or `stop_at`, the
     namespace's share, run out: from the first where they fit a page, else from past the one
     `listed` drew, round to the first and on to it. A walk the share cuts sets `left` when
-    the waits it read last held one no hold names, which those after them in key order may
-    too: waits a hold still names are no work a pass can do at once."""
+    the shard's own waits it read last held one no hold names, which those after them in key
+    order may too: waits a hold still names are no work a pass can do at once, and those
+    another shard owns are run by its walk."""
     # in-body: saga_steps imports this module
     from server.erasure.app.saga_steps import folded_spellings
 
@@ -360,7 +361,7 @@ async def _finish_on(
             ],
         )
         result.waits += len(free)
-        if waits:
+        if mine:  # an empty read, or one of another shard's waits alone, says nothing
             freeing = bool(free)
         if len(waits) == page:
             last = waits[-1]
