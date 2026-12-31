@@ -32775,6 +32775,89 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       checks N's side under both authorities; the mixed-version gate does not check this
       rule ([typed records](../features/memory/writing.md#typed-records)).
 
+1247. **`knowledge.bulk_delete` answers an address whose deleted head, or whose head
+      ClickHouse does not hold, its caller is not served as it does without that head,
+      holding no chunk, and holds its store figures back where the org may hold a labelled
+      row** (no migration, no setting, no stored form, no wire field;
+      `writes.handle_knowledge_bulk_delete_op`, `writes._bulk_delete_served`,
+      `writes._delete_stored`, `writes._heads_above`, `writes._may_serve_head`). At an
+      address where the caller is served no live document, N judges the target's deleted
+      head by the request's label scope of the target. One the caller is not served, such
+      as one that carries a removal the caller does not hold, is left as it is: its chunks
+      below the tombstone are counted with the call's others and the figure dropped, so
+      the address answers `chunks_tombstoned: 0`, nothing of it is retired, no dataset of
+      its version is deleted, and the governance record goes where the same call over an
+      empty address writes it. N-1 takes such a head for a re-delete of its own: it
+      deletes the datasets of the head's version and, with chunks left below the
+      tombstone, retires them, answers their count for the address and in
+      `total_chunks_tombstoned`, and writes the record on its own before any commit, where
+      under the Postgres authority N writes it in the commit of the call's live documents
+      when it has any. Under the Postgres authority, at an address where the caller is
+      served no live document under the target, N judges a head above the row the call's
+      read answered, one ClickHouse does not hold, by the removals the head read returns.
+      One the caller is not served refuses nothing on N: the address goes as it goes
+      without that head, left as it is where the read answered a hidden head, and deleted
+      again where it answered a deleted head the caller is served. N neither answers nor
+      retires the chunks at an address under a head the caller is not served, so the
+      address answers as one that holds none. N-1 refuses the call 409
+      (`head_unpublished`, or the 409 of a moved head) whichever reader the head serves.
+      Both builds refuse over a head the caller is served, and over any such head at an
+      address with a live document the caller is served under the target, where the same
+      call without the head deletes the document: that residual stays on N. So does the
+      dataset cleanup of a served deleted head deleted again below a head the caller is
+      not served, which reads every dataset id at the address with no version bound
+      (`datasets._ids`) and sends more statements where ClickHouse holds that head's
+      catalog row. N holds back the statement count, rows and bytes read of every
+      `knowledge.bulk_delete` request in an org that may hold a labelled row, from its
+      first statement, a refusal of its hold check before the claims included: its
+      `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
+      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 sends them, so the
+      figures it reports still grow with a head at an address that the caller is not
+      served, live or deleted. Where both builds answer, they delete the same live
+      documents, judge the same served ones and file one record under the target that
+      names every address. So during the upgrade a call over such a head answers by the
+      build that serves it. A rollback needs no step, and the upgrade needs no operator
+      step. `tests/unit/test_bulk_document_writes_labelled.py` and
+      `tests/unit/test_knowledge_write_unpublished_head.py` check N's side; the
+      mixed-version gate does not check this rule.
+
+1248. **A source's upload that per-item reads attribute is refused** (no migration, no
+      setting, no stored form, no wire field; `labels._refuse_upload_items`). On N,
+      `knowledge.source.worker.put` and each entry of `knowledge.source.worker.put_batch`
+      take the writer's per-item reads into the upload's label, with their markers, as a
+      content write does. An upload they attribute answers 422 `derived_from_mirror` with
+      `labels.COPY_FROM_ITEMS_TEXT`; one whose run, a run it continues, the run it cites or
+      the MCP session's run lost item reads answers 422 `derived_from_mirror` with
+      `labels.COPY_ITEMS_LOST_TEXT`, which a source worker counts as that document failed
+      while its turn goes on; and one whose writer identity lost item reads within
+      `labels_token_run_window_s` answers 503 `derivation_pending`, retryable once they have
+      left it. None stores a copy. N-1 takes no per-item reads into an upload's label, so it
+      stores such an upload in the source's home with no label of its items, served to every
+      reader of the namespace, or of the copy's own access list on a mirror. While both
+      serve, the same upload can be stored or refused by the replica that answers it. A copy
+      N-1 stored stays, served as it was stored, until N stores a new version of it or the
+      source retires it: a later upload of the same text answers `unchanged`. Copies that
+      builds before this one stored from such reads are still served to every reader of
+      their home. N sends one more marker read for each record N-1 already read without its
+      markers: a bot's token run with its writer identity, a bot's own run, and a cited run,
+      except a person's cited run in a target that labels people's writes, which N-1 read
+      with its markers. Where N-1 read no record of the writer's own, N reads its item reads
+      and their markers: a writer with no run of its own sends one level read and one marker
+      read of its MCP session run and, without a token run, its writer identity key, when it
+      has either; a person whose own run N-1 did not read (a target that does not label
+      people's writes) sends the run's begin lookup when it is not cached, one read per
+      level of its chain and one marker read. A put_batch sends them once per call. Three
+      reads come only with what the records hold: `run_reads.identity_lost_at` on an upload
+      held for its writer identity's lost reads, the cached fleet read of
+      `run_reads.unrecorded_until` when the records hold a mirror read, and the bot row that
+      `labels.isolates_contexts` reads through `machines.get` for a delegated or acting-for
+      bot token whose writer identity holds an item entry, once for each upload or batch
+      entry that reaches it. No operator step is needed and a rollback needs none.
+      `tests/unit/test_per_item_write.py`, `tests/unit/test_source_worker_ops.py`,
+      `tests/unit/test_source_worker_put_batch.py` and
+      `source_worker/tests/test_sync_batches.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 1247. **The commit judges a version of the key its caller is not served as one of another
       text** (no migration, setting, stored form or wire field; `admission.unserved`,
       `copy_ops._committed_copy`). On both builds a write that repeats the text of such a

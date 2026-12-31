@@ -3141,20 +3141,21 @@ RUN_INCOMPLETE_NEXT_STEP = (
 class DerivationPendingError(BackendUnavailableError):
     """503 `BACKEND_UNAVAILABLE`, reason `derivation_pending`: what the write's label is
     built from could not be read (the record of the run's reads, the label state of a
-    namespace the write read, an item it names, a grant to everyone, a personal
-    collection's owner or the writer's reach on a namespace), so the write's label is
-    unknown and nothing was stored. Retryable after `retry_after_s`, but not when reads a
-    run lost hold it (`run_incomplete`): any content write, a bot's too, whose run, a run
-    it continues, the run it cites or its MCP session's run lost item reads, or read a
-    mirror while items may have gone unrecorded; and a person's write, into a namespace
-    that labels people's writes, whose run, a run it continues or the run it cites lost
-    reads. That one passes only from a new run that neither continues nor cites such a
+    namespace the write read, an item it names, a grant to everyone, a personal collection's
+    owner or the writer's reach on a namespace), so the write's label is unknown and nothing
+    was stored. Retryable after `retry_after_s`, but not when reads a run lost hold it
+    (`run_incomplete`): any content write, a bot's too, whose run, a run it continues, the
+    run it cites or its MCP session's run lost item reads, or read a mirror while items may
+    have gone unrecorded (a source's upload is refused as that one document instead, 422
+    `derived_from_mirror`, so its source's sync goes on); and a person's write, into a
+    namespace that labels people's writes, whose run, a run it continues or the run it cites
+    lost reads. That one passes only from a new run that neither continues nor cites such a
     run, and from a new MCP session when the session's own run lost them (its `next_step`,
-    `RUN_INCOMPLETE_NEXT_STEP`), so it carries no retry hint and is classed
-    `configuration`, which no SDK resends. A write held by its writer's reads within
-    `labels_token_run_window_s` that were not all recorded passes, from any run, only once
-    they have left that window: its retry hint is how long that may take (`held_s`), and
-    its `next_step` says so."""
+    `RUN_INCOMPLETE_NEXT_STEP`), so it carries no retry hint and is classed `configuration`,
+    which no SDK resends. A write, a source's upload among them, held by its writer's reads
+    within `labels_token_run_window_s` that were not all recorded passes, from any run, only
+    once they have left that window: its retry hint is how long that may take (`held_s`),
+    and its `next_step` says so."""
 
     def __init__(
         self, message: str, *, run_incomplete: bool = False, held_s: int | None = None
