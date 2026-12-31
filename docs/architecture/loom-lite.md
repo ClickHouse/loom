@@ -14,13 +14,13 @@ full server. A git repository can hold its memory and restore it on another mach
 
 `loom lite` starts it, and the `clickhouse-loom-lite` package installs it with everything
 it runs, including the newest chdb-core at or above the release
-`server.core.chdb.MIN_CHDB_CORE` names. Its publication waits for the Pillow release it
-pins on PyPI. From a checkout `loom lite` needs a chdb-core at or above that release
-installed. `LOOM_STORAGE=chdb` selects the engine, and `LOOM_CHDB_PATH` (`~/.loom/lite`
-by default) names the directory that holds its data.
+`server.core.chdb.MIN_CHDB_CORE` names. From a checkout `loom lite` needs a chdb-core at
+or above that release installed. The engine starts its own Keeper (`embedded_keeper=1`,
+[the engine directory](#the-engine-directory)). `LOOM_STORAGE=chdb` selects the engine,
+and `LOOM_CHDB_PATH` (`~/.loom/lite` by default) names the directory that holds its data.
 
-`@clickhouse/loom-lite` is not on npm yet. Once it is published, `npx @clickhouse/loom-lite` starts the same supervisor. The launcher in
-`lite/npm` verifies the platform's uv archive against a pinned SHA-256 digest,
+The npm package in `lite/npm` is `@clickhouse/loom-lite`. The launcher
+verifies the platform's uv archive against a pinned SHA-256 digest,
 then uses uv to install Python 3.13 and the Lite wheel at the npm package's
 version. It keeps the executable under `~/.loom/runtimes/<platform>/<version>`
 so clearing the npm cache leaves a login service working.
