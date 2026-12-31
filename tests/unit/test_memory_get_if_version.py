@@ -405,6 +405,22 @@ async def test_with_entity_types_answers_the_rows_types_and_null_when_the_vote_f
 
 
 @pytest.mark.asyncio
+async def test_with_entity_types_types_a_labelled_row_under_its_target(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the vote for a labelled row, stored in its target's derived shadow, is
+    asked under the shadow's name: no type is registered there, and a label scope over a
+    shadow's name is the plain filter, whose vote counts every row of the shadow, those of
+    label sets the caller does not read too. The target's vote judges each row by the
+    caller's scope."""
+    env.row = _row().model_copy(update={"entities": ["acme"], "namespace": "ns~derived"})
+    asked = _types_vote(monkeypatch, {"acme": "account"})
+    out = await mem.handle_memory_get(_input(with_entity_types=True))
+    assert out.found and out.model_dump()["entity_types"] == {"acme": "account"}
+    assert asked == [("o", "ns", ["acme"], "memory.get")]
+
+
+@pytest.mark.asyncio
 async def test_the_flagged_reads_run_at_once(env, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when memory.get makes the vectors, shared-copy and entity-type reads one after
     another: each waits here until all three have started."""

@@ -2481,15 +2481,10 @@ async def test_a_copy_cut_off_after_its_first_version_is_finished_by_the_next_ru
     assert fork_key == under_origin(KEY, item) and edge.scope == item
 
 
-async def test_a_copy_of_a_version_that_stores_a_refused_value_reaches_the_record_write(
-    mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A part's version stores values its fields refuse. The narrowing copies it through
-    the decision write itself (`decision.copy_version`, its row write stood in for) down
-    to the record write, over a recording client: one row write, then a record with
-    those fields `absent`, its other values as stored and the item's address as its
-    scope. Fails when the copy is refused for a stored value, which leaves the decision
-    never copied, or stores one."""
+def _decision_write(monkeypatch: pytest.MonkeyPatch) -> tuple[list[Any], Any]:
+    """The narrowing's copy run through the decision write itself (`decision.copy_version`,
+    its row write stood in for) down to the record write, over a recording client: the
+    rows written and that client."""
     from server.memory.app import decision
     from server.memory.app import records as records_app
     from server.memory.domain.decision_schema import SCHEMA_FIELDS
@@ -2536,6 +2531,19 @@ async def test_a_copy_of_a_version_that_stores_a_refused_value_reaches_the_recor
     )
     monkeypatch.setattr(records_app, "_active_schema", active_schema)
     monkeypatch.setattr(records_app, "get_client", lambda: ch)
+    return rows, ch
+
+
+async def test_a_copy_of_a_version_that_stores_a_refused_value_reaches_the_record_write(
+    mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A part's version stores values its fields refuse. The narrowing copies it through
+    the decision write itself (`decision.copy_version`, its row write stood in for) down
+    to the record write, over a recording client: one row write, then a record with
+    those fields `absent`, its other values as stored and the item's address as its
+    scope. Fails when the copy is refused for a stored value, which leaves the decision
+    never copied, or stores one."""
+    rows, ch = _decision_write(monkeypatch)
     held = {
         "r1": _record(
             "r1",
@@ -2559,6 +2567,31 @@ async def test_a_copy_of_a_version_that_stores_a_refused_value_reaches_the_recor
     states = {f["field_name"]: f["value_state"] for f in ch.inserted("loom.memory_record_fields")}
     assert (states["confidence"], states["run_id"]) == ("absent", "absent")
     assert (states["outcome"], states["scope"]) == ("value", "value")
+
+
+async def test_a_copy_over_a_refused_success_or_category_keeps_the_copied_rows_tags(
+    mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A narrowing's copy is written with the tags of the row it copies. Over a version
+    whose `success` and `category` their fields refuse, the copy stores both `absent`
+    and its row keeps the success and category tags of the copied row. Fails when the
+    copy drops or adds a tag."""
+    rows, ch = _decision_write(monkeypatch)
+    tags = ("decision", "decision:category:storage", "decision:outcome-known", "decision:success")
+    held = {
+        "r1": _record(
+            "r1", KEY, 1, "We retry three times.", category="sto\ud800rage", success="maybe"
+        )
+    }
+    read, part = _forked("r1")
+    read = dataclasses.replace(read, head=SimpleNamespace(**(vars(HEAD) | {"tags": tags})))
+    own = await dn._own(CHANGE, read)
+    assert (await dn._fork(CHANGE, read, part, held, own=own))[0] == ""
+    (row,) = rows
+    assert row.tags == list(tags)
+    (record,) = ch.inserted("loom.memory_records")
+    stored = json.loads(record["record_json"])
+    assert (stored["success"], stored["category"]) == (None, None)
 
 
 async def test_a_copy_its_part_outgrew_gains_the_new_version_and_its_edge_names_it(
