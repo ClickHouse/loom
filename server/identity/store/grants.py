@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from server.core import ch_params, governance_journal, grant_cache, pg, pg_grants, pg_mirrors
-from server.core.ch import decision_reads, own_write_reads, query_tag
+from server.core.ch import decision_reads, own_write_reads, query_tag, uncounted_in_request
 from server.core.ch import sequential_reads as ch_sequential_reads
 from server.core.datetimes import to_naive_utc
 from server.core.errors import ValidationError
@@ -434,7 +434,12 @@ ORDER BY granted_at DESC, subject DESC
 # spelling (`gate`). `shared` is 1 when two accounts hold the spelling. A verified alias has
 # one holder: the claim check, under the org's alias lease, refuses an address another
 # person holds (`alias_rows.judge`), and `{held}` maps each address to one handle.
-# `grants.list`, its member count and `grants.resolve` fold by this one map.
+# `grants.list`, its member count and `grants.resolve` fold by this one map. Under
+# ClickHouse-only it reads every account of the org, `loom.namespaces` being sorted by
+# `(org, namespace)`, and through its verified-email check the org's SSO links
+# (`VERIFIED_EMAIL_SQL`). So a statement that folds by it is private work inside a request
+# (`ch.uncounted_in_request`), as the account registry's other reads for one subject are
+# (`server.auth.aliases._rows`), and the request counts none of that statement.
 _PERSON_OF = """
             SELECT spelling, min(via_alias) AS alias_only,
                    alias_only = 1 AND length(spelling) != lengthUTF8(spelling) AS stranded,
@@ -574,6 +579,10 @@ async def people_page(
     the gate reads name the person and set the role and status; a row stored under an
     address beyond ASCII that only a verified alias ties, which the gate reads for nobody,
     is listed in `also`, and a person with no other row is listed by it.
+
+    Under ClickHouse-only the page is one statement that folds by every account of the org
+    and the org's SSO links (`_PERSON_OF`), so inside a request it is private work and
+    the request counts none of it; a failure still raises.
     """
     ch = ch or _default_client()
     at, sub = after if after is not None else (datetime(1970, 1, 1), "")
@@ -603,7 +612,7 @@ async def people_page(
         "lim": int(limit),
     }
     sql = _PEOPLE_PAGE.replace("{held}", held_table(params, held))
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+    with pg_mirrors.reading(pg_mirrors.orgs([org])), uncounted_in_request():
         rows = await ch.query_all(sql, params=params)
     return [GrantPerson.from_row(r) for r in rows]
 
@@ -624,7 +633,9 @@ async def covering(
     one, as the gate's grant map holds no such address; a spelling two accounts hold, and
     one no such row covers, are left out. One decision statement under ClickHouse-only,
     read past a grant another replica just wrote, as the caller's next grant write follows
-    the answer; raises when the grants or the directory cannot be read."""
+    the answer, and private work inside a request, as it folds by every account of the org
+    and the org's SSO links (`_PERSON_OF`); raises when the grants or the directory
+    cannot be read."""
     if not spellings:
         return {}
     if pg.enabled():
@@ -634,7 +645,12 @@ async def covering(
         params, "asked", ("asked",), ("String",), [(s,) for s in spellings]
     )
     sql = _COVERING.replace("{asked}", asked).replace("{held}", held_table(params, held))
-    with pg_mirrors.reading(pg_mirrors.orgs([org])), decision_reads(), ch_sequential_reads():
+    with (
+        pg_mirrors.reading(pg_mirrors.orgs([org])),
+        decision_reads(),
+        ch_sequential_reads(),
+        uncounted_in_request(),
+    ):
         rows = await (ch or _default_client()).query_all(sql, params=params)
     return {str(s): GrantCover.from_row(r) for r in rows for s in r["asks"]}
 
@@ -725,9 +741,13 @@ async def _person_of(
     accounts: dict[str, set[str]] = {}
     holders: dict[str, set[str]] = {}
     if lowered:
+        # Private work inside a request, as the fold is under ClickHouse-only
+        # (`_PERSON_OF`): the rows it finds follow whether the spellings' accounts exist.
+        with uncounted_in_request():
+            found = await pg.fetch_rows(_PG_PERSON_ROWS, org, sorted(lowered))
         # The person keys are lowered as ClickHouse's lowerUTF8 lowers them, so each row is
         # lowered here: the SQL fold matches ASCII letters alone (`folded_or_wide`).
-        for r in await pg.fetch_rows(_PG_PERSON_ROWS, org, sorted(lowered)):
+        for r in found:
             handle = str(r["owner_email"]).lower()
             for spelling in {handle, str(r["contact_email"]).lower()} & lowered:
                 accounts.setdefault(spelling, set()).add(handle)
@@ -869,7 +889,8 @@ async def member_count(
     namespace of `lineage` (a namespace and, for a collection, its ancestors), folded as
     `people_page` folds them with `held`, less service accounts and operators; `shared` is
     the active grants to everyone, a group or an agent, whose members are not listed. A
-    pending request alone is not counted."""
+    pending request alone is not counted. Under ClickHouse-only one statement, private work
+    inside a request as `people_page`'s is; a failure still raises."""
     ch = ch or _default_client()
     if pg.enabled():
         subjects, folds = await _persons(org, lineage, held)
@@ -893,7 +914,7 @@ async def member_count(
         "lim": 2**32 - 1,
     }
     folded = _LINEAGE_PEOPLE.replace("{held}", held_table(params, held))
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+    with pg_mirrors.reading(pg_mirrors.orgs([org])), uncounted_in_request():
         row = await ch.query_one(
             f"SELECT countIf(status = 'active' AND NOT ({_NOT_A_PERSON})) AS people, "
             f"countIf(status = 'active' AND ({_SHARED_WIDER})) AS shared "

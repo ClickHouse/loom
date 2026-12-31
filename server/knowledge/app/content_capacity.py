@@ -3,15 +3,18 @@
 reads it (`content_directory.loads`), and each org whose chunks pass a tenth of a shard's
 (`content_shard_chunks`) while it holds chunks on pooled shards. Such an org takes dedicated
 shards (`loom content shard add --dedicated --org <org>`), where its new namespaces then
-start. It also names each set placement draws from, the pooled shards or one org's dedicated
-ones, when no shard of it that placement reads is under its target size: placement then
-takes one past it, so the set needs another shard. And it names each active shard whose
-totals trail the newest in its set by more than an hour, which placement leaves out until
-the metering worker records it again. It lists each shard that did not answer, whose chunks
-are in no org's count. `loom content status` prints it all, and `loom doctor` warns of those
-orgs that have no dedicated shard yet, of those sets and of both kinds of shard. Loads and
-chunks are what the metering worker last wrote, once an hour, so a status is as old as each
-shard's newest metered hour. Postgres authority only.
+start. It names each namespace that holds more chunks on one shard than a shard holds,
+which spreads over shards by a split (`loom content move --buckets`,
+docs/architecture/content-shards.md#a-namespace-larger-than-a-shard). It also names each
+set placement draws from, the pooled shards or one org's dedicated ones, when no shard of
+it that placement reads is under its target size: placement then takes one past it, so the
+set needs another shard. And it names each active shard whose totals trail the newest in
+its set by more than an hour, which placement leaves out until the metering worker records
+it again. It lists each shard that did not answer, whose chunks are in no org's count.
+`loom content status` prints it all, and `loom doctor` warns of those orgs that have no
+dedicated shard yet, of those namespaces, of those sets and of both kinds of shard. Loads
+and chunks are what the metering worker last wrote, once an hour, so a status is as old as
+each shard's newest metered hour. Postgres authority only.
 """
 
 from __future__ import annotations
@@ -60,15 +63,27 @@ class OrgChunks:
 
 
 @dataclass(frozen=True)
+class NamespaceChunks:
+    """A namespace's chunks on one shard."""
+
+    org: str
+    namespace: str
+    shard: int
+    chunks: int
+
+
+@dataclass(frozen=True)
 class Status:
     """Every shard no restore replaced, the chunks past which an org takes dedicated
-    shards, the orgs past them, the most chunks first, whether the pooled shards are full,
-    the orgs whose dedicated shards are full, the shards that placement leaves out as
-    `stale`, and the shards that did not answer."""
+    shards, the orgs past them, the most chunks first, the namespaces that hold more
+    chunks on one shard than a shard holds (`content_shard_chunks`), the most first,
+    whether the pooled shards are full, the orgs whose dedicated shards are full, the
+    shards that placement leaves out as `stale`, and the shards that did not answer."""
 
     shards: list[ShardStatus]
     dedicated_chunks: int
     due: list[OrgChunks]
+    spread: list[NamespaceChunks]
     pooled_full: bool
     full: list[str]
     stale: list[int]
@@ -104,6 +119,20 @@ def due(chunks: Mapping[int, Mapping[str, int]], shards: Sequence[Shard]) -> lis
     return sorted(found, key=lambda o: (-o.chunks, o.org))
 
 
+def spread(chunks: Mapping[int, Mapping[tuple[str, str], int]]) -> list[NamespaceChunks]:
+    """The namespaces that hold more chunks on one shard than a shard holds, from each
+    shard's chunks by (org, namespace), the most first: each spreads over shards by a
+    split."""
+    past = settings.content_shard_chunks
+    found = [
+        NamespaceChunks(org, namespace, shard, n)
+        for shard, by_namespace in chunks.items()
+        for (org, namespace), n in by_namespace.items()
+        if n > past
+    ]
+    return sorted(found, key=lambda c: (-c.chunks, c.org, c.namespace, c.shard))
+
+
 def _sets(shards: Sequence[ShardStatus]) -> dict[str, list[content_load.Candidate[int]]]:
     """The active shards by the set placement draws from: an org's dedicated shards under
     its org, the pooled ones under ''."""
@@ -134,28 +163,32 @@ def stale(shards: Sequence[ShardStatus]) -> list[int]:
     return sorted(left)
 
 
-async def _org_chunks(shard: Shard) -> dict[str, int]:
-    """Each org's chunks on the shard, on its writer service, which the metering worker
-    writes them on."""
+async def _namespace_chunks(shard: Shard) -> dict[tuple[str, str], int]:
+    """Each namespace's chunks on the shard, by (org, namespace), on its writer service,
+    which the metering worker writes them on."""
     async with asyncio.timeout(_PROBE_S):
-        return await store.org_chunks(await content_directory.writer_client(shard.shard))
+        return await store.namespace_chunks(await content_directory.writer_client(shard.shard))
 
 
 async def status() -> Status:
-    """Every shard no restore replaced, with the totals recorded on its row, and each org's
-    chunks on it, read side by side for at most `_PROBE_S`."""
+    """Every shard no restore replaced, with the totals recorded on its row, and each
+    namespace's chunks on it, read side by side for at most `_PROBE_S`."""
     registry = await content_directory.registry()
     loads = await content_directory.loads()
     shards = [s for _, s in sorted(registry.shards.items()) if s.state != REPLACED]
-    found = await asyncio.gather(*(_org_chunks(s) for s in shards), return_exceptions=True)
-    chunks: dict[int, dict[str, int]] = {}
+    found = await asyncio.gather(*(_namespace_chunks(s) for s in shards), return_exceptions=True)
+    chunks: dict[int, dict[tuple[str, str], int]] = {}
+    by_org: dict[int, Counter[str]] = {}
     unread: list[int] = []
     for shard, read in zip(shards, found, strict=True):
         if isinstance(read, BaseException):
             log.info("content capacity: shard %d not read: %r", shard.shard, read)
             unread.append(shard.shard)
-        else:
-            chunks[shard.shard] = read
+            continue
+        chunks[shard.shard] = read
+        by_org[shard.shard] = Counter()
+        for (org, _), n in read.items():
+            by_org[shard.shard][org] += n
     rows = [
         ShardStatus(
             s.shard,
@@ -173,7 +206,8 @@ async def status() -> Status:
     return Status(
         shards=rows,
         dedicated_chunks=dedicated_chunks(),
-        due=due(chunks, shards),
+        due=due(by_org, shards),
+        spread=spread(chunks),
         pooled_full="" in full_sets,
         full=[org for org in full_sets if org],
         stale=stale(rows),
@@ -183,12 +217,12 @@ async def status() -> Status:
 
 async def findings() -> list[tuple[str, str]]:
     """What `loom doctor` warns of, as (WARN, text) pairs: each org past
-    `dedicated_chunks()` with chunks on pooled shards and no dedicated shard yet, the
-    pooled shards or an org's dedicated ones when no shard of the set that placement draws
-    from is under its target size, the shards that placement leaves out as stale, and the
-    shards that did not answer. An org with dedicated shards is left out of the first: its
-    new namespaces start there, and `loom content status` names its chunks still on pooled
-    shards."""
+    `dedicated_chunks()` with chunks on pooled shards and no dedicated shard yet, each
+    namespace past a shard's chunks on one shard, the pooled shards or an org's dedicated
+    ones when no shard of the set that placement draws from is under its target size, the
+    shards that placement leaves out as stale, and the shards that did not answer. An org
+    with dedicated shards is left out of the first: its new namespaces start there, and
+    `loom content status` names its chunks still on pooled shards."""
     found = await status()
     lines = [
         f"org {o.org} holds {o.chunks} chunks, past a tenth of a shard's "
@@ -197,6 +231,12 @@ async def findings() -> list[tuple[str, str]]:
         "new namespaces start"
         for o in found.due
         if not o.dedicated_shards
+    ]
+    lines += [
+        f"namespace {c.org}/{c.namespace} holds {c.chunks} chunks on shard {c.shard}, more "
+        f"than a shard holds ({settings.content_shard_chunks}): spread it over shards "
+        f"(`loom content move --namespace {c.org}/{c.namespace} --buckets <first>-<last>`)"
+        for c in found.spread
     ]
     if found.pooled_full:
         lines.append(

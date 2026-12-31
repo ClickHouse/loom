@@ -2481,6 +2481,86 @@ async def test_a_copy_cut_off_after_its_first_version_is_finished_by_the_next_ru
     assert fork_key == under_origin(KEY, item) and edge.scope == item
 
 
+async def test_a_copy_of_a_version_that_stores_a_refused_value_reaches_the_record_write(
+    mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A part's version stores values its fields refuse. The narrowing copies it through
+    the decision write itself (`decision.copy_version`, its row write stood in for) down
+    to the record write, over a recording client: one row write, then a record with
+    those fields `absent`, its other values as stored and the item's address as its
+    scope. Fails when the copy is refused for a stored value, which leaves the decision
+    never copied, or stores one."""
+    from server.memory.app import decision
+    from server.memory.app import records as records_app
+    from server.memory.domain.decision_schema import SCHEMA_FIELDS
+    from tests.unit.ch_fake import RecordingCH
+
+    declared = [
+        {
+            "field_name": f["name"],
+            "field_type": f["type"],
+            "required": bool(f.get("required")),
+            "enum_values": list(f.get("enum_values") or []),
+        }
+        for f in SCHEMA_FIELDS
+    ]
+    ch = RecordingCH(strict=False)
+    rows: list[Any] = []
+    tracked = dn.copy_version
+
+    async def active_schema(org: str, namespace: str, name: str) -> tuple[Any, ...]:
+        return "s1", declared, {str(f["field_name"]): f for f in declared}, ""
+
+    async def save(row: Any) -> Any:
+        rows.append(row)
+        return SimpleNamespace(_row={"memory_id": "m-copy", "value": row.value})
+
+    async def checked(*args: Any, **kw: Any) -> tuple[str, list[str]]:
+        return "low", []
+
+    async def no(*args: Any, **kw: Any) -> bool:
+        return False
+
+    async def through(org: str, namespace: str, key: str, record: Any, **kw: Any) -> Any:
+        await decision.copy_version(org, namespace, key, record, **kw)
+        return await tracked(org, namespace, key, record, **kw)
+
+    monkeypatch.setattr(dn, "copy_version", through)
+    monkeypatch.setattr(decision, "set_kind_row", save)
+    monkeypatch.setattr(decision, "checked_text", checked)
+    monkeypatch.setattr(decision, "ensure_kind_schema", no)
+    monkeypatch.setattr(decision, "tombstone_kind_records", no)
+    monkeypatch.setattr(decision.decision_gates, "revision_ready", no)
+    monkeypatch.setattr(
+        decision.records, "decision_record_lock", lambda *_a: contextlib.nullcontext()
+    )
+    monkeypatch.setattr(records_app, "_active_schema", active_schema)
+    monkeypatch.setattr(records_app, "get_client", lambda: ch)
+    held = {
+        "r1": _record(
+            "r1",
+            KEY,
+            1,
+            "We retry three times.",
+            reasoning="Two were too few",
+            confidence="inf",
+            run_id="r\ud800",
+        )
+    }
+    read, part = _forked("r1")
+    own = await dn._own(CHANGE, read)
+    assert (await dn._fork(CHANGE, read, part, held, own=own))[0] == ""
+    assert len(rows) == 1
+    (record,) = ch.inserted("loom.memory_records")
+    stored = json.loads(record["record_json"])
+    assert (stored["confidence"], stored["run_id"]) == (None, None)
+    assert (stored["outcome"], stored["reasoning"]) == ("We retry three times.", "Two were too few")
+    assert stored["scope"] == stored["origin_item"] == f"drive/a#{SOURCE_ID}"
+    states = {f["field_name"]: f["value_state"] for f in ch.inserted("loom.memory_record_fields")}
+    assert (states["confidence"], states["run_id"]) == ("absent", "absent")
+    assert (states["outcome"], states["scope"]) == ("value", "value")
+
+
 async def test_a_copy_its_part_outgrew_gains_the_new_version_and_its_edge_names_it(
     mirror: _Mirror,
 ) -> None:

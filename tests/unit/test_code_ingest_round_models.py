@@ -145,10 +145,10 @@ def test_the_round_writes_the_rows_a_file_by_file_ingest_writes(
     assert _rows(batched) == _rows(plain)
     assert sorted(llm_b.calls) == sorted(llm_a.calls), "one call per description, made once"
     assert len(emb_b.batches) == 1 and emb_a.batches == [2, 2], "one embedding batch for the round"
-    # b.cpp calls f and h, which a.cpp (earlier in the round) defines: its name
-    # read must see a.cpp's symbols, so the buffer is written before it — one
-    # flush there, one at the round's end, never one INSERT per file per table.
-    assert reads.flushes == 2
+    # b.cpp calls f and h, which a.cpp (earlier in the round) defines. The name
+    # read folds those buffered symbols, so the round writes once, at its end,
+    # never one INSERT per file per table.
+    assert reads.flushes == 1
     tables = [t for t, _ in batched.inserts]
     assert all(tables.count(t) <= reads.flushes for t in set(tables))
     assert len(plain.inserts) > len(batched.inserts)
