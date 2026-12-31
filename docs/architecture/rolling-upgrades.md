@@ -31245,7 +31245,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_label_checked_reads_held.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1187. **A native withhold's check of an address holds the request's store figures back
+1188. **A native withhold's check of an address holds the request's store figures back
       before its tags read where the org may hold a labelled row** (no migration, no
       setting, no stored form, no wire field; `copy_freshness.kept` and
       `held_items._admitted_item` call `request_work.withhold_store_parts_in`). Under a
