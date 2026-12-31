@@ -17,6 +17,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._eventually import wait_until
 from tests.integration._resources import (
     past_rate_limit,
@@ -730,8 +731,12 @@ def test_an_erasure_during_a_turn_ends_it_and_leaves_no_row(
     assert erased.status_code == 200, erased.text[:300]
     receipt = erased.json()
     assert receipt["status"] == "completed", receipt
-    assert (receipt["residue"], receipt["residue_count"]) == ({}, 0) and receipt["verified_at"]
-    assert receipt["census"] and set(receipt["census"].values()) == {0}
+    assert receipt["verified_at"]
+    # The receipt withholds its counts from its signed-in caller: its residue and census
+    # are read from its ledger row, which keeps them.
+    erasure_counts.withheld(receipt)
+    census = erasure_counts.ledger_census(ch_client, receipt["erasure_id"])
+    assert census and set(census.values()) == {0}, census
     # No live document or chunk of the namespace is left, uploaded before the erasure or
     # while it started.
     from server.knowledge.domain.live_chunks import live_chunk_sql

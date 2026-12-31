@@ -2828,11 +2828,13 @@ class BackendUnavailableError(LoomServerError):
     a correction answers it when the directory that names the token's person could not be
     read, or when its write fence stayed contended: resend the same call. A list at another
     time answers it when each of its three readings of a page met an erasure the reading
-    before it lacked: resend once the erasures have landed. `cost.summary` answers
-    it when the cost rollup refreshed between its two reads three times running: resend
-    the call. `decision.record` answers it when the store did not answer, or did not
-    confirm a retirement, while it retired the decisions `supersedes` names, once the
-    decision itself was recorded: resend the same call, which supersedes them.
+    before it lacked, and `memory.record.conflicts` when each of its three readings of the
+    erasure ledger named a user the reading before it lacked: resend once the erasures
+    have landed. `cost.summary` answers it when the cost rollup refreshed between its two
+    reads three times running: resend the call. `decision.record` answers it when the
+    store did not answer, or did not confirm a retirement, while it retired the decisions
+    `supersedes` names, once the decision itself was recorded: resend the same call, which
+    supersedes them.
     A read of several memory keys answers it when each of its four fetches lacked the
     version its locate had just named for a key, because the key was written again and
     that version merged away, or the fetch's replica trails the locate's: resend the
