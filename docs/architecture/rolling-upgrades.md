@@ -32920,7 +32920,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_shadow_document_reads_work.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1234. **A `knowledge.bulk_add` entry stored over a document its caller is not served that
+1252. **A `knowledge.bulk_add` entry stored over a document its caller is not served that
       stores its row counts, but for the confirm reads the Postgres authority sends for a
       head in its state, the statements an entry at an empty address counts, and places
       none of that document's held values again** (no migration, no setting, no wire
