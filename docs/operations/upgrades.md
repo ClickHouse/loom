@@ -3114,6 +3114,23 @@ Upgrading to the first release after 1.4 does not roll: it is
     in its `reference`, supplies the person's identifiers, which say whether it is
     affected and make a new `erasure.speaker_preview` to request it again. As in step 10,
     a user erasure requested again also erases what the user wrote since.
+29. Moving to a build whose subject revocation reads a stored handle's case as
+    `lowerUTF8` reads it, a roll forward after a rollback included: once the newer build
+    serves alone, send each subject revocation an older build recorded again for a subject
+    that holds one of U+019B, U+0264, U+1C89–U+1C8A, U+A7CB–U+A7CF, U+A7D2–U+A7D5,
+    U+A7DA–U+A7DC, U+10D50–U+10D65, U+10D70–U+10D85, U+16EA0–U+16EB8 or
+    U+16EBB–U+16ED3. Python keeps 55 capitals among them that `lowerUTF8` lowers, so an
+    older build left out a stored handle that is such a subject in another case only by
+    one of these letters, and that handle's tokens stay valid
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 1164). List the
+    unexpired revocations with `loom revoke-token --list --json` on the host, or
+    `GET /v1/admin/revocations`: each row carries its subject (`jti`), its `org` and its
+    `issued_before`. For each such row send `POST /v1/admin/revoke_subject` with a
+    platform admin's token every org admits, the subject, the row's `org` and, when the
+    row has one, its `issued_before`: without it the request revokes outright, where the
+    first revocation only cut off the tokens issued before it. A session-revoked event's
+    revocation carries the event's time as its `issued_before`. The request records the
+    handles the older build left out and keeps the rows already there.
 
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in
@@ -4384,6 +4401,10 @@ step 19 (rule 72).
 A user or speaker erasure the previous build completes can leave the rows of a user or
 person whose id or spelling holds a capital Python keeps and `lowerUTF8` lowers; request
 it again once the newer build serves, as in step 28 (rule 1163).
+
+A subject revocation the previous build records can leave out a stored handle that is its
+subject in another case only by a capital Python keeps and `lowerUTF8` lowers, or the
+letter it lowers to; send it again once the newer build serves, as in step 29 (rule 1164).
 
 An erasure the previous build completes once entity types exist leaves the type rows in
 its scope, which hold entity names from the erased memories; once the newer build serves

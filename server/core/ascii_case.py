@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import string
 import sys
+import unicodedata
 from functools import cache
 from typing import Final
 
@@ -57,8 +58,27 @@ def lower_utf8(text: str) -> str:
     """`text` lowered as ClickHouse's `lowerUTF8` lowers it: by `str.lower()`, then each
     capital of `_NEWER_LOWER` to what it lowers to. A read under the Postgres authority
     that must reach what a ClickHouse read folded with `lowerUTF8` on both sides reaches
-    folds with this."""
+    folds with this. The two agree on each character, and on a whole text that
+    `sigma_settled` holds for."""
     return text.lower().translate(_NEWER_LOWER)
+
+
+# The characters this Python assigns whose casing Unicode data newer than its own reads
+# otherwise, as `lowerUTF8` does: U+0295 is no longer a cased letter, and U+1171E no longer
+# a mark that casing ignores.
+_RECASED: Final = frozenset("\u0295\U0001171e")
+
+
+def sigma_settled(text: str) -> bool:
+    """Whether `lower_utf8` lowers each `Σ` of `text` to the sigma `lowerUTF8` lowers it
+    to. Which sigma a capital lowers to turns on whether a cased letter comes before it
+    and none after it, past the characters casing ignores (combining marks among them).
+    Python reads a character its Unicode data does not assign, a letter or mark of newer
+    data, and one of `_RECASED`, otherwise than `lowerUTF8` does, so a text that holds
+    `Σ` and such a character is not settled."""
+    return "Σ" not in text or not any(
+        c in _RECASED or unicodedata.category(c) == "Cn" for c in text
+    )
 
 
 @cache

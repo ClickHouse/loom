@@ -64,8 +64,8 @@ addresses granted on some namespaces, name as verified aliases, as the grant fol
 them, and `verified_ties` reads the spellings of a whole list of subjects, an alias's
 person's included, in at most three statements. `account_handles` reads the active accounts
 by their handle alone, as stored, whatever their email, a case read as `lowerUTF8` reads it,
-and `account_handle` the first, raising `TooManySpellings` where that read ends at its bound
-with none.
+and `account_handle` the first whose `str.lower()` is the name's, raising `TooManySpellings`
+where that read ends at its bound with none.
 """
 
 from __future__ import annotations
@@ -83,6 +83,7 @@ from server.core.ascii_case import (
     KELVIN_SIGN,
     ascii_lower,
     lower_utf8,
+    sigma_settled,
     translation,
     translation_ready,
 )
@@ -727,7 +728,9 @@ async def account_handles(org: str, name: str) -> tuple[list[str], bool]:
     order, and whether the directory holds more: either store answers each handle once,
     in order, one past the bound. Read past another replica's write, in one decision
     statement, or under Postgres from the registry's head, folded as `lower_utf8` folds
-    (`_handles_in_postgres`); raises when the directory cannot be read."""
+    (`_handles_in_postgres`), which also answers a handle in the name's other sigma form
+    where `ascii_case.sigma_settled` does not hold for the name or the handle; raises
+    when the directory cannot be read."""
     from server.core import pg
     from server.core.ch import decision_reads, get_client, own_write_reads
 
@@ -736,7 +739,14 @@ async def account_handles(org: str, name: str) -> tuple[list[str], bool]:
         rows = await _handles_in_postgres(org, low)
         # The head's statement reads the name with a sigma in its other form as the name:
         # such a handle is dropped here, and still took a place of the statement's bound.
-        found = {h for h in (str(r["owner_email"]) for r in rows) if lower_utf8(h) == low}
+        # Where Python may pick another sigma than `lowerUTF8` for the name or the handle,
+        # it is kept: reaching further fails closed.
+        settled = sigma_settled(name)
+        found = {
+            h
+            for h in (str(r["owner_email"]) for r in rows)
+            if lower_utf8(h) == low or not (settled and sigma_settled(h))
+        }
     else:
         with own_write_reads(), decision_reads():
             rows = await get_client().query_all(
@@ -753,12 +763,18 @@ async def account_handles(org: str, name: str) -> tuple[list[str], bool]:
 
 async def account_handle(org: str, name: str) -> str | None:
     """The login handle (`owner_email`), as stored, of the active account whose handle is
-    `name` in any case (`account_handles`, the first in sort order): the user id an
-    erasure under that handle matches exactly. None when no account's handle is `name`.
-    Raises `TooManySpellings` where that read ended at its bound with no handle that is
-    `name`: the store may hold one past the bound, so the read answers neither a handle
-    nor that there is none, and its caller stores under no spelling of its own."""
-    handles, more = await account_handles(org, name)
+    `name` in any case as `str.lower()` reads a case (the first in sort order of the
+    handles `account_handles` reads whose `str.lower()` is the name's): the user id an
+    erasure under that handle matches exactly. Its callers compare a person's handle with
+    a name and label by `str.lower()`, so a handle that is the name in another case only
+    as `lowerUTF8` reads a case (U+A7DC for U+019B) is not answered. None when no
+    account's handle is `name`. Raises `TooManySpellings` where that read ended at its
+    bound with no handle that is `name`: the store may hold one past the bound, so the
+    read answers neither a handle nor that there is none, and its caller stores under no
+    spelling of its own."""
+    found, more = await account_handles(org, name)
+    low = name.lower()
+    handles = [h for h in found if h.lower() == low]
     if not handles and more:
         log.warning(
             "aliases: the read of the handles that are %s in %s ended at its bound of %d"

@@ -358,7 +358,7 @@ async def test_clickhouse_answers_each_handle_its_statement_reads(
     name and leave its tokens unrevoked."""
     name = "\u019bee"
     stored = ["\u019bEe", name, "\ua7dcee"]  # in the statement's order
-    assert stored == sorted(stored) and stored[2].lower() != name
+    assert stored == sorted(stored)
     ch = RecordingCH().on("FROM loom.namespaces FINAL", [{"owner_email": h} for h in stored])
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(al, "WHOLE_TIE_ROWS", 2)
@@ -378,13 +378,62 @@ async def test_a_capital_python_keeps_is_read_in_each_stored_case_by_either_stor
     Python 3.12 keeps, or by U+019B, whichever of the two the name holds: a subject
     revocation then leaves that handle's tokens in force. The Postgres head folds the
     name and the handles as `lowerUTF8` does, as the ClickHouse statement does, and a
-    handle that is another name is not answered."""
+    handle that is another name is not answered. The name's one handle
+    (`account_handle`) is still the first whose `str.lower()` is the name's."""
     stored = ["\u019bEe", "\u019bee", "\ua7dcEE", "\ua7dcee"]
     others = ["\u019bea", "\ua7dcEA", "\u019b\u019bee"]
     monkeypatch.setattr(al, "WHOLE_TIE_ROWS", len(stored))
     _handles_of(monkeypatch, authority, [*others, *reversed(stored)])
     assert await al.account_handles("acme", name) == (stored, False)
-    assert await al.account_handle("acme", name) == stored[0]
+    own = next(h for h in stored if h.lower() == name.lower())
+    assert await al.account_handle("acme", name) == own
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_a_names_one_handle_is_one_python_reads_as_the_name_in_another_case(
+    monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """Fails when `account_handle` answers a handle that is the name in another case only
+    as `lowerUTF8` reads a case, which its callers, comparing and labelling by
+    `str.lower`, read as another person: for the name U+019B `ee` and the one stored
+    account U+A7DC `Ee` it answers none, as for a name no account is. Fails too when it
+    answers None where the handles read end at their bound with none whose `str.lower()`
+    is the name's: it raises `TooManySpellings`."""
+    _handles_of(monkeypatch, authority, ["\ua7dcEe"])
+    assert await al.account_handles("acme", "\u019bee") == (["\ua7dcEe"], False)
+    assert await al.account_handle("acme", "\u019bee") is None
+    assert await al.account_handle("acme", "\ua7dcEE") == "\ua7dcEe"
+    _handles_of(monkeypatch, authority, ["\ua7dcEe", "\u019bee", "\u019bEE"])
+    monkeypatch.setattr(al, "WHOLE_TIE_ROWS", 2)
+    with pytest.raises(al.TooManySpellings):
+        await al.account_handle("acme", "\ua7dcEE")
+    monkeypatch.setattr(al, "WHOLE_TIE_ROWS", 3)
+    assert await al.account_handle("acme", "\ua7dcEE") == "\ua7dcEe"
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_handle_whose_sigma_python_may_pick_otherwise_is_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the head's read of a name's handles drops a handle in the name's other
+    sigma form where Python may pick another sigma than `lowerUTF8` for the handle or the
+    name (`ascii_case.sigma_settled`): Python reads U+A7DC as no letter, so it lowers
+    the capital sigma after it to the sigma within a word, where `lowerUTF8` lowers it
+    to the one that ends a word, and dropping it would leave out a handle ClickHouse
+    reaches. A handle whose sigma both folds settle is still dropped in the other form."""
+    capital, small = "\ua7dc", "\u019b"
+    _handles_of(monkeypatch, "postgres", [f"{small}\u03c3", f"{small}\u03c2", f"{capital}\u03a3"])
+    # The name settled: the handle with the capital is kept, the other sigma is not.
+    assert await al.account_handles("acme", f"{small}\u03a3") == (
+        [f"{small}\u03c2", f"{capital}\u03a3"],
+        False,
+    )
+    # The name not settled: each handle the statement reads is kept.
+    assert await al.account_handles("acme", f"{capital}\u03a3") == (
+        [f"{small}\u03c2", f"{small}\u03c3", f"{capital}\u03a3"],
+        False,
+    )
 
 
 @pytest.mark.asyncio

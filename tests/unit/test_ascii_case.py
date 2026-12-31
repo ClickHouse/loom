@@ -8,7 +8,14 @@ import sys
 from collections.abc import Iterator
 from functools import cache
 
-from server.core.ascii_case import DOTTED_I, KELVIN_SIGN, ascii_lower, lower_utf8, translation
+from server.core.ascii_case import (
+    DOTTED_I,
+    KELVIN_SIGN,
+    ascii_lower,
+    lower_utf8,
+    sigma_settled,
+    translation,
+)
 
 
 def _code_points() -> Iterator[str]:
@@ -67,6 +74,17 @@ def test_a_capital_python_keeps_is_lowered_as_lower_utf8_lowers_it() -> None:
     ClickHouse's `lowerUTF8` does, and a name holding U+019B is translated from U+A7DC."""
     assert lower_utf8("\ua7dcEE") == lower_utf8("\u019bEe") == "\u019bee"
     assert translation("\u019bee") == ("\ua7dc", "\u019b", "\u019bee")
+
+
+def test_a_sigma_beside_a_character_python_reads_otherwise_is_not_settled() -> None:
+    """A text with no capital sigma, or with one and only characters this Python assigns
+    and reads as newer Unicode data does, is settled: `lower_utf8` picks each sigma as
+    `lowerUTF8` does. A capital sigma beside U+A7DC, which this Python does not assign, or
+    in a text holding a recased character (U+0295, U+1171E) is not."""
+    for text in ("", "\ua7dcee", "\u039f\u0394\u039f\u03a3", "a\u03a3 b", "\u0130\u03a3"):
+        assert sigma_settled(text), ascii(text)
+    for text in ("\ua7dc\u03a3", "a\u03a3 \ua7dc", "a\u03a3\u0295", "a\U0001171e\u03a3"):
+        assert not sigma_settled(text), ascii(text)
 
 
 def test_every_text_that_lowers_to_a_name_is_read_for_it() -> None:

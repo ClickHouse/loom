@@ -30505,26 +30505,38 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `aliases.account_handles`, `ascii_case.lower_utf8`). N folds the subject and each
       stored handle alike: under ClickHouse-only both with `lowerUTF8` in the statement,
       and under the Postgres authority both as `lowerUTF8` folds them, in the head's
-      statement and in Python. N-1 folds a stored handle with `lowerUTF8` and the subject
-      with Python, then keeps the handles Python folds to the subject's fold, under
-      ClickHouse-only, and folds both with Python under the Postgres authority. Python keeps
-      a few capitals that `lowerUTF8` lowers, such as U+A7DC, so for a subject that a stored
-      handle is in another case only by such a capital or the letter it lowers to (U+019B),
-      an N-1 revocation records the subject and leaves out the handle, whose tokens stay
-      valid, and for a subject holding such a capital its ClickHouse-only read reaches no
-      handle in another case at all. An N revocation records each such handle too. Both
-      builds store one revocation row a spelling and the token check of either build reads
-      it by the exact subject, so the rows of one build hold on the other. A revocation N-1
-      recorded for such a subject, during the upgrade or earlier, holds under the spellings
-      it read: send `/v1/admin/revoke_subject` again once every replica runs N, which
-      records the remaining handles and keeps the rows already there. A session-revoked
-      event N-1 handled is not delivered again: send `/v1/admin/revoke_subject` for its
-      email with `issued_before` at the event's time. The two builds also answer
-      `account_handle` differently for such a name, so a person-entry write and a mail
-      upload of a person whose handle holds one may file their rows under the handle on N
-      and under the name as given on N-1; a user erasure folds both alike (rule 1163). A
-      rollback restores N-1's read, and the rows N wrote stay in force, so it needs no
-      step. `tests/unit/test_revocation_handle_fold.py` and
+      statement and in Python, keeping a handle in the subject's other sigma form where
+      Python may pick a capital sigma's form otherwise than `lowerUTF8`
+      (`ascii_case.sigma_settled`). N-1 folds a stored handle with `lowerUTF8` and the
+      subject with Python under ClickHouse-only, then keeps the handles Python folds to the
+      subject's fold, and folds both with Python under the Postgres authority. Python keeps
+      55 capitals that `lowerUTF8` lowers, letters of newer Unicode data, so for a subject
+      that a stored handle is in another case only by one of them or the letter it lowers
+      to, an N-1 revocation records the subject and leaves out the handle, whose tokens
+      stay valid, and for a subject holding such a capital its ClickHouse-only read reaches
+      no handle in another case at all. Such a subject holds one of U+019B, U+0264,
+      U+1C89–U+1C8A, U+A7CB–U+A7CF, U+A7D2–U+A7D5, U+A7DA–U+A7DC, U+10D50–U+10D65,
+      U+10D70–U+10D85, U+16EA0–U+16EB8 or U+16EBB–U+16ED3. An N revocation records each
+      such handle too. Both builds store one revocation row a spelling and the token check
+      of either build reads it by the exact subject, so the rows of one build hold on the
+      other. A revocation N-1 recorded for such a subject, during the upgrade or earlier,
+      holds under the spellings it read. The operator step: once every replica runs N, a
+      roll forward after a rollback included, list the unexpired revocations
+      (`loom revoke-token --list --json` on the host, or `GET /v1/admin/revocations`), and
+      for each row whose subject (`jti`) holds one of those letters send
+      `/v1/admin/revoke_subject` again with a platform admin's token every org admits, the
+      path that reads the stored handles, with that subject and the row's `org`, and with
+      the row's `issued_before` when it has one: a request without it revokes outright,
+      where the first one only cut off the tokens issued before it. N records the remaining
+      handles and keeps the rows already there. A session-revoked event N-1 handled is not
+      delivered again; its revocation carries the event's time as its `issued_before`, so
+      the same listing finds it ([upgrade
+      procedure](../operations/upgrades.md#upgrade-procedure), step 29). The name's one
+      handle (`account_handle`) stays the first whose `str.lower()` is the name's on both
+      builds; under ClickHouse-only, for a name holding such a capital, N answers that
+      handle where N-1 answers none, as both builds answer it under the Postgres authority.
+      A rollback restores N-1's read, and the rows N wrote stay in force, so it needs no
+      other step. `tests/unit/test_revocation_handle_fold.py` and
       `tests/unit/test_auth_aliases.py` check N's side; the mixed-version gate does not
       check this rule.
 
