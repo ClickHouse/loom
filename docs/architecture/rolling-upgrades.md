@@ -29867,6 +29867,70 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_evidence_support_readable.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1144. **A read of a document by address holds the request's store figures back under a scope
+      whose condition reads a label column, and under the plain filter where the org may hold
+      a labelled row** (no migration, no setting, no stored form, no wire field;
+      `source_claims.served_document`, `served_heads` and `served_documents` call
+      `request_work.withhold_store_parts_under`). N holds back the statement count, rows and
+      bytes read of a request whose `served_document`, `served_heads` or `served_documents`
+      reads under such a scope: `knowledge.get`, `knowledge.outline`, `knowledge.synthesize`,
+      `knowledge.bulk_add`, `knowledge.citations.check`, `memory.proposals`, `run.reliance`,
+      and `knowledge.search` at a past time among them. Its `Server-Timing` carries no `ch` or
+      `pg` part and its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
+      `out_pg_wait_ms`. N-1 counts them, so while both builds serve, the figures N-1 reports
+      for such a request still grow with a document at the address that carries a removal the
+      caller does not hold, or with rows of a derived shadow that sorts beside the target in a
+      granule the target's read takes. Both builds answer the same body and write the same
+      rows. A rollback needs no step. `tests/unit/test_shadow_document_reads_work.py` checks
+      N's side; the mixed-version gate does not check this rule.
+
+1145. **A `user_id` erasure deletes the cached model responses of the org that list no
+      key, after those it deletes by key** (no migration, no wire field, no stored form;
+      the statements of `llm_response_cache.delete` and `memory.retire`): both builds
+      delete from `loom.llm_response_cache` with their own statements over columns of the
+      baseline schema (`org`, `window_keys`), and N's census reads one more of them
+      (`created_at`). On N `llm_response_cache.delete` deletes, after the rows that list
+      one of the user's keys, every row of the org whose `window_keys` is empty
+      (`predicates.NO_WINDOW_KEYS`), and `memory.retire` sends both again. N's census
+      counts the table by key, or by an empty `window_keys` stored up to the second the
+      erasure was recorded in (`predicates.NO_WINDOW_KEYS_UP_TO`). A row either build
+      stored with no list holds an empty `window_keys`, which N's statement matches.
+      `llm_response_cache.delete`, once either build recorded it as completed, is run
+      again only when the saga's last census counted a row of the table in the user scope,
+      so an erasure whose step ran on N-1 and whose census runs on N completes once a
+      replica on N runs the step, and one whose census runs on N-1 completes as on N-1. No
+      operator step is needed. A rollback restores N-1's statements, and nothing is left
+      behind. `tests/unit/test_erasure_cache_key_axis.py`,
+      `tests/unit/test_erasure_repo.py` and `tests/unit/test_erasure_step_order.py` check
+      N's side; the mixed-version gate does not check this rule.
+
+1146. **A held request's ledger row says it held its store parts back, and
+      `cost.summary` counts the compute of held and marked calls for an org admin
+      alone** (no migration, no wire field; one `args` entry more on a row): N writes
+      `store_parts_withheld = "true"` in the `args` of the row of a request that holds
+      its store parts back (`request_work.withhold_store_parts`), payload-free or marked
+      as well, even when it ran no statement; a `cost.summary` that reads compute is
+      such a request on N and not on N-1, whose summary still shows its store figures
+      and counts in a viewer's compute. For a caller who is no org admin of the
+      org on a token it uses itself, N's `cost.summary` compute read leaves out every
+      call (operation and request id) of which any row of the org is marked or carries
+      that key, from a day before the first day it counts to a day after the window, the
+      namespace-day totals included, and counts no day before the org's ledger retention
+      allows, which its `compute_from` names. N-1 leaves out the marked rows alone, and
+      none in the namespace-day totals, and counts from the query log's first day. A call
+      sent under the same request id as such a call, in any namespace, is left out with
+      it, since its statements carry the same tag. N-1 writes no such entry, so N counts
+      the compute of a held request N-1 served, as N-1 does, until the window passes it;
+      and N-1 reads no entry, so a summary N-1 answers counts the compute of a held
+      request N served, of a call sent under a marked call's id, and of marked calls in
+      the namespace-day totals. A viewer's compute figure can differ by the build that
+      answers while both serve. An org admin's figure is the same on both builds. A
+      rollback needs no step: the entry stays on the rows N wrote and N-1 ignores it.
+      `tests/unit/test_usage_measures.py`, `tests/unit/test_cost_summary_measures.py`,
+      `tests/unit/test_request_ch_cost.py`, `tests/unit/test_server_timing.py` and
+      `tests/unit/test_marked_request_event_writer.py` check N's side; the mixed-version
+      gate does not check this rule.
+
 1116. **A single write over a document its writer is not served that stores its row
       sends, but for the Postgres confirm reads, the statements a write at an empty
       address sends, and `knowledge.bulk_add` answers no store part in an org that may
