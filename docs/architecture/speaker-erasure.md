@@ -69,7 +69,12 @@ holds, which the erasure keeps whatever it asks: a quoting one without `scrub_on
 its current version, which quotes the person, as written. The preview judges a decision
 at the head it reads; the erasure also purges one whose quote is the person's turn in an
 older version of a document it reaches (`speaker.decisions`), so the receipt's
-`decisions_purged` may count decisions the preview did not list.
+`decisions_purged` may count decisions the preview did not list. A listed decision
+carries the first 200 characters of its outcome, and none where its row is of sensitivity
+`high`: the preview is no audited read of the row, so it lists such a decision with an
+empty `outcome` and its other fields as for any decision, judges and counts it as any
+other, and leaves its text to `memory.get` or `memory.get_by_id`, which writes a
+`memory.sensitive_read` row.
 
 ## How one person is matched
 
