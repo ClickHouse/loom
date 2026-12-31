@@ -19,6 +19,9 @@ export interface RowNavOptions {
   local?: boolean;
   /** A detail panel that takes focus on selection. Its own controls keep their keys. */
   detail?: RefObject<HTMLElement>;
+  /** The view places the focus a row held when it leaves, in an effect of its own: the hook
+   *  hands the row's place on and moves no focus. */
+  viewPlacesFocus?: boolean;
 }
 
 /**
@@ -42,9 +45,16 @@ export interface RowNavOptions {
  * it, or to the row before it when it was the last. That row takes the focus too when the
  * row that left held it and nothing else took it, so the focus does not fall to the page.
  * Rows that are all replaced, and a row that stays without its open button, start at the
- * first row with no focus moved: the view that changed them places it.
+ * first row with no focus moved: the view that changed them places it. A view that places
+ * the focus of a row that leaves in an effect that waits for a read passes `viewPlacesFocus`:
+ * the effect may run after the hook, and moves only a focus it finds on the page.
  */
-export function useRowNav({ enabled = true, detail, local }: RowNavOptions = {}): (el: HTMLElement | null) => void {
+export function useRowNav({
+  enabled = true,
+  detail,
+  local,
+  viewPlacesFocus = false,
+}: RowNavOptions = {}): (el: HTMLElement | null) => void {
   const [list, setList] = useState<HTMLElement | null>(null);
   const stop = useRef<HTMLElement | null>(null);
   // Where the current row stands, kept for when it leaves: its row, and every open button
@@ -107,8 +117,9 @@ export function useRowNav({ enabled = true, detail, local }: RowNavOptions = {})
       });
     };
     // The current row left and other rows stay: the nearest of them is current, the one after
-    // it first, and takes the focus the row held unless something else has it. A row that
-    // stays without its open button, and rows that are all replaced, start at the first row.
+    // it first, and takes the focus the row held unless something else has it or the view
+    // places it. A row that stays without its open button, and rows that are all replaced,
+    // start at the first row.
     const follow = () => {
       const was = stop.current;
       const { row, order } = place.current;
@@ -122,7 +133,7 @@ export function useRowNav({ enabled = true, detail, local }: RowNavOptions = {})
       const at = order.indexOf(was);
       const next = order.slice(at + 1).find(stays) ?? order.slice(0, at).reverse().find(stays) ?? null;
       const fell = !document.activeElement || document.activeElement === document.body;
-      const hand = held.current && fell;
+      const hand = held.current && fell && !viewPlacesFocus;
       held.current = false;
       roveTo(next);
       if (hand) next?.focus({ preventScroll: true });
@@ -148,7 +159,7 @@ export function useRowNav({ enabled = true, detail, local }: RowNavOptions = {})
       list.removeEventListener("keyup", onSpace);
       watch.disconnect();
     };
-  }, [list, roveTo]);
+  }, [list, roveTo, viewPlacesFocus]);
 
   const bindings = useMemo(() => {
     const here = (): HTMLElement | null => {

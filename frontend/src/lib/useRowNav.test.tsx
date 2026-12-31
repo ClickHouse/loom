@@ -12,9 +12,10 @@ function List({
   source = false,
   // The row drawn with a field in place of its open button.
   editing = "",
+  viewPlacesFocus = false,
 }) {
   const [checked, setChecked] = useState<Set<string>>(new Set());
-  const listRef = useRowNav();
+  const listRef = useRowNav({ viewPlacesFocus });
   return (
     <>
       <button type="button">Before</button>
@@ -349,5 +350,16 @@ describe("useRowNav when the current row leaves", () => {
     // The row turned into a form: the focus is its field's to take, not the next row's.
     expect(document.body).toHaveFocus();
     expect(open("one")).toHaveAttribute("tabindex", "0");
+  });
+
+  // Such a view's effect may run after the hook, and moves only a focus it finds on the page.
+  it("moves no focus in a list whose view places it, and makes the row after the current one", async () => {
+    const { rerender } = render(<List viewPlacesFocus />);
+    open("two").focus();
+    rerender(<List viewPlacesFocus names={["one", "three"]} />);
+    await changed();
+    expect(document.body).toHaveFocus();
+    expect(open("three")).toHaveAttribute("tabindex", "0");
+    expect(open("one")).toHaveAttribute("tabindex", "-1");
   });
 });
