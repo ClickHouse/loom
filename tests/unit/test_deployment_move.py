@@ -3149,6 +3149,58 @@ def test_the_gate_loads_no_dotenv_and_leaves_the_null_device_to_git(
     assert env_file_path() is None
 
 
+@pytest.mark.parametrize("has_layout", [False, True])
+def test_the_gate_checks_the_code_index_layout_of_the_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_layout: bool
+) -> None:
+    from scripts.gates import deployment_moves as gate
+
+    migrations = tmp_path / "base" / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    if has_layout:
+        (migrations / "165_code_chunks_unpartitioned.sql").touch()
+    d = gate.Deployment("team", tmp_path, {"LOOM_PG_DSN": "local"})
+    steps: list[tuple[str, ...]] = []
+    strict = ("migrate", "--dry-run", "--strict")
+    tool = ("--table", "code_chunks")
+
+    def loom(*args: str, module: str = "server.cli", **kwargs: Any) -> str:
+        steps.append(args)
+        if args == strict:
+            if not has_layout:
+                raise gate.GateFailed(
+                    "python -P -m scripts.ops.table_rebuild --table <t> --dry-run"
+                )
+            return "dry-run, nothing applied"
+        assert module == "scripts.ops.table_rebuild"
+        return "already on the target layout" if has_layout else "rebuild code_chunks"
+
+    monkeypatch.setattr(d, "loom", loom)
+    monkeypatch.setattr(d, "serve", lambda: steps.append(("serve",)))
+    gate.upgrade_in_place(d, "release")
+    assert steps == [strict, (*tool, "--dry-run"), (*tool, "--yes"), ("serve",)]
+
+
+def test_the_gate_refuses_an_unexpected_code_index_rebuild(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts.gates import deployment_moves as gate
+
+    migrations = tmp_path / "base" / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    (migrations / "165_code_chunks_unpartitioned.sql").touch()
+    d = gate.Deployment("team", tmp_path, {})
+
+    def loom(*args: str, **kwargs: Any) -> str:
+        assert "--yes" not in args
+        return "would rebuild code_chunks"
+
+    monkeypatch.setattr(d, "loom", loom)
+    monkeypatch.setattr(d, "serve", lambda: pytest.fail("served with the wrong layout"))
+    with pytest.raises(gate.GateFailed, match="code_chunks"):
+        gate.upgrade_in_place(d, "release")
+
+
 def test_only_clickhouse_consolidation_can_run_entirely_from_the_checkout(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

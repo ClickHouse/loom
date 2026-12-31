@@ -4,8 +4,8 @@ of team deployments into a central one, with the same data read back after each.
 1. The base build (default: the newest release tag) serves an empty ClickHouse of the
    release its chart pins, and `deployment_scenario.py seed` writes one of each kind of
    state through it, a volume of users, memories and documents, and an indexed repository.
-2. A move refuses the deployment until it runs this version. The strict dry run names the
-   table rebuild the code index needs and `scripts.ops.table_rebuild` moves it. On
+2. A move refuses the deployment until it runs this version. The strict dry run must
+   request a code index rebuild only for a release with the partitioned table. On
    ClickHouse alone the 1.4 upgrade migrates and imports stored credentials before
    boot. The scenario reads every item back, writes once more and runs a report.
    The moves' targets run LOOM_CLICKHOUSE_IMAGE.
@@ -626,23 +626,29 @@ def verify_code(url: str, token: str, code: dict[str, Any]) -> None:
 
 
 def upgrade_in_place(d: Deployment, base: str) -> None:
-    """This build on stores the base release served, as an operator upgrades
-    (docs/operations/upgrades.md#upgrade-procedure, step 2): the strict dry run names the
-    table a migration moves onto another key while it holds rows, the base's code index in
-    `loom.code_chunks`. The 1.4 ClickHouse upgrade imports credentials before boot."""
+    """Follow the upgrade procedure for the layout the release installed.
+    The 1.4 ClickHouse upgrade also imports credentials before boot."""
     import_secrets = base.startswith("v1.4.") and not d.env.get("LOOM_PG_DSN")
     if import_secrets:
         d.loom("secrets", "reseal", "--from-1-4", "--dry-run")
-    refused(
-        lambda: d.loom("migrate", "--dry-run", "--strict"),
-        "python -P -m scripts.ops.table_rebuild --table <t> --dry-run",
-        f"the strict dry run on {d.name}'s stores",
-    )
-    tool = ("--table", "code_chunks")
+    migrations = base_build(d.work, base) / "schemas" / "migrations"
+    unpartitioned = (migrations / "165_code_chunks_unpartitioned.sql").is_file()
+    if unpartitioned:
+        d.loom("migrate", "--dry-run", "--strict")
+    else:
+        refused(
+            lambda: d.loom("migrate", "--dry-run", "--strict"),
+            "python -P -m scripts.ops.table_rebuild --table <t> --dry-run",
+            f"the strict dry run on {d.name}'s stores",
+        )
     at = {"LOOM_REBUILD_DIR": str(d.work)}  # the tool's records, out of the checkout
-    d.loom(*tool, "--dry-run", extra=at, module="scripts.ops.table_rebuild")
-    d.loom(*tool, "--yes", extra=at, module="scripts.ops.table_rebuild")
-    print(f"✓ {d.name}: loom.code_chunks moved onto its key")
+    for flag in ("--dry-run", "--yes"):
+        result = d.loom(
+            "--table", "code_chunks", flag, extra=at, module="scripts.ops.table_rebuild"
+        )
+        if unpartitioned and "already on the target layout" not in result:
+            raise GateFailed(f"{d.name}: unexpected code_chunks rebuild on {base} ({flag})")
+    print(f"✓ {d.name}: loom.code_chunks has the target layout")
     if import_secrets:
         d.loom("migrate", "--dry-run", "--strict")
         d.loom("migrate")
