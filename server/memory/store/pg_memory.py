@@ -5660,25 +5660,56 @@ async def live_key_heads(
     return [_counted(r) for r in rows]
 
 
+# A served head has neither expired (a demoted one still serves) nor passed its validity:
+# `reads._CURRENT_SQL` over a head's `row`.
+_CURRENT = (
+    f" AND (NOT {_EXPIRED} OR row->>'on_expire' = 'demote')"
+    " AND coalesce((row->>'valid_to')::timestamp > (now() AT TIME ZONE 'UTC'), true)"
+)
+
+
 async def readable_key_heads(
-    org: str, keys: Sequence[str], *, label: LabelScope, scope: ReadFilters
+    org: str,
+    keys: Sequence[str],
+    *,
+    label: LabelScope,
+    scope: ReadFilters,
+    statuses: Iterable[str],
+    current: bool,
+    first: tuple[str, str, str] | None,
+    per: int,
 ) -> list[dict[str, Any]]:
-    """`reads.kind_heads` from the authority: every live head of `keys` in the names
-    `label` reads and kept by its condition, rendered on `loom.memory` as the ClickHouse
-    statement's is, of every identity `scope` may read, so a key's kept version and its
-    shared one are two heads."""
+    """`reads.kind_heads` from the authority, as its ClickHouse statement reads it: the
+    live heads of `keys` in `statuses` in the names `label` reads, kept by its condition
+    rendered on `loom.memory`, of every identity `scope` may read, so a key's kept version
+    and its shared one are two heads. With `current`, only the served ones
+    (`reads._CURRENT_SQL`). At most `per` a key, by (agent, user_id, session_id), the
+    identity `first` names leading its key, so a key held in many sessions fetches only
+    the rows kept; in key order, each key's rows in that order."""
     wanted = sorted({k for k in keys if not pg.unstorable(k)})
     if not wanted or pg.unstorable((org, *(label.targets or ()))):
         return []  # no head holds what Postgres cannot store
-    args: list[Any] = [org, wanted]
+    args: list[Any] = [org, wanted, sorted(statuses), per]
     # With the keys, the names make the read a lookup in `memory_current_by_key` per name.
     condition = label_scope.pg_namespaces_with_key(
         label, label_scope.binder(args), table="loom.memory"
     )
+    lead = ""
+    if first and not pg.unstorable(first):
+        args.extend(first)
+        n = len(args)
+        lead = f"(agent, user_id, session_id) <> (${n - 2}::text, ${n - 1}::text, ${n}::text), "
+    ranked = (
+        "SELECT *, row_number() OVER (PARTITION BY memory_key "
+        f"ORDER BY {lead}agent, user_id, session_id, namespace) AS key_rank "
+        f"FROM loom.memory_current WHERE org = $1 AND {condition} "
+        "AND memory_key = ANY($2::text[]) AND row->>'tombstoned_at' IS NULL "
+        "AND coalesce(row->>'status', 'active') = ANY($3::text[])"
+        f"{_CURRENT if current else ''}{pg_scope_and(scope, args)}"
+    )
     rows = await pg.fetch(
-        f"SELECT {_COUNTED_ROW} FROM loom.memory_current c {_COUNTERS} "
-        f"WHERE org = $1 AND {condition} AND memory_key = ANY($2::text[]) "
-        f"AND row->>'tombstoned_at' IS NULL{pg_scope_and(scope, args)}",
+        f"SELECT {_COUNTED_ROW} FROM ({ranked}) c {_COUNTERS}"
+        "WHERE c.key_rank <= $4 ORDER BY c.memory_key, c.key_rank",
         *args,
     )
     return [_counted(r) for r in rows]

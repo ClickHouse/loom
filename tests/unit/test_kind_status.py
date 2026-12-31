@@ -400,7 +400,7 @@ def test_an_experiment_counts_for_the_rows_whose_readers_read_it_whoever_asks(
         return LabelScope(targets=targets, unheld={"n": (entry,)} if hides else {})
 
     async def readable_key_heads(
-        org: str, keys: list[str], *, label: LabelScope, scope: Any
+        org: str, keys: list[str], *, label: LabelScope, **_: Any
     ) -> list[dict[str, Any]]:
         rows = [
             dataclasses.asdict(h)

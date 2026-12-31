@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -73,7 +73,7 @@ async def _write(conn: Any, org: str, rows: list[dict[str, Any]]) -> None:
         full = projection_row(
             org=org,
             namespace=r["namespace"],
-            agent="a",
+            agent=r.get("agent", "a"),
             user_id=r.get("user_id", "-"),
             memory_key=r["key"],
             memory_id=r.get("memory_id") or str(uuid.uuid4()),
@@ -82,7 +82,9 @@ async def _write(conn: Any, org: str, rows: list[dict[str, Any]]) -> None:
             value=f"v{r['version']}",
             version=r["version"],
             tombstoned_at=_DELETED if r.get("deleted") else None,
-            expires_at=_DELETED if r.get("expired") else None,
+            expires_at=r.get("expires_at", _DELETED if r.get("expired") else None),
+            on_expire=r.get("on_expire", ""),
+            valid_to=r.get("valid_to"),
             label_set_id=r.get("label_set", 0),
             reach_removed=list(r.get("removed", ())),
             actor=r.get("actor", ""),
@@ -280,6 +282,41 @@ async def test_a_head_carrying_an_entry_the_reader_does_not_hold_is_read_by_none
     assert today == {**_TODAY, "removed": (SHADOW, 1)}
     assert kinds == [row for row in _KINDS if row[:2] != ("removed", NS)]
     assert checked["removed"] == 1 and checked["kept"] == 11
+
+
+async def test_a_kind_s_rows_are_kept_and_cut_in_the_statement_as_under_clickhouse(
+    heads: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rows at a kind's keys (`pg_memory.readable_key_heads`) keep what the ClickHouse
+    statement keeps: by default a head in a served status that has neither expired (a
+    demoted one still serves) nor passed its validity, with `held` every head that holds
+    its value; at most `KIND_HEADS_PER_KEY` a key, by identity, the identity named first
+    leading its key. Fails when the statement filters or cuts otherwise, or cuts before it
+    filters."""
+    later = datetime.now(UTC).replace(tzinfo=None) + timedelta(days=365)
+    org = unique_org("kind-heads-cut-pg")
+    rows: list[dict[str, Any]] = [
+        {"key": "h", "agent": "live"},
+        {"key": "h", "agent": "expired", "expired": True},
+        {"key": "h", "agent": "demoted", "expired": True, "on_expire": "demote"},
+        {"key": "h", "agent": "superseded", "status": "superseded"},
+        {"key": "h", "agent": "ended", "valid_to": _DELETED},
+        {"key": "h", "agent": "proposed", "status": "proposed"},
+        {"key": "h", "agent": "unexpired", "expires_at": later, "valid_to": later},
+        *({"key": "many", "agent": f"a{i}"} for i in range(5)),
+    ]
+    await _write(heads, org, [{"namespace": NS, "version": 1, **r} for r in rows])
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(reads, "KIND_HEADS_PER_KEY", 3)
+
+    async def agents(keys: list[str], **kw: Any) -> list[str]:
+        return [h.agent for h in await reads.kind_heads(org, NS, keys, scope=WHOLE_NAMESPACE, **kw)]
+
+    assert await agents(["h"]) == ["demoted", "live", "unexpired"]
+    held = await agents(["h"], held=True)
+    assert held == ["demoted", "ended", "expired", "live", "proposed", "unexpired"]
+    assert await agents(["many", "h"]) == ["demoted", "live", "unexpired", "a0", "a1", "a2"]
+    assert await agents(["many"], first=("a4", "-", "-")) == ["a4", "a0", "a1"]
 
 
 # The shadow's label set the reader reads on its own rows alone, the one an open publication
