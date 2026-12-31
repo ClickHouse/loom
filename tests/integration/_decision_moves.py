@@ -87,7 +87,13 @@ async def _mined(org: str, namespace: str, scenario: str, source: str, uris: lis
     for uri in uris:
         await lineage.add(org, namespace, uri, outcome)
     key = await lineage.record_as_extractor(
-        org, namespace, f"knowledge:{namespace}/{uris[0]}#{scenario}", scenario, outcome
+        org,
+        namespace,
+        f"knowledge:{namespace}/{uris[0]}#{scenario}",
+        scenario,
+        outcome,
+        collection=COLLECTION if namespace == STORE else "",
+        item=uris[0] if namespace == STORE else "",
     )
     metadata = {"_tags": [f"source:{source}"]}
     for uri in uris:

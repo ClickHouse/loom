@@ -38,8 +38,12 @@ import pytest
 
 from server.embedding import embedder as emb
 from server.embedding import local as local_mod
+from server.llm.embedding_route import Reads
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
+
+# A search of one standard namespace, which no route of these tests serves.
+READS = Reads.of("acme", ("default",))
 
 
 @pytest.fixture(autouse=True)
@@ -1080,10 +1084,12 @@ async def test_a_search_answers_within_its_bound_beside_a_held_document(
     document = asyncio.create_task(e.embed_many([_words(300)]))
     try:
         await asyncio.to_thread(entered.wait, 30)
-        vector = await bounded_embed(e, "where is the  config")  # 7 tokens, prefix counted
+        vector = await bounded_embed(
+            e, "where is the  config", reads=READS
+        )  # 7 tokens, prefix counted
         assert vector == [1.0, 0.0]
         assert (len(batches), len(queries)) == (1, 1)
-        assert await bounded_embed(e, _words(40)) == [1.0, 0.0]  # 43 tokens, cut to 16
+        assert await bounded_embed(e, _words(40), reads=READS) == [1.0, 0.0]  # 43 tokens, cut to 16
         assert (len(batches), len(queries)) == (1, 2)
         other = asyncio.create_task(e.embed(_words(40)))
         await _until(lambda: len(batches) == 2, "the other caller's query is queued")
@@ -1155,7 +1161,7 @@ async def test_a_long_search_query_is_cut_to_the_query_lane_and_runs_on_it(
     queries = _count_sent(monkeypatch, "qwen3-0.6b", "queries")
     query = _words(498)
     assert e.count_tokens(query) == 500
-    await bounded_embed(e, query)
+    await bounded_embed(e, query, reads=READS)
     await e._embed_search_raw(query)
     (searched,), (raw,) = _StubTextEmbedding.calls
     assert searched == raw
@@ -1322,7 +1328,7 @@ async def test_the_legs_of_one_search_embed_its_long_query_once(
     query = _words(108)
     try:
         memory, conversation, profile = await asyncio.gather(
-            bounded_embed(e, query),
+            bounded_embed(e, query, reads=READS),
             _conversation_leg(monkeypatch, e, query),
             _profile_leg(monkeypatch, e, query),
         )
@@ -1358,7 +1364,7 @@ async def test_the_conversation_leg_cuts_a_query_past_the_excerpt_limit_from_all
     assert e.count_tokens(_QWEN3_QUERY + query[:EMBEDDED_EXCERPT_CHARS]) == 96
     try:
         memory, conversation = await asyncio.gather(
-            bounded_embed(e, query), _conversation_leg(monkeypatch, e, query)
+            bounded_embed(e, query, reads=READS), _conversation_leg(monkeypatch, e, query)
         )
     finally:
         genai._identity.set(None)
@@ -1412,7 +1418,7 @@ async def test_a_query_is_cut_by_the_text_the_model_sees(
     )
     e = local_mod.LocalEmbedder(spec="local:qwen3-0.6b")
     queries = _count_sent(monkeypatch, "qwen3-0.6b", "queries")
-    await bounded_embed(e, "  ".join(f"w{i}" for i in range(200)))
+    await bounded_embed(e, "  ".join(f"w{i}" for i in range(200)), reads=READS)
     ((sent,),) = _StubTextEmbedding.calls
     # A word and its space are two tokens here, so the cut can stop one short.
     assert e.query_lane_tokens - 1 <= e.count_tokens(sent) <= e.query_lane_tokens
@@ -1432,7 +1438,7 @@ async def test_a_search_query_of_a_model_with_no_query_lane_keeps_the_input_limi
     assert e.query_lane_tokens is None
     batches = _count_sent(monkeypatch, "toy")
     query = _words(498)
-    await bounded_embed(e, query)
+    await bounded_embed(e, query, reads=READS)
     assert _StubTextEmbedding.calls == [["q: " + query]]
     assert len(batches) == 1
 
@@ -1515,7 +1521,7 @@ async def test_a_large_models_query_answers_while_a_batch_is_held(
     batch = asyncio.create_task(e.embed_many([_words(300)]))
     try:
         await asyncio.to_thread(entered.wait, 30)
-        assert await bounded_embed(e, "where is the config") == [1.0, 0.0]
+        assert await bounded_embed(e, "where is the config", reads=READS) == [1.0, 0.0]
         assert await asyncio.wait_for(e.embed(_words(300)), 5) == [1.0, 0.0]
         assert len(sent) == 1 and not batch.done()
     finally:
@@ -1605,7 +1611,7 @@ async def test_waiters_cancelled_during_a_load_leave_one_load_for_the_next_calle
     e = _toy(monkeypatch, max_batch_tokens=512)
     try:
         with pytest.raises(EmbedTimeoutError):
-            await bounded_embed(e, "a search")
+            await bounded_embed(e, "a search", reads=READS)
         # The load can be submitted on the last try, just before the bound gives up.
         assert await asyncio.to_thread(started.wait, 30)
         others = [asyncio.create_task(e.embed_many([f"text {i}"])) for i in range(3)]
@@ -1758,7 +1764,7 @@ async def test_a_search_retry_after_its_bound_takes_the_vector_its_cancelled_try
     monkeypatch.setattr(settings, "memory_search_embed_bound_retries", 1)
     _as_org("acme")
     work: dict[str, object] = {}
-    search = asyncio.create_task(bounded_embed(e, "where is the config", work))
+    search = asyncio.create_task(bounded_embed(e, "where is the config", work, reads=READS))
     try:
         await _until(lambda: work.get("embed_timeouts") == 1, "the first try is cancelled")
         assert _HeldQuery.entered.is_set() and not search.done()
@@ -1787,7 +1793,7 @@ async def test_a_search_retry_joins_the_inference_its_cancelled_try_left_queued(
         assert await asyncio.to_thread(_HeldQuery.entered.wait, 30)
         _as_org("acme")
         work: dict[str, object] = {}
-        search = asyncio.create_task(bounded_embed(e, "where is the config", work))
+        search = asyncio.create_task(bounded_embed(e, "where is the config", work, reads=READS))
         await _until(lambda: work.get("embed_timeouts") == 1, "the first try is cancelled")
         assert len(queries) == 2 and not search.done()
     finally:
@@ -1822,7 +1828,7 @@ async def test_a_queued_inference_whose_callers_all_left_does_not_run(
         assert await asyncio.to_thread(_HeldQuery.entered.wait, 30)
         _as_org("acme")
         with pytest.raises(EmbedTimeoutError):
-            await bounded_embed(e, "a search that gives up", {})
+            await bounded_embed(e, "a search that gives up", {}, reads=READS)
         cut = asyncio.create_task(e.embed("a leg its deadline cuts"))
         await _until(lambda: len(queries) == 3, "the second search's query is queued")
         cut.cancel()
@@ -1869,7 +1875,7 @@ async def test_a_search_retry_that_reaches_the_lane_after_its_inferences_turn_jo
     assert await asyncio.to_thread(_HeldQuery.entered.wait, 30)
     _as_org("acme")
     work: dict[str, object] = {}
-    search = asyncio.create_task(bounded_embed(e, query, work))
+    search = asyncio.create_task(bounded_embed(e, query, work, reads=READS))
     flights = e._lane_flights
     await _until(lambda: flights.get(("acme", sent)) is not None, "the first try is queued")
     flight = flights[("acme", sent)]
@@ -1914,7 +1920,7 @@ async def test_a_search_retry_takes_the_vector_of_its_tries_inference_that_ended
     assert await asyncio.to_thread(_HeldQuery.entered.wait, 30)
     _as_org("acme")
     work: dict[str, object] = {}
-    search = asyncio.create_task(bounded_embed(e, query, work))
+    search = asyncio.create_task(bounded_embed(e, query, work, reads=READS))
     assert await search == await blocker == [1.0, 0.0]
     assert work.get("embed_timeouts") == 1, "the first try was cancelled"
     assert len(queries) == 2, "the retry took the vector of the inference its try left"
@@ -2375,7 +2381,7 @@ async def test_a_private_search_retry_after_its_bound_takes_the_vector_its_cance
 
     async def search() -> list[float]:
         with private_work():
-            return await bounded_embed(e, "where is the config", work)
+            return await bounded_embed(e, "where is the config", work, reads=READS)
 
     with request_work.bind(request_work.RequestWork()):
         searching = asyncio.create_task(search())

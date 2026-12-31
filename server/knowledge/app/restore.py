@@ -251,6 +251,7 @@ async def _served_row(
     other name is restored beside it, the pair a kept write leaves, and the answer is the
     one the address gives with no kept version. The shadow's read runs uncounted in the
     request (`documents._newest`)."""
+    # not served: a restore writes rows back; it serves no text
     found = await asyncio.gather(
         *(
             documents_repo.get_one(org, name, uri, include_superseded=True, own_write=True)
@@ -470,7 +471,12 @@ async def _write_back(
         return _answer(doc, restored=False, reason="not_restorable")
     # Only once the restore stands: one taken back leaves the delete's records in place.
     ctx = WriteContext.stored(
-        row, route="knowledge.restore", actor=writer_actor(), prior=doc, inert_edges="revive"
+        row,
+        route="knowledge.restore",
+        actor=writer_actor(),
+        prior=doc,
+        inert_edges="revive",
+        answers=False,
     )
     assert ctx.row is not None  # a stored write carries its row
     await document_effects.guarded(

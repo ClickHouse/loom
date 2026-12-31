@@ -31,8 +31,12 @@ from server.embedding import content as content_embedding
 from server.embedding._provider import EmbedderInputTooLarge, MalformedEmbedding
 from server.embedding.fake import FakeNGramEmbedder
 from server.embedding.prefix import PrefixEmbedder
+from server.llm.embedding_route import Reads
 from server.settings import Settings, settings
 from tests.unit.clock_fake import ManualClock
+
+# A search's reads: one standard namespace, which no route of these tests serves.
+READS = Reads.of("acme", ("default",))
 
 MODEL = "open-weights/embed-1024"
 ROOT = "https://content-embedder.example/v1"
@@ -385,7 +389,7 @@ async def test_a_query_of_a_model_this_process_cannot_embed_loses_only_its_docum
 
     async with _client(self_hosted, handler):
         memories, documents = await content_embedding.query_vectors(
-            "who owns billing", "open-weights/embed-older"
+            "who owns billing", "open-weights/embed-older", reads=READS
         )
     assert memories == await served.embed("who owns billing")
     assert documents is None
@@ -417,11 +421,13 @@ async def test_a_query_of_the_previous_model_embeds_at_its_endpoint_and_a_chunk_
         return _answer(body["input"], model=answered[0])
 
     async with _client(self_hosted, handler):
-        memories, documents = await content_embedding.query_vectors("who owns billing", PREVIOUS)
+        memories, documents = await content_embedding.query_vectors(
+            "who owns billing", PREVIOUS, reads=READS
+        )
         with pytest.raises(ProviderUnavailableError, match="cannot embed"):
             content_embedding.content_embedder(PREVIOUS)
         answered.pop(0)
-        _, wrong = await content_embedding.query_vectors("who else", PREVIOUS)
+        _, wrong = await content_embedding.query_vectors("who else", PREVIOUS, reads=READS)
     assert memories == await served.embed("who owns billing")
     assert documents is not None and len(documents) == 1024
     assert wrong is None
@@ -465,7 +471,9 @@ async def test_a_memory_and_document_query_sends_both_embeds_at_once_and_counts_
     async with _client(self_hosted, handler):
         bag = request_work.RequestWork()
         with request_work.bind(bag):
-            memories, documents = await content_embedding.query_vectors("who owns billing", MODEL)
+            memories, documents = await content_embedding.query_vectors(
+                "who owns billing", MODEL, reads=READS
+            )
     assert sorted(started) == ["documents", "memories"]
     assert documents is not None and (len(memories), len(documents)) == (3072, 1024)
     assert bag.provider_wait_ms == pytest.approx(250.0)
@@ -480,7 +488,9 @@ async def test_the_endpoint_down_loses_only_the_documents_vector(
     served = FakeNGramEmbedder(dim=3072)
     self_hosted.setattr(content_embedding, "get_embedder", lambda: served)
     async with _client(self_hosted, lambda request: httpx.Response(503)):
-        memories, documents = await content_embedding.query_vectors("who owns billing", MODEL)
+        memories, documents = await content_embedding.query_vectors(
+            "who owns billing", MODEL, reads=READS
+        )
     assert memories == await served.embed("who owns billing")
     assert documents is None
 
@@ -491,7 +501,9 @@ async def test_a_query_the_endpoint_refuses_with_a_4xx_loses_only_its_documents_
     """A non-truncating endpoint answers a long query 413, which is not retried: the
     content search answers lexically, as for an endpoint that is down."""
     async with _client(self_hosted, lambda request: httpx.Response(413)):
-        assert await content_embedding.documents_vector("who owns billing", MODEL) is None
+        assert (
+            await content_embedding.documents_vector("who owns billing", MODEL, reads=READS) is None
+        )
 
 
 async def test_a_refused_or_insecure_endpoint_loses_only_the_documents_vector() -> None:
@@ -547,7 +559,7 @@ async def test_a_failed_memories_embed_stops_the_endpoints_call(
     self_hosted.setattr(content_embedding, "get_embedder", lambda: Down())
     async with _client(self_hosted, handler):
         with pytest.raises(ProviderUnavailableError, match="embedding provider"):
-            await content_embedding.query_vectors("who owns billing", MODEL)
+            await content_embedding.query_vectors("who owns billing", MODEL, reads=READS)
     assert cancelled == ["documents"]
 
 
