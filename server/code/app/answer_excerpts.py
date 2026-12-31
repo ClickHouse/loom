@@ -198,9 +198,15 @@ def primary_covers_names(
 _RECEIVERLESS_CALL = re.compile(r"(?<!\w)\.\s*([A-Za-z_]\w*)\s*\(")
 
 
-def _targets(question: str, seeds: list[CodeUnit]) -> dict[str, set[str]]:
+def named_targets(
+    question: str, symbols: list[str], *, require_all_within: int | None = None
+) -> dict[str, set[str]]:
     """Prefer the longest written scope on this page. An empty set allows re-exports."""
-    parts, pasted = spelled_names(question, _MAX_CONTEXT_UNITS)
+    limit = _MAX_CONTEXT_UNITS if require_all_within is None else require_all_within + 1
+    parts, pasted = spelled_names(question, limit)
+    # A partial list cannot tell whether the question names just one result.
+    if require_all_within is not None and len(parts) > require_all_within:
+        return {}
     targets: dict[str, set[str]] = {}
     for path in parts:
         if path in pasted:
@@ -208,7 +214,7 @@ def _targets(question: str, seeds: list[CodeUnit]) -> dict[str, set[str]]:
         names = targets.setdefault(path[-1], set())
         if len(path) < 2:
             continue
-        sizes = {u.symbol: _suffix_length(path, u.symbol) for u in seeds}
+        sizes = {symbol: _suffix_length(path, symbol) for symbol in symbols}
         best = max(sizes.values(), default=0)
         if best > 1:
             names.update(name for name, size in sizes.items() if size == best)
@@ -263,7 +269,7 @@ def named_bodies(
     question: str, seeds: list[CodeUnit], pool: list[CodeUnit], limit: int
 ) -> list[CodeUnit]:
     """Spend a sparse page's allowance on functions the question names, in rank order."""
-    targets = _targets(question, seeds)
+    targets = named_targets(question, [u.symbol for u in seeds])
     if not targets:
         return []
     shown: list[CodeUnit] = []
@@ -578,7 +584,7 @@ def restore_bodies(
     seeds: list[CodeUnit],
 ) -> None:
     """Use room saved on the search page's JSON envelope without displacing evidence."""
-    targets = _targets(question, seeds)
+    targets = named_targets(question, [u.symbol for u in seeds])
     for i, ranked in enumerate(pool[: min(len(shown), len(seeds))]):
         card = shown[i]
         owners = targets.get(_leaf(card))
