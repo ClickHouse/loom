@@ -34684,7 +34684,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_copy_labels.py` and `tests/unit/test_label_storage_rows.py` check N's
       side; the mixed-version gate does not check this rule.
 
-1307. **A request whose read scope is narrowed to a user or a session holds its store
+1316. **A request whose read scope is narrowed to a user or a session holds its store
       figures back, whatever it reads** (no migration, no setting, no stored form, no wire
       field; `gates.read_scope`). N holds back the statement count, rows and bytes read of
       every request whose read scope is narrowed to a user or a session, is narrowed by an
