@@ -410,3 +410,58 @@ def test_setup_docstring_cannot_change_the_command_root() -> None:
     scripts = package.python_scripts({"setup.py": text})
     chosen = package.resolved_scripts(scripts, {"lib/parcel/cli.py", "doubles/parcel/cli.py"})
     assert list(chosen) == ["lib/parcel/cli.py"]
+
+
+@pytest.mark.parametrize(
+    "pytest",
+    [
+        '[tool.pytest.ini_options]\n"pythonpath" = ["doubles"]',
+        'tool.pytest.ini_options.pythonpath = ["doubles"]',
+    ],
+)
+def test_pytest_toml_spelling_does_not_change_command_roots(pytest: str) -> None:
+    scripts = package.python_scripts(
+        {"pyproject.toml": pytest + '\n[project.scripts]\nparcel = "parcel.cli:send"'}
+    )
+    assert not package.resolved_scripts(scripts, {"doubles/parcel/cli.py"})
+
+
+def test_setup_description_cannot_supply_a_root() -> None:
+    text = (
+        'setup(long_description="package_dir = {\'\': \'doubles\'}", package_dir={"":"lib"},'
+        'entry_points={"console_scripts":["parcel = parcel.cli:send"]})'
+    )
+    scripts = package.python_scripts({"setup.py": text})
+    assert list(
+        package.resolved_scripts(scripts, {"doubles/parcel/cli.py", "lib/parcel/cli.py"})
+    ) == ["lib/parcel/cli.py"]
+
+
+def test_conditional_script_lists_do_not_establish_a_command() -> None:
+    text = 'setup(entry_points={"console_scripts":["parcel = parcel.cli:old"] if False else ["parcel = parcel.cli:send"]})'
+    assert not package.python_scripts({"setup.py": text})
+
+
+def test_repeated_script_in_toml_example_has_no_unique_location() -> None:
+    script = '[project.scripts]\nparcel = "parcel.cli:send"'
+    assert not package.python_scripts(
+        {"pyproject.toml": script + "\n[tool.notes]\ntext = '''\n" + script + "\n'''"}
+    )
+
+
+async def test_weekly_heading_cannot_cut_a_complete_tour(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.code.app import fan_in
+
+    repo = _Package()
+    full = await repo.render()
+    budget = estimate_tokens(full) + 2
+    assert await repo.render(budget) == full
+
+    async def stats(*args: Any, **kw: Any) -> list[dict[str, Any]]:
+        return [
+            dict(qualified_name="parcel::send", fan_in_nontest=3, caller_files=2, path=repo.entry)
+        ]
+
+    monkeypatch.setattr(fan_in, "top_under", stats)
+    assert await repo.render(budget) == full
+    assert "parcel::send" in await repo.render()
