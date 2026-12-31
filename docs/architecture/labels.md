@@ -5361,11 +5361,23 @@ tombstoned one included.
   are judged, so the write stores none of another author's outdated (the removed
   document's delete outdates them, as private work), and its publish dry run reads that
   document's parse record and open marks as any address's are read and plans over neither,
-  so it reads no anchor row for them and keeps none of its marks open. The publish of
-  such a draft (`knowledge.draft_decide`) runs with no label scope, so it builds over the
-  hidden document's tombstone as over a row its author is served: the published row takes
-  that document's label and sticky columns, its removal entry among them, and that
-  document's lineage is not ended first (`writes._hidden_lineage_ended`). The write's
+  so it reads no anchor row for them and keeps none of its marks open. The draft records
+  what its author's write decided about the address: that the row under the draft's name
+  is one its author is not served (`DraftRow.over_unserved`), and the version of the live
+  document under the other name that the write would have removed with its row
+  (`DraftRow.beside_version`). Its publish (`knowledge.draft_decide`) runs with no label
+  scope and decides over the address from that record, not from its publisher's reads, so
+  whoever publishes it does alike (`writes._publish_under_claim`). A deleted row under the
+  draft's name that its author was not served is decided over as none: the published row
+  takes none of its label or sticky columns, that document's lineage ends first
+  (`writes._hidden_lineage_ended`), and its held rows go as private work once the row is
+  in. The recorded version under the other name, which stays while the draft waits, goes
+  before the row, unannounced, while it is still the live one there, and a hold covering
+  it refuses the publish 422 `row_key_held`; a version written there since the draft
+  stays. The reads of the holds and of the other name's row that the record adds run as
+  private work, so the publish counts the statements of the same publish at an address
+  that holds nothing. A draft that records neither is published over the address as
+  stored. The write's
   revision still numbers past the hidden head's, and its answer and every later read of
   the document (`knowledge.get`, list rows, a guarded write's conflict) show that number:
   the tables beside a document tell its revisions apart by number at its address, so a
