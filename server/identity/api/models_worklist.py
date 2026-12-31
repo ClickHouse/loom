@@ -109,8 +109,9 @@ class WorklistItem(DecisionTrustOptional, KindStateOptional):
     source_class: str
     sensitivity: str
     updated_at: datetime
-    # Retrieval reads over the window that returned any live copy of the row's key in the
-    # namespace; the copies of a key share the count.
+    # Retrieval reads over the window that returned any live copy of the row's key stored
+    # under the row's name, the namespace or its derived shadow, that the caller may read;
+    # the copies of a key stored there share the count.
     served_count: int
     # Distinct agents among those reads.
     served_agents: int
@@ -143,8 +144,8 @@ class WorklistItem(DecisionTrustOptional, KindStateOptional):
     steward_problem: str | None = ""
     # The distinct runs a read of the key was served to over the window, by the read
     # receipts. A read under no run, under a session's own run or by an inspecting client
-    # is no run. Exact. The copies of a key share the five run numbers; each is None
-    # unless `runs_evidence` is `recorded`.
+    # is no run. Exact. The copies of a key share the five run numbers, those in the
+    # derived shadow too; each is None unless `runs_evidence` is `recorded`.
     runs: int | None = None
     # The newest of those runs whose run rows were looked for: at most 50 a key.
     runs_examined: int | None = None
@@ -336,13 +337,19 @@ class NamespaceWorklistOutput(AudienceEcho):
     not_listed: list[WorklistNotListed] = Field(default_factory=list)
     # The names the call gave in `kinds` that the server does not know.
     unknown_kinds: list[str] = Field(default_factory=list)
-    # False when the namespace recorded no served read in the window: every count is 0
-    # and the order is by last write. True exactly when `served_total` is above 0.
+    # False when no served read of a row the caller may read is recorded in the window,
+    # and on a `count_only` answer, which reads none: every count is 0 and the order is by
+    # last write. True when `served_total` is above 0 or could not be read.
     served_recorded: bool
     # What the served count holds and what it leaves out.
     served_covers: str
-    # Every served read the namespace recorded in the window, of any key: what an item's
-    # `served_count` is a share of. Absent from an answer of a server that sums none.
+    # Every served read recorded in the window of the rows of the namespace and its
+    # derived shadow the caller may read, of any key: what an item's `served_count` is a
+    # share of. A caller who may read every row of the namespace and none of the shadow
+    # counts the reads of rows since erased or purged too; any other caller, those of the
+    # rows still stored. 0 on a `count_only` answer. None when the sum could not be read,
+    # as when it runs past its 2 seconds (`degraded` names `served_total_unread`), and
+    # absent from an answer of a server that sums none.
     served_total: int | None = None
     # Whether the items' run numbers could be read. `recorded`: the deployment records
     # read receipts and the read answered. `not_recorded`: it records none. `unavailable`:

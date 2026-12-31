@@ -401,6 +401,18 @@ async def path_hint_links(
     )
 
 
+async def _held_scope(org: str, stored: Iterable[str]) -> label_scope.LabelScope:
+    """The request's label scope of the targets of the names `stored`, with no requested
+    version, having held the request's store figures back by that scope and the org
+    (`request_work.withhold_store_parts_under`): what a read at identities stored under
+    those names decides before it runs, whatever it finds."""
+    label = label_scope.without_requested(
+        await label_scope.scope(org, {naming.target_of(n) for n in stored})
+    )
+    await request_work.withhold_store_parts_under(org, label)
+    return label
+
+
 async def _held_heads_condition(params: dict[str, Any], org: str, stored: Iterable[str]) -> str:
     """The request's label condition of a read of memory heads at identities stored under
     the names `stored`, its values bound in `params`: the scope of those names' targets
@@ -410,11 +422,8 @@ async def _held_heads_condition(params: dict[str, Any], org: str, stored: Iterab
     with any granule the read takes for a row it may admit, and a granule at the edge of a
     target's rows can hold rows of a shadow sorted beside it: the rows and bytes it reads
     grow with them. The request holds its store figures back by that scope and the org
-    first (`request_work.withhold_store_parts_under`), whatever the read finds."""
-    label = label_scope.without_requested(
-        await label_scope.scope(org, {naming.target_of(n) for n in stored})
-    )
-    await request_work.withhold_store_parts_under(org, label)
+    first (`_held_scope`), whatever the read finds."""
+    label = await _held_scope(org, stored)
     return label_scope.namespaces_sql(label, params, table="loom.memory")
 
 
@@ -1255,9 +1264,19 @@ async def live_links(
     org: str, idents: Sequence[tuple[str, str, str, str, str]], *, ch: _CHClient | None = None
 ) -> list[LinkRow]:
     """Live links of the memories at these (namespace, agent, user_id, session_id,
-    memory_key), read through the memory_key index, a slice of the list at a time."""
+    memory_key), read through the memory_key index, a slice of the list at a time. The
+    table carries no label column, and the index finds every link at the keys, in every
+    namespace and repository, before the identities narrow them: the rows and bytes the
+    read takes grow with the links at those keys of other namespaces' memories, a derived
+    shadow's among them, and it returns links the answer leaves out (into a repository the
+    caller may not read, or of another memory id at the identity), on which the reads after
+    it run. So the request holds its store figures back by the scope of the identities'
+    targets and the org first (`_held_scope`), whatever the read finds. In an org that
+    holds no labelled row the hold keeps nothing back, and the figures still follow those
+    links."""
     if not idents:
         return []
+    await _held_scope(org, [i[0] for i in idents])
     ch = ch or _default_client()
     sql = (
         f"SELECT * {_LIVE}"
