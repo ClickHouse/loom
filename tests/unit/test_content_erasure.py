@@ -66,9 +66,9 @@ class _Fakes:
         self.owners: dict[str, str] = {}
         # Whether the holds a read finds have targets that apply to the namespace.
         self.targets = True
-        # The source shards of the namespace's flipped move, the move an abort sets
-        # `aborted`, and the namespace's open move.
-        self.draining: list[int] = []
+        # The buckets and source shards of the namespace's flipped move, the move an abort
+        # sets `aborted`, and the namespace's open move.
+        self.draining: list[ShardRange] = []
         self.aborted: content_moves.Move | None = None
         self.open: content_moves.Move | None = None
         # What each read of an aborted move's announced write finds, and the state of its
@@ -209,7 +209,7 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
     monkeypatch.setattr(permission_feeds, "delete_namespaces", delete_feeds)
     monkeypatch.setattr(content_placement, "insert_placement", insert_placement)
 
-    async def draining(_org: str, _ns: str, _ns_id: int) -> list[int]:
+    async def draining(_org: str, _ns: str, _ns_id: int) -> list[ShardRange]:
         return f.draining
 
     async def abort_move(_w: Any, _org: str, ns: str, _ns_id: int) -> None:
@@ -571,7 +571,7 @@ async def test_an_aborted_move_whose_target_a_restore_replaced_only_ends(
 async def test_a_namespace_moved_away_drops_its_source_copy_too_until_the_moves_drop(
     fakes: _Fakes,
 ) -> None:
-    fakes.draining = [5]
+    fakes.draining = [ShardRange(0, 1, 5)]
     assert await ce.drop_namespaces("acme", ["team"], mark=_marker(fakes), saga="s1") == 1
     assert fakes.calls.count("placement:11:dropping:4") == 2
 
@@ -583,7 +583,7 @@ async def test_a_move_that_flipped_while_the_step_waited_for_the_leases_drops_th
     that flipped meanwhile is dropped one generation above its flip, on its target and its
     draining source copy."""
     fakes.locked = Directory(**{**TEAM.__dict__, "shards": (ShardRange(0, 1, 2),), "generation": 4})
-    fakes.draining = [1]
+    fakes.draining = [ShardRange(0, 1, 1)]
     assert await ce.drop_namespaces("acme", ["team"], mark=_marker(fakes), saga="s1") == 1
     assert fakes.calls.count("placement:11:dropping:5") == 2
     assert "placement:11:dropping:4" not in fakes.calls

@@ -550,7 +550,7 @@ async def _now(entry: Entry) -> Entry:
 async def moved_from(entry: Entry) -> list[int]:
     """The source shards of `entry`'s flipped move whose copy the move has not dropped yet:
     a drop of the namespace drops it there too."""
-    return await content_moves.draining(entry.org, entry.namespace, entry.ns_id)
+    return [r.shard for r in await content_moves.draining(entry.org, entry.namespace, entry.ns_id)]
 
 
 async def moved_shards(org: str) -> set[int]:
