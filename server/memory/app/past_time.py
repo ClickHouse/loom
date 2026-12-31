@@ -1611,8 +1611,9 @@ class PastPage:
     # list would list follows the last one listed, or a key the page did not judge
     # follows the last one it may judge without listing. None when the list ended.
     position: KeyId | None
-    # What the keys the page covers whose history holds no row the request may read
-    # answer, each with a head it may read (`heads_behind`): the coverage counts them.
+    # What the keys the page covers answer whose history holds no row the request may
+    # read under the name of a head it may read (`heads_behind`): the coverage counts
+    # them.
     behind: tuple[KeyAnswer, ...] = ()
 
     @property
@@ -1778,9 +1779,10 @@ async def heads_behind(
     up_to: KeyId | None = None,
     keeps: Callable[[Mapping[str, Any]], bool] | None = None,
 ) -> tuple[KeyAnswer, ...]:
-    """What the keys of `query`'s scope whose history holds no row the request may read
-    answer, each with a head it may read and without a row: `pending`, as a read of that
-    key answers (`head_verdict`), or `not_retained` under a window that has passed.
+    """What the keys of `query`'s scope answer whose history holds no row the request may
+    read under the name of a head it may read, each without a row: `pending`, as a read
+    of that key answers (`head_verdict`), or `not_retained` under a window that has
+    passed.
     `after` and `up_to` bound the keys to those one page covers, and `keeps` the heads
     to those whose label columns it keeps (`store.heads_behind`).
 
@@ -1866,9 +1868,10 @@ async def read_scope(
     erasures keep landing in the org.
 
     The keys are named from the history rows the request may read, so a key whose
-    history holds none of those is on no page. One more statement reads those heads over
-    the keys the page covers (`heads_behind`), of those `keeps` keeps, and the page
-    counts each as `pending`.
+    history holds none of those under any name is on no page. One more statement reads
+    the heads the request may read whose name's history holds none of those, over the
+    keys the page covers (`heads_behind`), of those `keeps` keeps, and the page counts
+    each as `pending`.
 
     Under the Postgres authority the page first waits at the barrier a read by key waits
     at (`_admit`), so a key whose write answered a moment ago is named. The statements

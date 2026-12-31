@@ -1414,12 +1414,13 @@ The other labelled tables follow the same placement:
   after the world time and whose readable live version does not decide, which also answers
   with a `cut` gap and counts toward the 1,000 keys a page judges without listing when its
   256 newest counted versions are hidden and none of them decides; a key whose head
-  version holds a readable row and a hidden one, where the read takes the hidden one; and
-  a key whose readable live row shares its version with a hidden delete below the head,
-  when the walk reads the delete first, which is rare. A key readable at the bound whose
-  every head today is hidden is named too, and the head check drops it. A key whose hidden
-  head at the bound sits above a readable version counts in no gap: the naming statement
-  leaves it out, and the history holds a readable row of it. A namespace without the
+  version holds a readable row and a hidden one under one name, where the read takes the
+  hidden one; and a key whose readable live row shares its version with a hidden delete
+  below the head, when the walk reads the delete first, which is rare. A key readable at
+  the bound whose every head today is hidden is named too, and the head check drops it. A
+  key whose hidden head at the bound sits above a readable version under the same name,
+  where no other name passes, counts in no gap: the naming statement leaves it out, and
+  the history holds a readable row of it under the head's name. A namespace without the
   hidden head names the key and counts it as `pending` when its readable head today is
   missing from the history, or as `retention_window` when that head is in the history and
   past the window. Where that missing head was written at or before the bound, the page so

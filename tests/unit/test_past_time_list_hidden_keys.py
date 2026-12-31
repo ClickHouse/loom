@@ -9,9 +9,9 @@ may not read is then never named, walked or checked, so the statements the reque
 counts, their parameters, the answer and its coverage are those of a namespace without
 that key. A key whose hidden head does not decide, above a version the reader reads, is
 still named and listed. A read judges each name a key is held under apart, so the
-readable versions of a case sit under the name its hidden versions are stored under. The
-heads the history holds no readable row of are read by the real statement
-(`store.heads_behind`)."""
+readable versions of a case sit under the name its hidden versions are stored under,
+unless the case is about a hidden head under the other name. The heads the history holds
+no readable row of are read by the real statement (`store.heads_behind`)."""
 
 from __future__ import annotations
 
@@ -115,20 +115,26 @@ def _hidden(way: str, *, key: str = "m", **fields: Any) -> str:
     return _values(NS, key, _SHARED, (REMOVAL,), **fields)
 
 
-def _readable(way: str, *, key: str = "m", **fields: Any) -> str:
+def _readable(way: str, *, key: str = "m", across: bool = False, **fields: Any) -> str:
     """A version of `key` the reader reads, under the name the versions hidden in `way`
-    are stored under: a read judges each name a key is held under apart, so a hidden
-    version decides for a readable one only under the same name."""
-    if way == "kept-for-another":
+    are stored under, or with `across` under the other name: a read judges each name a
+    key is held under apart, so a hidden version decides for a readable one only under
+    the same name."""
+    if (way == "kept-for-another") != across:
         return _values(SHADOW, key, _MINE, **fields)
     return _values(NS, key, _SHARED, **fields)
 
 
-def _hidden_then(way: str) -> tuple[str, ...]:
+def _hidden_then(way: str, *, across: bool = False) -> tuple[str, ...]:
     """The key `m` with a version the reader reads, a hidden one above it, which is the
-    key's head at the time asked, and one the reader reads after that time, today's
-    head, all under one name."""
-    return (_readable(way), _hidden(way, at=_BETWEEN), _readable(way, at=_LATER))
+    head at the time asked under its name, and one the reader reads after that time,
+    today's head: all under one name, or with `across` the readable ones under the
+    other name."""
+    return (
+        _readable(way, across=across),
+        _hidden(way, at=_BETWEEN),
+        _readable(way, across=across, at=_LATER),
+    )
 
 
 def _setup(*versions: str, heads: tuple[str, ...] | None = None) -> list[str]:
@@ -372,6 +378,42 @@ async def test_a_list_at_a_time_whose_head_then_is_hidden_counts_as_without_the_
     assert with_key == without
 
 
+def _versions_of_m(pages: list[tuple[Any, Any]]) -> list[int]:
+    return [
+        entry["version"]
+        for page, _ in pages
+        for entry in page["entries"]
+        if entry["memory_key"] == "m"
+    ]
+
+
+@pytest.mark.parametrize("limit", [1, 10])
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("hidden", _HIDDEN)
+async def test_a_hidden_head_under_one_name_leaves_the_key_listed_under_the_other(
+    clickhouse: Any, hidden: str, world_time: bool, limit: int
+) -> None:
+    """A key whose versions the reader reads sit under one name, and whose head at the
+    time asked under the other name is hidden, is listed at its readable version then,
+    about the record alone and about a world time the head starts by, and the page
+    answers and counts as one over a namespace without the hidden head: a read by key
+    judges each name apart, so the hidden head decides nothing under the name the reader
+    reads. Fails when the statement that names the keys judges the two names' versions
+    together: the hidden head is then the key's head, and the key is left out."""
+    held = _hidden_then(hidden, across=True)
+    hidden_head = held[1]
+    runs = [
+        await _list(clickhouse, _setup(*_READABLE, *versions), world_time=world_time, limit=limit)
+        for versions in (held, tuple(v for v in held if v != hidden_head))
+    ]
+    for pages, _ in runs:
+        assert _listed(pages) == ["a", "m", "z"]
+        assert _versions_of_m(pages) == [record_bound_ns(_WRITTEN)]
+    (pages, counted), (pages_without, counted_without) = runs
+    assert pages == pages_without
+    assert counted == counted_without
+
+
 @pytest.mark.parametrize("hidden", _HIDDEN)
 async def test_a_key_whose_hidden_head_starts_after_the_world_time_is_listed(
     clickhouse: Any, hidden: str
@@ -496,30 +538,34 @@ async def test_a_key_hidden_at_the_bound_answers_as_without_its_hidden_version(
     assert counted == counted_without
 
 
+@pytest.mark.parametrize("across", [False, True])
 @pytest.mark.parametrize("shape", ["pending", "pending_at_the_bound", "not_retained"])
 @pytest.mark.parametrize("way", _HIDDEN)
 async def test_a_key_whose_head_then_is_hidden_above_a_readable_version_counts_no_gap(
-    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, way: str, shape: str
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, way: str, shape: str, across: bool
 ) -> None:
     """Pins a difference the page still has. A key with a version the reader reads, a
-    hidden one above it that is the head at the time asked, and a head today the reader
-    reads that the history lacks (`pending`, written after that time or at or before it)
-    or that is in the history and past the retention window (`not_retained`) counts in
-    no gap of the page's: the statement that names the keys leaves it out, and the
-    statement that reads the heads the history lacks finds a readable history row of it.
-    The namespace without the hidden version names the key for the readable one and
-    counts the gap, as a read by key answers it. Changes when the heads statement judges
-    the head's own version."""
-    readable = _readable(way)
+    hidden one above it under the same name that is the head at the time asked, and a
+    head today the reader reads that the history lacks (`pending`, written after that
+    time or at or before it) or that is in the history and past the retention window
+    (`not_retained`) counts in no gap of the page's: the statement that names the keys
+    leaves it out, and the statement that reads the heads the history lacks finds a
+    readable history row of it under the head's name. The namespace without the hidden
+    version names the key for the readable one and counts the gap, as a read by key
+    answers it. With `across`, the hidden head is under the other name and decides
+    nothing under the name the reader reads, so both namespaces name the key and count
+    the gap. Changes when the heads statement judges the head's own version."""
+    readable = _readable(way, across=across)
     hidden = _hidden(way, at=_BETWEEN)
     if shape == "pending":
-        heads: tuple[str, ...] = (_readable(way, at=_LATER),)
+        heads: tuple[str, ...] = (_readable(way, across=across, at=_LATER),)
         history: tuple[str, ...] = ()
     elif shape == "pending_at_the_bound":
-        heads, history = (_readable(way, at=_BETWEEN + timedelta(hours=12)),), ()
+        at_the_bound = _readable(way, across=across, at=_BETWEEN + timedelta(hours=12))
+        heads, history = (at_the_bound,), ()
     else:
         monkeypatch.setattr(settings, "retention_memory_days", 3650)
-        expired = _readable(way, at=_LATER, expires_at=_LATER + timedelta(days=1))
+        expired = _readable(way, across=across, at=_LATER, expires_at=_LATER + timedelta(days=1))
         heads, history = (expired,), (expired,)
     (pages, _), (pages_without, _) = await _runs(
         clickhouse,
@@ -530,7 +576,8 @@ async def test_a_key_whose_head_then_is_hidden_above_a_readable_version_counts_n
         kept=(readable, *history),
     )
     reason = "retention_window" if shape == "not_retained" else "pending"
-    assert (_behind(pages), _behind(pages_without)) == ([], [(reason, 1)])
+    counted_with = [(reason, 1)] if across else []
+    assert (_behind(pages), _behind(pages_without)) == (counted_with, [(reason, 1)])
 
 
 def _query(world_time: bool) -> Any:
@@ -571,13 +618,11 @@ _PAIRS = [(True, False), (False, True), (False, False)]
 async def test_a_key_is_named_when_a_row_of_its_head_version_is_readable(
     clickhouse: Any, in_namespace: bool, in_shadow: bool, world_time: bool
 ) -> None:
-    """`store.keys_at` names a key held under the namespace and the shadow, with one
-    version under each written at the same record time, when the reader reads the
-    version under either name, and does not name it when it reads neither: each name is
-    reduced apart, as a read by key judges each, about the record alone and about a
-    world time the head starts by. Fails when the statement judges the two names'
-    versions together by one row: a key whose other name's version the reader reads is
-    left out, though the read serves that version."""
+    """`store.keys_at` names a key whose head version has a row under the namespace and
+    one under the shadow, written at the same record time, when the reader reads either
+    row, and does not name it when it reads neither, about the record alone and about a
+    world time the head starts by. Fails when the statement judges the head version by
+    one of its rows, or names a key for a row the reader may not read."""
     ns_row = _values(NS, "m", _SHARED) if in_namespace else _values(NS, "m", _SHARED, (REMOVAL,))
     shadow_row = _values(SHADOW, "m", _MINE if in_shadow else _THEIRS)
     named = await _named(clickhouse(_setup(ns_row, shadow_row)), world_time)

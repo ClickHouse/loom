@@ -793,30 +793,33 @@ def _head_of(column: str, order: str) -> str:
 
 
 # Each of these is an aggregate over the versions of a key under one name, which
-# `scope_reduction` reduces apart. Whether the label condition admits a row of the newest
-# counted version, the head there at the record bound. The condition is tested on each
-# row read without `FINAL`: a version's row changes in place only by a redaction, which
-# keeps its label columns, and where rows share the head version an admitted one counts,
-# so a key the read may list is never left out.
-_ADMITTED_HEAD = f"tupleElement(maxIf((version, /*label*/), {_COUNTED}), 2)"
+# `scope_reduction` reduces apart. Each compares plain versions, so a group keeps a few
+# numbers rather than a tuple; maxIf answers 0 where no row matched, and a version is
+# never 0.
+#
+# Whether the label condition admits a row of the newest counted version, the head there
+# at the record bound: the newest counted version it admits is that one. The condition is
+# tested on each row read without `FINAL`: a version's row changes in place only by a
+# redaction, which keeps its label columns, and where rows share the head version an
+# admitted one counts, so a key the read may list is never left out.
+_ADMITTED_HEAD = f"maxIf(version, {_COUNTED} AND /*label*/) = maxIf(version, {_COUNTED})"
 # Whether the label condition admits a counted version that is not a delete and is not
 # below the newest counted delete: `decide` serves only a version above the last delete.
-# maxIf answers 0 where no row matched, and a version is never 0. A live row that shares
-# the delete's version counts, as either may be read first.
+# A live row that shares the delete's version counts, as either may be read first.
 _ADMITTED_LIVE = (
     f"maxIf(version, {_COUNTED} AND tombstoned_at IS NULL AND /*label*/)"
     f" >= greatest(maxIf(version, {_COUNTED} AND tombstoned_at IS NOT NULL), 1)"
 )
 # About a world time, whether the head at the record bound decides as it does about the
-# record alone: every row of the head version starts by the world time, to the second.
-# The start tested is the one `domain.past_time.world_start` takes, or a later stand-in
-# where that one falls back past it. A bounded correction does not change this:
-# `memory.amend` writes the copy above it with a start no earlier than the span's end,
-# where `decide` would lift it to, and writes both in one microsecond, so no record time
-# holds the correction as the head.
+# record alone: every row of the head version starts by the world time, to the second, so
+# every counted version with a later start is below the head. The start tested is the one
+# `domain.past_time.world_start` takes, or a later stand-in where that one falls back past
+# it. A bounded correction does not change this: `memory.amend` writes the copy above it
+# with a start no earlier than the span's end, where `decide` would lift it to, and writes
+# both in one microsecond, so no record time holds the correction as the head.
 _HEAD_DECIDES = (
-    "tupleElement(maxIf((version, coalesce(valid_at, temporal_anchor, created_at)),"
-    f" {_COUNTED}), 2) <= toDateTime({{w_s:UInt32}}, 'UTC')"
+    f"maxIf(version, {_COUNTED} AND coalesce(valid_at, temporal_anchor, created_at)"
+    f" > toDateTime({{w_s:UInt32}}, 'UTC')) < maxIf(version, {_COUNTED})"
 )
 
 
@@ -892,14 +895,14 @@ def scope_reduction(
     deciding version is hidden under each name takes no place among the keys a page names
     and checks in the common shapes, and another writer's rows of a set the request reads
     on its own rows alone name nothing. About the record alone the version that decides is
-    the head then. About the world time `world` it is too, unless a row of the head version
-    starts after the world time, and then any live version not below the last delete may
-    decide. Before 1970 no stored start is at or before the world time, so every key takes
-    the live-version test; past the end of a DateTime column every stored start is, so
-    every key takes the head test. A scope with nothing to leave out admits every row the
-    statement reads, so it renders the statement the plain filter had, whose whole
-    condition is the names alone. The caller still judges each key it names over its
-    versions, read by the names alone with their label columns.
+    the name's head then. About the world time `world` it is too, unless a row of the head
+    version starts after the world time, and then any live version not below that name's
+    last delete may decide. Before 1970 no stored start is at or before the world time, so
+    every name takes the live-version test; past the end of a DateTime column every stored
+    start is, so every name takes the head test. A scope with nothing to leave out admits
+    every row the statement reads, so it renders the statement the plain filter had,
+    whose whole condition is the names alone. The caller still judges each key it names
+    over its versions, read by the names alone with their label columns.
 
     The statement leaves out one kind of key the read lists. The retention window drops
     a version whose first write it has passed before the rule runs (`app.past_time.judge`),
@@ -908,13 +911,14 @@ def scope_reduction(
     its first write but not that of a readable version below it, the read serves the
     version below while the statement judges the restored head and leaves the key out.
 
-    A key whose hidden head at the bound sits above a readable version counts in no gap
-    of the page's, where a namespace without that head names the key by the version
-    below and counts it: when the key's readable head today is missing from the history
-    (`pending`), or is in the history and past the retention window (`retention_window`).
-    The statement leaves the key out and `heads_behind` finds a readable history row of
-    it. When the missing head was written at or before the bound, the page leaves out,
-    with no gap, a key a read by key answers `pending` for."""
+    A key whose hidden head at the bound sits above a readable version under the same
+    name, where no other name passes, counts in no gap of the page's, where a namespace
+    without that head names the key by the version below and counts it: when the key's
+    readable head today is missing from the history (`pending`), or is in the history and
+    past the retention window (`retention_window`). The statement leaves the key out and
+    `heads_behind` finds a readable history row of it under the head's name. When the
+    missing head was written at or before the bound, the page leaves out, with no gap, a
+    key a read by key answers `pending` for."""
     params = _reduction_params(query, record_ns, since_s, margin_s)
     params["page"] = int(limit)
     where = _key_filters(query, scope, params)
