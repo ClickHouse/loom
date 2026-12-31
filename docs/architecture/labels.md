@@ -1255,6 +1255,25 @@ that stored it (`grant_cache.org_value`); until then that replica's answers keep
 figures, as for an org with no labelled row. Private work counts no statement and holds
 nothing back.
 
+A read of a document by address that serves the caller reads the target's head at each
+address whatever label columns it carries, counted in the request, and judges it by the
+request's scope of the target after the read: `source_claims.served_document`
+(`knowledge.get`, at a past time too, `knowledge.outline`, `knowledge.synthesize` and the
+`memory.ask` and `memory.brief` answered through it, and the reads of a report's, a
+correction's or a tracker item's document), `served_heads` (`knowledge.search` and
+`search.query` at a past time, `run.reliance`) with `served_document_heads`
+(`knowledge.citations.check`, a proposal's document source and the citation checks of
+`memory.proposals`, `memory.proposal_decide`, `curator.status`, the corrections and a
+`memory.set` that cites a document) and `served_documents` (`knowledge.bulk_add`, a
+decision's evidence windows). Each decides by the rule of the reads at keys
+(`request_work.withhold_store_parts_under`), before the read, whatever it finds: a scope
+whose condition reads a label column, one that leaves out a target's row carrying a removal
+its caller does not hold among them, holds the request's store figures back, and so does
+the plain filter where the org may hold a labelled row. `loom.documents` sorts by namespace
+name, so a granule at the edge of the target's rows can hold rows of a derived shadow
+sorted beside it, which the target's read takes too. The shadow's own read runs uncounted
+([one current version per key](#one-current-version-per-key)).
+
 Three reads scan a namespace by its names, with no key, or with a key whose writer they do
 not name, which is no prefix of the sort key past the namespace. By the same sort as the
 reads at keys, once parts merge the granule at the edge of the namespace's rows can hold
@@ -1275,25 +1294,6 @@ the namespace's proposals by their writer whatever its caller reads, so it holds
 figures back where the org may hold a labelled row (`request_work.withhold_store_parts_in`).
 In an org that holds no labelled row each keeps its figures. A queued extraction's replay
 runs in no request, so nothing of it is counted.
-
-A read of a document by address that serves the caller reads the target's head at each
-address whatever label columns it carries, counted in the request, and judges it by the
-request's scope of the target after the read: `source_claims.served_document`
-(`knowledge.get`, at a past time too, `knowledge.outline`, `knowledge.synthesize` and the
-`memory.ask` and `memory.brief` answered through it, and the reads of a report's, a
-correction's or a tracker item's document), `served_heads` (`knowledge.search` and
-`search.query` at a past time, `run.reliance`) with `served_document_heads`
-(`knowledge.citations.check`, a proposal's document source and the citation checks of
-`memory.proposals`, `memory.proposal_decide`, `curator.status`, the corrections and a
-`memory.set` that cites a document) and `served_documents` (`knowledge.bulk_add`, a
-decision's evidence windows). Each decides by the rule of the reads at keys
-(`request_work.withhold_store_parts_under`), before the read, whatever it finds: a scope
-whose condition reads a label column, one that leaves out a target's row carrying a removal
-its caller does not hold among them, holds the request's store figures back, and so does
-the plain filter where the org may hold a labelled row. `loom.documents` sorts by namespace
-name, so a granule at the edge of the target's rows can hold rows of a derived shadow
-sorted beside it, which the target's read takes too. The shadow's own read runs uncounted
-([one current version per key](#one-current-version-per-key)).
 
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only
