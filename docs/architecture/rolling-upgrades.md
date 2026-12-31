@@ -31502,7 +31502,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_record_identity.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1199. **A cached `memory.ask` response and a precedent list the row that replaced a
+1199. **`profile_schema.set` refuses a schema that holds a lone surrogate, the count an
+      `ENUM_VIOLATION` gives names the op that lists the enumeration, and a refusal of one
+      unsupported keyword is written in the singular** (no migration, setting or wire
+      field; one status and two texts differ by build). N answers 422 `VALIDATION_FAILED`
+      to a `profile_schema.set` whose schema holds a lone surrogate (half of a UTF-16
+      pair, which a JSON body can carry and UTF-8 cannot encode) in a name or a value at
+      any depth, with a text that repeats nothing of the schema, where N-1 answers 500;
+      neither build stores the schema. N's `ENUM_VIOLATION` for an enumeration it cannot
+      list together reads
+      `the field's <n> enum values (memory_schema.list lists the enumeration)`, with
+      `1 enum value` for an enumeration of one, where N-1 reads
+      `the field's <n> enum values` for every count. N's `profile_schema.set` refusal of
+      keywords it does not support reads `unsupported keyword` for one and
+      `unsupported keywords` for more, before the list and after the count, where N-1
+      reads `unsupported keyword(s)` for every count. Every other code, status and field
+      is the same on both builds, and a client reads the code and the fields, never the
+      words. Rule 405's sentence on the refusals of `hypothesis.record`,
+      `requirement.record`, `experiment.record` and `memory.set_aside` that name a memory
+      key covers the refusal of a record at a key that holds a row of another type and the
+      `not_a_kind` and `not_permitted` refusals of `memory.set_aside`;
+      `DEPENDS_ON_NOT_LINKED` writes the key bare, and the refusal of a write whose key
+      kept changing writes it as `repr` does, on every build. No fleet gate, and a
+      rollback leaves nothing behind. `tests/unit/test_profile_schema.py`,
+      `tests/unit/test_memory_record_write_validation.py`,
+      `tests/unit/test_kind_records.py` and `tests/unit/test_set_aside.py` check N's side;
+      the mixed-version gate does not check this rule.
+
+1200. **A cached `memory.ask` response and a precedent list the row that replaced a
       superseded row they rank, and a `memory.ask` stores no precedent over a superseded
       hit that names a row whose key no hit of its window has** (no migration, setting or
       wire field; a cache row and a precedent row keep their shape, and neither a call's
