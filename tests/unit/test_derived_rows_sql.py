@@ -462,12 +462,13 @@ async def test_each_read_of_the_memory_edges_into_an_item_reads_on_only_to_its_l
 ) -> None:
     """The item is named by 16,000 memory edges spread among 384,000 others of the org,
     in two parts, so the `to_key` index keeps every granule: its reads take 4,000 edges
-    each, five reads in all. The first, whose cursor bounds nothing, reads them all on its
-    threads. Fails when a later read reads every edge before its cursor (a tuple
-    comparison the primary index does not prune) or every granule past its limit (a read
-    on its threads): each reads all 400,000, so the reads together read about the square
-    of the edges over 4,000. Each later read reads at most the org's edges from its cursor
-    to the last it takes and four granules of each part."""
+    each, five reads in all. The first, whose cursor bounds nothing, reads every granule
+    the index keeps on its threads. Fails when a later read reads every edge before its
+    cursor (a tuple comparison the primary index does not prune) or every granule past its
+    limit (a read on its threads): each reads the org's edges past its cursor, or all of
+    them, so the reads together read about the org's edges once per read. Each later read
+    reads at most the org's edges from its cursor to the last it takes and four granules
+    of each part."""
     ch = _kept_apart(tmp_path, "operator_edges", *(_operator_edges_part(p) for p in range(PARTS)))
     measured = _Measured(ch.path)
 

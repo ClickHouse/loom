@@ -138,7 +138,7 @@ async def _paged(
     """Every row of a keyset read, `params[key]` bound a slice at a time and each slice
     read `limit` rows a page from `after`, the next page from `last(row)` of the page's
     last row, bound column by column (`after_key_params`): no row is left past a cap.
-    A slice's reads after its first run `later` when given, `sql` otherwise."""
+    From a slice's second read on, the statement is `later` when given, `sql` otherwise."""
     out: list[dict[str, Any]] = []
     for part in chunks(params[key]):
         at, statement = after, sql
@@ -269,8 +269,9 @@ _MEMORY_EDGES = f"""
 """
 # A slice's first read keeps its threads: its cursor bounds nothing, and one thread reading
 # every granule of the org that the `to_key` index keeps, as a read finding fewer edges
-# than its LIMIT does, took two to five times as long. From the second read on, the cursor
-# bounds the key range, and a read runs under `_EDGES_IN_ORDER`.
+# than its LIMIT does, takes two to five times as long in an org of tens of millions of
+# edges. From the second read on, the cursor bounds the key range, and a read runs under
+# `_EDGES_IN_ORDER`.
 _MEMORY_EDGES_IN_ORDER = _MEMORY_EDGES + _EDGES_IN_ORDER
 
 
