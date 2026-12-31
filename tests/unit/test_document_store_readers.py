@@ -346,6 +346,7 @@ APPLIES = frozenset(
         "knowledge.app.document_reads.readable_heads",
         "knowledge.app.document_reads.run_checked_list",
         "knowledge.app.document_reads.served_chunks",
+        "knowledge.app.document_reads.stored_apart",
         "knowledge.app.document_state.head_states",
         "knowledge.app.draft_citations._documents",
         "knowledge.app.download_routes._download",
@@ -487,6 +488,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.decision_mining._discover": "writer",
     "knowledge.app.decision_mining._heads": "writer",
     "knowledge.app.decision_mining._pend": "writer",
+    # the documents of its sources stored in a home's derived shadow alone, which take no
+    # row and are never mined: the pass's outcome counts them
+    "knowledge.app.decision_mining._stored_apart": "count",
     # a facet count's check that the committed head of one copy of each admitted access
     # list still carries that list, read in the list's mirror
     "knowledge.app.facet_reads._committed": "mirror",

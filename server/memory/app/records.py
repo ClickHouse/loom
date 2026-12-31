@@ -2336,29 +2336,25 @@ def _count_audience_cost(
 async def handle_memory_record_conflicts(
     input: MemoryRecordConflictsInput,
 ) -> MemoryRecordConflictsOutput:
-    where = ["org = {org:String}", "namespace = {ns:String}", "tombstoned_at IS NULL"]
-    params: dict[str, Any] = {"org": input.org, "ns": input.namespace, "limit": input.limit + 1}
-    if input.schema_name:
-        where.append("schema_name = {schema:String}")
-        params["schema"] = input.schema_name
-    if input.memory_key:
-        where.append("memory_key = {key:String}")
-        params["key"] = input.memory_key
-    if input.open_only:
-        where.append("resolved_at IS NULL")
-    rows = await get_client().query_all(
-        f"""
-        SELECT schema_name, memory_key, field_name, prior_value, incoming_value,
-               toString(prior_record_id) AS prid, toString(incoming_record_id) AS irid,
-               toString(prior_memory_id) AS pmid, toString(incoming_memory_id) AS imid,
-               detected_at, resolved_at, source_class
-        FROM loom.memory_record_conflicts FINAL
-        WHERE {" AND ".join(where)}
-        ORDER BY detected_at DESC, schema_name, memory_key, field_name
-        LIMIT {{limit:UInt32}}
-        """,
-        params=params,
-    )
+    """The namespace's record conflicts the request reads both records of
+    (`record_query.record_conflicts`). Under a label scope that leaves out rows of the
+    namespace the read judges the conflict rows' records in its statement, reading records
+    and writers' rows the request is not served, so the scope holds the request's store
+    figures back before the first statement. Any other read takes the namespace's conflict
+    rows alone, and keeps them: a conflict row carries no label and none is stored in a
+    derived shadow, since a record write that carries a label, or folds over a record that
+    does, records none, so every viewer of the namespace reads every row the read takes. A
+    scope that judges records by their writers' rows reads ClickHouse's copy of those rows,
+    which under the Postgres authority trails their commits: the request first waits at
+    the namespace's delivery barrier, as where a record history starts is read."""
+    label = await label_scope.scope(input.org, [input.namespace])
+    if label.narrows:
+        request_work.withhold_store_parts()
+    if pg.enabled() and record_query.judges_writers(label, input.namespace):
+        from server.memory.app.search import pg_validation
+
+        await pg_validation.admit_review_rows(input.org, [input.namespace])
+    rows = await record_query.record_conflicts(input, label, ch=get_client())
 
     def _val(raw: Any) -> Any:
         try:
