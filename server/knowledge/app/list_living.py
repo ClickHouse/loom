@@ -21,6 +21,7 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
 from server.auth import authz
+from server.auth.fail_closed import keeping_unverified
 from server.core import label_scope, naming
 from server.core.background import bounded_gather
 from server.core.ch import caller_shaped
@@ -530,9 +531,10 @@ async def _page_drafts(org: str, own: Sequence[Key]) -> tuple[frozenset[str], li
     """The namespaces of the page's own documents `own` the caller writes, and the open
     drafts of those documents there; None, noted, when the read fails."""
     namespaces = sorted({ns for ns, _ in own})
-    reach = await asyncio.gather(
-        *(authz.row_reach(org, ns, authz.Role.WRITER) for ns in namespaces)
-    )
+    with keeping_unverified():
+        reach = await asyncio.gather(
+            *(authz.row_reach(org, ns, authz.Role.WRITER) for ns in namespaces)
+        )
     writers = frozenset(ns for ns, ok in zip(namespaces, reach, strict=True) if ok)
     try:
         return writers, await drafts.open_rows_for(org, own, writer_namespaces=writers)
