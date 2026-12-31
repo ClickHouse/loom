@@ -2728,9 +2728,9 @@ _DOCUMENT_PART = (
 )
 _DRAFT = (
     "an agent's held edit of a document, read through the document it is held over; each "
-    "version carries the label its author's write computed in the head columns "
-    "(`HEAD_COLUMNS`), which its publish stores on the document and which a condition of "
-    "this module or an erasure's `hasAny(reach_removed, ...)` reads as a head row's"
+    "version holds the label its author's write computed in the head columns "
+    "(`HEAD_COLUMNS`), with their names and types, which its publish stores on the "
+    "document and the label upkeep counts; no read condition or erasure step reads them"
 )
 _SOURCE_STATE = (
     "a source's sync state (listings, statistics, members, presenters, uploads, pushes), "

@@ -1494,9 +1494,9 @@ async def _record(
     does not happen. Names, numbers and the draft's hash: the note as its length alone,
     since a hash of a short note confirms a guess of it. The draft's hash confirms a guess
     of its text, so the row carries `label` when it is labelled, and a reader the label
-    leaves out is not served it: the label columns of the row a publish stores
-    (`_published_columns`), else the label the draft records (`drafts.published_label`),
-    None for a draft that records none."""
+    leaves out is not served it: the label columns of the row the draft's publish stores,
+    or would store over the address's row (`_published_columns`), None for a draft that
+    records no label."""
     entry = audit_label.label_of(label, input.namespace) if label is not None else None
     await audit.emit_strict(
         "knowledge.draft_decide",
@@ -1555,7 +1555,8 @@ async def _reject(
     input: KnowledgeDraftDecideInput, publisher: str, channel: str
 ) -> KnowledgeDraftDecideOutput:
     """Store the draft `rejected` with the note, under its document's claim: a rejected
-    one answers again; a published one is 409 `draft_decided`."""
+    one answers again; a published one is 409 `draft_decided`. Its audit row carries the
+    label its publish would store over the address's row (`_published_columns`)."""
     async with source_claims.holding_source(input.org, input.namespace, input.source_uri):
         draft, prior, rows = await _claimed_reads(input)
         live = live_of(prior)
@@ -1563,7 +1564,10 @@ async def _reject(
             return _answer("rejected", draft, live)
         if draft.state == "published" or _landed(draft, prior, rows):
             raise _decided("published")
-        await _record(input, draft, publisher, channel, drafts.published_label(draft))
+        columns = drafts.published_label(draft)
+        publish = _publish_of(draft, publisher, channel)
+        label = None if columns is None else _published_columns(columns, prior, publish)
+        await _record(input, draft, publisher, channel, label)
         at = naive_utc_now_ms()
         row = transition(draft, "rejected", note=input.note, at=at, by=publisher, channel=channel)
         await store.insert([row])
@@ -1847,12 +1851,14 @@ async def _publish_links(
 ) -> KnowledgeDraftDecideOutput:
     """Under the claim, the publish of a draft whose write the live revision `prior`
     already holds (`_relinks`): its resolved `links` applied to that revision after the
-    audit row, which carries `columns`, the label the draft records, with no revision
-    written; its `published` version records that revision (`drafts.wrote_revision`)."""
+    audit row, which carries the label a publish of `columns`, the label the draft
+    records, stores over `prior` (`_published_columns`), with no revision written; its
+    `published` version records that revision (`drafts.wrote_revision`)."""
     from server.knowledge.app import writes
 
     live = live_of(prior)
-    await _record(input, draft, publish.published_by, publish.channel, columns)
+    label = _published_columns(columns, prior, publish)
+    await _record(input, draft, publish.published_by, publish.channel, label)
     anchors = await writes.publish_links(prior, links, publish)
     row = transition(
         draft,

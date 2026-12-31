@@ -48,9 +48,10 @@ DraftState = Literal["open", "outdated", "published", "rejected"]
 LimitRefusal = Literal["", "author_drafts_max", "namespace_drafts_max"]
 DraftedFrom = Literal["", "code"]
 # What a draft version's label columns hold: the label its author's write computed
-# (`computed`); none, for a write that computed none (an in-process writer's), whose
-# publish keeps the label of the row it builds on (`carried`); or nothing known, for a
-# version a build that records no label wrote (''), whose publish is refused.
+# (`computed`); none, for a write that computes no label (`knowledge.add`, an in-process
+# writer), whose publish keeps the label of the row it builds on (`carried`); or nothing
+# known, for a version a build that records no label wrote (''), whose publish is
+# refused.
 LabelRecorded = Literal["", "computed", "carried"]
 
 

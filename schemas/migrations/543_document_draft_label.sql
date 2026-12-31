@@ -3,9 +3,10 @@
 -- write it, and the row it lands over carries another label, or none at a new address.
 -- The label is stored in the head columns of loom.documents, with their names and types
 -- (`label_scope.HEAD_COLUMNS`). `label_recorded` says what they hold: 'computed', the
--- label the write computed; 'carried', none, for a write that computed none (an
--- in-process writer's), whose publish keeps the label of the row it builds on; '' for a
--- version a build that records no label wrote, or wrote again, whose publish is refused.
+-- label the write computed; 'carried', none, for a write that computes no label
+-- (`knowledge.add`, an in-process writer), whose publish keeps the label of the row it
+-- builds on; '' for a version a build that records no label wrote, or wrote again, whose
+-- publish is refused.
 -- No sort key changes and the table has no projection: the ALTER changes metadata only.
 ALTER TABLE loom.document_drafts
     ADD COLUMN IF NOT EXISTS `input_namespaces` Array(String) DEFAULT [],

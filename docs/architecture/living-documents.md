@@ -1148,12 +1148,12 @@ it builds on would (`drafts.publish_label`): in place of that row's label, with 
 removals of a live row joined and none of a deleted one's, so the document reaches the
 readers that write would reach and no others. The publish stores the label's removal
 entries before the row (`labels.record_write`); its audit row carries the row's label,
-and a reject's the label the draft records. A write that computes no label (an in-process
-writer's) records none (`carried`), and its publish keeps the label of the row it builds
-on, as that writer's own write does. A draft that records no label is refused 409
-`draft_label_unknown` unless the live revision already holds it (`draft_live`); a reject
-still decides it, and its author's write of the same text stores a version that records
-the label.
+and the audit row of a reject or of a publish of links alone the label a publish would
+store. A write that computes no label (`knowledge.add`, an in-process writer) records none
+(`carried`), and its publish keeps the label of the row it builds on, as that writer's own
+write does. A draft that records no label is refused 409 `draft_label_unknown` unless the
+live revision already holds it (`draft_live`); a reject still decides it, and its
+author's write of the same text stores a version that records the label.
 
 **A draft's links.** The publish's write carries the draft's `derived_from` and its
 `replaces` but the frontmatter entries a new address's draft stored, which the parse

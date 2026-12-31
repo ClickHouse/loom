@@ -3144,6 +3144,10 @@ is filled, by a scan of its chunks before, so each shadow chunk is ranked once. 
 under a narrowed audience leaves out the shadow of each namespace the audience cuts with
 that namespace. A shadow counts as restricted (`authz.may_be_restricted`).
 
+The reply names the target: `namespace` is the target, and `input_namespaces` lists the
+namespaces the stored label names (empty for a write stored in its target, and for one that
+stored no row: a merge, a restatement or a dry run).
+
 A draft held in the target records the label its write computed before its claim, removals
 and cited run, in the head columns (`label_scope.HEAD_COLUMNS`), joined with the removals
 of the author's draft version it builds on, as a revision keeps those of the row it
@@ -3156,17 +3160,15 @@ reaches the readers that write would reach and no others. It stores the label's 
 entries before the row (`labels.record_write`), since a build whose upkeep counts no
 draft may clear one while the draft waits; the upkeep counts a draft's entries as it
 counts every carrying row's (`label_sets.CARRYING_TABLES`). The publish's audit row
-carries the row's label, and a reject's the label the draft records. A write that
-computes no label (an in-process writer's) records none (`carried`), and its publish
-keeps the label of the row it builds on, as that writer's own write does. A draft that
-records no label, one a build that records none wrote, is refused 409
-`draft_label_unknown` unless the live revision already holds it, which answers
-`draft_live`: the label its author held is not known. A reject still decides it, and its
-author's write of the same text stores a version that records the label.
-
-The reply names the target: `namespace` is the target, and `input_namespaces` lists the
-namespaces the stored label names (empty for a write stored in its target, and for one that
-stored no row: a merge, a restatement or a dry run).
+carries the row's label, and the audit row of a reject or of a publish of links alone the
+label a publish would store over the address's row. A write that computes no label
+(`knowledge.add`, an in-process writer) records none (`carried`), and its publish keeps
+the label of the row it builds on, as that writer's own write does. A draft that records
+no label, one a build that records none wrote, is refused 409 `draft_label_unknown`,
+since the label its author held is not known, unless the live revision already holds
+it, which answers `draft_live`. A reject still decides it, and its author's write of the
+same text stores a version that records the label. The erasure of a label namespace
+leaves drafts ([erasure](#erasure)).
 
 ### Reading a shadow
 
@@ -5398,7 +5400,10 @@ tombstoned one included.
   over as none: the published row takes none of its label or sticky columns, that
   document's lineage ends first (`writes._hidden_lineage_ended`), and its held rows go as
   private work once the row is in. A newer row there, such as a tombstone written since
-  the draft, or since the version a retry kept its record from, is decided over as stored.
+  the draft, or since the version a retry kept its record from, is decided over as stored:
+  the published row numbers past it and takes its sticky columns, and for a draft that
+  records a computed label none of the tombstone's label, as the author's direct write
+  over it stores none ([storing a labelled write](#storing-a-labelled-write)).
   The recorded version under the other name, which stays while the draft waits, goes
   before the row, unannounced, while it is still the live one there, and a hold covering
   it refuses the publish 422 `row_key_held`; a version written there since the draft
@@ -6565,10 +6570,14 @@ are one step. The step `label_reached.erase`, right after `namespace_incarnation
 first deletes the admitted Postgres heads under its authority, each with every revision
 (`steps_pg.delete_pg_reached`), whose delete waits out every publisher that may still land
 a copy in ClickHouse. It then deletes the admitted rows from every table that carries the
-label columns (`steps_labels.REACH_TABLES`), and a key whose latest version is admitted
-goes whole, every version in its head, history and dependent tables
-(`steps_labels.FAMILIES`), as the Postgres head does: deleting the reached version alone
-would serve an older one again. A skill, whose reads fold every act and hide the skill
+label columns but the document drafts (`steps_labels.REACH_TABLES`), and a key whose
+latest version is admitted goes whole, every version in its head, history and dependent
+tables (`steps_labels.FAMILIES`), as the Postgres head does: deleting the reached version
+alone would serve an older one again. A draft held in another namespace whose label
+carries a removal of the erased name stays with its text, which that namespace's draft
+reads serve by the row of its document; its publish stores the removal of the erased
+incarnation, which no reader holds, so the published row is served to no reader, and a
+later erasure of the name reaches it. A skill, whose reads fold every act and hide the skill
 while one act is hidden, goes whole once the plan admits one of its acts and leaves none
 of those the erasure reaches. A key whose latest version the plan leaves keeps it: its
 admitted older versions go from ClickHouse, while a Postgres head keeps every revision,

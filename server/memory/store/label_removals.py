@@ -7,11 +7,11 @@ carry `reach_removed` but the link ends (`counted_tables`), under the target and
 shadow, and `FINAL` on a ReplacingMergeTree table, so a row stored twice is counted once.
 The estimate is the head rows that carry the entry: a head's chunks, embeddings and fields
 go with it, and only an entry no head carries is estimated by the dependent and derived
-rows, the drafts and the earlier versions of a head that do. A version is read by a head's history
-and by a read as of a past time, so an entry only an earlier version carries still hides
-rows and is not cleared. Under the Postgres memory authority the heads it holds are counted
-there (`_PG_HELD`), and the summary is read and written there. A written entry is a waited
-insert, as `label_sets` writes it.
+rows, the drafts and the earlier versions of a head that do. A version is read by a head's
+history and by a read as of a past time, so an entry only an earlier version carries still
+hides rows and is not cleared. Under the Postgres memory authority the heads it holds are
+counted there (`_PG_HELD`), and the summary is read and written there. A written entry is
+a waited insert, as `label_sets` writes it.
 """
 
 from __future__ import annotations
