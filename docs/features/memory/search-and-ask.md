@@ -1155,7 +1155,10 @@ with a parent memory, a digest of memories it names, an observation, a derived a
 the note on code that moved, changed or went) while no hit of the window has that memory's
 key. A stored answer also lists each ranked row its window leaves out, under the row's key
 and the keys of the memories it quotes, as a cached response lists it. The read that
-serves a stored answer compares none of those rows. A `user_id` erasure and
+serves a stored answer compares none of those rows. No answer is stored when one of them
+is a row of a namespace the ask does not read, or a labelled row its label scope leaves
+out, as for a row of the window
+([labels](../../architecture/labels.md#reading-labelled-rows)). A `user_id` erasure and
 `memory.redact` delete a stored answer by their keys, and a `namespace` erasure by the
 namespace such a row is stored in.
 

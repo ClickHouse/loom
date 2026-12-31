@@ -138,7 +138,7 @@ class _AskRun:
     retrieved_at: Any = None
     retrieval: Any = None
     # The label scopes the precedent's key was hashed from, by namespace (None: no key);
-    # the store checks the window against them.
+    # the store checks the window and the ranked rows it leaves out against them.
     precedent_scopes: Mapping[str, LabelScope] | None = None
     # Rows dropped as superseded, sentences masked as stale, and the superseded rows
     # (the final pass builds its masks from them too).
