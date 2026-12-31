@@ -2451,9 +2451,11 @@ ClickHouse tables (`server/cli/cell_move_content.py`):
   would keep the org's documents past the backup window erasure counts on.
 - **The passes.** Between the fences a pooled shard both cells hold has two masking passes,
   compactions, retired-version purges, hold release legs and org list checks walking it;
-  each leaves out an org its cell's registry lists in a state that refuses work, and takes
-  nothing while its cell gate is shut, when that listing may be older than a fence, so only
-  the cell that serves the org works on its rows.
+  each leaves out an org its cell's registry lists in a state that refuses work, and every
+  org while its cell gate is shut, when that listing may be older than a fence, so only the
+  cell that serves the org works on its namespaces. A compaction's shard-wide steps still
+  run: they delete done hold waits by age and rewrite and merge parts, each with the same
+  result whichever cell runs it.
 
 A shard both cells hold is backed up by each cell that backs it up itself, under its own
 directory ([backups](content-shards.md#backups)): until removal an org's dedicated shards

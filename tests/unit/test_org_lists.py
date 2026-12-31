@@ -1827,3 +1827,47 @@ async def test_a_check_stopped_before_it_begins_writes_nothing(
     monkeypatch.setattr(content_directory, "org_entries", org_entries)
     with pytest.raises(app.Stopped):
         await app.check("o", ORG, held=lambda: False)
+
+
+async def test_a_check_stopped_during_a_dropped_model_finishes_it_and_drops_no_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A drop stopped between its cell delete and its shard deletes would leave shard rows
+    # that no later check finds, so the stop lands before the next model's drop.
+    done: list[tuple[str, str]] = []
+    holding = [True]
+
+    async def org_entries(org: str) -> list[Entry]:
+        return [_entry(NS, ("m",))]
+
+    async def read_state(org_id: int) -> OrgState:
+        return OrgState(ORG, {}, {})
+
+    async def present(org_id: int) -> set[tuple[str, int]]:
+        return {("a", 1), ("b", 1)}
+
+    async def writer_client(shard: int) -> Any:
+        return CLIENT
+
+    async def org_rows_by_ns(c: Any, org_id: int, ns_ids: Any) -> dict[int, int]:
+        return {NS: 1}
+
+    async def drop_model(org: str, org_id: int, model: str) -> None:
+        done.append(("cell", model))
+        holding[0] = False  # a move fences the org while the drop waits
+
+    async def drop_other(c: Any, org_id: int, model: str, keep: Any) -> None:
+        done.append(("shard", model))
+
+    monkeypatch.setattr(content_directory, "org_entries", org_entries)
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(store, "state", read_state)
+    monkeypatch.setattr(store, "present", present)
+    monkeypatch.setattr(store, "org_rows_by_ns", org_rows_by_ns)
+    monkeypatch.setattr(store, "drop_model", drop_model)
+    monkeypatch.setattr(store, "drop_other", drop_other)
+    monkeypatch.setattr(store, "insert", Inserted())
+    monkeypatch.setattr(app, "_wait_s", lambda: 0.0)
+    with pytest.raises(app.Stopped):
+        await app.check("o", ORG, held=lambda: holding[0])
+    assert done == [("cell", "a"), ("shard", "a")]

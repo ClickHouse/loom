@@ -272,7 +272,9 @@ async def check(org: str, org_id: int, *, held: Callable[[], bool] = lambda: Tru
     present = await store.present(org_id)
     models = sorted({e.models[0] for e in entries if e.models})
     for model in sorted({m for (m, _) in present} - set(models)):
-        # No namespace serves the model any more: its set goes.
+        # No namespace serves the model any more: its set goes. A drop runs whole once it
+        # starts: one stopped between the cell and the shards leaves rows no check finds.
+        stop()
         await _drop_model(org, org_id, model, entries)
     for model in models:
         stop()
