@@ -1,22 +1,27 @@
 """An erasure of a label namespace takes the turns a capture stored apart beside the facts
 it takes (`label_reach`, `steps_labels.reached_turns`), on clickhouse-local over the
 production tables: the evidence rows of a derived shadow that the links of a memory key the
-step takes whole name, or that a raw-turn chunk it reaches copies under its own user and
-agent, with the chunks that copy them, unless another row names them: a link of a memory
-the erasure does not take, in the shadow or in its target, a chunk the step does not take,
-or an evidence link held for retry. Its census counts those still stored, as the step reads
-them.
+step takes name, or that a raw-turn chunk it reaches copies under its own user and agent,
+with the chunks that copy them, unless another row names them: a link of a memory the
+erasure does not take, in the shadow or in its target, a chunk the step leaves under the
+turn's own user and agent, or an evidence link held for retry of a memory that stays. Under
+the Postgres authority a memory whose head stays keeps the turns it links, whatever its
+ClickHouse copy says. Its census counts those still stored, as the step reads them.
 
 A defect these fail on: a step that takes the facts and their chunks and leaves the turns
 (`loom.memory_evidence` carries no label column); a step that takes a turn a fact of
 another label, a key whose newest version stays, a memory of the target, a memory whose
-copy has not reached ClickHouse, a chunk the plan leaves or a link held for retry still
-names, or a turn of the target, or of another capture that chunked the same text; one that
-leaves a turn only a target memory the same erasure takes links; a step that takes the
-facts before the turns, or the reached chunks before the turns, so a rerun no longer finds
-them, or the turns before the chunks that copy them, whose user a person erasure reads from
-the turn; one that binds every session of the turns to one parameter; a census that misses
-a turn beside a reached fact stored after the step.
+copy has not reached ClickHouse, a chunk the plan leaves or a link held for retry of a
+memory that stays still names, or a turn of the target, or of another capture that chunked
+the same text; one whose chunk of another capture at the same place keeps a turn; one that
+keeps a turn only a held link of a memory it takes names; one that leaves a turn only a
+target memory the same erasure takes links; under the Postgres authority, one that takes a
+turn a key whose head a revision moved off the reach links, or that reads the turns before
+the heads of every namespace went; a step that takes the facts before the turns, or the
+reached chunks before the turns, so a rerun no longer finds them, or the turns before the
+chunks that copy them, whose user a person erasure reads from the turn; one that binds
+every session of the turns to one parameter; a census that misses a turn beside a reached
+fact stored after the step.
 """
 
 from __future__ import annotations
@@ -34,7 +39,7 @@ from server.core.naming import shadow_of
 from server.erasure.app import hold_waits, label_reach
 from server.erasure.store import steps_labels
 from server.erasure.store.mutations import recorded_scope
-from server.memory.app import labels, projection_failures
+from server.memory.app import derived_erasure, labels, projection_failures
 from server.memory.app.labels import Reached
 from server.memory.store import apart_turns, redaction
 from tests.unit.clickhouse_local import CLICKHOUSE, VECTOR, KeptCH, ddl, view
@@ -151,9 +156,11 @@ def _chunks(chunks: list[tuple[int, str, int, int, str]]) -> list[str]:
     ]
 
 
-def _failure(namespace: str, projection: str, status: str, turns: list[int]) -> str:
-    """A failed evidence link of memory 10, held for retry, naming `turns`."""
-    payload = json.dumps({"evidence_ids": [_id(e) for e in turns], "memory_ids": [_id(10)]})
+def _failure(
+    namespace: str, projection: str, status: str, turns: list[int], memory: int = 10
+) -> str:
+    """A failed evidence link of `memory`, held for retry, naming `turns`."""
+    payload = json.dumps({"evidence_ids": [_id(e) for e in turns], "memory_ids": [_id(memory)]})
     return (
         "INSERT INTO loom.memory_projection_failures (failure_id, org, namespace, projection,"
         f" payload, status) VALUES (generateUUIDv4(), 'o', '{namespace}', '{projection}',"
@@ -392,22 +399,26 @@ async def test_a_link_of_a_memory_clickhouse_does_not_hold_keeps_its_turn(ch: Ke
 
 
 @pytest.mark.parametrize(
-    ("namespace", "projection", "status", "kept"),
+    ("namespace", "projection", "status", "memory", "kept"),
     [
-        (SHADOW, projection_failures.BELIEF_SOURCES_APART, "active", True),
-        (TARGET, "memory_belief_sources", "active", True),
-        (SHADOW, projection_failures.BELIEF_SOURCES_APART, "resolved", False),
+        (SHADOW, projection_failures.BELIEF_SOURCES_APART, "active", 10, True),
+        (TARGET, "memory_belief_sources", "active", 10, True),
+        (SHADOW, projection_failures.BELIEF_SOURCES_APART, "resolved", 10, False),
+        # The retry links memory 1 alone, which the erasure takes: it will link nothing.
+        (SHADOW, projection_failures.BELIEF_SOURCES_APART, "active", 1, False),
     ],
 )
 async def test_a_link_held_for_retry_keeps_its_turn(
-    ch: KeptCH, namespace: str, projection: str, status: str, *, kept: bool
+    ch: KeptCH, namespace: str, projection: str, status: str, memory: int, *, kept: bool
 ) -> None:
-    """The capture's link of memory 10 to turns 1 and 10 failed and waits for its retry,
-    which runs once no erasure does, of a row stored apart (recorded under the shadow) or
-    of one of the capture's own rows (under the target): the turns stay while the failure
-    is active, beside other active failures of the namespace."""
-    await ch.execute(_failure(namespace, projection, status, [1]))
-    await ch.execute(_failure(namespace, projection, status, [10]))
+    """The capture's link of `memory` to turns 1 and 10 failed and waits for its retry,
+    which runs once no erasure does, of a row stored apart (recorded under the shadow),
+    which links the memory the failure names while it is stored, or of one of the
+    capture's own rows (under the target), which links whatever row each of its keys then
+    holds: the turns stay while the failure is active and its memory one the erasure does
+    not take, beside other active failures of the namespace."""
+    await ch.execute(_failure(namespace, projection, status, [1], memory))
+    await ch.execute(_failure(namespace, projection, status, [10], memory))
     await ch.execute(_failure(namespace, "memory_chunks", "active", [5]))
     row = _row("org")
     await _step(row)
@@ -418,18 +429,35 @@ async def test_a_link_held_for_retry_keeps_its_turn(
 
 
 async def test_a_reached_chunk_names_only_the_turn_its_own_capture_stored(ch: KeptCH) -> None:
-    """Another capture of the session chunked the text of chunk 1 at the same place: one
-    under another user (turn 11) and one under another agent (turn 12). Their turns stay."""
+    """Another capture of the session chunked the text of chunk 1 at the same place under
+    another label: one under another user (turn 11) and one under another agent (turn 12).
+    Their turns stay, and neither chunk row, which the step leaves, keeps turn 5, which
+    only the reached chunk of its own capture copies. The rows share a sort key, so no
+    merge may fold them into one before the step reads them."""
+    await ch.execute(
+        "ALTER TABLE loom.memory_chunks MODIFY SETTING"
+        " max_bytes_to_merge_at_max_space_in_pool = 1, max_bytes_to_merge_at_min_space_in_pool = 1"
+    )
     await ch.execute(_sources([("a", 1, "b", 11), ("z", 1, "b", 12)]))
     await ch.execute(
         "INSERT INTO loom.memory_evidence (org, namespace, agent, user_id, session_id,"
         f" evidence_id, content) VALUES ('o', '{SHADOW}', 'a', 'p2', 's1', '{_id(11)}', 'said'),"
         f" ('o', '{SHADOW}', 'z', 'p1', 's1', '{_id(12)}', 'said')"
     )
-    await _step(_row("org"))
+    await ch.execute(
+        "INSERT INTO loom.memory_chunks (org, namespace, agent, user_id, session_id,"
+        " chunk_index, content_sha256, content, embedding, embedding_model, source_url,"
+        f" parent_memory_key, label_set_id) VALUES ('o', '{SHADOW}', 'a', 'p2', 's1', 1,"
+        f" repeat('b', 64), 'said', {VECTOR}, 'm', 'memory.set_from_messages:s1', '', {OTHER}),"
+        f" ('o', '{SHADOW}', 'z', 'p1', 's1', 1, repeat('b', 64), 'said', {VECTOR}, 'm',"
+        f" 'memory.set_from_messages:s1', '', {OTHER})"
+    )
+    row = _row("org")
+    await _step(row)
     turns, _chunks = await _left(ch)
     assert (SHADOW, 11) in turns and (SHADOW, 12) in turns
     assert (SHADOW, 5) not in turns
+    assert await _residue(row) == {}
 
 
 @pytest.mark.parametrize("target_first", [True, False])
@@ -453,4 +481,57 @@ async def test_a_target_memory_the_erasure_takes_keeps_no_turn_of_the_shadow(
     turns, _chunks = await _left(ch)
     assert turns == [t for t in _KEPT if t != (SHADOW, 4)]
     assert not await ch.query_all(f"SELECT 1 FROM loom.memory WHERE namespace = '{TARGET}'")
+    assert await _residue(row) == {}
+
+
+def _postgres(
+    monkeypatch: pytest.MonkeyPatch, reach: dict[str, Reached], live: set[int]
+) -> list[str]:
+    """The Postgres authority over the ClickHouse copies of `reach`: the heads of the
+    memories `live` stay, and every other head the step reaches goes. The namespaces whose
+    heads the step deleted, in the order it deleted them."""
+    deleted: list[str] = []
+
+    async def delete_pg_reached(org: str, ns: str, _reach: Any) -> int:
+        deleted.append(ns)
+        return 0
+
+    async def head_keys_by_ids(org: str, ns: str, ids: Any) -> dict[str, set[str]]:
+        # The turns are judged on the heads every namespace of the plan keeps.
+        assert sorted(deleted) == sorted(reach), deleted
+        return {i: {"k"} for i in ids if i in {_id(m) for m in live}}
+
+    _reach(monkeypatch, reach)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(label_reach.pg_steps, "delete_pg_reached", delete_pg_reached)
+    monkeypatch.setattr(label_reach.pg_steps, "count_pg_reached", AsyncMock(return_value={}))
+    monkeypatch.setattr(projection_failures.pg_repairs, "held_turns", AsyncMock(return_value=[]))
+    monkeypatch.setattr(derived_erasure.pg_memory, "head_keys_by_ids", head_keys_by_ids)
+    return deleted
+
+
+@pytest.mark.parametrize(("live", "kept"), [(1, [(SHADOW, 1)]), (5, [])])
+async def test_under_the_postgres_authority_a_head_that_stays_keeps_the_turns_it_links(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch, live: int, kept: list[tuple[str, int]]
+) -> None:
+    """A revision, which keeps the memory id, moved a key's Postgres head off the reach
+    before the step, and its copy has not reached ClickHouse, which still holds the reached
+    version: the key stays, so the turns its links name stay, whatever the copy says. Memory
+    1, k1 of the shadow, keeps turn 1, which only it links; memory 5, t1 of the target,
+    whose copy carries a removal entry naming the erased name, keeps turn 4, which k1 links
+    too. The step judges the turns once the heads of every namespace of the plan went, so
+    a head the same erasure takes keeps none."""
+    entry = "r#5:everyone"
+    await ch.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_id, version, reach_removed) VALUES ('o', '{TARGET}', 'a', 'p1', 's1', 't1',"
+        f" '{_id(5)}', 2, ['{entry}'])"
+    )
+    reach = {SHADOW: Reached((REACHED,), ()), TARGET: Reached((), (entry,))}
+    deleted = _postgres(monkeypatch, reach, {live})
+    row = _row("org")
+    await _step(row)
+    assert deleted == [SHADOW, TARGET]
+    turns, _chunks = await _left(ch)
+    assert turns == sorted([*_KEPT, *kept], key=lambda t: (t[1], t[0]))
     assert await _residue(row) == {}

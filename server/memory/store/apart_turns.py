@@ -96,11 +96,6 @@ class Turns(NamedTuple):
     turns: list[tuple[str, str]]
     chunks: list[tuple[str, int, str, str]]
 
-    @property
-    def evidence_ids(self) -> list[str]:
-        """The evidence ids of the turns, each once."""
-        return sorted({eid for _, eid in self.turns})
-
 
 def _turn_widths(turn: tuple[str, str]) -> tuple[int, int]:
     """The bytes a (session, evidence id) adds to `sessions` and to `turns` of `_TURNS_AT`."""

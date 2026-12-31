@@ -82,9 +82,12 @@ async def page(
 
 
 # The turns the active failures of the namespaces and projections ($2, $3, paired) name, as
-# each user's part of a job's payload records them (`projection_failures._by_user`).
+# each user's part of a job's payload records them (`projection_failures._by_user`), each
+# with the failure's projection and the memory ids the part names.
 _HELD_TURNS = (
-    "SELECT DISTINCT e.eid FROM loom.jobs j"
+    "SELECT e.eid, j.summary->>'projection' AS projection, ARRAY(SELECT"
+    " jsonb_array_elements_text(CASE WHEN jsonb_typeof(u.part->'memory_ids') = 'array'"
+    " THEN u.part->'memory_ids' ELSE '[]'::jsonb END)) AS ids FROM loom.jobs j"
     " CROSS JOIN LATERAL jsonb_each(CASE WHEN jsonb_typeof(j.payload->'users') = 'object'"
     " THEN j.payload->'users' ELSE '{}'::jsonb END) AS u(name, part)"
     " CROSS JOIN LATERAL jsonb_array_elements_text("
@@ -96,17 +99,17 @@ _HELD_TURNS = (
 )
 
 
-async def held_turns(org: str, held: Sequence[tuple[str, str]]) -> list[str]:
-    """The evidence ids the active failures of each (namespace, projection) of `held` name,
-    each once, every failure read."""
-    rows = await pg.fetch(
+async def held_turns(org: str, held: Sequence[tuple[str, str]]) -> list[Any]:
+    """The evidence ids the active failures of each (namespace, projection) of `held`
+    name, a row a failure and turn with the failure's `projection` and the memory `ids`
+    its part names, every failure read."""
+    return await pg.fetch(
         _HELD_TURNS,
         org,
         [namespace for namespace, _ in held],
         [projection for _, projection in held],
         list(STATES["active"]),
     )
-    return [str(r["eid"]) for r in rows]
 
 
 async def resolve(org: str, ids: Sequence[UUID], *, scope: pg.Scope | None) -> None:

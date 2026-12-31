@@ -687,10 +687,16 @@ async def _access_explanation(client: _SettingsRecorder) -> None:
 
 # A turn a capture stored apart that a label erasure's step finds in a derived shadow, and
 # the raw-turn chunk that copies it: the turn's delete reads the failed links held for
-# retry, the chunks and the counts of both deletes.
+# retry, the memory the one held names, which the step takes, the chunks and the counts of
+# both deletes.
 _TURN = "00000000-0000-4000-8000-000000000002"
+_HELD_MEMORY = "00000000-0000-4000-8000-000000000003"
 _TURN_ANSWERS: Final = {
-    "AS eid, session_id, user_id FROM": [{"eid": _TURN, "session_id": "s1", "user_id": "p1"}],
+    "l.ids AS ids": [{"eid": _TURN, "session_id": "s1", "user_id": "p1", "ids": []}],
+    "FROM loom.memory_projection_failures": [
+        {"eid": _TURN, "projection": "memory_belief_sources_apart", "ids": [_HELD_MEMORY]}
+    ],
+    "toString(memory_id) AS id FROM": [{"id": _HELD_MEMORY}],
     "toString(c.evidence_id) AS eid": [
         {"session_id": "s1", "chunk_index": 0, "sha": "a" * 64, "eid": _TURN, "user_id": "p1"}
     ],
@@ -698,8 +704,10 @@ _TURN_ANSWERS: Final = {
 
 
 def _took_the_turn(client: _SettingsRecorder, read: list[str]) -> None:
-    """The funnel read the held links and the chunks of the turn, and counted both."""
+    """The funnel read the held links, the memory they name and the chunks of the turn,
+    and counted both."""
     assert any("FROM loom.memory_projection_failures" in sql for sql in read)
+    assert any("toString(memory_id) AS id FROM" in sql for sql in read)
     assert any("toString(c.evidence_id) AS eid" in sql for sql in read)
     for table in ("loom.memory_chunks", "loom.memory_evidence"):
         assert any(sql.startswith(f"SELECT count() AS n FROM {table} ") for sql, _ in client.sent)

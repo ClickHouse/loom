@@ -73,7 +73,7 @@ from server.memory.domain import probation
 from server.memory.domain.graph_quality import IntervalRepair
 from server.memory.domain.trust import subject_of
 from server.memory.store import pg_projection_repairs as pg_repairs
-from server.memory.store.rows import IdentityKey, MemoryRow
+from server.memory.store.rows import IdentityKey, MemoryRow, as_uuid
 from server.observability import degradations
 from server.settings import settings
 
@@ -553,29 +553,42 @@ async def list_projection_failures(
 
 
 # The turns the active failures of the evidence links in the namespaces and projections
-# `{held}` names name, every one: a failure records its payload as JSON.
+# `{held}` name, every one, each with the failure's projection and the memory ids it names:
+# a failure records its payload as JSON.
 _HELD_TURNS = """
-    SELECT DISTINCT arrayJoin(JSONExtract(payload, 'evidence_ids', 'Array(String)')) AS eid
+    SELECT eid, projection, JSONExtract(payload, 'memory_ids', 'Array(String)') AS ids
     FROM loom.memory_projection_failures
+    ARRAY JOIN JSONExtract(payload, 'evidence_ids', 'Array(String)') AS eid
     WHERE org = {org:String} AND (namespace, projection) IN {held:Array(Tuple(String, String))}
       AND status = 'active'
 """
 
 
-async def held_link_turns(org: str, shadow: str) -> frozenset[str]:
+async def held_link_turns(org: str, shadow: str) -> dict[str, frozenset[str] | None]:
     """The turns the evidence links held for retry name in the derived shadow `shadow` and
-    its target: the active failures of the links of rows a capture stored apart
-    (`BELIEF_SOURCES_APART`, recorded under the shadow) and of the capture's own and adopted
-    rows (`memory_belief_sources`, under the target), whose retry writes once no erasure
-    runs in the org (`_retry`). Every one, in one read: under the Postgres authority of
-    their jobs (`pg_repairs.held_turns`), else sequentially consistent of the ClickHouse
-    table, where a failure resolved since may still read as active, which keeps its turns."""
+    its target, each with the memories the retry links it to, whose retry writes once no
+    erasure runs in the org (`_retry`): the ids the active failures of the links of rows a
+    capture stored apart name (`BELIEF_SOURCES_APART`, recorded under the shadow), which
+    the retry links alone, a row deleted since given up; None for a turn an active failure
+    of the capture's own and adopted rows names (`memory_belief_sources`, under the
+    target), whose retry links whatever live row each of its keys then holds. Every one,
+    in one read: under the Postgres authority of their jobs (`pg_repairs.held_turns`),
+    else sequentially consistent of the ClickHouse table, where a failure resolved since
+    may still read as active, which keeps its turns."""
     held = [(shadow, BELIEF_SOURCES_APART), (target_of(shadow), "memory_belief_sources")]
     if pg.enabled():
-        return frozenset(await pg_repairs.held_turns(org, held))
-    with sequential_reads():
-        rows = await get_client().query_all(_HELD_TURNS, {"org": org, "held": held})
-    return frozenset(str(r["eid"]) for r in rows)
+        rows = await pg_repairs.held_turns(org, held)
+    else:
+        with sequential_reads():
+            rows = await get_client().query_all(_HELD_TURNS, {"org": org, "held": held})
+    out: dict[str, frozenset[str] | None] = {}
+    for r in rows:
+        eid, ids = str(r["eid"]), out.get(str(r["eid"]), frozenset())
+        if ids is not None:
+            apart = r["projection"] == BELIEF_SOURCES_APART
+            named = {str(u) for i in r["ids"] or () if (u := as_uuid(str(i))) is not None}
+            out[eid] = ids | named if apart else None
+    return out
 
 
 async def mark_projection_failures_resolved(

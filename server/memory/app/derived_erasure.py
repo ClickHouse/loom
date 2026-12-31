@@ -41,7 +41,7 @@ from server.memory.app import curation, handlers, webhooks
 from server.memory.domain.lineage import MemoryKey
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import apart_turns, pg_memory, version_over
-from server.memory.store.rows import Identity, MemoryRow, stored_value_text
+from server.memory.store.rows import Identity, MemoryRow, as_uuid, stored_value_text
 
 log = logging.getLogger(__name__)
 
@@ -213,6 +213,23 @@ async def shadow_turns(
         return {}
     found = {namespace: await apart_turns.copied(org, namespace, named)}
     return await _scrubbed(org, found, left=left, apply=apply)
+
+
+LIVE_IDS_PAGE = 10_000  # not a setting: the memory ids one read of the heads binds
+
+
+async def live_ids(org: str, namespaces: Sequence[str], ids: Collection[str]) -> frozenset[str]:
+    """Those of the memory `ids` a head of `namespaces` holds under the Postgres
+    authority, a tombstoned or expired one too (`pg_memory.head_keys_by_ids`): a memory
+    that stays, whatever ClickHouse's copy says. A page of ids a read per namespace; an id
+    that spells no UUID names no head."""
+    asked = sorted({str(u) for mid in ids if (u := as_uuid(mid)) is not None})
+    out: set[str] = set()
+    for start in range(0, len(asked), LIVE_IDS_PAGE):
+        page = asked[start : start + LIVE_IDS_PAGE]
+        for namespace in namespaces:
+            out.update(await pg_memory.head_keys_by_ids(org, namespace, page))
+    return frozenset(out)
 
 
 async def _scrubbed(

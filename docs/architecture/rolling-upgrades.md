@@ -32955,13 +32955,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `548_label_reach_turns_gate.sql`, no statement;
       `label_scope.LABEL_REACH_TURNS_MIGRATION`; no setting, no wire field;
       `steps_labels.reached_turns`, `derived_erasure.shadow_turns`,
-      `projection_failures.held_link_turns`, `label_reach.residue`). In a derived shadow,
-      N's `label_reached.erase` deletes, before the rows that name them, the evidence rows
-      of the turns that the links of a memory key it takes whole, or a reached raw-turn
-      chunk, name, unless another row names them: a link of a memory the erasure does not
-      take, in the shadow or its target, a chunk the step does not take, or a link held for
-      retry. It deletes the chunks that copy them but the reached ones first, and runs the
-      pass over a shadow before the pass over its target. N's census counts the turns the
+      `projection_failures.held_link_turns`, `derived_erasure.live_ids`,
+      `label_reach.residue`). In a derived shadow, N's `label_reached.erase` deletes,
+      before the rows that name them, the evidence rows of the turns that the links of a
+      memory key it takes, or a reached raw-turn chunk, name, unless a row it leaves names
+      them: a link of a memory the erasure does not take, in the shadow or its target, a
+      chunk it leaves under the turn's own user and agent, a link held for retry of the
+      target's own rows or of a memory it does not take, or under the Postgres authority a
+      link of a memory whose head stays. It deletes the chunks that copy them but the
+      reached ones first. It deletes the Postgres heads of every namespace the plan reaches
+      first, then reads the turns of each shadow, then deletes the rows of each namespace,
+      then the documents of each. N's census counts the turns the
       reached rows its plan admits still name, as `label_reached:loom.memory_evidence` and
       `label_reached:loom.memory_chunks`. N-1 takes the facts and their chunks and leaves
       the turns, which no memory then links and no read serves, and its census counts none
@@ -32973,8 +32977,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       leaves those turns: once their facts are gone no census finds them, so
       `loom erasure-re-verify` does not count them. N leaves a turn too, uncounted: one a
       link names by a memory id that never lands in ClickHouse or of a memory deleted since,
-      one of a capture whose links land after the step took its facts, and one that only the
-      links of a reached head whose copy never reached ClickHouse name. Such turns stay,
+      one a held failure of the target's own rows names whose retry finds no row at its
+      keys and gives up, one of a capture whose links land after the step took its facts,
+      and one that only the links of a reached head whose copy never reached ClickHouse
+      name. Such turns stay,
       served to no one, until an erasure of the target's namespace, of the session they were
       captured in or of the user they are stored under deletes them. A rollback needs no
       step. `tests/unit/test_label_reach_turns.py` and

@@ -185,7 +185,7 @@ async def test_a_turn_a_kept_fact_of_the_capture_links_goes_with_the_erased_fact
     assert (SHADOW, 1, "b") not in chunks and (SHADOW, 3, "e") in chunks
     # The kept fact keeps its links, one of which names no stored turn now.
     sibling = await apart_turns.linked("o", [((SHADOW, "a", "p1", "s1", "k2"), 1)], ch=ch)
-    assert sibling[SHADOW].evidence_ids == [_id(2), _id(6)]
+    assert sorted(sibling[SHADOW].turns) == [("s1", _id(2)), ("s1", _id(6))]
     assert await redaction.run_scrubs(apart_turns.scrubs("o", sibling), apply=False, ch=ch) == {
         "loom.memory_chunks": 1,
         "loom.memory_evidence": 1,
