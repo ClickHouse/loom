@@ -257,7 +257,8 @@ both names where the caller may read the row of the name that holds them, and a 
 may not read under one name, such as another writer's own row, changes no answer. One
 exception fails closed by design: a version the caller may not read below a row it may
 read under the same name still counts toward the key's `high`, the expiry's anonymize
-and that name's newest delete.
+and that name's newest delete, except another person's kept version, which the reads
+leave out first, so it counts toward none of them.
 
 A row drawn from documents read through their own access lists ([which reads serve
 per-item content](../../architecture/access-lists.md#which-reads-serve-per-item-content))

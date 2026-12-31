@@ -781,19 +781,23 @@ _UP_TO = """
              AND memory_key <= {e_key:String}))))))"""
 
 
-def fenced_and(users: Sequence[str], params: dict[str, Any], *, unkept: str) -> str:
+def fenced_and(
+    users: Sequence[str], params: dict[str, Any], *, label: LabelScope, namespace: str
+) -> str:
     """The predicate that leaves out what the fence of a user erasure drops
     (`app.past_time.Fence.drops`): the versions of `users`, lowercased, and every key of
     the namespace that holds a version a consolidation wrote, which may hold any user's
-    text, whatever version a reader may see. Its parameter is set in `params`, which
+    text, whatever version a reader may see. Its parameters are set in `params`, which
     name the org; the namespace is the caller's `/*key*/`, the names alone of its label
-    condition (`label_scope.fill`), less `unkept`, the caller's
-    `label_scope.unkept_and`: the read by key judges the versions it read, which leave
-    out another person's kept versions, so a consolidated one of those drops no key here
-    either. Empty for no user."""
+    condition (`label_scope.fill`), less the kept sets of `label`, the request's label
+    scope of `namespace`, that the request does not read (`label_scope.unkept_and`): the
+    read by key judges the versions it read, which leave out another person's kept
+    versions, so a consolidated one of those drops no key here either. Empty for no
+    user, which binds none of those parameters."""
     if not users:
         return ""
     params["fenced"] = list(users)
+    unkept = label_scope.unkept_and(label, namespace, params, table="loom.memory_versions")
     return f"""
           AND lower(user_id) NOT IN {{fenced:Array(String)}}
           AND ({_KEY_COLS}) NOT IN (
@@ -1214,8 +1218,7 @@ async def before_retained_history(
         SELECT 1 AS held
         FROM loom.memory_versions
         WHERE org = {{org:String}} AND /*label*/{scope_and(scope, params)}"""
-    unkept = label_scope.unkept_and(label, namespace, params, table="loom.memory_versions")
-    held += fenced_and(fenced_users, params, unkept=unkept)
+    held += fenced_and(fenced_users, params, label=label, namespace=namespace)
     held = label_scope.fill(held, label, params, table="loom.memory_versions")
     first = " LIMIT 1 SETTINGS max_threads = 1, max_block_size = 8192"
     if await ch.query_one(held + " AND version <= {k:UInt64}" + first, params=params):
@@ -1248,8 +1251,9 @@ async def oldest_version(
     consolidation wrote under either name is left out of both legs."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    unkept = label_scope.unkept_and(label, namespace, params, table="loom.memory_versions")
-    rest = scope_and(scope, params) + fenced_and(fenced_users, params, unkept=unkept)
+    rest = scope_and(scope, params) + fenced_and(
+        fenced_users, params, label=label, namespace=namespace
+    )
     targets = label_scope.without_shadows(label)
     conditions = [label_scope.namespaces_sql(targets, params, table="loom.memory_versions")]
     if label_scope.reads_shadows(label, [namespace], table="loom.memory_versions"):
@@ -1414,16 +1418,16 @@ def _change_range(
     label: LabelScope,
     after: KeyId | None,
     up_to: KeyId | None,
-) -> tuple[str, str, dict[str, Any]]:
+) -> tuple[str, dict[str, Any]]:
     """The predicates of the versions a change read may read after the org and the
-    namespace condition, the term that leaves out the kept sets the request does not read
-    (`label_scope.unkept_and`), and their parameters: the axes sent, the read scope, the
-    keys after `after` and up to `up_to` and what an erasure's fence leaves, the fence's
-    keys less those kept sets. They name key columns alone, so the statement reads the
-    heads of those keys under them too. A read puts the names before them (`_NAMES`) and
-    the kept term after them, or the whole condition (`_EACH`) where it tests each row,
-    which leaves those sets out already. `_BEGUN_BY_UNTIL` narrows a read that is not
-    `FINAL` to the partitions written by the later bound."""
+    namespace condition, and their parameters: the axes sent, the read scope, the keys
+    after `after` and up to `up_to` and what an erasure's fence leaves, the fence's keys
+    less another person's kept versions (`fenced_and`). They name key columns alone, so
+    the statement reads the heads of those keys under them too. A read puts the names
+    before them (`_NAMES`) and the term that leaves out the kept sets the request does not
+    read after them (`label_scope.unkept_and`), or the whole condition (`_EACH`) where it
+    tests each row, which leaves those sets out already. `_BEGUN_BY_UNTIL` narrows a read
+    that is not `FINAL` to the partitions written by the later bound."""
     params: dict[str, Any] = {
         "org": query.org,
         "since": int(query.since_ns),
@@ -1446,10 +1450,9 @@ def _change_range(
     if up_to is not None:
         where += _UP_TO
         params |= dict(zip(("e_agent", "e_user", "e_session", "e_key"), up_to, strict=True))
-    unkept = label_scope.unkept_and(label, query.namespace, params, table="loom.memory_versions")
-    where += fenced_and(query.fenced_users, params, unkept=unkept)
+    where += fenced_and(query.fenced_users, params, label=label, namespace=query.namespace)
     where += extractor_fenced_and(query.fenced_extractor, params)
-    return where, unkept, params
+    return where, params
 
 
 # Where a change read takes the namespace condition before `_change_range`'s predicates:
@@ -1556,7 +1559,8 @@ def _changes(
     with 50 keys touched, the page and the counts each read 5,001,162 rows in 162 ms
     (the narrow pass twice, and the granules of those keys), where reading unpruned read
     7,754,362 rows in 236 ms."""
-    where, unkept, params = _change_range(query, scope=scope, label=label, after=after, up_to=up_to)
+    where, params = _change_range(query, scope=scope, label=label, after=after, up_to=up_to)
+    unkept = label_scope.unkept_and(label, query.namespace, params, table="loom.memory_versions")
     params |= {
         "live": list(CHANGE_LIVE_STATUSES),
         "served": list(SERVED_STATUSES),
@@ -1663,7 +1667,7 @@ async def _span_end(
     measured on 2,500,000 version rows under a namespace and its shadow, for the 512th
     of 100,000 touched keys, it read all of them (110 MB uncompressed under the whole
     condition, 90 MB under the names alone)."""
-    where, _, params = _change_range(query, scope=scope, label=label, after=after, up_to=None)
+    where, params = _change_range(query, scope=scope, label=label, after=after, up_to=None)
     sql = f"""
         SELECT {_KEY_COLS}
         FROM loom.memory_versions
