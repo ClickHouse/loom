@@ -31724,7 +31724,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the mixed-version gate checks that the stored entities are at N's version while both
       builds answer `insights.query`.
 
-1206. **The change read and the reads of where a namespace's history starts hold the
+1208. **The change read and the reads of where a namespace's history starts hold the
       request's store figures back under a scope whose condition reads a label column, and
       under the plain filter where the org may hold a labelled row** (no migration, no
       setting, no stored form, no wire field; `past_time.changed_keys`, `change_counts`,
